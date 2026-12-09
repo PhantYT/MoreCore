@@ -1,0 +1,393 @@
+//! A chunk column: sections from the dimension's bottom to its top, light layers (one extra below
+//! and above, as on the wire) and heightmaps.
+
+use morecore_data::BlockState;
+use morecore_types::ChunkPos;
+
+use crate::light::LightLayer;
+use crate::section::{Section, block_index};
+use crate::state::StateInfo;
+
+/// Heightmaps kept for every chunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeightmapKind {
+    /// Highest non-air block.
+    WorldSurface,
+    /// Highest block that blocks motion or contains a fluid.
+    MotionBlocking,
+    /// Like `MotionBlocking`, ignoring leaves.
+    MotionBlockingNoLeaves,
+    /// Highest block that blocks motion.
+    OceanFloor,
+}
+
+impl HeightmapKind {
+    pub const ALL: [HeightmapKind; 4] = [
+        HeightmapKind::WorldSurface,
+        HeightmapKind::MotionBlocking,
+        HeightmapKind::MotionBlockingNoLeaves,
+        HeightmapKind::OceanFloor,
+    ];
+
+    #[inline]
+    pub fn matches(self, s: StateInfo) -> bool {
+        match self {
+            Self::WorldSurface => !s.is_air(),
+            Self::MotionBlocking => s.blocks_motion() || s.has_fluid(),
+            Self::MotionBlockingNoLeaves => (s.blocks_motion() || s.has_fluid()) && !s.is_leaves(),
+            Self::OceanFloor => s.blocks_motion(),
+        }
+    }
+
+    /// Key in NBT (chunk packets before 1.21.5, Anvil).
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::WorldSurface => "WORLD_SURFACE",
+            Self::MotionBlocking => "MOTION_BLOCKING",
+            Self::MotionBlockingNoLeaves => "MOTION_BLOCKING_NO_LEAVES",
+            Self::OceanFloor => "OCEAN_FLOOR",
+        }
+    }
+
+    /// Network id in chunk packets since 1.21.5.
+    pub fn network_id(self) -> i32 {
+        match self {
+            Self::WorldSurface => 1,
+            Self::OceanFloor => 3,
+            Self::MotionBlocking => 4,
+            Self::MotionBlockingNoLeaves => 5,
+        }
+    }
+
+    fn slot(self) -> usize {
+        self as usize
+    }
+}
+
+/// Per column (index `x + z * 16`): first free height above the highest matching block, counted
+/// from the chunk bottom (0 = no matching block in the column).
+type Heightmap = Box<[u16; 256]>;
+
+#[derive(Clone, Debug)]
+pub struct Chunk {
+    pos: ChunkPos,
+    min_y: i32,
+    sections: Box<[Section]>,
+    /// `sections.len() + 2` layers; layer 0 is the section below the bottom.
+    sky_light: Box<[LightLayer]>,
+    block_light: Box<[LightLayer]>,
+    heightmaps: [Heightmap; 4],
+}
+
+impl Chunk {
+    /// An all-air chunk. `min_y` and `height` must be multiples of 16 (as in dimension types).
+    pub fn new(pos: ChunkPos, min_y: i32, height: u32, biome: u16) -> Self {
+        assert!(
+            min_y % 16 == 0 && height % 16 == 0 && height > 0,
+            "invalid chunk dimensions"
+        );
+        let count = (height / 16) as usize;
+        Self {
+            pos,
+            min_y,
+            sections: vec![Section::filled(BlockState::AIR.0, biome); count].into_boxed_slice(),
+            // Nothing blocks the sky in an empty chunk.
+            sky_light: vec![LightLayer::Uniform(15); count + 2].into_boxed_slice(),
+            block_light: vec![LightLayer::Uniform(0); count + 2].into_boxed_slice(),
+            heightmaps: std::array::from_fn(|_| Box::new([0u16; 256])),
+        }
+    }
+
+    pub fn pos(&self) -> ChunkPos {
+        self.pos
+    }
+
+    /// The same contents at another position (used to stamp out generated templates).
+    pub fn with_pos(mut self, pos: ChunkPos) -> Self {
+        self.pos = pos;
+        self
+    }
+
+    /// Lowest block y.
+    pub fn min_y(&self) -> i32 {
+        self.min_y
+    }
+
+    /// Height in blocks.
+    pub fn height(&self) -> u32 {
+        self.sections.len() as u32 * 16
+    }
+
+    pub fn sections(&self) -> &[Section] {
+        &self.sections
+    }
+
+    /// Section containing block `y`, if inside the chunk.
+    pub fn section_at(&self, y: i32) -> Option<&Section> {
+        self.section_index(y).map(|i| &self.sections[i])
+    }
+
+    #[inline]
+    fn section_index(&self, y: i32) -> Option<usize> {
+        let rel = y.checked_sub(self.min_y)?;
+        if rel < 0 {
+            return None;
+        }
+        let i = (rel >> 4) as usize;
+        (i < self.sections.len()).then_some(i)
+    }
+
+    /// Block at local `x`, `z` (taken modulo 16) and world `y`; air outside the height range.
+    #[inline]
+    pub fn block(&self, x: i32, y: i32, z: i32) -> BlockState {
+        match self.section_index(y) {
+            Some(i) => BlockState(self.sections[i].block(x as u32, y as u32, z as u32)),
+            None => BlockState::AIR,
+        }
+    }
+
+    /// Sets a block and returns the previous state, or `None` if `y` is outside the chunk.
+    /// Heightmaps and sky light of the column are updated.
+    pub fn set_block(&mut self, x: i32, y: i32, z: i32, state: BlockState) -> Option<BlockState> {
+        let i = self.section_index(y)?;
+        let old = self.sections[i].set_block(x as u32, y as u32, z as u32, state.0);
+        if old != state.0 {
+            let (x, z) = ((x & 15) as usize, (z & 15) as usize);
+            self.update_heightmaps(x, (y - self.min_y) as usize, z, StateInfo::of(state.0));
+            if StateInfo::of(old).light_filter() != StateInfo::of(state.0).light_filter() {
+                self.recalculate_sky_column(x, z);
+            }
+        }
+        Some(BlockState(old))
+    }
+
+    /// Biome at local `x`, `z` and world `y` (in blocks).
+    pub fn biome(&self, x: i32, y: i32, z: i32) -> u16 {
+        let y = y.clamp(self.min_y, self.min_y + self.height() as i32 - 1);
+        let i = ((y - self.min_y) >> 4) as usize;
+        self.sections[i].biome((x as u32 >> 2) & 3, (y as u32 >> 2) & 3, (z as u32 >> 2) & 3)
+    }
+
+    pub fn set_biome(&mut self, x: i32, y: i32, z: i32, biome: u16) {
+        if let Some(i) = self.section_index(y) {
+            self.sections[i].set_biome(
+                (x as u32 >> 2) & 3,
+                (y as u32 >> 2) & 3,
+                (z as u32 >> 2) & 3,
+                biome,
+            );
+        }
+    }
+
+    /// World y of the first free block above the highest block matching `kind` (the chunk bottom
+    /// if the column has none).
+    pub fn height_at(&self, kind: HeightmapKind, x: i32, z: i32) -> i32 {
+        self.min_y + i32::from(self.heightmaps[kind.slot()][((x & 15) + (z & 15) * 16) as usize])
+    }
+
+    /// Raw heightmap values (first free height above the chunk bottom per `x + z * 16` column).
+    pub fn heightmap(&self, kind: HeightmapKind) -> &[u16; 256] {
+        &self.heightmaps[kind.slot()]
+    }
+
+    /// Light layers including the one below and the one above the chunk.
+    pub fn sky_light(&self) -> &[LightLayer] {
+        &self.sky_light
+    }
+
+    pub fn block_light(&self) -> &[LightLayer] {
+        &self.block_light
+    }
+
+    /// Sky light at local `x`, `z` and world `y` (15 above the chunk).
+    pub fn sky_light_at(&self, x: i32, y: i32, z: i32) -> u8 {
+        self.light_at(&self.sky_light, x, y, z, 15)
+    }
+
+    pub fn block_light_at(&self, x: i32, y: i32, z: i32) -> u8 {
+        self.light_at(&self.block_light, x, y, z, 0)
+    }
+
+    fn light_at(&self, layers: &[LightLayer], x: i32, y: i32, z: i32, outside: u8) -> u8 {
+        let layer = ((y - self.min_y) >> 4) + 1;
+        match usize::try_from(layer).ok().and_then(|l| layers.get(l)) {
+            Some(l) => l.get(block_index(x as u32, y as u32, z as u32)),
+            None => outside,
+        }
+    }
+
+    fn update_heightmaps(&mut self, x: usize, rel_y: usize, z: usize, info: StateInfo) {
+        let col = x + z * 16;
+        for kind in HeightmapKind::ALL {
+            let h = self.heightmaps[kind.slot()][col] as usize;
+            if kind.matches(info) {
+                if rel_y + 1 > h {
+                    self.heightmaps[kind.slot()][col] = (rel_y + 1) as u16;
+                }
+            } else if rel_y + 1 == h {
+                let new = self.scan_down(kind, x, z, rel_y);
+                self.heightmaps[kind.slot()][col] = new;
+            }
+        }
+    }
+
+    /// First free height above the highest matching block strictly below `below` (relative y).
+    fn scan_down(&self, kind: HeightmapKind, x: usize, z: usize, below: usize) -> u16 {
+        let mut y = below;
+        while y > 0 {
+            y -= 1;
+            let s = &self.sections[y >> 4];
+            if s.is_empty() && !kind.matches(StateInfo::of(BlockState::AIR.0)) {
+                y &= !15; // skip the rest of an empty section
+                continue;
+            }
+            if kind.matches(StateInfo::of(s.block(x as u32, y as u32, z as u32))) {
+                return (y + 1) as u16;
+            }
+        }
+        0
+    }
+
+    /// Recomputes all heightmaps from the blocks.
+    pub fn recalculate_heightmaps(&mut self) {
+        let top = self.height() as usize;
+        for kind in HeightmapKind::ALL {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let h = self.scan_down(kind, x, z, top);
+                    self.heightmaps[kind.slot()][x + z * 16] = h;
+                }
+            }
+        }
+    }
+
+    /// Recomputes sky light top-down per column (straight down, reduced by each block's light filter)
+    /// and resets block light. Horizontal propagation and block light sources are handled by the
+    /// light engine (milestone M2); flat and empty worlds are exact with this.
+    pub fn recalculate_light(&mut self) {
+        let mut levels = [15u8; 256];
+        let layers = self.sky_light.len();
+        let mut buf = [0u8; 4096];
+        for li in (0..layers).rev() {
+            let section = li.checked_sub(1).and_then(|i| self.sections.get(i));
+            let uniform_state = section.and_then(|s| s.blocks().single());
+            let pass_through = match (section, uniform_state) {
+                (None, _) => true,
+                (Some(_), Some(state)) => StateInfo::of(state).light_filter() == 0,
+                _ => false,
+            };
+            if pass_through {
+                let first = levels[0];
+                if levels.iter().all(|&l| l == first) {
+                    self.sky_light[li] = LightLayer::Uniform(first);
+                    continue;
+                }
+                for y in 0..16 {
+                    buf[y << 8..(y + 1) << 8].copy_from_slice(&levels);
+                }
+            } else if let Some(s) = section {
+                for y in (0..16u32).rev() {
+                    for col in 0..256u32 {
+                        let filter = StateInfo::of(s.block(col & 15, y, col >> 4)).light_filter();
+                        let l = &mut levels[col as usize];
+                        *l = l.saturating_sub(filter);
+                        buf[((y << 8) | col) as usize] = *l;
+                    }
+                }
+            }
+            self.sky_light[li] = LightLayer::from_levels(&buf);
+        }
+        self.block_light
+            .iter_mut()
+            .for_each(|l| *l = LightLayer::Uniform(0));
+    }
+
+    /// Recomputes the sky light of one column (after a block change).
+    fn recalculate_sky_column(&mut self, x: usize, z: usize) {
+        let mut level = 15u8;
+        for li in (0..self.sky_light.len()).rev() {
+            let section = li.checked_sub(1).and_then(|i| self.sections.get(i));
+            for y in (0..16u32).rev() {
+                if let Some(s) = section {
+                    level =
+                        level.saturating_sub(StateInfo::of(s.block(x as u32, y, z as u32)).light_filter());
+                }
+                self.sky_light[li].set(block_index(x as u32, y, z as u32), level);
+            }
+            self.sky_light[li].compact();
+        }
+    }
+
+    /// Shrinks palettes and light layers.
+    pub fn compact(&mut self) {
+        self.sections.iter_mut().for_each(Section::compact);
+        self.sky_light.iter_mut().for_each(LightLayer::compact);
+        self.block_light.iter_mut().for_each(LightLayer::compact);
+    }
+
+    /// Approximate heap bytes used (sections, light, heightmaps).
+    pub fn heap_size(&self) -> usize {
+        self.sections
+            .iter()
+            .map(|s| s.heap_size() + std::mem::size_of::<Section>())
+            .sum::<usize>()
+            + self
+                .sky_light
+                .iter()
+                .chain(self.block_light.iter())
+                .map(|l| l.heap_size() + 16)
+                .sum::<usize>()
+            + 4 * 512
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(s: &str) -> BlockState {
+        BlockState::parse(s).unwrap()
+    }
+
+    #[test]
+    fn heightmaps_follow_edits() {
+        let mut c = Chunk::new(ChunkPos::new(0, 0), -64, 384, 0);
+        c.recalculate_light();
+        assert_eq!(c.height_at(HeightmapKind::WorldSurface, 3, 4), -64);
+        c.set_block(3, 10, 4, state("minecraft:stone"));
+        c.set_block(3, 20, 4, state("minecraft:oak_leaves"));
+        c.set_block(3, 30, 4, state("minecraft:short_grass"));
+        assert_eq!(c.height_at(HeightmapKind::WorldSurface, 3, 4), 31);
+        assert_eq!(c.height_at(HeightmapKind::MotionBlocking, 3, 4), 21);
+        assert_eq!(c.height_at(HeightmapKind::MotionBlockingNoLeaves, 3, 4), 11);
+        c.set_block(3, 20, 4, BlockState::AIR);
+        assert_eq!(c.height_at(HeightmapKind::MotionBlocking, 3, 4), 11);
+        c.set_block(3, 30, 4, BlockState::AIR);
+        c.set_block(3, 10, 4, BlockState::AIR);
+        assert_eq!(c.height_at(HeightmapKind::WorldSurface, 3, 4), -64);
+        assert_eq!(c.set_block(0, 320, 0, BlockState::AIR), None);
+        assert_eq!(c.set_block(0, -65, 0, BlockState::AIR), None);
+    }
+
+    #[test]
+    fn sky_light_columns() {
+        let mut c = Chunk::new(ChunkPos::new(0, 0), -64, 384, 0);
+        for x in 0..16 {
+            for z in 0..16 {
+                c.set_block(x, 0, z, state("minecraft:stone"));
+            }
+        }
+        c.recalculate_light();
+        assert_eq!(c.sky_light_at(5, 1, 5), 15);
+        assert_eq!(c.sky_light_at(5, 0, 5), 0);
+        assert_eq!(c.sky_light_at(5, -64, 5), 0);
+        // Uniform layers stay off the heap.
+        assert_eq!(c.sky_light()[0], LightLayer::Uniform(0));
+        assert_eq!(c.sky_light()[25], LightLayer::Uniform(15));
+        // Opening a hole lets the sky in for that column only.
+        c.set_block(5, 0, 5, state("minecraft:water"));
+        assert_eq!(c.sky_light_at(5, 0, 5), 14);
+        assert_eq!(c.sky_light_at(5, -10, 5), 14);
+        assert_eq!(c.sky_light_at(6, -10, 6), 0);
+    }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "morecore-world"
+description = "Chunks, paletted storage, heightmaps, light and world generators for MoreCore"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+morecore-types.workspace = true
+morecore-data.workspace = true
+morecore-protocol.workspace = true
+
+[dev-dependencies]
+morecore-nbt.workspace = true
+
+[lints]
+workspace = true

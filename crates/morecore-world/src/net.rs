@@ -1,0 +1,402 @@
+//! Chunk and light packet bodies for each protocol version.
+//!
+//! * 1.16.5: Update Light (18 sections, `trust edges`), then Chunk Data with a section bitmask, NBT
+//!   heightmaps, a 1024-entry biome array and only non-empty sections of the 0–255 range.
+//! * 1.21.4: Chunk Data and Update Light: NBT heightmaps, every section with block states and biomes,
+//!   data arrays with a length prefix, light data with bit sets.
+//! * 1.21.11 (1.21.5+): heightmaps as an `id → long array` list, data arrays without a length prefix.
+//!
+//! Block states and biomes are remapped from canonical ids to the version's ids on the fly.
+
+use morecore_data::packets::PlayS2C;
+use morecore_data::{SYNCED_REGISTRIES, VERSION_STATE_COUNT, remap};
+use morecore_protocol::codec::{Write, write_prefixed};
+use morecore_types::ProtocolVersion;
+
+use crate::chunk::{Chunk, HeightmapKind};
+use crate::light::LightLayer;
+use crate::palette::{PalettedContainer, View, longs_for, pack_with, packed_get};
+use crate::section::Section;
+
+/// Height of the world as 1.16.5 clients see it (sections 0–15).
+const LEGACY_SECTIONS: i32 = 16;
+
+static DARK: LightLayer = LightLayer::Uniform(0);
+static BRIGHT: LightLayer = LightLayer::Uniform(15);
+
+/// Bits needed to store ids below `count`.
+pub fn ceil_log2(count: u32) -> u32 {
+    u32::BITS - (count.max(2) - 1).leading_zeros()
+}
+
+/// Wire format of one kind of paletted container in one version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContainerFormat {
+    /// Narrowest indirect palette (narrower widths are read as this one by clients).
+    pub min_bits: u32,
+    /// Widest indirect palette; wider data uses global ids.
+    pub max_bits: u32,
+    /// Width of global (registry) ids.
+    pub global_bits: u32,
+    /// Single-value palettes exist (1.18+).
+    pub single: bool,
+    /// Data arrays carry a VarInt length (before 1.21.5).
+    pub length_prefix: bool,
+}
+
+impl ContainerFormat {
+    pub fn blocks(v: ProtocolVersion) -> Self {
+        Self {
+            min_bits: 4,
+            max_bits: 8,
+            global_bits: ceil_log2(VERSION_STATE_COUNT[v.index()]),
+            single: v.chunk_packet_has_light(),
+            length_prefix: v.paletted_length_prefix(),
+        }
+    }
+
+    /// Biome containers (1.18+ only).
+    pub fn biomes(v: ProtocolVersion) -> Self {
+        Self {
+            min_bits: 1,
+            max_bits: 3,
+            global_bits: ceil_log2(biome_count(v)),
+            single: true,
+            length_prefix: v.paletted_length_prefix(),
+        }
+    }
+}
+
+/// Number of biomes the client of `v` knows (size of the synced biome registry).
+fn biome_count(v: ProtocolVersion) -> u32 {
+    SYNCED_REGISTRIES[v.index()]
+        .iter()
+        .find(|r| r.id == "minecraft:worldgen/biome")
+        .map_or(morecore_data::BIOMES.len(), |r| r.entries.len()) as u32
+}
+
+fn write_longs(out: &mut Vec<u8>, data: &[u64], length_prefix: bool) {
+    if length_prefix {
+        out.write_varint(data.len() as i32);
+    }
+    out.reserve(data.len() * 8);
+    for &l in data {
+        out.extend_from_slice(&l.to_be_bytes());
+    }
+}
+
+fn write_packed(
+    out: &mut Vec<u8>,
+    entries: usize,
+    bits: u32,
+    values: impl Iterator<Item = u64>,
+    prefix: bool,
+) {
+    let longs = longs_for(entries, bits);
+    if prefix {
+        out.write_varint(longs as i32);
+    }
+    out.reserve(longs * 8);
+    pack_with(bits, values, |l| out.extend_from_slice(&l.to_be_bytes()));
+}
+
+/// Writes a paletted container: bits, palette, data.
+pub fn write_container<const N: usize>(
+    out: &mut Vec<u8>,
+    c: &PalettedContainer<N>,
+    map: impl Fn(u16) -> u16,
+    f: ContainerFormat,
+) {
+    match c.view() {
+        View::Single(v) if f.single => {
+            out.write_u8(0);
+            out.write_varint(i32::from(map(v)));
+            if f.length_prefix {
+                out.write_varint(0);
+            }
+        }
+        View::Single(v) => {
+            // No single-value palette: the narrowest indirect one with every index 0.
+            out.write_u8(f.min_bits as u8);
+            out.write_varint(1);
+            out.write_varint(i32::from(map(v)));
+            let longs = longs_for(N, f.min_bits);
+            if f.length_prefix {
+                out.write_varint(longs as i32);
+            }
+            out.resize(out.len() + longs * 8, 0);
+        }
+        View::Packed { bits, palette, data } => {
+            let wire = bits.max(f.min_bits);
+            if wire <= f.max_bits {
+                out.write_u8(wire as u8);
+                out.write_varint(palette.len() as i32);
+                for &p in palette {
+                    out.write_varint(i32::from(map(p)));
+                }
+                if wire == bits {
+                    write_longs(out, data, f.length_prefix);
+                } else {
+                    write_packed(
+                        out,
+                        N,
+                        wire,
+                        (0..N).map(|i| packed_get(data, bits, i)),
+                        f.length_prefix,
+                    );
+                }
+            } else {
+                out.write_u8(f.global_bits as u8);
+                let values = (0..N).map(|i| u64::from(map(palette[packed_get(data, bits, i) as usize])));
+                write_packed(out, N, f.global_bits, values, f.length_prefix);
+            }
+        }
+        View::Direct(values) => {
+            out.write_u8(f.global_bits as u8);
+            let values = values.iter().map(|&v| u64::from(map(v)));
+            write_packed(out, N, f.global_bits, values, f.length_prefix);
+        }
+    }
+}
+
+fn write_section(out: &mut Vec<u8>, s: &Section, v: ProtocolVersion, blocks: ContainerFormat) {
+    out.write_i16(s.non_air() as i16);
+    write_container(out, s.blocks(), |st| remap::block_state(v, st), blocks);
+    if v.chunk_packet_has_light() {
+        write_container(
+            out,
+            s.biomes(),
+            |b| remap::biome(v, b),
+            ContainerFormat::biomes(v),
+        );
+    }
+}
+
+/// Heightmap values packed for the client (`legacy`: 1.16.5 view, y 0–255).
+fn heightmap_longs(chunk: &Chunk, kind: HeightmapKind, legacy: bool) -> Vec<u64> {
+    let raw = chunk.heightmap(kind);
+    let height = if legacy {
+        LEGACY_SECTIONS as u32 * 16
+    } else {
+        chunk.height()
+    };
+    let bits = ceil_log2(height + 1);
+    let mut longs = Vec::with_capacity(longs_for(256, bits));
+    let values = raw.iter().map(|&h| {
+        if legacy {
+            // First free world y above the column's top block, clipped to the visible range.
+            (chunk.min_y() + i32::from(h)).clamp(0, height as i32) as u64
+        } else {
+            u64::from(h)
+        }
+    });
+    pack_with(bits, values, |l| longs.push(l));
+    longs
+}
+
+fn write_heightmaps(out: &mut Vec<u8>, chunk: &Chunk, v: ProtocolVersion) {
+    let legacy = !v.chunk_packet_has_light();
+    let kinds: &[HeightmapKind] = if legacy {
+        &[HeightmapKind::MotionBlocking, HeightmapKind::WorldSurface]
+    } else {
+        &[
+            HeightmapKind::WorldSurface,
+            HeightmapKind::MotionBlocking,
+            HeightmapKind::MotionBlockingNoLeaves,
+        ]
+    };
+    if v.heightmaps_as_nbt() {
+        out.write_u8(10);
+        if !v.uses_nameless_network_nbt() {
+            out.write_u16(0);
+        }
+        for &kind in kinds {
+            let longs = heightmap_longs(chunk, kind, legacy);
+            out.write_u8(12);
+            out.write_u16(kind.key().len() as u16);
+            out.write_bytes(kind.key().as_bytes());
+            out.write_i32(longs.len() as i32);
+            for l in longs {
+                out.write_i64(l as i64);
+            }
+        }
+        out.write_u8(0);
+    } else {
+        out.write_varint(kinds.len() as i32);
+        for &kind in kinds {
+            out.write_varint(kind.network_id());
+            let longs = heightmap_longs(chunk, kind, legacy);
+            out.write_varint(longs.len() as i32);
+            for l in longs {
+                out.write_i64(l as i64);
+            }
+        }
+    }
+}
+
+/// Light layer for section `sy` (block y = `sy * 16`); outside the chunk: dark below, `above` above.
+fn layer_at<'a>(layers: &'a [LightLayer], chunk: &Chunk, sy: i32, above: &'a LightLayer) -> &'a LightLayer {
+    let index = sy - (chunk.min_y() >> 4) + 1;
+    match usize::try_from(index) {
+        Ok(i) if i < layers.len() => &layers[i],
+        Ok(_) => above,
+        Err(_) => &DARK,
+    }
+}
+
+/// Java `BitSet.toLongArray()` form: VarInt count, longs, trailing zero longs dropped.
+fn write_bitset(out: &mut Vec<u8>, bits: &[bool]) {
+    let mut longs = vec![0u64; bits.len().div_ceil(64)];
+    for (i, &b) in bits.iter().enumerate() {
+        if b {
+            longs[i / 64] |= 1 << (i % 64);
+        }
+    }
+    while longs.last() == Some(&0) {
+        longs.pop();
+    }
+    out.write_varint(longs.len() as i32);
+    for l in longs {
+        out.write_i64(l as i64);
+    }
+}
+
+/// Light data of 1.18+ packets (all sections of the chunk plus one below and one above).
+fn write_light_data(out: &mut Vec<u8>, chunk: &Chunk) {
+    let (sky, block) = (chunk.sky_light(), chunk.block_light());
+    let sky_dark: Vec<bool> = sky.iter().map(LightLayer::is_dark).collect();
+    let block_dark: Vec<bool> = block.iter().map(LightLayer::is_dark).collect();
+    let lit = |dark: &[bool]| dark.iter().map(|d| !d).collect::<Vec<bool>>();
+    write_bitset(out, &lit(&sky_dark));
+    write_bitset(out, &lit(&block_dark));
+    write_bitset(out, &sky_dark);
+    write_bitset(out, &block_dark);
+    for (layers, dark) in [(sky, &sky_dark), (block, &block_dark)] {
+        out.write_varint(dark.iter().filter(|d| !**d).count() as i32);
+        for (l, d) in layers.iter().zip(dark) {
+            if !d {
+                out.write_varint(crate::light::LAYER_BYTES as i32);
+                l.write_bytes(out);
+            }
+        }
+    }
+}
+
+/// 1.16.5 Update Light body (sections −1…16).
+fn write_legacy_light(out: &mut Vec<u8>, chunk: &Chunk) {
+    let pos = chunk.pos();
+    out.write_varint(pos.x);
+    out.write_varint(pos.z);
+    out.write_bool(true); // trust edges
+    let sky: Vec<&LightLayer> = (-1..=LEGACY_SECTIONS)
+        .map(|sy| layer_at(chunk.sky_light(), chunk, sy, &BRIGHT))
+        .collect();
+    let block: Vec<&LightLayer> = (-1..=LEGACY_SECTIONS)
+        .map(|sy| layer_at(chunk.block_light(), chunk, sy, &DARK))
+        .collect();
+    let masks = |layers: &[&LightLayer]| {
+        let (mut lit, mut dark) = (0i32, 0i32);
+        for (i, l) in layers.iter().enumerate() {
+            if l.is_dark() {
+                dark |= 1 << i;
+            } else {
+                lit |= 1 << i;
+            }
+        }
+        (lit, dark)
+    };
+    let (sky_lit, sky_dark) = masks(&sky);
+    let (block_lit, block_dark) = masks(&block);
+    out.write_varint(sky_lit);
+    out.write_varint(block_lit);
+    out.write_varint(sky_dark);
+    out.write_varint(block_dark);
+    for (layers, lit) in [(&sky, sky_lit), (&block, block_lit)] {
+        for (i, l) in layers.iter().enumerate() {
+            if lit & (1 << i) != 0 {
+                out.write_varint(crate::light::LAYER_BYTES as i32);
+                l.write_bytes(out);
+            }
+        }
+    }
+}
+
+/// 1.16.5 Chunk Data body (full chunk, sections 0–15).
+fn write_legacy_chunk(out: &mut Vec<u8>, chunk: &Chunk) {
+    let v = ProtocolVersion::V1_16_5;
+    let pos = chunk.pos();
+    out.write_i32(pos.x);
+    out.write_i32(pos.z);
+    out.write_bool(true); // full chunk
+    let sections: Vec<Option<&Section>> = (0..LEGACY_SECTIONS).map(|sy| chunk.section_at(sy * 16)).collect();
+    let mask = sections
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.is_some_and(|s| !s.is_empty()))
+        .fold(0i32, |m, (i, _)| m | (1 << i));
+    out.write_varint(mask);
+    write_heightmaps(out, chunk, v);
+    out.write_varint(1024);
+    for qy in 0..64 {
+        for qz in 0..4 {
+            for qx in 0..4 {
+                let b = chunk.biome(qx * 4, qy * 4, qz * 4);
+                out.write_varint(i32::from(remap::biome(v, b)));
+            }
+        }
+    }
+    let format = ContainerFormat::blocks(v);
+    write_prefixed(out, |data| {
+        for (i, s) in sections.iter().enumerate() {
+            if let (true, Some(s)) = (mask & (1 << i) != 0, s) {
+                write_section(data, s, v, format);
+            }
+        }
+    });
+    out.write_varint(0); // block entities
+}
+
+/// 1.18+ Chunk Data and Update Light body.
+fn write_modern_chunk(out: &mut Vec<u8>, chunk: &Chunk, v: ProtocolVersion) {
+    let pos = chunk.pos();
+    out.write_i32(pos.x);
+    out.write_i32(pos.z);
+    write_heightmaps(out, chunk, v);
+    let format = ContainerFormat::blocks(v);
+    write_prefixed(out, |data| {
+        for s in chunk.sections() {
+            write_section(data, s, v, format);
+        }
+    });
+    out.write_varint(0); // block entities
+    write_light_data(out, chunk);
+}
+
+/// Packets that send `chunk` to a client of version `v`, in sending order.
+pub fn chunk_packets(chunk: &Chunk, v: ProtocolVersion) -> Vec<(PlayS2C, Vec<u8>)> {
+    if v.chunk_packet_has_light() {
+        let mut body = Vec::with_capacity(16 * 1024);
+        write_modern_chunk(&mut body, chunk, v);
+        vec![(PlayS2C::MapChunk, body)]
+    } else {
+        let mut light = Vec::with_capacity(8 * 1024);
+        write_legacy_light(&mut light, chunk);
+        let mut body = Vec::with_capacity(16 * 1024);
+        write_legacy_chunk(&mut body, chunk);
+        // Light first, as vanilla 1.16.5 does: the client applies it when the chunk arrives.
+        vec![(PlayS2C::UpdateLight, light), (PlayS2C::MapChunk, body)]
+    }
+}
+
+/// Update Light body for all sections of `chunk`.
+pub fn light_update(chunk: &Chunk, v: ProtocolVersion) -> (PlayS2C, Vec<u8>) {
+    let mut out = Vec::with_capacity(8 * 1024);
+    if v.chunk_packet_has_light() {
+        out.write_varint(chunk.pos().x);
+        out.write_varint(chunk.pos().z);
+        write_light_data(&mut out, chunk);
+    } else {
+        write_legacy_light(&mut out, chunk);
+    }
+    (PlayS2C::UpdateLight, out)
+}

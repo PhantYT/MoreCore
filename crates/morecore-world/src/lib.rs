@@ -1,0 +1,22 @@
+//! World storage for MoreCore: paletted sections, chunk columns with heightmaps and light, world
+//! generators, and per-version chunk packet encoding.
+//!
+//! All block states and biomes are canonical (1.21.11) ids; [`net`] remaps them for each client.
+
+pub mod chunk;
+pub mod flat;
+pub mod light;
+pub mod net;
+pub mod palette;
+pub mod section;
+pub mod state;
+
+pub use chunk::{Chunk, HeightmapKind};
+pub use flat::{FlatGenerator, FlatLayer, FlatSettings};
+pub use light::LightLayer;
+pub use palette::PalettedContainer;
+pub use section::Section;
+pub use state::StateInfo;
+
+#[cfg(test)]
+mod tests;

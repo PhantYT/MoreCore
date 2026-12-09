@@ -87,6 +87,23 @@ impl ProtocolVersion {
         !matches!(self, Self::V1_16_5)
     }
 
+    /// Whether paletted container data arrays in chunk packets carry a length prefix (dropped in
+    /// 1.21.5, protocol 770).
+    pub const fn paletted_length_prefix(self) -> bool {
+        self.protocol() < 770
+    }
+
+    /// Whether chunk packet heightmaps are an NBT compound (an `id → long array` list since 1.21.5).
+    pub const fn heightmaps_as_nbt(self) -> bool {
+        self.protocol() < 770
+    }
+
+    /// Whether chunk packets include light data and section biomes (1.18+); older versions use a
+    /// separate light packet and a per-column biome array.
+    pub const fn chunk_packet_has_light(self) -> bool {
+        self.protocol() >= 757
+    }
+
     /// Human readable list of supported versions, e.g. for disconnect messages.
     pub fn supported_list() -> String {
         Self::ALL.iter().map(|v| v.name()).collect::<Vec<_>>().join(", ")

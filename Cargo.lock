@@ -262,6 +262,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "morecore-world"
+version = "0.1.0"
+dependencies = [
+ "morecore-data",
+ "morecore-nbt",
+ "morecore-protocol",
+ "morecore-types",
+]
+
+[[package]]
 name = "num-bigint-dig"
 version = "0.8.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
