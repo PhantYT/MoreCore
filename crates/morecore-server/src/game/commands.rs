@@ -1,0 +1,499 @@
+//! Built-in commands (console and players) and the command tree sent to clients.
+//!
+//! Players only see and may run commands allowed by their operator level, like vanilla: a command
+//! above the level is reported as unknown.
+
+use morecore_protocol::packets::commands::{CommandTree, Parser, StringKind};
+use morecore_protocol::packets::play::{
+    GameEvent, PlayerAbilities, PlayerInfoUpdate, UpdateTime, game_event, player_info,
+};
+use morecore_text::{NamedColor, Text};
+use morecore_types::GameMode;
+
+use super::{Game, info_entry, join};
+
+/// Who runs a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Console,
+    /// Index into `Game::players`.
+    Player(usize),
+}
+
+struct Command {
+    names: &'static [&'static str],
+    level: u8,
+    usage: &'static str,
+}
+
+const COMMANDS: &[Command] = &[
+    Command {
+        names: &["help", "?"],
+        level: 0,
+        usage: "/help",
+    },
+    Command {
+        names: &["list"],
+        level: 0,
+        usage: "/list",
+    },
+    Command {
+        names: &["tps", "mspt"],
+        level: 0,
+        usage: "/tps",
+    },
+    Command {
+        names: &["me"],
+        level: 0,
+        usage: "/me <action>",
+    },
+    Command {
+        names: &["msg", "tell", "w"],
+        level: 0,
+        usage: "/msg <player> <message>",
+    },
+    Command {
+        names: &["gamemode"],
+        level: 2,
+        usage: "/gamemode <mode> [player]",
+    },
+    Command {
+        names: &["tp", "teleport"],
+        level: 2,
+        usage: "/tp <x> <y> <z> | /tp <player> [target]",
+    },
+    Command {
+        names: &["say"],
+        level: 2,
+        usage: "/say <message>",
+    },
+    Command {
+        names: &["time"],
+        level: 2,
+        usage: "/time set <day|noon|night|midnight|ticks> | /time add <ticks>",
+    },
+    Command {
+        names: &["kick"],
+        level: 3,
+        usage: "/kick <player> [reason]",
+    },
+    Command {
+        names: &["op"],
+        level: 3,
+        usage: "/op <player>",
+    },
+    Command {
+        names: &["deop"],
+        level: 3,
+        usage: "/deop <player>",
+    },
+    Command {
+        names: &["stop"],
+        level: 4,
+        usage: "/stop",
+    },
+];
+
+/// Command tree for a player with operator `level`.
+pub fn tree_for(level: u8) -> CommandTree {
+    let mut t = CommandTree::new();
+    let word = Parser::String(StringKind::Word);
+    let greedy = Parser::String(StringKind::Greedy);
+    for cmd in COMMANDS.iter().filter(|c| c.level <= level) {
+        for &name in cmd.names.iter().filter(|n| **n != "?") {
+            match cmd.names[0] {
+                "help" | "list" | "tps" | "stop" => {
+                    t.literal(0, name, true);
+                }
+                "me" | "say" => {
+                    let n = t.literal(0, name, false);
+                    t.argument(n, "message", greedy, true);
+                }
+                "msg" => {
+                    let n = t.literal(0, name, false);
+                    let target = t.argument(n, "targets", word, false);
+                    t.argument(target, "message", greedy, true);
+                }
+                "gamemode" => {
+                    let n = t.literal(0, name, false);
+                    for mode in ["survival", "creative", "adventure", "spectator"] {
+                        let m = t.literal(n, mode, true);
+                        t.argument(m, "target", word, true);
+                    }
+                }
+                "tp" => {
+                    let n = t.literal(0, name, false);
+                    t.argument(n, "location", Parser::Vec3, true);
+                    let target = t.argument(n, "destination", word, true);
+                    t.argument(target, "to", word, true);
+                }
+                "time" => {
+                    let n = t.literal(0, name, false);
+                    let set = t.literal(n, "set", false);
+                    t.argument(set, "time", word, true);
+                    let add = t.literal(n, "add", false);
+                    t.argument(
+                        add,
+                        "time",
+                        Parser::Integer {
+                            min: Some(0),
+                            max: None,
+                        },
+                        true,
+                    );
+                }
+                "kick" => {
+                    let n = t.literal(0, name, false);
+                    let target = t.argument(n, "targets", word, true);
+                    t.argument(target, "reason", greedy, true);
+                }
+                "op" | "deop" => {
+                    let n = t.literal(0, name, false);
+                    t.argument(n, "targets", word, true);
+                }
+                _ => {}
+            }
+        }
+    }
+    t
+}
+
+fn reply(g: &mut Game, src: Source, text: Text) {
+    match src {
+        Source::Console => tracing::info!("{}", text.to_plain()),
+        Source::Player(i) => g.send_message(i, text),
+    }
+}
+
+fn error(g: &mut Game, src: Source, text: Text) {
+    reply(g, src, text.color(NamedColor::Red));
+}
+
+fn tr(key: &str, args: Vec<Text>) -> Text {
+    Text::translatable(key, args)
+}
+
+fn source_name(g: &Game, src: Source) -> String {
+    match src {
+        Source::Console => "Server".into(),
+        Source::Player(i) => g.players[i].profile.name.clone(),
+    }
+}
+
+/// Runs a command line (without the leading `/`).
+pub fn run(g: &mut Game, src: Source, line: &str) {
+    let line = line.trim().trim_start_matches('/');
+    if line.is_empty() {
+        return;
+    }
+    let level = match src {
+        Source::Console => 4,
+        Source::Player(i) => g.players[i].op_level,
+    };
+    if let Source::Player(i) = src {
+        tracing::info!("{} issued server command: /{line}", g.players[i].profile.name);
+    }
+    let mut parts = line.splitn(2, ' ');
+    let label = parts.next().unwrap_or_default().to_ascii_lowercase();
+    let label = label.strip_prefix("minecraft:").unwrap_or(&label).to_owned();
+    let rest = parts.next().unwrap_or("").trim();
+    let args: Vec<&str> = rest.split_whitespace().collect();
+    let Some(cmd) = COMMANDS.iter().find(|c| c.names.contains(&label.as_str())) else {
+        error(g, src, tr("command.unknown.command", Vec::new()));
+        return;
+    };
+    if cmd.level > level {
+        error(g, src, tr("command.unknown.command", Vec::new()));
+        return;
+    }
+    match cmd.names[0] {
+        "help" => {
+            let lines: Vec<&str> = COMMANDS
+                .iter()
+                .filter(|c| c.level <= level)
+                .map(|c| c.usage)
+                .collect();
+            reply(g, src, Text::literal(lines.join("\n")));
+        }
+        "list" => {
+            let names: Vec<String> = g.players.iter().map(|p| p.profile.name.clone()).collect();
+            let text = tr(
+                "commands.list.players",
+                vec![
+                    Text::literal(names.len().to_string()),
+                    Text::literal(g.config.max_players.to_string()),
+                    Text::literal(names.join(", ")),
+                ],
+            );
+            reply(g, src, text);
+        }
+        "tps" => {
+            let (avg, max) = g.stats.mspt();
+            let text = format!(
+                "TPS: {:.1}, MSPT: {avg:.2} ms average, {max:.2} ms max (last minute); players: {}, chunks: {} ({} KiB)",
+                g.stats.tps(),
+                g.players.len(),
+                g.world.loaded_chunks(),
+                g.world.chunk_memory() / 1024
+            );
+            reply(g, src, Text::literal(text).color(NamedColor::Gold));
+        }
+        "me" if !rest.is_empty() => {
+            let text = tr(
+                "chat.type.emote",
+                vec![Text::literal(source_name(g, src)), Text::literal(rest)],
+            );
+            g.broadcast_message(text);
+        }
+        "say" if !rest.is_empty() => {
+            let text = tr(
+                "chat.type.announcement",
+                vec![Text::literal(source_name(g, src)), Text::literal(rest)],
+            );
+            g.broadcast_message(text);
+        }
+        "msg" if args.len() >= 2 => {
+            let Some(t) = g.find_player(args[0]) else {
+                error(g, src, tr("argument.entity.notfound.player", Vec::new()));
+                return;
+            };
+            let message = rest[args[0].len()..].trim();
+            let from = Text::literal(source_name(g, src));
+            let to = Text::literal(g.players[t].profile.name.clone());
+            let incoming = tr(
+                "commands.message.display.incoming",
+                vec![from, Text::literal(message)],
+            )
+            .color(NamedColor::Gray)
+            .italic(true);
+            g.send_message(t, incoming);
+            let outgoing = tr(
+                "commands.message.display.outgoing",
+                vec![to, Text::literal(message)],
+            )
+            .color(NamedColor::Gray)
+            .italic(true);
+            reply(g, src, outgoing);
+        }
+        "gamemode" if !args.is_empty() => {
+            let Some(mode) = GameMode::from_name(args[0]) else {
+                error(g, src, Text::literal(format!("Unknown game mode: {}", args[0])));
+                return;
+            };
+            let target = match (args.get(1), src) {
+                (Some(name), _) => g.find_player(name),
+                (None, Source::Player(i)) => Some(i),
+                (None, Source::Console) => None,
+            };
+            let Some(t) = target else {
+                error(g, src, tr("argument.entity.notfound.player", Vec::new()));
+                return;
+            };
+            set_game_mode(g, t, mode);
+            let mode_text = tr(&format!("gameMode.{}", mode.name()), Vec::new());
+            if src == Source::Player(t) {
+                reply(g, src, tr("commands.gamemode.success.self", vec![mode_text]));
+            } else {
+                let name = Text::literal(g.players[t].profile.name.clone());
+                reply(
+                    g,
+                    src,
+                    tr("commands.gamemode.success.other", vec![name, mode_text]),
+                );
+            }
+        }
+        "tp" => teleport_command(g, src, &args),
+        "time" if args.len() == 2 => {
+            let value = match args[1] {
+                "day" => Some(1000),
+                "noon" => Some(6000),
+                "night" => Some(13000),
+                "midnight" => Some(18000),
+                n => n.parse::<i64>().ok().filter(|n| *n >= 0),
+            };
+            let Some(value) = value else {
+                error(g, src, Text::literal(cmd.usage));
+                return;
+            };
+            match args[0] {
+                "set" => g.world.day_time = value,
+                "add" => g.world.day_time += value,
+                _ => {
+                    error(g, src, Text::literal(cmd.usage));
+                    return;
+                }
+            }
+            let packet = UpdateTime {
+                world_age: g.world.age,
+                time_of_day: g.world.day_time,
+                ticking: true,
+            };
+            g.broadcast(&packet);
+            let shown = g.world.day_time.rem_euclid(24000);
+            reply(
+                g,
+                src,
+                tr("commands.time.set", vec![Text::literal(shown.to_string())]),
+            );
+        }
+        "kick" if !args.is_empty() => {
+            let Some(t) = g.find_player(args[0]) else {
+                error(g, src, tr("argument.entity.notfound.player", Vec::new()));
+                return;
+            };
+            let reason_text = rest[args[0].len()..].trim();
+            let reason = if reason_text.is_empty() {
+                tr("multiplayer.disconnect.kicked", Vec::new())
+            } else {
+                Text::literal(reason_text)
+            };
+            let name = Text::literal(g.players[t].profile.name.clone());
+            let shown = reason.clone();
+            // Indices change when a player is removed: reply first if the target is the source.
+            reply(g, src, tr("commands.kick.success", vec![name, shown]));
+            g.kick(t, reason);
+        }
+        "op" | "deop" if args.len() == 1 => {
+            let Some(t) = g.find_player(args[0]) else {
+                error(g, src, tr("argument.player.unknown", Vec::new()));
+                return;
+            };
+            let level = (cmd.names[0] == "op").then_some(g.ops.default_level);
+            let (uuid, name) = (g.players[t].profile.uuid, g.players[t].profile.name.clone());
+            g.ops.set(uuid, &name, level);
+            let p = &mut g.players[t];
+            p.op_level = level.unwrap_or(0);
+            p.conn.send(&join::op_level_event(p.entity_id, p.op_level));
+            p.conn.send(&tree_for(p.op_level));
+            let key = if level.is_some() {
+                "commands.op.success"
+            } else {
+                "commands.deop.success"
+            };
+            reply(g, src, tr(key, vec![Text::literal(name)]));
+        }
+        "stop" => {
+            reply(g, src, tr("commands.stop.stopping", Vec::new()));
+            g.stopping = true;
+        }
+        _ => error(g, src, Text::literal(format!("Usage: {}", cmd.usage))),
+    }
+}
+
+fn set_game_mode(g: &mut Game, t: usize, mode: GameMode) {
+    let p = &mut g.players[t];
+    if p.game_mode == mode {
+        return;
+    }
+    p.game_mode = mode;
+    p.conn.send(&GameEvent {
+        event: game_event::CHANGE_GAME_MODE,
+        value: f32::from(mode.id()),
+    });
+    p.conn.send(&PlayerAbilities {
+        flags: p.ability_flags(),
+        flying_speed: 0.05,
+        walking_speed: 0.1,
+    });
+    let entry = info_entry(p);
+    g.broadcast(&PlayerInfoUpdate {
+        actions: player_info::UPDATE_GAME_MODE,
+        entries: vec![entry],
+    });
+}
+
+fn parse_coord(s: &str, current: f64) -> Option<f64> {
+    let (relative, num) = match s.strip_prefix('~') {
+        Some(rest) => (true, rest),
+        None => (false, s),
+    };
+    let value = if num.is_empty() {
+        0.0
+    } else {
+        num.parse::<f64>().ok()?
+    };
+    let value = if relative { current + value } else { value };
+    value.is_finite().then_some(value)
+}
+
+fn teleport_command(g: &mut Game, src: Source, args: &[&str]) {
+    let not_found = |g: &mut Game| error(g, src, tr("argument.entity.notfound.player", Vec::new()));
+    match args.len() {
+        3 => {
+            let Source::Player(i) = src else {
+                error(
+                    g,
+                    src,
+                    Text::literal("Only players can teleport themselves to coordinates"),
+                );
+                return;
+            };
+            let cur = g.players[i].pos;
+            let parsed: Option<Vec<f64>> = args.iter().zip(cur).map(|(a, c)| parse_coord(a, c)).collect();
+            let Some(pos) = parsed else {
+                error(g, src, Text::literal("Invalid coordinates"));
+                return;
+            };
+            let pos = [pos[0], pos[1], pos[2]];
+            let (yaw, pitch) = (g.players[i].yaw, g.players[i].pitch);
+            g.teleport(i, pos, yaw, pitch);
+            let name = Text::literal(g.players[i].profile.name.clone());
+            let coords: Vec<Text> = pos.iter().map(|c| Text::literal(format!("{c:.2}"))).collect();
+            let mut targs = vec![name];
+            targs.extend(coords);
+            reply(g, src, tr("commands.teleport.success.location.single", targs));
+        }
+        1 | 2 => {
+            let (who, to) = if args.len() == 1 {
+                let Source::Player(i) = src else {
+                    error(g, src, Text::literal("Usage: /tp <player> <target>"));
+                    return;
+                };
+                (Some(i), g.find_player(args[0]))
+            } else {
+                (g.find_player(args[0]), g.find_player(args[1]))
+            };
+            let (Some(who), Some(to)) = (who, to) else {
+                not_found(g);
+                return;
+            };
+            let (pos, yaw, pitch) = (g.players[to].pos, g.players[to].yaw, g.players[to].pitch);
+            g.teleport(who, pos, yaw, pitch);
+            let a = Text::literal(g.players[who].profile.name.clone());
+            let b = Text::literal(g.players[to].profile.name.clone());
+            reply(g, src, tr("commands.teleport.success.entity.single", vec![a, b]));
+        }
+        _ => error(
+            g,
+            src,
+            Text::literal("Usage: /tp <x> <y> <z> | /tp <player> [target]"),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use morecore_protocol::packets::encode;
+    use morecore_types::ProtocolVersion;
+
+    #[test]
+    fn trees_encode_for_every_version_and_level() {
+        for level in 0..=4 {
+            let tree = tree_for(level);
+            for v in ProtocolVersion::ALL {
+                assert!(encode(&tree, v).is_ok(), "level {level} {v}");
+            }
+        }
+        assert!(tree_for(4).nodes.len() > tree_for(0).nodes.len());
+    }
+
+    #[test]
+    fn coordinates() {
+        assert_eq!(parse_coord("~", 5.0), Some(5.0));
+        assert_eq!(parse_coord("~-2.5", 5.0), Some(2.5));
+        assert_eq!(parse_coord("10", 5.0), Some(10.0));
+        assert_eq!(parse_coord("abc", 5.0), None);
+        assert_eq!(parse_coord("NaN", 5.0), None);
+    }
+}

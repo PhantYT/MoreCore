@@ -1,0 +1,23 @@
+[package]
+name = "morecore"
+description = "MoreCore: a multithreaded Minecraft: Java Edition server for 1.16.5, 1.21.4 and 1.21.11"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "morecore"
+path = "src/main.rs"
+
+[dependencies]
+morecore-server.workspace = true
+morecore-text.workspace = true
+crossbeam-channel.workspace = true
+mimalloc.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

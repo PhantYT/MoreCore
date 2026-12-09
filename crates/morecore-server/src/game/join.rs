@@ -1,0 +1,110 @@
+//! The packets a player gets on entering the play state, per version.
+
+use morecore_data::TAGS_PACKET_BODY;
+use morecore_data::packets::PlayS2C;
+use morecore_protocol::packets::play::{
+    ChangeDifficulty, EntityEvent, GameEvent, JoinGame, PlayCustomPayload, PlayerAbilities, RawPlay,
+    SetCenterChunk, SetDefaultSpawnPosition, SetHeldItem, SyncPlayerPosition, UpdateTime, game_event,
+};
+use morecore_types::ProtocolVersion;
+
+use super::player::Player;
+use super::{Game, commands};
+use crate::net::configuration::brand_payload;
+
+/// Entity event that sets the client's operator level (24 + level).
+pub fn op_level_event(entity_id: i32, level: u8) -> EntityEvent {
+    EntityEvent {
+        entity_id,
+        event: 24 + level.min(4) as i8,
+    }
+}
+
+pub(super) fn send_join(g: &Game, p: &mut Player) {
+    let v = p.version;
+    let c = &g.config;
+    let world_names = [g.world.name];
+    p.conn.send(&JoinGame {
+        entity_id: p.entity_id,
+        hardcore: c.hardcore,
+        game_mode: p.game_mode,
+        previous_game_mode: None,
+        world_names: &world_names,
+        dimension_type: g.world.dimension_type,
+        world_name: g.world.name,
+        hashed_seed: 0,
+        max_players: c.max_players.min(i32::MAX as u32) as i32,
+        view_distance: i32::from(c.view_distance),
+        simulation_distance: i32::from(c.simulation_distance),
+        reduced_debug_info: false,
+        enable_respawn_screen: true,
+        do_limited_crafting: false,
+        is_debug: false,
+        is_flat: true,
+        death_location: None,
+        portal_cooldown: 0,
+        sea_level: 63,
+        enforces_secure_chat: false,
+    });
+    if v == ProtocolVersion::V1_16_5 {
+        // 1.21.x got the brand during configuration.
+        let brand = brand_payload();
+        p.conn.send(&PlayCustomPayload {
+            channel: "minecraft:brand",
+            data: &brand,
+        });
+    }
+    p.conn.send(&ChangeDifficulty {
+        difficulty: c.difficulty,
+        locked: false,
+    });
+    p.conn.send(&PlayerAbilities {
+        flags: p.ability_flags(),
+        flying_speed: 0.05,
+        walking_speed: 0.1,
+    });
+    p.conn.send(&SetHeldItem { slot: 0 });
+    if v == ProtocolVersion::V1_16_5 {
+        // 1.21.x got tags during configuration; 1.16.5 needs them for climbing, fluids and more.
+        p.conn.send(&RawPlay {
+            kind: PlayS2C::Tags,
+            body: TAGS_PACKET_BODY[v.index()],
+        });
+    }
+    p.conn.send(&op_level_event(p.entity_id, p.op_level));
+    p.conn.send(&commands::tree_for(p.op_level));
+
+    p.next_teleport_id = 1;
+    p.awaiting_teleport = Some((1, g.tick));
+    p.conn.send(&SyncPlayerPosition {
+        teleport_id: 1,
+        pos: p.pos,
+        velocity: [0.0; 3],
+        yaw: p.yaw,
+        pitch: p.pitch,
+        relative: 0,
+    });
+    let center = p.chunk();
+    p.conn.send(&SetCenterChunk {
+        x: center.x,
+        z: center.z,
+    });
+    p.conn.send(&UpdateTime {
+        world_age: g.world.age,
+        time_of_day: g.world.day_time,
+        ticking: true,
+    });
+    p.conn.send(&SetDefaultSpawnPosition {
+        dimension: g.world.name,
+        pos: g.world.spawn,
+        yaw: 0.0,
+        pitch: 0.0,
+    });
+    if v.has_configuration_state() {
+        // The loading screen waits for this and the chunk at the player's position.
+        p.conn.send(&GameEvent {
+            event: game_event::LEVEL_CHUNKS_LOAD_START,
+            value: 0.0,
+        });
+    }
+}

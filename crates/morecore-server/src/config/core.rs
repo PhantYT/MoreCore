@@ -1,0 +1,140 @@
+//! `morecore.toml`: settings beyond `server.properties`.
+
+use serde::Deserialize;
+
+/// Written when the file does not exist.
+pub const DEFAULT_FILE: &str = r#"# MoreCore settings. Vanilla settings live in server.properties.
+
+[network]
+# zlib level for compressed packets: 1 = least CPU ... 9 = least traffic.
+compression-level = 4
+# A client whose unsent data exceeds this is disconnected ("too slow").
+max-outbound-queue-mb = 32
+# Packets per second a client may send before it is kicked (0 = no limit).
+packet-limit-per-second = 500
+# Minimum time between logins from one IP address in milliseconds (0 = off). Not applied behind a
+# proxy, where every player comes from the proxy's address.
+connection-throttle-ms = 4000
+
+[proxy]
+# none | velocity | bungeecord
+#   velocity   - Velocity "modern" forwarding (recommended). Set player-info-forwarding-mode = "modern"
+#                in velocity.toml and put the same secret here or in velocity-secret-file.
+#   bungeecord - BungeeCord/Waterfall legacy forwarding (ip_forward: true). Use BungeeGuard tokens,
+#                otherwise anyone who can reach this port can log in as any player.
+mode = "none"
+velocity-secret = ""
+velocity-secret-file = "forwarding.secret"
+bungeeguard-tokens = []
+
+[chunks]
+# Chunks sent per tick to a 1.16.5 client (1.21.x clients pace the server themselves).
+legacy-sends-per-tick = 16
+
+[world]
+# Y of the first flat layer. Vanilla 1.18+ starts at the bottom of the world (-64); 0 keeps the
+# ground inside the 0..255 range that 1.16.5 clients can see.
+flat-base-y = 0
+# Flat layers from the bottom up: "block*count" separated by commas.
+flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block"
+flat-biome = "minecraft:plains"
+"#;
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct CoreFile {
+    pub network: NetworkSection,
+    pub proxy: ProxySection,
+    pub chunks: ChunksSection,
+    pub world: WorldSection,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct NetworkSection {
+    pub compression_level: i32,
+    pub max_outbound_queue_mb: u32,
+    pub packet_limit_per_second: u32,
+    pub connection_throttle_ms: u32,
+}
+
+impl Default for NetworkSection {
+    fn default() -> Self {
+        Self {
+            compression_level: 4,
+            max_outbound_queue_mb: 32,
+            packet_limit_per_second: 500,
+            connection_throttle_ms: 4000,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct ProxySection {
+    pub mode: String,
+    pub velocity_secret: String,
+    pub velocity_secret_file: String,
+    pub bungeeguard_tokens: Vec<String>,
+}
+
+impl Default for ProxySection {
+    fn default() -> Self {
+        Self {
+            mode: "none".into(),
+            velocity_secret: String::new(),
+            velocity_secret_file: "forwarding.secret".into(),
+            bungeeguard_tokens: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct ChunksSection {
+    pub legacy_sends_per_tick: u32,
+}
+
+impl Default for ChunksSection {
+    fn default() -> Self {
+        Self {
+            legacy_sends_per_tick: 16,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct WorldSection {
+    pub flat_base_y: i32,
+    pub flat_layers: String,
+    pub flat_biome: String,
+}
+
+impl Default for WorldSection {
+    fn default() -> Self {
+        Self {
+            flat_base_y: 0,
+            flat_layers: "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block".into(),
+            flat_biome: "minecraft:plains".into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_file_matches_defaults() {
+        let parsed: CoreFile = toml::from_str(DEFAULT_FILE).unwrap();
+        assert_eq!(parsed, CoreFile::default());
+    }
+
+    #[test]
+    fn partial_files_use_defaults() {
+        let parsed: CoreFile = toml::from_str("[proxy]\nmode = \"velocity\"\n").unwrap();
+        assert_eq!(parsed.proxy.mode, "velocity");
+        assert_eq!(parsed.network.compression_level, 4);
+    }
+}

@@ -1,0 +1,127 @@
+//! A player's game state, owned by the game thread.
+
+use std::net::IpAddr;
+
+use morecore_protocol::packets::ClientInformation;
+use morecore_protocol::packets::play::{MetaValue, Pose, entity_data};
+use morecore_text::Text;
+use morecore_types::{ChunkPos, GameMode, ProtocolVersion};
+use rustc_hash::FxHashSet;
+
+use super::PlayerId;
+use super::view::ChunkView;
+use crate::net::outbound::PlayerConn;
+use crate::profile::GameProfile;
+
+/// Position and rotation as last sent to viewers (entity movement is relative to it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SentPosition {
+    /// Position in 1/4096 blocks.
+    pub pos: [i64; 3],
+    pub yaw: u8,
+    pub pitch: u8,
+    pub head: u8,
+    pub on_ground: bool,
+}
+
+pub fn quantize(pos: [f64; 3]) -> [i64; 3] {
+    pos.map(|c| (c * 4096.0).round() as i64)
+}
+
+pub struct Player {
+    pub id: PlayerId,
+    pub entity_id: i32,
+    pub profile: GameProfile,
+    pub version: ProtocolVersion,
+    pub conn: PlayerConn,
+    pub address: IpAddr,
+    pub info: ClientInformation,
+    pub brand: Option<String>,
+    pub game_mode: GameMode,
+    pub op_level: u8,
+
+    pub pos: [f64; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub on_ground: bool,
+    pub sneaking: bool,
+    pub sprinting: bool,
+
+    /// Teleport waiting for the client's confirmation: (id, tick sent). Movement is ignored until
+    /// it is confirmed, like vanilla.
+    pub awaiting_teleport: Option<(i32, u64)>,
+    pub next_teleport_id: i32,
+
+    pub view: ChunkView,
+    /// Players that currently see this player.
+    pub viewers: FxHashSet<PlayerId>,
+    pub sent: SentPosition,
+    /// Metadata changed since it was last sent.
+    pub metadata_dirty: bool,
+    /// Arm swings to show this tick (true = off hand).
+    pub swings: Vec<bool>,
+    pub joined_tick: u64,
+    /// Set once the player is removed; later events for it are ignored.
+    pub removed: bool,
+}
+
+impl Player {
+    pub fn chunk(&self) -> ChunkPos {
+        ChunkPos::from_block_coords(self.pos[0], self.pos[2])
+    }
+
+    pub fn name(&self) -> &str {
+        &self.profile.name
+    }
+
+    pub fn display_name(&self) -> Text {
+        Text::literal(self.profile.name.clone())
+    }
+
+    /// View distance for this player: the client's wish, at least 2, at most the server's.
+    pub fn view_radius(&self, server: u8) -> i32 {
+        i32::from(self.info.view_distance).clamp(2, i32::from(server))
+    }
+
+    pub fn shared_flags(&self) -> u8 {
+        let mut f = 0;
+        if self.sneaking {
+            f |= entity_data::FLAG_CROUCHING;
+        }
+        if self.sprinting {
+            f |= entity_data::FLAG_SPRINTING;
+        }
+        f
+    }
+
+    pub fn pose(&self) -> Pose {
+        if self.sneaking {
+            Pose::Crouching
+        } else {
+            Pose::Standing
+        }
+    }
+
+    /// Metadata entries other players need for this player in `v`.
+    pub fn metadata(&self, v: ProtocolVersion) -> Vec<(u8, MetaValue)> {
+        vec![
+            (entity_data::SHARED_FLAGS, MetaValue::Byte(self.shared_flags())),
+            (entity_data::POSE, MetaValue::Pose(self.pose())),
+            (
+                entity_data::player_skin_parts(v),
+                MetaValue::Byte(self.info.skin_parts & 0x7F),
+            ),
+        ]
+    }
+
+    /// Player Abilities flags for the game mode.
+    pub fn ability_flags(&self) -> u8 {
+        match self.game_mode {
+            // invulnerable | may fly | instant build
+            GameMode::Creative => 0x01 | 0x04 | 0x08,
+            // invulnerable | flying | may fly
+            GameMode::Spectator => 0x01 | 0x02 | 0x04,
+            GameMode::Survival | GameMode::Adventure => 0,
+        }
+    }
+}

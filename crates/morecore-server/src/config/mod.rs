@@ -1,0 +1,312 @@
+//! Server configuration: `eula.txt`, `server.properties` and `morecore.toml` in the working
+//! directory, validated into [`ServerConfig`].
+
+pub mod core;
+pub mod properties;
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use morecore_data::BlockState;
+use morecore_types::GameMode;
+use morecore_world::{FlatLayer, FlatSettings};
+
+use self::core::{CoreFile, DEFAULT_FILE};
+use self::properties::Properties;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("you need to agree to the EULA in order to run the server: set eula=true in {0}")]
+    Eula(PathBuf),
+    #[error("cannot read or write {path}: {source}")]
+    Io { path: PathBuf, source: std::io::Error },
+    #[error("invalid {file}: {message}")]
+    Invalid { file: &'static str, message: String },
+}
+
+/// How player identities reach the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProxyMode {
+    /// Direct connections: Mojang authentication (online mode) or offline UUIDs.
+    None,
+    /// Velocity modern forwarding with the shared secret.
+    Velocity { secret: Vec<u8> },
+    /// BungeeCord legacy forwarding; with BungeeGuard tokens if any are configured.
+    BungeeCord { tokens: Vec<String> },
+}
+
+/// Validated settings used by the server.
+#[derive(Clone, Debug)]
+pub struct ServerConfig {
+    pub bind: SocketAddr,
+    pub motd: String,
+    pub max_players: u32,
+    pub online_mode: bool,
+    pub view_distance: u8,
+    pub simulation_distance: u8,
+    pub game_mode: GameMode,
+    pub hardcore: bool,
+    /// 0 peaceful … 3 hard.
+    pub difficulty: u8,
+    pub compression_threshold: Option<usize>,
+    pub compression_level: i32,
+    pub enable_status: bool,
+    pub hide_online_players: bool,
+    pub enforce_secure_profile: bool,
+    pub prevent_proxy_connections: bool,
+    pub accepts_transfers: bool,
+    pub level_type: String,
+    pub player_idle_timeout_minutes: u32,
+    /// Level given by `/op` (1..=4).
+    pub op_permission_level: u8,
+    pub proxy: ProxyMode,
+    pub max_outbound_queue: usize,
+    pub packet_limit_per_second: u32,
+    /// Minimum time between logins from one address; `None` behind a proxy or when disabled.
+    pub connection_throttle: Option<Duration>,
+    pub legacy_chunk_sends_per_tick: u32,
+    pub flat: FlatSettings,
+}
+
+fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> ConfigError + '_ {
+    move |source| ConfigError::Io {
+        path: path.to_owned(),
+        source,
+    }
+}
+
+impl ServerConfig {
+    /// Loads (and creates missing) configuration files in `dir`.
+    pub fn load(dir: &Path) -> Result<Self, ConfigError> {
+        check_eula(dir)?;
+
+        let props_path = dir.join("server.properties");
+        let mut props = match std::fs::read_to_string(&props_path) {
+            Ok(text) => Properties::parse(&text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Properties::default(),
+            Err(e) => return Err(io_err(&props_path)(e)),
+        };
+        if props.fill_defaults() {
+            std::fs::write(&props_path, props.to_file_string()).map_err(io_err(&props_path))?;
+        }
+
+        let core_path = dir.join("morecore.toml");
+        let core_text = match std::fs::read_to_string(&core_path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::write(&core_path, DEFAULT_FILE).map_err(io_err(&core_path))?;
+                DEFAULT_FILE.to_owned()
+            }
+            Err(e) => return Err(io_err(&core_path)(e)),
+        };
+        let core: CoreFile = toml::from_str(&core_text).map_err(|e| ConfigError::Invalid {
+            file: "morecore.toml",
+            message: e.to_string(),
+        })?;
+
+        Self::from_parts(dir, &props, &core)
+    }
+
+    pub fn from_parts(dir: &Path, props: &Properties, core: &CoreFile) -> Result<Self, ConfigError> {
+        let invalid = |message: String| ConfigError::Invalid {
+            file: "server.properties",
+            message,
+        };
+        let ip = props.string("server-ip");
+        let ip: IpAddr = if ip.trim().is_empty() {
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        } else {
+            ip.trim()
+                .parse()
+                .map_err(|_| invalid(format!("server-ip `{ip}` is not an IP address")))?
+        };
+        let port = u16::try_from(props.int("server-port"))
+            .map_err(|_| invalid("server-port must be 0..65535".into()))?;
+        let game_mode = GameMode::from_name(props.string("gamemode").trim()).unwrap_or(GameMode::Survival);
+        let difficulty = match props.string("difficulty").trim() {
+            "peaceful" | "0" => 0,
+            "easy" | "1" => 1,
+            "normal" | "2" => 2,
+            "hard" | "3" => 3,
+            other => return Err(invalid(format!("unknown difficulty `{other}`"))),
+        };
+        let threshold = props.int("network-compression-threshold");
+
+        let proxy = match core.proxy.mode.trim().to_ascii_lowercase().as_str() {
+            "none" | "" => ProxyMode::None,
+            "velocity" => {
+                let mut secret = core.proxy.velocity_secret.trim().to_owned();
+                if secret.is_empty() && !core.proxy.velocity_secret_file.is_empty() {
+                    let path = dir.join(&core.proxy.velocity_secret_file);
+                    secret = std::fs::read_to_string(&path)
+                        .map_err(io_err(&path))?
+                        .trim()
+                        .to_owned();
+                }
+                if secret.is_empty() {
+                    return Err(ConfigError::Invalid {
+                        file: "morecore.toml",
+                        message: "proxy.mode = \"velocity\" needs velocity-secret or velocity-secret-file"
+                            .into(),
+                    });
+                }
+                ProxyMode::Velocity {
+                    secret: secret.into_bytes(),
+                }
+            }
+            "bungeecord" | "bungee" | "waterfall" => ProxyMode::BungeeCord {
+                tokens: core
+                    .proxy
+                    .bungeeguard_tokens
+                    .iter()
+                    .filter(|t| !t.is_empty())
+                    .cloned()
+                    .collect(),
+            },
+            other => {
+                return Err(ConfigError::Invalid {
+                    file: "morecore.toml",
+                    message: format!("unknown proxy.mode `{other}` (none, velocity, bungeecord)"),
+                });
+            }
+        };
+
+        let connection_throttle = (proxy == ProxyMode::None && core.network.connection_throttle_ms > 0)
+            .then(|| Duration::from_millis(u64::from(core.network.connection_throttle_ms)));
+
+        Ok(Self {
+            bind: SocketAddr::new(ip, port),
+            motd: props.string("motd"),
+            max_players: props.int("max-players").clamp(0, i32::MAX as i64) as u32,
+            online_mode: props.bool("online-mode"),
+            view_distance: props.int("view-distance").clamp(2, 32) as u8,
+            simulation_distance: props.int("simulation-distance").clamp(2, 32) as u8,
+            game_mode,
+            hardcore: props.bool("hardcore"),
+            difficulty,
+            compression_threshold: usize::try_from(threshold).ok(),
+            compression_level: core.network.compression_level.clamp(1, 12),
+            enable_status: props.bool("enable-status"),
+            hide_online_players: props.bool("hide-online-players"),
+            enforce_secure_profile: props.bool("enforce-secure-profile"),
+            prevent_proxy_connections: props.bool("prevent-proxy-connections"),
+            accepts_transfers: props.bool("accepts-transfers"),
+            level_type: props.string("level-type"),
+            player_idle_timeout_minutes: props.int("player-idle-timeout").clamp(0, u32::MAX as i64) as u32,
+            op_permission_level: props.int("op-permission-level").clamp(1, 4) as u8,
+            proxy,
+            max_outbound_queue: core.network.max_outbound_queue_mb.max(1) as usize * 1024 * 1024,
+            packet_limit_per_second: core.network.packet_limit_per_second,
+            connection_throttle,
+            legacy_chunk_sends_per_tick: core.chunks.legacy_sends_per_tick.clamp(1, 1024),
+            flat: parse_flat(&core.world)?,
+        })
+    }
+}
+
+fn check_eula(dir: &Path) -> Result<(), ConfigError> {
+    let path = dir.join("eula.txt");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let props = Properties::parse(&text);
+            if props
+                .get("eula")
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+            {
+                Ok(())
+            } else {
+                Err(ConfigError::Eula(path))
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let text = "#By changing the setting below to TRUE you are indicating your agreement to our EULA \
+                        (https://aka.ms/MinecraftEULA).\neula=false\n";
+            std::fs::write(&path, text).map_err(io_err(&path))?;
+            Err(ConfigError::Eula(path))
+        }
+        Err(e) => Err(io_err(&path)(e)),
+    }
+}
+
+/// Parses `minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block` (vanilla preset layer syntax).
+fn parse_flat(world: &core::WorldSection) -> Result<FlatSettings, ConfigError> {
+    let invalid = |message: String| ConfigError::Invalid {
+        file: "morecore.toml",
+        message,
+    };
+    let mut layers = Vec::new();
+    for part in world
+        .flat_layers
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        let (count, name) = match part.split_once('*') {
+            Some((n, name)) => (
+                n.trim()
+                    .parse::<u32>()
+                    .map_err(|_| invalid(format!("bad layer `{part}`")))?,
+                name,
+            ),
+            None => (1, part),
+        };
+        let block = BlockState::parse(name.trim())
+            .ok_or_else(|| invalid(format!("unknown block in layer `{part}`")))?;
+        layers.push(FlatLayer { block, height: count });
+    }
+    let biome = morecore_data::biome_by_name(world.flat_biome.trim())
+        .ok_or_else(|| invalid(format!("unknown biome `{}`", world.flat_biome)))?;
+    Ok(FlatSettings {
+        layers,
+        biome,
+        base_y: world.flat_base_y,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_validate() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let core = CoreFile::default();
+        let c = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+        assert_eq!(c.bind.port(), 25565);
+        assert_eq!(c.view_distance, 10);
+        assert_eq!(c.difficulty, 1);
+        assert_eq!(c.compression_threshold, Some(256));
+        assert_eq!(c.proxy, ProxyMode::None);
+        assert_eq!(c.flat, FlatSettings::default());
+        assert!(!c.enforce_secure_profile);
+    }
+
+    #[test]
+    fn velocity_needs_a_secret() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        core.proxy.mode = "velocity".into();
+        core.proxy.velocity_secret_file = String::new();
+        assert!(ServerConfig::from_parts(Path::new("."), &props, &core).is_err());
+        core.proxy.velocity_secret = "s3cret".into();
+        let c = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+        assert_eq!(
+            c.proxy,
+            ProxyMode::Velocity {
+                secret: b"s3cret".to_vec()
+            }
+        );
+    }
+
+    #[test]
+    fn compression_can_be_disabled() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        props.set("network-compression-threshold", "-1");
+        let c = ServerConfig::from_parts(Path::new("."), &props, &CoreFile::default()).unwrap();
+        assert_eq!(c.compression_threshold, None);
+    }
+}

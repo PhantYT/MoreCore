@@ -1,0 +1,300 @@
+//! Player visibility and movement: who sees whom, and the spawn, move, rotation, metadata and
+//! animation packets for them. Each packet is encoded once per version for all viewers.
+
+use morecore_protocol::codec::angle_byte;
+use morecore_protocol::packets::play::{
+    EntityAnimation, MoveEntity, RemoveEntities, RotateHead, SetEntityData, SpawnEntity, SpawnKind,
+    TeleportEntity,
+};
+use morecore_types::ProtocolVersion;
+
+use super::broadcast::Frames;
+use super::player::{Player, SentPosition, quantize};
+use super::{Game, PlayerId};
+
+/// Vanilla tracking range for players is 32 chunks, limited by the viewer's view distance.
+const PLAYER_RANGE_CHUNKS: i32 = 32;
+/// Visibility is recomputed at least this often even if nothing changed.
+const VISIBILITY_INTERVAL: u64 = 10;
+
+pub(super) fn tick(g: &mut Game) {
+    if g.visibility_dirty || g.tick % VISIBILITY_INTERVAL == 0 {
+        g.visibility_dirty = false;
+        update_visibility(g);
+    }
+    broadcast_movement(g);
+    broadcast_metadata(g);
+    broadcast_animations(g);
+}
+
+fn range_blocks(viewer: &Player) -> f64 {
+    let chunks = (viewer.view.radius - 1).clamp(1, PLAYER_RANGE_CHUNKS);
+    f64::from(chunks * 16)
+}
+
+fn should_see(viewer: &Player, target: &Player) -> bool {
+    if viewer.id == target.id || !viewer.view.sent.contains(&target.chunk()) {
+        return false;
+    }
+    let (dx, dz) = (viewer.pos[0] - target.pos[0], viewer.pos[2] - target.pos[2]);
+    let r = range_blocks(viewer);
+    dx * dx + dz * dz <= r * r
+}
+
+fn canonical_player_type() -> Option<u16> {
+    morecore_data::entity_type_by_name("player")
+}
+
+fn unquantize(q: [i64; 3]) -> [f64; 3] {
+    q.map(|c| c as f64 / 4096.0)
+}
+
+fn angle_degrees(b: u8) -> f32 {
+    f32::from(b) * 360.0 / 256.0
+}
+
+fn sent_now(p: &Player) -> SentPosition {
+    let yaw = angle_byte(p.yaw);
+    SentPosition {
+        pos: quantize(p.pos),
+        yaw,
+        pitch: angle_byte(p.pitch),
+        head: yaw,
+        on_ground: p.on_ground,
+    }
+}
+
+/// Packets that show `target` to a viewer of version `v`. They use the position last sent to the
+/// other viewers, so the relative moves that follow apply to every viewer alike.
+fn spawn_packets(target: &Player, v: ProtocolVersion) -> Option<(SpawnEntity, SetEntityData, RotateHead)> {
+    let ty = morecore_data::remap::entity_type(v, canonical_player_type()?)?;
+    let s = target.sent;
+    let spawn = SpawnEntity {
+        entity_id: target.entity_id,
+        uuid: target.profile.uuid,
+        entity_type: i32::from(ty),
+        kind: SpawnKind::Player,
+        pos: unquantize(s.pos),
+        pitch: angle_degrees(s.pitch),
+        yaw: angle_degrees(s.yaw),
+        head_yaw: angle_degrees(s.head),
+        data: 0,
+        velocity: [0.0; 3],
+    };
+    let meta = SetEntityData {
+        entity_id: target.entity_id,
+        entries: target.metadata(v),
+    };
+    let head = RotateHead {
+        entity_id: target.entity_id,
+        head_yaw: angle_degrees(s.head),
+    };
+    Some((spawn, meta, head))
+}
+
+fn update_visibility(g: &mut Game) {
+    let n = g.players.len();
+    let mut changes: Vec<(usize, usize, bool)> = Vec::new();
+    for v in 0..n {
+        for t in 0..n {
+            if v == t {
+                continue;
+            }
+            let (viewer, target) = (&g.players[v], &g.players[t]);
+            let should = should_see(viewer, target);
+            if should != target.viewers.contains(&viewer.id) {
+                changes.push((v, t, should));
+            }
+        }
+    }
+    // A player nobody sees has no movement sent; start new viewers from where it is now.
+    for p in &mut g.players {
+        if p.viewers.is_empty() {
+            p.sent = sent_now(p);
+        }
+    }
+    for (v, t, show) in changes {
+        let viewer_id: PlayerId = g.players[v].id;
+        if show {
+            let version = g.players[v].version;
+            let Some((spawn, meta, head)) = spawn_packets(&g.players[t], version) else {
+                continue;
+            };
+            let conn = &mut g.players[v].conn;
+            conn.send(&spawn);
+            conn.send(&meta);
+            conn.send(&head);
+            g.players[t].viewers.insert(viewer_id);
+        } else {
+            let id = g.players[t].entity_id;
+            g.players[v].conn.send(&RemoveEntities { ids: vec![id] });
+            g.players[t].viewers.remove(&viewer_id);
+        }
+    }
+}
+
+fn viewer_indices(g: &Game, t: usize) -> Vec<usize> {
+    g.players[t]
+        .viewers
+        .iter()
+        .filter_map(|id| g.player_index(*id))
+        .collect()
+}
+
+fn send_to_viewers<P: morecore_protocol::packets::Clientbound>(g: &mut Game, viewers: &[usize], packet: &P) {
+    let mut frames = Frames::new(packet, g.encoder);
+    for &vi in viewers {
+        let p = &mut g.players[vi];
+        if let Some(f) = frames.get(p.version) {
+            p.conn.send_frame(f);
+        }
+    }
+}
+
+fn broadcast_movement(g: &mut Game) {
+    for t in 0..g.players.len() {
+        let p = &g.players[t];
+        if p.viewers.is_empty() {
+            continue;
+        }
+        let q = quantize(p.pos);
+        let (yaw, pitch) = (angle_byte(p.yaw), angle_byte(p.pitch));
+        let moved = q != p.sent.pos;
+        let rotated = (yaw, pitch) != (p.sent.yaw, p.sent.pitch);
+        let ground = p.on_ground != p.sent.on_ground;
+        let head = yaw != p.sent.head;
+        if !moved && !rotated && !ground && !head {
+            continue;
+        }
+        let delta = [q[0] - p.sent.pos[0], q[1] - p.sent.pos[1], q[2] - p.sent.pos[2]];
+        let small = delta.iter().all(|d| (-32768..=32767).contains(d));
+        let entity_id = p.entity_id;
+        let on_ground = p.on_ground;
+        let (yaw_deg, pitch_deg) = (angle_degrees(yaw), angle_degrees(pitch));
+        let viewers = viewer_indices(g, t);
+        if moved || rotated || ground {
+            if small {
+                let packet = MoveEntity {
+                    entity_id,
+                    delta: moved.then(|| delta.map(|d| d as i16)),
+                    rotation: rotated.then_some((yaw_deg, pitch_deg)),
+                    on_ground,
+                };
+                send_to_viewers(g, &viewers, &packet);
+            } else {
+                // The quantized position, so every client's base for later relative moves is exact.
+                let pos = unquantize(q);
+                let packet = TeleportEntity {
+                    entity_id,
+                    pos,
+                    velocity: [0.0; 3],
+                    yaw: yaw_deg,
+                    pitch: pitch_deg,
+                    on_ground,
+                };
+                send_to_viewers(g, &viewers, &packet);
+            }
+        }
+        if head {
+            send_to_viewers(
+                g,
+                &viewers,
+                &RotateHead {
+                    entity_id,
+                    head_yaw: yaw_deg,
+                },
+            );
+        }
+        g.players[t].sent = SentPosition {
+            pos: q,
+            yaw,
+            pitch,
+            head: yaw,
+            on_ground,
+        };
+    }
+}
+
+fn broadcast_metadata(g: &mut Game) {
+    for t in 0..g.players.len() {
+        if !g.players[t].metadata_dirty {
+            continue;
+        }
+        g.players[t].metadata_dirty = false;
+        let viewers = viewer_indices(g, t);
+        // Entries differ between versions (indices), so build per version.
+        let mut cache: [Option<std::sync::Arc<[u8]>>; ProtocolVersion::COUNT] = Default::default();
+        for vi in viewers {
+            let v = g.players[vi].version;
+            if cache[v.index()].is_none() {
+                let target = &g.players[t];
+                let packet = SetEntityData {
+                    entity_id: target.entity_id,
+                    entries: target.metadata(v),
+                };
+                if let Ok(body) = morecore_protocol::packets::encode(&packet, v) {
+                    cache[v.index()] = Some(std::sync::Arc::from(g.encoder.frame_to_vec(&body)));
+                }
+            }
+            if let Some(f) = &cache[v.index()] {
+                g.players[vi].conn.send_frame(f);
+            }
+        }
+    }
+}
+
+fn broadcast_animations(g: &mut Game) {
+    for t in 0..g.players.len() {
+        if g.players[t].swings.is_empty() {
+            continue;
+        }
+        let swings = std::mem::take(&mut g.players[t].swings);
+        let entity_id = g.players[t].entity_id;
+        let viewers = viewer_indices(g, t);
+        for offhand in swings {
+            let animation = if offhand { 3 } else { 0 };
+            send_to_viewers(g, &viewers, &EntityAnimation { entity_id, animation });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_type_exists_in_every_version() {
+        let ty = canonical_player_type().unwrap();
+        for v in ProtocolVersion::ALL {
+            assert!(morecore_data::remap::entity_type(v, ty).is_some(), "{v}");
+        }
+    }
+
+    #[test]
+    fn move_packets_are_small() {
+        let m = MoveEntity {
+            entity_id: 5,
+            delta: Some([1, 2, 3]),
+            rotation: Some((10.0, 5.0)),
+            on_ground: true,
+        };
+        for v in ProtocolVersion::ALL {
+            let len = morecore_protocol::packets::encode(&m, v).unwrap().len();
+            assert!(len <= 12, "{v}: {len}");
+        }
+    }
+
+    #[test]
+    fn angles_round_trip_exactly() {
+        for b in 0..=255u8 {
+            assert_eq!(angle_byte(angle_degrees(b)), b);
+        }
+    }
+
+    #[test]
+    fn positions_round_trip_exactly() {
+        for c in [0i64, 1, -1, 4095, -4097, 123_456_789, -98_765_432_100] {
+            assert_eq!(quantize(unquantize([c, c, c])), [c, c, c]);
+        }
+    }
+}

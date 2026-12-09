@@ -1,0 +1,212 @@
+//! Which chunks a player has, and the order and pace of sending more.
+//!
+//! * 1.21.x: chunk batches. The client reports how many chunks per tick it can take; the server
+//!   keeps a quota and a limit of unacknowledged batches (one until the first answer, then ten).
+//! * 1.16.5: no feedback from the client; a fixed number per tick while the connection's outbound
+//!   queue is small, so a slow client is never flooded.
+
+use morecore_types::ChunkPos;
+use rustc_hash::FxHashSet;
+
+/// Whether `pos` is inside a view of `radius` chunks around `center`, like vanilla 1.20.2+: the
+/// client renders the circle `(|dx|-1)² + (|dz|-1)² < r²`; the server also sends the ring of chunks
+/// around it (offset 2 instead of 1), because the outermost rendered chunks need their neighbours.
+pub fn in_view(center: ChunkPos, radius: i32, pos: ChunkPos) -> bool {
+    let dx = i64::from(((pos.x - center.x).abs() - 2).max(0));
+    let dz = i64::from(((pos.z - center.z).abs() - 2).max(0));
+    dx * dx + dz * dz < i64::from(radius) * i64::from(radius)
+}
+
+/// Unacknowledged batches allowed before the client answered the first one.
+const INITIAL_MAX_UNACKED: u32 = 1;
+const MAX_UNACKED: u32 = 10;
+/// Chunks per tick before the client says how many it can take.
+const INITIAL_CHUNKS_PER_TICK: f32 = 9.0;
+
+pub struct ChunkView {
+    pub center: ChunkPos,
+    pub radius: i32,
+    /// Chunks queued to the client (it has them or will receive them).
+    pub sent: FxHashSet<ChunkPos>,
+    /// Chunks to send, farthest first (`pop` gives the nearest).
+    pending: Vec<ChunkPos>,
+    desired_per_tick: f32,
+    batch_quota: f32,
+    unacked: u32,
+    max_unacked: u32,
+}
+
+/// Changes to apply after moving the view.
+pub struct ViewChange {
+    pub forget: Vec<ChunkPos>,
+}
+
+impl ChunkView {
+    pub fn new(center: ChunkPos, radius: i32) -> Self {
+        let mut v = Self {
+            center,
+            radius,
+            sent: FxHashSet::default(),
+            pending: Vec::new(),
+            desired_per_tick: INITIAL_CHUNKS_PER_TICK,
+            batch_quota: 0.0,
+            unacked: 0,
+            max_unacked: INITIAL_MAX_UNACKED,
+        };
+        v.refill();
+        v
+    }
+
+    fn refill(&mut self) {
+        let (c, r) = (self.center, self.radius);
+        self.pending.clear();
+        for x in c.x - r - 1..=c.x + r + 1 {
+            for z in c.z - r - 1..=c.z + r + 1 {
+                let p = ChunkPos::new(x, z);
+                if in_view(c, r, p) && !self.sent.contains(&p) {
+                    self.pending.push(p);
+                }
+            }
+        }
+        // Nearest last; ties broken by position so the order is deterministic.
+        self.pending.sort_unstable_by_key(|p| {
+            let (dx, dz) = (i64::from(p.x - c.x), i64::from(p.z - c.z));
+            (
+                std::cmp::Reverse(dx * dx + dz * dz),
+                std::cmp::Reverse((p.x, p.z)),
+            )
+        });
+    }
+
+    /// Moves the view; returns the chunks the client must forget.
+    pub fn update(&mut self, center: ChunkPos, radius: i32) -> ViewChange {
+        if center == self.center && radius == self.radius {
+            return ViewChange { forget: Vec::new() };
+        }
+        self.center = center;
+        self.radius = radius;
+        let mut forget: Vec<ChunkPos> = self
+            .sent
+            .iter()
+            .copied()
+            .filter(|p| !in_view(center, radius, *p))
+            .collect();
+        forget.sort_unstable();
+        for p in &forget {
+            self.sent.remove(p);
+        }
+        self.refill();
+        ViewChange { forget }
+    }
+
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Next chunks for a 1.21.x client, or nothing while the client is behind.
+    pub fn next_batch(&mut self) -> Vec<ChunkPos> {
+        if self.unacked >= self.max_unacked || self.pending.is_empty() {
+            return Vec::new();
+        }
+        let cap = self.desired_per_tick.max(1.0);
+        self.batch_quota = (self.batch_quota + self.desired_per_tick).min(cap);
+        if self.batch_quota < 1.0 {
+            return Vec::new();
+        }
+        let n = (self.batch_quota as usize).min(self.pending.len());
+        let batch = self.take(n);
+        if !batch.is_empty() {
+            self.unacked += 1;
+            self.batch_quota -= batch.len() as f32;
+        }
+        batch
+    }
+
+    /// The client acknowledged a batch and asks for `chunks_per_tick`.
+    pub fn batch_received(&mut self, chunks_per_tick: f32) {
+        self.unacked = self.unacked.saturating_sub(1);
+        self.desired_per_tick = if chunks_per_tick.is_nan() {
+            0.01
+        } else {
+            chunks_per_tick.clamp(0.01, 64.0)
+        };
+        if self.unacked == 0 {
+            self.batch_quota = 1.0;
+        }
+        self.max_unacked = MAX_UNACKED;
+    }
+
+    /// Next chunks for a 1.16.5 client: at most `max`.
+    pub fn next_legacy(&mut self, max: usize) -> Vec<ChunkPos> {
+        let n = max.min(self.pending.len());
+        self.take(n)
+    }
+
+    fn take(&mut self, n: usize) -> Vec<ChunkPos> {
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            if let Some(p) = self.pending.pop() {
+                self.sent.insert(p);
+                out.push(p);
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn view_shape() {
+        let c = ChunkPos::new(0, 0);
+        assert!(in_view(c, 2, ChunkPos::new(2, 2)));
+        assert!(in_view(c, 2, ChunkPos::new(3, 0)));
+        assert!(in_view(c, 2, ChunkPos::new(3, 3)));
+        assert!(!in_view(c, 2, ChunkPos::new(4, 0)));
+        assert!(!in_view(c, 2, ChunkPos::new(4, 3)));
+        // A view of 10 chunks: 11 along the axes, the corners cut off.
+        let n = (-12..=12).flat_map(|x| (-12..=12).map(move |z| (x, z)));
+        let count = n.filter(|&(x, z)| in_view(c, 10, ChunkPos::new(x, z))).count();
+        assert!(count > 21 * 21 && count < 23 * 23, "{count}");
+        assert!(in_view(c, 10, ChunkPos::new(11, 0)));
+        assert!(!in_view(c, 10, ChunkPos::new(12, 0)));
+        assert!(!in_view(c, 10, ChunkPos::new(11, 11)));
+        // Symmetric.
+        for x in -5..=5 {
+            for z in -5..=5 {
+                assert_eq!(
+                    in_view(c, 3, ChunkPos::new(x, z)),
+                    in_view(c, 3, ChunkPos::new(-x, -z))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sends_nearest_first_and_forgets_on_move() {
+        let mut v = ChunkView::new(ChunkPos::new(0, 0), 2);
+        let all = v.next_legacy(1000);
+        assert_eq!(all[0], ChunkPos::new(0, 0));
+        assert!(!v.has_pending());
+        let change = v.update(ChunkPos::new(10, 0), 2);
+        assert_eq!(change.forget.len(), all.len());
+        assert!(v.has_pending());
+        assert!(v.sent.is_empty());
+    }
+
+    #[test]
+    fn batching_follows_client_rate() {
+        let mut v = ChunkView::new(ChunkPos::new(0, 0), 8);
+        let first = v.next_batch();
+        assert_eq!(first.len(), 9);
+        // Only one batch in flight before the first acknowledgement.
+        assert!(v.next_batch().is_empty());
+        v.batch_received(2.5);
+        // Quota restarts at 1 and grows by the client's rate each tick (capped at that rate).
+        assert_eq!(v.next_batch().len(), 2);
+        v.batch_received(f32::NAN);
+        assert_eq!(v.desired_per_tick, 0.01);
+    }
+}

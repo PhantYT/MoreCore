@@ -1,0 +1,170 @@
+//! MoreCore server binary: loads the configuration from the working directory, starts the network
+//! runtime and runs the game loop on the main thread.
+
+use std::io::BufRead;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use morecore_server::config::{ConfigError, ProxyMode, ServerConfig};
+use morecore_server::game::ops::Ops;
+use morecore_server::game::{Game, GameEvent};
+use morecore_server::net::status::{StatusStatic, load_favicon};
+use morecore_server::net::{NetShared, listen};
+use tokio::sync::watch;
+
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+fn main() {
+    init_logging();
+    let started = Instant::now();
+    let dir = match std::env::current_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("cannot read the working directory: {e}");
+            std::process::exit(1);
+        }
+    };
+    tracing::info!(
+        "Starting MoreCore {} (1.16.5, 1.21.4, 1.21.11)",
+        env!("CARGO_PKG_VERSION")
+    );
+    let config = match ServerConfig::load(&dir) {
+        Ok(config) => Arc::new(config),
+        Err(e @ ConfigError::Eula(_)) => {
+            tracing::error!("{e}");
+            std::process::exit(1);
+        }
+        Err(e) => {
+            tracing::error!("Failed to load the configuration: {e}");
+            std::process::exit(1);
+        }
+    };
+    if let Err(e) = run(&dir, config, started) {
+        tracing::error!("{e}");
+        std::process::exit(1);
+    }
+}
+
+fn init_logging() {
+    use tracing_subscriber::EnvFilter;
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .init();
+}
+
+fn run(dir: &Path, config: Arc<ServerConfig>, started: Instant) -> Result<(), String> {
+    warn_about_settings(&config);
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let net_threads = (cores / 4).max(2);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(net_threads)
+        .thread_name("morecore-net")
+        .enable_all()
+        .build()
+        .map_err(|e| format!("cannot start the network runtime: {e}"))?;
+
+    let (events_tx, events_rx) = crossbeam_channel::unbounded::<GameEvent>();
+    let status_static = StatusStatic {
+        motd: morecore_text::legacy::parse(&config.motd),
+        max_players: config.max_players,
+        hide_online_players: config.hide_online_players,
+        favicon: load_favicon(dir),
+    };
+    let shared = Arc::new(NetShared::new(
+        Arc::clone(&config),
+        events_tx.clone(),
+        status_static,
+    )?);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let listener = runtime
+        .block_on(tokio::net::TcpListener::bind(config.bind))
+        .map_err(|e| format!("**** FAILED TO BIND TO PORT! {}: {e}", config.bind))?;
+    tracing::info!("Starting Minecraft server on {}", config.bind);
+    runtime.spawn(listen(listener, Arc::clone(&shared), shutdown_rx.clone()));
+    runtime.spawn(stop_on_signal(events_tx.clone()));
+    spawn_console(events_tx);
+
+    let ops = Ops::load(dir, config.op_permission_level);
+    let game = Game::new(Arc::clone(&config), shared, events_rx, shutdown_tx, ops);
+    tracing::info!(
+        "Done ({:.3}s)! For help, type \"help\"",
+        started.elapsed().as_secs_f64()
+    );
+    game.run();
+
+    // Give the writers a moment to deliver the disconnect messages.
+    runtime.shutdown_timeout(Duration::from_secs(3));
+    tracing::info!("Stopped");
+    Ok(())
+}
+
+fn warn_about_settings(config: &ServerConfig) {
+    match &config.proxy {
+        ProxyMode::None if !config.online_mode => {
+            tracing::warn!("**** SERVER IS RUNNING IN OFFLINE/INSECURE MODE!");
+            tracing::warn!("The server will make no attempt to authenticate usernames. Beware.");
+        }
+        ProxyMode::BungeeCord { tokens } if tokens.is_empty() => {
+            tracing::warn!(
+                "BungeeCord forwarding without BungeeGuard tokens: anyone who can reach this port"
+            );
+            tracing::warn!("can join as any player. Firewall the port or set proxy.bungeeguard-tokens.");
+        }
+        _ => {}
+    }
+}
+
+/// Reads console commands from stdin on its own thread (blocking IO stays off the game thread).
+fn spawn_console(events: crossbeam_channel::Sender<GameEvent>) {
+    let spawned = std::thread::Builder::new()
+        .name("morecore-console".into())
+        .spawn(move || {
+            let stdin = std::io::stdin();
+            for line in stdin.lock().lines() {
+                let Ok(line) = line else { break };
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let command = line.strip_prefix('/').unwrap_or(line).to_owned();
+                if events.send(GameEvent::Console(command)).is_err() {
+                    break;
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        tracing::warn!("cannot start the console reader: {e}");
+    }
+}
+
+async fn stop_on_signal(events: crossbeam_channel::Sender<GameEvent>) {
+    wait_for_signal().await;
+    tracing::info!("Received a stop signal");
+    let _ = events.send(GameEvent::Shutdown);
+}
+
+#[cfg(unix)]
+async fn wait_for_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+    match signal(SignalKind::terminate()) {
+        Ok(mut term) => {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+        }
+        Err(_) => {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+}
+
+#[cfg(not(unix))]
+async fn wait_for_signal() {
+    let _ = tokio::signal::ctrl_c().await;
+}

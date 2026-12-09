@@ -1,0 +1,344 @@
+//! The game's side of a connection: [`PlayerConn`] queues [`Outbound`] messages for the
+//! connection's writer task; [`ConnState`] holds the few values both sides share (atomics only).
+
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+
+use morecore_protocol::Write;
+use morecore_protocol::frame::FrameEncoder;
+use morecore_protocol::packets::{Clientbound, encode_into};
+use morecore_types::ProtocolVersion;
+use morecore_world::Chunk;
+use tokio::sync::{Notify, mpsc};
+
+/// Bytes charged to the outbound queue for a chunk before it is encoded (typical compressed size).
+pub const CHUNK_CHARGE: usize = 8 * 1024;
+
+/// A message for a connection's writer task.
+pub enum Outbound {
+    /// Unframed packet (VarInt id + body) for this connection's version; framed by the writer.
+    Packet(Vec<u8>),
+    /// Complete frame shared with other connections of the same version.
+    Frame(Arc<[u8]>),
+    /// Chunk column; encoded and compressed on a network thread, once per version.
+    Chunk(Arc<ChunkFrames>),
+    /// End of the game tick: write everything queued so far in one go.
+    Flush,
+    /// Write this packet (unframed), then close the connection.
+    Disconnect(Vec<u8>),
+}
+
+impl Outbound {
+    /// Bytes this message counts against the queue limit.
+    pub fn charge(&self) -> usize {
+        match self {
+            Self::Packet(p) | Self::Disconnect(p) => p.len(),
+            Self::Frame(f) => f.len(),
+            Self::Chunk(_) => CHUNK_CHARGE,
+            Self::Flush => 0,
+        }
+    }
+}
+
+/// A chunk snapshot and its frames, built at most once per protocol version.
+pub struct ChunkFrames {
+    chunk: Arc<Chunk>,
+    frames: [OnceLock<Box<[u8]>>; ProtocolVersion::COUNT],
+}
+
+impl ChunkFrames {
+    pub fn new(chunk: Arc<Chunk>) -> Self {
+        Self {
+            chunk,
+            frames: Default::default(),
+        }
+    }
+
+    pub fn chunk(&self) -> &Arc<Chunk> {
+        &self.chunk
+    }
+
+    /// The framed packets that send the chunk to a client of `version`.
+    pub fn frames(&self, version: ProtocolVersion, encoder: FrameEncoder) -> &[u8] {
+        self.frames[version.index()].get_or_init(|| {
+            let mut out = Vec::new();
+            let mut packet = Vec::new();
+            for (kind, body) in morecore_world::net::chunk_packets(&self.chunk, version) {
+                let Some(id) = kind.id(version) else { continue };
+                packet.clear();
+                packet.reserve(body.len() + 3);
+                packet.write_varint(id);
+                packet.extend_from_slice(&body);
+                encoder.frame(&packet, &mut out);
+            }
+            out.into_boxed_slice()
+        })
+    }
+}
+
+const NO_KEEPALIVE: i64 = i64::MIN;
+
+/// Values shared between the game and a connection's reader and writer tasks.
+pub struct ConnState {
+    started: Instant,
+    queued: AtomicUsize,
+    closed: AtomicBool,
+    reader_wake: Notify,
+    writer_wake: Notify,
+    /// Id of the unanswered keep-alive, or `NO_KEEPALIVE`.
+    keepalive_id: AtomicI64,
+    keepalive_sent_ms: AtomicI64,
+    /// Smoothed round-trip time in milliseconds.
+    latency_ms: AtomicU32,
+}
+
+impl Default for ConnState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ConnState {
+    pub fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            queued: AtomicUsize::new(0),
+            closed: AtomicBool::new(false),
+            reader_wake: Notify::new(),
+            writer_wake: Notify::new(),
+            keepalive_id: AtomicI64::new(NO_KEEPALIVE),
+            keepalive_sent_ms: AtomicI64::new(0),
+            latency_ms: AtomicU32::new(0),
+        }
+    }
+
+    fn now_ms(&self) -> i64 {
+        self.started.elapsed().as_millis() as i64
+    }
+
+    pub fn queued(&self) -> usize {
+        self.queued.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn charge(&self, bytes: usize) {
+        self.queued.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    pub(crate) fn release(&self, bytes: usize) {
+        self.queued.fetch_sub(bytes, Ordering::Relaxed);
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    /// Marks the connection closed and wakes both tasks so they stop.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        // `notify_one` keeps a permit if the task is not waiting right now.
+        self.reader_wake.notify_one();
+        self.writer_wake.notify_one();
+    }
+
+    pub(crate) async fn reader_closed(&self) {
+        if !self.is_closed() {
+            self.reader_wake.notified().await;
+        }
+    }
+
+    pub(crate) async fn writer_closed(&self) {
+        if !self.is_closed() {
+            self.writer_wake.notified().await;
+        }
+    }
+
+    pub fn latency_ms(&self) -> u32 {
+        self.latency_ms.load(Ordering::Relaxed)
+    }
+
+    /// Starts a keep-alive round; returns its id, or `None` while the previous one is unanswered.
+    pub(crate) fn begin_keepalive(&self) -> Option<i64> {
+        if self.keepalive_id.load(Ordering::Acquire) != NO_KEEPALIVE {
+            return None;
+        }
+        let now = self.now_ms();
+        self.keepalive_sent_ms.store(now, Ordering::Relaxed);
+        self.keepalive_id.store(now, Ordering::Release);
+        Some(now)
+    }
+
+    /// How long the current keep-alive has been unanswered.
+    pub(crate) fn keepalive_pending_ms(&self) -> Option<i64> {
+        (self.keepalive_id.load(Ordering::Acquire) != NO_KEEPALIVE)
+            .then(|| self.now_ms() - self.keepalive_sent_ms.load(Ordering::Relaxed))
+    }
+
+    /// A keep-alive answer arrived; unknown ids are ignored (the timeout handles dead clients).
+    pub(crate) fn answer_keepalive(&self, id: i64) {
+        if self
+            .keepalive_id
+            .compare_exchange(id, NO_KEEPALIVE, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+        {
+            let rtt =
+                (self.now_ms() - self.keepalive_sent_ms.load(Ordering::Relaxed)).clamp(0, 60_000) as u32;
+            let old = self.latency_ms.load(Ordering::Relaxed);
+            // Same smoothing as vanilla: three parts old, one part new.
+            let new = if old == 0 { rtt } else { (old * 3 + rtt) / 4 };
+            self.latency_ms.store(new, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The game's handle to a player's connection.
+pub struct PlayerConn {
+    tx: mpsc::UnboundedSender<Outbound>,
+    state: Arc<ConnState>,
+    version: ProtocolVersion,
+    limit: usize,
+    pending_flush: bool,
+    overloaded: bool,
+}
+
+impl PlayerConn {
+    pub fn new(
+        tx: mpsc::UnboundedSender<Outbound>,
+        state: Arc<ConnState>,
+        version: ProtocolVersion,
+        limit: usize,
+    ) -> Self {
+        Self {
+            tx,
+            state,
+            version,
+            limit,
+            pending_flush: false,
+            overloaded: false,
+        }
+    }
+
+    pub fn version(&self) -> ProtocolVersion {
+        self.version
+    }
+
+    pub fn state(&self) -> &Arc<ConnState> {
+        &self.state
+    }
+
+    fn push(&mut self, msg: Outbound) {
+        let charge = msg.charge();
+        self.state.charge(charge);
+        if self.tx.send(msg).is_err() {
+            // Writer gone: the reader reports the disconnect.
+            self.state.release(charge);
+            return;
+        }
+        self.pending_flush = true;
+        if self.state.queued() > self.limit {
+            self.overloaded = true;
+        }
+    }
+
+    /// Encodes and queues a packet. Packets the version cannot represent are skipped (callers
+    /// avoid them; this keeps a logic error from killing the connection).
+    pub fn send<P: Clientbound>(&mut self, packet: &P) {
+        let mut buf = Vec::with_capacity(32);
+        match encode_into(packet, self.version, &mut buf) {
+            Ok(()) => self.push(Outbound::Packet(buf)),
+            Err(e) => tracing::debug!("not sending {} to {}: {e}", P::NAME, self.version),
+        }
+    }
+
+    /// Queues an already encoded packet (VarInt id + body).
+    pub fn send_raw(&mut self, packet: Vec<u8>) {
+        self.push(Outbound::Packet(packet));
+    }
+
+    /// Queues a frame shared with other connections of this version.
+    pub fn send_frame(&mut self, frame: &Arc<[u8]>) {
+        self.push(Outbound::Frame(Arc::clone(frame)));
+    }
+
+    pub fn send_chunk(&mut self, chunk: &Arc<ChunkFrames>) {
+        self.push(Outbound::Chunk(Arc::clone(chunk)));
+    }
+
+    /// Ends the tick for this connection (one write for everything queued this tick).
+    pub fn flush(&mut self) {
+        if self.pending_flush {
+            self.pending_flush = false;
+            let _ = self.tx.send(Outbound::Flush);
+        }
+    }
+
+    /// Sends `packet` (already encoded) and closes the connection.
+    pub fn disconnect_with(&mut self, packet: Vec<u8>) {
+        let charge = packet.len();
+        self.state.charge(charge);
+        if self.tx.send(Outbound::Disconnect(packet)).is_err() {
+            self.state.release(charge);
+            self.state.close();
+        }
+    }
+
+    /// Whether the client stopped reading and too much data is queued.
+    pub fn overloaded(&self) -> bool {
+        self.overloaded
+    }
+
+    pub fn queued(&self) -> usize {
+        self.state.queued()
+    }
+
+    pub fn latency_ms(&self) -> u32 {
+        self.state.latency_ms()
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.state.is_closed() || self.tx.is_closed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keepalive_rounds() {
+        let s = ConnState::new();
+        let id = s.begin_keepalive().unwrap();
+        assert_eq!(s.begin_keepalive(), None);
+        assert!(s.keepalive_pending_ms().is_some());
+        s.answer_keepalive(id + 1);
+        assert!(s.keepalive_pending_ms().is_some());
+        s.answer_keepalive(id);
+        assert_eq!(s.keepalive_pending_ms(), None);
+        assert!(s.begin_keepalive().is_some());
+    }
+
+    #[test]
+    fn queue_accounting_and_overload() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let state = Arc::new(ConnState::new());
+        let mut conn = PlayerConn::new(tx, Arc::clone(&state), ProtocolVersion::V1_21_4, 100);
+        conn.send_raw(vec![0; 60]);
+        assert_eq!(conn.queued(), 60);
+        assert!(!conn.overloaded());
+        conn.send_raw(vec![0; 60]);
+        assert!(conn.overloaded());
+        conn.flush();
+        conn.flush();
+        let mut flushes = 0;
+        while let Ok(m) = rx.try_recv() {
+            state.release(m.charge());
+            flushes += usize::from(matches!(m, Outbound::Flush));
+        }
+        assert_eq!(flushes, 1);
+        assert_eq!(state.queued(), 0);
+        drop(rx);
+        conn.send_raw(vec![0; 10]);
+        assert_eq!(state.queued(), 0);
+        assert!(conn.is_closed());
+    }
+}

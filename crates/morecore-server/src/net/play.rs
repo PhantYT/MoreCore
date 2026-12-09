@@ -1,0 +1,263 @@
+//! Play state I/O: a reader task decodes packets for the game, a writer task frames, encrypts and
+//! writes what the game queued. Keep-alive and latency live here, so a slow tick never causes a
+//! false timeout (MT-18).
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use morecore_protocol::Reader;
+use morecore_protocol::frame::{FrameDecoder, FrameEncoder, StreamCipher};
+use morecore_protocol::packets::encode;
+use morecore_protocol::packets::play::{KeepAliveS2C, PlayDisconnect, PlayPacket};
+use morecore_text::Text;
+use morecore_types::ProtocolVersion;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::sync::mpsc;
+use tokio::time::MissedTickBehavior;
+
+use super::outbound::{ConnState, Outbound};
+use crate::game::{GameEvent, PlayerId};
+
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+/// A keep-alive unanswered this long ends the connection.
+const KEEPALIVE_TIMEOUT_MS: i64 = 30_000;
+/// The writer writes early once this much is buffered.
+const WRITE_THRESHOLD: usize = 64 * 1024;
+
+/// Token bucket for client packets (NET-7): `rate` per second with a burst of two seconds.
+struct RateLimit {
+    tokens: f64,
+    rate: f64,
+    last: Instant,
+}
+
+impl RateLimit {
+    fn new(per_second: u32) -> Option<Self> {
+        (per_second > 0).then(|| Self {
+            tokens: f64::from(per_second) * 2.0,
+            rate: f64::from(per_second),
+            last: Instant::now(),
+        })
+    }
+
+    fn allow(&mut self) -> bool {
+        let now = Instant::now();
+        let refill = now.duration_since(self.last).as_secs_f64() * self.rate;
+        self.last = now;
+        self.tokens = (self.tokens + refill).min(self.rate * 2.0);
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// How the reader ended.
+pub struct ReadEnd {
+    pub reason: String,
+    /// A disconnect packet was queued; the writer closes the connection after sending it.
+    pub kicked: bool,
+}
+
+fn ended(reason: impl Into<String>, kicked: bool) -> ReadEnd {
+    ReadEnd {
+        reason: reason.into(),
+        kicked,
+    }
+}
+
+/// Reads and decodes play packets until the connection ends.
+#[allow(clippy::too_many_arguments)]
+pub async fn read_loop(
+    mut rd: OwnedReadHalf,
+    mut decoder: FrameDecoder,
+    version: ProtocolVersion,
+    id: PlayerId,
+    game: &crossbeam_channel::Sender<GameEvent>,
+    state: &ConnState,
+    tx: &mpsc::UnboundedSender<Outbound>,
+    packet_limit: u32,
+) -> ReadEnd {
+    let mut limit = RateLimit::new(packet_limit);
+    let kick = |reason: Text| {
+        if let Ok(p) = encode(&PlayDisconnect { reason }, version) {
+            let _ = tx.send(Outbound::Disconnect(p));
+        }
+    };
+    loop {
+        loop {
+            let packet = match decoder.next_packet() {
+                Ok(Some(p)) => p,
+                Ok(None) => break,
+                Err(e) => {
+                    kick(Text::literal("Invalid packet"));
+                    return ended(format!("bad frame: {e}"), true);
+                }
+            };
+            if limit.as_mut().is_some_and(|l| !l.allow()) {
+                kick(Text::literal("Kicked for exceeding packet rate limit"));
+                return ended("packet rate limit exceeded", true);
+            }
+            let mut r = Reader::new(&packet);
+            let decoded = r
+                .varint()
+                .and_then(|pid| PlayPacket::decode(version, pid, &mut r));
+            match decoded {
+                Ok(PlayPacket::KeepAlive(k)) => state.answer_keepalive(k.id),
+                Ok(PlayPacket::Other(_)) => {}
+                Ok(p) => {
+                    if game.send(GameEvent::Packet(id, p)).is_err() {
+                        return ended("server stopping", false);
+                    }
+                }
+                Err(e) => {
+                    kick(Text::literal("Invalid packet"));
+                    return ended(format!("bad packet: {e}"), true);
+                }
+            }
+        }
+        tokio::select! {
+            read = rd.read_buf(decoder.read_buf(8192)) => match read {
+                Ok(0) => return ended("disconnected", false),
+                Ok(n) => decoder.commit(n),
+                Err(e) => return ended(format!("read error: {e}"), false),
+            },
+            () = state.reader_closed() => return ended("connection closed", false),
+        }
+    }
+}
+
+enum After {
+    Continue,
+    Write,
+    Close,
+}
+
+struct Writer {
+    buf: Vec<u8>,
+    charged: usize,
+    encoder: FrameEncoder,
+    version: ProtocolVersion,
+}
+
+impl Writer {
+    fn append(&mut self, msg: Outbound) -> After {
+        self.charged += msg.charge();
+        match msg {
+            Outbound::Packet(p) => self.encoder.frame(&p, &mut self.buf),
+            Outbound::Frame(f) => self.buf.extend_from_slice(&f),
+            Outbound::Chunk(c) => self.buf.extend_from_slice(c.frames(self.version, self.encoder)),
+            Outbound::Flush => return After::Write,
+            Outbound::Disconnect(p) => {
+                self.encoder.frame(&p, &mut self.buf);
+                return After::Close;
+            }
+        }
+        if self.buf.len() >= WRITE_THRESHOLD {
+            After::Write
+        } else {
+            After::Continue
+        }
+    }
+
+    async fn write(
+        &mut self,
+        wr: &mut OwnedWriteHalf,
+        cipher: &mut Option<StreamCipher>,
+        state: &ConnState,
+    ) -> std::io::Result<()> {
+        if !self.buf.is_empty() {
+            if let Some(c) = cipher {
+                c.apply(&mut self.buf);
+            }
+            wr.write_all(&self.buf).await?;
+            self.buf.clear();
+            // Keep a moderate buffer, release the rest after a burst of chunks.
+            if self.buf.capacity() > 4 * WRITE_THRESHOLD {
+                self.buf.shrink_to(WRITE_THRESHOLD);
+            }
+        }
+        state.release(std::mem::take(&mut self.charged));
+        Ok(())
+    }
+}
+
+/// Writes what the game queues; sends keep-alives. Ends when the game drops the connection, on a
+/// disconnect, on a write error or when the reader closes the connection.
+pub async fn write_loop(
+    mut wr: OwnedWriteHalf,
+    mut rx: mpsc::UnboundedReceiver<Outbound>,
+    encoder: FrameEncoder,
+    mut cipher: Option<StreamCipher>,
+    version: ProtocolVersion,
+    state: Arc<ConnState>,
+) {
+    let mut w = Writer {
+        buf: Vec::with_capacity(16 * 1024),
+        charged: 0,
+        encoder,
+        version,
+    };
+    let mut keepalive = tokio::time::interval_at(
+        tokio::time::Instant::now() + KEEPALIVE_INTERVAL,
+        KEEPALIVE_INTERVAL,
+    );
+    keepalive.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let result: std::io::Result<()> = async {
+        loop {
+            tokio::select! {
+                msg = rx.recv() => {
+                    let Some(msg) = msg else {
+                        w.write(&mut wr, &mut cipher, &state).await?;
+                        return Ok(());
+                    };
+                    let mut after = w.append(msg);
+                    while matches!(after, After::Continue) {
+                        match rx.try_recv() {
+                            Ok(m) => after = w.append(m),
+                            Err(_) => break,
+                        }
+                    }
+                    match after {
+                        After::Continue => {}
+                        After::Write => w.write(&mut wr, &mut cipher, &state).await?,
+                        After::Close => {
+                            w.write(&mut wr, &mut cipher, &state).await?;
+                            let _ = wr.shutdown().await;
+                            return Ok(());
+                        }
+                    }
+                }
+                _ = keepalive.tick() => {
+                    if state.keepalive_pending_ms().is_some_and(|ms| ms >= KEEPALIVE_TIMEOUT_MS) {
+                        if let Ok(p) = encode(&PlayDisconnect { reason: Text::translatable("disconnect.timeout", Vec::new()) }, version) {
+                            w.append(Outbound::Disconnect(p));
+                        }
+                        w.write(&mut wr, &mut cipher, &state).await?;
+                        let _ = wr.shutdown().await;
+                        return Ok(());
+                    }
+                    if let Some(p) = state.begin_keepalive().and_then(|id| encode(&KeepAliveS2C { id }, version).ok()) {
+                        w.append(Outbound::Packet(p));
+                        w.write(&mut wr, &mut cipher, &state).await?;
+                    }
+                }
+                () = state.writer_closed() => return Ok(()),
+            }
+        }
+    }
+    .await;
+    if let Err(e) = result {
+        tracing::debug!("write error: {e}");
+    }
+    // Messages still queued were charged; nothing reads them any more.
+    rx.close();
+    while let Ok(m) = rx.try_recv() {
+        state.release(m.charge());
+    }
+    state.release(w.charged);
+    state.close();
+}

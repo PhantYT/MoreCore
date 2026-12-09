@@ -1,0 +1,337 @@
+//! Network layer on Tokio (`net-*` threads): accepting connections, status, login, the 1.21
+//! configuration state, and the play-state reader and writer tasks of every player.
+
+pub mod configuration;
+pub mod conn;
+pub mod login;
+pub mod outbound;
+pub mod play;
+pub mod status;
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use arc_swap::ArcSwap;
+use morecore_protocol::Reader;
+use morecore_protocol::crypto::ServerKey;
+use morecore_protocol::frame::FrameEncoder;
+use morecore_protocol::packets::ClientInformation;
+use morecore_protocol::packets::handshake::{Handshake, Intent};
+use morecore_protocol::packets::status::{PongResponse, StatusPacket, StatusResponse};
+use morecore_text::Text;
+use morecore_types::ProtocolVersion;
+use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, watch};
+
+use self::configuration::ConfigFrames;
+use self::conn::{Conn, ConnError};
+use self::outbound::{ConnState, PlayerConn};
+use self::status::{StatusInfo, StatusStatic};
+use crate::auth::mojang::{SESSION_SERVER, SessionServer};
+use crate::config::{ProxyMode, ServerConfig};
+use crate::game::{GameEvent, JoinRequest, PlayerId};
+
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Everything connection tasks share.
+pub struct NetShared {
+    pub config: Arc<ServerConfig>,
+    /// RSA key for online mode without a proxy.
+    pub key: Option<ServerKey>,
+    pub sessions: Option<SessionServer>,
+    pub game: crossbeam_channel::Sender<GameEvent>,
+    /// Player count and sample, published by the game.
+    pub status: ArcSwap<StatusInfo>,
+    pub status_static: StatusStatic,
+    config_frames: ConfigFrames,
+    next_player: AtomicU64,
+    throttle: Mutex<HashMap<IpAddr, Instant>>,
+}
+
+impl NetShared {
+    pub fn new(
+        config: Arc<ServerConfig>,
+        game: crossbeam_channel::Sender<GameEvent>,
+        status_static: StatusStatic,
+    ) -> Result<Self, String> {
+        let direct_online = config.online_mode && config.proxy == ProxyMode::None;
+        let key = if direct_online {
+            Some(ServerKey::generate().map_err(|e| format!("cannot generate the server key: {e}"))?)
+        } else {
+            None
+        };
+        let sessions = if direct_online {
+            Some(SessionServer::new(SESSION_SERVER).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        Ok(Self {
+            config,
+            key,
+            sessions,
+            game,
+            status: ArcSwap::from_pointee(StatusInfo::default()),
+            status_static,
+            config_frames: ConfigFrames::default(),
+            next_player: AtomicU64::new(1),
+            throttle: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Whether `ip` logged in too recently (connection throttle).
+    fn throttled(&self, ip: IpAddr) -> bool {
+        let Some(window) = self.config.connection_throttle else {
+            return false;
+        };
+        let now = Instant::now();
+        let Ok(mut map) = self.throttle.lock() else {
+            return false;
+        };
+        if map.len() > 4096 {
+            map.retain(|_, t| now.duration_since(*t) < window);
+        }
+        match map.insert(ip, now) {
+            Some(prev) => now.duration_since(prev) < window,
+            None => false,
+        }
+    }
+}
+
+/// Accepts connections until `shutdown` becomes true.
+pub async fn listen(listener: TcpListener, shared: Arc<NetShared>, mut shutdown: watch::Receiver<bool>) {
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((stream, addr)) => {
+                    tokio::spawn(handle(stream, addr, Arc::clone(&shared)));
+                }
+                Err(e) => {
+                    // Usually out of file descriptors: back off instead of spinning.
+                    tracing::warn!("accept failed: {e}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            },
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+async fn handle(stream: TcpStream, addr: SocketAddr, shared: Arc<NetShared>) {
+    let _ = stream.set_nodelay(true);
+    match tokio::time::timeout(HANDSHAKE_TIMEOUT, legacy_ping(&stream, &shared)).await {
+        Ok(Ok(true)) | Err(_) => return,
+        Ok(Err(_)) => return,
+        Ok(Ok(false)) => {}
+    }
+    let mut conn = Conn::new(stream, addr, shared.config.compression_level);
+    let handshake = match read_handshake(&mut conn).await {
+        Ok(h) => h,
+        Err(e) => {
+            tracing::debug!("{addr}: handshake failed: {e}");
+            return;
+        }
+    };
+    match handshake.intent {
+        Intent::Status => {
+            if let Err(e) = status(&mut conn, &handshake, &shared).await {
+                tracing::debug!("{addr}: status: {e}");
+            }
+        }
+        Intent::Login | Intent::Transfer => login_and_play(conn, handshake, shared).await,
+    }
+}
+
+/// Answers a pre-1.7 server list ping; returns whether the connection was one.
+async fn legacy_ping(stream: &TcpStream, shared: &NetShared) -> std::io::Result<bool> {
+    let mut first = [0u8; 3];
+    let mut n = stream.peek(&mut first).await?;
+    if n == 0 || first[0] != 0xFE {
+        return Ok(false);
+    }
+    if n < 3 {
+        // Old clients send everything at once; give a split packet a moment to arrive.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        n = stream.peek(&mut first).await?;
+    }
+    let Some(kind) = status::detect_legacy(&first[..n]) else {
+        return Ok(false);
+    };
+    let response = status::legacy_response(kind, &shared.status_static, &shared.status.load());
+    // The stream is borrowed; write through a duplicate handle is not possible, so use try_write.
+    let mut written = 0;
+    while written < response.len() {
+        stream.writable().await?;
+        match stream.try_write(&response[written..]) {
+            Ok(k) => written += k,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
+}
+
+async fn read_handshake(conn: &mut Conn) -> Result<Handshake, ConnError> {
+    let packet = conn.read_packet(HANDSHAKE_TIMEOUT).await?;
+    let mut r = Reader::new(&packet);
+    if r.varint()? != 0 {
+        return Err(ConnError::Protocol("expected a handshake".into()));
+    }
+    let h = Handshake::decode(&mut r)?;
+    r.finish()?;
+    Ok(h)
+}
+
+async fn status(conn: &mut Conn, handshake: &Handshake, shared: &NetShared) -> Result<(), ConnError> {
+    if !shared.config.enable_status {
+        return Ok(());
+    }
+    // Status packets are the same in every version; encode with the newest table.
+    let v = ProtocolVersion::LATEST;
+    for _ in 0..2 {
+        let packet = conn.read_packet(HANDSHAKE_TIMEOUT).await?;
+        let mut r = Reader::new(&packet);
+        let id = r.varint()?;
+        match StatusPacket::decode(id, &mut r)? {
+            StatusPacket::Request => {
+                let json =
+                    status::status_json(handshake.protocol, &shared.status_static, &shared.status.load());
+                conn.send(&StatusResponse { json }, v).await?;
+            }
+            StatusPacket::Ping(p) => {
+                conn.send(&PongResponse { payload: p.payload }, v).await?;
+                break;
+            }
+        }
+    }
+    let _ = conn.stream.shutdown().await;
+    Ok(())
+}
+
+fn default_client_information() -> ClientInformation {
+    ClientInformation {
+        locale: "en_us".into(),
+        view_distance: 10,
+        chat_mode: 0,
+        chat_colors: true,
+        skin_parts: 0x7F,
+        main_hand: 1,
+        text_filtering: false,
+        allow_server_listing: true,
+        particle_status: 0,
+    }
+}
+
+async fn login_and_play(mut conn: Conn, handshake: Handshake, shared: Arc<NetShared>) {
+    let addr = conn.addr;
+    let Some(version) = ProtocolVersion::from_protocol(handshake.protocol) else {
+        // VER-2: unsupported clients get a readable message (the login disconnect is JSON text with
+        // packet id 0 in every version).
+        let reason = Text::literal(format!(
+            "Unsupported Minecraft version. This server supports {}.",
+            ProtocolVersion::supported_list()
+        ));
+        conn.close_with(&login::disconnect_packet(reason), ProtocolVersion::LATEST)
+            .await;
+        return;
+    };
+    if handshake.intent == Intent::Transfer && !shared.config.accepts_transfers {
+        let reason = Text::translatable("multiplayer.disconnect.transfers_disabled", Vec::new());
+        conn.close_with(&login::disconnect_packet(reason), version).await;
+        return;
+    }
+    if shared.throttled(addr.ip()) {
+        let reason = Text::literal("Connection throttled! Please wait before reconnecting.");
+        conn.close_with(&login::disconnect_packet(reason), version).await;
+        return;
+    }
+
+    let logged_in = match login::login(&mut conn, &handshake, version, &shared).await {
+        Ok(l) => l,
+        Err(login::Rejected(reason)) => {
+            tracing::info!("{addr} ({version}) was refused: {}", reason.to_plain());
+            conn.close_with(&login::disconnect_packet(reason), version).await;
+            return;
+        }
+    };
+    let name = logged_in.profile.name.clone();
+    let mut info = None;
+    let mut brand = None;
+    if version.has_configuration_state() {
+        match configuration::configure(&mut conn, version, &shared.config_frames).await {
+            Ok(c) => {
+                info = c.info;
+                brand = c.brand;
+            }
+            Err(e) => {
+                tracing::info!("{name} ({addr}) left during configuration: {e}");
+                return;
+            }
+        }
+    }
+    tracing::info!(
+        "{name} [{}] logged in from {} with {version}{}",
+        crate::profile::uuid_string(logged_in.profile.uuid),
+        logged_in.address,
+        brand.as_deref().map(|b| format!(" ({b})")).unwrap_or_default()
+    );
+
+    let id: PlayerId = shared.next_player.fetch_add(1, Ordering::Relaxed);
+    let (stream, decoder, encoder, cipher) = conn.into_parts();
+    let (rd, wr) = stream.into_split();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let state = Arc::new(ConnState::new());
+    let join = JoinRequest {
+        id,
+        profile: logged_in.profile,
+        version,
+        address: logged_in.address,
+        conn: PlayerConn::new(
+            tx.clone(),
+            Arc::clone(&state),
+            version,
+            shared.config.max_outbound_queue,
+        ),
+        info: info.unwrap_or_else(default_client_information),
+        brand,
+    };
+    if shared.game.send(GameEvent::Join(Box::new(join))).is_err() {
+        return;
+    }
+    tokio::spawn(play::write_loop(
+        wr,
+        rx,
+        encoder,
+        cipher,
+        version,
+        Arc::clone(&state),
+    ));
+    let end = play::read_loop(
+        rd,
+        decoder,
+        version,
+        id,
+        &shared.game,
+        &state,
+        &tx,
+        shared.config.packet_limit_per_second,
+    )
+    .await;
+    drop(tx);
+    if !end.kicked {
+        state.close();
+    }
+    let _ = shared.game.send(GameEvent::Left(id, end.reason));
+}
+
+/// Frame encoder for the play state with the server's compression settings.
+pub fn play_encoder(config: &ServerConfig) -> FrameEncoder {
+    FrameEncoder::new(config.compression_threshold, config.compression_level)
+}
