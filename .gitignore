@@ -1,0 +1,11 @@
+/target
+**/*.rs.bk
+# runtime files created when the server is started from the repository root
+/run/
+/world*/
+/logs/
+server.properties
+morecore.toml
+eula.txt
+*.secret
+node_modules/

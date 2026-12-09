@@ -1,0 +1,13 @@
+[package]
+name = "morecore-types"
+description = "Basic shared types: protocol versions, identifiers, positions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[lints]
+workspace = true
