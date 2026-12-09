@@ -76,6 +76,17 @@ impl ProtocolVersion {
         !matches!(self, Self::V1_16_5)
     }
 
+    /// Whether text components use `click_event`/`hover_event` with inline fields (1.21.5+) instead of
+    /// `clickEvent`/`hoverEvent` with `value`/`contents`.
+    pub const fn snake_case_text_events(self) -> bool {
+        matches!(self, Self::V1_21_11)
+    }
+
+    /// Whether text components support `shadow_color` (1.21.4+).
+    pub const fn text_shadow_color(self) -> bool {
+        !matches!(self, Self::V1_16_5)
+    }
+
     /// Human readable list of supported versions, e.g. for disconnect messages.
     pub fn supported_list() -> String {
         Self::ALL.iter().map(|v| v.name()).collect::<Vec<_>>().join(", ")

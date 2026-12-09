@@ -32,6 +32,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "morecore-text"
+version = "0.1.0"
+dependencies = [
+ "morecore-nbt",
+ "morecore-types",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "morecore-types"
 version = "0.1.0"
 dependencies = [
