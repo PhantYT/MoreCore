@@ -1,0 +1,18 @@
+[package]
+name = "morecore-data"
+description = "Generated protocol data: packet ids, blocks, items, entities, registries, tags and version remaps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[dependencies]
+morecore-types.workspace = true
+
+[build-dependencies]
+morecore-nbt = { workspace = true, features = ["json"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true
