@@ -1,0 +1,655 @@
+//! Byte-level checks of packet layouts per version (cross-checked with `tools/protodump.py`).
+
+use morecore_data::packets::{PlayC2S, PlayS2C};
+use morecore_text::Text;
+use morecore_types::{BlockPos, GameMode, ProtocolVersion};
+
+use super::play::*;
+use super::*;
+use crate::codec::Reader;
+
+use ProtocolVersion::{V1_16_5, V1_21_4, V1_21_11};
+
+fn body<P: Clientbound>(p: &P, v: ProtocolVersion) -> Vec<u8> {
+    let mut out = Vec::new();
+    p.encode_body(&mut out, v).unwrap();
+    out
+}
+
+fn join_game() -> JoinGame<'static> {
+    JoinGame {
+        entity_id: 7,
+        hardcore: false,
+        game_mode: GameMode::Creative,
+        previous_game_mode: None,
+        world_names: &["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"],
+        dimension_type: "minecraft:overworld",
+        world_name: "minecraft:overworld",
+        hashed_seed: 42,
+        max_players: 20,
+        view_distance: 10,
+        simulation_distance: 8,
+        reduced_debug_info: false,
+        enable_respawn_screen: true,
+        do_limited_crafting: false,
+        is_debug: false,
+        is_flat: true,
+        death_location: None,
+        portal_cooldown: 0,
+        sea_level: 63,
+        enforces_secure_chat: false,
+    }
+}
+
+#[test]
+fn well_known_ids() {
+    // Values from the protocol documentation, as a guard against table mix-ups.
+    let jg = join_game();
+    assert_eq!(jg.id(V1_16_5), Some(0x24));
+    assert_eq!(jg.id(V1_21_4), Some(0x2C));
+    assert_eq!(jg.id(V1_21_11), Some(0x30));
+    let ka = KeepAliveS2C { id: 1 };
+    assert_eq!(ka.id(V1_16_5), Some(0x1F));
+    assert_eq!(ka.id(V1_21_4), Some(0x27));
+    assert_eq!(ka.id(V1_21_11), Some(0x2B));
+}
+
+#[test]
+fn join_game_1_16_5_parses_back() {
+    let b = body(&join_game(), V1_16_5);
+    let mut r = Reader::new(&b);
+    assert_eq!(r.i32().unwrap(), 7);
+    assert!(!r.bool().unwrap());
+    assert_eq!(r.u8().unwrap(), 1); // creative
+    assert_eq!(r.u8().unwrap(), 0xFF); // no previous mode
+    assert_eq!(r.varint().unwrap(), 3);
+    for _ in 0..3 {
+        r.string(MAX_STRING).unwrap();
+    }
+    let codec = r.nbt(V1_16_5).unwrap().expect("dimension codec");
+    assert!(codec.get_compound("minecraft:dimension_type").is_some());
+    assert!(codec.get_compound("minecraft:worldgen/biome").is_some());
+    let dim = r.nbt(V1_16_5).unwrap().expect("dimension type");
+    assert!(dim.get("height").is_some() || dim.get("logical_height").is_some());
+    assert_eq!(r.string(MAX_STRING).unwrap(), "minecraft:overworld");
+    assert_eq!(r.i64().unwrap(), 42);
+    assert_eq!(r.varint().unwrap(), 20);
+    assert_eq!(r.varint().unwrap(), 10);
+    assert!(!r.bool().unwrap()); // reduced debug info
+    assert!(r.bool().unwrap()); // respawn screen
+    assert!(!r.bool().unwrap()); // debug
+    assert!(r.bool().unwrap()); // flat
+    r.finish().unwrap();
+}
+
+#[test]
+fn join_game_1_21_parses_back() {
+    for v in [V1_21_4, V1_21_11] {
+        let b = body(&join_game(), v);
+        let mut r = Reader::new(&b);
+        assert_eq!(r.i32().unwrap(), 7);
+        assert!(!r.bool().unwrap());
+        assert_eq!(r.varint().unwrap(), 3);
+        for _ in 0..3 {
+            r.string(MAX_STRING).unwrap();
+        }
+        assert_eq!(r.varint().unwrap(), 20);
+        assert_eq!(r.varint().unwrap(), 10);
+        assert_eq!(r.varint().unwrap(), 8);
+        assert!(!r.bool().unwrap());
+        assert!(r.bool().unwrap());
+        assert!(!r.bool().unwrap());
+        let dim = r.varint().unwrap();
+        assert_eq!(
+            Some(dim),
+            synced_registry_id(v, "minecraft:dimension_type", "minecraft:overworld")
+        );
+        assert_eq!(r.string(MAX_STRING).unwrap(), "minecraft:overworld");
+        assert_eq!(r.i64().unwrap(), 42);
+        assert_eq!(r.u8().unwrap(), 1);
+        assert_eq!(r.u8().unwrap(), 0xFF);
+        assert!(!r.bool().unwrap());
+        assert!(r.bool().unwrap());
+        assert!(!r.bool().unwrap()); // no death location
+        assert_eq!(r.varint().unwrap(), 0);
+        assert_eq!(r.varint().unwrap(), 63);
+        assert!(!r.bool().unwrap());
+        r.finish().unwrap();
+    }
+}
+
+#[test]
+fn join_game_unknown_dimension_is_an_error() {
+    let mut jg = join_game();
+    jg.dimension_type = "minecraft:does_not_exist";
+    for v in ProtocolVersion::ALL {
+        let mut out = Vec::new();
+        assert!(jg.encode_body(&mut out, v).is_err(), "{v:?}");
+    }
+}
+
+#[test]
+fn difficulty_and_held_item_width() {
+    let d = ChangeDifficulty {
+        difficulty: 2,
+        locked: true,
+    };
+    assert_eq!(body(&d, V1_16_5), [2, 1]);
+    assert_eq!(body(&d, V1_21_4), [2, 1]);
+    assert_eq!(body(&d, V1_21_11), [2, 1]); // VarInt, same bytes for small values
+    let h = SetHeldItem { slot: 5 };
+    assert_eq!(body(&h, V1_16_5), [5]);
+    assert_eq!(body(&h, V1_21_11), [5]);
+}
+
+#[test]
+fn spawn_position_layouts() {
+    let p = SetDefaultSpawnPosition {
+        dimension: "minecraft:overworld",
+        pos: BlockPos::new(1, 64, -1),
+        yaw: 90.0,
+        pitch: 0.0,
+    };
+    assert_eq!(body(&p, V1_16_5).len(), 8);
+    assert_eq!(body(&p, V1_21_4).len(), 12);
+    let b = body(&p, V1_21_11);
+    assert_eq!(b.len(), 1 + 19 + 8 + 4 + 4);
+    let mut r = Reader::new(&b);
+    assert_eq!(r.string(MAX_STRING).unwrap(), "minecraft:overworld");
+    assert_eq!(r.position().unwrap(), BlockPos::new(1, 64, -1));
+}
+
+#[test]
+fn player_position_layouts() {
+    let p = SyncPlayerPosition {
+        teleport_id: 3,
+        pos: [0.5, 65.0, 0.5],
+        velocity: [0.0; 3],
+        yaw: 0.0,
+        pitch: 0.0,
+        relative: relative::YAW | relative::DELTA_X,
+    };
+    let old = body(&p, V1_16_5);
+    assert_eq!(old.len(), 24 + 8 + 1 + 1);
+    assert_eq!(old[32], relative::YAW as u8); // delta flags do not exist in 1.16.5
+    assert_eq!(old[33], 3);
+    for v in [V1_21_4, V1_21_11] {
+        let b = body(&p, v);
+        assert_eq!(b.len(), 1 + 48 + 8 + 4);
+        assert_eq!(b[0], 3);
+        assert_eq!(&b[57..], (relative::YAW | relative::DELTA_X).to_be_bytes());
+    }
+}
+
+#[test]
+fn game_event_13_not_for_1_16_5() {
+    let e = GameEvent {
+        event: game_event::LEVEL_CHUNKS_LOAD_START,
+        value: 0.0,
+    };
+    let mut out = Vec::new();
+    assert!(e.encode_body(&mut out, V1_16_5).is_err());
+    assert_eq!(body(&e, V1_21_4), [13, 0, 0, 0, 0]);
+}
+
+fn entry() -> PlayerInfoEntry {
+    PlayerInfoEntry {
+        uuid: 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef,
+        name: "Steve".into(),
+        properties: vec![Property {
+            name: "textures".into(),
+            value: "abc".into(),
+            signature: None,
+        }],
+        game_mode: GameMode::Survival,
+        listed: true,
+        latency: 25,
+        display_name: None,
+        list_order: 0,
+        show_hat: true,
+    }
+}
+
+#[test]
+fn player_info_1_16_5_actions() {
+    use player_info::*;
+    let add = PlayerInfoUpdate {
+        actions: ADD_PLAYER | INITIALIZE_CHAT | UPDATE_GAME_MODE | UPDATE_LISTED | UPDATE_LATENCY,
+        entries: vec![entry()],
+    };
+    let b = body(&add, V1_16_5);
+    let mut r = Reader::new(&b);
+    assert_eq!(r.varint().unwrap(), 0);
+    assert_eq!(r.varint().unwrap(), 1);
+    assert_eq!(r.uuid().unwrap(), entry().uuid);
+    assert_eq!(r.string(16).unwrap(), "Steve");
+    assert_eq!(r.varint().unwrap(), 1); // one property
+    assert_eq!(r.string(MAX_STRING).unwrap(), "textures");
+    assert_eq!(r.string(MAX_STRING).unwrap(), "abc");
+    assert!(!r.bool().unwrap()); // unsigned
+    assert_eq!(r.varint().unwrap(), 0); // survival
+    assert_eq!(r.varint().unwrap(), 25);
+    assert!(!r.bool().unwrap()); // no display name
+    r.finish().unwrap();
+
+    let latency = PlayerInfoUpdate {
+        actions: UPDATE_LATENCY,
+        entries: vec![entry()],
+    };
+    assert_eq!(body(&latency, V1_16_5)[0], 2);
+    let mixed = PlayerInfoUpdate {
+        actions: UPDATE_LATENCY | UPDATE_GAME_MODE,
+        entries: vec![entry()],
+    };
+    let mut out = Vec::new();
+    assert!(mixed.encode_body(&mut out, V1_16_5).is_err());
+    // Fine for newer versions.
+    assert_eq!(body(&mixed, V1_21_4)[0], UPDATE_LATENCY | UPDATE_GAME_MODE);
+}
+
+#[test]
+fn player_info_1_21_layout() {
+    use player_info::*;
+    let p = PlayerInfoUpdate {
+        actions: ADD_PLAYER | UPDATE_LISTED | UPDATE_HAT,
+        entries: vec![entry()],
+    };
+    let b = body(&p, V1_21_11);
+    let mut r = Reader::new(&b);
+    assert_eq!(r.u8().unwrap(), ADD_PLAYER | UPDATE_LISTED | UPDATE_HAT);
+    assert_eq!(r.varint().unwrap(), 1);
+    r.uuid().unwrap();
+    assert_eq!(r.string(16).unwrap(), "Steve");
+    assert_eq!(r.varint().unwrap(), 1);
+    r.string(MAX_STRING).unwrap();
+    r.string(MAX_STRING).unwrap();
+    assert!(!r.bool().unwrap());
+    assert!(r.bool().unwrap()); // listed
+    assert!(r.bool().unwrap()); // hat
+    r.finish().unwrap();
+}
+
+#[test]
+fn player_info_remove() {
+    let p = PlayerInfoRemove { uuids: vec![1, 2] };
+    assert_eq!(p.id(V1_16_5), PlayS2C::PlayerInfo.id(V1_16_5));
+    assert_eq!(p.id(V1_21_4), PlayS2C::PlayerRemove.id(V1_21_4));
+    assert_eq!(body(&p, V1_16_5).len(), 1 + 1 + 32);
+    assert_eq!(body(&p, V1_16_5)[0], 4);
+    assert_eq!(body(&p, V1_21_4).len(), 1 + 32);
+}
+
+#[test]
+fn system_chat_layouts() {
+    let m = SystemChat {
+        content: Text::literal("hi"),
+        overlay: true,
+    };
+    let old = body(&m, V1_16_5);
+    let mut r = Reader::new(&old);
+    // A plain literal is a JSON string primitive, which every version accepts.
+    assert_eq!(r.string(MAX_STRING).unwrap(), r#""hi""#);
+    assert_eq!(r.u8().unwrap(), 2);
+    assert_eq!(r.uuid().unwrap(), 0);
+    r.finish().unwrap();
+    let new = body(&m, V1_21_11);
+    assert_eq!(new.last(), Some(&1));
+    // NBT string tag for a plain literal.
+    assert_eq!(new[0], 8);
+}
+
+#[test]
+fn update_time_stops_cycle_on_1_16_5() {
+    let t = UpdateTime {
+        world_age: 10,
+        time_of_day: 6000,
+        ticking: false,
+    };
+    assert_eq!(&body(&t, V1_16_5)[8..], (-6000i64).to_be_bytes());
+    let t0 = UpdateTime {
+        world_age: 10,
+        time_of_day: 0,
+        ticking: false,
+    };
+    assert_eq!(&body(&t0, V1_16_5)[8..], (-1i64).to_be_bytes());
+    let b = body(&t, V1_21_4);
+    assert_eq!(b.len(), 17);
+    assert_eq!(b[16], 0);
+}
+
+fn spawn(kind: SpawnKind) -> SpawnEntity {
+    SpawnEntity {
+        entity_id: 5,
+        uuid: 9,
+        entity_type: 3,
+        kind,
+        pos: [1.0, 2.0, 3.0],
+        pitch: 0.0,
+        yaw: 90.0,
+        head_yaw: 90.0,
+        data: 0,
+        velocity: [0.0; 3],
+    }
+}
+
+#[test]
+fn spawn_entity_layouts() {
+    // entity id (1) + uuid (16)
+    let head = 17;
+    assert_eq!(body(&spawn(SpawnKind::Player), V1_16_5).len(), head + 24 + 2);
+    assert_eq!(
+        body(&spawn(SpawnKind::Living), V1_16_5).len(),
+        head + 1 + 24 + 3 + 6
+    );
+    assert_eq!(
+        body(&spawn(SpawnKind::Object), V1_16_5).len(),
+        head + 1 + 24 + 2 + 4 + 6
+    );
+    assert_eq!(
+        body(&spawn(SpawnKind::Player), V1_21_4).len(),
+        head + 1 + 24 + 3 + 1 + 6
+    );
+    // 1.21.11: zero velocity is one lpVec3 byte.
+    let b = body(&spawn(SpawnKind::Living), V1_21_11);
+    assert_eq!(b.len(), head + 1 + 24 + 1 + 3 + 1);
+    assert_eq!(b[head + 1 + 24], 0);
+    assert_eq!(
+        spawn(SpawnKind::Player).id(V1_16_5),
+        PlayS2C::NamedEntitySpawn.id(V1_16_5)
+    );
+    assert_eq!(
+        spawn(SpawnKind::Living).id(V1_16_5),
+        PlayS2C::SpawnEntityLiving.id(V1_16_5)
+    );
+    assert_eq!(
+        spawn(SpawnKind::Living).id(V1_21_4),
+        PlayS2C::SpawnEntity.id(V1_21_4)
+    );
+}
+
+#[test]
+fn move_entity_variants() {
+    let m = MoveEntity {
+        entity_id: 1,
+        delta: Some([1, 2, 3]),
+        rotation: None,
+        on_ground: true,
+    };
+    assert_eq!(m.id(V1_21_4), PlayS2C::RelEntityMove.id(V1_21_4));
+    assert_eq!(body(&m, V1_21_4), [1, 0, 1, 0, 2, 0, 3, 1]);
+    let l = MoveEntity {
+        entity_id: 1,
+        delta: None,
+        rotation: Some((180.0, 0.0)),
+        on_ground: false,
+    };
+    assert_eq!(l.id(V1_16_5), PlayS2C::EntityLook.id(V1_16_5));
+    assert_eq!(body(&l, V1_16_5), [1, 128, 0, 0]);
+    let n = MoveEntity {
+        entity_id: 1,
+        delta: None,
+        rotation: None,
+        on_ground: true,
+    };
+    assert_eq!(body(&n, V1_21_11), [1, 0, 0, 0, 0, 0, 0, 1]);
+}
+
+#[test]
+fn teleport_entity_layouts() {
+    let t = TeleportEntity {
+        entity_id: 1,
+        pos: [0.0; 3],
+        velocity: [0.0; 3],
+        yaw: 0.0,
+        pitch: 0.0,
+        on_ground: true,
+    };
+    assert_eq!(body(&t, V1_16_5).len(), 1 + 24 + 2 + 1);
+    assert_eq!(body(&t, V1_21_4).len(), 1 + 48 + 8 + 1);
+    assert_eq!(t.id(V1_21_11), PlayS2C::SyncEntityPosition.id(V1_21_11));
+}
+
+#[test]
+fn forget_chunk_order() {
+    let f = ForgetChunk { x: 1, z: 2 };
+    assert_eq!(body(&f, V1_16_5), [0, 0, 0, 1, 0, 0, 0, 2]);
+    assert_eq!(body(&f, V1_21_4), [0, 0, 0, 2, 0, 0, 0, 1]);
+}
+
+#[test]
+fn block_update_remaps_state() {
+    let stone = morecore_data::BlockState::default_of("stone").unwrap().0;
+    for v in ProtocolVersion::ALL {
+        let b = body(
+            &BlockUpdate {
+                pos: BlockPos::new(0, 0, 0),
+                state: stone,
+            },
+            v,
+        );
+        assert_eq!(b[8..], [1], "{v:?}"); // stone is state 1 everywhere
+    }
+}
+
+fn play_id(v: ProtocolVersion, k: PlayC2S) -> i32 {
+    k.id(v).unwrap()
+}
+
+#[test]
+fn decode_movement() {
+    let mut b = Vec::new();
+    for c in [1.0f64, 2.0, 3.0] {
+        b.write_f64(c);
+    }
+    b.write_u8(1);
+    let p = PlayPacket::decode(V1_16_5, play_id(V1_16_5, PlayC2S::Position), &mut Reader::new(&b)).unwrap();
+    assert_eq!(
+        p,
+        PlayPacket::Move(MovePlayer {
+            pos: Some([1.0, 2.0, 3.0]),
+            rotation: None,
+            on_ground: true,
+            horizontal_collision: false,
+        })
+    );
+    *b.last_mut().unwrap() = 3;
+    let p = PlayPacket::decode(V1_21_4, play_id(V1_21_4, PlayC2S::Position), &mut Reader::new(&b)).unwrap();
+    assert!(matches!(
+        p,
+        PlayPacket::Move(MovePlayer {
+            on_ground: true,
+            horizontal_collision: true,
+            ..
+        })
+    ));
+    // Trailing garbage is rejected.
+    b.push(0);
+    assert!(PlayPacket::decode(V1_21_4, play_id(V1_21_4, PlayC2S::Position), &mut Reader::new(&b)).is_err());
+}
+
+#[test]
+fn decode_chat_and_commands() {
+    let mut b = Vec::new();
+    b.write_string("/gamemode creative");
+    let p = PlayPacket::decode(V1_16_5, play_id(V1_16_5, PlayC2S::Chat), &mut Reader::new(&b)).unwrap();
+    assert_eq!(
+        p,
+        PlayPacket::Command {
+            command: "gamemode creative".into()
+        }
+    );
+
+    let mut b = Vec::new();
+    b.write_string("hello");
+    b.write_i64(0); // timestamp
+    b.write_i64(0); // salt
+    b.write_bool(false); // no signature
+    b.write_varint(0); // offset
+    b.write_bytes(&[0, 0, 0]); // acknowledged
+    b.write_u8(0); // checksum (1.21.5+)
+    let p = PlayPacket::decode(
+        V1_21_11,
+        play_id(V1_21_11, PlayC2S::ChatMessage),
+        &mut Reader::new(&b),
+    )
+    .unwrap();
+    assert_eq!(
+        p,
+        PlayPacket::Chat {
+            message: "hello".into()
+        }
+    );
+
+    let mut b = Vec::new();
+    b.write_string("tp 0 64 0");
+    let p = PlayPacket::decode(
+        V1_21_4,
+        play_id(V1_21_4, PlayC2S::ChatCommand),
+        &mut Reader::new(&b),
+    )
+    .unwrap();
+    assert_eq!(
+        p,
+        PlayPacket::Command {
+            command: "tp 0 64 0".into()
+        }
+    );
+
+    // Over-long chat is rejected.
+    let mut b = Vec::new();
+    b.write_string(&"a".repeat(257));
+    assert!(PlayPacket::decode(V1_16_5, play_id(V1_16_5, PlayC2S::Chat), &mut Reader::new(&b)).is_err());
+}
+
+#[test]
+fn decode_player_command_shift() {
+    let mut b = Vec::new();
+    b.write_varint(9);
+    b.write_varint(1);
+    b.write_varint(0);
+    let id = |v| play_id(v, PlayC2S::EntityAction);
+    let old = PlayPacket::decode(V1_21_4, id(V1_21_4), &mut Reader::new(&b)).unwrap();
+    assert!(matches!(
+        old,
+        PlayPacket::PlayerCommand {
+            action: PlayerCommandAction::StopSneaking,
+            ..
+        }
+    ));
+    let new = PlayPacket::decode(V1_21_11, id(V1_21_11), &mut Reader::new(&b)).unwrap();
+    assert!(matches!(
+        new,
+        PlayPacket::PlayerCommand {
+            action: PlayerCommandAction::StartSprinting,
+            ..
+        }
+    ));
+    b[1] = 7;
+    assert!(PlayPacket::decode(V1_21_11, id(V1_21_11), &mut Reader::new(&b)).is_err());
+}
+
+#[test]
+fn decode_client_information() {
+    let mut b = Vec::new();
+    b.write_string("ru_ru");
+    b.write_u8(12);
+    b.write_varint(0);
+    b.write_bool(true);
+    b.write_u8(0x7F);
+    b.write_varint(1);
+    let c: ClientInformation = decode(&b, V1_16_5).unwrap();
+    assert_eq!(c.locale, "ru_ru");
+    assert_eq!(c.view_distance, 12);
+    assert!(c.allow_server_listing);
+    // 1.21.x needs the three extra fields.
+    assert!(decode::<ClientInformation>(&b, V1_21_4).is_err());
+    b.write_bool(false);
+    b.write_bool(false);
+    b.write_varint(2);
+    let c: ClientInformation = decode(&b, V1_21_11).unwrap();
+    assert!(!c.allow_server_listing);
+    assert_eq!(c.particle_status, 2);
+}
+
+#[test]
+fn decode_login_start_per_version() {
+    let mut b = Vec::new();
+    b.write_string("Alex");
+    let s: login::LoginStart = decode(&b, V1_16_5).unwrap();
+    assert_eq!(
+        s,
+        login::LoginStart {
+            name: "Alex".into(),
+            uuid: None
+        }
+    );
+    assert!(decode::<login::LoginStart>(&b, V1_21_4).is_err());
+    b.write_uuid(77);
+    let s: login::LoginStart = decode(&b, V1_21_11).unwrap();
+    assert_eq!(s.uuid, Some(77));
+    // Names longer than 16 characters are rejected.
+    let mut b = Vec::new();
+    b.write_string("ThisNameIsWayTooLong");
+    assert!(decode::<login::LoginStart>(&b, V1_16_5).is_err());
+}
+
+#[test]
+fn decode_handshake() {
+    let mut b = Vec::new();
+    b.write_varint(774);
+    b.write_string("play.example.com");
+    b.write_u16(25565);
+    b.write_varint(2);
+    let h: handshake::Handshake = decode(&b, V1_21_11).unwrap();
+    assert_eq!(h.protocol, 774);
+    assert_eq!(h.intent, handshake::Intent::Login);
+    *b.last_mut().unwrap() = 9;
+    assert!(decode::<handshake::Handshake>(&b, V1_21_11).is_err());
+}
+
+#[test]
+fn encryption_request_per_version() {
+    let req = login::EncryptionRequest {
+        server_id: String::new(),
+        public_key: vec![1, 2, 3],
+        verify_token: vec![4, 5, 6, 7],
+        should_authenticate: true,
+    };
+    assert_eq!(body(&req, V1_16_5), [0, 3, 1, 2, 3, 4, 4, 5, 6, 7]);
+    assert_eq!(body(&req, V1_21_4), [0, 3, 1, 2, 3, 4, 4, 5, 6, 7, 1]);
+}
+
+#[test]
+fn login_success_per_version() {
+    let s = login::LoginSuccess {
+        uuid: 1,
+        name: "Alex".into(),
+        properties: vec![],
+    };
+    assert_eq!(body(&s, V1_16_5).len(), 16 + 5);
+    assert_eq!(body(&s, V1_21_4).len(), 16 + 5 + 1);
+}
+
+#[test]
+fn registry_data_is_valid_nbt() {
+    for v in [V1_21_4, V1_21_11] {
+        for reg in morecore_data::SYNCED_REGISTRIES[v.index()] {
+            let p = config::RegistryData {
+                registry: reg,
+                include_data: true,
+            };
+            let b = body(&p, v);
+            let mut r = Reader::new(&b);
+            assert_eq!(r.string(MAX_STRING).unwrap(), reg.id);
+            let n = r.varint().unwrap() as usize;
+            assert_eq!(n, reg.entries.len());
+            for e in reg.entries {
+                assert_eq!(r.string(MAX_STRING).unwrap(), e.key);
+                if r.bool().unwrap() {
+                    r.nbt(v).unwrap();
+                }
+            }
+            r.finish().unwrap();
+        }
+    }
+}

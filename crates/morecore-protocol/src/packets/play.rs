@@ -1,0 +1,1188 @@
+//! Play state packets used by the core game loop. Every packet is encoded for all supported
+//! versions; where a version lacks a packet the closest equivalent is used (noted per packet).
+
+use morecore_data::packets::{PlayC2S, PlayS2C};
+use morecore_data::{SYNCED_REGISTRIES, legacy_dimension_codec, legacy_dimension_type};
+use morecore_text::Text;
+use morecore_types::{BlockPos, GameMode, ProtocolVersion};
+
+use super::{
+    ClientInformation, Clientbound, CustomPayloadC2S, KeepAliveC2S, PongC2S, Property, Serverbound,
+    write_text,
+};
+use crate::codec::{MAX_STRING, Reader, Write, write_lp_vec3, write_velocity_i16};
+use crate::error::{DecodeError, EncodeError};
+
+use ProtocolVersion::{V1_16_5, V1_21_11};
+
+/// Writes NBT stored as a compound body (from `morecore-data`) with the root naming of `version`.
+fn write_stored_nbt(out: &mut Vec<u8>, body: &[u8], version: ProtocolVersion) {
+    out.write_u8(10);
+    if !version.uses_nameless_network_nbt() {
+        out.write_u16(0);
+    }
+    out.write_bytes(body);
+}
+
+/// Network id of an entry in a synced registry of `version` (entries are in network order).
+pub fn synced_registry_id(version: ProtocolVersion, registry: &str, key: &str) -> Option<i32> {
+    let reg = SYNCED_REGISTRIES[version.index()]
+        .iter()
+        .find(|r| r.id == registry)?;
+    reg.entries.iter().position(|e| e.key == key).map(|i| i as i32)
+}
+
+// ------------------------------------------------------------------------------------------------
+// Clientbound
+// ------------------------------------------------------------------------------------------------
+
+/// A packet whose body was encoded elsewhere (chunk data, light, tags, commands).
+#[derive(Clone, Copy, Debug)]
+pub struct RawPlay<'a> {
+    pub kind: PlayS2C,
+    pub body: &'a [u8],
+}
+
+impl Clientbound for RawPlay<'_> {
+    const NAME: &'static str = "raw";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        self.kind.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, _: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_bytes(self.body);
+        Ok(())
+    }
+}
+
+/// Join Game ("login" in the play state).
+#[derive(Clone, Debug)]
+pub struct JoinGame<'a> {
+    pub entity_id: i32,
+    pub hardcore: bool,
+    pub game_mode: GameMode,
+    pub previous_game_mode: Option<GameMode>,
+    pub world_names: &'a [&'a str],
+    /// Dimension type key, e.g. `minecraft:overworld`.
+    pub dimension_type: &'a str,
+    /// World (dimension) key, e.g. `minecraft:overworld`.
+    pub world_name: &'a str,
+    pub hashed_seed: i64,
+    pub max_players: i32,
+    pub view_distance: i32,
+    pub simulation_distance: i32,
+    pub reduced_debug_info: bool,
+    pub enable_respawn_screen: bool,
+    pub do_limited_crafting: bool,
+    pub is_debug: bool,
+    pub is_flat: bool,
+    pub death_location: Option<(&'a str, BlockPos)>,
+    pub portal_cooldown: i32,
+    pub sea_level: i32,
+    pub enforces_secure_chat: bool,
+}
+
+fn prev_mode(m: Option<GameMode>) -> u8 {
+    m.map(GameMode::id).unwrap_or(0xFF)
+}
+
+impl Clientbound for JoinGame<'_> {
+    const NAME: &'static str = "login";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::Login.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_i32(self.entity_id);
+        out.write_bool(self.hardcore);
+        if v == V1_16_5 {
+            out.write_u8(self.game_mode.id());
+            out.write_u8(prev_mode(self.previous_game_mode));
+        }
+        out.write_varint(self.world_names.len() as i32);
+        for w in self.world_names {
+            out.write_string_checked(w, MAX_STRING)?;
+        }
+        if v == V1_16_5 {
+            write_stored_nbt(out, legacy_dimension_codec(), v);
+            let dim = legacy_dimension_type(self.dimension_type)
+                .ok_or(EncodeError::Unrepresentable("dimension type", v.name()))?;
+            write_stored_nbt(out, dim, v);
+            out.write_string_checked(self.world_name, MAX_STRING)?;
+            out.write_i64(self.hashed_seed);
+            out.write_varint(self.max_players);
+            out.write_varint(self.view_distance);
+            out.write_bool(self.reduced_debug_info);
+            out.write_bool(self.enable_respawn_screen);
+            out.write_bool(self.is_debug);
+            out.write_bool(self.is_flat);
+            return Ok(());
+        }
+        out.write_varint(self.max_players);
+        out.write_varint(self.view_distance);
+        out.write_varint(self.simulation_distance);
+        out.write_bool(self.reduced_debug_info);
+        out.write_bool(self.enable_respawn_screen);
+        out.write_bool(self.do_limited_crafting);
+        let dim = synced_registry_id(v, "minecraft:dimension_type", self.dimension_type)
+            .ok_or(EncodeError::Unrepresentable("dimension type", v.name()))?;
+        out.write_varint(dim);
+        out.write_string_checked(self.world_name, MAX_STRING)?;
+        out.write_i64(self.hashed_seed);
+        out.write_u8(self.game_mode.id());
+        out.write_u8(prev_mode(self.previous_game_mode));
+        out.write_bool(self.is_debug);
+        out.write_bool(self.is_flat);
+        out.write_bool(self.death_location.is_some());
+        if let Some((dim, pos)) = self.death_location {
+            out.write_string_checked(dim, MAX_STRING)?;
+            out.write_position(pos);
+        }
+        out.write_varint(self.portal_cooldown);
+        out.write_varint(self.sea_level);
+        out.write_bool(self.enforces_secure_chat);
+        Ok(())
+    }
+}
+
+/// Player Abilities. Flags: 1 invulnerable, 2 flying, 4 may fly, 8 instant build.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerAbilities {
+    pub flags: u8,
+    pub flying_speed: f32,
+    pub walking_speed: f32,
+}
+
+impl Clientbound for PlayerAbilities {
+    const NAME: &'static str = "player_abilities";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::Abilities.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, _: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_u8(self.flags);
+        out.write_f32(self.flying_speed);
+        out.write_f32(self.walking_speed);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChangeDifficulty {
+    /// 0 peaceful, 1 easy, 2 normal, 3 hard.
+    pub difficulty: u8,
+    pub locked: bool,
+}
+
+impl Clientbound for ChangeDifficulty {
+    const NAME: &'static str = "change_difficulty";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::Difficulty.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if v >= V1_21_11 {
+            out.write_varint(self.difficulty as i32);
+        } else {
+            out.write_u8(self.difficulty);
+        }
+        out.write_bool(self.locked);
+        Ok(())
+    }
+}
+
+/// Selected hotbar slot (0–8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetHeldItem {
+    pub slot: u8,
+}
+
+impl Clientbound for SetHeldItem {
+    const NAME: &'static str = "set_held_slot";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::HeldItemSlot.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if v == V1_16_5 {
+            out.write_u8(self.slot);
+        } else {
+            out.write_varint(self.slot as i32);
+        }
+        Ok(())
+    }
+}
+
+/// World spawn point (compass target, respawn fallback).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetDefaultSpawnPosition<'a> {
+    pub dimension: &'a str,
+    pub pos: BlockPos,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+impl Clientbound for SetDefaultSpawnPosition<'_> {
+    const NAME: &'static str = "set_default_spawn_position";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::SpawnPosition.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        match v {
+            V1_16_5 => out.write_position(self.pos),
+            ProtocolVersion::V1_21_4 => {
+                out.write_position(self.pos);
+                out.write_f32(self.yaw);
+            }
+            V1_21_11 => {
+                out.write_string_checked(self.dimension, MAX_STRING)?;
+                out.write_position(self.pos);
+                out.write_f32(self.yaw);
+                out.write_f32(self.pitch);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Relative-movement flags for [`SyncPlayerPosition`] (same bits in every version for the first five).
+pub mod relative {
+    pub const X: u32 = 1;
+    pub const Y: u32 = 2;
+    pub const Z: u32 = 4;
+    pub const YAW: u32 = 8;
+    pub const PITCH: u32 = 16;
+    pub const DELTA_X: u32 = 32;
+    pub const DELTA_Y: u32 = 64;
+    pub const DELTA_Z: u32 = 128;
+    pub const ROTATE_DELTA: u32 = 256;
+}
+
+/// Synchronize Player Position (server teleport); the client answers with Confirm Teleportation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SyncPlayerPosition {
+    pub teleport_id: i32,
+    pub pos: [f64; 3],
+    pub velocity: [f64; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub relative: u32,
+}
+
+impl Clientbound for SyncPlayerPosition {
+    const NAME: &'static str = "player_position";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::Position.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if v == V1_16_5 {
+            for c in self.pos {
+                out.write_f64(c);
+            }
+            out.write_f32(self.yaw);
+            out.write_f32(self.pitch);
+            out.write_u8((self.relative & 0x1F) as u8);
+            out.write_varint(self.teleport_id);
+        } else {
+            out.write_varint(self.teleport_id);
+            for c in self.pos.iter().chain(&self.velocity) {
+                out.write_f64(*c);
+            }
+            out.write_f32(self.yaw);
+            out.write_f32(self.pitch);
+            out.write_u32(self.relative);
+        }
+        Ok(())
+    }
+}
+
+macro_rules! varint_packet {
+    ($(#[$meta:meta])* $name:ident, $wire:literal, $variant:ident, $field:ident) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub struct $name {
+            pub $field: i32,
+        }
+
+        impl Clientbound for $name {
+            const NAME: &'static str = $wire;
+
+            fn id(&self, v: ProtocolVersion) -> Option<i32> {
+                PlayS2C::$variant.id(v)
+            }
+
+            fn encode_body(&self, out: &mut Vec<u8>, _: ProtocolVersion) -> Result<(), EncodeError> {
+                out.write_varint(self.$field);
+                Ok(())
+            }
+        }
+    };
+}
+
+varint_packet!(
+    /// Server view distance in chunks.
+    SetViewDistance,
+    "set_chunk_cache_radius",
+    UpdateViewDistance,
+    distance
+);
+varint_packet!(
+    /// Simulation distance; not sent to 1.16.5 (no such packet).
+    SetSimulationDistance,
+    "set_simulation_distance",
+    SimulationDistance,
+    distance
+);
+varint_packet!(
+    /// Chunk batch end with the number of chunks sent (1.20.2+).
+    ChunkBatchFinished,
+    "chunk_batch_finished",
+    ChunkBatchFinished,
+    size
+);
+
+/// Center of the client's chunk cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetCenterChunk {
+    pub x: i32,
+    pub z: i32,
+}
+
+impl Clientbound for SetCenterChunk {
+    const NAME: &'static str = "set_chunk_cache_center";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::UpdateViewPosition.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, _: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_varint(self.x);
+        out.write_varint(self.z);
+        Ok(())
+    }
+}
+
+/// Chunk batch start (1.20.2+).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct ChunkBatchStart;
+
+impl Clientbound for ChunkBatchStart {
+    const NAME: &'static str = "chunk_batch_start";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::ChunkBatchStart.id(v)
+    }
+
+    fn encode_body(&self, _: &mut Vec<u8>, _: ProtocolVersion) -> Result<(), EncodeError> {
+        Ok(())
+    }
+}
+
+/// Game event ids.
+pub mod game_event {
+    pub const NO_RESPAWN_BLOCK: u8 = 0;
+    pub const START_RAINING: u8 = 1;
+    pub const STOP_RAINING: u8 = 2;
+    pub const CHANGE_GAME_MODE: u8 = 3;
+    pub const WIN_GAME: u8 = 4;
+    pub const RAIN_LEVEL: u8 = 7;
+    pub const THUNDER_LEVEL: u8 = 8;
+    pub const IMMEDIATE_RESPAWN: u8 = 11;
+    /// 1.20.3+: the client waits for chunks around the player before closing the loading screen.
+    pub const LEVEL_CHUNKS_LOAD_START: u8 = 13;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GameEvent {
+    pub event: u8,
+    pub value: f32,
+}
+
+impl Clientbound for GameEvent {
+    const NAME: &'static str = "game_event";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::GameStateChange.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if self.event == game_event::LEVEL_CHUNKS_LOAD_START && v == V1_16_5 {
+            return Err(EncodeError::Unrepresentable("game event 13", v.name()));
+        }
+        out.write_u8(self.event);
+        out.write_f32(self.value);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeepAliveS2C {
+    pub id: i64,
+}
+
+impl Clientbound for KeepAliveS2C {
+    const NAME: &'static str = "keep_alive";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::KeepAlive.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, _: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_i64(self.id);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayDisconnect {
+    pub reason: Text,
+}
+
+impl Clientbound for PlayDisconnect {
+    const NAME: &'static str = "disconnect";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::KickDisconnect.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        write_text(out, &self.reason, v)
+    }
+}
+
+/// Player list (tab) actions.
+pub mod player_info {
+    pub const ADD_PLAYER: u8 = 0x01;
+    pub const INITIALIZE_CHAT: u8 = 0x02;
+    pub const UPDATE_GAME_MODE: u8 = 0x04;
+    pub const UPDATE_LISTED: u8 = 0x08;
+    pub const UPDATE_LATENCY: u8 = 0x10;
+    pub const UPDATE_DISPLAY_NAME: u8 = 0x20;
+    pub const UPDATE_LIST_ORDER: u8 = 0x40;
+    pub const UPDATE_HAT: u8 = 0x80;
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayerInfoEntry {
+    pub uuid: u128,
+    pub name: String,
+    pub properties: Vec<Property>,
+    pub game_mode: GameMode,
+    pub listed: bool,
+    pub latency: i32,
+    pub display_name: Option<Text>,
+    pub list_order: i32,
+    pub show_hat: bool,
+}
+
+/// Player Info Update. 1.16.5 has one action per packet: `ADD_PLAYER` (which also carries game
+/// mode, latency and display name) or exactly one of the update actions; other combinations are
+/// rejected for 1.16.5 and must be sent as separate packets.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayerInfoUpdate {
+    pub actions: u8,
+    pub entries: Vec<PlayerInfoEntry>,
+}
+
+impl PlayerInfoUpdate {
+    fn legacy_action(&self) -> Option<i32> {
+        use player_info::*;
+        let a = self.actions & !(INITIALIZE_CHAT | UPDATE_LISTED | UPDATE_LIST_ORDER | UPDATE_HAT);
+        if a & ADD_PLAYER != 0 {
+            return Some(0);
+        }
+        match a {
+            UPDATE_GAME_MODE => Some(1),
+            UPDATE_LATENCY => Some(2),
+            UPDATE_DISPLAY_NAME => Some(3),
+            _ => None,
+        }
+    }
+}
+
+impl Clientbound for PlayerInfoUpdate {
+    const NAME: &'static str = "player_info_update";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::PlayerInfo.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        use player_info::*;
+        if v == V1_16_5 {
+            let action = self
+                .legacy_action()
+                .ok_or(EncodeError::Unrepresentable("player info actions", v.name()))?;
+            out.write_varint(action);
+            out.write_varint(self.entries.len() as i32);
+            for e in &self.entries {
+                out.write_uuid(e.uuid);
+                if action == 0 {
+                    out.write_string_checked(&e.name, 16)?;
+                    Property::write_all(&e.properties, out)?;
+                }
+                if action == 0 || action == 1 {
+                    out.write_varint(i32::from(e.game_mode.id()));
+                }
+                if action == 0 || action == 2 {
+                    out.write_varint(e.latency);
+                }
+                if action == 0 || action == 3 {
+                    out.write_bool(e.display_name.is_some());
+                    if let Some(d) = &e.display_name {
+                        write_text(out, d, v)?;
+                    }
+                }
+            }
+            return Ok(());
+        }
+        out.write_u8(self.actions);
+        out.write_varint(self.entries.len() as i32);
+        for e in &self.entries {
+            out.write_uuid(e.uuid);
+            if self.actions & ADD_PLAYER != 0 {
+                out.write_string_checked(&e.name, 16)?;
+                Property::write_all(&e.properties, out)?;
+            }
+            if self.actions & INITIALIZE_CHAT != 0 {
+                // No chat session: the server does not relay signed chat.
+                out.write_bool(false);
+            }
+            if self.actions & UPDATE_GAME_MODE != 0 {
+                out.write_varint(i32::from(e.game_mode.id()));
+            }
+            if self.actions & UPDATE_LISTED != 0 {
+                out.write_bool(e.listed);
+            }
+            if self.actions & UPDATE_LATENCY != 0 {
+                out.write_varint(e.latency);
+            }
+            if self.actions & UPDATE_DISPLAY_NAME != 0 {
+                out.write_bool(e.display_name.is_some());
+                if let Some(d) = &e.display_name {
+                    write_text(out, d, v)?;
+                }
+            }
+            if self.actions & UPDATE_LIST_ORDER != 0 {
+                out.write_varint(e.list_order);
+            }
+            if self.actions & UPDATE_HAT != 0 {
+                out.write_bool(e.show_hat);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Player Info Remove (1.19.3+); for 1.16.5 the `remove_player` action of Player Info.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlayerInfoRemove {
+    pub uuids: Vec<u128>,
+}
+
+impl Clientbound for PlayerInfoRemove {
+    const NAME: &'static str = "player_info_remove";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        if v == V1_16_5 {
+            PlayS2C::PlayerInfo.id(v)
+        } else {
+            PlayS2C::PlayerRemove.id(v)
+        }
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if v == V1_16_5 {
+            out.write_varint(4);
+        }
+        out.write_varint(self.uuids.len() as i32);
+        for u in &self.uuids {
+            out.write_uuid(*u);
+        }
+        Ok(())
+    }
+}
+
+/// System chat message or action bar text (for 1.16.5: Chat Message with position 1 or 2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SystemChat {
+    pub content: Text,
+    pub overlay: bool,
+}
+
+impl Clientbound for SystemChat {
+    const NAME: &'static str = "system_chat";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        if v == V1_16_5 {
+            PlayS2C::Chat.id(v)
+        } else {
+            PlayS2C::SystemChat.id(v)
+        }
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        write_text(out, &self.content, v)?;
+        if v == V1_16_5 {
+            out.write_u8(if self.overlay { 2 } else { 1 });
+            out.write_uuid(0);
+        } else {
+            out.write_bool(self.overlay);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabListHeaderFooter {
+    pub header: Text,
+    pub footer: Text,
+}
+
+impl Clientbound for TabListHeaderFooter {
+    const NAME: &'static str = "tab_list";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::PlayerlistHeader.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        write_text(out, &self.header, v)?;
+        write_text(out, &self.footer, v)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UpdateTime {
+    pub world_age: i64,
+    pub time_of_day: i64,
+    /// Whether the client advances the day time between updates.
+    pub ticking: bool,
+}
+
+impl Clientbound for UpdateTime {
+    const NAME: &'static str = "set_time";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::UpdateTime.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_i64(self.world_age);
+        if v == V1_16_5 {
+            // Negative day time stops the client's day cycle.
+            let t = if self.ticking {
+                self.time_of_day
+            } else if self.time_of_day == 0 {
+                -1
+            } else {
+                -self.time_of_day.abs()
+            };
+            out.write_i64(t);
+        } else {
+            out.write_i64(self.time_of_day);
+            out.write_bool(self.ticking);
+        }
+        Ok(())
+    }
+}
+
+/// How an entity type is spawned on 1.16.5, which had separate packets per kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpawnKind {
+    Player,
+    Living,
+    Object,
+}
+
+/// Spawn Entity (players included). `entity_type` is the id for the target version: callers
+/// remap canonical ids with `morecore_data::remap::entity_type` and skip unrepresentable types.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpawnEntity {
+    pub entity_id: i32,
+    pub uuid: u128,
+    pub entity_type: i32,
+    pub kind: SpawnKind,
+    pub pos: [f64; 3],
+    pub pitch: f32,
+    pub yaw: f32,
+    pub head_yaw: f32,
+    pub data: i32,
+    pub velocity: [f64; 3],
+}
+
+impl Clientbound for SpawnEntity {
+    const NAME: &'static str = "add_entity";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        match (v, self.kind) {
+            (V1_16_5, SpawnKind::Player) => PlayS2C::NamedEntitySpawn.id(v),
+            (V1_16_5, SpawnKind::Living) => PlayS2C::SpawnEntityLiving.id(v),
+            _ => PlayS2C::SpawnEntity.id(v),
+        }
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_varint(self.entity_id);
+        out.write_uuid(self.uuid);
+        if v == V1_16_5 {
+            match self.kind {
+                SpawnKind::Player => {
+                    for c in self.pos {
+                        out.write_f64(c);
+                    }
+                    out.write_angle(self.yaw);
+                    out.write_angle(self.pitch);
+                }
+                SpawnKind::Living => {
+                    out.write_varint(self.entity_type);
+                    for c in self.pos {
+                        out.write_f64(c);
+                    }
+                    out.write_angle(self.yaw);
+                    out.write_angle(self.pitch);
+                    out.write_angle(self.head_yaw);
+                    write_velocity_i16(out, self.velocity);
+                }
+                SpawnKind::Object => {
+                    out.write_varint(self.entity_type);
+                    for c in self.pos {
+                        out.write_f64(c);
+                    }
+                    out.write_angle(self.pitch);
+                    out.write_angle(self.yaw);
+                    out.write_i32(self.data);
+                    write_velocity_i16(out, self.velocity);
+                }
+            }
+            return Ok(());
+        }
+        out.write_varint(self.entity_type);
+        for c in self.pos {
+            out.write_f64(c);
+        }
+        if v >= V1_21_11 {
+            write_lp_vec3(out, self.velocity);
+        }
+        out.write_angle(self.pitch);
+        out.write_angle(self.yaw);
+        out.write_angle(self.head_yaw);
+        out.write_varint(self.data);
+        if v < V1_21_11 {
+            write_velocity_i16(out, self.velocity);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoveEntities {
+    pub ids: Vec<i32>,
+}
+
+impl Clientbound for RemoveEntities {
+    const NAME: &'static str = "remove_entities";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::EntityDestroy.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, _: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_varint(self.ids.len() as i32);
+        for id in &self.ids {
+            out.write_varint(*id);
+        }
+        Ok(())
+    }
+}
+
+/// Relative entity movement; deltas are in 1/4096 block (`(new * 4096) - (old * 4096)`), so moves
+/// longer than 8 blocks must use [`TeleportEntity`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MoveEntity {
+    pub entity_id: i32,
+    pub delta: Option<[i16; 3]>,
+    pub rotation: Option<(f32, f32)>,
+    pub on_ground: bool,
+}
+
+impl Clientbound for MoveEntity {
+    const NAME: &'static str = "move_entity";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        match (self.delta.is_some(), self.rotation.is_some()) {
+            (true, false) => PlayS2C::RelEntityMove.id(v),
+            (true, true) => PlayS2C::EntityMoveLook.id(v),
+            (false, true) => PlayS2C::EntityLook.id(v),
+            // Nothing changed: a zero move keeps the on-ground flag in sync.
+            (false, false) => PlayS2C::RelEntityMove.id(v),
+        }
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, _: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_varint(self.entity_id);
+        if self.delta.is_some() || self.rotation.is_none() {
+            for d in self.delta.unwrap_or([0; 3]) {
+                out.write_i16(d);
+            }
+        }
+        if let Some((yaw, pitch)) = self.rotation {
+            out.write_angle(yaw);
+            out.write_angle(pitch);
+        }
+        out.write_bool(self.on_ground);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RotateHead {
+    pub entity_id: i32,
+    pub head_yaw: f32,
+}
+
+impl Clientbound for RotateHead {
+    const NAME: &'static str = "rotate_head";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::EntityHeadRotation.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, _: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_varint(self.entity_id);
+        out.write_angle(self.head_yaw);
+        Ok(())
+    }
+}
+
+/// Absolute entity position (1.16.5: Entity Teleport; 1.21.2+: Entity Position Sync).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TeleportEntity {
+    pub entity_id: i32,
+    pub pos: [f64; 3],
+    pub velocity: [f64; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub on_ground: bool,
+}
+
+impl Clientbound for TeleportEntity {
+    const NAME: &'static str = "entity_position_sync";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        if v == V1_16_5 {
+            PlayS2C::EntityTeleport.id(v)
+        } else {
+            PlayS2C::SyncEntityPosition.id(v)
+        }
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_varint(self.entity_id);
+        for c in self.pos {
+            out.write_f64(c);
+        }
+        if v == V1_16_5 {
+            out.write_angle(self.yaw);
+            out.write_angle(self.pitch);
+        } else {
+            for c in self.velocity {
+                out.write_f64(c);
+            }
+            out.write_f32(self.yaw);
+            out.write_f32(self.pitch);
+        }
+        out.write_bool(self.on_ground);
+        Ok(())
+    }
+}
+
+/// Entity animation: 0 swing main arm, 2 wake up, 3 swing offhand, 4 critical, 5 magic critical.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntityAnimation {
+    pub entity_id: i32,
+    pub animation: u8,
+}
+
+impl Clientbound for EntityAnimation {
+    const NAME: &'static str = "animate";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::Animation.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, _: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_varint(self.entity_id);
+        out.write_u8(self.animation);
+        Ok(())
+    }
+}
+
+/// Unload a chunk column on the client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForgetChunk {
+    pub x: i32,
+    pub z: i32,
+}
+
+impl Clientbound for ForgetChunk {
+    const NAME: &'static str = "forget_level_chunk";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::UnloadChunk.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if v == V1_16_5 {
+            out.write_i32(self.x);
+            out.write_i32(self.z);
+        } else {
+            out.write_i32(self.z);
+            out.write_i32(self.x);
+        }
+        Ok(())
+    }
+}
+
+/// Single block change; `state` is the canonical state id (remapped per version here).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockUpdate {
+    pub pos: BlockPos,
+    pub state: u16,
+}
+
+impl Clientbound for BlockUpdate {
+    const NAME: &'static str = "block_update";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::BlockChange.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_position(self.pos);
+        out.write_varint(morecore_data::remap::block_state(v, self.state) as i32);
+        Ok(())
+    }
+}
+
+/// Plugin message in the play state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayCustomPayload<'a> {
+    pub channel: &'a str,
+    pub data: &'a [u8],
+}
+
+impl Clientbound for PlayCustomPayload<'_> {
+    const NAME: &'static str = "custom_payload";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::CustomPayload.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, _: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_string_checked(self.channel, MAX_STRING)?;
+        out.write_bytes(self.data);
+        Ok(())
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Serverbound
+// ------------------------------------------------------------------------------------------------
+
+/// Player movement (any of the four move packets).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MovePlayer {
+    pub pos: Option<[f64; 3]>,
+    pub rotation: Option<(f32, f32)>,
+    pub on_ground: bool,
+    /// 1.21.2+ only.
+    pub horizontal_collision: bool,
+}
+
+impl MovePlayer {
+    fn decode(
+        r: &mut Reader<'_>,
+        v: ProtocolVersion,
+        has_pos: bool,
+        has_rot: bool,
+    ) -> Result<Self, DecodeError> {
+        let pos = if has_pos {
+            Some([r.f64()?, r.f64()?, r.f64()?])
+        } else {
+            None
+        };
+        let rotation = if has_rot { Some((r.f32()?, r.f32()?)) } else { None };
+        let (on_ground, horizontal_collision) = if v == V1_16_5 {
+            (r.bool()?, false)
+        } else {
+            let f = r.u8()?;
+            (f & 1 != 0, f & 2 != 0)
+        };
+        Ok(Self {
+            pos,
+            rotation,
+            on_ground,
+            horizontal_collision,
+        })
+    }
+}
+
+/// Player Command actions, normalized across versions (1.21.6+ moved sneaking to Player Input).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerCommandAction {
+    StartSneaking,
+    StopSneaking,
+    LeaveBed,
+    StartSprinting,
+    StopSprinting,
+    StartRidingJump,
+    StopRidingJump,
+    OpenVehicleInventory,
+    StartFallFlying,
+}
+
+impl PlayerCommandAction {
+    fn from_wire(v: ProtocolVersion, id: i32) -> Option<Self> {
+        use PlayerCommandAction::*;
+        const OLD: [PlayerCommandAction; 9] = [
+            StartSneaking,
+            StopSneaking,
+            LeaveBed,
+            StartSprinting,
+            StopSprinting,
+            StartRidingJump,
+            StopRidingJump,
+            OpenVehicleInventory,
+            StartFallFlying,
+        ];
+        let table: &[PlayerCommandAction] = if v >= V1_21_11 { &OLD[2..] } else { &OLD };
+        table.get(usize::try_from(id).ok()?).copied()
+    }
+}
+
+/// Movement input flags (1.21.2+): forward, backward, left, right, jump, shift, sprint.
+pub mod input {
+    pub const FORWARD: u8 = 1;
+    pub const BACKWARD: u8 = 2;
+    pub const LEFT: u8 = 4;
+    pub const RIGHT: u8 = 8;
+    pub const JUMP: u8 = 16;
+    pub const SHIFT: u8 = 32;
+    pub const SPRINT: u8 = 64;
+}
+
+/// Serverbound play packets the server currently acts on; the rest decode as `Other` and are
+/// ignored by the caller (their bodies are skipped without parsing).
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlayPacket {
+    ConfirmTeleport {
+        id: i32,
+    },
+    Move(MovePlayer),
+    KeepAlive(KeepAliveC2S),
+    Pong(PongC2S),
+    /// Chat text (1.16.5 chat without a leading `/`, or 1.19+ chat message).
+    Chat {
+        message: String,
+    },
+    /// Command without the leading `/` (1.16.5 chat starting with `/`, or 1.19+ chat command).
+    Command {
+        command: String,
+    },
+    ClientInformation(ClientInformation),
+    CustomPayload(CustomPayloadC2S),
+    ChunkBatchReceived {
+        chunks_per_tick: f32,
+    },
+    PlayerLoaded,
+    ClientTickEnd,
+    Swing {
+        offhand: bool,
+    },
+    PlayerCommand {
+        entity_id: i32,
+        action: PlayerCommandAction,
+        data: i32,
+    },
+    SetHeldItem {
+        slot: i16,
+    },
+    PlayerInput {
+        flags: u8,
+    },
+    Other(PlayC2S),
+}
+
+impl PlayPacket {
+    pub fn decode(v: ProtocolVersion, id: i32, r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let kind = PlayC2S::from_id(v, id).ok_or(DecodeError::UnknownPacket { state: "play", id })?;
+        let p = match kind {
+            PlayC2S::TeleportConfirm => Self::ConfirmTeleport { id: r.varint()? },
+            PlayC2S::Position => Self::Move(MovePlayer::decode(r, v, true, false)?),
+            PlayC2S::PositionLook => Self::Move(MovePlayer::decode(r, v, true, true)?),
+            PlayC2S::Look => Self::Move(MovePlayer::decode(r, v, false, true)?),
+            PlayC2S::Flying => Self::Move(MovePlayer::decode(r, v, false, false)?),
+            PlayC2S::KeepAlive => Self::KeepAlive(KeepAliveC2S::decode_body(r, v)?),
+            PlayC2S::Pong => Self::Pong(PongC2S::decode_body(r, v)?),
+            PlayC2S::Chat => {
+                // 1.16.5: commands are chat messages starting with '/'.
+                let msg = r.string(256)?.into_owned();
+                match msg.strip_prefix('/') {
+                    Some(cmd) => Self::Command {
+                        command: cmd.to_owned(),
+                    },
+                    None => Self::Chat { message: msg },
+                }
+            }
+            PlayC2S::ChatMessage => {
+                let message = r.string(256)?.into_owned();
+                // Timestamp, salt, signature, acknowledgements (and checksum): not used.
+                r.rest();
+                Self::Chat { message }
+            }
+            PlayC2S::ChatCommand | PlayC2S::ChatCommandSigned => {
+                let command = r.string(MAX_STRING)?.into_owned();
+                r.rest();
+                Self::Command { command }
+            }
+            PlayC2S::Settings => Self::ClientInformation(ClientInformation::decode_body(r, v)?),
+            PlayC2S::CustomPayload => Self::CustomPayload(CustomPayloadC2S::decode_body(r, v)?),
+            PlayC2S::ChunkBatchReceived => Self::ChunkBatchReceived {
+                chunks_per_tick: r.f32()?,
+            },
+            PlayC2S::PlayerLoaded => Self::PlayerLoaded,
+            PlayC2S::TickEnd => Self::ClientTickEnd,
+            PlayC2S::ArmAnimation => Self::Swing {
+                offhand: r.varint()? == 1,
+            },
+            PlayC2S::EntityAction => {
+                let entity_id = r.varint()?;
+                let action = PlayerCommandAction::from_wire(v, r.varint()?)
+                    .ok_or(DecodeError::InvalidValue("player command action"))?;
+                Self::PlayerCommand {
+                    entity_id,
+                    action,
+                    data: r.varint()?,
+                }
+            }
+            PlayC2S::HeldItemSlot => Self::SetHeldItem { slot: r.i16()? },
+            PlayC2S::PlayerInput => Self::PlayerInput { flags: r.u8()? },
+            other => {
+                r.rest();
+                Self::Other(other)
+            }
+        };
+        r.finish()?;
+        Ok(p)
+    }
+}
