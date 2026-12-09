@@ -653,3 +653,73 @@ fn registry_data_is_valid_nbt() {
         }
     }
 }
+
+#[test]
+fn entity_data_serializers_per_version() {
+    let p = SetEntityData {
+        entity_id: 3,
+        entries: vec![
+            (
+                entity_data::SHARED_FLAGS,
+                MetaValue::Byte(entity_data::FLAG_CROUCHING),
+            ),
+            (entity_data::POSE, MetaValue::Pose(Pose::Crouching)),
+        ],
+    };
+    // Pose serializer: 18 (1.16.5), 21 (1.21.4), 20 (1.21.11, after compound_tag was removed).
+    for (v, pose) in [(V1_16_5, 18u8), (V1_21_4, 21), (V1_21_11, 20)] {
+        assert_eq!(body(&p, v), vec![3, 0, 0, 0x02, 6, pose, 5, 0xFF], "{v}");
+    }
+    let floats = SetEntityData {
+        entity_id: 1,
+        entries: vec![(9, MetaValue::Float(1.0))],
+    };
+    assert_eq!(body(&floats, V1_16_5)[2], 2);
+    assert_eq!(body(&floats, V1_21_11)[2], 3);
+    assert_eq!(entity_data::player_skin_parts(V1_21_4), 17);
+}
+
+#[test]
+fn entity_event_layout() {
+    let p = EntityEvent {
+        entity_id: 0x0102_0304,
+        event: 28,
+    };
+    assert_eq!(body(&p, V1_21_4), vec![1, 2, 3, 4, 28]);
+}
+
+#[test]
+fn command_tree_layout() {
+    use super::commands::*;
+    let mut tree = CommandTree::new();
+    let gm = tree.literal(0, "gamemode", false);
+    tree.argument(gm, "mode", Parser::String(StringKind::Word), true);
+    let legacy = body(&tree, V1_16_5);
+    let mut r = Reader::new(&legacy);
+    assert_eq!(r.varint().unwrap(), 3);
+    // Root: type 0, one child (node 1).
+    assert_eq!(
+        (r.u8().unwrap(), r.varint().unwrap(), r.varint().unwrap()),
+        (0, 1, 1)
+    );
+    // Literal "gamemode": type 1, one child (node 2).
+    assert_eq!(
+        (r.u8().unwrap(), r.varint().unwrap(), r.varint().unwrap()),
+        (1, 1, 2)
+    );
+    assert_eq!(r.string(64).unwrap(), "gamemode");
+    // Argument "mode": type 2 | executable, no children, string parser as identifier.
+    assert_eq!((r.u8().unwrap(), r.varint().unwrap()), (2 | 4, 0));
+    assert_eq!(r.string(64).unwrap(), "mode");
+    assert_eq!(r.string(64).unwrap(), "brigadier:string");
+    assert_eq!(r.varint().unwrap(), 0); // single word
+    assert_eq!(r.varint().unwrap(), 0); // root index
+    assert!(r.is_empty());
+
+    // 1.21: the parser is a registry id (brigadier:string = 5 in 1.21.4 and 1.21.11).
+    for v in [V1_21_4, V1_21_11] {
+        let modern = body(&tree, v);
+        let tail = &modern[modern.len() - 3..];
+        assert_eq!(tail, [5, 0, 0], "{v}");
+    }
+}

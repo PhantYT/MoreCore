@@ -9,3 +9,4 @@ morecore.toml
 eula.txt
 *.secret
 node_modules/
+__pycache__/

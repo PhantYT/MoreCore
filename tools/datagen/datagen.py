@@ -282,7 +282,58 @@ def normalize_registries(version: str, cache: Path, blocks, items, entities) -> 
         m = find_mapper(meta_entry, "type")
         if m is not None:
             regs["entity_data_serializer"] = dense(mapper_names(m))
+    elif "entityMetadataItem" in types:
+        regs["entity_data_serializer"] = dense(legacy_serializer_names(types["entityMetadataItem"]))
+    # Command argument parsers (numbered since 1.19; 1.16.5 sends parser identifiers).
+    node = types.get("command_node")
+    if node is not None:
+        parsers = find_named_mapper(node, "parser")
+        if parsers is not None:
+            regs["command_argument_type"] = dense([strip_ns(n) for n in mapper_names(parsers)])
     return regs
+
+
+# 1.16.5 numbers metadata serializers in a switch without names; vanilla's registration order gives
+# the names. Each entry is checked against the wire type minecraft-data lists for that id.
+LEGACY_SERIALIZERS = [
+    ("byte", "i8"), ("int", "varint"), ("float", "f32"), ("string", "string"),
+    ("component", "string"), ("optional_component", ["option", "string"]), ("item_stack", "slot"),
+    ("boolean", "bool"), ("rotations", None), ("block_pos", "position"),
+    ("optional_block_pos", ["option", "position"]), ("direction", "varint"),
+    ("optional_uuid", ["option", "UUID"]), ("optional_block_state", "varint"), ("compound_tag", "nbt"),
+    ("particle", "particle"), ("villager_data", None), ("optional_unsigned_int", "optvarint"),
+    ("pose", "varint"),
+]
+
+
+def legacy_serializer_names(item) -> list[str]:
+    fields = item[1]["fields"]
+    if len(fields) != len(LEGACY_SERIALIZERS):
+        raise SystemExit("unexpected number of 1.16.5 metadata serializers")
+    for idx, (name, wire) in enumerate(LEGACY_SERIALIZERS):
+        if wire is not None and fields[str(idx)] != wire:
+            raise SystemExit(f"1.16.5 metadata serializer {idx} ({name}) has wire type {fields[str(idx)]}")
+    return [name for name, _ in LEGACY_SERIALIZERS]
+
+
+def find_named_mapper(node, field: str):
+    """Finds the mapper of the first container field called `field`."""
+    if isinstance(node, list):
+        if len(node) == 2 and node[0] == "container":
+            for f in node[1]:
+                t = f.get("type")
+                if f.get("name") == field and isinstance(t, list) and t and t[0] == "mapper":
+                    return t
+        for child in node:
+            found = find_named_mapper(child, field)
+            if found is not None:
+                return found
+    elif isinstance(node, dict):
+        for child in node.values():
+            found = find_named_mapper(child, field)
+            if found is not None:
+                return found
+    return None
 
 
 # --------------------------------------------------------------------------------------------

@@ -995,6 +995,117 @@ impl Clientbound for PlayCustomPayload<'_> {
     }
 }
 
+/// Entity event (status byte), e.g. 24–28 set the player's operator level 0–4.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntityEvent {
+    pub entity_id: i32,
+    pub event: i8,
+}
+
+impl Clientbound for EntityEvent {
+    const NAME: &'static str = "entity_event";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::EntityStatus.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, _: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_i32(self.entity_id);
+        out.write_i8(self.event);
+        Ok(())
+    }
+}
+
+/// Entity poses; the first values have the same ordinal in every supported version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pose {
+    Standing,
+    FallFlying,
+    Sleeping,
+    Swimming,
+    SpinAttack,
+    Crouching,
+}
+
+/// An entity metadata value; its serializer id comes from the `entity_data_serializer` registry of
+/// the target version.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MetaValue {
+    Byte(u8),
+    Int(i32),
+    Float(f32),
+    Boolean(bool),
+    Pose(Pose),
+}
+
+impl MetaValue {
+    fn serializer(self) -> &'static str {
+        match self {
+            Self::Byte(_) => "byte",
+            Self::Int(_) => "int",
+            Self::Float(_) => "float",
+            Self::Boolean(_) => "boolean",
+            Self::Pose(_) => "pose",
+        }
+    }
+}
+
+/// Metadata indices that differ between versions (from vanilla's entity data definitions).
+pub mod entity_data {
+    use morecore_types::ProtocolVersion;
+
+    /// Shared flags byte: 0x02 crouching, 0x08 sprinting, 0x10 swimming, 0x20 invisible,
+    /// 0x40 glowing, 0x80 fall flying.
+    pub const SHARED_FLAGS: u8 = 0;
+    pub const POSE: u8 = 6;
+    pub const FLAG_CROUCHING: u8 = 0x02;
+    pub const FLAG_SPRINTING: u8 = 0x08;
+
+    /// Player skin layers byte (cape, jacket, sleeves, trousers, hat).
+    pub fn player_skin_parts(v: ProtocolVersion) -> u8 {
+        match v {
+            ProtocolVersion::V1_16_5 => 16,
+            ProtocolVersion::V1_21_4 => 17,
+            // 1.21.9 moved main hand and skin parts into the avatar entity class.
+            ProtocolVersion::V1_21_11 => 16,
+        }
+    }
+}
+
+/// Set Entity Metadata with the given entries (index, value).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetEntityData {
+    pub entity_id: i32,
+    pub entries: Vec<(u8, MetaValue)>,
+}
+
+impl Clientbound for SetEntityData {
+    const NAME: &'static str = "set_entity_data";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::EntityMetadata.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_varint(self.entity_id);
+        for (index, value) in &self.entries {
+            let serializer = morecore_data::registry::id(v, "entity_data_serializer", value.serializer())
+                .ok_or(EncodeError::Unrepresentable("entity data serializer", v.name()))?;
+            out.write_u8(*index);
+            out.write_varint(serializer);
+            match *value {
+                MetaValue::Byte(b) => out.write_u8(b),
+                MetaValue::Int(i) => out.write_varint(i),
+                MetaValue::Float(f) => out.write_f32(f),
+                MetaValue::Boolean(b) => out.write_bool(b),
+                MetaValue::Pose(p) => out.write_varint(p as i32),
+            }
+        }
+        out.write_u8(0xFF);
+        Ok(())
+    }
+}
+
 // ------------------------------------------------------------------------------------------------
 // Serverbound
 // ------------------------------------------------------------------------------------------------

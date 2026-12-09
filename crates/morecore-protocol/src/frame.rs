@@ -5,6 +5,8 @@
 //! connections of a protocol version (broadcasts are framed and compressed once);
 //! [`StreamCipher::encrypt`] is applied per connection right before writing.
 
+use std::cell::RefCell;
+
 use aes::Aes128;
 use bytes::{Buf, BytesMut};
 use cfb8::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit, consts::U1, inout::InOutBuf};
@@ -52,14 +54,19 @@ impl StreamCipher {
     }
 }
 
+thread_local! {
+    // libdeflate state is large (a compressor holds hundreds of KiB of match-finder tables) and
+    // carries nothing between calls, so each thread keeps one instead of each connection.
+    static COMPRESSOR: RefCell<Option<(i32, Compressor)>> = const { RefCell::new(None) };
+    static DECOMPRESSOR: RefCell<Option<Decompressor>> = const { RefCell::new(None) };
+}
+
 /// Splits the inbound byte stream into packets.
 pub struct FrameDecoder {
     buf: BytesMut,
     cipher: Option<StreamCipher>,
     /// Compression threshold once compression is enabled.
     threshold: Option<usize>,
-    decompressor: Option<Box<Decompressor>>,
-    scratch: Vec<u8>,
 }
 
 impl Default for FrameDecoder {
@@ -74,8 +81,6 @@ impl FrameDecoder {
             buf: BytesMut::with_capacity(4096),
             cipher: None,
             threshold: None,
-            decompressor: None,
-            scratch: Vec::new(),
         }
     }
 
@@ -90,8 +95,6 @@ impl FrameDecoder {
 
     pub fn enable_compression(&mut self, threshold: usize) {
         self.threshold = Some(threshold);
-        self.decompressor
-            .get_or_insert_with(|| Box::new(Decompressor::new()));
     }
 
     /// Appends received bytes (decrypting them if encryption is on).
@@ -167,33 +170,32 @@ impl FrameDecoder {
         if data_len > MAX_DECOMPRESSED {
             return Err(DecodeError::BadCompression("size above protocol maximum"));
         }
-        let decompressor = self
-            .decompressor
-            .get_or_insert_with(|| Box::new(Decompressor::new()));
-        self.scratch.resize(data_len, 0);
-        match decompressor.zlib_decompress(compressed, &mut self.scratch) {
-            Ok(n) if n == data_len => Ok(Some(std::mem::take(&mut self.scratch))),
+        let mut packet = vec![0u8; data_len];
+        let res = DECOMPRESSOR.with_borrow_mut(|d| {
+            d.get_or_insert_with(Decompressor::new)
+                .zlib_decompress(compressed, &mut packet)
+        });
+        match res {
+            Ok(n) if n == data_len => Ok(Some(packet)),
             Ok(_) => Err(DecodeError::BadCompression("length mismatch")),
             Err(_) => Err(DecodeError::BadCompression("invalid zlib data")),
         }
     }
 }
 
-/// Builds outbound frames.
+/// Builds outbound frames. Cheap to copy: compression state is per thread, so frames built on
+/// any thread can be shared by every connection of the same version and compression settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameEncoder {
     threshold: Option<usize>,
-    compressor: Compressor,
+    level: i32,
 }
 
 impl FrameEncoder {
     /// `threshold`: `None` = no compression (before Set Compression or when disabled).
     /// `level`: zlib level 1–12 (libdeflate); 4–6 balances CPU and bandwidth.
-    pub fn new(threshold: Option<usize>, level: i32) -> Self {
-        let lvl = CompressionLvl::new(level.clamp(1, 12)).unwrap_or_default();
-        Self {
-            threshold,
-            compressor: Compressor::new(lvl),
-        }
+    pub const fn new(threshold: Option<usize>, level: i32) -> Self {
+        Self { threshold, level }
     }
 
     pub fn threshold(&self) -> Option<usize> {
@@ -205,7 +207,7 @@ impl FrameEncoder {
     }
 
     /// Frames `packet` (VarInt id + body) and appends it to `out`.
-    pub fn frame(&mut self, packet: &[u8], out: &mut Vec<u8>) {
+    pub fn frame(&self, packet: &[u8], out: &mut Vec<u8>) {
         match self.threshold {
             None => {
                 out.reserve(packet.len() + 3);
@@ -219,33 +221,54 @@ impl FrameEncoder {
                 out.write_bytes(packet);
             }
             Some(_) => {
-                let bound = self.compressor.zlib_compress_bound(packet.len());
-                let mut compressed = vec![0u8; bound];
-                match self.compressor.zlib_compress(packet, &mut compressed) {
-                    Ok(n) => {
-                        let data_len = packet.len() as i32;
-                        out.reserve(n + 8);
-                        out.write_varint((varint_len(data_len) + n) as i32);
-                        out.write_varint(data_len);
-                        out.write_bytes(&compressed[..n]);
-                    }
+                if !compress_frame(packet, self.level, out) {
                     // Cannot happen with a correct bound; an uncompressed frame is still valid.
-                    Err(_) => {
-                        out.write_varint(packet.len() as i32 + 1);
-                        out.write_u8(0);
-                        out.write_bytes(packet);
-                    }
+                    out.write_varint(packet.len() as i32 + 1);
+                    out.write_u8(0);
+                    out.write_bytes(packet);
                 }
             }
         }
     }
 
     /// Convenience: frame into a new buffer.
-    pub fn frame_to_vec(&mut self, packet: &[u8]) -> Vec<u8> {
+    pub fn frame_to_vec(&self, packet: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(packet.len() + 5);
         self.frame(packet, &mut out);
         out
     }
+}
+
+/// Appends a compressed frame, compressing straight into `out` (no temporary buffer): the data
+/// goes after room for the longest header, then moves back once the real header length is known.
+fn compress_frame(packet: &[u8], level: i32, out: &mut Vec<u8>) -> bool {
+    const MAX_HEADER: usize = 3;
+    let start = out.len();
+    let data_len = packet.len() as i32;
+    let data_len_len = varint_len(data_len);
+    let body_at = start + MAX_HEADER + data_len_len;
+    let written = COMPRESSOR.with_borrow_mut(|slot| {
+        if slot.as_ref().is_none_or(|(l, _)| *l != level) {
+            let lvl = CompressionLvl::new(level.clamp(1, 12)).unwrap_or_default();
+            *slot = Some((level, Compressor::new(lvl)));
+        }
+        let (_, c) = slot.get_or_insert_with(|| (level, Compressor::new(CompressionLvl::default())));
+        out.resize(body_at + c.zlib_compress_bound(packet.len()), 0);
+        c.zlib_compress(packet, &mut out[body_at..])
+    });
+    let Ok(n) = written else {
+        out.truncate(start);
+        return false;
+    };
+    let frame_len = (data_len_len + n) as i32;
+    let header_len = varint_len(frame_len);
+    let mut header = Vec::with_capacity(MAX_HEADER + 5);
+    header.write_varint(frame_len);
+    header.write_varint(data_len);
+    out.copy_within(body_at..body_at + n, start + header.len());
+    out[start..start + header.len()].copy_from_slice(&header);
+    out.truncate(start + header_len + data_len_len + n);
+    true
 }
 
 #[cfg(test)]
@@ -260,7 +283,7 @@ mod tests {
 
     #[test]
     fn uncompressed_round_trip_in_pieces() {
-        let mut enc = FrameEncoder::new(None, 6);
+        let enc = FrameEncoder::new(None, 6);
         let mut wire = Vec::new();
         for n in [0, 10, 300, 70_000] {
             enc.frame(&packet(n), &mut wire);
@@ -279,7 +302,7 @@ mod tests {
     #[test]
     fn compressed_round_trip_with_encryption() {
         let secret = [7u8; 16];
-        let mut enc = FrameEncoder::new(Some(256), 6);
+        let enc = FrameEncoder::new(Some(256), 6);
         let mut wire = Vec::new();
         for n in [5, 255, 256, 100_000] {
             enc.frame(&packet(n), &mut wire);
@@ -299,6 +322,35 @@ mod tests {
             }
         }
         assert_eq!(got, vec![packet(5), packet(255), packet(256), packet(100_000)]);
+    }
+
+    #[test]
+    fn compressed_headers_of_every_length() {
+        // Incompressible data so frame lengths need 1, 2 and 3 VarInt bytes.
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut noise = |n: usize| -> Vec<u8> {
+            (0..n)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    x as u8
+                })
+                .collect()
+        };
+        let packets = [noise(64), noise(300), noise(20_000), noise(1_000_000)];
+        let enc = FrameEncoder::new(Some(32), 4);
+        let mut wire = vec![0xAB];
+        for p in &packets {
+            enc.frame(p, &mut wire);
+        }
+        let mut dec = FrameDecoder::new();
+        dec.enable_compression(32);
+        dec.feed(&wire[1..]);
+        for p in &packets {
+            assert_eq!(dec.next_packet().unwrap().as_ref(), Some(p));
+        }
+        assert_eq!(dec.next_packet().unwrap(), None);
     }
 
     #[test]

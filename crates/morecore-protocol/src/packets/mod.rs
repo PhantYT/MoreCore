@@ -3,6 +3,7 @@
 //!
 //! Layout references: `python3 -I tools/protodump.py <state> <toClient|toServer> <packet>`.
 
+pub mod commands;
 pub mod config;
 pub mod handshake;
 pub mod login;
@@ -98,7 +99,16 @@ impl Property {
             signature: r.option(|r| r.string(1024).map(|s| s.into_owned()))?,
         })
     }
+
+    /// A VarInt-counted property list (at most [`MAX_PROPERTIES`], the vanilla limit).
+    pub fn read_all(r: &mut Reader<'_>) -> Result<Vec<Self>, DecodeError> {
+        let n = r.len_prefix(MAX_PROPERTIES)?;
+        (0..n).map(|_| Self::read(r)).collect()
+    }
 }
+
+/// Largest number of profile properties vanilla clients accept.
+pub const MAX_PROPERTIES: usize = 16;
 
 /// A data pack the client and server may both know (configuration phase, 1.20.5+).
 #[derive(Clone, Debug, PartialEq, Eq)]
