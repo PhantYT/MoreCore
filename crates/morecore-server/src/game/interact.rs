@@ -109,6 +109,7 @@ pub(super) enum ManualHarvest {
     Carrot,
     Beetroot,
     Potato,
+    NetherWart,
 }
 
 impl ManualHarvest {
@@ -117,6 +118,7 @@ impl ManualHarvest {
             || config.experimental_carrot_harvest
             || config.experimental_beetroot_harvest
             || config.experimental_potato_harvest
+            || config.experimental_nether_wart_harvest
     }
 
     pub(super) fn enabled(config: &crate::config::ServerConfig, state: BlockState) -> Option<Self> {
@@ -128,6 +130,8 @@ impl ManualHarvest {
             Some(Self::Beetroot)
         } else if config.experimental_potato_harvest && block::potato_harvest::is_potato(state) {
             Some(Self::Potato)
+        } else if config.experimental_nether_wart_harvest && block::nether_wart_harvest::is_wart(state) {
+            Some(Self::NetherWart)
         } else {
             None
         }
@@ -136,7 +140,7 @@ impl ManualHarvest {
     fn is_mature(self, state: BlockState) -> bool {
         let age = match self {
             Self::Wheat | Self::Carrot | Self::Potato => "7",
-            Self::Beetroot => "3",
+            Self::Beetroot | Self::NetherWart => "3",
         };
         state.get("age") == Some(age)
     }
@@ -145,7 +149,7 @@ impl ManualHarvest {
         match self {
             // Mature potatoes reserve the optional poison entity before the roll.
             Self::Wheat | Self::Beetroot | Self::Potato => 1 + usize::from(self.is_mature(state)),
-            Self::Carrot => 1,
+            Self::Carrot | Self::NetherWart => 1,
         }
     }
 
@@ -158,6 +162,7 @@ impl ManualHarvest {
             Self::Carrot => Some([Some(block::carrot_harvest::drops(state, rolls)?), None]),
             Self::Beetroot => block::beetroot_harvest::drops(state, rolls),
             Self::Potato => block::potato_harvest::drops(state, rolls, poison_roll),
+            Self::NetherWart => Some([Some(block::nether_wart_harvest::drops(state, rolls[0])?), None]),
         }
     }
 }
@@ -552,7 +557,11 @@ impl Region {
         use rand::Rng;
         let (rolls, poison_roll) = if crop.is_mature(state) {
             let mut rng = rand::thread_rng();
-            let rolls = std::array::from_fn(|_| rng.gen_range(0..7));
+            let rolls = if matches!(crop, ManualHarvest::NetherWart) {
+                [rng.gen_range(0..3), 0, 0]
+            } else {
+                std::array::from_fn(|_| rng.gen_range(0..7))
+            };
             let poison_roll = if matches!(crop, ManualHarvest::Potato) {
                 rng.gen_range(0..100)
             } else {

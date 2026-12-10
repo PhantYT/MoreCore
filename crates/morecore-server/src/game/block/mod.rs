@@ -19,6 +19,7 @@ pub(super) mod farmland_till;
 pub(super) mod fence_connections;
 pub(super) mod lamp_power;
 pub(super) mod nether_frame;
+pub(super) mod nether_wart_harvest;
 pub(super) mod pane_connections;
 mod place;
 pub(super) mod place_sound;

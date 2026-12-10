@@ -288,7 +288,63 @@ async function check (server, state, index, enabled) {
   assert.equal(itemName(state.slots[10]), 'crafting_table:1')
   assert.equal(Object.keys(liveState()).length, Object.values(liveState()).includes('oak_planks:2') ? 3 : 4)
   assert.equal(state.drops.length, 1, 'crafting close dropped an item or created a duplicate')
-  console.log(`PASS ${state.version}: planks, sticks and table, exact consumption, stale/forged rejection, grid and cursor restitution.`)
+  // Subsequent materials come from the same experimental, server-proven ground-source path.
+  const receiveMaterial = async (item, quantity) => {
+    await teleport(server, state, [x, 4, 5.5])
+    const previousDrops = state.drops.length
+    state.bot.chat(`/morecore test-item ${item} ${quantity}`)
+    await wait(() => state.drops.length > previousDrops, `${item}: test ingredient did not spawn`)
+    const drop = state.drops[previousDrops]
+    positionPacket(state, [x + 2, 4, 5.5])
+    const slot = () => Object.keys(liveState()).find(key => liveState()[key] === `${item}:${quantity}`)
+    await wait(() => slot() && state.removals.includes(drop.entityId), `${item}: uncollected test ingredient`)
+    return Number(slot())
+  }
+  const act = async (slot, update, message, options = {}, accepted = true) => {
+    const expected = { ...liveState(), ...update }
+    for (const [key, value] of Object.entries(expected)) if (value === null) delete expected[key]
+    await perform(slot, options, accepted, expected, message)
+  }
+
+  const coal = await receiveMaterial('coal', 1)
+  await act(9, { 9: null, cursor: 'stick:4' }, 'take existing crafted sticks')
+  await act(1, { 1: 'stick:4', cursor: null }, 'put sticks above an empty lower slot')
+  await act(coal, { [coal]: null, cursor: 'coal:1' }, 'take coal')
+  await act(3, { 3: 'coal:1', cursor: null }, 'reject inverted torch pattern')
+  await act(0, {}, 'inverted pattern produces no craft', {}, false)
+  await act(1, { 1: null, cursor: 'stick:4' }, 'remove inverted sticks')
+  await act(4, { 4: 'stick:4', cursor: null }, 'horizontal coal and stick do not craft')
+  await act(3, { 3: null, cursor: 'coal:1' }, 'remove horizontal coal')
+  await act(2, { 0: 'torch:4', 2: 'coal:1', cursor: null }, 'preview coal torch in right column')
+  await act(0, { 0: null, 2: null, 4: 'stick:3', cursor: 'torch:4' }, 'coal torch consumes one fuel and one stick')
+  await act(11, { 11: 'torch:4', cursor: null }, 'store coal torch result')
+  await act(4, { 4: null, cursor: 'stick:3' }, 'remove remaining sticks from right column')
+  await act(9, { 9: 'stick:3', cursor: null }, 'store leftover sticks')
+
+  const charcoal = await receiveMaterial('charcoal', 1)
+  await act(9, { 9: null, cursor: 'stick:3' }, 'take sticks for charcoal torch')
+  await act(3, { 3: 'stick:3', cursor: null }, 'put sticks in lower left')
+  await act(charcoal, { [charcoal]: null, cursor: 'charcoal:1' }, 'take charcoal')
+  await act(1, { 0: 'torch:4', 1: 'charcoal:1', cursor: null }, 'preview charcoal torch in left column')
+  await act(0, { 0: null, 1: null, 3: 'stick:2', cursor: 'torch:4' }, 'charcoal torch consumes one fuel and one stick')
+  await act(12, { 12: 'torch:4', cursor: null }, 'store charcoal torch result')
+  await act(3, { 3: null, cursor: 'stick:2' }, 'remove leftover sticks')
+  await act(9, { 9: 'stick:2', cursor: null }, 'store leftover sticks before squares')
+
+  for (const [ingredient, result, destination] of [['string', 'white_wool', 13], ['sand', 'sandstone', 14]]) {
+    const source = await receiveMaterial(ingredient, 4)
+    await act(source, { [source]: null, cursor: `${ingredient}:4` }, `take ${ingredient}`)
+    for (let slot = 1; slot <= 4; slot++) {
+      const expected = { [slot]: `${ingredient}:1`, cursor: slot < 4 ? `${ingredient}:${4 - slot}` : null }
+      if (slot === 4) expected[0] = `${result}:1`
+      await act(slot, expected, `${ingredient} square ingredient ${slot}`, { mouseButton: 1 })
+    }
+    await act(0, { 0: null, 1: null, 2: null, 3: null, 4: null, cursor: `${result}:1` },
+      `one ${result} consumes all four ingredients`)
+    await act(destination, { [destination]: `${result}:1`, cursor: null }, `store ${result}`)
+  }
+  assert.equal(state.drops.length, 5, 'material fixtures should be the only dropped entities')
+  console.log(`PASS ${state.version}: planks, sticks, table, both fuels for torches, wool, sandstone; exact consumption, wrong shapes and stale/forged rejection, grid and cursor restitution.`)
 }
 
 try {

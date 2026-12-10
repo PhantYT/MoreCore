@@ -43,7 +43,7 @@ async function until (ready, message, fail = () => undefined, timeout = 15_000) 
   }
 }
 
-async function launch (label, wheatEnabled, carrotEnabled, carrotPlanting, beetEnabled, beetPlanting, potatoEnabled, potatoPlanting) {
+async function launch (label, wheatEnabled, carrotEnabled, carrotPlanting, beetEnabled, beetPlanting, potatoEnabled, potatoPlanting, wartEnabled) {
   const cwd = join(root, label)
   await mkdir(cwd)
   await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
@@ -54,7 +54,7 @@ async function launch (label, wheatEnabled, carrotEnabled, carrotPlanting, beetE
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  await writeFile(join(cwd, 'morecore.toml'), '[world]\nflat-layers = "bedrock,farmland,beetroots[age=3],grass_block"\nexperimental-crop-soil = true\nexperimental-crop-fertilization = true\n' +
+  await writeFile(join(cwd, 'morecore.toml'), '[world]\nflat-layers = "bedrock,soul_sand,nether_wart[age=3],farmland,beetroots[age=3],grass_block"\nexperimental-crop-soil = true\nexperimental-crop-fertilization = true\n' +
     'experimental-ground-items = true\n' +
     (wheatEnabled ? 'experimental-wheat-harvest = true\nexperimental-survival-wheat-planting = true\n' : '') +
     (carrotEnabled ? 'experimental-carrot-harvest = true\n' : '') +
@@ -62,7 +62,8 @@ async function launch (label, wheatEnabled, carrotEnabled, carrotPlanting, beetE
     (beetEnabled ? 'experimental-beetroot-harvest = true\n' : '') +
     (beetPlanting ? 'experimental-survival-beetroot-planting = true\n' : '') +
     (potatoEnabled ? 'experimental-potato-harvest = true\n' : '') +
-    (potatoPlanting ? 'experimental-survival-potato-planting = true\n' : ''))
+    (potatoPlanting ? 'experimental-survival-potato-planting = true\n' : '') +
+    (wartEnabled ? 'experimental-nether-wart-harvest = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -139,9 +140,9 @@ function positionPacket (state, at, onGround) {
 
 const equal = (a, b) => a?.length === b.length && b.every((value, i) => value === a[i])
 
-async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrotPlanting, beetEnabled, beetPlanting, potatoEnabled, potatoPlanting) {
+async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrotPlanting, beetEnabled, beetPlanting, potatoEnabled, potatoPlanting, wartEnabled) {
   const x = 15.5 + Number(actor.name.at(-1)) * 160
-  const anchor = [x, 4, 5.5]
+  const anchor = [x, 6, 5.5]
   const wait = (ready, message, timeout) => until(ready, actor.version + ': ' + message,
     () => problem(server, actor) ?? problem(server, viewer), timeout)
   const sendFence = async (state = actor) => {
@@ -161,8 +162,8 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
     positionPacket(state, at, true)
     await sendFence(state)
   }
-  await Promise.all([teleport(actor, anchor), teleport(viewer, [x + 5, 4, 9.5])])
-  const corner = new Vec3(Math.floor(x), 4, 7)
+  await Promise.all([teleport(actor, anchor), teleport(viewer, [x + 5, 6, 9.5])])
+  const corner = new Vec3(Math.floor(x), 6, 7)
   const plots = [
     { soilAt: corner, item: 'wheat_seeds', crop: 'wheat' },
     { soilAt: corner.offset(1, 0, 0), item: 'wheat_seeds', crop: 'wheat' },
@@ -175,13 +176,18 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
     { soilAt: corner.offset(-1, 0, -3), item: 'beetroot_seeds', crop: 'beetroots' },
     { soilAt: corner.offset(-2, 0, -3), item: 'beetroot_seeds', crop: 'beetroots' },
     { soilAt: corner.offset(1, 0, -3), item: 'potato', crop: 'potatoes' },
-    { soilAt: corner.offset(3, 0, -3), item: 'potato', crop: 'potatoes' }
+    { soilAt: corner.offset(3, 0, -3), item: 'potato', crop: 'potatoes' },
+    { soilAt: corner.offset(0, 0, -4), item: 'nether_wart', crop: 'nether_wart', soil: 'soul_sand' },
+    { soilAt: corner.offset(0, 0, 1), item: 'nether_wart', crop: 'nether_wart', soil: 'soul_sand' }
   ].map(plot => ({ ...plot, pos: plot.soilAt.offset(0, 1, 0) }))
   const [mature, immature, occupied, creative, matureCarrot, immatureCarrot, potato, creativeCarrot,
-    immatureBeet, creativeBeet, maturePotato, creativePotato] = plots
+    immatureBeet, creativeBeet, maturePotato, creativePotato, immatureWart, creativeWart] = plots
   // A buried pre-grown crop supplied by flat terrain avoids adding a
   // beetroot bonemeal or admin block-setting path to the server.
-  const matureBeet = { pos: new Vec3(Math.floor(x), 2, 5), soilAt: new Vec3(Math.floor(x), 1, 5) }
+  const matureBeet = { pos: new Vec3(Math.floor(x), 4, 5), soilAt: new Vec3(Math.floor(x), 3, 5) }
+  const wartX = Math.floor(x) + 1
+  const matureWart = { pos: new Vec3(wartX, 2, 5), soilAt: new Vec3(wartX, 1, 5), soil: 'soul_sand' }
+  const wartAnchor = [wartX + 0.5, 5, 5.5]
   const Item = prismarineItem(actor.bot.registry)
   const participants = [actor, viewer]
   const has = (pos, name) => participants.every(state => state.bot.blockAt(pos)?.name === name)
@@ -209,6 +215,17 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
   const inventory = material => actor.bot.inventory.items().filter(item => item.name === material)
     .reduce((sum, item) => sum + item.count, 0)
   const select = slotId => actor.bot._client.write('held_item_slot', { slotId })
+  let clearedAuxSlot = false
+  const selectEmpty = () => {
+    for (const slot of [7, 6, 5, 4, 3, 2, 1, 0]) {
+      if (!actor.bot.inventory.slots[36 + slot]) {
+        select(slot)
+        return
+      }
+    }
+    assert.ok(clearedAuxSlot, 'fixture ran out of empty hotbar slots')
+    select(8) // cleared by a Creative packet; some versions do not echo it
+  }
   const provision = (itemName, slot) => {
     const item = itemName ? new Item(actor.bot.registry.itemsByName[itemName].id, 1) : null
     actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
@@ -221,10 +238,10 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
   const dig = (location, status = 0, sequence = ++actor.sequence, face = 2) => actor.bot._client.write('block_dig', {
     status, location, face, sequence
   })
-  for (const { soilAt, item, crop, pos } of plots) {
-    provision('farmland', 0)
+  for (const { soilAt, item, crop, pos, soil = 'farmland' } of plots) {
+    provision(soil, 0)
     use(soilAt.offset(0, -1, 0))
-    await wait(() => has(soilAt, 'farmland'), 'farmland did not replicate')
+    await wait(() => has(soilAt, soil), `fixture ${soil} did not replicate`)
     provision(item, 1)
     use(soilAt)
     await wait(() => has(pos, crop) && ageIs(pos, 0), `did not plant fresh ${crop}`)
@@ -246,7 +263,13 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
   assert.ok(has(matureBeet.soilAt, 'farmland') && has(matureBeet.pos, 'beetroots') && ageIs(matureBeet.pos, 3))
   dig(cover)
   await wait(() => has(cover, 'air'), 'could not expose fixture mature beetroot')
-  for (const plot of [creative, creativeCarrot, creativeBeet, creativePotato]) {
+  assert.ok(has(matureWart.soilAt, 'soul_sand') && has(matureWart.pos, 'nether_wart') && ageIs(matureWart.pos, 3))
+  for (const y of [3, 2, 1]) {
+    const aboveWart = matureWart.pos.offset(0, y, 0)
+    dig(aboveWart, 0, ++actor.sequence, 1)
+    await wait(() => has(aboveWart, 'air'), 'could not expose fixture mature Nether wart')
+  }
+  for (const plot of [creative, creativeCarrot, creativeBeet, creativePotato, creativeWart]) {
     dig(plot.pos)
     await wait(() => has(plot.pos, 'air'), 'ordinary Creative breaking stopped working')
     await sendFence()
@@ -269,6 +292,7 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
   }
 
   const prepareUntrusted = async (item) => {
+    clearedAuxSlot = item === null
     actor.bot.chat('/gamemode creative')
     await wait(() => actor.bot.game.gameMode === 'creative', 'could not enter Creative again')
     provision(item, 8)
@@ -284,7 +308,7 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
     const produceBefore = inventory(harvest)
     const seedsBefore = inventory(seed)
     // Restore the empty selected hand after inventory pickup.
-    select(7)
+    selectEmpty()
     dig(plot.pos, 0, ++actor.sequence, face)
     await wait(() => has(plot.pos, 'air') && participants.every(state => {
       const stacks = items(state, plot.pos)
@@ -378,14 +402,14 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
   const takeRootCrop = async (plot, name, min, max, face = 2, allowPoison = false) => {
     const before = inventory(name)
     const beforePoison = inventory('poisonous_potato')
-    select(7)
+    selectEmpty()
     const sequence = ++actor.sequence
     dig(plot.pos, 0, sequence, face)
     await wait(() => has(plot.pos, 'air') && participants.every(state => {
       const stacks = items(state, plot.pos)
       return stacks.length > 0 && stacks.every(Boolean)
     }), `${name} harvest did not publish removal and item metadata to both clients`)
-    assert.ok(has(plot.soilAt, 'farmland'))
+    assert.ok(has(plot.soilAt, plot.soil ?? 'farmland'))
     // A mature potato may randomly emit a separate poisonous stack. The
     // exhaustive rule test covers both outcomes without altering live RNG.
     await sendFence()
@@ -412,9 +436,42 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
     return { sequence, count, poisoned: !!bonus }
   }
 
+  positionPacket(actor, wartAnchor, true)
+  await sendFence()
+  if (wartEnabled) {
+    const { sequence, count } = await takeRootCrop(matureWart, 'nether_wart', 2, 4, 1)
+    if (!actor.legacy) {
+      selectEmpty()
+      dig(immatureWart.pos, 0, sequence, 3)
+      await sendFence()
+      assert.ok(has(immatureWart.pos, 'nether_wart') && ageIs(immatureWart.pos, 0))
+    }
+    const wart = actor.bot.inventory.items().find(item => item.name === 'nether_wart')
+    assert.ok(wart && wart.slot >= 36 && wart.slot < 45)
+    select(wart.slot - 36)
+    dig(immatureWart.pos, 0, ++actor.sequence, 3)
+    await sendFence()
+    assert.ok(has(immatureWart.pos, 'nether_wart') && ageIs(immatureWart.pos, 0) &&
+      participants.every(state => at(state, immatureWart.pos).length === 0))
+    await takeRootCrop(immatureWart, 'nether_wart', 1, 1, 3)
+    assert.equal(inventory('nether_wart'), count + 1)
+    console.log(`PASS ${actor.version}: mature Nether wart ${count}, immature 1; soul sand preserved, single exact trusted pickup.`)
+  } else {
+    dig(matureWart.pos, 0, ++actor.sequence, 1)
+    await sendFence()
+    positionPacket(actor, anchor, true)
+    dig(immatureWart.pos, 0, ++actor.sequence, 3)
+    await sendFence()
+    assert.ok(has(matureWart.pos, 'nether_wart') && ageIs(matureWart.pos, 3) &&
+      has(immatureWart.pos, 'nether_wart') && ageIs(immatureWart.pos, 0), 'Nether wart harvest was not opt-in')
+    assert.ok(participants.every(state =>
+      at(state, matureWart.pos).length === 0 && at(state, immatureWart.pos).length === 0))
+  }
+
   if (potatoEnabled) {
     const { sequence, count, poisoned } = await takeRootCrop(maturePotato, 'potato', 2, 5, 3, true)
     if (!actor.legacy) {
+      selectEmpty()
       dig(potato.pos, 0, sequence)
       await sendFence()
       assert.ok(has(potato.pos, 'potatoes') && ageIs(potato.pos, 0))
@@ -474,6 +531,7 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
     const { sequence, count } = await takeRootCrop(matureCarrot, 'carrot', 2, 5)
     if (!actor.legacy) {
       // The first break sequence must not harvest a second, still intact crop.
+      selectEmpty()
       dig(immatureCarrot.pos, 0, sequence)
       await sendFence()
       assert.ok(has(immatureCarrot.pos, 'carrots') && ageIs(immatureCarrot.pos, 0))
@@ -544,6 +602,9 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
     return
   }
 
+  // With every crop enabled, an optional poisonous potato can occupy the
+  // eighth trusted stack slot. Keep an empty main hand for repeat digs.
+  if (wartEnabled && potatoEnabled) await prepareUntrusted(null)
   const matureSeeds = await checkHarvest(mature, 'wheat', 1, 1, 4)
   const wheatHand = actor.bot.inventory.items().find(item => item.name === 'wheat')
   assert.ok(wheatHand && wheatHand.slot >= 36 && wheatHand.slot < 45,
@@ -589,21 +650,22 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
 }
 
 try {
-  for (const [label, wheat, carrot, carrotPlanting, beet, beetPlanting, potato, potatoPlanting] of [
-    ['default-off', false, false, false, false, false, false, false],
-    ['wheat-only', true, false, false, false, false, false, false],
-    ['carrot-harvest-only', false, true, false, false, false, false, false],
-    ['carrot-planting-only', false, false, true, false, false, false, false],
-    ['beetroot-harvest-only', false, false, false, true, false, false, false],
-    ['beetroot-planting-only', false, false, false, false, true, false, false],
-    ['potato-harvest-only', false, false, false, false, false, true, false],
-    ['potato-planting-only', false, false, false, false, false, false, true],
-    ['all-enabled', true, true, true, true, true, true, true]
+  for (const [label, wheat, carrot, carrotPlanting, beet, beetPlanting, potato, potatoPlanting, wart] of [
+    ['default-off', false, false, false, false, false, false, false, false],
+    ['wheat-only', true, false, false, false, false, false, false, false],
+    ['carrot-harvest-only', false, true, false, false, false, false, false, false],
+    ['carrot-planting-only', false, false, true, false, false, false, false, false],
+    ['beetroot-harvest-only', false, false, false, true, false, false, false, false],
+    ['beetroot-planting-only', false, false, false, false, true, false, false, false],
+    ['potato-harvest-only', false, false, false, false, false, true, false, false],
+    ['potato-planting-only', false, false, false, false, false, false, true, false],
+    ['nether-wart-harvest-only', false, false, false, false, false, false, false, true],
+    ['all-enabled', true, true, true, true, true, true, true, true]
   ]) {
-    const server = await launch(label, wheat, carrot, carrotPlanting, beet, beetPlanting, potato, potatoPlanting)
+    const server = await launch(label, wheat, carrot, carrotPlanting, beet, beetPlanting, potato, potatoPlanting, wart)
     await Promise.all(versions.map((_, i) => check(server,
       enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), wheat, carrot, carrotPlanting, beet,
-      beetPlanting, potato, potatoPlanting)))
+      beetPlanting, potato, potatoPlanting, wart)))
     await stop(server, true)
   }
 } catch (error) {

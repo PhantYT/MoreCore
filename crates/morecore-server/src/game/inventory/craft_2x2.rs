@@ -19,12 +19,13 @@ pub(super) struct CraftPlan {
     pub remaining: [Option<ItemStack>; 4],
 }
 
-/// Plan one craft from four row-major slots. This is a conservative subset
-/// of the vanilla recipe ingredient tags: no stripped logs, wood, or newer species.
+/// Plan one craft from four row-major slots. This is a conservative subset of vanilla:
+/// six old log/plank families and exact torch, white wool and sandstone ingredients.
 pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
     let mut mask = 0u8;
     let mut planks = true;
     let mut matching_planks = None;
+    let mut materials = [None; 4];
     for (i, stack) in grid.iter().enumerate() {
         let Some(stack) = stack else { continue };
         let item = ITEMS.get(usize::from(stack.item))?;
@@ -32,6 +33,7 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
             return None;
         }
         mask |= 1 << i;
+        materials[i] = Some(item.name);
         planks &= WOOD.iter().any(|&(_, plank)| plank == item.name);
         matching_planks = WOOD
             .iter()
@@ -39,7 +41,15 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
     }
     let (result, count) = match mask {
         0b0101 | 0b1010 if planks => ("stick", 4),
+        0b0101 | 0b1010
+            if matches!(materials[0].or(materials[1]), Some("coal" | "charcoal"))
+                && materials[2].or(materials[3]) == Some("stick") =>
+        {
+            ("torch", 4)
+        }
         0b1111 if planks => ("crafting_table", 1),
+        0b1111 if materials == [Some("string"); 4] => ("white_wool", 1),
+        0b1111 if materials == [Some("sand"); 4] => ("sandstone", 1),
         _ if mask.count_ones() == 1 => (matching_planks?, 4),
         _ => return None,
     };
@@ -107,6 +117,63 @@ mod tests {
                 Some(item("jungle_planks", 3))
             ]
         );
+    }
+
+    #[test]
+    fn both_torch_fuels_work_in_both_columns_and_take_one_each() {
+        for fuel in ["coal", "charcoal"] {
+            for col in 0..2 {
+                let mut grid = [None; 4];
+                grid[col] = Some(item(fuel, 2));
+                grid[col + 2] = Some(item("stick", 4));
+                let crafted = plan(grid).unwrap();
+                assert_eq!(crafted.output, item("torch", 4));
+                grid[col] = Some(item(fuel, 1));
+                grid[col + 2] = Some(item("stick", 3));
+                assert_eq!(crafted.remaining, grid);
+            }
+        }
+    }
+
+    #[test]
+    fn string_and_sand_squares_consume_one_from_every_slot() {
+        for (ingredient, output) in [("string", "white_wool"), ("sand", "sandstone")] {
+            let grid = [1, 2, 3, 64].map(|count| Some(item(ingredient, count)));
+            let crafted = plan(grid).unwrap();
+            assert_eq!(crafted.output, item(output, 1));
+            assert_eq!(
+                crafted.remaining,
+                [
+                    None,
+                    Some(item(ingredient, 1)),
+                    Some(item(ingredient, 2)),
+                    Some(item(ingredient, 63))
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn new_recipes_reject_extra_slots_reversed_torches_and_mixed_squares() {
+        let coal = Some(item("coal", 1));
+        let stick = Some(item("stick", 1));
+        let sand = Some(item("sand", 1));
+        let red_sand = Some(item("red_sand", 1));
+        let string = Some(item("string", 1));
+        for grid in [
+            [stick, None, coal, None],
+            [coal, stick, None, None],
+            [coal, None, None, stick],
+            [coal, string, stick, None],
+            [Some(item("coal_block", 1)), None, stick, None],
+            [Some(item("coal", 1).with_damage(1)), None, stick, None],
+            [sand, sand, sand, red_sand],
+            [sand, sand, string, string],
+            [sand, sand, sand, None],
+            [string, string, string, None],
+        ] {
+            assert_eq!(plan(grid), None, "{grid:?}");
+        }
     }
 
     #[test]

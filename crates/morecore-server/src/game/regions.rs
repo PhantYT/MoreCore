@@ -9,6 +9,7 @@
 //! contents between regions is a move of ownership, never a copy.
 
 use std::collections::hash_map::Entry;
+use std::time::{Duration, Instant};
 
 use morecore_types::ChunkPos;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -177,6 +178,35 @@ pub trait RegionData: Default {
     fn split_off(&mut self, part: &FxHashSet<SectionPos>) -> Self;
 }
 
+/// Nested resolver subtotals for the opt-in slow-tick report. None by default.
+#[derive(Default)]
+pub(super) struct ResolverTiming {
+    pub wanted_entries: usize,
+    pub merges: usize,
+    pub checks: usize,
+    pub splits: usize,
+    pub assignment: Duration,
+    pub merge: Duration,
+    pub absorb_contents: Duration,
+    pub connectivity: Duration,
+    pub split: Duration,
+    pub split_contents: Duration,
+}
+
+fn timer(timing: &Option<&mut ResolverTiming>) -> Option<Instant> {
+    timing.as_ref().map(|_| Instant::now())
+}
+
+fn record(
+    timing: &mut Option<&mut ResolverTiming>,
+    started: Option<Instant>,
+    subtotal: impl FnOnce(&mut ResolverTiming) -> &mut Duration,
+) {
+    if let (Some(timing), Some(started)) = (timing, started) {
+        *subtotal(timing) += started.elapsed();
+    }
+}
+
 /// The regions of one world.
 pub struct Regionizer<T> {
     slots: Vec<Option<T>>,
@@ -265,10 +295,22 @@ impl<T: RegionData> Regionizer<T> {
     /// (merging regions that come within the merge radius) and drops sections nothing needs
     /// (splitting regions that fall apart). Returns the regions whose contents changed.
     pub fn resolve(&mut self, tick: u64) -> Vec<RegionId> {
+        self.resolve_timed(tick, None)
+    }
+
+    pub(super) fn resolve_timed(
+        &mut self,
+        tick: u64,
+        mut timing: Option<&mut ResolverTiming>,
+    ) -> Vec<RegionId> {
+        let assignment_start = timer(&timing);
         let mut changed = Vec::new();
         let mut work = Vec::new();
         for (id, region) in self.iter_mut() {
             work.extend(region.sections_mut().wanted.drain(..).map(|s| (id, s)));
+        }
+        if let Some(timing) = &mut timing {
+            timing.wanted_entries += work.len();
         }
         // Regions absorbed during this call, to their surviving region.
         let mut absorbed: FxHashMap<RegionId, RegionId> = FxHashMap::default();
@@ -302,7 +344,7 @@ impl<T: RegionData> Regionizer<T> {
                     self.slot_mut(id).sections_mut().check_connectivity = true;
                 }
                 for &o in &near[..near_len] {
-                    let (keep, gone) = self.merge(id, o);
+                    let (keep, gone) = self.merge(id, o, &mut timing);
                     absorbed.insert(gone, keep);
                     id = keep;
                     changed.push(keep);
@@ -320,7 +362,9 @@ impl<T: RegionData> Regionizer<T> {
             }
         }
         self.free.extend(absorbed.keys().copied());
+        record(&mut timing, assignment_start, |t| &mut t.assignment);
 
+        let connectivity_start = timer(&timing);
         for id in 0..self.slots.len() as RegionId {
             let Some(region) = self.get(id) else { continue };
             let sections = region.sections();
@@ -329,9 +373,13 @@ impl<T: RegionData> Regionizer<T> {
                     && (sections.dead * 4 >= sections.map.len()
                         || tick.saturating_sub(sections.checked) >= CHECK_INTERVAL_TICKS));
             if due {
-                self.drop_dead_sections(id, tick, &mut changed);
+                if let Some(timing) = &mut timing {
+                    timing.checks += 1;
+                }
+                self.drop_dead_sections(id, tick, &mut changed, &mut timing);
             }
         }
+        record(&mut timing, connectivity_start, |t| &mut t.connectivity);
 
         changed.sort_unstable();
         changed.dedup();
@@ -340,7 +388,16 @@ impl<T: RegionData> Regionizer<T> {
     }
 
     /// Moves everything of the smaller region into the larger one; returns (kept, absorbed).
-    fn merge(&mut self, a: RegionId, b: RegionId) -> (RegionId, RegionId) {
+    fn merge(
+        &mut self,
+        a: RegionId,
+        b: RegionId,
+        timing: &mut Option<&mut ResolverTiming>,
+    ) -> (RegionId, RegionId) {
+        let merge_start = timer(timing);
+        if let Some(timing) = &mut *timing {
+            timing.merges += 1;
+        }
         let len = |r: &Self, id: RegionId| r.get(id).map_or(0, |d| d.sections().map.len());
         let (keep, gone) = if len(self, a) >= len(self, b) {
             (a, b)
@@ -361,13 +418,22 @@ impl<T: RegionData> Regionizer<T> {
         sections.wanted.extend(theirs.wanted);
         sections.checked = sections.checked.min(theirs.checked);
         sections.check_connectivity |= theirs.check_connectivity;
+        let absorb_start = timer(timing);
         mine.absorb(other);
+        record(timing, absorb_start, |t| &mut t.absorb_contents);
+        record(timing, merge_start, |t| &mut t.merge);
         (keep, gone)
     }
 
     /// Drops the region's dead sections; the region goes away if nothing is left, or is split if
     /// it fell apart.
-    fn drop_dead_sections(&mut self, id: RegionId, tick: u64, changed: &mut Vec<RegionId>) {
+    fn drop_dead_sections(
+        &mut self,
+        id: RegionId,
+        tick: u64,
+        changed: &mut Vec<RegionId>,
+        timing: &mut Option<&mut ResolverTiming>,
+    ) {
         let owner = &mut self.owner;
         let region = self.slots[id as usize].as_mut().expect("checked region exists");
         let sections = region.sections_mut();
@@ -400,6 +466,10 @@ impl<T: RegionData> Regionizer<T> {
         }
         parts.sort_unstable_by_key(|p| std::cmp::Reverse(p.len()));
         for part in parts.into_iter().skip(1) {
+            let split_start = timer(timing);
+            if let Some(timing) = &mut *timing {
+                timing.splits += 1;
+            }
             let set: FxHashSet<SectionPos> = part.into_iter().collect();
             let region = self.slots[id as usize].as_mut().expect("checked region exists");
             let sections = region.sections_mut();
@@ -414,7 +484,9 @@ impl<T: RegionData> Regionizer<T> {
                     .expect("parts come from the region's sections");
                 moved.map.insert(*s, sec);
             }
+            let split_data_start = timer(timing);
             let mut data = region.split_off(&set);
+            record(timing, split_data_start, |t| &mut t.split_contents);
             *data.sections_mut() = moved;
             let new_id = self.insert(data);
             for s in &set {
@@ -423,6 +495,7 @@ impl<T: RegionData> Regionizer<T> {
                 }
             }
             changed.push(new_id);
+            record(timing, split_start, |t| &mut t.split);
         }
         changed.push(id);
     }
@@ -606,6 +679,42 @@ mod tests {
         assert_eq!(r.get(stale_owner).unwrap().sections.dead, 0);
         assert_eq!(region_of(&r, 21), stale_owner);
         assert_ne!(region_of(&r, 20), stale_owner);
+    }
+
+    #[test]
+    fn resolver_telemetry_preserves_split_and_merge_order() {
+        let mut outcomes = Vec::new();
+        for measured in [false, true] {
+            let mut r = Regionizer::<Things>::new(false);
+            add(&mut r, 1, s(0, 0));
+            add(&mut r, 2, s(10, 0));
+            r.resolve(1);
+            let source = region_of(&r, 1);
+            let region = r.get_mut(source).unwrap();
+            region.sections.add_ref(s(10, 0));
+            region.items.push((3, s(10, 0)));
+
+            let mut timing = ResolverTiming::default();
+            let changed = r.resolve_timed(2, measured.then_some(&mut timing));
+            r.check();
+            outcomes.push((
+                changed,
+                r.owner.clone(),
+                r.iter().map(|(id, d)| (id, d.items.clone())).collect::<Vec<_>>(),
+            ));
+            if measured {
+                assert_eq!((timing.wanted_entries, timing.merges, timing.splits), (1, 1, 1));
+                assert_eq!(timing.checks, 1);
+                assert!(timing.absorb_contents <= timing.merge && timing.merge <= timing.assignment);
+                assert!(timing.split_contents <= timing.split && timing.split <= timing.connectivity);
+            } else {
+                assert_eq!(
+                    (timing.wanted_entries, timing.merges, timing.checks, timing.splits),
+                    (0, 0, 0, 0)
+                );
+            }
+        }
+        assert_eq!(outcomes[0], outcomes[1]);
     }
 
     #[test]

@@ -273,6 +273,7 @@ pub fn tree_for(level: u8) -> CommandTree {
 
 pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &["apple", "bread", "carrot", "cooked_beef"];
 pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite", "diorite", "andesite"];
+pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &["oak_log", "coal", "charcoal", "string", "sand"];
 const TEST_HOES: &[&str] = &[
     "wooden_hoe",
     "golden_hoe",
@@ -387,7 +388,9 @@ fn parse_test_item<'a>(args: &[&'a str]) -> Option<(&'a str, i32)> {
         _ => return None,
     };
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
-    ((TEST_ITEM_NAMES.contains(&name) || name == "oak_log" || FOOD_FIXTURE_NAMES.contains(&name))
+    ((TEST_ITEM_NAMES.contains(&name)
+        || CRAFTING_FIXTURE_NAMES.contains(&name)
+        || FOOD_FIXTURE_NAMES.contains(&name))
         && (1..=64).contains(&count))
     .then_some((name, count))
 }

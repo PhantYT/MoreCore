@@ -44,6 +44,13 @@ const slowTickFields = [
   'portal_lighting_us', 'checkpoint_us', 'flush_us', 'regions', 'region_max_us', 'region_sum_us',
   'ownership_calls', 'ownership_total_us', 'global_tasks'
 ]
+// Optional for compatibility with the first slow-tick diagnostics binary.
+const resolverTimingFields = [
+  'ownership_wanted', 'ownership_merges', 'ownership_checks', 'ownership_splits',
+  'ownership_assignment_us', 'ownership_merge_us', 'ownership_absorb_us',
+  'ownership_connectivity_us', 'ownership_split_us', 'ownership_split_contents_us',
+  'ownership_index_us'
+]
 const sleepUntil = async (test, timeout) => {
   const end = performance.now() + timeout
   while (!test()) {
@@ -78,7 +85,7 @@ try {
       if (lastLines.length > 24) lastLines.shift()
       if (slowTiming && slowTicks.length < 16 && line.includes('Slow tick timing')) {
         const sample = Object.fromEntries([...line.matchAll(/([a-z_]+)=(\d+)/g)]
-          .filter(([, key]) => slowTickFields.includes(key))
+          .filter(([, key]) => slowTickFields.includes(key) || resolverTimingFields.includes(key))
           .map(([, key, value]) => [key, Number(value)]))
         if (slowTickFields.every(key => Number.isSafeInteger(sample[key])) && sample.total_us >= 50_000) {
           const timing = { observedPhase, ...sample }

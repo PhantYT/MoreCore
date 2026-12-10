@@ -143,6 +143,8 @@ enum TickPhase {
 struct OwnershipTiming {
     calls: u32,
     total: Duration,
+    resolver: regions::ResolverTiming,
+    index: Duration,
 }
 
 struct TickTiming {
@@ -208,6 +210,17 @@ impl TickTiming {
             region_sum_us = Self::elapsed_us(self.region_sum),
             ownership_calls = ownership.calls,
             ownership_total_us = Self::elapsed_us(ownership.total),
+            ownership_wanted = ownership.resolver.wanted_entries,
+            ownership_merges = ownership.resolver.merges,
+            ownership_checks = ownership.resolver.checks,
+            ownership_splits = ownership.resolver.splits,
+            ownership_assignment_us = Self::elapsed_us(ownership.resolver.assignment),
+            ownership_merge_us = Self::elapsed_us(ownership.resolver.merge),
+            ownership_absorb_us = Self::elapsed_us(ownership.resolver.absorb_contents),
+            ownership_connectivity_us = Self::elapsed_us(ownership.resolver.connectivity),
+            ownership_split_us = Self::elapsed_us(ownership.resolver.split),
+            ownership_split_contents_us = Self::elapsed_us(ownership.resolver.split_contents),
+            ownership_index_us = Self::elapsed_us(ownership.index),
             global_tasks = self.global_tasks,
             "Slow tick timing"
         );
@@ -955,7 +968,7 @@ impl Game {
             return Err("Experimental ground items are disabled.".to_owned());
         }
         let allowed = commands::TEST_ITEM_NAMES.contains(&name)
-            || (name == "oak_log" && self.config.experimental_plain_crafting)
+            || (commands::CRAFTING_FIXTURE_NAMES.contains(&name) && self.config.experimental_plain_crafting)
             || (commands::FOOD_FIXTURE_NAMES.contains(&name) && self.config.experimental_food);
         if !allowed || !(1..=64).contains(&count) {
             return Err(
@@ -1128,12 +1141,21 @@ impl Game {
     fn resolve_regions(&mut self) {
         let start = self.timing_ownership.as_ref().map(|_| Instant::now());
         for world in self.worlds.iter_mut().flatten() {
-            for id in world.regions.resolve(self.tick) {
+            let changed = if let Some(timing) = &mut self.timing_ownership {
+                world.regions.resolve_timed(self.tick, Some(&mut timing.resolver))
+            } else {
+                world.regions.resolve(self.tick)
+            };
+            let index_start = self.timing_ownership.as_ref().map(|_| Instant::now());
+            for id in changed {
                 if let Some(region) = world.regions.get(id) {
                     for p in &region.players {
                         self.index.insert(p.id, (world.info.dimension, id));
                     }
                 }
+            }
+            if let (Some(timing), Some(index_start)) = (&mut self.timing_ownership, index_start) {
+                timing.index += index_start.elapsed();
             }
         }
         if let (Some(timing), Some(start)) = (&mut self.timing_ownership, start) {
