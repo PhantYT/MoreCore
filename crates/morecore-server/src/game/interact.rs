@@ -185,6 +185,7 @@ fn survival_fertilizer(inventory: &inventory::Inventory, hand: Hand) -> Option<i
 enum ManualPlant {
     Wheat,
     Carrot,
+    Beetroot,
 }
 
 impl ManualPlant {
@@ -193,6 +194,8 @@ impl ManualPlant {
             Some(Self::Wheat)
         } else if config.experimental_survival_carrot_planting && Self::Carrot.matches(stack) {
             Some(Self::Carrot)
+        } else if config.experimental_survival_beetroot_planting && Self::Beetroot.matches(stack) {
+            Some(Self::Beetroot)
         } else {
             None
         }
@@ -202,6 +205,7 @@ impl ManualPlant {
         match self {
             Self::Wheat => "wheat_seeds",
             Self::Carrot => "carrot",
+            Self::Beetroot => "beetroot_seeds",
         }
     }
 
@@ -239,6 +243,7 @@ impl ManualPlant {
         BlockState::parse(match self {
             Self::Wheat => "wheat[age=0]",
             Self::Carrot => "carrots[age=0]",
+            Self::Beetroot => "beetroots[age=0]",
         })
     }
 }
@@ -3163,6 +3168,7 @@ mod tests {
         for (plant, crop) in [
             (ManualPlant::Wheat, "wheat[age=0]"),
             (ManualPlant::Carrot, "carrots[age=0]"),
+            (ManualPlant::Beetroot, "beetroots[age=0]"),
         ] {
             for soil in ["farmland[moisture=0]", "farmland[moisture=7]"] {
                 assert_eq!(plant.state(state(soil), air, Direction::Up), state(crop));
@@ -3187,7 +3193,7 @@ mod tests {
     #[test]
     fn crop_planting_consumes_only_a_current_trusted_selected_unit() {
         let named = |name| ItemStack::new(morecore_data::item_by_name(name).unwrap(), 2);
-        for plant in [ManualPlant::Wheat, ManualPlant::Carrot] {
+        for plant in [ManualPlant::Wheat, ManualPlant::Carrot, ManualPlant::Beetroot] {
             let seed = named(plant.item_name());
             let mut inventory = inventory::Inventory::default();
             let slot = inventory.hand_slot(Hand::Main);
@@ -3196,7 +3202,8 @@ mod tests {
             inventory.set(slot, None);
             let other = match plant {
                 ManualPlant::Wheat => ManualPlant::Carrot,
-                ManualPlant::Carrot => ManualPlant::Wheat,
+                ManualPlant::Carrot => ManualPlant::Beetroot,
+                ManualPlant::Beetroot => ManualPlant::Wheat,
             };
             assert!(inventory.insert_plain(named(other.item_name())).is_none());
             assert!(plant.consume_plan(&inventory, Hand::Main).is_none());
