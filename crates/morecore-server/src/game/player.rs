@@ -61,6 +61,7 @@ pub struct Player {
     pub(super) dimension_switch_pending: bool,
     pub(super) portal_timer: super::portal::PortalTimer,
     pub(super) mining: super::mining::MiningState,
+    pub(super) pickaxe_mining: super::mining::PickaxeMiningState,
     pub(super) mining_face: Option<Direction>,
 
     pub view: ChunkView,
@@ -87,6 +88,7 @@ pub struct Player {
 impl Player {
     pub(super) fn cancel_mining(&mut self) {
         self.mining.cancel();
+        self.pickaxe_mining.cancel();
         self.mining_face = None;
     }
 

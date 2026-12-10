@@ -34,6 +34,18 @@ impl PickaxeTier {
         }
     }
 
+    /// Default minecraft:max_damage, checked in the official Java 1.21.11 generated item report.
+    const fn max_damage(self) -> u16 {
+        match self {
+            Self::Wood => 59,
+            Self::Stone => 131,
+            Self::Iron => 250,
+            Self::Gold => 32,
+            Self::Diamond => 1561,
+            Self::Netherite => 2031,
+        }
+    }
+
     /// Effective speed from the Java 1.21.11 generated item report (`minecraft:tool`).
     /// Gold is fastest, but does not harvest higher-tier blocks; no ores are admitted below.
     const fn speed(self) -> u8 {
@@ -48,9 +60,14 @@ impl PickaxeTier {
     }
 }
 
-/// Check the canonical item ID and singleton count, not the item's component authenticity.
+/// Default durability for a canonical singleton pickaxe, irrespective of its current wear.
+pub fn pickaxe_max_damage(tool: ItemStack) -> Option<u16> {
+    Some(PickaxeTier::from_stack(tool)?.max_damage())
+}
+
+/// Check the canonical ID, singleton count and wear, not the item's component authenticity.
 pub fn is_supported_pickaxe(tool: ItemStack) -> bool {
-    PickaxeTier::from_stack(tool).is_some()
+    pickaxe_max_damage(tool).is_some_and(|max| tool.damage < max)
 }
 
 /// This slice covers only ordinary rocks that even the lowest pickaxe tier can harvest.
@@ -69,7 +86,7 @@ pub fn is_supported_pickaxe_target(state: BlockState) -> bool {
 /// `None` if either canonical input is outside this explicitly supported subset.
 pub fn pickaxe_break_ticks(state: BlockState, tool: ItemStack) -> Option<u64> {
     let tier = PickaxeTier::from_stack(tool)?;
-    if !is_supported_pickaxe_target(state) {
+    if tool.damage >= tier.max_damage() || !is_supported_pickaxe_target(state) {
         return None;
     }
     let ticks = (30.0 * f64::from(state.block().hardness) / f64::from(tier.speed())).ceil();
@@ -114,6 +131,33 @@ mod tests {
                 Some(cobble),
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn official_pickaxe_durability_bounds_wear_without_changing_timing() {
+        for (name, cap) in [
+            ("wooden_pickaxe", 59),
+            ("stone_pickaxe", 131),
+            ("iron_pickaxe", 250),
+            ("golden_pickaxe", 32),
+            ("diamond_pickaxe", 1561),
+            ("netherite_pickaxe", 2031),
+        ] {
+            let fresh = item(name);
+            let final_use = fresh.with_damage(cap - 1);
+            let broken = fresh.with_damage(cap);
+            assert_eq!(pickaxe_max_damage(fresh), Some(cap), "{name}");
+            assert_eq!(pickaxe_max_damage(broken), Some(cap), "{name}");
+            assert!(is_supported_pickaxe(final_use));
+            assert!(!is_supported_pickaxe(broken));
+            let stone = rock("stone");
+            assert_eq!(
+                pickaxe_break_ticks(stone, fresh),
+                pickaxe_break_ticks(stone, final_use)
+            );
+            assert_eq!(pickaxe_break_ticks(stone, broken), None);
+            assert_eq!(pickaxe_max_damage(ItemStack::new(fresh.item, 2)), None);
         }
     }
 

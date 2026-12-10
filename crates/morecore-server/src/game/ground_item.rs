@@ -44,6 +44,7 @@ impl GroundItem {
         if entity_id <= 0
             || uuid == 0
             || stack.item == AIR_ITEM
+            || stack.damage != 0
             || !(1..=i32::from(item.max_stack)).contains(&stack.count)
             || !pos.iter().all(|coordinate| coordinate.is_finite())
             || x.abs() >= WORLD_BORDER
@@ -164,6 +165,7 @@ mod tests {
             gold(0),
             gold(-1),
             gold(65),
+            gold(1).with_damage(1),
             ItemStack::new(AIR_ITEM, 1),
             ItemStack::new(u16::MAX, 1),
             ItemStack::new(item_by_name("stone_pickaxe").unwrap(), 2),

@@ -118,7 +118,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["morecore"],
         level: 3,
-        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore storage",
+        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-pickaxe <item> | /morecore storage",
     },
     Command {
         names: &["op"],
@@ -220,6 +220,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                 "morecore" => {
                     let root = t.literal(0, name, false);
                     t.literal(root, "storage", true);
+                    let pickaxe = t.literal(root, "test-pickaxe", false);
+                    t.server_argument(pickaxe, "pickaxe", word, true);
                     let fixture = t.literal(root, "test-item", false);
                     let name = t.server_argument(fixture, "block", word, true);
                     t.argument(
@@ -261,6 +263,14 @@ pub fn tree_for(level: u8) -> CommandTree {
 }
 
 pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite", "diorite", "andesite"];
+const TEST_PICKAXES: &[&str] = &[
+    "wooden_pickaxe",
+    "stone_pickaxe",
+    "iron_pickaxe",
+    "golden_pickaxe",
+    "diamond_pickaxe",
+    "netherite_pickaxe",
+];
 const MAX_SUGGESTIONS: usize = 100;
 const DIMENSION_NAMES: &[&str] = &["overworld", "nether", "end"];
 
@@ -297,7 +307,8 @@ fn options<'a>(level: u8, prefix: &[&str], player_names: impl FnOnce() -> Vec<&'
         ("time", []) => &["set", "add"],
         ("time", ["set"]) => &["day", "noon", "night", "midnight"],
         ("whitelist", []) => &["on", "off", "list", "reload", "add", "remove"],
-        ("morecore", []) => &["pregen", "dimension", "storage", "test-item"],
+        ("morecore", []) => &["pregen", "dimension", "storage", "test-item", "test-pickaxe"],
+        ("morecore", ["test-pickaxe"]) => TEST_PICKAXES,
         ("morecore", ["test-item"]) => TEST_ITEM_NAMES,
         ("morecore", ["dimension"]) => DIMENSION_NAMES,
         ("morecore", ["dimension", name]) if DIMENSION_NAMES.contains(name) => {
@@ -716,6 +727,36 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
                 Err(message) => error(g, src, Text::literal(message)),
             }
         }
+        "morecore" if args.first() == Some(&"test-pickaxe") => {
+            let Source::Player(player) = src else {
+                error(
+                    g,
+                    src,
+                    Text::literal("The pickaxe fixture requires an in-game operator."),
+                );
+                return;
+            };
+            let name = match args.as_slice() {
+                ["test-pickaxe", name] => name.strip_prefix("minecraft:").unwrap_or(name),
+                _ => "",
+            };
+            if !TEST_PICKAXES.contains(&name) {
+                error(
+                    g,
+                    src,
+                    Text::literal("Usage: /morecore test-pickaxe <ordinary pickaxe>"),
+                );
+                return;
+            }
+            match g.issue_test_pickaxe(player, name) {
+                Ok(()) => reply(
+                    g,
+                    src,
+                    Text::literal("Issued a trusted test pickaxe into the selected slot."),
+                ),
+                Err(message) => error(g, src, Text::literal(message)),
+            }
+        }
         "morecore" if args.first() == Some(&"test-item") => {
             let Source::Player(player) = src else {
                 error(
@@ -1017,7 +1058,7 @@ mod tests {
                 }));
                 assert_eq!(
                     options_at(&["morecore"]),
-                    ["pregen", "dimension", "storage", "test-item"]
+                    ["pregen", "dimension", "storage", "test-item", "test-pickaxe"]
                 );
                 assert!(literal(root, "storage").unwrap().1.executable);
                 assert_eq!(options_at(&["morecore", "dimension"]), DIMENSION_NAMES);

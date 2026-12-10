@@ -80,6 +80,7 @@ pub struct ServerConfig {
     pub persistent_world: bool,
     pub experimental_survival_mining: bool,
     pub experimental_ground_items: bool,
+    pub experimental_pickaxe_mining: bool,
     pub pregen_only: bool,
     pub autosave_interval_ticks: u64,
     pub single_region: bool,
@@ -290,6 +291,11 @@ impl ServerConfig {
             persistent_world: core.world.persistent,
             experimental_survival_mining: core.world.experimental_survival_mining,
             experimental_ground_items: core.world.experimental_ground_items,
+            // Tool damage is not saved by the persistent item codec yet.
+            experimental_pickaxe_mining: core.world.experimental_pickaxe_mining
+                && core.world.experimental_survival_mining
+                && core.world.experimental_ground_items
+                && !core.world.persistent,
             pregen_only,
             autosave_interval_ticks: if core.world.persistent {
                 u64::from(core.world.autosave_interval_seconds) * 20
@@ -594,6 +600,21 @@ mod tests {
                 .unwrap()
                 .experimental_survival_mining
         );
+    }
+
+    #[test]
+    fn pickaxe_mining_requires_all_opt_ins_and_volatile_player_data() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..16 {
+            core.world.experimental_pickaxe_mining = flags & 1 != 0;
+            core.world.experimental_survival_mining = flags & 2 != 0;
+            core.world.experimental_ground_items = flags & 4 != 0;
+            core.world.persistent = flags & 8 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_pickaxe_mining, flags == 7);
+        }
     }
 
     #[test]

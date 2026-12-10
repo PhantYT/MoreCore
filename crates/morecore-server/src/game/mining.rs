@@ -1,9 +1,10 @@
-//! Authoritative timing for the narrow dry, grounded, stationary empty-hand mining subset.
+//! Authoritative timing for narrow dry, grounded, stationary mining subsets.
 //!
 //! Only the per-player attempt lives here. The runtime validates game mode, standing support,
 //! any fluid or unsupported modifiers, reach, visible face, world ownership, and terrain
 //! protection before calling these methods (and cancels on intervening invalid changes).
-//! There is no tool damage, item drop, XP, animation, or scheduled-block execution here.
+//! The pickaxe path only plans tool wear and loot; it does not activate runtime mining or
+//! mutate inventory, spawn drops, grant XP, or execute scheduled blocks.
 
 pub mod loot;
 pub mod tool;
@@ -67,14 +68,14 @@ fn empty_hand_break_ticks(state: BlockState) -> Option<u64> {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Attempt {
-    anchor: MiningSample,
+struct Attempt<S> {
+    anchor: S,
     started: u64,
     required: u64,
 }
 
-impl Attempt {
-    fn elapsed(self, tick: u64, sample: MiningSample) -> Option<u64> {
+impl<S: PartialEq> Attempt<S> {
+    fn elapsed(&self, tick: u64, sample: S) -> Option<u64> {
         if self.anchor != sample {
             return None;
         }
@@ -86,7 +87,7 @@ impl Attempt {
 /// A player owns at most one attempt. Repeated starts replace, rather than accumulate, progress.
 #[derive(Default, Debug)]
 pub(super) struct MiningState {
-    active: Option<Attempt>,
+    active: Option<Attempt<MiningSample>>,
 }
 
 impl MiningState {
@@ -145,6 +146,131 @@ impl MiningState {
     }
 }
 
+/// Trusted ordinary tool fingerprint. Only construct from a server-owned, unmodified inventory
+/// slot: the plain stack does not prove authenticity. Generation must change on replacement,
+/// component/provenance invalidation, or switching away and back to the slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PickaxeIdentity {
+    slot: u8,
+    generation: u64,
+    stack: ItemStack,
+}
+
+impl PickaxeIdentity {
+    pub fn from_trusted_slot(slot: u8, generation: u64, stack: ItemStack) -> Option<Self> {
+        (slot < 9 && generation != 0 && tool::is_supported_pickaxe(stack)).then_some(Self {
+            slot,
+            generation,
+            stack,
+        })
+    }
+
+    pub fn slot(self) -> u8 {
+        self.slot
+    }
+
+    pub fn generation(self) -> u64 {
+        self.generation
+    }
+
+    pub fn stack(self) -> ItemStack {
+        self.stack
+    }
+}
+
+/// A checked sample supplied by the opt-in runtime. When eligibility or inventory trust is
+/// uncertain, the caller passes `None` instead of fabricating a trusted sample.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PickaxeMiningSample {
+    pub target: BlockPos,
+    pub state: BlockState,
+    pub position: [f64; 3],
+    pub tool: PickaxeIdentity,
+    pub on_ground: bool,
+}
+
+/// A successful plan, not a committed break. The caller must revalidate/commit the expected
+/// block and tool identity before exposing loot. `tool_after == None` means the tool broke.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PickaxeMiningOutcome {
+    pub target: BlockPos,
+    pub state: BlockState,
+    pub tool: PickaxeIdentity,
+    pub tool_after: Option<ItemStack>,
+    pub drop: ItemStack,
+}
+
+/// Separate opt-in state so the existing empty-hand path never harvests tools by accident.
+/// As for empty hands, a start replaces any attempt and a stop consumes it even on failure.
+#[derive(Default, Debug)]
+pub struct PickaxeMiningState {
+    active: Option<Attempt<PickaxeMiningSample>>,
+}
+
+impl PickaxeMiningState {
+    pub fn start(&mut self, tick: u64, sample: Option<PickaxeMiningSample>) -> bool {
+        self.active = sample
+            .filter(|s| s.on_ground && s.position.iter().all(|coordinate| coordinate.is_finite()))
+            .and_then(|anchor| {
+                let required = tool::pickaxe_break_ticks(anchor.state, anchor.tool.stack())?;
+                Some(Attempt {
+                    anchor,
+                    started: tick,
+                    required,
+                })
+            });
+        self.active.is_some()
+    }
+
+    pub fn target(&self) -> Option<BlockPos> {
+        self.active.map(|attempt| attempt.anchor.target)
+    }
+
+    pub fn abort(&mut self, target: BlockPos) -> bool {
+        if self.target() != Some(target) {
+            return false;
+        }
+        self.cancel();
+        true
+    }
+
+    pub fn cancel(&mut self) {
+        self.active = None;
+    }
+
+    pub fn validate(&mut self, tick: u64, sample: Option<PickaxeMiningSample>) -> bool {
+        if self
+            .active
+            .zip(sample)
+            .is_some_and(|(attempt, sample)| attempt.elapsed(tick, sample).is_some())
+        {
+            return true;
+        }
+        self.cancel();
+        false
+    }
+
+    pub fn finish(&mut self, tick: u64, sample: Option<PickaxeMiningSample>) -> Option<PickaxeMiningOutcome> {
+        let attempt = self.active.take()?;
+        let sample = sample?;
+        if attempt.elapsed(tick, sample)? < attempt.required {
+            return None;
+        }
+        let stack = sample.tool.stack();
+        let max_damage = tool::pickaxe_max_damage(stack)?;
+        let damage = stack.damage.checked_add(1)?;
+        let tool_after = (damage < max_damage).then_some(ItemStack { damage, ..stack });
+        let drop = loot::resolve(sample.state, Some(stack), true)?;
+        Some(PickaxeMiningOutcome {
+            target: sample.target,
+            state: sample.state,
+            tool: sample.tool,
+            tool_after,
+            drop,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +284,120 @@ mod tests {
             hand: None,
             on_ground: true,
         }
+    }
+
+    fn pickaxe(name: &str, damage: u16) -> ItemStack {
+        ItemStack::new(item_by_name(name).unwrap(), 1).with_damage(damage)
+    }
+
+    fn pickaxe_sample(tool: PickaxeIdentity) -> PickaxeMiningSample {
+        let s = sample();
+        PickaxeMiningSample {
+            target: s.target,
+            state: s.state,
+            position: s.position,
+            tool,
+            on_ground: s.on_ground,
+        }
+    }
+
+    #[test]
+    fn pickaxe_completion_plans_only_one_drop_and_one_step_of_wear() {
+        let stack = pickaxe("wooden_pickaxe", 12);
+        let id = PickaxeIdentity::from_trusted_slot(8, 41, stack).unwrap();
+        assert_eq!((id.slot(), id.generation(), id.stack()), (8, 41, stack));
+        let s = pickaxe_sample(id);
+        let mut mining = PickaxeMiningState::default();
+        assert!(!mining.start(0, None));
+        assert!(mining.start(10, Some(s)));
+        assert_eq!(mining.target(), Some(s.target));
+        assert!(mining.validate(32, Some(s)));
+        assert_eq!(mining.finish(32, Some(s)), None);
+        assert_eq!(mining.finish(33, Some(s)), None); // Early STOP consumed the attempt.
+        assert!(mining.start(100, Some(s)));
+        let plan = mining.finish(123, Some(s)).unwrap();
+        assert_eq!((plan.target, plan.state, plan.tool), (s.target, s.state, id));
+        assert_eq!(plan.tool_after, Some(stack.with_damage(13)));
+        assert_eq!(plan.drop, ItemStack::new(item_by_name("cobblestone").unwrap(), 1));
+        assert_eq!(id.stack().damage, 12); // Plan only, no mutation.
+        assert_eq!(mining.finish(124, Some(s)), None);
+    }
+
+    #[test]
+    fn changed_pickaxe_identity_and_untrusted_state_cancel_without_an_outcome() {
+        let stock = pickaxe("stone_pickaxe", 5);
+        let id = PickaxeIdentity::from_trusted_slot(1, 42, stock).unwrap();
+        let s = pickaxe_sample(id);
+        let mut mining = PickaxeMiningState::default();
+        for changed in [
+            PickaxeIdentity::from_trusted_slot(2, 42, stock).unwrap(),
+            PickaxeIdentity::from_trusted_slot(1, 43, stock).unwrap(),
+            PickaxeIdentity::from_trusted_slot(1, 42, stock.with_damage(6)).unwrap(),
+            PickaxeIdentity::from_trusted_slot(1, 42, pickaxe("iron_pickaxe", 5)).unwrap(),
+        ] {
+            let other = PickaxeMiningSample { tool: changed, ..s };
+            assert!(mining.start(0, Some(s)));
+            assert!(!mining.validate(12, Some(other)));
+            assert_eq!(mining.finish(12, Some(s)), None);
+            assert!(mining.start(0, Some(s)));
+            assert_eq!(mining.finish(12, Some(other)), None);
+        }
+        for other in [
+            None,
+            Some(PickaxeMiningSample {
+                state: BlockState::default_of("diorite").unwrap(),
+                ..s
+            }),
+            Some(PickaxeMiningSample {
+                target: s.target.offset(0, 0, 1),
+                ..s
+            }),
+            Some(PickaxeMiningSample {
+                position: [1.0, s.position[1], s.position[2]],
+                ..s
+            }),
+            Some(PickaxeMiningSample {
+                on_ground: false,
+                ..s
+            }),
+        ] {
+            assert!(mining.start(0, Some(s)));
+            assert_eq!(mining.finish(12, other), None);
+        }
+
+        assert!(mining.start(0, Some(s)));
+        assert!(!mining.abort(s.target.offset(0, 0, 1)));
+        assert!(mining.abort(s.target));
+        assert_eq!(mining.finish(12, Some(s)), None);
+        assert!(mining.start(0, Some(s)));
+        assert!(!mining.validate(53, Some(s))); // 12 + 40 grace, then expired.
+    }
+
+    #[test]
+    fn final_wear_breaks_tool_but_never_enables_unsupported_blocks_or_empty_hand_loot() {
+        let near_broken = pickaxe("golden_pickaxe", 31);
+        let id = PickaxeIdentity::from_trusted_slot(0, 1, near_broken).unwrap();
+        assert!(PickaxeIdentity::from_trusted_slot(0, 1, near_broken.with_damage(32)).is_none());
+        assert!(PickaxeIdentity::from_trusted_slot(0, 0, near_broken).is_none());
+        assert!(PickaxeIdentity::from_trusted_slot(9, 1, near_broken).is_none());
+        let s = pickaxe_sample(id);
+        let mut mining = PickaxeMiningState::default();
+        assert!(mining.start(0, Some(s)));
+        let plan = mining.finish(4, Some(s)).unwrap();
+        assert_eq!(plan.tool_after, None);
+        assert_eq!(plan.drop, ItemStack::new(item_by_name("cobblestone").unwrap(), 1));
+        let ore = BlockState::default_of("diamond_ore").unwrap();
+        assert!(!mining.start(0, Some(PickaxeMiningSample { state: ore, ..s })));
+        assert_eq!(mining.finish(300, None), None);
+        assert_eq!(loot::resolve(s.state, None, true), None);
+        assert_eq!(loot::resolve(ore, None, true), None);
+        let mut hand = MiningState::default();
+        let by_hand = MiningSample {
+            state: ore,
+            ..sample()
+        };
+        assert!(hand.start(0, by_hand));
+        assert!(hand.finish(300, by_hand)); // Existing no-drop path remains available.
     }
 
     #[test]

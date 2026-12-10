@@ -228,6 +228,7 @@ mod tests {
             dimension_switch_pending: false,
             portal_timer: Default::default(),
             mining: Default::default(),
+            pickaxe_mining: Default::default(),
             mining_face: None,
             view: ChunkView::new(center, 2),
             viewers: Default::default(),

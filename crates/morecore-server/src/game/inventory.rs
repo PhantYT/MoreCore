@@ -1,14 +1,38 @@
 //! The player's inventory, in the slot numbers of its window (window 0): 0 crafting result,
 //! 1–4 crafting grid, 5–8 armour (head to feet), 9–35 main inventory, 36–44 hotbar, 45 off hand.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use morecore_data::{AIR_ITEM, ITEMS};
 use morecore_protocol::packets::play::{EquipmentSlot, Hand, ItemStack};
+
+use super::mining::{PickaxeIdentity, tool::pickaxe_max_damage};
 
 pub const SLOTS: usize = 46;
 pub const HOTBAR_START: usize = 36;
 pub const OFFHAND: usize = 45;
 const MAIN_START: usize = 9;
 const HEAD: usize = 5;
+
+// A stale token never becomes valid by restoring visible slot contents or by replacing
+// an Inventory. Refuse further authority in the (unreachable in practice) exhaustion case.
+static NEXT_PICKAXE_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn next_pickaxe_generation() -> u64 {
+    let mut current = NEXT_PICKAXE_GENERATION.load(Ordering::Relaxed);
+    while let Some(next) = current.checked_add(1) {
+        match NEXT_PICKAXE_GENERATION.compare_exchange_weak(
+            current,
+            next,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return current,
+            Err(actual) => current = actual,
+        }
+    }
+    0
+}
 
 /// Inventory window slots in the order vanilla searches them: hotbar first, then the rest.
 fn search_order() -> impl Iterator<Item = usize> {
@@ -35,7 +59,7 @@ pub struct SlotChanges {
     pub slots: Vec<(i16, Option<ItemStack>)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Inventory {
     slots: [Option<ItemStack>; SLOTS],
     /// Selected hotbar slot, 0–8.
@@ -43,6 +67,10 @@ pub struct Inventory {
     /// Slots known to contain only plain items (bit per slot). Generic writes and
     /// restores do not attest components, because ItemStack does not retain them.
     plain: u64,
+    /// Ordinary tools explicitly issued by the server, not client or save writes.
+    trusted_pickaxes: u64,
+    /// Fresh process-wide generation of the active selected-tool capability, or zero.
+    pickaxe_generation: u64,
     /// Slots whose content the client does not know yet (bit per slot).
     unsent: u64,
     state_id: i32,
@@ -54,10 +82,28 @@ impl Default for Inventory {
             slots: [None; SLOTS],
             selected: 0,
             plain: 0,
+            trusted_pickaxes: 0,
+            pickaxe_generation: 0,
             unsent: 0,
             // The join sends the empty inventory with state 1.
             state_id: 1,
         }
+    }
+}
+
+impl Clone for Inventory {
+    fn clone(&self) -> Self {
+        let mut copy = Self {
+            slots: self.slots,
+            selected: self.selected,
+            plain: self.plain,
+            trusted_pickaxes: self.trusted_pickaxes,
+            pickaxe_generation: 0,
+            unsent: self.unsent,
+            state_id: self.state_id,
+        };
+        copy.refresh_pickaxe_generation();
+        copy
     }
 }
 
@@ -70,20 +116,113 @@ impl Inventory {
     pub fn set_known(&mut self, slot: usize, item: Option<ItemStack>) {
         if let Some(s) = self.slots.get_mut(slot) {
             *s = item.filter(|i| i.count > 0);
-            self.plain &= !(1 << slot);
+            self.revoke_slot_provenance(slot);
         }
     }
 
-    /// Sets a slot and queues it for the client.
+    /// Sets a slot and queues it for the client. A generic write cannot attest components
+    /// and revokes an outstanding selected-tool token even if visible fields match.
     pub fn set(&mut self, slot: usize, item: Option<ItemStack>) {
         let item = item.filter(|i| i.count > 0);
         if let Some(s) = self.slots.get_mut(slot) {
-            self.plain &= !(1 << slot);
             if *s != item {
                 *s = item;
                 self.unsent |= 1 << slot;
             }
+            self.revoke_slot_provenance(slot);
         }
+    }
+
+    fn revoke_slot_provenance(&mut self, slot: usize) {
+        let bit = 1 << slot;
+        self.plain &= !bit;
+        self.trusted_pickaxes &= !bit;
+        if slot == self.selected_slot() {
+            self.pickaxe_generation = 0;
+        }
+    }
+
+    fn refresh_pickaxe_generation(&mut self) {
+        self.pickaxe_generation = if self.trusted_pickaxes & (1 << self.selected_slot()) == 0 {
+            0
+        } else {
+            next_pickaxe_generation()
+        };
+    }
+
+    fn set_trusted_pickaxe(&mut self, slot: usize, stack: ItemStack) {
+        self.set(slot, Some(stack));
+        self.trusted_pickaxes |= 1 << slot;
+        if slot == self.selected_slot() {
+            self.refresh_pickaxe_generation();
+        }
+    }
+
+    /// Server-only issue into an empty main inventory or hotbar slot. This does not
+    /// promote a client-created or restored item, nor replace/repair an existing tool.
+    pub(super) fn issue_pickaxe(&mut self, slot: usize, item: u16) -> bool {
+        let stack = ItemStack::new(item, 1);
+        if !(MAIN_START..OFFHAND).contains(&slot)
+            || self.get(slot).is_some()
+            || pickaxe_max_damage(stack).is_none()
+        {
+            return false;
+        }
+        self.set_trusted_pickaxe(slot, stack);
+        true
+    }
+
+    /// State of the current trusted main-hand pickaxe, to anchor a mining attempt.
+    pub(super) fn selected_pickaxe(&self) -> Option<PickaxeIdentity> {
+        PickaxeIdentity::from_trusted_slot(self.selected, self.pickaxe_generation, self.main_hand()?)
+    }
+
+    /// Apply exactly one wear using the token of the accepted break. A rejected or
+    /// replayed token never changes the inventory. Returns true also when the tool broke.
+    pub(super) fn wear_selected_pickaxe(&mut self, expected: PickaxeIdentity) -> bool {
+        if self.selected_pickaxe() != Some(expected) {
+            return false;
+        }
+        let stack = expected.stack();
+        let Some(max) = pickaxe_max_damage(stack) else {
+            return false;
+        };
+        let damage = stack.damage + 1; // The validated token guarantees damage < max.
+        let slot = self.selected_slot();
+        if damage >= max {
+            self.set(slot, None);
+        } else {
+            self.set_trusted_pickaxe(slot, stack.with_damage(damage));
+        }
+        true
+    }
+
+    fn contents_for_move(&self, slot: usize) -> (Option<ItemStack>, bool, bool) {
+        let bit = 1 << slot;
+        (
+            self.get(slot),
+            self.plain & bit != 0,
+            self.trusted_pickaxes & bit != 0,
+        )
+    }
+
+    /// A server-authoritative move retains provenance and wear, unlike a generic replacement.
+    fn set_moved(&mut self, slot: usize, (stack, plain, trusted): (Option<ItemStack>, bool, bool)) {
+        if let Some(stack) = stack.filter(|_| trusted) {
+            self.set_trusted_pickaxe(slot, stack);
+        } else {
+            self.set(slot, stack);
+            if plain && stack.is_some() {
+                self.plain |= 1 << slot;
+            }
+        }
+    }
+
+    fn swap_slots(&mut self, a: usize, b: usize) {
+        let old_a = self.contents_for_move(a);
+        let old_b = self.contents_for_move(b);
+        self.set_moved(a, old_b);
+        self.set_moved(b, old_a);
     }
 
     /// Insert a stack independently known by the caller to have no custom components.
@@ -93,14 +232,14 @@ impl Inventory {
     /// offhand are never pickup destinations. Generic writes (including restores) leave
     /// a stack's original components unknown, so such stacks cannot be merged here.
     ///
-    /// Returns any remainder for the caller to keep, or the unchanged input if invalid.
+    /// Returns any remainder for the caller to keep, or the unchanged input if invalid or worn.
     /// No inventory slot is changed except through the authoritative dirty-slot path.
     pub fn insert_plain(&mut self, stack: ItemStack) -> Option<ItemStack> {
         let item = stack.item;
         let max = ITEMS
             .get(usize::from(item))
             .map_or(0, |info| i32::from(info.max_stack));
-        if item == AIR_ITEM || stack.count <= 0 || max <= 0 {
+        if item == AIR_ITEM || stack.count <= 0 || max <= 0 || stack.damage != 0 {
             return Some(stack);
         }
 
@@ -109,7 +248,10 @@ impl Inventory {
             if self.plain & (1 << slot) == 0 {
                 continue;
             }
-            let Some(current) = self.get(slot).filter(|s| s.item == item && s.count < max) else {
+            let Some(current) = self
+                .get(slot)
+                .filter(|s| s.item == item && s.damage == 0 && s.count < max)
+            else {
                 continue;
             };
             let added = remaining.min(max - current.count);
@@ -151,8 +293,9 @@ impl Inventory {
 
     /// Selects a hotbar slot (0–8); others are ignored.
     pub fn select(&mut self, hotbar: u8) {
-        if hotbar < 9 {
+        if hotbar < 9 && hotbar != self.selected {
             self.selected = hotbar;
+            self.refresh_pickaxe_generation();
         }
     }
 
@@ -188,10 +331,7 @@ impl Inventory {
 
     /// Swaps the main and off hand (the client waits for the server's slots).
     pub fn swap_hands(&mut self) {
-        let (main, off) = (self.main_hand(), self.off_hand());
-        let slot = self.selected_slot();
-        self.set(slot, off);
-        self.set(OFFHAND, main);
+        self.swap_slots(self.selected_slot(), OFFHAND);
     }
 
     /// Takes one item, or the whole stack, from the selected slot (the client already did).
@@ -199,15 +339,30 @@ impl Inventory {
         let slot = self.selected_slot();
         let stack = self.get(slot)?;
         let taken = if whole_stack { stack.count } else { 1 };
-        self.set_known(slot, Some(ItemStack::new(stack.item, stack.count - taken)));
-        Some(ItemStack::new(stack.item, taken))
+        self.set_known(
+            slot,
+            Some(ItemStack {
+                count: stack.count - taken,
+                ..stack
+            }),
+        );
+        Some(ItemStack {
+            count: taken,
+            ..stack
+        })
     }
 
     /// Uses up one item of a hand's stack (the client did the same).
     pub fn consume(&mut self, hand: Hand) {
         let slot = self.hand_slot(hand);
         if let Some(stack) = self.get(slot) {
-            self.set_known(slot, Some(ItemStack::new(stack.item, stack.count - 1)));
+            self.set_known(
+                slot,
+                Some(ItemStack {
+                    count: stack.count - 1,
+                    ..stack
+                }),
+            );
         }
     }
 
@@ -228,15 +383,15 @@ impl Inventory {
     /// from the main inventory, or, with infinite items (creative), put a new one in the hotbar.
     pub fn pick(&mut self, item: u16, infinite: bool) {
         match self.find(item) {
-            Some(slot) if is_hotbar(slot) => self.selected = (slot - HOTBAR_START) as u8,
+            Some(slot) if is_hotbar(slot) => self.select((slot - HOTBAR_START) as u8),
             Some(slot) => self.pick_slot(slot),
             None if infinite => {
-                self.selected = self.suitable_hotbar_slot();
+                self.select(self.suitable_hotbar_slot());
                 let selected = self.selected_slot();
-                if let Some(current) = self.get(selected) {
+                if self.get(selected).is_some() {
                     // The displaced stack moves to a free slot, if there is one.
                     if let Some(free) = search_order().find(|&s| self.get(s).is_none()) {
-                        self.set(free, Some(current));
+                        self.set_moved(free, self.contents_for_move(selected));
                     }
                 }
                 self.set(selected, Some(ItemStack::new(item, 1)));
@@ -250,11 +405,8 @@ impl Inventory {
         if !(MAIN_START..HOTBAR_START).contains(&slot) {
             return;
         }
-        self.selected = self.suitable_hotbar_slot();
-        let hotbar = self.selected_slot();
-        let (a, b) = (self.get(hotbar), self.get(slot));
-        self.set(hotbar, b);
-        self.set(slot, a);
+        self.select(self.suitable_hotbar_slot());
+        self.swap_slots(self.selected_slot(), slot);
     }
 
     /// Slots changed by the server since the last call, with the state id to send them with.
@@ -373,6 +525,135 @@ mod tests {
         );
         assert!(search_order().all(|slot| inv.get(slot) == Some(named("stone", 64))));
         assert_eq!(inv.take_changes().unwrap().slots.len(), 36);
+    }
+
+    #[test]
+    fn only_a_server_issue_into_an_empty_player_slot_can_authorize_wear() {
+        let mut inv = Inventory::default();
+        let plain = named("wooden_pickaxe", 1);
+        assert!(!inv.issue_pickaxe(OFFHAND, plain.item));
+        assert!(!inv.issue_pickaxe(8, plain.item));
+        assert!(!inv.issue_pickaxe(SLOTS, plain.item));
+        assert!(!inv.issue_pickaxe(HOTBAR_START, named("diamond_axe", 1).item));
+        assert!(!inv.issue_pickaxe(HOTBAR_START, u16::MAX));
+        assert!(inv.take_changes().is_none());
+
+        inv.set_known(HOTBAR_START, Some(plain));
+        assert!(inv.selected_pickaxe().is_none());
+        assert!(!inv.issue_pickaxe(HOTBAR_START, plain.item));
+        inv.set(HOTBAR_START, Some(plain.with_damage(1)));
+        assert!(inv.selected_pickaxe().is_none());
+        inv.set_known(HOTBAR_START, None);
+        inv.take_changes();
+
+        assert_eq!(inv.insert_plain(plain), None);
+        assert!(
+            inv.selected_pickaxe().is_none(),
+            "item pickup does not confer mining authority"
+        );
+        inv.set_known(HOTBAR_START, None);
+        assert!(inv.issue_pickaxe(HOTBAR_START, plain.item));
+        assert_eq!(inv.selected_pickaxe().unwrap().stack(), plain);
+        assert!(!inv.issue_pickaxe(HOTBAR_START, plain.item));
+    }
+
+    #[test]
+    fn stale_selection_replacement_clone_and_replay_cannot_wear_a_tool() {
+        let mut inv = Inventory::default();
+        let plain = named("stone_pickaxe", 1);
+        assert!(inv.issue_pickaxe(HOTBAR_START, plain.item));
+        inv.take_changes().unwrap();
+
+        let first = inv.selected_pickaxe().unwrap();
+        inv.select(1);
+        inv.select(0);
+        let after_reselect = inv.selected_pickaxe().unwrap();
+        assert_ne!(first, after_reselect);
+        assert!(!inv.wear_selected_pickaxe(first));
+        assert!(!inv.clone().wear_selected_pickaxe(after_reselect));
+
+        // A generic packet or restore can replace unknown components without changing the
+        // visible item fields. Revocation must not depend on dirty-slot equality.
+        inv.set(HOTBAR_START, Some(plain));
+        assert!(inv.take_changes().is_none());
+        assert!(inv.selected_pickaxe().is_none());
+        assert!(!inv.wear_selected_pickaxe(after_reselect));
+        inv.set_known(HOTBAR_START, None);
+        assert!(inv.issue_pickaxe(HOTBAR_START, plain.item));
+        assert!(!inv.wear_selected_pickaxe(after_reselect));
+        inv.take_changes().unwrap();
+
+        let live = inv.selected_pickaxe().unwrap();
+        assert!(inv.wear_selected_pickaxe(live));
+        assert!(!inv.wear_selected_pickaxe(live));
+        let worn = Some(plain.with_damage(1));
+        assert_eq!(inv.main_hand(), worn);
+        assert_eq!(inv.equipment(EquipmentSlot::MainHand), worn);
+        assert_eq!(
+            inv.take_changes().unwrap().slots,
+            vec![(HOTBAR_START as i16, worn)]
+        );
+    }
+
+    #[test]
+    fn final_accepted_wear_exhausts_tool_and_syncs_empty_slot_and_equipment() {
+        let mut inv = Inventory::default();
+        let plain = named("golden_pickaxe", 1);
+        let max = pickaxe_max_damage(plain).unwrap();
+        assert!(inv.issue_pickaxe(HOTBAR_START, plain.item));
+        inv.take_changes().unwrap();
+        for damage in 1..=max {
+            let at_start = inv.selected_pickaxe().unwrap();
+            assert!(inv.wear_selected_pickaxe(at_start));
+            assert!(!inv.wear_selected_pickaxe(at_start));
+            let expected = (damage < max).then(|| plain.with_damage(damage));
+            assert_eq!(inv.main_hand(), expected);
+            assert_eq!(inv.equipment(EquipmentSlot::MainHand), expected);
+            assert_eq!(
+                inv.take_changes().unwrap().slots,
+                vec![(HOTBAR_START as i16, expected)]
+            );
+        }
+        assert!(inv.selected_pickaxe().is_none());
+        assert!(inv.take_changes().is_none());
+    }
+
+    #[test]
+    fn server_moves_preserve_wear_but_never_allow_the_old_slot_token() {
+        let mut inv = Inventory::default();
+        let plain = named("wooden_pickaxe", 1);
+        assert!(inv.issue_pickaxe(MAIN_START, plain.item));
+        assert!(inv.selected_pickaxe().is_none());
+        inv.pick_slot(MAIN_START);
+        let token = inv.selected_pickaxe().unwrap();
+        assert!(inv.wear_selected_pickaxe(token));
+
+        let worn = inv.selected_pickaxe().unwrap();
+        inv.swap_hands();
+        assert_eq!(inv.off_hand(), Some(plain.with_damage(1)));
+        assert!(inv.selected_pickaxe().is_none());
+        inv.swap_hands();
+        assert_eq!(inv.selected_pickaxe().unwrap().stack(), plain.with_damage(1));
+        assert!(!inv.wear_selected_pickaxe(worn));
+
+        // A creative pick in a full hotbar displaces the original item into main.
+        for slot in HOTBAR_START + 1..OFFHAND {
+            inv.set_known(slot, Some(named("stone", 1)));
+        }
+        let before_displace = inv.selected_pickaxe().unwrap();
+        inv.pick(named("dirt", 1).item, true);
+        assert_eq!(inv.get(MAIN_START), Some(plain.with_damage(1)));
+        assert!(inv.selected_pickaxe().is_none());
+        inv.pick_slot(MAIN_START);
+        assert!(!inv.wear_selected_pickaxe(before_displace));
+        assert!(inv.wear_selected_pickaxe(inv.selected_pickaxe().unwrap()));
+
+        let dropped = inv.drop_selected(true).unwrap();
+        assert_eq!(dropped, plain.with_damage(2));
+        inv.take_changes().unwrap();
+        assert_eq!(inv.insert_plain(dropped), Some(dropped));
+        assert!(inv.take_changes().is_none());
+        assert!(inv.selected_pickaxe().is_none());
     }
 
     #[test]

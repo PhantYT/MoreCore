@@ -1159,6 +1159,89 @@ fn decode_use_item_on() {
 }
 
 #[test]
+fn outbound_pickaxe_damage_has_one_shared_slot_layout() {
+    let pickaxe = ItemStack::new(morecore_data::item_by_name("diamond_pickaxe").unwrap(), 1);
+    let damaged = pickaxe.with_damage(291);
+    assert_eq!(pickaxe.damage, 0);
+    // Exact independent slot bytes: legacy NBT root + TAG_Int Damage, modern component ID 3
+    // followed by a VarInt. Canonical item IDs have different remaps in each version.
+    let cases: [(ProtocolVersion, &[u8]); 3] = [
+        (
+            V1_16_5,
+            &[
+                1, 0xdd, 4, 1, 10, 0, 0, 3, 0, 6, b'D', b'a', b'm', b'a', b'g', b'e', 0, 0, 1, 35, 0,
+            ],
+        ),
+        (V1_21_4, &[1, 0xe7, 6, 1, 0, 3, 0xa3, 2]),
+        (V1_21_11, &[1, 0xaa, 7, 1, 0, 3, 0xa3, 2]),
+    ];
+    for (v, expected) in cases {
+        let equipment = SetEquipment {
+            entity_id: 42,
+            items: vec![(EquipmentSlot::MainHand, Some(damaged))],
+        };
+        let single = SetContainerSlot {
+            window_id: 0,
+            state_id: 12,
+            slot: 36,
+            item: Some(damaged),
+        };
+        let content = SetContainerContent {
+            window_id: 0,
+            state_id: 12,
+            slots: &[Some(damaged), None],
+            carried: Some(damaged),
+        };
+        let entity = SetEntityData {
+            entity_id: 43,
+            entries: vec![(entity_data::item_stack(v), MetaValue::ItemStack(Some(damaged)))],
+        };
+        assert_eq!(&body(&equipment, v)[2..], expected, "{v}");
+        assert_eq!(
+            &body(&single, v)[if v == V1_16_5 { 3 } else { 4 }..],
+            expected,
+            "{v}"
+        );
+        let mut contents = expected.to_vec();
+        contents.push(0); // Invisible empty second slot.
+        if v != V1_16_5 {
+            contents.extend_from_slice(expected); // Modern also carries the cursor slot.
+        }
+        assert_eq!(&body(&content, v)[3..], contents, "{v}");
+        let bytes = body(&entity, v);
+        assert_eq!(&bytes[3..bytes.len() - 1], expected, "{v}");
+        assert_eq!(bytes.last(), Some(&0xff));
+        let mut clean = Vec::new();
+        ItemStack::write_optional(Some(&pickaxe), &mut clean, v).unwrap();
+        let expected_clean = if v == V1_16_5 {
+            [1, 0xdd, 4, 1, 0]
+        } else {
+            [1, expected[1], expected[2], 0, 0]
+        };
+        assert_eq!(clean, expected_clean);
+    }
+}
+
+#[test]
+fn creative_slot_never_decodes_client_claimed_durability() {
+    let clean = ItemStack::new(morecore_data::item_by_name("diamond_pickaxe").unwrap(), 1);
+    let attacker_claim = clean.with_damage(291);
+    for v in ProtocolVersion::ALL {
+        let mut payload = Vec::new();
+        payload.write_i16(36);
+        ItemStack::write_optional(Some(&attacker_claim), &mut payload, v).unwrap();
+        assert_eq!(
+            decode_c2s(v, PlayC2S::SetCreativeSlot, &payload).unwrap(),
+            PlayPacket::SetCreativeSlot {
+                slot: 36,
+                item: Some(clean)
+            },
+            "{v}"
+        );
+    }
+}
+
+#[test]
 fn decode_creative_slot() {
     let stone = morecore_data::item_by_name("stone").unwrap();
     for v in ProtocolVersion::ALL {
@@ -1181,10 +1264,7 @@ fn decode_creative_slot() {
             p,
             PlayPacket::SetCreativeSlot {
                 slot: 36,
-                item: Some(ItemStack {
-                    item: stone,
-                    count: 64
-                })
+                item: Some(ItemStack::new(stone, 64))
             },
             "{v}"
         );

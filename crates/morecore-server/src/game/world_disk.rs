@@ -597,6 +597,7 @@ mod tests {
             tick: 0,
             encoder: crate::net::play_encoder(&config),
             has_ops: false,
+            mined_drop_id: None,
         };
         assert!(!region.change_blocks(&ctx, &[(writable, stone()), (source, BlockState::AIR)], None));
         assert_eq!(region.chunks.block(writable), Some(BlockState::AIR));
@@ -680,6 +681,7 @@ mod tests {
             tick: 0,
             encoder: crate::net::play_encoder(&config),
             has_ops: false,
+            mined_drop_id: None,
         };
         assert!(!region.change_blocks(&ctx, &[(safe, stone()), (neighbor, stone())], None));
         assert_eq!(region.chunks.block(safe), Some(BlockState::AIR));

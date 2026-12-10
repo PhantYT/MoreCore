@@ -1222,7 +1222,7 @@ impl Clientbound for SetContainerSlot {
             out.write_varint(self.state_id);
         }
         out.write_i16(self.slot);
-        ItemStack::write_optional(self.item.as_ref(), out, v);
+        ItemStack::write_optional(self.item.as_ref(), out, v)?;
         Ok(())
     }
 }
@@ -1272,7 +1272,7 @@ impl Clientbound for SetEquipment {
         for (i, (slot, item)) in self.items.iter().enumerate() {
             let more = if i + 1 < self.items.len() { 0x80 } else { 0 };
             out.write_u8(*slot as u8 | more);
-            ItemStack::write_optional(item.as_ref(), out, v);
+            ItemStack::write_optional(item.as_ref(), out, v)?;
         }
         Ok(())
     }
@@ -1393,10 +1393,10 @@ impl Clientbound for SetContainerContent<'_> {
             out.write_varint(self.slots.len() as i32);
         }
         for item in self.slots {
-            ItemStack::write_optional(item.as_ref(), out, v);
+            ItemStack::write_optional(item.as_ref(), out, v)?;
         }
         if v != V1_16_5 {
-            ItemStack::write_optional(self.carried.as_ref(), out, v);
+            ItemStack::write_optional(self.carried.as_ref(), out, v)?;
         }
         Ok(())
     }
@@ -1603,7 +1603,7 @@ impl Clientbound for SetEntityData {
                     if let Some(item) = &stack {
                         validate_metadata_item(item, v)?;
                     }
-                    ItemStack::write_optional(stack.as_ref(), out, v);
+                    ItemStack::write_optional(stack.as_ref(), out, v)?;
                 }
             }
         }
@@ -1756,21 +1756,37 @@ impl Hand {
     }
 }
 
-/// An item stack as far as this server models it: canonical item id and count. Components (NBT in
-/// 1.16.5) are not kept yet.
+/// A canonical item ID and count, plus server-authored durability damage. No other components
+/// (or NBT on 1.16.5) are represented. Incoming creative stacks always start with zero damage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ItemStack {
     pub item: u16,
     pub count: i32,
+    pub damage: u16,
 }
 
 impl ItemStack {
     pub fn new(item: u16, count: i32) -> Self {
-        Self { item, count }
+        Self {
+            item,
+            count,
+            damage: 0,
+        }
     }
 
-    /// Writes an optional stack in the slot format of `v` (without components or NBT).
-    pub fn write_optional(item: Option<&ItemStack>, out: &mut Vec<u8>, v: ProtocolVersion) {
+    /// Set trusted damage authored by the server, not decoded from an incoming slot.
+    pub fn with_damage(mut self, damage: u16) -> Self {
+        self.damage = damage;
+        self
+    }
+
+    /// Writes an optional stack in the slot format of `v`. The only emitted item metadata is
+    /// the server's nonzero durability damage.
+    pub fn write_optional(
+        item: Option<&ItemStack>,
+        out: &mut Vec<u8>,
+        v: ProtocolVersion,
+    ) -> Result<(), EncodeError> {
         let item = item.filter(|s| s.count > 0);
         let Some(s) = item else {
             if v == V1_16_5 {
@@ -1778,22 +1794,32 @@ impl ItemStack {
             } else {
                 out.write_varint(0);
             }
-            return;
+            return Ok(());
         };
         let id = i32::from(morecore_data::remap::item(v, s.item));
         if v == V1_16_5 {
             out.write_bool(true);
             out.write_varint(id);
             out.write_i8(s.count.clamp(1, i32::from(i8::MAX)) as i8);
-            // No NBT (TAG_End).
-            out.write_u8(0);
+            if s.damage == 0 {
+                out.write_u8(0); // No NBT (TAG_End).
+            } else {
+                let tag = morecore_nbt::Compound::new().with("Damage", i32::from(s.damage));
+                out.write_nbt(&tag, v)?;
+            }
         } else {
             out.write_varint(s.count);
             out.write_varint(id);
-            // No components added or removed.
-            out.write_varint(0);
-            out.write_varint(0);
+            out.write_varint(i32::from(s.damage != 0)); // Added components.
+            out.write_varint(0); // Removed components.
+            if s.damage != 0 {
+                let id = morecore_data::registry::id(v, "data_component_type", "damage")
+                    .ok_or(EncodeError::Unrepresentable("item damage component", v.name()))?;
+                out.write_varint(id);
+                out.write_varint(i32::from(s.damage));
+            }
         }
+        Ok(())
     }
 }
 
@@ -1819,7 +1845,7 @@ fn read_trailing_item(r: &mut Reader<'_>, v: ProtocolVersion) -> Result<Option<I
     }
     let item = morecore_data::remap::item_from(v, id).ok_or(DecodeError::InvalidValue("item id"))?;
     // A stack of air is an empty slot, as in vanilla.
-    Ok((item != morecore_data::AIR_ITEM).then_some(ItemStack { item, count }))
+    Ok((item != morecore_data::AIR_ITEM).then_some(ItemStack::new(item, count)))
 }
 
 /// Serverbound play packets the server currently acts on; the rest decode as `Other` and are

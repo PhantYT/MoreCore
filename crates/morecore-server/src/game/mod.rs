@@ -172,6 +172,8 @@ pub(super) struct Shared<'a> {
     tick: u64,
     encoder: FrameEncoder,
     has_ops: bool,
+    /// Available only while the coordinator commits one pair of terrain and loot updates.
+    mined_drop_id: Option<i32>,
 }
 
 struct OnlineRecord {
@@ -663,6 +665,20 @@ impl Game {
         Some(id)
     }
 
+    pub(super) fn issue_test_pickaxe(&mut self, player: PlayerId, name: &str) -> Result<(), &'static str> {
+        if !self.config.experimental_pickaxe_mining {
+            return Err("Experimental pickaxe mining is disabled.");
+        }
+        let item = morecore_data::item_by_name(name).ok_or("Unknown pickaxe")?;
+        let p = self.player_mut(player);
+        let slot = p.inventory.selected_slot();
+        if !p.inventory.issue_pickaxe(slot, item) {
+            return Err("Select an empty hotbar slot and choose an ordinary pickaxe.");
+        }
+        p.cancel_mining();
+        Ok(())
+    }
+
     pub(super) fn spawn_test_item(
         &mut self,
         player: PlayerId,
@@ -1002,6 +1018,7 @@ impl Game {
                 tick,
                 encoder,
                 has_ops,
+                mined_drop_id: None,
             };
             if parallel && world.regions.len() > 1 {
                 world
@@ -1491,6 +1508,7 @@ impl Game {
                 tick: self.tick,
                 encoder: self.encoder,
                 has_ops: !self.ops.is_empty(),
+                mined_drop_id: None,
             };
             let safe = plan.blocks.iter().all(|(p, _)| {
                 region.may_use(p.chunk())
@@ -1559,16 +1577,43 @@ impl Game {
                     p => {
                         let (dim, region) = self.index[&id];
                         let world = self.worlds[dim as usize].as_mut().expect("indexed world");
+                        let mined_stop = self.config.experimental_pickaxe_mining
+                            && matches!(
+                                &p,
+                                PlayPacket::PlayerAction {
+                                    action:
+                                        morecore_protocol::packets::play::PlayerActionKind::StopDestroyBlock,
+                                    ..
+                                }
+                            );
+                        let mined_drop_id = (mined_stop
+                            && self.next_entity_id > 0
+                            && world
+                                .regions
+                                .iter()
+                                .map(|(_, r)| r.ground_items.len())
+                                .sum::<usize>()
+                                < 128)
+                            .then_some(self.next_entity_id);
                         let ctx = Shared {
                             config: &self.config,
                             world: &world.info,
                             tick: self.tick,
                             encoder: self.encoder,
                             has_ops: !self.ops.is_empty(),
+                            mined_drop_id,
                         };
                         let region = world.regions.get_mut(region).expect("indexed region exists");
                         let i = region.player_index(id).expect("indexed player exists");
                         region.handle_packet(&ctx, i, p);
+                        if mined_drop_id.is_some_and(|assigned| {
+                            region
+                                .ground_items
+                                .last()
+                                .is_some_and(|item| item.entity_id == assigned)
+                        }) {
+                            self.next_entity_id = self.next_entity_id.checked_add(1).unwrap_or(0);
+                        }
                         // Preserve per-player packet order, including globally observable effects.
                         tasks.push_front(GlobalTask::Deferred(id));
                         for next in region.tasks.drain(..).rev() {
@@ -1702,6 +1747,7 @@ impl Game {
             dimension_switch_pending: false,
             portal_timer: portal::PortalTimer::default(),
             mining: mining::MiningState::default(),
+            pickaxe_mining: Default::default(),
             mining_face: None,
             next_teleport_id: 0,
             view: ChunkView::new(morecore_types::ChunkPos::from_block_coords(pos[0], pos[2]), 2),
@@ -1820,6 +1866,7 @@ impl Game {
             tick: self.tick,
             encoder: self.encoder,
             has_ops: !self.ops.is_empty(),
+            mined_drop_id: None,
         };
         let Some(mut p) = world
             .regions
@@ -1928,6 +1975,7 @@ impl Game {
             tick: self.tick,
             encoder: self.encoder,
             has_ops: !self.ops.is_empty(),
+            mined_drop_id: None,
         };
         let region = world.regions.get_mut(rid).expect("indexed region exists");
         let i = region.player_index(id).expect("indexed player exists");
@@ -1987,6 +2035,7 @@ impl Game {
             tick: self.tick,
             encoder: self.encoder,
             has_ops: !self.ops.is_empty(),
+            mined_drop_id: None,
         };
         let region = previous
             .regions

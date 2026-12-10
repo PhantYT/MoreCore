@@ -15,7 +15,7 @@ use morecore_types::{BlockPos, Dimension, Direction, GameMode, ProtocolVersion};
 use super::block::{self, BlockGetter, PlaceContext};
 use super::broadcast::Frames;
 use super::inventory;
-use super::mining::MiningSample;
+use super::mining::{MiningSample, PickaxeMiningSample};
 use super::player::Player;
 use super::region::Region;
 use super::{PlayerId, Shared};
@@ -266,7 +266,6 @@ impl Region {
             || p.dimension_switch_pending
             || p.sprinting
             || !p.on_ground
-            || p.inventory.main_hand().is_some()
             || !p.view.sent.contains(&pos.chunk())
             || !self.may_build_at(ctx, i, pos)
         {
@@ -311,7 +310,8 @@ impl Region {
         face: Direction,
     ) -> bool {
         if action == PlayerActionKind::AbortDestroyBlock {
-            let matching = self.players[i].mining.abort(pos);
+            let p = &mut self.players[i];
+            let matching = p.mining.abort(pos) || p.pickaxe_mining.abort(pos);
             self.players[i].cancel_mining();
             if matching {
                 self.resend_block(ctx, i, pos);
@@ -323,29 +323,110 @@ impl Region {
             return false;
         };
         let p = &mut self.players[i];
+        let tool_sample = if ctx.config.experimental_pickaxe_mining {
+            p.inventory.selected_pickaxe().map(|tool| PickaxeMiningSample {
+                target: sample.target,
+                state: sample.state,
+                position: sample.position,
+                tool,
+                on_ground: sample.on_ground,
+            })
+        } else {
+            None
+        };
         if action == PlayerActionKind::StartDestroyBlock {
-            let started = p.mining.start(ctx.tick, sample);
+            p.cancel_mining();
+            let started = if tool_sample.is_some() {
+                p.pickaxe_mining.start(ctx.tick, tool_sample)
+            } else {
+                p.mining.start(ctx.tick, sample)
+            };
             p.mining_face = started.then_some(face);
             return started;
         }
         let same_face = p.mining_face == Some(face);
         let finished = same_face && p.mining.finish(ctx.tick, sample);
+        let tool_finished = same_face
+            .then(|| p.pickaxe_mining.finish(ctx.tick, tool_sample))
+            .flatten();
         p.cancel_mining();
-        if !finished {
-            return false;
-        }
         let actor = p.id;
-        self.change_blocks(ctx, &[(pos, BlockState::AIR)], Some(actor))
+        if let Some(plan) = tool_finished {
+            let Some(id) = ctx.mined_drop_id else { return false };
+            if self.ground_items.len() >= super::region::GROUND_ITEM_ADMISSION || !self.may_use(pos.chunk()) {
+                return false;
+            }
+            // This static experiment cannot simulate falling items. Do not remove unsupported
+            // rock or charge durability if there is no dry, solid block to hold the drop.
+            let Some(floor) = self.chunks.block(pos.relative(Direction::Down)) else {
+                return false;
+            };
+            let info = morecore_world::state::StateInfo::of(floor.0);
+            if !info.blocks_motion()
+                || info.light_filter() != 15
+                || info.has_fluid()
+                || floor.block().name == "magma_block"
+                || self.chunks.block(pos) != Some(plan.state)
+                || self.players[i].inventory.selected_pickaxe() != Some(plan.tool)
+            {
+                return false;
+            }
+            let drop_pos = [
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.125,
+                f64::from(pos.z) + 0.5,
+            ];
+            let Some(entity) = super::ground_item::GroundItem::new(
+                id,
+                rand::random::<u128>().max(1),
+                drop_pos,
+                plan.drop,
+                ctx.tick,
+                ctx.world.min_y(),
+                ctx.world.max_y(),
+            ) else {
+                return false;
+            };
+            if !self.change_blocks(ctx, &[(plan.target, BlockState::AIR)], Some(actor)) {
+                return false;
+            }
+            // Nothing between preflight and commit can mutate this inventory: the region
+            // owns it throughout and change_blocks only changes terrain/tracking.
+            let worn = self.players[i].inventory.wear_selected_pickaxe(plan.tool);
+            debug_assert!(worn);
+            debug_assert_eq!(self.players[i].inventory.main_hand(), plan.tool_after);
+            self.add_ground_item(entity);
+            return true;
+        }
+        finished && self.change_blocks(ctx, &[(pos, BlockState::AIR)], Some(actor))
     }
 
     pub(super) fn validate_survival_mining(&mut self, ctx: &Shared<'_>) {
         for i in 0..self.players.len() {
             let p = &self.players[i];
-            let Some(pos) = p.mining.target() else { continue };
+            let tool_target = p.pickaxe_mining.target();
+            let Some(pos) = tool_target.or_else(|| p.mining.target()) else {
+                continue;
+            };
             let sample = p
                 .mining_face
                 .and_then(|face| self.survival_sample(ctx, i, pos, face));
-            if !sample.is_some_and(|sample| self.players[i].mining.validate(ctx.tick, sample)) {
+            let valid = if tool_target.is_some() {
+                let tool_sample = sample.and_then(|sample| {
+                    let tool = p.inventory.selected_pickaxe()?;
+                    Some(PickaxeMiningSample {
+                        target: sample.target,
+                        state: sample.state,
+                        position: sample.position,
+                        tool,
+                        on_ground: sample.on_ground,
+                    })
+                });
+                self.players[i].pickaxe_mining.validate(ctx.tick, tool_sample)
+            } else {
+                sample.is_some_and(|sample| self.players[i].mining.validate(ctx.tick, sample))
+            };
+            if !valid {
                 self.players[i].cancel_mining();
                 self.resend_block(ctx, i, pos);
             }
@@ -437,7 +518,7 @@ impl Region {
             let mut updates = Frames::new(&update, ctx.encoder);
             let mut effects = Frames::new(&effect, ctx.encoder);
             for p in &mut self.players {
-                if p.mining.target() == Some(pos) {
+                if p.mining.target() == Some(pos) || p.pickaxe_mining.target() == Some(pos) {
                     p.cancel_mining();
                 }
                 if !p.view.sent.contains(&chunk) {

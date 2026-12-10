@@ -351,10 +351,21 @@ impl Region {
                     p.inbox.clear();
                     break;
                 }
-                if matches!(
-                    p.inbox.front(),
-                    Some(PlayPacket::Command { .. } | PlayPacket::TabComplete { .. })
-                ) {
+                let mined_stop = ctx.config.experimental_pickaxe_mining
+                    && p.pickaxe_mining.target().is_some()
+                    && matches!(
+                        p.inbox.front(),
+                        Some(PlayPacket::PlayerAction {
+                            action: morecore_protocol::packets::play::PlayerActionKind::StopDestroyBlock,
+                            ..
+                        })
+                    );
+                if mined_stop
+                    || matches!(
+                        p.inbox.front(),
+                        Some(PlayPacket::Command { .. } | PlayPacket::TabComplete { .. })
+                    )
+                {
                     // Commands use global state. Completion alone need not reset AFK.
                     if matches!(p.inbox.front(), Some(PlayPacket::Command { .. })) {
                         p.last_activity = Instant::now();

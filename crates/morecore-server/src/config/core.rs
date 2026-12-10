@@ -141,6 +141,7 @@ impl Default for ChunksSection {
 #[serde(default, rename_all = "kebab-case")]
 pub struct WorldSection {
     pub experimental_ground_items: bool,
+    pub experimental_pickaxe_mining: bool,
     pub experimental_survival_mining: bool,
     pub dimension: String,
     pub generator: String,
@@ -158,6 +159,7 @@ impl Default for WorldSection {
         Self {
             experimental_survival_mining: false,
             experimental_ground_items: false,
+            experimental_pickaxe_mining: false,
             dimension: "overworld".into(),
             generator: "flat".into(),
             multiworld: false,
