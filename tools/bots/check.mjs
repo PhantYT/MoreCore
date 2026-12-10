@@ -1,9 +1,10 @@
 // Integration check: one bot per client version joins a running MoreCore server at the same time,
 // and the bots check what players need: status ping, login, chunks, seeing each other, movement,
-// rotation, sneaking, arm swings, chat, commands and leaving.
+// rotation, sneaking, arm swings, building in creative mode, held items, chat, commands and leaving.
 //
 //   node check.mjs                      # server on 127.0.0.1:25565
 //   MC_PORT=25599 MC_STAY=40 node check.mjs
+//   node check.mjs --write-ops DIR      # make the bots operators of the server in DIR (ops.json)
 //
 // Environment: MC_HOST, MC_PORT, MC_VERSIONS (comma-separated), MC_STAY (seconds to stay connected
 // at the end; above 30 it also checks keep-alive), MC_BOTS_PER_VERSION (default 1).
@@ -12,6 +13,11 @@
 import mineflayer from 'mineflayer'
 import mc from 'minecraft-protocol'
 import minecraftData from 'minecraft-data'
+import prismarineItem from 'prismarine-item'
+import { Vec3 } from 'vec3'
+import { createHash } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
+import { join as joinPath } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const env = process.env
@@ -48,6 +54,22 @@ function angleDiff (a, b) {
 
 function botName (version, n) {
   return `bot${version.replaceAll('.', '')}${PER_VERSION > 1 ? `_${n}` : ''}`.slice(0, 16)
+}
+
+/** The UUID an offline-mode server gives a player name. */
+function offlineUuid (name) {
+  const b = createHash('md5').update(`OfflinePlayer:${name}`).digest()
+  b[6] = (b[6] & 0x0f) | 0x30
+  b[8] = (b[8] & 0x3f) | 0x80
+  const h = b.toString('hex')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
+if (process.argv[2] === '--write-ops') {
+  const names = VERSIONS.flatMap((v) => Array.from({ length: PER_VERSION }, (_, n) => botName(v, n)))
+  const ops = names.map((name) => ({ uuid: offlineUuid(name), name, level: 4, bypassesPlayerLimit: false }))
+  writeFileSync(joinPath(process.argv[3], 'ops.json'), JSON.stringify(ops, null, 2))
+  process.exit(0)
 }
 
 function join (version, n) {
@@ -190,6 +212,95 @@ async function checkSwing (bots) {
   }
 }
 
+/** A ground block near `bot` to build on: grass, free above and east of it, nobody standing there. */
+// A player is 0.6 blocks wide, so one standing near the edge of a column also stands in the
+// neighbouring one. The server refuses to put a solid block inside any player, as vanilla does.
+function standsIn (bot, x, z, margin = 0.1) {
+  const p = bot.entity.position
+  const half = 0.3 + margin
+  return p.x + half > x && p.x - half < x + 1 && p.z + half > z && p.z - half < z + 1
+}
+
+function buildSpot (bot, bots) {
+  const feet = bot.entity.position.floored()
+  const taken = (x, z) => bots.some((b) => standsIn(b, x, z))
+  const eye = bot.entity.position.offset(0, bot.entity.eyeHeight, 0)
+  for (const r of [2, 3]) {
+    for (let dx = -r; dx <= r; dx++) {
+      for (let dz = -r; dz <= r; dz++) {
+        if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue
+        const spot = feet.offset(dx, -1, dz)
+        const free = (p) => bot.blockAt(p)?.name === 'air'
+        const ok = bot.blockAt(spot)?.name === 'grass_block' &&
+          free(spot.offset(0, 1, 0)) && free(spot.offset(1, 1, 0)) && free(spot.offset(0, 2, 0)) &&
+          !taken(spot.x, spot.z) && !taken(spot.x + 1, spot.z) &&
+          spot.offset(1.5, 1.5, 0.5).distanceTo(eye) < 4.5
+        if (ok) return spot
+      }
+    }
+  }
+  return null
+}
+
+async function everyoneSees (bots, pos, test, ms = 3000) {
+  const seen = await Promise.all(bots.map((b) => waitFor(() => test(b.blockAt(pos)), ms)))
+  const views = bots.map((b) => `${b.username}: ${b.blockAt(pos)?.name ?? 'nothing'}`)
+  return [seen.every(Boolean), views.join(', ')]
+}
+
+async function holdItem (bot, hotbar, name) {
+  const Item = prismarineItem(bot.registry)
+  await bot.creative.setInventorySlot(36 + hotbar, new Item(bot.registry.itemsByName[name].id, 1))
+  bot.setQuickBarSlot(hotbar)
+  await sleep(100)
+}
+
+async function checkBuilding (bots) {
+  for (const bot of bots) {
+    bot.chat('/gamemode creative')
+    const ok = await waitFor(() => bot.game.gameMode === 'creative', 3000)
+    report(ok, `${bot.username} switches to creative`, `game mode ${bot.game.gameMode}`)
+  }
+  if (!bots.every((b) => b.game.gameMode === 'creative')) return
+  for (const bot of bots) {
+    const others = bots.filter((b) => b !== bot)
+    const spot = buildSpot(bot, bots)
+    if (!spot) {
+      report(false, `${bot.username} builds`, 'no free spot nearby')
+      continue
+    }
+    try {
+      await bot.dig(bot.blockAt(spot))
+      const [dug, views] = await everyoneSees(bots, spot, (b) => b?.name === 'air')
+      report(dug, `${bot.username} breaks a block, everyone sees it`, views)
+
+      await holdItem(bot, 0, 'stone')
+      for (const other of others) {
+        const holds = await waitFor(() => other.players[bot.username]?.entity?.heldItem?.name === 'stone', 3000)
+        report(holds, `${other.username} sees ${bot.username} hold stone`,
+          other.players[bot.username]?.entity?.heldItem?.name ?? 'empty hand')
+      }
+      await bot.placeBlock(bot.blockAt(spot.offset(0, -1, 0)), new Vec3(0, 1, 0))
+      const [placed, views2] = await everyoneSees(bots, spot, (b) => b?.name === 'stone')
+      report(placed, `${bot.username} places stone, everyone sees it`, views2)
+
+      // Logs take the axis of the clicked face: up on the stone, then east on that log.
+      await holdItem(bot, 1, 'oak_log')
+      await bot.placeBlock(bot.blockAt(spot), new Vec3(0, 1, 0))
+      await bot.placeBlock(bot.blockAt(spot.offset(0, 1, 0)), new Vec3(1, 0, 0))
+      const axis = (b) => b?.getProperties?.().axis
+      const [up, views3] = await everyoneSees(bots, spot.offset(0, 1, 0), (b) => b?.name === 'oak_log' && axis(b) === 'y')
+      const [side] = await everyoneSees(bots, spot.offset(1, 1, 0), (b) => b?.name === 'oak_log' && axis(b) === 'x')
+      const axes = bots.map((b) => `${b.username}: ${axis(b.blockAt(spot.offset(0, 1, 0)))}/${axis(b.blockAt(spot.offset(1, 1, 0)))}`)
+      report(up && side, `${bot.username} places logs on two faces, everyone sees the axes`, up ? axes.join(', ') : views3)
+    } catch (e) {
+      const inside = bots.filter((b) => standsIn(b, spot.x, spot.z, 0) || standsIn(b, spot.x + 1, spot.z, 0))
+      const note = inside.length ? ` (standing there: ${inside.map((b) => b.username).join(', ')})` : ''
+      report(false, `${bot.username} builds`, e.message + note)
+    }
+  }
+}
+
 async function checkChat (bots) {
   for (const sender of bots) {
     const text = `hello from ${sender.username} ${Math.floor(Math.random() * 1e6)}`
@@ -248,6 +359,7 @@ async function main () {
     await checkSneak(bots)
     await checkSwing(bots)
   }
+  await checkBuilding(bots)
   await checkChat(bots)
   await checkCommands(bots)
 

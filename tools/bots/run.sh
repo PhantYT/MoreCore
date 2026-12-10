@@ -23,6 +23,8 @@ trap cleanup EXIT
 
 printf 'eula=true\n' > "$RUN/eula.txt"
 printf 'online-mode=false\nserver-port=%s\n' "$PORT" > "$RUN/server.properties"
+# The bots are operators: they switch to creative mode to build.
+(cd "$ROOT/tools/bots" && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && node check.mjs --write-ops "$RUN")
 (cd "$RUN" && exec "$ROOT/target/release/morecore" > "$RUN/server.log" 2>&1 < /dev/null) &
 SERVER=$!
 for _ in $(seq 1 200); do
@@ -36,7 +38,6 @@ if ! grep -q "Done" "$RUN/server.log"; then
 fi
 
 cd "$ROOT/tools/bots"
-[ -d node_modules ] || npm ci --no-audit --no-fund
 status=0
 MC_PORT="$PORT" node check.mjs || status=$?
 
