@@ -20,7 +20,10 @@ const binary = process.env.MC_AUTOSAVE_BINARY || process.env.MC_STORAGE_BINARY
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const setblock = process.env.MC_AUTOSAVE_SETBLOCK === '1'
 const fill = process.env.MC_AUTOSAVE_FILL === '1'
-const manual = setblock || fill || process.env.MC_AUTOSAVE_MANUAL === '1'
+const give = process.env.MC_AUTOSAVE_GIVE === '1'
+const manual = setblock || fill || give || process.env.MC_AUTOSAVE_MANUAL === '1'
+const grantCounts = [1, 5, 64]
+const blocksInInventory = bot => bot.inventory.items().filter(item => item.name === 'cobblestone').reduce((n, item) => n + item.count, 0)
 const world = join(cwd, 'morecore-world')
 const level = join(world, 'level.dat')
 const lock = join(world, '.morecore-session.lock')
@@ -189,7 +192,7 @@ try {
     'gamemode=creative', 'spawn-protection=0', ''
   ].join('\n'))
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(fixtures.map(f => ({
-    name: f.name, uuid: f.uuid, level: 4, bypassesPlayerLimit: false
+    name: f.name, uuid: f.uuid, level: give ? 2 : 4, bypassesPlayerLimit: false
   }))))
 
   let server = await start()
@@ -198,6 +201,40 @@ try {
     const bot = await joinPlayer(server, f)
     originalClients.push(bot)
     await editOnlinePlayer(server, bot, f)
+  }
+  if (give) {
+    const source = originalClients[0]
+    assert.ok(originalClients.every(bot => blocksInInventory(bot) === 0))
+    for (const [i, f] of fixtures.entries()) {
+      const target = originalClients[i]
+      const command = i === 0 ? '/give @s minecraft:cobblestone' : `/give ${f.name} cobblestone ${grantCounts[i]}`
+      source.chat(command)
+      await until(() => blocksInInventory(target) === grantCounts[i],
+        `${f.version}: give did not update target inventory`, () => botError(target) ?? serverError(server))
+      assert.deepEqual(originalClients.map(blocksInInventory), grantCounts.map((count, j) => j <= i ? count : 0))
+    }
+    const reject = async (command, pattern) => {
+      let marker = false
+      const seen = message => { if (pattern.test(message)) marker = true }
+      source.on('messagestr', seen)
+      try {
+        source.chat(command)
+        await until(() => marker, `Invalid give was not rejected: ${command}`,
+          () => botError(source) ?? serverError(server))
+        assert.deepEqual(originalClients.map(blocksInInventory), grantCounts)
+      } finally {
+        source.off('messagestr', seen)
+      }
+    }
+    await reject('/give @s cobblestone 65', /Expected an item count from 1 to 64/)
+    await reject('/give @s diamond_sword', /Expected a supported plain item/)
+    await reject('/give @a cobblestone', /no player|not found|argument.entity.notfound.player/i)
+    if (!fill && !setblock) {
+      server.proc.stdin.write(`deop ${fixtures[0].name}\n`)
+      await until(() => server.lines.some(line => line.includes('commands.deop.success') && line.includes(fixtures[0].name)),
+        'Could not verify that give operator privilege was revoked', () => serverError(server))
+      await reject(`/give ${fixtures[2].name} cobblestone`, /unknown|command.unknown.command/i)
+    }
   }
   const commandEdits = new Map()
   if (setblock) {
@@ -376,6 +413,10 @@ try {
       await until(() => [first, middle].every(pos => bot.blockAt(pos)?.name === 'granite') && bot.blockAt(last)?.name === 'oak_log',
         `${f.version}: bounded fill missing after checkpoint and SIGKILL`, () => botError(bot) ?? serverError(server))
       console.log(`PASS ${f.version}: bounded fill atomic rejection, keep/replace native change and checkpoint restore.`)
+    }
+    if (give) {
+      assert.equal(blocksInInventory(bot), grantCounts[fixtures.indexOf(f)])
+      console.log(`PASS ${f.version}: exact isolated give amount and checkpoint restore.`)
     }
     assert.ok(bot.time.time >= recoveredDay && bot.time.time < recoveredDay + 1_000,
       `${f.version}: expected restored world time >= ${recoveredDay}, got ${bot.time.time}`)

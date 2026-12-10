@@ -270,6 +270,18 @@ async function check (server, actor, viewer, enabled) {
     cursorX: 1, cursorY: 0.5, cursorZ: 0.5, insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence })
   await fence()
   assert.ok(has(blockedSource, 'air'), 'block write overwrote reserved recovery origin')
+  const outsideReservation = blockedSource.offset(0, 0, -1)
+  const coordinates = pos => `${pos.x} ${pos.y} ${pos.z}`
+  const fillReservationPair = () => actor.bot.chat(
+    `/fill ${coordinates(outsideReservation)} ${coordinates(blockedSource)} stone`)
+  assert.ok(has(outsideReservation, 'air'))
+  actor.bot.chat(`/setblock ${coordinates(blockedSource)} stone`)
+  await fence()
+  assert.ok(has(blockedSource, 'air'), 'operator setblock overwrote the reserved source')
+  fillReservationPair()
+  await fence()
+  assert.ok(has(outsideReservation, 'air') && has(blockedSource, 'air'),
+    'operator fill either overwrote reserved source or committed unrelated earlier cell')
   await wait(() => participants.every(state => observed(state, 'item', slab).length === 1),
     'blocked flight did not recover into an item', 8000)
   await wait(() => participants.every(state => {
@@ -486,6 +498,18 @@ async function check (server, actor, viewer, enabled) {
   assert.ok(itemEvents(1))
   assert.ok(has(blockedSource, 'air'))
   console.log(`PASS ${actor.version}: full storage leaves recovery intact; one free slot gets exactly one gravel without respawn.`)
+  // Return to the entrance before executing the successful post-recovery write.
+  positionPacket(actor, [x, 4, 5.5], true)
+  await fence()
+  fillReservationPair()
+  await wait(() => has(outsideReservation, 'stone') && has(blockedSource, 'stone'),
+    'operator fill did not become available after source reservation released')
+  actor.bot.chat(`/setblock ${coordinates(blockedSource)} air`)
+  await wait(() => has(outsideReservation, 'stone') && has(blockedSource, 'air'),
+    'operator setblock did not become available after recovery')
+  assert.ok(itemEvents(1))
+  console.log(`PASS ${actor.version}: setblock refusal and atomic fill during a flight; both work after recovery.`)
+
 
 
 

@@ -470,6 +470,46 @@ impl Inventory {
         self.set_moved(b, old_a);
     }
 
+    /// Inserts the exact known-plain count, or leaves all slots untouched.
+    pub(super) fn insert_plain_exact(&mut self, stack: ItemStack) -> bool {
+        let item = stack.item;
+        let max = ITEMS
+            .get(usize::from(item))
+            .map_or(0, |info| i32::from(info.max_stack));
+        if item == AIR_ITEM || stack.damage != 0 || stack.count <= 0 || max <= 0 {
+            return false;
+        }
+        let capacity = search_order()
+            .filter(|&slot| !self.slot_reserved(slot))
+            .map(|slot| {
+                if self.get(slot).is_none() {
+                    max
+                } else {
+                    self.plain_merge_space(slot, item, max)
+                        .map_or(0, |(_, room)| room)
+                }
+            })
+            .sum::<i32>();
+        if stack.count > capacity {
+            return false;
+        }
+        // The same ordinary-slot and merge predicates are used by both passes,
+        // and the caller owns this inventory exclusively between them.
+        let remainder = self.insert_plain(stack);
+        debug_assert!(remainder.is_none());
+        remainder.is_none()
+    }
+
+    fn plain_merge_space(&self, slot: usize, item: u16, max: i32) -> Option<(i32, i32)> {
+        if self.slot_reserved(slot) || self.plain & (1 << slot) == 0 {
+            return None;
+        }
+        let stack = self
+            .get(slot)
+            .filter(|s| s.item == item && s.damage == 0 && s.count < max)?;
+        Some((stack.count, max - stack.count))
+    }
+
     /// Insert a stack independently known by the caller to have no custom components.
     ///
     /// First merge into matching known-plain stacks, then fill empty slots; both passes
@@ -490,17 +530,11 @@ impl Inventory {
 
         let mut remaining = stack.count;
         for slot in search_order() {
-            if self.slot_reserved(slot) || self.plain & (1 << slot) == 0 {
-                continue;
-            }
-            let Some(current) = self
-                .get(slot)
-                .filter(|s| s.item == item && s.damage == 0 && s.count < max)
-            else {
+            let Some((current, room)) = self.plain_merge_space(slot, item, max) else {
                 continue;
             };
-            let added = remaining.min(max - current.count);
-            self.set_plain(slot, ItemStack::new(item, current.count + added));
+            let added = remaining.min(room);
+            self.set_plain(slot, ItemStack::new(item, current + added));
             remaining -= added;
             if remaining == 0 {
                 return None;
@@ -1373,6 +1407,30 @@ mod tests {
             inv.take_changes().unwrap().slots,
             [(6, None), (7, Some(legs.with_damage(1)))]
         );
+    }
+
+    #[test]
+    fn exact_plain_insert_does_not_consume_partial_capacity_or_modify_other_slots() {
+        let mut inventory = Inventory::default();
+        let cobble = morecore_data::item_by_name("cobblestone").unwrap();
+        let stone = morecore_data::item_by_name("stone").unwrap();
+        for slot in search_order() {
+            inventory.set_plain(slot, ItemStack::new(stone, 64));
+        }
+        inventory.set_plain(HOTBAR_START, ItemStack::new(cobble, 63));
+        let _ = inventory.take_changes();
+        assert!(!inventory.insert_plain_exact(ItemStack::new(cobble, 2)));
+        assert_eq!(inventory.get(HOTBAR_START), Some(ItemStack::new(cobble, 63)));
+        assert!(inventory.take_changes().is_none());
+        assert!(inventory.insert_plain_exact(ItemStack::new(cobble, 1)));
+        assert_eq!(inventory.get(HOTBAR_START), Some(ItemStack::new(cobble, 64)));
+        assert_eq!(
+            inventory.take_changes().unwrap().slots,
+            [(HOTBAR_START as i16, Some(ItemStack::new(cobble, 64)))]
+        );
+        inventory.set_known(HOTBAR_START, Some(ItemStack::new(cobble, 63)));
+        assert!(!inventory.insert_plain_exact(ItemStack::new(cobble, 1)));
+        assert_eq!(inventory.get(HOTBAR_START), Some(ItemStack::new(cobble, 63)));
     }
 
     #[test]

@@ -79,12 +79,17 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["bossbar"],
         level: 2,
-        usage: "/bossbar <add id JSON | remove id | list | set id <players|name|value|max> ...>",
+        usage: "/bossbar <add id JSON | remove id | list | get id field | set id field ...>",
     },
     Command {
         names: &["title"],
         level: 2,
         usage: "/title <player|@a|@s> <title|subtitle|actionbar|clear|reset|times> ...",
+    },
+    Command {
+        names: &["give"],
+        level: 2,
+        usage: "/give <online player|@s> <cobblestone|dirt|glass|oak_log|stick|stone|torch> [count 1..64]",
     },
     Command {
         names: &["fill"],
@@ -217,6 +222,20 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let n = t.literal(0, name, false);
                     t.argument(n, "message", greedy, true);
                 }
+                "give" => {
+                    let root = t.literal(0, name, false);
+                    let target = t.server_argument(root, "target", word, false);
+                    let item = t.server_argument(target, "item", Parser::ResourceLocation, true);
+                    t.argument(
+                        item,
+                        "count",
+                        Parser::Integer {
+                            min: Some(1),
+                            max: Some(64),
+                        },
+                        true,
+                    );
+                }
                 "fill" => {
                     let root = t.literal(0, name, false);
                     let from = t.argument(root, "from", Parser::BlockPos, false);
@@ -297,6 +316,11 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let remove = t.literal(root, "remove", false);
                     t.argument(remove, "id", Parser::ResourceLocation, true);
                     t.literal(root, "list", true);
+                    let get = t.literal(root, "get", false);
+                    let get_id = t.argument(get, "id", Parser::ResourceLocation, false);
+                    for query in super::bossbar::QUERIES {
+                        t.literal(get_id, query, true);
+                    }
                     let set = t.literal(root, "set", false);
                     let identifier = t.argument(set, "id", Parser::ResourceLocation, false);
                     let players = t.literal(identifier, "players", true);
@@ -315,6 +339,17 @@ pub fn tree_for(level: u8) -> CommandTree {
                             true,
                         );
                     }
+                    let color = t.literal(identifier, "color", false);
+                    for (name, _) in super::bossbar::COLORS {
+                        t.literal(color, name, true);
+                    }
+                    let style = t.literal(identifier, "style", false);
+                    for (name, _) in super::bossbar::STYLES {
+                        t.literal(style, name, true);
+                    }
+                    let visible = t.literal(identifier, "visible", false);
+                    t.literal(visible, "true", true);
+                    t.literal(visible, "false", true);
                 }
                 "title" => {
                     let n = t.literal(0, name, false);
@@ -547,8 +582,22 @@ fn options<'a>(
         ("tp", [who]) if !who.starts_with(['~', '^']) && who.parse::<f64>().is_err() => {
             return player_names().into_iter().map(str::to_owned).collect();
         }
-        ("bossbar", []) => &["add", "remove", "list", "set"],
-        ("bossbar", ["set", _]) => &["players", "name", "value", "max"],
+        ("bossbar", []) => &["add", "remove", "list", "get", "set"],
+        ("bossbar", ["get", _]) => super::bossbar::QUERIES,
+        ("bossbar", ["set", _]) => &["players", "name", "value", "max", "color", "style", "visible"],
+        ("bossbar", ["set", _, "color"]) => {
+            return super::bossbar::COLORS
+                .iter()
+                .map(|(name, _)| (*name).to_owned())
+                .collect();
+        }
+        ("bossbar", ["set", _, "style"]) => {
+            return super::bossbar::STYLES
+                .iter()
+                .map(|(name, _)| (*name).to_owned())
+                .collect();
+        }
+        ("bossbar", ["set", _, "visible"]) => &["true", "false"],
         ("bossbar", ["set", _, "players"]) => {
             return player_names()
                 .into_iter()
@@ -557,6 +606,14 @@ fn options<'a>(
                 .collect();
         }
         ("title", [_]) => &["title", "subtitle", "actionbar", "clear", "reset", "times"],
+        ("give", []) => {
+            return player_names()
+                .into_iter()
+                .chain(["@s"])
+                .map(str::to_owned)
+                .collect();
+        }
+        ("give", [_]) => SAFE_COMMAND_ITEMS,
         ("setblock", [_, _, _]) | ("fill", [_, _, _, _, _, _]) => SAFE_COMMAND_BLOCKS,
         ("setblock", [_, _, _, _]) | ("fill", [_, _, _, _, _, _, _]) => &["replace", "keep"],
         ("particle", [_, _, _, _, _, _, _, _, _]) => &["normal"],
@@ -766,13 +823,19 @@ fn parse_tellraw(input: &str) -> Option<Text> {
 }
 
 fn bossbar_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
-    use super::bossbar::{Error as BarError, Update};
-    use morecore_protocol::packets::boss::{BossColor, BossEvent, BossFlags, BossOperation, BossOverlay};
+    use super::bossbar::{COLORS, Error as BarError, STYLES, Update};
+    use morecore_protocol::packets::boss::{BossEvent, BossFlags, BossOperation};
     use morecore_types::Identifier;
 
     let parse_id = |id: &str| (id.len() <= 64).then(|| Identifier::parse(id).ok()).flatten();
     let fail = |g: &mut Game, message: &'static str| error(g, src, Text::literal(message));
-    if let ["set", raw_id, field @ ("name" | "value" | "max"), tail @ ..] = args {
+    if let [
+        "set",
+        raw_id,
+        field @ ("name" | "value" | "max" | "color" | "style"),
+        tail @ ..,
+    ] = args
+    {
         let Some(id) = parse_id(raw_id) else {
             fail(g, "Expected a namespaced boss bar ID up to 64 bytes.");
             return;
@@ -793,6 +856,20 @@ fn bossbar_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
                     return;
                 };
                 g.boss_bars.set_progress_bound(&id, value, *field == "max")
+            }
+            "color" if tail.len() == 1 => {
+                let Some((_, color)) = COLORS.iter().find(|(name, _)| *name == tail[0]) else {
+                    fail(g, "Expected a supported boss bar color.");
+                    return;
+                };
+                g.boss_bars.set_style(&id, Some(*color), None)
+            }
+            "style" if tail.len() == 1 => {
+                let Some((_, overlay)) = STYLES.iter().find(|(name, _)| *name == tail[0]) else {
+                    fail(g, "Expected a supported boss bar style.");
+                    return;
+                };
+                g.boss_bars.set_style(&id, None, Some(*overlay))
             }
             _ => {
                 fail(g, "Expected a supported boss bar update.");
@@ -843,12 +920,61 @@ fn bossbar_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
                     },
                 );
             }
+            Some(Update::Style {
+                uuid,
+                viewers,
+                color,
+                overlay,
+            }) => {
+                send(
+                    g,
+                    viewers,
+                    BossEvent {
+                        uuid,
+                        operation: BossOperation::UpdateStyle { color, overlay },
+                    },
+                );
+            }
             None => {}
         }
         reply(g, src, Text::literal("Boss bar display updated."));
         return;
     }
     let changes = match args {
+        ["get", raw_id, query] => {
+            let Some(id) = parse_id(raw_id) else {
+                fail(g, "Expected a namespaced boss bar ID up to 64 bytes.");
+                return;
+            };
+            let Ok(summary) = g.boss_bars.summary(&id) else {
+                fail(g, "No such boss bar.");
+                return;
+            };
+            let response = match *query {
+                "value" => format!("Boss bar value: {}", summary.value),
+                "max" => format!("Boss bar max: {}", summary.maximum),
+                "visible" => format!("Boss bar visible: {}", summary.visible),
+                "players" => format!("Boss bar assigned players: {}", summary.assigned),
+                _ => {
+                    fail(g, "Expected value, max, visible, or players.");
+                    return;
+                }
+            };
+            reply(g, src, Text::literal(response));
+            return;
+        }
+        ["set", raw_id, "visible", value] => {
+            let Some(id) = parse_id(raw_id) else {
+                fail(g, "Expected a namespaced boss bar ID up to 64 bytes.");
+                return;
+            };
+            let Ok(visible) = value.parse::<bool>() else {
+                fail(g, "Expected visible true or false.");
+                return;
+            };
+            g.boss_bars.set_visible(&id, visible)
+        }
+
         ["list"] => {
             let ids: Vec<_> = g.boss_bars.ids().map(Identifier::as_str).collect();
             let message = if ids.is_empty() {
@@ -920,7 +1046,7 @@ fn bossbar_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
         _ => {
             fail(
                 g,
-                "Usage: /bossbar <add id JSON | remove id | list | set id <players|name|value|max> ...>.",
+                "Usage: /bossbar <add id JSON | remove id | list | get id field | set id field ...>.",
             );
             return;
         }
@@ -952,8 +1078,8 @@ fn bossbar_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             operation: BossOperation::Add {
                 title: &title,
                 progress: changes.progress,
-                color: BossColor::White,
-                overlay: BossOverlay::Progress,
+                color: changes.color,
+                overlay: changes.overlay,
                 flags: BossFlags::default(),
             },
         };
@@ -963,10 +1089,10 @@ fn bossbar_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             }
         }
     }
-    let reply_text = if args[0] == "remove" {
-        "Removed boss bar."
-    } else {
-        "Boss bar viewers updated."
+    let reply_text = match args {
+        ["remove", ..] => "Removed boss bar.",
+        ["set", _, "visible", _] => "Boss bar visibility updated.",
+        _ => "Boss bar viewers updated.",
     };
     reply(g, src, Text::literal(reply_text));
 }
@@ -1187,6 +1313,119 @@ fn parse_block_coordinate(raw: &str, origin: f64) -> Option<i32> {
         (origin.floor() as i32).checked_add(value)
     } else {
         Some(value)
+    }
+}
+
+const SAFE_COMMAND_ITEMS: &[&str] = &[
+    "cobblestone",
+    "dirt",
+    "glass",
+    "oak_log",
+    "stick",
+    "stone",
+    "torch",
+];
+
+fn plain_command_item(name: &str) -> Option<u16> {
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    if !SAFE_COMMAND_ITEMS.contains(&name) {
+        return None;
+    }
+    let item = morecore_data::item_by_name(name)?;
+    (morecore_data::ITEMS[usize::from(item)].max_stack >= 64
+        && morecore_types::ProtocolVersion::ALL.into_iter().all(|version| {
+            let client_id = morecore_data::remap::item(version, item);
+            !morecore_data::remap::item_substituted(version, item)
+                && morecore_data::remap::item_from(version, i32::from(client_id)) == Some(item)
+        }))
+    .then_some(item)
+}
+
+fn give_plain_command_item(
+    g: &mut Game,
+    target: PlayerId,
+    item: u16,
+    count: i32,
+) -> Result<(), &'static str> {
+    let player = g.player_mut(target);
+    if player.removed
+        || !player.vitals.is_alive()
+        || player.awaiting_teleport.is_some()
+        || player.dimension_switch_pending
+        || player.open_chest.is_some()
+        || player.inventory.cursor().is_some()
+        || player.rejected_inventory_action.is_some()
+    {
+        return Err("The player inventory is temporarily unavailable.");
+    }
+    if !player
+        .inventory
+        .insert_plain_exact(morecore_protocol::packets::play::ItemStack::new(item, count))
+    {
+        return Err("Not enough inventory space; nothing was given.");
+    }
+    player.cancel_mining();
+    player.eating.cancel();
+    Ok(())
+}
+
+fn give_command(g: &mut Game, src: Source, args: &[&str]) {
+    let (target, item_name, count) = match args {
+        [target, item] => (*target, *item, Some(1)),
+        [target, item, count] => (
+            *target,
+            *item,
+            count
+                .bytes()
+                .all(|c| c.is_ascii_digit())
+                .then(|| count.parse::<i32>().ok())
+                .flatten()
+                .filter(|n| (1..=64).contains(n)),
+        ),
+        _ => {
+            error(
+                g,
+                src,
+                Text::literal("Expected an online player, a plain item and optional count 1..64."),
+            );
+            return;
+        }
+    };
+    let Some(count) = count else {
+        error(g, src, Text::literal("Expected an item count from 1 to 64."));
+        return;
+    };
+    let Some(item) = plain_command_item(item_name) else {
+        error(g, src, Text::literal("Expected a supported plain item."));
+        return;
+    };
+    let target = match (target, src) {
+        ("@s", Source::Player(id)) => Some(id),
+        (name, _) if !name.starts_with('@') => g.find_player(name),
+        _ => None,
+    };
+    let Some(target) = target else {
+        error(g, src, tr("argument.entity.notfound.player", Vec::new()));
+        return;
+    };
+    match give_plain_command_item(g, target, item, count) {
+        Ok(()) => {
+            let name = g.player(target).profile.name.clone();
+            let item = format!("minecraft:{}", morecore_data::ITEMS[usize::from(item)].name);
+            reply(
+                g,
+                src,
+                tr(
+                    "commands.give.success.single",
+                    vec![
+                        Text::literal(count.to_string()),
+                        Text::literal(item),
+                        Text::literal(name),
+                    ],
+                ),
+            );
+        }
+        Err(message) => error(g, src, Text::literal(message)),
     }
 }
 
@@ -1971,6 +2210,7 @@ pub(super) fn run_measured(
                 error(g, src, tr("argument.entity.notfound.player", Vec::new()));
             }
         }
+        "give" => give_command(g, src, &args),
         "fill" => fill_command(g, src, &args),
         "setblock" => setblock_command(g, src, &args),
         "bossbar" => bossbar_command(g, src, &args, rest),
@@ -2602,6 +2842,31 @@ mod tests {
             });
             assert_eq!(candidates, if level >= 2 { vec!["get"] } else { Vec::new() });
         }
+    }
+
+    #[test]
+    fn give_accepts_only_stackable_exact_cross_version_items() {
+        assert!(
+            SAFE_COMMAND_ITEMS
+                .iter()
+                .all(|name| plain_command_item(name).is_some())
+        );
+        assert!(plain_command_item("minecraft:cobblestone").is_some());
+        for item in [
+            "air",
+            "tnt",
+            "diamond_sword",
+            "stone{unsafe}",
+            "mod:stone",
+            "unknown",
+        ] {
+            assert!(plain_command_item(item).is_none());
+        }
+        assert!(options(0, &["give", "Someone"], Vec::new, |_| Vec::new()).is_empty());
+        assert_eq!(
+            options(2, &["give", "Someone"], Vec::new, |_| Vec::new()),
+            SAFE_COMMAND_ITEMS
+        );
     }
 
     #[test]

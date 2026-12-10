@@ -2,10 +2,31 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use morecore_protocol::packets::boss::{BossColor, BossOverlay};
 use morecore_text::Text;
 use morecore_types::Identifier;
 
 use super::PlayerId;
+
+pub(super) const COLORS: &[(&str, BossColor)] = &[
+    ("pink", BossColor::Pink),
+    ("blue", BossColor::Blue),
+    ("red", BossColor::Red),
+    ("green", BossColor::Green),
+    ("yellow", BossColor::Yellow),
+    ("purple", BossColor::Purple),
+    ("white", BossColor::White),
+];
+
+pub(super) const STYLES: &[(&str, BossOverlay)] = &[
+    ("progress", BossOverlay::Progress),
+    ("notched_6", BossOverlay::Notched6),
+    ("notched_10", BossOverlay::Notched10),
+    ("notched_12", BossOverlay::Notched12),
+    ("notched_20", BossOverlay::Notched20),
+];
+
+pub(super) const QUERIES: &[&str] = &["value", "max", "visible", "players"];
 
 const MAX_BARS: usize = 32;
 pub(super) const MAX_RECIPIENTS: usize = 256;
@@ -22,6 +43,9 @@ struct Bar {
     title: Text,
     value: u32,
     maximum: u32,
+    color: BossColor,
+    overlay: BossOverlay,
+    visible: bool,
     viewers: BTreeSet<PlayerId>,
 }
 
@@ -29,6 +53,8 @@ pub(super) struct Changes {
     pub uuid: u128,
     pub title: Option<Text>,
     pub progress: f32,
+    pub color: BossColor,
+    pub overlay: BossOverlay,
     pub add: Vec<PlayerId>,
     pub remove: Vec<PlayerId>,
 }
@@ -55,6 +81,20 @@ pub(super) enum Update {
         viewers: Vec<PlayerId>,
         progress: f32,
     },
+    Style {
+        uuid: u128,
+        viewers: Vec<PlayerId>,
+        color: BossColor,
+        overlay: BossOverlay,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Summary {
+    pub value: u32,
+    pub maximum: u32,
+    pub visible: bool,
+    pub assigned: usize,
 }
 
 impl Bar {
@@ -79,6 +119,9 @@ impl BossBars {
                 title,
                 value: 0,
                 maximum: 100,
+                color: BossColor::White,
+                overlay: BossOverlay::Progress,
+                visible: true,
                 viewers: BTreeSet::new(),
             },
         );
@@ -98,13 +141,23 @@ impl BossBars {
                 return Err(Error::TooManyViewers);
             }
         }
-        let add: Vec<PlayerId> = next.difference(&bar.viewers).copied().collect();
-        let remove = bar.viewers.difference(&next).copied().collect();
+        let add = if bar.visible {
+            next.difference(&bar.viewers).copied().collect()
+        } else {
+            Vec::new()
+        };
+        let remove = if bar.visible {
+            bar.viewers.difference(&next).copied().collect()
+        } else {
+            Vec::new()
+        };
         bar.viewers = next;
         Ok(Changes {
             uuid: bar.uuid,
             title: (!add.is_empty()).then(|| bar.title.clone()),
             progress: bar.progress(),
+            color: bar.color,
+            overlay: bar.overlay,
             add,
             remove,
         })
@@ -116,7 +169,7 @@ impl BossBars {
             return Ok(None);
         }
         bar.title = title;
-        Ok((!bar.viewers.is_empty()).then(|| Update::Title {
+        Ok((bar.visible && !bar.viewers.is_empty()).then(|| Update::Title {
             uuid: bar.uuid,
             viewers: bar.viewers.iter().copied().collect(),
             title: Box::new(bar.title.clone()),
@@ -141,12 +194,67 @@ impl BossBars {
         }
         let progress = bar.progress();
         Ok(
-            (!bar.viewers.is_empty() && progress != before).then(|| Update::Progress {
+            (bar.visible && !bar.viewers.is_empty() && progress != before).then(|| Update::Progress {
                 uuid: bar.uuid,
                 viewers: bar.viewers.iter().copied().collect(),
                 progress,
             }),
         )
+    }
+
+    pub(super) fn set_style(
+        &mut self,
+        id: &Identifier,
+        color: Option<BossColor>,
+        overlay: Option<BossOverlay>,
+    ) -> Result<Option<Update>, Error> {
+        let bar = self.bars.get_mut(id).ok_or(Error::NotFound)?;
+        let old = (bar.color, bar.overlay);
+        bar.color = color.unwrap_or(bar.color);
+        bar.overlay = overlay.unwrap_or(bar.overlay);
+        Ok(
+            (bar.visible && !bar.viewers.is_empty() && old != (bar.color, bar.overlay)).then(|| {
+                Update::Style {
+                    uuid: bar.uuid,
+                    viewers: bar.viewers.iter().copied().collect(),
+                    color: bar.color,
+                    overlay: bar.overlay,
+                }
+            }),
+        )
+    }
+
+    pub(super) fn set_visible(&mut self, id: &Identifier, visible: bool) -> Result<Changes, Error> {
+        let bar = self.bars.get_mut(id).ok_or(Error::NotFound)?;
+        let mut add = Vec::new();
+        let mut remove = Vec::new();
+        if bar.visible != visible {
+            bar.visible = visible;
+            if visible {
+                add.extend(bar.viewers.iter().copied());
+            } else {
+                remove.extend(bar.viewers.iter().copied());
+            }
+        }
+        Ok(Changes {
+            uuid: bar.uuid,
+            title: (!add.is_empty()).then(|| bar.title.clone()),
+            progress: bar.progress(),
+            color: bar.color,
+            overlay: bar.overlay,
+            add,
+            remove,
+        })
+    }
+
+    pub(super) fn summary(&self, id: &Identifier) -> Result<Summary, Error> {
+        let bar = self.bars.get(id).ok_or(Error::NotFound)?;
+        Ok(Summary {
+            value: bar.value,
+            maximum: bar.maximum,
+            visible: bar.visible,
+            assigned: bar.viewers.len(),
+        })
     }
 
     pub(super) fn remove(&mut self, id: &Identifier) -> Result<Changes, Error> {
@@ -155,8 +263,14 @@ impl BossBars {
             uuid: bar.uuid,
             title: None,
             progress: 0.0,
+            color: bar.color,
+            overlay: bar.overlay,
             add: Vec::new(),
-            remove: bar.viewers.into_iter().collect(),
+            remove: if bar.visible {
+                bar.viewers.into_iter().collect()
+            } else {
+                Vec::new()
+            },
         })
     }
 
@@ -248,5 +362,49 @@ mod tests {
             if uuid==add.uuid && viewers==[10] && progress==1.0));
         assert!(bars.set_progress_bound(&k, 1000, false).unwrap().is_none());
         assert_eq!(bars.assign(&k, [10, 20]).unwrap().progress, 1.0);
+    }
+    #[test]
+    fn boss_hidden_assignments_are_kept_but_only_show_emits_current_add() {
+        let mut bars = BossBars::default();
+        let k = id("test:bar");
+        bars.create(k.clone(), Text::literal("old")).unwrap();
+        let initial = bars.assign(&k, [20, 10]).unwrap();
+        let style = bars
+            .set_style(&k, Some(BossColor::Blue), Some(BossOverlay::Notched12))
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(style, Update::Style {uuid,viewers,color:BossColor::Blue,overlay:BossOverlay::Notched12}
+            if uuid==initial.uuid && viewers==[10,20])
+        );
+        assert!(bars.set_style(&k, Some(BossColor::Blue), None).unwrap().is_none());
+        let hide = bars.set_visible(&k, false).unwrap();
+        assert_eq!(hide.remove, [10, 20]);
+        assert!(bars.set_visible(&k, false).unwrap().remove.is_empty());
+        assert!(bars.set_style(&k, Some(BossColor::Red), None).unwrap().is_none());
+        assert!(bars.set_title(&k, Text::literal("latest")).unwrap().is_none());
+        assert!(bars.set_progress_bound(&k, 25, false).unwrap().is_none());
+        let invisible = bars.assign(&k, [30, 20]).unwrap();
+        assert!(invisible.add.is_empty() && invisible.remove.is_empty() && invisible.title.is_none());
+        bars.forget_viewer(20);
+        assert_eq!(
+            bars.summary(&k).unwrap(),
+            Summary {
+                value: 25,
+                maximum: 100,
+                visible: false,
+                assigned: 1
+            }
+        );
+        let show = bars.set_visible(&k, true).unwrap();
+        assert_eq!(show.uuid, initial.uuid);
+        assert_eq!(show.add, [30]);
+        assert_eq!(show.title.unwrap().to_plain(), "latest");
+        assert_eq!(show.progress, 0.25);
+        assert_eq!(show.color, BossColor::Red);
+        assert_eq!(show.overlay, BossOverlay::Notched12);
+        assert!(bars.set_visible(&k, true).unwrap().add.is_empty());
+        bars.set_visible(&k, false).unwrap();
+        assert!(bars.remove(&k).unwrap().remove.is_empty());
     }
 }
