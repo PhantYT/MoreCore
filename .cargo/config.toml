@@ -1,0 +1,8 @@
+# Environment for build scripts. Values already set in the environment take precedence.
+[env]
+# libdeflate (frame compression) includes <stdatomic.h> unless __STDC_NO_ATOMICS__ is defined, and
+# MSVC 14.5x (Visual Studio 2026) rejects that header outside C11 mode. libdeflate's own fallback
+# for compilers without C11 atomics is plain volatile accesses; this selects it for MSVC builds.
+CFLAGS_x86_64_pc_windows_msvc = "/D__STDC_NO_ATOMICS__=1"
+CFLAGS_aarch64_pc_windows_msvc = "/D__STDC_NO_ATOMICS__=1"
+CFLAGS_i686_pc_windows_msvc = "/D__STDC_NO_ATOMICS__=1"
