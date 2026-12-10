@@ -6,7 +6,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    path::Path,
+    path::{Component, Path, PathBuf},
     sync::Arc,
 };
 
@@ -17,6 +17,7 @@ use morecore_nbt::read_named;
 use morecore_nbt::{Compound, List, ReadLimits, Tag, read_named_with_duplicates, write_named};
 use morecore_protocol::packets::play::ItemStack;
 use morecore_types::{GameMode, Identifier, ProtocolVersion};
+use sha2::{Digest, Sha256};
 
 use super::inventory::{Inventory, OFFHAND, SLOTS, window_slot};
 use super::mining::tool::is_supported_pickaxe;
@@ -344,40 +345,11 @@ impl PlayerData {
     }
 
     pub fn decode_gzip(bytes: &[u8]) -> Result<Self, Error> {
-        if bytes.len() > MAX_FILE_BYTES {
-            return Err(Error::TooLarge);
-        }
-        if bytes.len() < 18 || !bytes.starts_with(&[0x1f, 0x8b, 8]) {
-            return Err(Error::Gzip);
-        }
-        let mut footer = [0; 4];
-        footer.copy_from_slice(&bytes[bytes.len() - 4..]);
-        let size = u32::from_le_bytes(footer) as usize;
-        if size > MAX_NBT_BYTES {
-            return Err(Error::TooLarge);
-        }
-        if size == 0 {
-            return Err(Error::Gzip);
-        }
-        let mut raw = vec![0; size];
-        let written = Decompressor::new()
-            .gzip_decompress(bytes, &mut raw)
-            .map_err(|_| Error::Gzip)?;
-        if written != size {
-            return Err(Error::Gzip);
-        }
-        Self::decode(&raw)
+        Self::decode(&decompress_gzip_image(bytes)?)
     }
 
     pub fn encode_gzip(&self) -> Result<Vec<u8>, Error> {
-        let nbt = self.encode()?;
-        let mut compressor = Compressor::new(CompressionLvl::default());
-        let mut out = vec![0; compressor.gzip_compress_bound(nbt.len())];
-        let written = compressor
-            .gzip_compress(&nbt, &mut out)
-            .map_err(|_| Error::Gzip)?;
-        out.truncate(written);
-        Ok(out)
+        compress_gzip_image(&self.encode()?)
     }
 
     pub fn load(playerdata_dir: &Path, uuid: u128) -> Result<Option<Self>, Error> {
@@ -428,6 +400,196 @@ impl PlayerData {
         }
         result.map_err(Into::into)
     }
+}
+
+fn decompress_gzip_image(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err(Error::TooLarge);
+    }
+    if bytes.len() < 18 || !bytes.starts_with(&[0x1f, 0x8b, 8]) {
+        return Err(Error::Gzip);
+    }
+    let mut footer = [0; 4];
+    footer.copy_from_slice(&bytes[bytes.len() - 4..]);
+    let size = u32::from_le_bytes(footer) as usize;
+    if size > MAX_NBT_BYTES {
+        return Err(Error::TooLarge);
+    }
+    if size == 0 {
+        return Err(Error::Gzip);
+    }
+    let mut raw = vec![0; size];
+    let written = Decompressor::new()
+        .gzip_decompress(bytes, &mut raw)
+        .map_err(|_| Error::Gzip)?;
+    if written != size {
+        return Err(Error::Gzip);
+    }
+    Ok(raw)
+}
+
+fn compress_gzip_image(nbt: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut compressor = Compressor::new(CompressionLvl::default());
+    let mut out = vec![0; compressor.gzip_compress_bound(nbt.len())];
+    let written = compressor.gzip_compress(nbt, &mut out).map_err(|_| Error::Gzip)?;
+    out.truncate(written);
+    Ok(out)
+}
+
+fn owned_playerdata_dir(dir: &Path) -> Result<PathBuf, Error> {
+    if dir.as_os_str().is_empty() {
+        return Err(Error::Invalid("empty playerdata directory"));
+    }
+    let absolute = if dir.is_absolute() {
+        dir.to_owned()
+    } else {
+        std::env::current_dir()?.join(dir)
+    };
+    let mut checked = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::ParentDir => return Err(Error::Invalid("playerdata directory parent traversal")),
+            Component::CurDir => continue,
+            Component::Prefix(_) | Component::RootDir => checked.push(component.as_os_str()),
+            Component::Normal(name) => {
+                checked.push(name);
+                if !fs::symlink_metadata(&checked)?.is_dir() {
+                    return Err(Error::Invalid("playerdata directory is not a real directory"));
+                }
+            }
+        }
+    }
+    Ok(checked)
+}
+
+fn read_inventory_image(path: &Path) -> Result<(File, Vec<u8>), Error> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() {
+        return Err(Error::Invalid("playerdata participant is not a regular file"));
+    }
+    if meta.len() > MAX_FILE_BYTES as u64 {
+        return Err(Error::TooLarge);
+    }
+    let mut compressed = Vec::with_capacity(meta.len() as usize);
+    let file = File::open(path)?;
+    (&file)
+        .take(MAX_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut compressed)?;
+    Ok((file, decompress_gzip_image(&compressed)?))
+}
+
+fn decode_inventory_image(raw: &[u8], uuid: u128) -> Result<(PlayerData, [Option<ItemStack>; 36]), Error> {
+    let mut data = PlayerData::decode(raw)?;
+    if data.uuid() != uuid {
+        return Err(Error::WrongPlayer);
+    }
+    let inventory = std::array::from_fn(|i| data.inventory.get(9 + i));
+    if !data.replace_plain_main_inventory(&inventory, &inventory) {
+        return Err(Error::UnsupportedInventory);
+    }
+    Ok((data, inventory))
+}
+
+/// Read the exact, decompressed on-disk bytes of a supported existing player
+/// participant after syncing its file and directory. This makes an observed
+/// post-image safe to use after a prior ambiguous rename. The caller must own
+/// the trusted directory and serialize this with all writes. Symlink checks are
+/// not a sandbox against concurrent changes by another process.
+pub fn read_persisted_inventory_image(dir: &Path, uuid: u128) -> Result<Vec<u8>, Error> {
+    let dir = owned_playerdata_dir(dir)?;
+    let (file, raw) = read_inventory_image(&dir.join(format!("{}.dat", uuid_string(uuid))))?;
+    decode_inventory_image(&raw, uuid)?;
+    sync_inventory_observation(&file, &dir)?;
+    Ok(raw)
+}
+
+/// Under the same exclusive ownership lease, replace precisely a prepared plain
+/// main inventory state. The expected digest is SHA-256 of exact decompressed bytes.
+/// An error after rename is ambiguous: re-read under the lease before resuming.
+/// This strict participant requires directory fsync and never falls back to the
+/// ordinary best-effort save path.
+pub fn replace_persisted_inventory_image(
+    dir: &Path,
+    uuid: u128,
+    expected_digest: [u8; 32],
+    image: &[u8],
+) -> Result<(), Error> {
+    let dir = owned_playerdata_dir(dir)?;
+    let name = uuid_string(uuid);
+    let path = dir.join(format!("{name}.dat"));
+    let (_, raw) = read_inventory_image(&path)?;
+    if <[u8; 32]>::from(Sha256::digest(&raw)) != expected_digest {
+        return Err(Error::Invalid("stale playerdata participant image"));
+    }
+    let (mut current, expected) = decode_inventory_image(&raw, uuid)?;
+    let (_, updated) = decode_inventory_image(image, uuid)?;
+    if !current.replace_plain_main_inventory(&expected, &updated) || current.encode()? != image {
+        return Err(Error::Invalid(
+            "post image changes more than plain main inventory",
+        ));
+    }
+    // Normal encode may insert optional vanilla defaults. Do not silently add
+    // those or normalize another field during this narrow prepared replacement.
+    let mut retained_post = Vec::new();
+    write_named(&mut retained_post, &current.name, &current.original)?;
+    if retained_post != image {
+        return Err(Error::Invalid(
+            "post image changes retained fields outside Inventory",
+        ));
+    }
+    sync_replace_playerdata(&dir, &path, &name, &compress_gzip_image(image)?)
+}
+
+#[cfg(unix)]
+fn sync_inventory_observation(file: &File, dir: &Path) -> Result<(), Error> {
+    file.sync_all()?;
+    File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn sync_inventory_observation(_: &File, _: &Path) -> Result<(), Error> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "durable playerdata observations require directory fsync",
+    )
+    .into())
+}
+
+#[cfg(unix)]
+fn sync_replace_playerdata(dir: &Path, path: &Path, name: &str, bytes: &[u8]) -> Result<(), Error> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    // Discover filesystems without directory sync before we can replace the file.
+    let directory = File::open(dir)?;
+    directory.sync_all()?;
+    let temp = dir.join(format!(".{name}.inventory.{:016x}.tmp", rand::random::<u64>()));
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&temp)?;
+    let result = (|| -> io::Result<()> {
+        let written = file.write_all(bytes).and_then(|()| file.sync_all());
+        drop(file);
+        written?;
+        fs::rename(&temp, path)?;
+        directory.sync_all()
+    })();
+    if result.is_err() {
+        // Only our exclusively created staging path; after rename this is absent.
+        let _ = fs::remove_file(temp);
+    }
+    result.map_err(Into::into)
+}
+
+#[cfg(not(unix))]
+fn sync_replace_playerdata(_: &Path, _: &Path, _: &str, _: &[u8]) -> Result<(), Error> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "durable playerdata replacement requires directory fsync",
+    )
+    .into())
 }
 
 fn validate(position: &[f64; 3], rotation: &[f32; 2], dimension: &str) -> Result<(), Error> {
@@ -1012,6 +1174,66 @@ mod tests {
         let size_start = bytes.len() - 4;
         bytes[size_start..].copy_from_slice(&((MAX_NBT_BYTES + 1) as u32).to_le_bytes());
         assert!(matches!(PlayerData::decode_gzip(&bytes), Err(Error::TooLarge)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exact_persisted_inventory_image_rejects_stale_uuid_and_unrelated_mutations() {
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "morecore-exact-playerdata-{:016x}",
+            rand::random::<u64>()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let data = sample();
+        let uuid = data.uuid();
+        let path = dir.join(format!("{}.dat", uuid_string(uuid)));
+        let player_before = [None; 36];
+        let mut player_after = player_before;
+        player_after[35] = Some(item("stone", 7));
+
+        let mut root = nbt(&data);
+        root.insert("future", "kept");
+        let mut pre = Vec::new();
+        write_named(&mut pre, "native-root", &root).unwrap();
+        fs::write(&path, compress_gzip_image(&pre).unwrap()).unwrap();
+        assert_eq!(read_persisted_inventory_image(&dir, uuid).unwrap(), pre);
+        let mut updated = PlayerData::decode(&pre).unwrap();
+        assert!(updated.replace_plain_main_inventory(&player_before, &player_after));
+        let post = updated.encode().unwrap();
+        let digest = Sha256::digest(&pre).into();
+        assert!(replace_persisted_inventory_image(&dir, uuid, [0; 32], &post).is_err());
+        let mut foreign = updated.clone();
+        foreign.uuid ^= 1;
+        assert!(matches!(
+            replace_persisted_inventory_image(&dir, uuid, digest, &foreign.encode().unwrap()),
+            Err(Error::WrongPlayer)
+        ));
+        let mut unrelated = updated.clone();
+        unrelated.position[0] += 1.0;
+        assert!(replace_persisted_inventory_image(&dir, uuid, digest, &unrelated.encode().unwrap()).is_err());
+        assert_eq!(read_persisted_inventory_image(&dir, uuid).unwrap(), pre);
+        replace_persisted_inventory_image(&dir, uuid, digest, &post).unwrap();
+        assert_eq!(read_persisted_inventory_image(&dir, uuid).unwrap(), post);
+        assert!(replace_persisted_inventory_image(&dir, uuid, digest, &post).is_err());
+
+        // The general writer fills optional defaults; strict image replacement does not.
+        root.remove("SelectedItemSlot");
+        let mut pre = Vec::new();
+        write_named(&mut pre, "native-root", &root).unwrap();
+        fs::write(&path, compress_gzip_image(&pre).unwrap()).unwrap();
+        assert_eq!(read_persisted_inventory_image(&dir, uuid).unwrap(), pre);
+        assert!(replace_persisted_inventory_image(&dir, uuid, Sha256::digest(&pre).into(), &post).is_err());
+        assert_eq!(read_persisted_inventory_image(&dir, uuid).unwrap(), pre);
+
+        // A symlink or missing participant is not an invitation to create a new save.
+        let other = dir.join("other.dat");
+        fs::rename(&path, &other).unwrap();
+        assert!(read_persisted_inventory_image(&dir, uuid).is_err());
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        assert!(read_persisted_inventory_image(&dir, uuid).is_err());
+        assert!(replace_persisted_inventory_image(&dir, uuid, Sha256::digest(&pre).into(), &post).is_err());
+        assert_eq!(read_inventory_image(&other).unwrap().1, pre);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

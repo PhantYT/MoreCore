@@ -51,12 +51,16 @@ pub enum WorldDiskError {
     CompressionFailed,
     #[error("compressed chunk exceeds {MAX_COMPRESSED} bytes")]
     CompressedLimit,
-    #[error("inflated chunk exceeds {MAX_INFLATED} bytes")]
+    #[error("inflated chunk exceeds its configured byte limit")]
     InflatedLimit,
     #[error("chunk {0:?} needs an external .mcc sidecar; writing external chunks is not supported")]
     ExternalWrite(ChunkPos),
     #[error("chunk {0:?} changed on disk; reload it instead of overwriting")]
     StaleChunk(ChunkPos),
+    #[error("no supported retained inline single chest at {0:?}")]
+    MissingRetainedChest(BlockPos),
+    #[error("post-image is not an exact chest-only update at {0:?}")]
+    InvalidRetainedChestImage(BlockPos),
     #[error("chunk belongs to {actual:?}, not the opened dimension {expected:?}")]
     WrongDimension { actual: Dimension, expected: Dimension },
 }
@@ -242,6 +246,22 @@ impl WorldDisk {
         height: u32,
         default_biome: u16,
     ) -> Result<Option<StoredChunk>, WorldDiskError> {
+        let Some((raw, revision)) = self.read_chunk_image(pos, true)? else {
+            return Ok(None);
+        };
+        let document =
+            ChunkNbt::decode_in_dimension(&raw, pos, min_y, height, default_biome, self.dimension)?;
+        Ok(Some(StoredChunk {
+            document,
+            revision: Some(revision),
+        }))
+    }
+
+    fn read_chunk_image(
+        &self,
+        pos: ChunkPos,
+        allow_external: bool,
+    ) -> Result<Option<(Vec<u8>, RecordRevision)>, WorldDiskError> {
         let region_dir = self.region_dir(false)?;
         let region_pos = RegionPos::from_chunk(pos);
         let path = region_dir.join(region_pos.file_name());
@@ -254,16 +274,118 @@ impl WorldDisk {
         };
         let (encoded, external) = match record.payload {
             ChunkPayload::Inline(data) => (data, false),
-            ChunkPayload::External { file_name } => (read_sidecar(&region_dir.join(file_name))?, true),
+            ChunkPayload::External { file_name } if allow_external => {
+                (read_sidecar(&region_dir.join(file_name))?, true)
+            }
+            ChunkPayload::External { .. } => return Err(WorldDiskError::ExternalWrite(pos)),
         };
         let revision = RecordRevision::new(record.compression, record.timestamp, &encoded, external);
-        let raw = inflate(record.compression, encoded)?;
+        let limit = if allow_external {
+            MAX_INFLATED
+        } else {
+            super::chest_journal_record::MAX_CHUNK_NBT_LEN
+        };
+        let raw = inflate_with_limit(record.compression, encoded, limit)?;
+        Ok(Some((raw, revision)))
+    }
+
+    fn read_retained_chest_document(
+        &self,
+        pos: BlockPos,
+        min_y: i32,
+        height: u32,
+        default_biome: u16,
+    ) -> Result<(Vec<u8>, StoredChunk, super::chest_view::ChestSnapshot), WorldDiskError> {
+        let (raw, revision) = self
+            .read_chunk_image(pos.chunk(), false)?
+            .ok_or(WorldDiskError::MissingRetainedChest(pos))?;
         let document =
-            ChunkNbt::decode_in_dimension(&raw, pos, min_y, height, default_biome, self.dimension)?;
-        Ok(Some(StoredChunk {
-            document,
-            revision: Some(revision),
-        }))
+            ChunkNbt::decode_in_dimension(&raw, pos.chunk(), min_y, height, default_biome, self.dimension)?;
+        let slots = document
+            .retained_plain_chest(pos)
+            .ok_or(WorldDiskError::MissingRetainedChest(pos))?;
+        Ok((
+            raw,
+            StoredChunk {
+                document,
+                revision: Some(revision),
+            },
+            slots,
+        ))
+    }
+
+    /// Read the exact, decompressed on-disk bytes for an existing inline full
+    /// chunk with one supported retained single chest at `pos`. Do not re-encode
+    /// the document: its journal revision is the hash of these original bytes.
+    ///
+    /// Confirm the observation durably. A failed earlier header sync can leave
+    /// the new revision visible only in cache, so seeing it in a read is not
+    /// enough for recovery to skip the write and retire the journal.
+    pub fn read_retained_chest_image(
+        &mut self,
+        pos: BlockPos,
+        min_y: i32,
+        height: u32,
+        default_biome: u16,
+    ) -> Result<Vec<u8>, WorldDiskError> {
+        let (raw, _, _) = self.read_retained_chest_document(pos, min_y, height, default_biome)?;
+        let chunk = pos.chunk();
+        let region_dir = self.region_dir(false)?;
+        let path = region_dir.join(RegionPos::from_chunk(chunk).file_name());
+        if !region_file_exists(&path)? {
+            return Err(WorldDiskError::StaleChunk(chunk));
+        }
+        // The caller has exclusive writer ownership of this world. No entry
+        // is created or renamed; a file sync confirms its existing publication.
+        fs::OpenOptions::new().write(true).open(path)?.sync_all()?;
+        Ok(raw)
+    }
+
+    /// Replace the raw image only through a proven canonical update of the one
+    /// retained chest. Hash the current on-disk raw bytes, decode the proposed
+    /// image, reconstruct the allowed edit on the current document and compare all
+    /// bytes before using the existing compressed revision and COW write guard.
+    ///
+    /// The existing region file is updated in place: the Anvil writer syncs both
+    /// the new sectors and the header, without a directory rename/create. Propagate
+    /// any failure (including sync) so recovery can re-read the on-disk revision.
+    pub fn replace_retained_chest_image(
+        &mut self,
+        pos: BlockPos,
+        min_y: i32,
+        height: u32,
+        default_biome: u16,
+        expected_digest: [u8; 32],
+        image: &[u8],
+    ) -> Result<(), WorldDiskError> {
+        if image.is_empty() || image.len() > super::chest_journal_record::MAX_CHUNK_NBT_LEN {
+            return Err(WorldDiskError::InvalidRetainedChestImage(pos));
+        }
+        let (raw, mut current, expected_slots) =
+            self.read_retained_chest_document(pos, min_y, height, default_biome)?;
+        if <[u8; 32]>::from(Sha256::digest(&raw)) != expected_digest {
+            return Err(WorldDiskError::StaleChunk(pos.chunk()));
+        }
+        // The general NBT decoder normalizes some noncanonical strings. Such an
+        // image may be inspected but must not be rewritten by a chest transaction.
+        if current.document.encode()? != raw {
+            return Err(WorldDiskError::InvalidRetainedChestImage(pos));
+        }
+        drop(raw);
+        let proposed =
+            ChunkNbt::decode_in_dimension(image, pos.chunk(), min_y, height, default_biome, self.dimension)?;
+        let updated_slots = proposed
+            .retained_plain_chest(pos)
+            .ok_or(WorldDiskError::InvalidRetainedChestImage(pos))?;
+        if expected_slots == updated_slots
+            || !current
+                .document
+                .replace_retained_plain_chest(pos, &expected_slots, &updated_slots)
+            || current.document.encode()? != image
+        {
+            return Err(WorldDiskError::InvalidRetainedChestImage(pos));
+        }
+        self.save_chunk(&mut current)
     }
 
     pub fn save_chunk(&mut self, stored: &mut StoredChunk) -> Result<(), WorldDiskError> {
@@ -361,17 +483,31 @@ fn read_sidecar(path: &Path) -> Result<Vec<u8>, WorldDiskError> {
 }
 
 pub(super) fn inflate(format: Compression, encoded: Vec<u8>) -> Result<Vec<u8>, WorldDiskError> {
+    inflate_with_limit(format, encoded, MAX_INFLATED)
+}
+
+fn inflate_with_limit(
+    format: Compression,
+    encoded: Vec<u8>,
+    limit: usize,
+) -> Result<Vec<u8>, WorldDiskError> {
     if encoded.len() > MAX_COMPRESSED {
         return Err(WorldDiskError::CompressedLimit);
     }
     let decode = match format {
         Compression::Zlib => Decompressor::zlib_decompress,
         Compression::Gzip => Decompressor::gzip_decompress,
-        Compression::Uncompressed => return Ok(encoded),
+        Compression::Uncompressed => {
+            return if encoded.len() <= limit {
+                Ok(encoded)
+            } else {
+                Err(WorldDiskError::InflatedLimit)
+            };
+        }
         other => return Err(WorldDiskError::UnsupportedCompression(other)),
     };
     let mut decompressor = Decompressor::new();
-    let mut bytes = vec![0; (encoded.len() * 2).clamp(4096, MAX_INFLATED)];
+    let mut bytes = vec![0; (encoded.len() * 2).clamp(4096, limit)];
     loop {
         match decode(&mut decompressor, &encoded, &mut bytes) {
             Ok(size) => {
@@ -379,8 +515,8 @@ pub(super) fn inflate(format: Compression, encoded: Vec<u8>) -> Result<Vec<u8>, 
                 return Ok(bytes);
             }
             Err(DecompressionError::BadData) => return Err(WorldDiskError::CorruptCompression(format)),
-            Err(DecompressionError::InsufficientSpace) if bytes.len() < MAX_INFLATED => {
-                bytes.resize((bytes.len() * 2).min(MAX_INFLATED), 0);
+            Err(DecompressionError::InsufficientSpace) if bytes.len() < limit => {
+                bytes.resize((bytes.len() * 2).min(limit), 0);
             }
             Err(DecompressionError::InsufficientSpace) => return Err(WorldDiskError::InflatedLimit),
         }
@@ -794,6 +930,16 @@ mod tests {
         })
         .unwrap();
 
+        let read_original = disk
+            .read_retained_chest_image(first, MIN_Y, HEIGHT, biome())
+            .unwrap();
+        assert_eq!(read_original, original);
+        assert!(matches!(
+            disk.read_retained_chest_image(marker, MIN_Y, HEIGHT, biome()),
+            Err(WorldDiskError::MissingRetainedChest(p)) if p == marker
+        ));
+        let expected_digest = <[u8; 32]>::from(Sha256::digest(&read_original));
+
         // Separate loads model two pending candidates without concurrent region-file writers.
         let mut verified = load(&mut disk).unwrap().unwrap();
         let mut other_handle = f.open();
@@ -817,8 +963,40 @@ mod tests {
                 .replace_retained_plain_chest(first, &initial, &divergent)
         );
 
-        disk.save_chunk(&mut verified).unwrap();
+        let after = verified.document.encode().unwrap();
+        let (after_name, mut extra) = read_named(&mut after.as_slice(), ReadLimits::default()).unwrap();
+        extra.insert("UnrelatedRecord", 12_i32);
+        let mut unrelated = Vec::new();
+        write_named(&mut unrelated, &after_name, &extra).unwrap();
+        let before_file = fs::read(&region_path).unwrap();
+        assert!(matches!(
+            disk.replace_retained_chest_image(first, MIN_Y, HEIGHT, biome(), expected_digest, &unrelated),
+            Err(WorldDiskError::InvalidRetainedChestImage(p)) if p == first
+        ));
+        assert!(matches!(
+            disk.replace_retained_chest_image(first, MIN_Y, HEIGHT, biome(), [0; 32], &after),
+            Err(WorldDiskError::StaleChunk(POS))
+        ));
+        assert!(matches!(
+            disk.replace_retained_chest_image(first, MIN_Y, HEIGHT, biome(), expected_digest, &original),
+            Err(WorldDiskError::InvalidRetainedChestImage(p)) if p == first
+        ));
+        assert_eq!(fs::read(&region_path).unwrap(), before_file);
+
+        disk.replace_retained_chest_image(first, MIN_Y, HEIGHT, biome(), expected_digest, &after)
+            .unwrap();
         let expected_file = fs::read(&region_path).unwrap();
+        assert!(matches!(
+            disk.replace_retained_chest_image(
+                first,
+                MIN_Y,
+                HEIGHT,
+                biome(),
+                expected_digest,
+                &stale.document.encode().unwrap(),
+            ),
+            Err(WorldDiskError::StaleChunk(POS))
+        ));
         assert!(matches!(
             other_handle.save_chunk(&mut stale),
             Err(WorldDiskError::StaleChunk(POS))
@@ -826,6 +1004,12 @@ mod tests {
         assert_eq!(fs::read(&region_path).unwrap(), expected_file);
 
         let reopened = load(&mut f.open()).unwrap().unwrap();
+        assert_eq!(
+            f.open()
+                .read_retained_chest_image(first, MIN_Y, HEIGHT, biome())
+                .unwrap(),
+            after
+        );
         assert_eq!(reopened.retained_plain_chest(first), Some(selected));
         assert_eq!(reopened.retained_plain_chest(second), Some(other));
         assert_eq!(reopened.chunk().block(first.x, first.y, first.z), chest);
@@ -845,6 +1029,59 @@ mod tests {
             saved, terrain,
             "inventory-only save must not re-encode terrain fields"
         );
+    }
+
+    #[test]
+    fn retained_chest_reads_original_raw_bytes_and_will_not_rewrite_noncanonical_nbt() {
+        use morecore_nbt::{List, ReadLimits, read_named, write_named};
+        use morecore_protocol::packets::play::ItemStack;
+        use morecore_world::chest_nbt::{CHEST_SLOTS, write_plain_chest};
+
+        let f = Fixture::new();
+        let mut disk = f.open();
+        let (region, path) = f.region(POS);
+        let chest = BlockState::default_of("chest").unwrap();
+        let pos = BlockPos::new(POS.x * 16 + 4, 70, POS.z * 16 + 5);
+        let mut terrain = Chunk::new(POS, MIN_Y, HEIGHT, biome());
+        terrain.set_block(pos.x, pos.y, pos.z, chest);
+        let initial = [None; CHEST_SLOTS];
+        let serialized = ChunkNbt::from_chunk(terrain).encode().unwrap();
+        let (_, mut template) = read_named(&mut serialized.as_slice(), ReadLimits::default()).unwrap();
+        template.insert(
+            "block_entities",
+            List::Compound(vec![write_plain_chest(pos, &initial).unwrap()]),
+        );
+        let mut raw = Vec::new();
+        write_named(&mut raw, "A", &template).unwrap();
+        // Modified UTF-8 decodes C1 81 as 'A', but normally re-encodes it as ASCII.
+        assert_eq!(&raw[1..4], &[0, 1, b'A']);
+        raw.splice(1..4, [0, 2, 0xc1, 0x81]);
+        RegionFile::open_or_create(&path, region)
+            .unwrap()
+            .write_chunk(POS, Compression::Uncompressed, 0, &raw)
+            .unwrap();
+
+        let observed = disk
+            .read_retained_chest_image(pos, MIN_Y, HEIGHT, biome())
+            .unwrap();
+        assert_eq!(observed, raw);
+        let mut normalized = load(&mut disk).unwrap().unwrap();
+        assert_ne!(normalized.document.encode().unwrap(), raw);
+        let mut next = initial;
+        next[0] = Some(ItemStack::new(morecore_data::item_by_name("stone").unwrap(), 1));
+        assert!(
+            normalized
+                .document
+                .replace_retained_plain_chest(pos, &initial, &next)
+        );
+        let before_file = fs::read(&path).unwrap();
+        assert!(matches!(
+            disk.replace_retained_chest_image(
+                pos, MIN_Y, HEIGHT, biome(), Sha256::digest(&raw).into(), &normalized.document.encode().unwrap(),
+            ),
+            Err(WorldDiskError::InvalidRetainedChestImage(p)) if p == pos
+        ));
+        assert_eq!(fs::read(&path).unwrap(), before_file);
     }
 
     #[test]
@@ -922,6 +1159,12 @@ mod tests {
         drop(file);
 
         let mut disk = f.open();
+        let pos = BlockPos::new(POS.x * 16, 70, POS.z * 16);
+        // Durable chest reads must refuse external records without reading a sidecar.
+        assert!(matches!(
+            disk.read_retained_chest_image(pos, MIN_Y, HEIGHT, biome()),
+            Err(WorldDiskError::ExternalWrite(POS))
+        ));
         assert!(matches!(load(&mut disk), Err(WorldDiskError::Io(e)) if e.kind() == io::ErrorKind::NotFound));
         let raw = fresh().document.encode().unwrap();
         let mut compressor = Compressor::new(CompressionLvl::default());

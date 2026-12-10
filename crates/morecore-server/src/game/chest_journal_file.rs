@@ -135,7 +135,7 @@ pub fn prepare_pending(dir: &Path, bytes: &[u8]) -> io::Result<()> {
     directory.sync_all()
 }
 
-fn read_marker(path: &Path) -> io::Result<Option<Vec<u8>>> {
+fn open_marker(path: &Path) -> io::Result<Option<(File, Vec<u8>)>> {
     let Some(meta) = marker_metadata(path)? else {
         return Ok(None);
     };
@@ -143,13 +143,18 @@ fn read_marker(path: &Path) -> io::Result<Option<Vec<u8>>> {
         return Err(invalid("pending journal exceeds size bound"));
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
-    File::open(path)?
+    let file = File::open(path)?;
+    (&file)
         .take((MAX_PENDING_BYTES + 1) as u64)
         .read_to_end(&mut bytes)?;
     if bytes.len() > MAX_PENDING_BYTES {
         return Err(invalid("pending journal exceeds size bound"));
     }
-    Ok(Some(bytes))
+    Ok(Some((file, bytes)))
+}
+
+fn read_marker(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    Ok(open_marker(path)?.map(|(_, bytes)| bytes))
 }
 
 /// Read the marker without interpreting or removing it, including invalid opaque bytes.
@@ -159,6 +164,22 @@ pub fn read_pending(dir: &Path) -> io::Result<Option<Vec<u8>>> {
 
 pub fn pending_digest(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
+}
+
+/// Confirm that the exact validated marker is durable before participant writes.
+/// A prior prepare may have published a marker but failed to sync its directory.
+/// Missing or mismatched markers are left unchanged under the single-owner lease.
+pub fn sync_pending(dir: &Path, expected_digest: [u8; 32]) -> io::Result<bool> {
+    let dir = path_in_owned_dir(dir)?;
+    let Some((file, bytes)) = open_marker(&dir.join(MARKER))? else {
+        return Ok(false);
+    };
+    if bytes.is_empty() || pending_digest(&bytes) != expected_digest {
+        return Ok(false);
+    }
+    file.sync_all()?;
+    open_directory_for_sync(&dir)?;
+    Ok(true)
 }
 
 /// Remove a matching marker under the caller's single-owner lease. Pass only
@@ -217,6 +238,8 @@ mod tests {
             io::ErrorKind::AlreadyExists
         );
         assert_eq!(read_pending(&dir.0).unwrap().as_deref(), Some(&b"first"[..]));
+        assert!(sync_pending(&dir.0, pending_digest(b"first")).unwrap());
+        assert!(!sync_pending(&dir.0, pending_digest(b"second")).unwrap());
         assert!(!clear_pending(&dir.0, pending_digest(b"second")).unwrap());
         assert_eq!(read_pending(&dir.0).unwrap().as_deref(), Some(&b"first"[..]));
         assert!(clear_pending(&dir.0, pending_digest(b"first")).unwrap());
