@@ -876,6 +876,57 @@ impl Clientbound for SpawnEntity {
     }
 }
 
+/// Wire appearance of an item entity. Does not create, track or collect an entity on its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ItemEntityAppearance {
+    pub entity_id: i32,
+    pub uuid: u128,
+    pub pos: [f64; 3],
+    pub velocity: [f64; 3],
+    pub stack: ItemStack,
+}
+
+impl ItemEntityAppearance {
+    /// Build the spawn and initial metadata in send order. Use the existing entity removal
+    /// packet when the entity is no longer visible.
+    pub fn packets(self, v: ProtocolVersion) -> Result<(SpawnEntity, SetEntityData), EncodeError> {
+        if self
+            .pos
+            .iter()
+            .chain(&self.velocity)
+            .any(|value| !value.is_finite())
+        {
+            return Err(EncodeError::Unrepresentable("item entity coordinates", v.name()));
+        }
+        let entity_type = morecore_data::registry::id(v, "entity_type", "item")
+            .ok_or(EncodeError::Unrepresentable("item entity type", v.name()))?;
+        Ok((
+            SpawnEntity {
+                entity_id: self.entity_id,
+                uuid: self.uuid,
+                entity_type,
+                kind: SpawnKind::Object,
+                pos: self.pos,
+                pitch: 0.0,
+                yaw: 0.0,
+                head_yaw: 0.0,
+                data: 0,
+                velocity: self.velocity,
+            },
+            self.stack_metadata(v)?,
+        ))
+    }
+
+    /// The same metadata after a stack size change; position is not part of this packet.
+    pub fn stack_metadata(self, v: ProtocolVersion) -> Result<SetEntityData, EncodeError> {
+        validate_metadata_item(&self.stack, v)?;
+        Ok(SetEntityData {
+            entity_id: self.entity_id,
+            entries: vec![(entity_data::item_stack(v), MetaValue::ItemStack(Some(self.stack)))],
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoveEntities {
     pub ids: Vec<i32>,
@@ -1461,6 +1512,21 @@ pub enum MetaValue {
     Float(f32),
     Boolean(bool),
     Pose(Pose),
+    ItemStack(Option<ItemStack>),
+}
+
+fn validate_metadata_item(stack: &ItemStack, v: ProtocolVersion) -> Result<(), EncodeError> {
+    let valid = stack.item != morecore_data::AIR_ITEM
+        && morecore_data::ITEMS
+            .get(usize::from(stack.item))
+            .is_some_and(|item| (1..=i32::from(item.max_stack)).contains(&stack.count));
+    if !valid {
+        return Err(EncodeError::Unrepresentable(
+            "entity metadata item stack",
+            v.name(),
+        ));
+    }
+    Ok(())
 }
 
 impl MetaValue {
@@ -1471,6 +1537,7 @@ impl MetaValue {
             Self::Float(_) => "float",
             Self::Boolean(_) => "boolean",
             Self::Pose(_) => "pose",
+            Self::ItemStack(_) => "item_stack",
         }
     }
 }
@@ -1485,6 +1552,14 @@ pub mod entity_data {
     pub const POSE: u8 = 6;
     pub const FLAG_CROUCHING: u8 = 0x02;
     pub const FLAG_SPRINTING: u8 = 0x08;
+
+    /// Item entity's stack index follows the shared entity fields. 1.17 added frozen ticks.
+    pub fn item_stack(v: ProtocolVersion) -> u8 {
+        match v {
+            ProtocolVersion::V1_16_5 => 7,
+            ProtocolVersion::V1_21_4 | ProtocolVersion::V1_21_11 => 8,
+        }
+    }
 
     /// Player skin layers byte (cape, jacket, sleeves, trousers, hat).
     pub fn player_skin_parts(v: ProtocolVersion) -> u8 {
@@ -1524,6 +1599,12 @@ impl Clientbound for SetEntityData {
                 MetaValue::Float(f) => out.write_f32(f),
                 MetaValue::Boolean(b) => out.write_bool(b),
                 MetaValue::Pose(p) => out.write_varint(p as i32),
+                MetaValue::ItemStack(stack) => {
+                    if let Some(item) = &stack {
+                        validate_metadata_item(item, v)?;
+                    }
+                    ItemStack::write_optional(stack.as_ref(), out, v);
+                }
             }
         }
         out.write_u8(0xFF);

@@ -809,6 +809,90 @@ fn entity_data_serializers_per_version() {
 }
 
 #[test]
+fn dropped_item_appearance_tracks_versioned_object_and_slot_layouts() {
+    // Gold has distinct protocol item ids across all three versions; the stack count must
+    // survive slot remapping rather than using the entity id as a material id.
+    let drop = ItemEntityAppearance {
+        entity_id: 42,
+        uuid: 17,
+        pos: [1.25, 4.5, -2.0],
+        velocity: [0.0; 3],
+        stack: ItemStack::new(morecore_data::item_by_name("gold_ingot").unwrap(), 5),
+    };
+    let cases: [(ProtocolVersion, i32, &[u8]); 3] = [
+        (V1_16_5, 37, &[42, 7, 6, 1, 0xC4, 4, 5, 0, 0xFF]),
+        (V1_21_4, 68, &[42, 8, 7, 5, 0xCE, 6, 0, 0, 0xFF]),
+        (V1_21_11, 71, &[42, 8, 7, 5, 0x8C, 7, 0, 0, 0xFF]),
+    ];
+    for (v, type_id, expected) in cases {
+        let (spawn, metadata) = drop.packets(v).unwrap();
+        assert_eq!(spawn.kind, SpawnKind::Object);
+        assert_eq!(spawn.id(v), PlayS2C::SpawnEntity.id(v));
+        assert_eq!(metadata.id(v), PlayS2C::EntityMetadata.id(v));
+        let raw_spawn = body(&spawn, v);
+        let mut r = Reader::new(&raw_spawn);
+        assert_eq!(r.varint().unwrap(), drop.entity_id);
+        assert_eq!(r.uuid().unwrap(), drop.uuid);
+        assert_eq!(r.varint().unwrap(), type_id);
+        for coord in drop.pos {
+            assert_eq!(r.f64().unwrap(), coord);
+        }
+        let tail_len = match v {
+            V1_16_5 => 2 + 4 + 6,  // pitch, yaw, object data (i32), velocity
+            V1_21_4 => 3 + 1 + 6,  // angles, object data (VarInt), velocity
+            V1_21_11 => 1 + 3 + 1, // zero lpVec3, angles, object data (VarInt)
+        };
+        assert_eq!(r.remaining(), tail_len);
+        assert_eq!(body(&metadata, v), expected, "{v}");
+        assert_eq!(drop.stack_metadata(v).unwrap(), metadata);
+
+        let empty = SetEntityData {
+            entity_id: drop.entity_id,
+            entries: vec![(entity_data::item_stack(v), MetaValue::ItemStack(None))],
+        };
+        assert_eq!(body(&empty, v), [42, expected[1], expected[2], 0, 0xFF]);
+        let remove = RemoveEntities {
+            ids: vec![drop.entity_id],
+        };
+        assert_eq!(remove.id(v), PlayS2C::EntityDestroy.id(v));
+        assert_eq!(body(&remove, v), [1, 42]);
+    }
+}
+
+#[test]
+fn item_entity_appearance_rejects_bad_coordinates_and_invisible_stacks() {
+    let gold = morecore_data::item_by_name("gold_ingot").unwrap();
+    let fixture = ItemEntityAppearance {
+        entity_id: 42,
+        uuid: 17,
+        pos: [1.25, 4.5, -2.0],
+        velocity: [0.0; 3],
+        stack: ItemStack::new(gold, 1),
+    };
+    for v in ProtocolVersion::ALL {
+        for stack in [
+            ItemStack::new(morecore_data::AIR_ITEM, 1),
+            ItemStack::new(gold, 0),
+            ItemStack::new(gold, 65),
+            ItemStack::new(u16::MAX, 1),
+        ] {
+            let item = ItemEntityAppearance { stack, ..fixture };
+            assert!(item.packets(v).is_err());
+            let metadata = SetEntityData {
+                entity_id: fixture.entity_id,
+                entries: vec![(entity_data::item_stack(v), MetaValue::ItemStack(Some(stack)))],
+            };
+            assert!(encode(&metadata, v).is_err());
+        }
+        let item = ItemEntityAppearance {
+            velocity: [0.0, f64::NAN, 0.0],
+            ..fixture
+        };
+        assert!(item.packets(v).is_err());
+    }
+}
+
+#[test]
 fn entity_event_layout() {
     let p = EntityEvent {
         entity_id: 0x0102_0304,

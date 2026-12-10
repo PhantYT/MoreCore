@@ -1,0 +1,103 @@
+//! Deterministic drops for the initial plain-pickaxe mining subset; not runtime-enabled.
+
+use morecore_data::{BlockState, item_by_name};
+use morecore_protocol::packets::play::ItemStack;
+
+use super::tool::{is_supported_pickaxe, is_supported_pickaxe_target};
+
+/// Resolve exactly one ordinary mined block. The held stack format does not retain
+/// enchantments or custom components: its caller must independently verify a plain vanilla
+/// tool and pass `false` when provenance is uncertain. This does not spawn entities or
+/// account for XP, tool damage, explosives or any non-mining break.
+pub fn resolve(
+    state: BlockState,
+    tool: Option<ItemStack>,
+    tool_known_unenchanted: bool,
+) -> Option<ItemStack> {
+    if !tool_known_unenchanted
+        || !is_supported_pickaxe_target(state)
+        || !tool.is_some_and(is_supported_pickaxe)
+    {
+        return None;
+    }
+    // Verified against the five separate vanilla 1.21.11 block loot tables.
+    // Same outcome on an ordinary pickaxe of any stock tier. Stone's Silk Touch
+    // branch is out of scope; ores and other blocks are deliberately not inferred.
+    let drop = match state.block().name {
+        "stone" => "cobblestone",
+        name @ ("cobblestone" | "granite" | "diorite" | "andesite") => name,
+        _ => return None,
+    };
+    Some(ItemStack::new(item_by_name(drop)?, 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(name: &str, count: i32) -> ItemStack {
+        ItemStack::new(item_by_name(name).unwrap(), count)
+    }
+
+    fn state(name: &str) -> BlockState {
+        BlockState::default_of(name).unwrap()
+    }
+
+    #[test]
+    fn supported_stone_family_drops_exactly_one_canonical_item() {
+        for tier in ["wooden", "stone", "iron", "golden", "diamond", "netherite"] {
+            let held = item(&format!("{tier}_pickaxe"), 1);
+            for (block, drop) in [
+                ("stone", "cobblestone"),
+                ("cobblestone", "cobblestone"),
+                ("granite", "granite"),
+                ("diorite", "diorite"),
+                ("andesite", "andesite"),
+            ] {
+                assert_eq!(
+                    resolve(state(block), Some(held), true),
+                    Some(item(drop, 1)),
+                    "{tier} pickaxe on {block}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn refuses_unknown_or_nonordinary_tools_and_invalid_counts() {
+        let stone = state("stone");
+        let pickaxe = item("diamond_pickaxe", 1);
+        assert_eq!(resolve(stone, Some(pickaxe), false), None);
+        for tool in [
+            None,
+            Some(item("air", 1)),
+            Some(item("diamond_axe", 1)),
+            Some(item("diamond_shovel", 1)),
+            Some(ItemStack::new(u16::MAX, 1)),
+            Some(ItemStack::new(pickaxe.item, 0)),
+            Some(ItemStack::new(pickaxe.item, -1)),
+            Some(ItemStack::new(pickaxe.item, 2)),
+        ] {
+            assert_eq!(resolve(stone, tool, true), None, "{tool:?}");
+        }
+    }
+
+    #[test]
+    fn unsupported_blocks_including_ores_never_drop_here() {
+        let held = Some(item("netherite_pickaxe", 1));
+        for block in [
+            "air",
+            "bedrock",
+            "dirt",
+            "deepslate",
+            "smooth_stone",
+            "coal_ore",
+            "diamond_ore",
+            "deepslate_diamond_ore",
+            "ancient_debris",
+        ] {
+            assert_eq!(resolve(state(block), held, true), None, "{block}");
+        }
+        assert_eq!(resolve(BlockState(u16::MAX), held, true), None);
+    }
+}

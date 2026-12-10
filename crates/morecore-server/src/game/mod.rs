@@ -12,7 +12,7 @@ mod join;
 pub mod level_data;
 mod level_io;
 mod light_engine;
-mod mining;
+pub mod mining;
 pub mod ops;
 mod persistent_chunks;
 pub mod persistent_level;

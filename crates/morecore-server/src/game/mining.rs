@@ -5,6 +5,9 @@
 //! protection before calling these methods (and cancels on intervening invalid changes).
 //! There is no tool damage, item drop, XP, animation, or scheduled-block execution here.
 
+pub mod loot;
+pub mod tool;
+
 use morecore_data::{BlockState, block_has_tag};
 use morecore_protocol::packets::play::ItemStack;
 use morecore_types::BlockPos;
