@@ -84,6 +84,7 @@ pub struct ServerConfig {
     pub experimental_plain_inventory: bool,
     pub experimental_plain_crafting: bool,
     pub experimental_vitals: bool,
+    pub experimental_death: bool,
     pub experimental_food: bool,
     pub experimental_pickaxe_mining: bool,
     pub pregen_only: bool,
@@ -299,6 +300,9 @@ impl ServerConfig {
             // The test cursor is session-only and is not included in playerdata.
             experimental_plain_inventory: core.world.experimental_plain_inventory && !core.world.persistent,
             experimental_vitals: core.world.experimental_vitals && !core.world.persistent,
+            experimental_death: core.world.experimental_death
+                && core.world.experimental_vitals
+                && !core.world.persistent,
             experimental_food: core.world.experimental_food
                 && core.world.experimental_vitals
                 && !core.world.persistent,
@@ -618,6 +622,20 @@ mod tests {
                 .unwrap()
                 .experimental_survival_mining
         );
+    }
+
+    #[test]
+    fn death_requires_vitals_opt_in_and_volatile_world() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..8 {
+            core.world.experimental_death = flags & 1 != 0;
+            core.world.experimental_vitals = flags & 2 != 0;
+            core.world.persistent = flags & 4 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_death, flags == 3);
+        }
     }
 
     #[test]

@@ -103,6 +103,36 @@ impl Player {
         });
     }
 
+    pub(super) fn apply_hurt(&mut self, amount: f32, lethal: bool, message: &'static str) -> bool {
+        use super::vitals::VitalDamage;
+        use morecore_protocol::packets::play::CombatDeath;
+
+        let result = if lethal {
+            self.vitals.hurt_lethal(amount)
+        } else if self.vitals.hurt_nonlethal(amount) {
+            VitalDamage::Hurt
+        } else {
+            VitalDamage::Unchanged
+        };
+        if result == VitalDamage::Unchanged {
+            return false;
+        }
+        self.send_vitals();
+        if result == VitalDamage::Died {
+            self.cancel_mining();
+            self.eating.cancel();
+            self.regen.reset();
+            self.fall.reset();
+            self.sprinting = false;
+            self.swings.clear();
+            self.conn.send(&CombatDeath {
+                player_id: self.entity_id,
+                message: morecore_text::Text::literal(message),
+            });
+        }
+        true
+    }
+
     pub(super) fn cancel_mining(&mut self) {
         self.mining.cancel();
         self.pickaxe_mining.cancel();

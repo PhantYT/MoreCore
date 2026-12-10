@@ -36,6 +36,8 @@ const UNLOAD_INTERVAL_TICKS: u64 = 200;
 /// Work for the global phase, which runs after all regions finished their tick.
 #[derive(Debug)]
 pub enum GlobalTask {
+    /// A dead player has requested respawn; rebuild the view on the coordinator.
+    Respawn(PlayerId),
     Portal {
         player: PlayerId,
         source: morecore_types::Dimension,
@@ -319,6 +321,7 @@ impl Region {
         for player in &mut self.players {
             // Fixed, staggered budget per player. Never load a chunk to look for contact.
             if player.removed
+                || !player.vitals.is_alive()
                 || player.awaiting_teleport.is_some()
                 || (ctx.tick.wrapping_add(player.id) & 3) != 0
             {
@@ -401,6 +404,18 @@ impl Region {
 
     /// Acts on one packet of player `i` (commands are run by the global phase, not here).
     pub fn handle_packet(&mut self, ctx: &Shared<'_>, i: usize, packet: PlayPacket) {
+        if ctx.config.experimental_death
+            && !self.players[i].vitals.is_alive()
+            && !matches!(
+                &packet,
+                PlayPacket::RequestRespawn
+                    | PlayPacket::Chat { .. }
+                    | PlayPacket::KeepAlive(_)
+                    | PlayPacket::Pong(_)
+            )
+        {
+            return;
+        }
         if matches!(
             packet,
             PlayPacket::Chat { .. }
@@ -436,6 +451,13 @@ impl Region {
             return;
         }
         match packet {
+            PlayPacket::RequestRespawn => {
+                let p = &mut self.players[i];
+                if ctx.config.experimental_death && !p.vitals.is_alive() {
+                    p.last_activity = Instant::now();
+                    self.tasks.push(GlobalTask::Respawn(p.id));
+                }
+            }
             PlayPacket::ConfirmTeleport { id } => {
                 let p = &mut self.players[i];
                 if p.awaiting_teleport.is_some_and(|(want, _)| want == id) {
@@ -679,8 +701,14 @@ impl Region {
         } else {
             FallSurface::Unknown
         };
-        let damage = p.fall.observe(previous[1], y, surface, ctx.tick);
-        let mut changed = damage.is_some_and(|amount| p.vitals.hurt_nonlethal(amount));
+        if let Some(amount) = p.fall.observe(previous[1], y, surface, ctx.tick) {
+            p.apply_hurt(
+                amount,
+                ctx.config.experimental_death,
+                "You fell from a high place.",
+            );
+        }
+        let mut changed = false;
         let distance = (x - previous[0]).hypot(z - previous[2]);
         if p.sprinting && on_ground && support && distance > 0.001 && p.last_sprint_cost != Some(ctx.tick) {
             p.last_sprint_cost = Some(ctx.tick);

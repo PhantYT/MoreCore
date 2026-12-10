@@ -1,4 +1,4 @@
-//! Bounded session vitals and slow natural regeneration. No death, starvation, effects or persistence.
+//! Bounded session vitals and slow natural regeneration. No starvation, effects or persistence.
 
 const MAX_HEALTH: f32 = 20.0;
 const MIN_HEALTH: f32 = 1.0;
@@ -24,6 +24,14 @@ pub(super) struct Vitals {
     exhaustion: f32,
 }
 
+/// Result of a lethal-capable damage attempt, computed from wire-visible health.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum VitalDamage {
+    Unchanged,
+    Hurt,
+    Died,
+}
+
 impl Default for Vitals {
     fn default() -> Self {
         Self {
@@ -42,8 +50,12 @@ impl Vitals {
         self.wire
     }
 
+    pub fn is_alive(&self) -> bool {
+        self.wire.health > 0.0
+    }
+
     pub fn can_eat(&self) -> bool {
-        self.wire.food < MAX_FOOD
+        self.is_alive() && self.wire.food < MAX_FOOD
     }
 
     /// Feed an eligible player. Saturation is the direct additive increment, not a
@@ -62,17 +74,33 @@ impl Vitals {
 
     /// Apply damage without entering a death state. Returns whether the health packet changed.
     pub fn hurt_nonlethal(&mut self, amount: f32) -> bool {
-        if !valid_amount(amount) {
+        if !self.is_alive() || !valid_amount(amount) {
             return false;
         }
         let previous = self.wire.health;
-        self.wire.health = (previous - amount.min(MAX_HEALTH)).max(MIN_HEALTH);
+        self.wire.health = (previous - amount.min(MAX_HEALTH)).max(previous.min(MIN_HEALTH));
         self.wire.health != previous
+    }
+
+    /// Apply damage down to zero, reporting death only on the living-to-dead transition.
+    pub fn hurt_lethal(&mut self, amount: f32) -> VitalDamage {
+        if !self.is_alive() || !valid_amount(amount) {
+            return VitalDamage::Unchanged;
+        }
+        let previous = self.wire.health;
+        self.wire.health = (previous - amount.min(MAX_HEALTH)).max(0.0);
+        if !self.is_alive() {
+            VitalDamage::Died
+        } else if self.wire.health == previous {
+            VitalDamage::Unchanged
+        } else {
+            VitalDamage::Hurt
+        }
     }
 
     /// Restore up to full health. Returns whether the health packet changed.
     pub fn heal(&mut self, amount: f32) -> bool {
-        if !valid_amount(amount) {
+        if !self.is_alive() || !valid_amount(amount) {
             return false;
         }
         let previous = self.wire.health;
@@ -84,7 +112,7 @@ impl Vitals {
     /// small session model complete steps are applied immediately, not spread across food ticks.
     /// Subthreshold accumulation changes no wire field and must not emit a health packet.
     pub fn exhaust(&mut self, amount: f32) -> bool {
-        if !valid_amount(amount) {
+        if !self.is_alive() || !valid_amount(amount) {
             return false;
         }
         let previous = self.wire;
@@ -117,7 +145,7 @@ impl NaturalRegen {
     }
 
     fn eligible(stats: &Vitals) -> bool {
-        stats.wire.food >= REGEN_MIN_FOOD && stats.wire.health < MAX_HEALTH
+        stats.is_alive() && stats.wire.food >= REGEN_MIN_FOOD && stats.wire.health < MAX_HEALTH
     }
 
     /// Observe one tick; a long elapsed interval can grant at most one healing step.
@@ -329,12 +357,49 @@ mod tests {
     }
 
     #[test]
+    fn lethal_damage_reports_death_once_and_nonlethal_never_increases_health() {
+        let mut stats = Vitals::default();
+        assert!(stats.is_alive());
+        assert_eq!(stats.hurt_lethal(f32::MIN_POSITIVE), VitalDamage::Unchanged);
+        assert_eq!(stats.hurt_lethal(19.75), VitalDamage::Hurt);
+        assert_eq!(stats.snapshot().health, 0.25);
+        assert!(!stats.hurt_nonlethal(5.0));
+        assert_eq!(stats.snapshot().health, 0.25);
+        assert_eq!(stats.hurt_lethal(0.25), VitalDamage::Died);
+        assert!(!stats.is_alive());
+        assert_eq!(stats.snapshot().health, 0.0);
+        assert_eq!(stats.hurt_lethal(f32::MAX), VitalDamage::Unchanged);
+    }
+
+    #[test]
+    fn dead_stats_are_inert_and_reset_regeneration() {
+        let mut stats = Vitals::default();
+        let mut regen = NaturalRegen::default();
+        assert!(stats.exhaust(25.0));
+        assert!(stats.can_eat());
+        assert_eq!(stats.hurt_lethal(1.0), VitalDamage::Hurt);
+        assert!(!regen.tick(10, &mut stats));
+        assert_eq!(stats.hurt_lethal(f32::MAX), VitalDamage::Died);
+        let dead = stats;
+        assert!(!stats.can_eat());
+        assert!(!stats.feed(4, 3.0));
+        assert!(!stats.heal(f32::MAX));
+        assert!(!stats.exhaust(4.0));
+        assert!(!stats.hurt_nonlethal(1.0));
+        assert!(!regen.tick(90, &mut stats));
+        assert!(!regen.tick(1_000, &mut stats));
+        assert_eq!(stats, dead);
+        assert_eq!(regen, NaturalRegen::default());
+    }
+
+    #[test]
     fn invalid_amounts_leave_visible_and_hidden_state_unchanged() {
         let mut vitals = Vitals::default();
         assert!(!vitals.exhaust(3.75));
         let unchanged = vitals;
         for bad in [0.0, -0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             assert!(!vitals.hurt_nonlethal(bad));
+            assert_eq!(vitals.hurt_lethal(bad), VitalDamage::Unchanged);
             assert!(!vitals.heal(bad));
             assert!(!vitals.exhaust(bad));
             assert_eq!(vitals, unchanged, "bad amount: {bad}");

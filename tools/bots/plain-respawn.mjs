@@ -1,0 +1,291 @@
+// Exercise opt-in opt-in same-world respawn with real protocol clients on private loopback fixtures.
+// Run: MC_PLAIN_RESPAWN_BINARY=/path/to/morecore node tools/bots/plain-respawn.mjs
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import mineflayer from 'mineflayer'
+import { Vec3 } from 'vec3'
+import { versions } from './local-client.mjs'
+
+const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-respawn-'))
+const binary = process.env.MC_PLAIN_RESPAWN_BINARY
+  ? resolve(process.env.MC_PLAIN_RESPAWN_BINARY)
+  : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const servers = []
+const clients = new Set()
+const profiles = versions.map((version, index) => ({ version, index, name: `PlainRespawn${index}`, level: 3 }))
+function uuid (name) {
+  const b = createHash('md5').update(`OfflinePlayer:${name}`).digest()
+  b[6] = (b[6] & 15) | 48
+  b[8] = (b[8] & 63) | 128
+  const h = b.toString('hex')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
+async function until (ready, message, fail = () => undefined, timeout = 15_000) {
+  const end = performance.now() + timeout
+  for (;;) {
+    const error = fail()
+    if (error) throw error
+    if (await ready()) return
+    if (performance.now() > end) throw new Error(message)
+    await sleep(20)
+  }
+}
+
+async function launch (label, experimental) {
+  const cwd = join(root, label)
+  await mkdir(cwd)
+  await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
+  await writeFile(join(cwd, 'server.properties'), [
+    'online-mode=false', 'server-ip=127.0.0.1', 'server-port=0', 'view-distance=2',
+    'gamemode=survival', 'spawn-protection=0', ''
+  ].join('\n'))
+  await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
+    name, uuid: uuid(name), level, bypassesPlayerLimit: false
+  }))))
+  await writeFile(join(cwd, 'morecore.toml'),
+    '[world]\nexperimental-vitals = true\nexperimental-ground-items = true\nexperimental-ground-drops = true\n' +
+    (experimental ? 'experimental-death = true\n' : ''))
+  const proc = spawn(binary, [], {
+    cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
+  })
+  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined }
+  servers.push(server)
+  server.closed = new Promise(resolve => {
+    proc.once('close', (code, signal) => {
+      server.done = true
+      resolve({ code, signal })
+    })
+  })
+  proc.once('error', error => { server.error = error })
+  proc.stdin.on('error', error => { server.error ??= error })
+  for (const stream of [proc.stdout, proc.stderr]) {
+    createInterface({ input: stream }).on('line', line => {
+      server.lines.push(line)
+      if (server.lines.length > 100) server.lines.shift()
+      const port = line.match(/127\.0\.0\.1:(\d+)/)
+      if (/server on|Listening on/i.test(line) && port) server.port = Number(port[1])
+      if (line.includes('Done (')) server.ready = true
+    })
+  }
+  await until(() => server.port && server.ready, `${label}: fixture did not bind`, () => problem(server))
+  return server
+}
+
+async function stop (server, graceful) {
+  if (!server.done && !server.error) {
+    if (graceful) server.proc.stdin.end('stop\n')
+    else server.proc.kill()
+  }
+  const timer = setTimeout(() => server.proc.kill('SIGKILL'), 10_000)
+  try {
+    const result = await server.closed
+    if (graceful) assert.deepEqual(result, { code: 0, signal: null })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function problem (server, state) {
+  return state?.error ?? server.error ?? (server.done ? new Error('Plain-respawn fixture unexpectedly stopped') : undefined)
+}
+
+function enter (server, profile) {
+  const { name, version } = profile
+  const state = { name, version, legacy: version === '1.16.5', positions: 0, health: [], deaths: [], respawns: [], chunks: 0, messages: [], drops: [], removals: [], slots: Array(46).fill(null), fence: 0, sequence: 0 }
+  const bot = state.bot = mineflayer.createBot({
+    host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
+    logErrors: false, hideErrors: true, physicsEnabled: false, respawn: false
+  })
+  clients.add(bot)
+  bot.once('end', reason => {
+    clients.delete(bot)
+    state.error ??= new Error(`${name} ${reason ?? 'disconnected'}`)
+  })
+  bot.on('error', error => { state.error = error })
+  bot.on('kicked', reason => { state.error = new Error(`Kicked ${name}: ${JSON.stringify(reason)}`) })
+  bot._client.on('position', p => {
+    state.positions++
+    state.position = [p.x, p.y, p.z]
+  })
+  bot._client.on('spawn_entity', p => {
+    if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
+  })
+  bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
+  bot._client.on('set_slot', p => {
+    if (p.windowId === 0 || p.windowId === -2) state.slots[p.slot] = p.item
+  })
+  bot._client.on('window_items', p => {
+    if (p.windowId === 0) state.slots = [...p.items]
+  })
+  bot._client.on(state.legacy ? 'combat_event' : 'death_combat_event', p => {
+    if (!state.legacy || p.event === 2) state.deaths.push(p)
+  })
+  bot._client.on('respawn', p => state.respawns.push(p))
+  bot._client.on('map_chunk', () => state.chunks++)
+  bot._client.on('update_health', p => state.health.push([p.health, p.food, p.foodSaturation]))
+  bot.on('messagestr', text => state.messages.push(text))
+  return state
+}
+
+function positionPacket (state, at, onGround) {
+  const [x, y, z] = at
+  state.bot.entity.position.set(x, y, z)
+  state.bot.entity.onGround = onGround
+  const flags = state.legacy ? { onGround } : { flags: { onGround, hasHorizontalCollision: false } }
+  state.bot._client.write('position', { x, y, z, ...flags })
+}
+
+const same = (values, expected) => values?.length === expected.length &&
+  expected.every((value, i) => Math.abs(value - values[i]) < 0.00001)
+
+async function check (server, state, index, enabled) {
+  const x = 5.5 + index * 160
+  const z = 5.5
+  const fail = () => problem(server, state)
+  const wait = (ready, message) => until(ready, state.version + ': ' + message, fail)
+  await wait(() => state.bot.entity && state.positions && state.health.some(p => same(p, [20, 20, 5])),
+    'initial spawn and baseline vitals not observed')
+  const spawn = [...state.position]
+  const entityId = state.bot.entity.id
+  const world = state.bot.game.dimension
+  const sendFence = async () => {
+    const marker = `mcrespawn_${state.name}_${++state.fence}`
+    state.bot.chat('/me ' + marker)
+    await wait(() => state.messages.some(p => p.includes(marker)), 'server did not process follow-up command')
+    await sleep(120)
+  }
+  const expect = async (before, expected, message) => {
+    await wait(() => state.health.slice(before).some(p => same(p, expected)), message)
+    const changes = state.health.slice(before)
+    assert.equal(changes.length, 1, message + ': number of health updates')
+    assert.ok(same(changes[0], expected), message + ': packet contents')
+  }
+  const command = async (text, expected) => {
+    const before = state.health.length
+    state.bot.chat('/morecore test-vitals ' + text)
+    await expect(before, expected, text)
+  }
+  const respawn = () => state.bot._client.write('client_command', { actionId: 'perform_respawn' })
+  const dropWhole = () => state.bot._client.write('block_dig', {
+    status: 3, location: { x: 0, y: 0, z: 0 }, face: 0, sequence: ++state.sequence
+  })
+
+  if (!enabled) {
+    await command('damage 20', [1, 20, 5])
+    const baseline = state.health.length
+    respawn()
+    await sendFence()
+    assert.equal(state.deaths.length, 0, 'nonlethal control unexpectedly sent combat death')
+    assert.equal(state.respawns.length, 0, 'living control unexpectedly respawned')
+    assert.equal(state.health.length, baseline, 'control reset vitals without explicit opt-in')
+    console.log(`PASS ${state.version}: default vitals stay nonlethal and ignore respawn requests.`)
+    return
+  }
+
+  const previous = state.positions
+  const anchor = [x, 4, z]
+  state.bot.chat('/tp ' + anchor.join(' '))
+  await wait(() => state.positions > previous && same(state.position, anchor), 'fixture teleport not observed')
+  await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), 3, Math.floor(z)))?.name === 'grass_block',
+    'flat grass terrain not loaded')
+  await sendFence()
+  state.bot.chat('/morecore test-item stone 3')
+  await wait(() => state.drops.some(p => Math.abs(p.x - (x + 2)) < 0.1 && Math.abs(p.z - z) < 0.1),
+    'source stack not spawned')
+  const source = state.drops.find(p => Math.abs(p.x - (x + 2)) < 0.1 && Math.abs(p.z - z) < 0.1)
+  positionPacket(state, [x + 2, 4, z], true)
+  const stone = state.bot.registry.itemsByName.stone.id
+  const heldCount = () => state.slots[36]?.itemId === stone ? state.slots[36].itemCount : 0
+  await wait(() => heldCount() === 3 && state.removals.includes(source.entityId),
+    'cannot pick up server-known stack before death')
+  await command('exhaust 20', [20, 20, 0])
+  await command('exhaust 4', [20, 19, 0])
+  await command('damage 20', [0, 19, 0])
+  await wait(() => state.deaths.length === 1, 'no combat death event')
+  assert.equal(state.deaths[0].playerId, entityId, 'death event player ID')
+  assert.ok(state.deaths[0].message, 'death event has no message')
+
+  const nearbyDrops = () => state.drops.filter(p => Math.hypot(p.x - (x + 2), p.z - z) < 4).length
+  const stillDead = { packets: state.positions, health: state.health.length, drops: nearbyDrops() }
+  // This large but finite move would normally produce a movement correction.
+  // Dead input must not route it or the ground-drop packet through gameplay.
+  positionPacket(state, [x + 23, 4, z], true)
+  dropWhole()
+  await sleep(450)
+  assert.equal(state.positions, stillDead.packets, 'gameplay movement processed while dead')
+  assert.equal(nearbyDrops(), stillDead.drops, 'dead player dropped server-known items')
+  assert.equal(heldCount(), 3, 'items changed while dead')
+  assert.equal(state.health.length, stillDead.health, 'dead input changed vitals')
+  assert.equal(state.deaths.length, 1, 'unexpected duplicate death')
+  assert.equal(state.respawns.length, 0, 'unexpected automatic respawn')
+
+  const chunks = state.chunks
+  respawn()
+  await wait(() => state.respawns.length === 1 && state.positions > stillDead.packets &&
+    same(state.position, spawn), 'same-world respawn and spawn position not observed')
+  await expect(stillDead.health, [20, 20, 5], 'respawn did not reset all vitals')
+  assert.equal(state.bot.game.dimension, world, 'respawn changed dimension')
+  assert.equal(state.bot.entity.id, entityId, 'respawn changed entity identity')
+  // An unchanged nearby view can have no new chunk packets on some client
+  // versions, so a valid post-respawn teleport/fence below also verifies play.
+  await sendFence()
+  const restoredPositions = state.positions
+  const restoredHealth = state.health.length
+  respawn()
+  await sendFence()
+  assert.equal(state.respawns.length, 1, 'living duplicate respawn request changed protocol state')
+  assert.equal(state.positions, restoredPositions, 'duplicate respawn teleported again')
+  assert.equal(state.health.length, restoredHealth, 'duplicate respawn reset health again')
+  assert.equal(heldCount(), 3, 'same-world respawn did not preserve the exact stack')
+
+  const destination = [x + 1, 4, z + 2]
+  state.bot.chat('/tp ' + destination.join(' '))
+  await wait(() => state.positions > restoredPositions && same(state.position, destination),
+    'could not teleport once alive again')
+  await wait(() => state.chunks > chunks &&
+    state.bot.blockAt(new Vec3(Math.floor(destination[0]), 3, Math.floor(destination[2])))?.name === 'grass_block',
+    'no chunks available to the revived player')
+  await sendFence()
+  dropWhole()
+  // The missing hotbar stack proves inventory lived on the server, not just
+  // as a preserved client-side snapshot after a copyMetadata respawn.
+  await wait(() => heldCount() === 0, 'alive player could not drop the preserved stack')
+  const sky = [destination[0], 28, destination[2]]
+  const priorPosition = state.positions
+  state.bot.chat('/tp ' + sky.join(' '))
+  await wait(() => state.positions > priorPosition && same(state.position, sky),
+    'cannot start natural death fixture')
+  await sendFence()
+  const byFall = state.health.length
+  for (const height of [28, 24, 20, 16, 12, 8, 4]) {
+    positionPacket(state, [sky[0], height, sky[2]], height === 4)
+    await sleep(65)
+  }
+  await expect(byFall, [0, 20, 5], 'natural 24-block fall should be lethal')
+  await wait(() => state.deaths.length === 2, 'natural fall did not send its separate combat death')
+  assert.equal(state.deaths[1].playerId, entityId, 'natural fall death event player ID')
+  console.log(`PASS ${state.version}: command/fall deaths, dead input gated, same-world respawn resets vitals and preserves inventory, duplicate ignored.`)
+}
+
+try {
+  for (const enabled of [false, true]) {
+    const server = await launch(enabled ? 'opt-in' : 'default-off', enabled)
+    await Promise.all(profiles.map((profile, index) => check(server, enter(server, profile), index, enabled)))
+    await stop(server, true)
+  }
+} catch (error) {
+  for (const server of servers) console.error(server.lines.slice(-18).join('\n'))
+  throw error
+} finally {
+  for (const bot of clients) if (!bot._client.ended) bot.quit()
+  await Promise.all(servers.filter(server => !server.done).map(server => stop(server, false)))
+  await rm(root, { recursive: true, force: true })
+}

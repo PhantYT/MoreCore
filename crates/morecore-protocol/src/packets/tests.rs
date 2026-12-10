@@ -1552,3 +1552,31 @@ fn container_header_rejects_missing_unbounded_or_impossible_prediction_tails() {
         Err(DecodeError::TooLong { .. })
     ));
 }
+
+#[test]
+fn death_message_and_respawn_command_match_independent_wire_fixtures() {
+    // Produced and decoded by minecraft-protocol's play codec per version.
+    let death = CombatDeath {
+        player_id: 321,
+        message: Text::literal("MoreCore death"),
+    };
+    let legacy_body = b"\x02\xc1\x02\xff\xff\xff\xff\x10\"MoreCore death\"";
+    let modern_body = b"\xc1\x02\x08\x00\x0eMoreCore death";
+    for (v, death_id, request_id, message) in [
+        (V1_16_5, 0x31, 0x04, legacy_body.as_slice()),
+        (V1_21_4, 0x3e, 0x0a, modern_body.as_slice()),
+        (V1_21_11, 0x42, 0x0b, modern_body.as_slice()),
+    ] {
+        assert_eq!(death.id(v), Some(death_id));
+        assert_eq!(body(&death, v), message);
+        let decode = |bytes: &[u8]| PlayPacket::decode(v, request_id, &mut Reader::new(bytes));
+        assert_eq!(decode(&[0]), Ok(PlayPacket::RequestRespawn));
+        assert_eq!(decode(&[1]), Ok(PlayPacket::Other(PlayC2S::ClientCommand)));
+        assert_eq!(decode(&[]), Err(DecodeError::Eof));
+        assert_eq!(decode(&[0, 3]), Err(DecodeError::TrailingBytes(1)));
+        assert_eq!(
+            decode(&[2]),
+            Err(DecodeError::InvalidValue("client command action"))
+        );
+    }
+}

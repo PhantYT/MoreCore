@@ -734,6 +734,36 @@ impl Clientbound for SystemChat {
     }
 }
 
+/// Notify the dead player; legacy clients receive the death action of Combat Event.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CombatDeath {
+    pub player_id: i32,
+    pub message: Text,
+}
+
+impl Clientbound for CombatDeath {
+    const NAME: &'static str = "death_combat_event";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        if v == V1_16_5 {
+            PlayS2C::CombatEvent.id(v)
+        } else {
+            PlayS2C::DeathCombatEvent.id(v)
+        }
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if v == V1_16_5 {
+            out.write_varint(2);
+        }
+        out.write_varint(self.player_id);
+        if v == V1_16_5 {
+            out.write_i32(-1); // No killing entity.
+        }
+        write_text(out, &self.message, v)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabListHeaderFooter {
     pub header: Text,
@@ -1933,6 +1963,7 @@ impl Clientbound for ContainerAck {
 /// ignored by the caller (their bodies are skipped without parsing).
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlayPacket {
+    RequestRespawn,
     ConfirmTeleport {
         id: i32,
     },
@@ -2121,6 +2152,11 @@ impl PlayPacket {
                 };
                 Self::UseItem { hand, sequence }
             }
+            PlayC2S::ClientCommand => match r.varint()? {
+                0 => Self::RequestRespawn,
+                1 => Self::Other(kind), // Statistics are not implemented.
+                _ => return Err(DecodeError::InvalidValue("client command action")),
+            },
             PlayC2S::WindowClick => Self::ContainerClick(ContainerClick::decode(r, v)?),
             PlayC2S::CloseWindow => Self::ContainerClose {
                 window: read_container_id(r, v)?,

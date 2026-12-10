@@ -677,6 +677,7 @@ impl Game {
         if !self.config.experimental_vitals {
             return Err("Experimental vitals are disabled.");
         }
+        let lethal = self.config.experimental_death;
         let p = self.player_mut(player);
         if !matches!(
             p.game_mode,
@@ -688,7 +689,7 @@ impl Game {
             return Err("Choose a positive amount no greater than 20.");
         }
         let changed = match kind {
-            "damage" => p.vitals.hurt_nonlethal(value),
+            "damage" => return Ok(p.apply_hurt(value, lethal, "You died in a test.")),
             "heal" => p.vitals.heal(value),
             "exhaust" => p.vitals.exhaust(value),
             _ => return Err("Choose damage, heal, or exhaust."),
@@ -1575,6 +1576,7 @@ impl Game {
 
     fn handle_global(&mut self, task: GlobalTask, tasks: &mut VecDeque<GlobalTask>) {
         match task {
+            GlobalTask::Respawn(player) => self.respawn_player(player),
             GlobalTask::Portal {
                 player,
                 source,
@@ -2057,12 +2059,43 @@ impl Game {
         yaw: f32,
         pitch: f32,
     ) -> Result<(), String> {
+        self.relocate_player(id, dimension, pos, yaw, pitch, false)
+    }
+
+    fn respawn_player(&mut self, id: PlayerId) {
+        let Some(&(dimension, _)) = self.index.get(&id) else {
+            return;
+        };
+        if !self.config.experimental_death || self.player(id).vitals.is_alive() {
+            return;
+        }
+        let world = self.worlds[dimension as usize].as_ref().expect("indexed world");
+        let spawn = world.info.spawn;
+        let pos = [
+            f64::from(spawn.x) + 0.5,
+            f64::from(spawn.y),
+            f64::from(spawn.z) + 0.5,
+        ];
+        if let Err(error) = self.relocate_player(id, dimension, pos, 0.0, 0.0, true) {
+            tracing::warn!(player = id, %error, "could not respawn player");
+        }
+    }
+
+    fn relocate_player(
+        &mut self,
+        id: PlayerId,
+        dimension: Dimension,
+        pos: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+        respawning: bool,
+    ) -> Result<(), String> {
         let (source, region) = self.index[&id];
-        if source == dimension {
+        if source == dimension && !respawning {
             self.teleport(id, pos, yaw, pitch);
             return Ok(());
         }
-        if !self.config.multiworld || self.worlds[dimension as usize].is_none() {
+        if self.worlds[dimension as usize].is_none() || (!respawning && !self.config.multiworld) {
             return Err("This dimension is disabled. Enable world.multiworld = true.".to_owned());
         }
         if self.player(id).dimension_switch_pending {
@@ -2099,7 +2132,9 @@ impl Game {
                 self.autosave.schedule(record.checkpoint_at, id);
             }
         }
-        if self.config.experimental_plain_crafting && !region.players[index].inventory.close_plain_crafting()
+        if self.config.experimental_plain_crafting
+            && !region.players[index].inventory.close_plain_crafting()
+            && !respawning
         {
             return Err("Make room in your inventory to take the crafting ingredients first.".to_owned());
         }
@@ -2119,6 +2154,10 @@ impl Game {
         // All world-specific state belongs to the source view. The connection, entity identity,
         // inventory and tab-list entry survive, without simulating a logout or new login.
         p.removed = false;
+        if respawning {
+            p.vitals = Default::default();
+            p.last_sprint_cost = None;
+        }
         p.pos = pos;
         p.yaw = yaw;
         p.pitch = pitch;

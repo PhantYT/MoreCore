@@ -115,7 +115,11 @@ pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
         let mut changed = false;
         if item.ready_for_pickup(ctx.tick) {
             for p in &mut region.players {
-                if p.game_mode == GameMode::Spectator || p.conn.is_closed() || !item.has_viewer(p.id) {
+                if p.game_mode == GameMode::Spectator
+                    || p.conn.is_closed()
+                    || !p.vitals.is_alive()
+                    || !item.has_viewer(p.id)
+                {
                     continue;
                 }
                 let distance2: f64 = p.pos.iter().zip(item.pos).map(|(a, b)| (a - b).powi(2)).sum();
