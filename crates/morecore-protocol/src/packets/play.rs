@@ -4,7 +4,7 @@
 use morecore_data::packets::{PlayC2S, PlayS2C};
 use morecore_data::{SYNCED_REGISTRIES, legacy_dimension_codec, legacy_dimension_type};
 use morecore_text::Text;
-use morecore_types::{BlockPos, GameMode, ProtocolVersion};
+use morecore_types::{BlockPos, Direction, GameMode, ProtocolVersion};
 
 use super::{
     ClientInformation, Clientbound, CustomPayloadC2S, KeepAliveC2S, PongC2S, Property, Serverbound,
@@ -974,6 +974,167 @@ impl Clientbound for BlockUpdate {
     }
 }
 
+/// Block Changed Ack (1.19+): the client's block predictions up to `sequence` are settled; block
+/// updates the server sent for them before this packet now apply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockChangedAck {
+    pub sequence: i32,
+}
+
+impl Clientbound for BlockChangedAck {
+    const NAME: &'static str = "block_changed_ack";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        if v == V1_16_5 {
+            None
+        } else {
+            PlayS2C::AcknowledgePlayerDigging.id(v)
+        }
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, _: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_varint(self.sequence);
+        Ok(())
+    }
+}
+
+/// 1.16.5 Acknowledge Player Digging: the result of one digging action and the block's state now
+/// (canonical id, remapped here).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LegacyDiggingAck {
+    pub pos: BlockPos,
+    pub state: u16,
+    pub action: PlayerActionKind,
+    pub successful: bool,
+}
+
+impl Clientbound for LegacyDiggingAck {
+    const NAME: &'static str = "acknowledge_player_digging";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        if v == V1_16_5 {
+            PlayS2C::AcknowledgePlayerDigging.id(v)
+        } else {
+            None
+        }
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_position(self.pos);
+        out.write_varint(i32::from(morecore_data::remap::block_state(v, self.state)));
+        out.write_varint(self.action.wire());
+        out.write_bool(self.successful);
+        Ok(())
+    }
+}
+
+/// Level event 2001: block break particles and sound of `state` (canonical state id) at `pos`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockDestroyEffect {
+    pub pos: BlockPos,
+    pub state: u16,
+}
+
+impl BlockDestroyEffect {
+    const EVENT: i32 = 2001;
+}
+
+impl Clientbound for BlockDestroyEffect {
+    const NAME: &'static str = "level_event";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::WorldEvent.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_i32(Self::EVENT);
+        out.write_position(self.pos);
+        out.write_i32(i32::from(morecore_data::remap::block_state(v, self.state)));
+        out.write_bool(false);
+        Ok(())
+    }
+}
+
+/// Set Container Slot: one slot of a window (window 0 is the player's inventory).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetContainerSlot {
+    pub window_id: i8,
+    pub state_id: i32,
+    pub slot: i16,
+    pub item: Option<ItemStack>,
+}
+
+impl Clientbound for SetContainerSlot {
+    const NAME: &'static str = "container_set_slot";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::SetSlot.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if v == V1_16_5 {
+            out.write_i8(self.window_id);
+        } else {
+            out.write_varint(i32::from(self.window_id));
+            out.write_varint(self.state_id);
+        }
+        out.write_i16(self.slot);
+        ItemStack::write_optional(self.item.as_ref(), out, v);
+        Ok(())
+    }
+}
+
+/// Equipment slot ids of Set Equipment (the same in all supported versions).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EquipmentSlot {
+    MainHand = 0,
+    OffHand = 1,
+    Feet = 2,
+    Legs = 3,
+    Chest = 4,
+    Head = 5,
+}
+
+impl EquipmentSlot {
+    pub const ALL: [EquipmentSlot; 6] = [
+        Self::MainHand,
+        Self::OffHand,
+        Self::Feet,
+        Self::Legs,
+        Self::Chest,
+        Self::Head,
+    ];
+}
+
+/// Set Equipment: what an entity holds and wears. Must not be empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetEquipment {
+    pub entity_id: i32,
+    pub items: Vec<(EquipmentSlot, Option<ItemStack>)>,
+}
+
+impl Clientbound for SetEquipment {
+    const NAME: &'static str = "set_equipment";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        if self.items.is_empty() {
+            None
+        } else {
+            PlayS2C::EntityEquipment.id(v)
+        }
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_varint(self.entity_id);
+        for (i, (slot, item)) in self.items.iter().enumerate() {
+            let more = if i + 1 < self.items.len() { 0x80 } else { 0 };
+            out.write_u8(*slot as u8 | more);
+            ItemStack::write_optional(item.as_ref(), out, v);
+        }
+        Ok(())
+    }
+}
+
 /// Plugin message in the play state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayCustomPayload<'a> {
@@ -1361,6 +1522,130 @@ pub mod input {
     pub const SPRINT: u8 = 64;
 }
 
+/// Player Action (digging and related hand actions), by wire id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerActionKind {
+    StartDestroyBlock,
+    AbortDestroyBlock,
+    StopDestroyBlock,
+    DropAllItems,
+    DropItem,
+    ReleaseUseItem,
+    SwapItemWithOffhand,
+    /// An action this server does not handle (newer versions added some).
+    Other(i32),
+}
+
+impl PlayerActionKind {
+    pub fn from_wire(id: i32) -> Self {
+        match id {
+            0 => Self::StartDestroyBlock,
+            1 => Self::AbortDestroyBlock,
+            2 => Self::StopDestroyBlock,
+            3 => Self::DropAllItems,
+            4 => Self::DropItem,
+            5 => Self::ReleaseUseItem,
+            6 => Self::SwapItemWithOffhand,
+            other => Self::Other(other),
+        }
+    }
+
+    pub fn wire(self) -> i32 {
+        match self {
+            Self::StartDestroyBlock => 0,
+            Self::AbortDestroyBlock => 1,
+            Self::StopDestroyBlock => 2,
+            Self::DropAllItems => 3,
+            Self::DropItem => 4,
+            Self::ReleaseUseItem => 5,
+            Self::SwapItemWithOffhand => 6,
+            Self::Other(id) => id,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hand {
+    Main,
+    Off,
+}
+
+impl Hand {
+    fn read(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match r.varint()? {
+            0 => Ok(Self::Main),
+            1 => Ok(Self::Off),
+            _ => Err(DecodeError::InvalidValue("hand")),
+        }
+    }
+}
+
+/// An item stack as far as this server models it: canonical item id and count. Components (NBT in
+/// 1.16.5) are not kept yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemStack {
+    pub item: u16,
+    pub count: i32,
+}
+
+impl ItemStack {
+    pub fn new(item: u16, count: i32) -> Self {
+        Self { item, count }
+    }
+
+    /// Writes an optional stack in the slot format of `v` (without components or NBT).
+    pub fn write_optional(item: Option<&ItemStack>, out: &mut Vec<u8>, v: ProtocolVersion) {
+        let item = item.filter(|s| s.count > 0);
+        let Some(s) = item else {
+            if v == V1_16_5 {
+                out.write_bool(false);
+            } else {
+                out.write_varint(0);
+            }
+            return;
+        };
+        let id = i32::from(morecore_data::remap::item(v, s.item));
+        if v == V1_16_5 {
+            out.write_bool(true);
+            out.write_varint(id);
+            out.write_i8(s.count.clamp(1, i32::from(i8::MAX)) as i8);
+            // No NBT (TAG_End).
+            out.write_u8(0);
+        } else {
+            out.write_varint(s.count);
+            out.write_varint(id);
+            // No components added or removed.
+            out.write_varint(0);
+            out.write_varint(0);
+        }
+    }
+}
+
+/// Reads an item stack that is the last field of a packet (the components/NBT after the count are
+/// skipped). `None` is an empty slot.
+fn read_trailing_item(r: &mut Reader<'_>, v: ProtocolVersion) -> Result<Option<ItemStack>, DecodeError> {
+    let (id, count) = if v == V1_16_5 {
+        if !r.bool()? {
+            return Ok(None);
+        }
+        let id = r.varint()?;
+        (id, i32::from(r.i8()?))
+    } else {
+        let count = r.varint()?;
+        if count <= 0 {
+            return Ok(None);
+        }
+        (r.varint()?, count)
+    };
+    r.rest();
+    if count <= 0 {
+        return Ok(None);
+    }
+    let item = morecore_data::remap::item_from(v, id).ok_or(DecodeError::InvalidValue("item id"))?;
+    // A stack of air is an empty slot, as in vanilla.
+    Ok((item != morecore_data::AIR_ITEM).then_some(ItemStack { item, count }))
+}
+
 /// Serverbound play packets the server currently acts on; the rest decode as `Other` and are
 /// ignored by the caller (their bodies are skipped without parsing).
 #[derive(Clone, Debug, PartialEq)]
@@ -1399,6 +1684,41 @@ pub enum PlayPacket {
     },
     PlayerInput {
         flags: u8,
+    },
+    /// Player Action; `sequence` is 0 for 1.16.5.
+    PlayerAction {
+        action: PlayerActionKind,
+        pos: BlockPos,
+        face: Direction,
+        sequence: i32,
+    },
+    /// Use Item On (right click on a block face); `sequence` is 0 for 1.16.5.
+    UseItemOn {
+        hand: Hand,
+        pos: BlockPos,
+        face: Direction,
+        cursor: [f32; 3],
+        inside_block: bool,
+        sequence: i32,
+    },
+    /// Use Item (right click in the air); `sequence` is 0 for 1.16.5.
+    UseItem {
+        hand: Hand,
+        sequence: i32,
+    },
+    /// Set Creative Mode Slot: inventory window slot (-1 drops the item) and its new content.
+    SetCreativeSlot {
+        slot: i16,
+        item: Option<ItemStack>,
+    },
+    /// Pick Item From Block (1.21.4+, middle click on a block).
+    PickItemFromBlock {
+        pos: BlockPos,
+        include_data: bool,
+    },
+    /// Pick Item (1.16.5, survival middle click): move this inventory slot into the hotbar.
+    PickInventorySlot {
+        slot: i32,
     },
     Other(PlayC2S),
 }
@@ -1457,6 +1777,64 @@ impl PlayPacket {
             }
             PlayC2S::HeldItemSlot => Self::SetHeldItem { slot: r.i16()? },
             PlayC2S::PlayerInput => Self::PlayerInput { flags: r.u8()? },
+            PlayC2S::BlockDig => {
+                let action = PlayerActionKind::from_wire(r.varint()?);
+                let pos = r.position()?;
+                // Like vanilla, any face byte is accepted: an unsigned byte taken modulo 6.
+                let face = Direction::ALL[usize::from(r.u8()? % 6)];
+                let sequence = if v == V1_16_5 { 0 } else { r.varint()? };
+                Self::PlayerAction {
+                    action,
+                    pos,
+                    face,
+                    sequence,
+                }
+            }
+            PlayC2S::BlockPlace => {
+                let hand = Hand::read(r)?;
+                let pos = r.position()?;
+                let face = Direction::from_id(r.varint()?).ok_or(DecodeError::InvalidValue("block face"))?;
+                let cursor = [r.f32()?, r.f32()?, r.f32()?];
+                let inside_block = r.bool()?;
+                let sequence = if v == V1_16_5 {
+                    0
+                } else {
+                    // World border hit (1.21.2+), then the sequence.
+                    r.bool()?;
+                    r.varint()?
+                };
+                Self::UseItemOn {
+                    hand,
+                    pos,
+                    face,
+                    cursor,
+                    inside_block,
+                    sequence,
+                }
+            }
+            PlayC2S::UseItem => {
+                let hand = Hand::read(r)?;
+                let sequence = if v == V1_16_5 {
+                    0
+                } else {
+                    let sequence = r.varint()?;
+                    // Rotation (1.21+): yaw and pitch at the time of use.
+                    r.f32()?;
+                    r.f32()?;
+                    sequence
+                };
+                Self::UseItem { hand, sequence }
+            }
+            PlayC2S::SetCreativeSlot => {
+                let slot = r.i16()?;
+                let item = read_trailing_item(r, v)?;
+                Self::SetCreativeSlot { slot, item }
+            }
+            PlayC2S::PickItemFromBlock => Self::PickItemFromBlock {
+                pos: r.position()?,
+                include_data: r.bool()?,
+            },
+            PlayC2S::PickItem => Self::PickInventorySlot { slot: r.varint()? },
             other => {
                 r.rest();
                 Self::Other(other)

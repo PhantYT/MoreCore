@@ -3,12 +3,13 @@
 use std::net::IpAddr;
 
 use morecore_protocol::packets::ClientInformation;
-use morecore_protocol::packets::play::{MetaValue, Pose, entity_data};
+use morecore_protocol::packets::play::{EquipmentSlot, ItemStack, MetaValue, Pose, entity_data};
 use morecore_text::Text;
 use morecore_types::{ChunkPos, GameMode, ProtocolVersion};
 use rustc_hash::FxHashSet;
 
 use super::PlayerId;
+use super::inventory::Inventory;
 use super::view::ChunkView;
 use crate::net::outbound::PlayerConn;
 use crate::profile::GameProfile;
@@ -60,6 +61,11 @@ pub struct Player {
     pub metadata_dirty: bool,
     /// Arm swings to show this tick (true = off hand).
     pub swings: Vec<bool>,
+    pub inventory: Inventory,
+    /// Held and worn items as last sent to viewers, in [`EquipmentSlot::ALL`] order.
+    pub equipment_sent: [Option<ItemStack>; 6],
+    /// Highest block change sequence to acknowledge at the end of the tick (1.19+ clients).
+    pub block_ack: Option<i32>,
     pub joined_tick: u64,
     /// Set once the player is removed; later events for it are ignored.
     pub removed: bool,
@@ -112,6 +118,11 @@ impl Player {
                 MetaValue::Byte(self.info.skin_parts & 0x7F),
             ),
         ]
+    }
+
+    /// Held and worn items, in [`EquipmentSlot::ALL`] order.
+    pub fn equipment(&self) -> [Option<ItemStack>; 6] {
+        EquipmentSlot::ALL.map(|slot| self.inventory.equipment(slot))
     }
 
     /// Player Abilities flags for the game mode.

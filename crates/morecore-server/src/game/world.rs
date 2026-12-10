@@ -24,6 +24,8 @@ struct ChunkHolder {
     frames: Option<Arc<ChunkFrames>>,
     viewers: u32,
     unused_since: u64,
+    /// Changed since it was generated: kept loaded, as nothing saves it yet (M2).
+    changed: bool,
 }
 
 pub struct World {
@@ -58,6 +60,7 @@ impl World {
             frames: None,
             viewers: 0,
             unused_since: tick,
+            changed: false,
         })
     }
 
@@ -83,6 +86,16 @@ impl World {
         }
     }
 
+    /// The lowest block y of the world.
+    pub fn min_y(&self) -> i32 {
+        OVERWORLD_MIN_Y
+    }
+
+    /// The highest block y of the world.
+    pub fn max_y(&self) -> i32 {
+        OVERWORLD_MIN_Y + OVERWORLD_HEIGHT as i32 - 1
+    }
+
     pub fn is_loaded(&self, pos: ChunkPos) -> bool {
         self.chunks.contains_key(&pos)
     }
@@ -102,15 +115,17 @@ impl World {
         let old = Arc::make_mut(&mut h.chunk).set_block(pos.x & 15, pos.y, pos.z & 15, state)?;
         if old != state {
             h.frames = None;
+            h.changed = true;
         }
         Some(old)
     }
 
-    /// Drops chunks nobody has seen for a while; returns how many.
+    /// Drops unchanged chunks nobody has seen for a while; returns how many.
     pub fn unload_unused(&mut self, tick: u64) -> usize {
         let before = self.chunks.len();
-        self.chunks
-            .retain(|_, h| h.viewers > 0 || tick.saturating_sub(h.unused_since) < UNLOAD_DELAY_TICKS);
+        self.chunks.retain(|_, h| {
+            h.changed || h.viewers > 0 || tick.saturating_sub(h.unused_since) < UNLOAD_DELAY_TICKS
+        });
         before - self.chunks.len()
     }
 
@@ -151,5 +166,17 @@ mod tests {
         assert!(w.is_loaded(a) && !w.is_loaded(b));
         w.remove_viewer(a, 100);
         assert_eq!(w.unload_unused(100 + UNLOAD_DELAY_TICKS), 1);
+    }
+
+    #[test]
+    fn keeps_changed_chunks() {
+        let mut w = World::flat_overworld(FlatSettings::default());
+        let stone = BlockState::default_of("stone").unwrap();
+        let changed = BlockPos::new(40, 10, 40);
+        w.set_block(changed, stone, 0);
+        // Setting a block to what it already is changes nothing.
+        w.set_block(BlockPos::new(-80, 10, -80), BlockState::AIR, 0);
+        assert_eq!(w.unload_unused(UNLOAD_DELAY_TICKS + 1), 1);
+        assert_eq!(w.block(changed, UNLOAD_DELAY_TICKS + 1), stone);
     }
 }

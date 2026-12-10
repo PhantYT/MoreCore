@@ -41,6 +41,10 @@ impl Ops {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     pub fn level(&self, uuid: u128) -> u8 {
         self.entries
             .iter()

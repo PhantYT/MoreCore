@@ -1,0 +1,279 @@
+//! Block behaviour for building (M1): which block an item places and in which state, blocks made
+//! of several parts, and blocks that take a right click instead of a placement.
+//!
+//! This is the first part of the vanilla block logic, written from observed game behaviour. What is
+//! not here yet (TZ §9.7, M3/M4): neighbour shape updates (fence and wall connections, stair
+//! corners, double chests, redstone), the exact survival rules of every block (they need collision
+//! shapes), block interactions (doors opening, containers), sounds.
+
+mod place;
+
+pub use place::{PlaceContext, Placement, place};
+
+use std::sync::LazyLock;
+
+use morecore_data::block::block_by_name;
+use morecore_data::{BLOCKS, BlockState, ITEMS, block_has_tag};
+use morecore_types::{BlockPos, Direction};
+
+/// Read access to blocks for block logic.
+pub trait BlockGetter {
+    /// The block at `pos`; air outside the world.
+    fn block(&mut self, pos: BlockPos) -> BlockState;
+}
+
+impl BlockGetter for rustc_hash::FxHashMap<BlockPos, BlockState> {
+    fn block(&mut self, pos: BlockPos) -> BlockState {
+        self.get(&pos).copied().unwrap_or(BlockState::AIR)
+    }
+}
+
+/// What an item places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemBlock {
+    /// One block id.
+    Block(u16),
+    /// A block standing on the floor, or its wall variant (torches, signs, banners, heads, coral
+    /// fans, hanging signs).
+    StandingOrWall { standing: u16, wall: u16 },
+}
+
+/// Items that place a block of another name.
+const ITEM_ALIASES: &[(&str, &str)] = &[
+    ("redstone", "redstone_wire"),
+    ("string", "tripwire"),
+    ("wheat_seeds", "wheat"),
+    ("beetroot_seeds", "beetroots"),
+    ("carrot", "carrots"),
+    ("potato", "potatoes"),
+    ("melon_seeds", "melon_stem"),
+    ("pumpkin_seeds", "pumpkin_stem"),
+    ("cocoa_beans", "cocoa"),
+    ("sweet_berries", "sweet_berry_bush"),
+    ("glow_berries", "cave_vines"),
+    ("torchflower_seeds", "torchflower_crop"),
+    ("pitcher_pod", "pitcher_crop"),
+    ("bamboo", "bamboo_sapling"),
+];
+
+/// Items that are placed by other means than clicking a block face (on water, as an entity).
+const NOT_PLACED_ON_BLOCKS: &[&str] = &["lily_pad", "frogspawn"];
+
+fn item_block_by_name(name: &str) -> Option<ItemBlock> {
+    if NOT_PLACED_ON_BLOCKS.contains(&name) {
+        return None;
+    }
+    let block_name = ITEM_ALIASES
+        .iter()
+        .find(|(item, _)| *item == name)
+        .map_or(name, |(_, block)| *block);
+    let block = block_by_name(block_name)?;
+    if BlockState(BLOCKS[usize::from(block)].default_state).is_air() {
+        return None;
+    }
+    let wall_name = match name.strip_suffix("_hanging_sign") {
+        Some(wood) => format!("{wood}_wall_hanging_sign"),
+        None => match name.rsplit_once('_') {
+            Some((head, last)) => format!("{head}_wall_{last}"),
+            None => format!("wall_{name}"),
+        },
+    };
+    Some(match block_by_name(&wall_name) {
+        Some(wall) => ItemBlock::StandingOrWall {
+            standing: block,
+            wall,
+        },
+        None => ItemBlock::Block(block),
+    })
+}
+
+static ITEM_BLOCKS: LazyLock<Box<[Option<ItemBlock>]>> =
+    LazyLock::new(|| ITEMS.iter().map(|item| item_block_by_name(item.name)).collect());
+
+/// The block a canonical item places, if any.
+pub fn item_block(item: u16) -> Option<ItemBlock> {
+    ITEM_BLOCKS.get(usize::from(item)).copied().flatten()
+}
+
+/// The item that picks `state` (middle click): the block's item, or the item that places it.
+pub fn pick_item(state: BlockState) -> Option<u16> {
+    static PICK: LazyLock<Box<[Option<u16>]>> = LazyLock::new(|| {
+        let mut by_block: Vec<Option<u16>> = vec![None; BLOCKS.len()];
+        for (item, places) in ITEM_BLOCKS.iter().enumerate() {
+            let item = item as u16;
+            match places {
+                Some(ItemBlock::Block(b)) => {
+                    by_block[usize::from(*b)].get_or_insert(item);
+                }
+                Some(ItemBlock::StandingOrWall { standing, wall }) => {
+                    by_block[usize::from(*standing)].get_or_insert(item);
+                    by_block[usize::from(*wall)].get_or_insert(item);
+                }
+                None => {}
+            }
+        }
+        // Blocks that are a later stage of another item's block.
+        for (block, item) in [
+            ("bamboo", "bamboo"),
+            ("cave_vines_plant", "glow_berries"),
+            ("kelp_plant", "kelp"),
+            ("twisting_vines_plant", "twisting_vines"),
+            ("weeping_vines_plant", "weeping_vines"),
+            ("attached_melon_stem", "melon_seeds"),
+            ("attached_pumpkin_stem", "pumpkin_seeds"),
+            ("tall_seagrass", "seagrass"),
+            ("big_dripleaf_stem", "big_dripleaf"),
+        ] {
+            if let (Some(b), Some(i)) = (block_by_name(block), morecore_data::item_by_name(item)) {
+                by_block[usize::from(b)].get_or_insert(i);
+            }
+        }
+        // Potted plants pick the plant.
+        for (b, info) in BLOCKS.iter().enumerate() {
+            if let Some(plant) = info.name.strip_prefix("potted_") {
+                if let Some(i) = morecore_data::item_by_name(plant) {
+                    by_block[b].get_or_insert(i);
+                }
+            }
+        }
+        by_block.into_boxed_slice()
+    });
+    PICK.get(usize::from(state.block_id())).copied().flatten()
+}
+
+/// Whether a click with the main hand on `state` is taken by the block itself (opening a
+/// container, flipping a lever, editing a sign…) instead of placing the held item. Sneaking with
+/// an item in hand skips this, like vanilla.
+pub fn takes_click(state: BlockState) -> bool {
+    const BLOCKS_WITH_USE: &[&str] = &[
+        "chest",
+        "trapped_chest",
+        "ender_chest",
+        "barrel",
+        "furnace",
+        "blast_furnace",
+        "smoker",
+        "crafting_table",
+        "crafter",
+        "anvil",
+        "chipped_anvil",
+        "damaged_anvil",
+        "grindstone",
+        "stonecutter",
+        "loom",
+        "cartography_table",
+        "smithing_table",
+        "enchanting_table",
+        "brewing_stand",
+        "beacon",
+        "hopper",
+        "dispenser",
+        "dropper",
+        "lever",
+        "repeater",
+        "comparator",
+        "daylight_detector",
+        "note_block",
+        "bell",
+        "command_block",
+        "chain_command_block",
+        "repeating_command_block",
+        "structure_block",
+        "jigsaw",
+        "test_block",
+        "test_instance_block",
+        "dragon_egg",
+        "redstone_wire",
+        "decorated_pot",
+        "vault",
+        "cake",
+        "shulker_box",
+    ];
+    let name = state.block().name;
+    BLOCKS_WITH_USE.contains(&name)
+        || (name.ends_with("_door") && name != "iron_door")
+        || (name.ends_with("_trapdoor") && name != "iron_trapdoor")
+        || name.ends_with("_fence_gate")
+        || name.ends_with("_button")
+        || name.ends_with("_bed")
+        || name.ends_with("_shulker_box")
+        || name.ends_with("candle_cake")
+        || name.ends_with("_sign")
+}
+
+/// Blocks that only admins may place or break (op level 2 and creative mode).
+pub fn is_admin_block(state: BlockState) -> bool {
+    matches!(
+        state.block().name,
+        "command_block"
+            | "chain_command_block"
+            | "repeating_command_block"
+            | "structure_block"
+            | "jigsaw"
+            | "test_block"
+            | "test_instance_block"
+    )
+}
+
+/// Water source or a block that holds one (waterlogged, water plants).
+pub fn holds_water(state: BlockState) -> bool {
+    match state.block().name {
+        "water" => state.get("level") == Some("0"),
+        "seagrass" | "tall_seagrass" | "kelp" | "kelp_plant" | "bubble_column" => true,
+        _ => state.get("waterlogged") == Some("true"),
+    }
+}
+
+/// What is left when `state` is removed: its water, or air.
+pub fn remains_of(state: BlockState) -> BlockState {
+    if holds_water(state) {
+        BlockState::default_of("water").unwrap_or(BlockState::AIR)
+    } else {
+        BlockState::AIR
+    }
+}
+
+/// The other part of a two-part block (door, tall plant, bed) at `pos`, if it is there.
+pub fn other_part(world: &mut impl BlockGetter, pos: BlockPos, state: BlockState) -> Option<BlockPos> {
+    let other = match (state.get("half"), state.get("part")) {
+        (Some("lower"), _) => pos.relative(Direction::Up),
+        (Some("upper"), _) => pos.relative(Direction::Down),
+        (_, Some(part @ ("head" | "foot"))) => {
+            let facing = horizontal_by_name(state.get("facing")?)?;
+            if part == "foot" {
+                pos.relative(facing)
+            } else {
+                pos.relative(facing.opposite())
+            }
+        }
+        _ => return None,
+    };
+    let found = world.block(other);
+    if found.block_id() != state.block_id() {
+        return None;
+    }
+    let matches = match state.get("half") {
+        Some(half) => found.get("half").is_some_and(|h| h != half),
+        None => found.get("part") != state.get("part") && found.get("facing") == state.get("facing"),
+    };
+    matches.then_some(other)
+}
+
+fn horizontal_by_name(name: &str) -> Option<Direction> {
+    Direction::ALL
+        .into_iter()
+        .find(|d| d.is_horizontal() && d.name() == name)
+}
+
+/// The block's states can be replaced by a placement (air, water, grass…), per the `replaceable` tag.
+fn replaceable(state: BlockState) -> bool {
+    block_has_tag(state.block_id(), "replaceable")
+}
+
+/// Approximation of "has a full, sturdy face" until collision shapes are in the data (M3).
+fn sturdy(state: BlockState) -> bool {
+    state.block().has_collision() && !replaceable(state)
+}
+
+#[cfg(test)]
+mod tests;

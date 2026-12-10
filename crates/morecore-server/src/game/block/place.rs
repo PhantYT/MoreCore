@@ -1,0 +1,715 @@
+//! Placement: where a held item puts its block and in which state, following vanilla's rules for
+//! the block families (orientation, half and slab type, waterlogging, wall variants, two-part
+//! blocks, stacking candles and the like).
+
+use morecore_data::{BLOCKS, BlockState};
+use morecore_types::{BlockPos, Direction};
+
+use super::{BlockGetter, ItemBlock, holds_water, replaceable, sturdy};
+
+use Direction::{Down, East, North, South, Up, West};
+
+/// A right click on a block face with an item that places a block.
+#[derive(Clone, Copy, Debug)]
+pub struct PlaceContext {
+    pub clicked: BlockPos,
+    pub face: Direction,
+    /// Hit point relative to the clicked block (each coordinate about 0..1).
+    pub cursor: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub sneaking: bool,
+    /// The lowest and highest y the player may build at.
+    pub min_y: i32,
+    pub max_y: i32,
+}
+
+impl PlaceContext {
+    /// The horizontal direction the player faces (yaw 0 looks south, 90 west).
+    pub fn horizontal_direction(&self) -> Direction {
+        let quarter = (f64::from(self.yaw) / 90.0 + 0.5).floor() as i64;
+        [South, West, North, East][quarter.rem_euclid(4) as usize]
+    }
+
+    fn look(&self) -> [f64; 3] {
+        let (yaw, pitch) = (
+            f64::from(self.yaw).to_radians(),
+            f64::from(self.pitch).to_radians(),
+        );
+        [-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos()]
+    }
+
+    /// The direction closest to where the player looks, vertical ones included.
+    pub fn nearest_looking_direction(&self) -> Direction {
+        let [x, y, z] = self.look();
+        let (h, dir) = if x.abs() > z.abs() {
+            (x.abs(), if x > 0.0 { East } else { West })
+        } else {
+            (z.abs(), if z > 0.0 { South } else { North })
+        };
+        match (y.abs() > h, y > 0.0) {
+            (true, true) => Up,
+            (true, false) => Down,
+            (false, _) => dir,
+        }
+    }
+
+    /// The hit point in world coordinates.
+    fn hit(&self) -> [f64; 3] {
+        let c = self.clicked;
+        [
+            f64::from(c.x) + f64::from(self.cursor[0]),
+            f64::from(c.y) + f64::from(self.cursor[1]),
+            f64::from(c.z) + f64::from(self.cursor[2]),
+        ]
+    }
+
+    /// Whether the hit point is in the upper half of the block at `pos`.
+    fn upper_half(&self, pos: BlockPos) -> bool {
+        self.hit()[1] - f64::from(pos.y) > 0.5
+    }
+
+    /// Bottom unless the click was on a bottom face or high on a side face (stairs, slabs).
+    fn bottom_half(&self, pos: BlockPos) -> bool {
+        self.face != Down && (self.face == Up || !self.upper_half(pos))
+    }
+
+    /// One of 16 rotation steps (standing signs, banners, heads) for the yaw plus `offset`.
+    fn rotation_segment(&self, offset: f32) -> u8 {
+        ((f64::from(self.yaw + offset) / 22.5 + 0.5).floor() as i64).rem_euclid(16) as u8
+    }
+
+    /// The rotation step of a horizontal direction (south 0, west 4, north 8, east 12).
+    fn direction_segment(dir: Direction) -> u8 {
+        match dir {
+            South => 0,
+            West => 4,
+            North => 8,
+            _ => 12,
+        }
+    }
+
+    fn in_height(&self, pos: BlockPos) -> bool {
+        (self.min_y..=self.max_y).contains(&pos.y)
+    }
+}
+
+/// The blocks a placement sets, the main block first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placement {
+    pub parts: Vec<(BlockPos, BlockState)>,
+}
+
+/// Where and what `item` places for the click `ctx`, or `None` if it places nothing there.
+pub fn place(world: &mut impl BlockGetter, item: ItemBlock, ctx: &PlaceContext) -> Option<Placement> {
+    let clicked_state = world.block(ctx.clicked);
+    let replace_clicked = can_replace(clicked_state, item, ctx, ctx.clicked, true);
+    let target = if replace_clicked {
+        ctx.clicked
+    } else {
+        ctx.clicked.relative(ctx.face)
+    };
+    if !ctx.in_height(target) {
+        return None;
+    }
+    let existing = world.block(target);
+    if !replace_clicked && !can_replace(existing, item, ctx, target, false) {
+        return None;
+    }
+    let state = match item {
+        ItemBlock::Block(block) => block_state(world, block, ctx, target, existing, None)?,
+        ItemBlock::StandingOrWall { standing, wall } => {
+            standing_or_wall(world, standing, wall, ctx, target, existing)?
+        }
+    };
+    let mut parts = vec![(target, state)];
+    match second_part(world, item, ctx, target, state) {
+        SecondPart::None => {}
+        SecondPart::At(pos, s) => parts.push((pos, s)),
+        SecondPart::NoRoom => return None,
+    }
+    Some(Placement { parts })
+}
+
+fn same_item(existing: BlockState, item: ItemBlock) -> bool {
+    let id = existing.block_id();
+    match item {
+        ItemBlock::Block(b) => id == b,
+        ItemBlock::StandingOrWall { standing, wall } => id == standing || id == wall,
+    }
+}
+
+fn number(state: BlockState, prop: &str) -> Option<u8> {
+    state.get(prop).and_then(|v| v.parse().ok())
+}
+
+/// Properties of blocks that hold up to four of themselves (candles, sea pickles…).
+const STACK_PROPS: [&str; 5] = ["candles", "pickles", "eggs", "flower_amount", "segment_amount"];
+
+fn stack_count(state: BlockState) -> Option<(&'static str, u8)> {
+    STACK_PROPS.iter().find_map(|p| number(state, p).map(|n| (*p, n)))
+}
+
+fn is_slab(state: BlockState) -> bool {
+    state
+        .block()
+        .props()
+        .any(|p| p.name == "type" && p.values.contains(&"double"))
+}
+
+/// Blocks that cover faces of their neighbours, one property per face.
+fn is_multiface(state: BlockState) -> bool {
+    matches!(
+        state.block().name,
+        "vine" | "glow_lichen" | "sculk_vein" | "resin_clump"
+    )
+}
+
+fn has_free_face(state: BlockState) -> bool {
+    Direction::ALL
+        .iter()
+        .any(|d| state.get(d.name()) == Some("false"))
+}
+
+/// Whether placing `item` may replace `existing` at `pos` (`clicked_on`: it is the clicked block).
+fn can_replace(
+    existing: BlockState,
+    item: ItemBlock,
+    ctx: &PlaceContext,
+    pos: BlockPos,
+    clicked_on: bool,
+) -> bool {
+    let same = same_item(existing, item);
+    if same && is_slab(existing) {
+        // A slab merges into a double slab from its open side.
+        return match existing.get("type") {
+            Some("double") => false,
+            _ if !clicked_on => true,
+            Some("bottom") => ctx.face == Up || (ctx.upper_half(pos) && ctx.face.is_horizontal()),
+            _ => ctx.face == Down || (!ctx.upper_half(pos) && ctx.face.is_horizontal()),
+        };
+    }
+    if existing.block().name == "snow" {
+        let layers = number(existing, "layers").unwrap_or(1);
+        return if same && layers < 8 {
+            !clicked_on || ctx.face == Up
+        } else {
+            layers == 1
+        };
+    }
+    if same && !ctx.sneaking && stack_count(existing).is_some_and(|(_, n)| n < 4) {
+        return true;
+    }
+    if same && is_multiface(existing) {
+        return has_free_face(existing);
+    }
+    replaceable(existing) && !same
+}
+
+/// How a horizontally facing block turns when placed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Facing {
+    /// The way the player faces (stairs, doors, beds, fence gates, campfires).
+    AlongPlayer,
+    /// Towards the player (furnaces, chests and most others).
+    TowardsPlayer,
+    /// 90° clockwise from the player's direction (anvils).
+    Clockwise,
+}
+
+fn horizontal_facing_rule(name: &str) -> Facing {
+    if name.ends_with("_stairs")
+        || name.ends_with("_door")
+        || name.ends_with("_bed")
+        || name.ends_with("_fence_gate")
+        || name.ends_with("campfire")
+        || name == "calibrated_sculk_sensor"
+    {
+        Facing::AlongPlayer
+    } else if name.ends_with("anvil") {
+        Facing::Clockwise
+    } else {
+        Facing::TowardsPlayer
+    }
+}
+
+fn set(state: BlockState, prop: &str, value: &str) -> BlockState {
+    state.with(prop, value).unwrap_or(state)
+}
+
+fn prop_values(state: BlockState, prop: &str) -> &'static [&'static str] {
+    state
+        .block()
+        .props()
+        .find(|p| p.name == prop)
+        .map_or(&[], |p| p.values)
+}
+
+fn has_prop(state: BlockState, prop: &str) -> bool {
+    !prop_values(state, prop).is_empty()
+}
+
+fn sturdy_at(world: &mut impl BlockGetter, pos: BlockPos) -> bool {
+    sturdy(world.block(pos))
+}
+
+/// Blocks without a collision box that still stand on their own.
+const FREE_STANDING: &[&str] = &[
+    "cobweb",
+    "light",
+    "structure_void",
+    "tripwire",
+    "fire",
+    "soul_fire",
+    "powder_snow",
+];
+
+/// Blocks that hang from the block above (or from more of themselves).
+const HANGING: &[&str] = &[
+    "hanging_roots",
+    "spore_blossom",
+    "cave_vines",
+    "weeping_vines",
+    "pale_hanging_moss",
+];
+
+/// Blocks with a collision box that must stand on a floor.
+fn needs_floor_despite_collision(name: &str) -> bool {
+    name.ends_with("_carpet")
+        || name.ends_with("_door")
+        || name.ends_with("candle")
+        || matches!(
+            name,
+            "repeater" | "comparator" | "cake" | "snow" | "sea_pickle" | "redstone_wire"
+        )
+}
+
+/// The state `block` takes at `target`; `wall` is the side a wall variant faces.
+fn block_state(
+    world: &mut impl BlockGetter,
+    block: u16,
+    ctx: &PlaceContext,
+    target: BlockPos,
+    existing: BlockState,
+    wall: Option<Direction>,
+) -> Option<BlockState> {
+    let info = &BLOCKS[usize::from(block)];
+    let name = info.name;
+    let mut s = BlockState(info.default_state);
+
+    // Adding to the same block: slabs, snow layers, candles and the like, more multiface faces.
+    if existing.block_id() == block {
+        if is_slab(existing) {
+            return Some(set(set(existing, "type", "double"), "waterlogged", "false"));
+        }
+        if name == "snow" {
+            let layers = number(existing, "layers").unwrap_or(1);
+            return Some(set(existing, "layers", &(layers + 1).min(8).to_string()));
+        }
+        if let Some((prop, n)) = stack_count(existing) {
+            return Some(set(existing, prop, &(n + 1).min(4).to_string()));
+        }
+        if is_multiface(existing) {
+            s = existing;
+        }
+    }
+    if has_prop(s, "waterlogged") && existing.block_id() != block {
+        s = set(
+            s,
+            "waterlogged",
+            if holds_water(existing) { "true" } else { "false" },
+        );
+    }
+
+    if is_slab(s) {
+        s = set(s, "type", if ctx.bottom_half(target) { "bottom" } else { "top" });
+    }
+    if prop_values(s, "axis").len() == 3 {
+        s = set(s, "axis", ctx.face.axis());
+    }
+    if prop_values(s, "half").contains(&"lower") {
+        s = set(s, "half", "lower");
+    }
+
+    let player = ctx.horizontal_direction();
+    if name.ends_with("_trapdoor") {
+        if ctx.face.is_horizontal() {
+            s = set(s, "facing", ctx.face.name());
+            s = set(s, "half", if ctx.upper_half(target) { "top" } else { "bottom" });
+        } else {
+            s = set(s, "facing", player.opposite().name());
+            s = set(s, "half", if ctx.face == Up { "bottom" } else { "top" });
+        }
+    } else if name.ends_with("_stairs") {
+        s = set(s, "facing", player.name());
+        s = set(s, "half", if ctx.bottom_half(target) { "bottom" } else { "top" });
+    } else if prop_values(s, "face").contains(&"wall") {
+        // Buttons, levers, grindstones: on the floor, on the ceiling or on the clicked wall.
+        let (face, facing) = match ctx.face {
+            Up => ("floor", player),
+            Down => ("ceiling", player),
+            side => ("wall", side),
+        };
+        if name != "grindstone" && !sturdy_at(world, target.relative(ctx.face.opposite())) {
+            return None;
+        }
+        s = set(set(s, "face", face), "facing", facing.name());
+    } else if let Some(side) = wall {
+        s = set(s, "facing", side.name());
+    } else if name == "ladder" || name == "tripwire_hook" {
+        let side = if ctx.face.is_horizontal() {
+            ctx.face
+        } else {
+            player.opposite()
+        };
+        if !sturdy_at(world, target.relative(side.opposite())) {
+            return None;
+        }
+        s = set(s, "facing", side.name());
+    } else if name == "cocoa" {
+        // Cocoa grows on the side of jungle logs and faces them.
+        let log = ctx.face.opposite();
+        let on_log =
+            morecore_data::block_has_tag(world.block(target.relative(log)).block_id(), "jungle_logs");
+        if !ctx.face.is_horizontal() || !on_log {
+            return None;
+        }
+        s = set(s, "facing", log.name());
+    } else if name == "bell" {
+        if ctx.face.is_horizontal() {
+            let side = ctx.face.opposite();
+            let both = sturdy_at(world, target.relative(side)) && sturdy_at(world, target.relative(ctx.face));
+            s = set(s, "facing", side.name());
+            s = set(s, "attachment", if both { "double_wall" } else { "single_wall" });
+        } else {
+            s = set(s, "facing", player.name());
+            s = set(
+                s,
+                "attachment",
+                if ctx.face == Down { "ceiling" } else { "floor" },
+            );
+        }
+    } else if name == "hopper" {
+        // Hoppers output into the clicked block, or down when placed on a floor or ceiling.
+        let out = ctx.face.opposite();
+        s = set(s, "facing", if out.is_horizontal() { out.name() } else { "down" });
+    } else if has_prop(s, "facing") {
+        let facing = if prop_values(s, "facing").contains(&"up") {
+            six_way_facing(world, name, ctx, target)
+        } else {
+            match horizontal_facing_rule(name) {
+                Facing::AlongPlayer => player,
+                Facing::TowardsPlayer => player.opposite(),
+                Facing::Clockwise => player.clockwise(),
+            }
+        };
+        s = set(s, "facing", facing.name());
+    }
+
+    if name.ends_with("_door") {
+        s = set(s, "hinge", door_hinge(world, ctx, target, player, block));
+    }
+    if has_prop(s, "rotation") {
+        if name.ends_with("_hanging_sign") {
+            // Hanging under a full face it hangs square to the world; on chains (sneaking, or
+            // under something narrow) it turns freely.
+            let attached = ctx.sneaking || !sturdy_at(world, target.relative(Up));
+            let segment = if attached {
+                ctx.rotation_segment(180.0)
+            } else {
+                PlaceContext::direction_segment(player.opposite())
+            };
+            s = set(s, "attached", if attached { "true" } else { "false" });
+            s = set(s, "rotation", &segment.to_string());
+        } else {
+            // Heads look at the player; signs and banners show their front to the player.
+            let offset = if name.ends_with("_skull") || name.ends_with("_head") {
+                0.0
+            } else {
+                180.0
+            };
+            s = set(s, "rotation", &ctx.rotation_segment(offset).to_string());
+        }
+    }
+    if has_prop(s, "orientation") {
+        // Crafters face the player; jigsaws face out of the clicked face.
+        let (front, top) = if name == "jigsaw" {
+            let top = if ctx.face.is_horizontal() {
+                Up
+            } else {
+                player.opposite()
+            };
+            (ctx.face, top)
+        } else {
+            let front = ctx.nearest_looking_direction().opposite();
+            let top = match front {
+                Down => player.opposite(),
+                Up => player,
+                _ => Up,
+            };
+            (front, top)
+        };
+        s = set(s, "orientation", &format!("{}_{}", front.name(), top.name()));
+    }
+    if prop_values(s, "shape").contains(&"east_west") {
+        // Rails run the way the player looks.
+        s = set(
+            s,
+            "shape",
+            if player.axis() == "x" {
+                "east_west"
+            } else {
+                "north_south"
+            },
+        );
+    }
+    if has_prop(s, "persistent") {
+        // Leaves placed by players never decay.
+        s = set(s, "persistent", "true");
+    }
+    if name == "redstone_wire" {
+        // A lone wire is drawn as a cross.
+        for side in [North, South, East, West] {
+            s = set(s, side.name(), "side");
+        }
+    }
+    if name == "pointed_dripstone" {
+        let up = match ctx.face {
+            Up => true,
+            Down => false,
+            _ => ctx.pitch > 0.0,
+        };
+        s = set(s, "vertical_direction", if up { "up" } else { "down" });
+        s = set(s, "thickness", "tip");
+        let support = target.relative(if up { Down } else { Up });
+        return sturdy_at(world, support).then_some(s);
+    }
+    if name.ends_with("lantern") {
+        let hanging = match ctx.face {
+            Down => true,
+            Up => false,
+            _ => ctx.pitch < 0.0,
+        };
+        s = set(s, "hanging", if hanging { "true" } else { "false" });
+        let support = target.relative(if hanging { Up } else { Down });
+        return sturdy_at(world, support).then_some(s);
+    }
+    if is_multiface(s) {
+        return multiface_state(world, s, ctx, target);
+    }
+    if matches!(name, "seagrass" | "kelp") && !holds_water(existing) {
+        return None;
+    }
+    let attached = wall.is_some()
+        || prop_values(s, "face").contains(&"wall")
+        || matches!(name, "ladder" | "tripwire_hook" | "cocoa");
+    if !attached && !supported(world, block, target) {
+        return None;
+    }
+    Some(s)
+}
+
+/// Whether a block that stands on a floor or hangs from a ceiling has something there.
+fn supported(world: &mut impl BlockGetter, block: u16, target: BlockPos) -> bool {
+    let info = &BLOCKS[usize::from(block)];
+    let name = info.name;
+    // Vines and the like hang from or grow on more of themselves (their `_plant` part included).
+    let same_plant = |s: BlockState| {
+        let other = s.block().name;
+        s.block_id() == block || other.strip_suffix("_plant") == Some(name)
+    };
+    if HANGING.contains(&name) || name.ends_with("_hanging_sign") {
+        let above = world.block(target.relative(Up));
+        return sturdy(above) || same_plant(above);
+    }
+    let needs_floor =
+        (!info.has_collision() && !FREE_STANDING.contains(&name)) || needs_floor_despite_collision(name);
+    if !needs_floor {
+        return true;
+    }
+    let below = world.block(target.relative(Down));
+    sturdy(below) || same_plant(below)
+}
+
+/// Facing of blocks that can face up and down too.
+fn six_way_facing(
+    world: &mut impl BlockGetter,
+    name: &str,
+    ctx: &PlaceContext,
+    target: BlockPos,
+) -> Direction {
+    match name {
+        // The face looks where the player looks; the output side faces the player.
+        "observer" => ctx.nearest_looking_direction(),
+        "end_rod" => {
+            // An end rod put on the end of another one points the same way.
+            let behind = world.block(target.relative(ctx.face.opposite()));
+            if behind.block().name == "end_rod" && behind.get("facing") == Some(ctx.face.name()) {
+                ctx.face.opposite()
+            } else {
+                ctx.face
+            }
+        }
+        "lightning_rod"
+        | "amethyst_cluster"
+        | "large_amethyst_bud"
+        | "medium_amethyst_bud"
+        | "small_amethyst_bud" => ctx.face,
+        n if n == "shulker_box" || n.ends_with("_shulker_box") => ctx.face,
+        // Pistons, dispensers, droppers, barrels, command blocks: front towards the player.
+        _ => ctx.nearest_looking_direction().opposite(),
+    }
+}
+
+/// Vines, glow lichen and the like: cover the face of the clicked block (or of a block next to
+/// the target in the player's direction, or above it).
+fn multiface_state(
+    world: &mut impl BlockGetter,
+    s: BlockState,
+    ctx: &PlaceContext,
+    target: BlockPos,
+) -> Option<BlockState> {
+    for side in [ctx.face.opposite(), ctx.horizontal_direction(), Up] {
+        if s.get(side.name()) != Some("false") {
+            continue;
+        }
+        if sturdy_at(world, target.relative(side)) {
+            return Some(set(s, side.name(), "true"));
+        }
+    }
+    None
+}
+
+/// Wall variant on a side face, standing variant on a floor; under a ceiling, the wall variant
+/// against the block in front of the player if there is one. Hanging signs hang under ceilings.
+fn standing_or_wall(
+    world: &mut impl BlockGetter,
+    standing: u16,
+    wall: u16,
+    ctx: &PlaceContext,
+    target: BlockPos,
+    existing: BlockState,
+) -> Option<BlockState> {
+    let name = BLOCKS[usize::from(standing)].name;
+    if name.ends_with("_hanging_sign") {
+        return match ctx.face {
+            Down => block_state(world, standing, ctx, target, existing, None),
+            Up => None,
+            side => {
+                // A wall hanging sign sticks out of the wall: its front is across the face,
+                // turned away from the side the player looks to.
+                let [x, _, z] = ctx.look();
+                let across = if side.axis() == "z" {
+                    if x > 0.0 { West } else { East }
+                } else if z > 0.0 {
+                    North
+                } else {
+                    South
+                };
+                if !sturdy_at(world, target.relative(side.opposite())) {
+                    return None;
+                }
+                block_state(world, wall, ctx, target, existing, Some(across))
+            }
+        };
+    }
+    // Heads need nothing to hold them.
+    let free = name.ends_with("_skull") || name.ends_with("_head");
+    match ctx.face {
+        Up => block_state(world, standing, ctx, target, existing, None),
+        side if side.is_horizontal() => {
+            if !free && !sturdy_at(world, target.relative(side.opposite())) {
+                return None;
+            }
+            block_state(world, wall, ctx, target, existing, Some(side))
+        }
+        _ => {
+            let look = ctx.horizontal_direction();
+            if free || sturdy_at(world, target.relative(look)) {
+                block_state(world, wall, ctx, target, existing, Some(look.opposite()))
+            } else {
+                block_state(world, standing, ctx, target, existing, None)
+            }
+        }
+    }
+}
+
+/// Which side a door's hinge goes: away from a neighbouring door, towards walls, else by where
+/// the door was clicked.
+fn door_hinge(
+    world: &mut impl BlockGetter,
+    ctx: &PlaceContext,
+    pos: BlockPos,
+    facing: Direction,
+    block: u16,
+) -> &'static str {
+    let left = facing.clockwise().opposite();
+    let right = facing.clockwise();
+    let above = pos.relative(Up);
+    let full = |s: BlockState| sturdy(s) && !s.block().transparent();
+    let (l, la) = (world.block(pos.relative(left)), world.block(above.relative(left)));
+    let (r, ra) = (
+        world.block(pos.relative(right)),
+        world.block(above.relative(right)),
+    );
+    let weight = i32::from(full(r)) + i32::from(full(ra)) - i32::from(full(l)) - i32::from(full(la));
+    let left_door = l.block_id() == block && l.get("half") == Some("lower");
+    let right_door = r.block_id() == block && r.get("half") == Some("lower");
+    if (left_door && !right_door) || weight > 0 {
+        return "right";
+    }
+    if (right_door && !left_door) || weight < 0 {
+        return "left";
+    }
+    let hit = ctx.hit();
+    let (hx, hz) = (hit[0] - f64::from(pos.x), hit[2] - f64::from(pos.z));
+    let [sx, _, sz] = facing.normal();
+    let left_side =
+        (sx >= 0 || hz >= 0.5) && (sx <= 0 || hz <= 0.5) && (sz >= 0 || hx <= 0.5) && (sz <= 0 || hx >= 0.5);
+    if left_side { "left" } else { "right" }
+}
+
+enum SecondPart {
+    /// A one-part block.
+    None,
+    At(BlockPos, BlockState),
+    /// The second part does not fit: nothing is placed.
+    NoRoom,
+}
+
+/// The upper half of doors and tall plants, the head of beds.
+fn second_part(
+    world: &mut impl BlockGetter,
+    item: ItemBlock,
+    ctx: &PlaceContext,
+    target: BlockPos,
+    state: BlockState,
+) -> SecondPart {
+    let (pos, other) = if state.get("half") == Some("lower") {
+        (target.relative(Up), set(state, "half", "upper"))
+    } else if state.get("part") == Some("foot") {
+        let facing = Direction::ALL
+            .into_iter()
+            .find(|d| d.is_horizontal() && Some(d.name()) == state.get("facing"));
+        match facing {
+            Some(f) => (target.relative(f), set(state, "part", "head")),
+            None => return SecondPart::NoRoom,
+        }
+    } else {
+        return SecondPart::None;
+    };
+    let existing = world.block(pos);
+    if !ctx.in_height(pos) || !can_replace(existing, item, ctx, pos, false) {
+        return SecondPart::NoRoom;
+    }
+    let other = if has_prop(other, "waterlogged") {
+        set(
+            other,
+            "waterlogged",
+            if holds_water(existing) { "true" } else { "false" },
+        )
+    } else {
+        other
+    };
+    SecondPart::At(pos, other)
+}

@@ -3,8 +3,8 @@
 
 use morecore_protocol::codec::angle_byte;
 use morecore_protocol::packets::play::{
-    EntityAnimation, MoveEntity, RemoveEntities, RotateHead, SetEntityData, SpawnEntity, SpawnKind,
-    TeleportEntity,
+    EntityAnimation, EquipmentSlot, MoveEntity, RemoveEntities, RotateHead, SetEntityData, SetEquipment,
+    SpawnEntity, SpawnKind, TeleportEntity,
 };
 use morecore_types::ProtocolVersion;
 
@@ -25,6 +25,7 @@ pub(super) fn tick(g: &mut Game) {
     broadcast_movement(g);
     broadcast_metadata(g);
     broadcast_animations(g);
+    broadcast_equipment(g);
 }
 
 fn range_blocks(viewer: &Player) -> f64 {
@@ -111,6 +112,7 @@ fn update_visibility(g: &mut Game) {
     for p in &mut g.players {
         if p.viewers.is_empty() {
             p.sent = sent_now(p);
+            p.equipment_sent = p.equipment();
         }
     }
     for (v, t, show) in changes {
@@ -120,10 +122,14 @@ fn update_visibility(g: &mut Game) {
             let Some((spawn, meta, head)) = spawn_packets(&g.players[t], version) else {
                 continue;
             };
+            let equipment = full_equipment(&g.players[t]);
             let conn = &mut g.players[v].conn;
             conn.send(&spawn);
             conn.send(&meta);
             conn.send(&head);
+            if let Some(e) = equipment {
+                conn.send(&e);
+            }
             g.players[t].viewers.insert(viewer_id);
         } else {
             let id = g.players[t].entity_id;
@@ -242,6 +248,47 @@ fn broadcast_metadata(g: &mut Game) {
                 g.players[vi].conn.send_frame(f);
             }
         }
+    }
+}
+
+/// Everything the target holds and wears (as viewers know it), for a new viewer.
+fn full_equipment(target: &Player) -> Option<SetEquipment> {
+    let items: Vec<_> = EquipmentSlot::ALL
+        .into_iter()
+        .zip(target.equipment_sent)
+        .filter(|(_, item)| item.is_some())
+        .collect();
+    (!items.is_empty()).then_some(SetEquipment {
+        entity_id: target.entity_id,
+        items,
+    })
+}
+
+/// Held and worn items that changed since the last tick, to every viewer.
+fn broadcast_equipment(g: &mut Game) {
+    for t in 0..g.players.len() {
+        let now = g.players[t].equipment();
+        let before = g.players[t].equipment_sent;
+        if now == before {
+            continue;
+        }
+        g.players[t].equipment_sent = now;
+        if g.players[t].viewers.is_empty() {
+            continue;
+        }
+        let items = EquipmentSlot::ALL
+            .into_iter()
+            .zip(now)
+            .zip(before)
+            .filter(|((_, new), old)| new != old)
+            .map(|(entry, _)| entry)
+            .collect();
+        let packet = SetEquipment {
+            entity_id: g.players[t].entity_id,
+            items,
+        };
+        let viewers = viewer_indices(g, t);
+        send_to_viewers(g, &viewers, &packet);
     }
 }
 

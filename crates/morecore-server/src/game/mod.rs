@@ -2,8 +2,11 @@
 //! the results to the connections. Network tasks talk to it only through [`GameEvent`] messages and
 //! the players' outbound queues (TZ §6.7).
 
+pub mod block;
 pub mod broadcast;
 pub mod commands;
+mod interact;
+pub mod inventory;
 mod join;
 pub mod ops;
 pub mod player;
@@ -244,6 +247,7 @@ impl Game {
         if self.tick % 200 == 0 {
             self.world.unload_unused(self.tick);
         }
+        self.send_player_updates();
         self.kick_overloaded();
         if self.status_dirty {
             self.publish_status();
@@ -296,6 +300,9 @@ impl Game {
             sent: Default::default(),
             metadata_dirty: false,
             swings: Vec::new(),
+            inventory: Default::default(),
+            equipment_sent: Default::default(),
+            block_ack: None,
             joined_tick: self.tick,
             removed: false,
         };
@@ -595,11 +602,28 @@ impl Game {
                     p.metadata_dirty = true;
                 }
             }
-            PlayPacket::SetHeldItem { slot } => {
-                if !(0..9).contains(&slot) {
-                    tracing::debug!("{} sent an invalid hotbar slot {slot}", self.players[i].name());
-                }
+            PlayPacket::SetHeldItem { slot } => self.handle_set_held_item(i, slot),
+            PlayPacket::PlayerAction {
+                action,
+                pos,
+                face: _,
+                sequence,
+            } => self.handle_player_action(i, action, pos, sequence),
+            PlayPacket::UseItemOn {
+                hand,
+                pos,
+                face,
+                cursor,
+                inside_block: _,
+                sequence,
+            } => self.handle_use_item_on(i, hand, pos, face, cursor, sequence),
+            PlayPacket::UseItem { hand: _, sequence } => {
+                // Using items in the air (food, bows…) comes with M3; the prediction is settled.
+                self.ack_block_changes(i, sequence);
             }
+            PlayPacket::SetCreativeSlot { slot, item } => self.handle_set_creative_slot(i, slot, item),
+            PlayPacket::PickItemFromBlock { pos, include_data: _ } => self.handle_pick_block(i, pos),
+            PlayPacket::PickInventorySlot { slot } => self.handle_pick_slot(i, slot),
             PlayPacket::KeepAlive(_)
             | PlayPacket::Pong(_)
             | PlayPacket::PlayerLoaded

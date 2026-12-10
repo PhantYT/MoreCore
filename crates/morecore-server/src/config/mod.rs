@@ -60,6 +60,8 @@ pub struct ServerConfig {
     pub player_idle_timeout_minutes: u32,
     /// Level given by `/op` (1..=4).
     pub op_permission_level: u8,
+    /// Radius around the spawn point where only operators build (when the ops list is not empty).
+    pub spawn_protection: i32,
     pub proxy: ProxyMode,
     pub max_outbound_queue: usize,
     pub packet_limit_per_second: u32,
@@ -196,6 +198,7 @@ impl ServerConfig {
             level_type: props.string("level-type"),
             player_idle_timeout_minutes: props.int("player-idle-timeout").clamp(0, u32::MAX as i64) as u32,
             op_permission_level: props.int("op-permission-level").clamp(1, 4) as u8,
+            spawn_protection: props.int("spawn-protection").clamp(0, 29_999_984) as i32,
             proxy,
             max_outbound_queue: core.network.max_outbound_queue_mb.max(1) as usize * 1024 * 1024,
             packet_limit_per_second: core.network.packet_limit_per_second,

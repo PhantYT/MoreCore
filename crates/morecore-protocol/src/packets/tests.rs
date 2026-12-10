@@ -807,3 +807,306 @@ fn server_data_is_modern_only() {
         assert_eq!(*b.last().unwrap(), 0, "{v}: no icon");
     }
 }
+
+fn decode_c2s(v: ProtocolVersion, kind: PlayC2S, body: &[u8]) -> Result<PlayPacket, crate::DecodeError> {
+    PlayPacket::decode(v, play_id(v, kind), &mut Reader::new(body))
+}
+
+#[test]
+fn decode_player_action() {
+    let pos = BlockPos::new(10, -5, -3);
+    for v in ProtocolVersion::ALL {
+        let mut b = Vec::new();
+        b.write_varint(0);
+        b.write_position(pos);
+        b.write_i8(1);
+        if v != V1_16_5 {
+            b.write_varint(42);
+        }
+        let p = decode_c2s(v, PlayC2S::BlockDig, &b).unwrap();
+        let sequence = if v == V1_16_5 { 0 } else { 42 };
+        assert_eq!(
+            p,
+            PlayPacket::PlayerAction {
+                action: PlayerActionKind::StartDestroyBlock,
+                pos,
+                face: morecore_types::Direction::Up,
+                sequence
+            },
+            "{v}"
+        );
+        // A missing or extra byte is an error.
+        assert!(
+            decode_c2s(v, PlayC2S::BlockDig, &b[..b.len() - 1]).is_err(),
+            "{v}"
+        );
+        let mut extra = b.clone();
+        extra.push(0);
+        assert!(decode_c2s(v, PlayC2S::BlockDig, &extra).is_err(), "{v}");
+        // Any face byte is accepted: unsigned, modulo 6 (255 % 6 = 3, south).
+        let mut odd = b.clone();
+        odd[9] = 255;
+        assert!(matches!(
+            decode_c2s(v, PlayC2S::BlockDig, &odd).unwrap(),
+            PlayPacket::PlayerAction {
+                face: morecore_types::Direction::South,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn decode_use_item_on() {
+    let pos = BlockPos::new(0, 3, 0);
+    for v in ProtocolVersion::ALL {
+        let mut b = Vec::new();
+        b.write_varint(1); // off hand
+        b.write_position(pos);
+        b.write_varint(5); // east
+        for c in [1.0f32, 0.5, 0.25] {
+            b.write_f32(c);
+        }
+        b.write_bool(false);
+        if v != V1_16_5 {
+            b.write_bool(false);
+            b.write_varint(7);
+        }
+        let p = decode_c2s(v, PlayC2S::BlockPlace, &b).unwrap();
+        assert_eq!(
+            p,
+            PlayPacket::UseItemOn {
+                hand: Hand::Off,
+                pos,
+                face: morecore_types::Direction::East,
+                cursor: [1.0, 0.5, 0.25],
+                inside_block: false,
+                sequence: if v == V1_16_5 { 0 } else { 7 },
+            },
+            "{v}"
+        );
+        // Face 6 does not exist.
+        let mut bad = b.clone();
+        bad[1 + 8] = 6;
+        assert!(decode_c2s(v, PlayC2S::BlockPlace, &bad).is_err(), "{v}");
+    }
+}
+
+#[test]
+fn decode_creative_slot() {
+    let stone = morecore_data::item_by_name("stone").unwrap();
+    for v in ProtocolVersion::ALL {
+        let wire = i32::from(morecore_data::remap::item(v, stone));
+        let mut b = Vec::new();
+        b.write_i16(36);
+        if v == V1_16_5 {
+            b.write_bool(true);
+            b.write_varint(wire);
+            b.write_i8(64);
+            b.write_u8(0); // no NBT
+        } else {
+            b.write_varint(64);
+            b.write_varint(wire);
+            b.write_varint(0); // components added
+            b.write_varint(0); // components removed
+        }
+        let p = decode_c2s(v, PlayC2S::SetCreativeSlot, &b).unwrap();
+        assert_eq!(
+            p,
+            PlayPacket::SetCreativeSlot {
+                slot: 36,
+                item: Some(ItemStack {
+                    item: stone,
+                    count: 64
+                })
+            },
+            "{v}"
+        );
+        // Empty slot.
+        let mut e = Vec::new();
+        e.write_i16(-1);
+        e.write_u8(0);
+        assert_eq!(
+            decode_c2s(v, PlayC2S::SetCreativeSlot, &e).unwrap(),
+            PlayPacket::SetCreativeSlot { slot: -1, item: None },
+            "{v}"
+        );
+        // A stack of air is an empty slot; an unknown item id is an error.
+        for (id, ok) in [(0, true), (i32::MAX, false)] {
+            let mut a = Vec::new();
+            a.write_i16(36);
+            if v == V1_16_5 {
+                a.write_bool(true);
+                a.write_varint(id);
+                a.write_i8(1);
+                a.write_u8(0);
+            } else {
+                a.write_varint(1);
+                a.write_varint(id);
+                a.write_varint(0);
+                a.write_varint(0);
+            }
+            let decoded = decode_c2s(v, PlayC2S::SetCreativeSlot, &a);
+            if ok {
+                assert_eq!(
+                    decoded.unwrap(),
+                    PlayPacket::SetCreativeSlot { slot: 36, item: None },
+                    "{v}"
+                );
+            } else {
+                assert!(decoded.is_err(), "{v}");
+            }
+        }
+    }
+}
+
+#[test]
+fn block_acks_per_version() {
+    let ack = BlockChangedAck { sequence: 300 };
+    assert!(encode(&ack, V1_16_5).is_err());
+    assert_eq!(body(&ack, V1_21_4), vec![0xAC, 0x02]);
+    let stone = morecore_data::BlockState::default_of("stone").unwrap();
+    let legacy = LegacyDiggingAck {
+        pos: BlockPos::new(1, 2, 3),
+        state: stone.0,
+        action: PlayerActionKind::StartDestroyBlock,
+        successful: true,
+    };
+    assert!(encode(&legacy, V1_21_11).is_err());
+    let b = body(&legacy, V1_16_5);
+    let mut r = Reader::new(&b);
+    assert_eq!(r.position().unwrap(), BlockPos::new(1, 2, 3));
+    assert_eq!(r.varint().unwrap(), 1, "stone is state 1 in 1.16.5 too");
+    assert_eq!((r.varint().unwrap(), r.bool().unwrap()), (0, true));
+    assert!(r.is_empty());
+}
+
+#[test]
+fn item_slots_per_version() {
+    let stone = morecore_data::item_by_name("stone").unwrap();
+    let packet = SetContainerSlot {
+        window_id: 0,
+        state_id: 5,
+        slot: 36,
+        item: Some(ItemStack::new(stone, 3)),
+    };
+    for v in ProtocolVersion::ALL {
+        let wire = i32::from(morecore_data::remap::item(v, stone));
+        let b = body(&packet, v);
+        let mut r = Reader::new(&b);
+        if v == V1_16_5 {
+            assert_eq!(r.i8().unwrap(), 0);
+        } else {
+            assert_eq!((r.varint().unwrap(), r.varint().unwrap()), (0, 5), "{v}");
+        }
+        assert_eq!(r.i16().unwrap(), 36);
+        if v == V1_16_5 {
+            assert!(r.bool().unwrap());
+            assert_eq!(
+                (r.varint().unwrap(), r.i8().unwrap(), r.u8().unwrap()),
+                (wire, 3, 0)
+            );
+        } else {
+            let fields = [
+                r.varint().unwrap(),
+                r.varint().unwrap(),
+                r.varint().unwrap(),
+                r.varint().unwrap(),
+            ];
+            assert_eq!(fields, [3, wire, 0, 0], "{v}");
+        }
+        assert!(r.is_empty(), "{v}");
+
+        // An empty slot, and a slot with count 0, are written the same way.
+        let empty = body(&SetContainerSlot { item: None, ..packet }, v);
+        let zero = body(
+            &SetContainerSlot {
+                item: Some(ItemStack::new(stone, 0)),
+                ..packet
+            },
+            v,
+        );
+        assert_eq!(empty, zero, "{v}");
+        assert_eq!(*empty.last().unwrap(), 0, "{v}");
+    }
+}
+
+#[test]
+fn equipment_layout() {
+    let stone = morecore_data::item_by_name("stone").unwrap();
+    let p = SetEquipment {
+        entity_id: 9,
+        items: vec![
+            (EquipmentSlot::MainHand, Some(ItemStack::new(stone, 1))),
+            (EquipmentSlot::Head, None),
+        ],
+    };
+    for v in ProtocolVersion::ALL {
+        let b = body(&p, v);
+        let mut r = Reader::new(&b);
+        assert_eq!(r.varint().unwrap(), 9);
+        assert_eq!(r.u8().unwrap(), 0x80, "more entries follow");
+        if v == V1_16_5 {
+            assert!(r.bool().unwrap());
+            r.varint().unwrap();
+            assert_eq!((r.i8().unwrap(), r.u8().unwrap()), (1, 0));
+        } else {
+            assert_eq!(r.varint().unwrap(), 1);
+            r.varint().unwrap();
+            assert_eq!((r.varint().unwrap(), r.varint().unwrap()), (0, 0));
+        }
+        assert_eq!(r.u8().unwrap(), 5, "last entry: head");
+        assert_eq!(r.u8().unwrap(), 0, "empty");
+        assert!(r.is_empty(), "{v}");
+    }
+    let none = SetEquipment {
+        entity_id: 9,
+        items: Vec::new(),
+    };
+    assert!(
+        encode(&none, V1_21_11).is_err(),
+        "an empty equipment packet is malformed"
+    );
+}
+
+#[test]
+fn block_destroy_effect_uses_version_state_ids() {
+    let grass = morecore_data::BlockState::default_of("grass_block").unwrap();
+    let pos = BlockPos::new(-3, 70, 12);
+    for v in ProtocolVersion::ALL {
+        let b = body(&BlockDestroyEffect { pos, state: grass.0 }, v);
+        let mut r = Reader::new(&b);
+        assert_eq!(r.i32().unwrap(), 2001);
+        assert_eq!(r.position().unwrap(), pos);
+        let state = r.i32().unwrap();
+        assert_eq!(
+            state,
+            i32::from(morecore_data::remap::block_state(v, grass.0)),
+            "{v}"
+        );
+        assert!(!r.bool().unwrap());
+        assert!(r.is_empty());
+    }
+}
+
+#[test]
+fn decode_pick_item() {
+    let pos = BlockPos::new(4, -5, 6);
+    let mut b = Vec::new();
+    b.write_position(pos);
+    b.write_bool(true);
+    for v in [V1_21_4, V1_21_11] {
+        assert_eq!(
+            decode_c2s(v, PlayC2S::PickItemFromBlock, &b).unwrap(),
+            PlayPacket::PickItemFromBlock {
+                pos,
+                include_data: true
+            }
+        );
+    }
+    assert!(PlayC2S::PickItemFromBlock.id(V1_16_5).is_none());
+    assert_eq!(
+        decode_c2s(V1_16_5, PlayC2S::PickItem, &[12]).unwrap(),
+        PlayPacket::PickInventorySlot { slot: 12 }
+    );
+}
