@@ -82,6 +82,7 @@ pub struct ServerConfig {
     pub experimental_ground_items: bool,
     pub experimental_ground_drops: bool,
     pub experimental_plain_inventory: bool,
+    pub experimental_plain_crafting: bool,
     pub experimental_pickaxe_mining: bool,
     pub pregen_only: bool,
     pub autosave_interval_ticks: u64,
@@ -295,6 +296,9 @@ impl ServerConfig {
             experimental_ground_items: core.world.experimental_ground_items,
             // The test cursor is session-only and is not included in playerdata.
             experimental_plain_inventory: core.world.experimental_plain_inventory && !core.world.persistent,
+            experimental_plain_crafting: core.world.experimental_plain_crafting
+                && core.world.experimental_plain_inventory
+                && !core.world.persistent,
             // Ground entities do not survive restart yet.
             experimental_ground_drops: core.world.experimental_ground_drops
                 && core.world.experimental_ground_items
@@ -608,6 +612,20 @@ mod tests {
                 .unwrap()
                 .experimental_survival_mining
         );
+    }
+
+    #[test]
+    fn plain_crafting_requires_inventory_opt_in_and_volatile_world() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..8 {
+            core.world.experimental_plain_crafting = flags & 1 != 0;
+            core.world.experimental_plain_inventory = flags & 2 != 0;
+            core.world.persistent = flags & 4 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_plain_crafting, flags == 3);
+        }
     }
 
     #[test]

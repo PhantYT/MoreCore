@@ -359,7 +359,8 @@ fn parse_test_item<'a>(args: &[&'a str]) -> Option<(&'a str, i32)> {
         _ => return None,
     };
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
-    (TEST_ITEM_NAMES.contains(&name) && (1..=64).contains(&count)).then_some((name, count))
+    ((TEST_ITEM_NAMES.contains(&name) || name == "oak_log") && (1..=64).contains(&count))
+        .then_some((name, count))
 }
 
 fn parse_dimension<'a>(args: &[&'a str]) -> Option<(Dimension, Option<&'a str>)> {

@@ -1,6 +1,7 @@
 //! The player's inventory, in the slot numbers of its window (window 0): 0 crafting result,
 //! 1–4 crafting grid, 5–8 armour (head to feet), 9–35 main inventory, 36–44 hotbar, 45 off hand.
 
+mod craft_2x2;
 mod quick_move;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,6 +15,10 @@ pub const SLOTS: usize = 46;
 pub const HOTBAR_START: usize = 36;
 pub const OFFHAND: usize = 45;
 const MAIN_START: usize = 9;
+const CRAFT_RESULT: usize = 0;
+const CRAFT_START: usize = 1;
+const CRAFT_END: usize = 5;
+const CRAFT_INPUT_MASK: u64 = ((1 << CRAFT_END) - 1) & !((1 << CRAFT_START) - 1);
 const HEAD: usize = 5;
 
 // A stale token never becomes valid by restoring visible slot contents or by replacing
@@ -137,35 +142,52 @@ impl Clone for Inventory {
 
 impl Inventory {
     pub fn get(&self, slot: usize) -> Option<ItemStack> {
+        if slot == CRAFT_RESULT {
+            return self.craft_plan().map(|plan| plan.output);
+        }
         self.slots.get(slot).copied().flatten()
     }
 
     /// Sets a slot to what the client already shows (its creative inventory, predicted use).
     pub fn set_known(&mut self, slot: usize, item: Option<ItemStack>) {
+        if slot == CRAFT_RESULT {
+            return;
+        }
         if self.slot_reserved(slot) {
             self.sync_slot(slot);
             return;
         }
+        let update_result = (CRAFT_START..CRAFT_END).contains(&slot) && self.plain & CRAFT_INPUT_MASK != 0;
         if let Some(s) = self.slots.get_mut(slot) {
             *s = item.filter(|i| i.count > 0);
             self.revoke_slot_provenance(slot);
+            if update_result {
+                self.sync_slot(CRAFT_RESULT);
+            }
         }
     }
 
     /// Sets a slot and queues it for the client. A generic write cannot attest components
     /// and revokes an outstanding selected-slot token even if visible fields match.
     pub fn set(&mut self, slot: usize, item: Option<ItemStack>) {
+        if slot == CRAFT_RESULT {
+            return;
+        }
         if self.slot_reserved(slot) {
             self.sync_slot(slot);
             return;
         }
         let item = item.filter(|i| i.count > 0);
+        let update_result = (CRAFT_START..CRAFT_END).contains(&slot) && self.plain & CRAFT_INPUT_MASK != 0;
         if let Some(s) = self.slots.get_mut(slot) {
             if *s != item {
                 *s = item;
                 self.unsent |= 1 << slot;
             }
             self.revoke_slot_provenance(slot);
+            if update_result {
+                self.sync_slot(CRAFT_RESULT);
+            }
         }
     }
 
@@ -325,6 +347,9 @@ impl Inventory {
         debug_assert!(!self.slot_reserved(slot));
         self.set(slot, Some(stack));
         self.plain |= 1 << slot;
+        if (CRAFT_START..CRAFT_END).contains(&slot) {
+            self.sync_slot(CRAFT_RESULT);
+        }
         if slot == self.selected_slot() {
             self.refresh_selected_generation();
         }
@@ -419,21 +444,119 @@ impl Inventory {
         (current.item == item).then_some(current.count)
     }
 
+    /// Ingredients must all be server-attested; one opaque grid entry suppresses the preview.
+    fn crafting_grid(&self) -> Option<[Option<ItemStack>; 4]> {
+        let mut grid = [None; 4];
+        for (index, slot) in (CRAFT_START..CRAFT_END).enumerate() {
+            if self.slots[slot].is_some() {
+                grid[index] = Some(self.known_window_stack(slot)?.0);
+            }
+        }
+        Some(grid)
+    }
+
+    fn craft_plan(&self) -> Option<craft_2x2::CraftPlan> {
+        if self.plain & CRAFT_INPUT_MASK == 0 {
+            return None;
+        }
+        craft_2x2::plan(self.crafting_grid()?)
+    }
+
+    /// Session-only window 0 click. Slots 1–4 use the normal plain cursor rules. The
+    /// output is derived, never a stored item, and only an empty-cursor left click
+    /// can commit one recipe.
+    pub(super) fn click_plain_crafting(&mut self, slot: i16, whole_stack: bool) -> bool {
+        let Ok(slot) = usize::try_from(slot) else {
+            return false;
+        };
+        if slot == CRAFT_RESULT {
+            return whole_stack && self.take_crafting_result();
+        }
+        if !(CRAFT_START..OFFHAND).contains(&slot) {
+            return false;
+        }
+        self.click_plain(slot, whole_stack)
+    }
+
+    fn take_crafting_result(&mut self) -> bool {
+        if self.plain_cursor.is_some() {
+            return false;
+        }
+        let Some(plan) = self.craft_plan() else {
+            return false;
+        };
+        // Guarantee somewhere to return the unmatched result before consuming any inputs.
+        let Some(source) = search_order().find(|&slot| self.get(slot).is_none()) else {
+            return false;
+        };
+
+        for (slot, remaining) in (CRAFT_START..CRAFT_END).zip(plan.remaining) {
+            if self.get(slot) == remaining {
+                continue;
+            }
+            if let Some(stack) = remaining {
+                self.set_plain(slot, stack);
+            } else {
+                self.set(slot, None);
+            }
+        }
+        self.plain_cursor = Some(PlainCursor {
+            stack: plan.output,
+            source,
+        });
+        true
+    }
+
+    /// Close/transition only after every cursor/grid stack fits into the ordinary inventory.
+    /// The disposable projection may split across attested matching stacks and empty slots.
+    /// If either the cursor or any ingredient cannot be returned, publish no changes.
+    pub(super) fn close_plain_crafting(&mut self) -> bool {
+        let Some(grid) = self.crafting_grid() else {
+            return false;
+        };
+        if grid.iter().all(Option::is_none) {
+            if self.plain_cursor.is_none() {
+                return true;
+            }
+            if self
+                .plain_cursor
+                .is_some_and(|cursor| (MAIN_START..OFFHAND).contains(&cursor.source))
+                && self.close_plain_cursor()
+            {
+                return true;
+            }
+        }
+
+        let mut projected = self.clone();
+        if let Some(cursor) = projected.plain_cursor.take() {
+            if projected.insert_plain(cursor.stack).is_some() {
+                return false;
+            }
+        }
+        for (slot, item) in (CRAFT_START..CRAFT_END).zip(grid) {
+            if let Some(stack) = item {
+                if projected.insert_plain(stack).is_some() {
+                    return false;
+                }
+                projected.set(slot, None);
+            }
+        }
+        *self = projected;
+        true
+    }
+
     /// Session-only, authoritative window 0 left click: take all, or place as many as
     /// fit in an empty/matching ordinary slot, with no unlike swap or client slot diff.
     pub(super) fn click_plain_left(&mut self, slot: i16) -> bool {
-        self.click_plain(slot, true)
+        Self::window_click_slot(slot).is_some_and(|slot| self.click_plain(slot, true))
     }
 
     /// Session-only right click: take the larger half, or place exactly one.
     pub(super) fn click_plain_right(&mut self, slot: i16) -> bool {
-        self.click_plain(slot, false)
+        Self::window_click_slot(slot).is_some_and(|slot| self.click_plain(slot, false))
     }
 
-    fn click_plain(&mut self, slot: i16, whole_stack: bool) -> bool {
-        let Some(slot) = Self::window_click_slot(slot) else {
-            return false;
-        };
+    fn click_plain(&mut self, slot: usize, whole_stack: bool) -> bool {
         if let Some(cursor) = self.plain_cursor {
             let Some(limit) = Self::window_stack_limit(cursor.stack) else {
                 return false;
@@ -1306,6 +1429,119 @@ mod tests {
             inv.take_changes().unwrap().slots,
             vec![(MAIN_START as i16, Some(held))]
         );
+    }
+
+    #[test]
+    fn crafting_preview_is_derived_and_taking_consumes_exactly_one_recipe() {
+        let mut inv = Inventory::default();
+        inv.set(CRAFT_RESULT, Some(named("diamond", 1)));
+        inv.set_known(CRAFT_RESULT, Some(named("stone", 1)));
+        assert_eq!(inv.get(CRAFT_RESULT), None);
+        assert!(inv.take_changes().is_none());
+
+        assert!(inv.insert_plain(named("oak_log", 2)).is_none());
+        assert!(inv.click_plain_crafting(HOTBAR_START as i16, false));
+        assert_eq!(inv.main_hand(), Some(named("oak_log", 1)));
+        assert_eq!(inv.cursor(), Some(named("oak_log", 1)));
+        assert!(inv.click_plain_crafting(CRAFT_START as i16, false));
+        assert_eq!(inv.get(CRAFT_START), Some(named("oak_log", 1)));
+        assert_eq!(inv.get(CRAFT_RESULT), Some(named("oak_planks", 4)));
+        assert_eq!(inv.slots[CRAFT_RESULT], None);
+        assert!(
+            inv.take_changes()
+                .unwrap()
+                .slots
+                .iter()
+                .any(|&(slot, item)| { slot == CRAFT_RESULT as i16 && item == Some(named("oak_planks", 4)) })
+        );
+
+        assert!(!inv.click_plain_shift(CRAFT_RESULT as i16));
+        assert!(!inv.click_plain_shift(CRAFT_START as i16));
+        assert!(!inv.click_plain_crafting(CRAFT_RESULT as i16, false));
+        assert_eq!(inv.get(CRAFT_START), Some(named("oak_log", 1)));
+        assert!(inv.take_changes().is_none());
+
+        assert!(inv.click_plain_crafting(CRAFT_RESULT as i16, true));
+        assert_eq!(inv.get(CRAFT_START), None);
+        assert_eq!(inv.get(CRAFT_RESULT), None);
+        assert_eq!(inv.cursor(), Some(named("oak_planks", 4)));
+        assert!(!inv.click_plain_crafting(CRAFT_RESULT as i16, true));
+        assert_eq!(inv.main_hand(), Some(named("oak_log", 1)));
+        assert_eq!(inv.take_changes().unwrap().slots, vec![(0, None), (1, None)]);
+        assert!(inv.close_plain_crafting());
+        assert_eq!(inv.cursor(), None);
+        assert_eq!(inv.get(HOTBAR_START + 1), Some(named("oak_planks", 4)));
+    }
+
+    #[test]
+    fn crafting_requires_empty_return_slot_and_failed_close_preserves_original_transaction() {
+        let mut inv = Inventory::default();
+        inv.set_plain(CRAFT_START, named("birch_log", 2));
+        for slot in search_order() {
+            inv.set_known(slot, Some(named("dirt", 64)));
+        }
+        inv.take_changes().unwrap();
+        let state = inv.state_id();
+
+        assert!(!inv.click_plain_crafting(CRAFT_RESULT as i16, true));
+        assert_eq!(inv.get(CRAFT_START), Some(named("birch_log", 2)));
+        assert_eq!(inv.get(CRAFT_RESULT), Some(named("birch_planks", 4)));
+        assert_eq!(inv.cursor(), None);
+        assert_eq!(inv.state_id(), state);
+        assert!(inv.take_changes().is_none());
+
+        let reserved = HOTBAR_START + 1;
+        inv.set_known(reserved, None);
+        assert!(inv.click_plain_crafting(CRAFT_RESULT as i16, true));
+        assert_eq!(inv.get(CRAFT_START), Some(named("birch_log", 1)));
+        assert_eq!(inv.get(CRAFT_RESULT), Some(named("birch_planks", 4)));
+        assert_eq!(inv.cursor(), Some(named("birch_planks", 4)));
+        assert_eq!(inv.insert_plain(named("stone", 1)), Some(named("stone", 1)));
+        let dirty = inv.unsent;
+
+        // Only the reserved slot is empty; it fits output but not both items.
+        assert!(!inv.close_plain_crafting());
+        assert_eq!(inv.get(reserved), None);
+        assert_eq!(inv.get(CRAFT_START), Some(named("birch_log", 1)));
+        assert_eq!(inv.cursor(), Some(named("birch_planks", 4)));
+        assert_eq!(inv.unsent, dirty);
+        assert_eq!(inv.state_id(), state);
+
+        inv.set_known(MAIN_START, None);
+        assert!(inv.close_plain_crafting());
+        assert_eq!(inv.get(reserved), Some(named("birch_planks", 4)));
+        assert_eq!(inv.get(MAIN_START), Some(named("birch_log", 1)));
+        assert_eq!(inv.get(CRAFT_START), None);
+        assert_eq!(inv.get(CRAFT_RESULT), None);
+        assert_eq!(inv.cursor(), None);
+    }
+
+    #[test]
+    fn closing_crafting_returns_items_held_from_grid_and_rejects_opaque_ingredients() {
+        let mut inv = Inventory::default();
+        inv.set_plain(CRAFT_START, named("oak_planks", 6));
+        inv.set_plain(CRAFT_START + 2, named("birch_planks", 2));
+        assert_eq!(inv.get(CRAFT_RESULT), Some(named("stick", 4)));
+        assert!(inv.click_plain_crafting(CRAFT_START as i16, false));
+        assert_eq!(inv.cursor(), Some(named("oak_planks", 3)));
+        assert_eq!(inv.get(CRAFT_START), Some(named("oak_planks", 3)));
+
+        inv.set_known(CRAFT_START + 2, Some(named("birch_planks", 2)));
+        assert_eq!(inv.get(CRAFT_RESULT), None);
+        inv.take_changes().unwrap();
+        assert!(!inv.click_plain_crafting(CRAFT_RESULT as i16, true));
+        assert!(!inv.close_plain_crafting());
+        assert_eq!(inv.get(CRAFT_START + 2), Some(named("birch_planks", 2)));
+        assert_eq!(inv.cursor(), Some(named("oak_planks", 3)));
+        assert!(inv.take_changes().is_none());
+
+        inv.set_plain(CRAFT_START + 2, named("birch_planks", 2));
+        assert!(inv.close_plain_crafting());
+        assert_eq!(inv.get(CRAFT_START), None);
+        assert_eq!(inv.get(CRAFT_START + 2), None);
+        assert_eq!(inv.cursor(), None);
+        assert_eq!(inv.get(HOTBAR_START), Some(named("oak_planks", 6)));
+        assert_eq!(inv.get(HOTBAR_START + 1), Some(named("birch_planks", 2)));
     }
 
     #[test]

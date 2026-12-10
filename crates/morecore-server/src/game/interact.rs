@@ -922,6 +922,7 @@ impl Region {
         &mut self,
         i: usize,
         click: morecore_protocol::packets::play::ContainerClick,
+        crafting: bool,
     ) {
         use morecore_protocol::packets::play::ContainerAck;
 
@@ -942,6 +943,9 @@ impl Region {
             && matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
             && click.state_id.is_none_or(|id| id == p.inventory.state_id())
             && match (click.mode, click.button) {
+                (0, 0 | 1) if crafting && (0..5).contains(&click.slot) => {
+                    p.inventory.click_plain_crafting(click.slot, click.button == 0)
+                }
                 (0, 0) => p.inventory.click_plain_left(click.slot),
                 (0, 1) => p.inventory.click_plain_right(click.slot),
                 (1, 0 | 1) => p.inventory.click_plain_shift(click.slot),
@@ -963,14 +967,18 @@ impl Region {
         Self::send_plain_inventory_snapshot(p);
     }
 
-    pub(super) fn handle_plain_inventory_close(&mut self, i: usize) {
+    pub(super) fn handle_plain_inventory_close(&mut self, i: usize, crafting: bool) {
         let p = &mut self.players[i];
-        p.inventory.close_plain_cursor();
+        if crafting {
+            p.inventory.close_plain_crafting();
+        } else {
+            p.inventory.close_plain_cursor();
+        }
         p.rejected_inventory_action = None;
         Self::send_plain_inventory_snapshot(p);
     }
 
-    fn send_plain_inventory_snapshot(p: &mut super::player::Player) {
+    pub(super) fn send_plain_inventory_snapshot(p: &mut super::player::Player) {
         use morecore_protocol::packets::play::{SetContainerContent, SetContainerSlot};
         // The full snapshot subsumes every pending incremental slot update.
         let _ = p.inventory.take_changes();

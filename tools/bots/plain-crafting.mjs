@@ -1,0 +1,307 @@
+// Exercise opt-in plain 2×2 crafting with real protocol clients on private loopback fixtures.
+// Run: MC_PLAIN_CRAFTING_BINARY=/path/to/morecore node tools/bots/plain-crafting.mjs
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import mineflayer from 'mineflayer'
+import { Vec3 } from 'vec3'
+import { versions } from './local-client.mjs'
+
+const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-crafting-'))
+const binary = process.env.MC_PLAIN_CRAFTING_BINARY
+  ? resolve(process.env.MC_PLAIN_CRAFTING_BINARY)
+  : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const servers = []
+const clients = new Set()
+const profiles = versions.map((version, index) => ({ version, index, name: `PlainCraft${index}`, level: 3 }))
+function uuid (name) {
+  const b = createHash('md5').update(`OfflinePlayer:${name}`).digest()
+  b[6] = (b[6] & 15) | 48
+  b[8] = (b[8] & 63) | 128
+  const h = b.toString('hex')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
+async function until (ready, message, fail = () => undefined, timeout = 15_000) {
+  const end = performance.now() + timeout
+  for (;;) {
+    const error = fail()
+    if (error) throw error
+    if (await ready()) return
+    if (performance.now() > end) throw new Error(message)
+    await sleep(20)
+  }
+}
+
+async function launch (label, experimental) {
+  const cwd = join(root, label)
+  await mkdir(cwd)
+  await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
+  await writeFile(join(cwd, 'server.properties'), [
+    'online-mode=false', 'server-ip=127.0.0.1', 'server-port=0', 'view-distance=2',
+    'gamemode=survival', 'spawn-protection=0', ''
+  ].join('\n'))
+  await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
+    name, uuid: uuid(name), level, bypassesPlayerLimit: false
+  }))))
+  // Keep the crafting key absent in the control fixture, but enable the test-item source.
+  await writeFile(join(cwd, 'morecore.toml'),
+    '[world]\nexperimental-ground-items = true\nexperimental-plain-inventory = true\n' +
+    (experimental ? 'experimental-plain-crafting = true\n' : ''))
+  const proc = spawn(binary, [], {
+    cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
+  })
+  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined }
+  servers.push(server)
+  server.closed = new Promise(resolve => {
+    proc.once('close', (code, signal) => {
+      server.done = true
+      resolve({ code, signal })
+    })
+  })
+  proc.once('error', error => { server.error = error })
+  proc.stdin.on('error', error => { server.error ??= error })
+  for (const stream of [proc.stdout, proc.stderr]) {
+    createInterface({ input: stream }).on('line', line => {
+      server.lines.push(line)
+      if (server.lines.length > 100) server.lines.shift()
+      const port = line.match(/127\.0\.0\.1:(\d+)/)
+      if (/server on|Listening on/i.test(line) && port) server.port = Number(port[1])
+      if (line.includes('Done (')) server.ready = true
+    })
+  }
+  await until(() => server.port && server.ready, `${label}: fixture did not bind`, () => problem(server))
+  return server
+}
+
+async function stop (server, graceful) {
+  if (!server.done && !server.error) {
+    if (graceful) server.proc.stdin.end('stop\n')
+    else server.proc.kill()
+  }
+  const timer = setTimeout(() => server.proc.kill('SIGKILL'), 10_000)
+  try {
+    const result = await server.closed
+    if (graceful) assert.deepEqual(result, { code: 0, signal: null })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function problem (server, state) {
+  return state?.error ?? server.error ?? (server.done ? new Error('Plain-crafting fixture unexpectedly stopped') : undefined)
+}
+
+function enter (server, profile) {
+  const { name, version } = profile
+  const state = { name, version, legacy: version === '1.16.5', positions: 0, drops: [], removals: [], packets: [], action: 0 }
+  const bot = state.bot = mineflayer.createBot({
+    host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
+    logErrors: false, hideErrors: true, physicsEnabled: false
+  })
+  clients.add(bot)
+  bot.once('end', reason => {
+    clients.delete(bot)
+    state.error ??= new Error(`${name} ${reason ?? 'disconnected'}`)
+  })
+  bot.on('error', error => { state.error = error })
+  bot.on('kicked', reason => { state.error = new Error(`Kicked ${name}: ${JSON.stringify(reason)}`) })
+  bot._client.on('position', p => {
+    state.positions++
+    state.position = [p.x, p.y, p.z]
+  })
+  bot._client.on('spawn_entity', p => {
+    if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
+  })
+  bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
+  state.slots = Array(46).fill(null)
+  state.cursor = null
+  for (const name of ['set_slot', 'window_items', 'transaction', 'set_cursor_item']) {
+    const observe = p => {
+      if (p.windowId === 0 && p.stateId !== undefined) state.stateId = p.stateId
+      if (name === 'window_items' && p.windowId === 0) {
+        state.slots = [...p.items]
+        if (!state.legacy) state.cursor = p.carriedItem
+      } else if (name === 'set_slot') {
+        if (p.windowId === 0 || p.windowId === -2) state.slots[p.slot] = p.item
+        if (p.windowId === -1 && p.slot === -1) state.cursor = p.item
+      } else if (name === 'set_cursor_item') {
+        state.cursor = p.contents
+      }
+      state.packets.push({ name, ...p })
+    }
+    if (name === 'transaction') state.observeTransaction = observe
+    bot._client.on(name, observe)
+  }
+  return state
+}
+
+function positionPacket (state, at) {
+  const [x, y, z] = at
+  state.bot.entity.position.set(x, y, z)
+  state.bot.entity.onGround = true
+  const flags = state.legacy ? { onGround: true } : {
+    flags: { onGround: true, hasHorizontalCollision: false }
+  }
+  state.bot._client.write('position', { x, y, z, ...flags })
+}
+
+async function teleport (server, state, at) {
+  const fail = () => problem(server, state)
+  const [x, y, z] = at
+  await until(() => state.bot.entity && state.positions, state.name + ': initial spawn not observed', fail)
+  const previous = state.positions
+  state.bot.chat('/tp ' + at.join(' '))
+  await until(() => state.positions > previous && at.every((n, i) => n === state.position[i]),
+    state.name + ': fixture teleport not observed', fail)
+  await until(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === 'grass_block',
+    state.name + ': fixture terrain not loaded', fail)
+  positionPacket(state, at)
+  await sleep(130)
+}
+
+function count (item) { return item?.itemCount ?? 0 }
+
+function click (state, slot, { mouseButton = 0, mode = 0, stateId = state.stateId, forged = false } = {}) {
+  const { legacy, bot, version } = state
+  const stone = bot.registry.itemsByName.stone.id
+  const base = { windowId: 0, slot, mouseButton, mode }
+  const action = ++state.action
+  if (legacy) {
+    const item = forged ? { present: true, itemId: stone, itemCount: 63, nbtData: undefined } : { present: false }
+    bot._client.write('window_click', { ...base, action, item })
+  } else {
+    const cursorItem = version === '1.21.4'
+      ? (forged ? { itemId: stone, itemCount: 63, addedComponentCount: 0, removedComponentCount: 0, components: [], removeComponents: [] } : { itemCount: 0 })
+      : (forged ? { itemId: stone, itemCount: 63, components: [], removeComponents: [] } : undefined)
+    bot._client.write('window_click', {
+      ...base, stateId, changedSlots: forged ? [{ location: 44, item: cursorItem }] : [], cursorItem
+    })
+  }
+  return action
+}
+
+async function check (server, state, index, enabled) {
+  const x = 5.5 + index * 160
+  const fail = () => problem(server, state)
+  const wait = (ready, message) => until(ready, state.version + ': ' + message, fail)
+  await teleport(server, state, [x, 4, 5.5])
+  if (state.legacy) {
+    // Mineflayer joins before installing its transaction listener. Keep only the
+    // raw observer: this fixture acknowledges rejected transactions itself.
+    state.bot._client.removeAllListeners('transaction')
+    state.bot._client.on('transaction', state.observeTransaction)
+  }
+  const receive = async (item, number) => {
+    state.bot.chat(`/morecore test-item ${item} ${number}`)
+    await wait(() => state.drops.length === 1, 'source material not spawned')
+    positionPacket(state, [x + 2, 4, 5.5])
+    await wait(() => count(state.slots[36]) === number && state.removals.includes(state.drops[0].entityId),
+      'could not collect server-created material')
+  }
+  const typeNames = new Map(Object.entries(state.bot.registry.itemsByName)
+    .map(([name, item]) => [item.id, name]))
+  const itemName = item => count(item) ? `${typeNames.get(item.itemId)}:${count(item)}` : null
+  const liveState = () => Object.fromEntries([...state.slots.map((item, slot) => [slot, itemName(item)]),
+    ['cursor', itemName(state.cursor)]].filter(([, stack]) => stack))
+  const perform = async (slot, options, accepted, expected, message) => {
+    const before = state.packets.length
+    const action = click(state, slot, options)
+    if (state.legacy) {
+      const ack = () => state.packets.slice(before).find(p => p.name === 'transaction' && p.action === action)
+      await wait(ack, 'missing legacy transaction ACK: ' + message)
+      assert.equal(ack().accepted, accepted, message)
+      if (!accepted) state.bot._client.write('transaction', { windowId: 0, action, accepted: true })
+    }
+    await wait(() => state.packets.slice(before).some(p => p.name === 'window_items'),
+      'no authoritative inventory update: ' + message)
+    await wait(() => JSON.stringify(liveState()) === JSON.stringify(expected),
+      `${message}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(liveState())}`)
+    assert.deepEqual(liveState(), expected, message)
+  }
+
+  if (!enabled) {
+    await receive('stone', 1)
+    await perform(36, {}, true, { cursor: 'stone:1' }, 'plain cursor opt-in still works')
+    await perform(1, { forged: true }, false, { cursor: 'stone:1' }, 'crafting slot disabled by default')
+    console.log(`PASS ${state.version}: no crafting grid without separate opt-in.`)
+    return
+  }
+
+  await receive('oak_log', 2)
+  await perform(36, { mouseButton: 1 }, true, { 36: 'oak_log:1', cursor: 'oak_log:1' }, 'take single log')
+  const oldState = state.stateId
+  await perform(1, {}, true, { 0: 'oak_planks:4', 1: 'oak_log:1', 36: 'oak_log:1' }, 'first log previews four planks')
+  const previewState = state.stateId
+  if (!state.legacy) {
+    assert.notEqual(previewState, oldState, 'ingredient placement did not advance stateId')
+    await perform(0, { stateId: oldState, forged: true }, false,
+      { 0: 'oak_planks:4', 1: 'oak_log:1', 36: 'oak_log:1' }, 'stale state cannot take an otherwise valid preview')
+  }
+  await perform(0, { mode: 1 }, false, { 0: 'oak_planks:4', 1: 'oak_log:1', 36: 'oak_log:1' },
+    'shift preview take fails safely')
+  await perform(0, { forged: true }, true, { 36: 'oak_log:1', cursor: 'oak_planks:4' }, 'take exactly one craft, ignore forged result')
+  await perform(0, state.legacy ? {} : { stateId: previewState, forged: true }, false,
+    { 36: 'oak_log:1', cursor: 'oak_planks:4' }, 'replayed take cannot duplicate the first craft')
+  await perform(1, { mouseButton: 1 }, true, { 1: 'oak_planks:1', 36: 'oak_log:1', cursor: 'oak_planks:3' }, 'put one plank in grid')
+  await perform(2, { mouseButton: 1 }, true, { 1: 'oak_planks:1', 2: 'oak_planks:1', 36: 'oak_log:1', cursor: 'oak_planks:2' }, 'horizontal planks have no recipe')
+  await perform(37, {}, true, { 1: 'oak_planks:1', 2: 'oak_planks:1', 36: 'oak_log:1', 37: 'oak_planks:2' }, 'place spare planks')
+  await perform(2, {}, true, { 1: 'oak_planks:1', 36: 'oak_log:1', 37: 'oak_planks:2', cursor: 'oak_planks:1' }, 'move horizontal ingredient')
+  await perform(3, {}, true, { 0: 'stick:4', 1: 'oak_planks:1', 3: 'oak_planks:1', 36: 'oak_log:1', 37: 'oak_planks:2' }, 'vertical planks preview four sticks')
+  await perform(37, {}, true, { 0: 'stick:4', 1: 'oak_planks:1', 3: 'oak_planks:1', 36: 'oak_log:1', cursor: 'oak_planks:2' }, 'occupy cursor with spare planks')
+  await perform(0, {}, false, { 0: 'stick:4', 1: 'oak_planks:1', 3: 'oak_planks:1', 36: 'oak_log:1', cursor: 'oak_planks:2' }, 'occupied cursor cannot take a preview')
+  await perform(37, {}, true, { 0: 'stick:4', 1: 'oak_planks:1', 3: 'oak_planks:1', 36: 'oak_log:1', 37: 'oak_planks:2' }, 'empty the cursor without altering ingredients')
+  await perform(0, {}, true, { 36: 'oak_log:1', 37: 'oak_planks:2', cursor: 'stick:4' }, 'collect four sticks')
+  await perform(9, {}, true, { 9: 'stick:4', 36: 'oak_log:1', 37: 'oak_planks:2' }, 'store stick output')
+  await perform(36, {}, true, { 9: 'stick:4', 37: 'oak_planks:2', cursor: 'oak_log:1' }, 'take second log')
+  await perform(4, {}, true, { 0: 'oak_planks:4', 4: 'oak_log:1', 9: 'stick:4', 37: 'oak_planks:2' }, 'one-log recipe also works in grid corner')
+  await perform(0, {}, true, { 9: 'stick:4', 37: 'oak_planks:2', cursor: 'oak_planks:4' }, 'craft planks for table')
+  for (let slot = 1; slot <= 4; slot++) {
+    const expected = Object.fromEntries(Array.from({ length: slot }, (_, i) => [i + 1, 'oak_planks:1']))
+    expected[9] = 'stick:4'
+    expected[37] = 'oak_planks:2'
+    if (slot < 4) {
+      // Slots 1+3 already produce sticks only while the grid contains those two
+      // and nothing else; this loop fills 1, 2, 3, 4, so no interim recipe.
+      expected.cursor = `oak_planks:${4 - slot}`
+    } else expected[0] = 'crafting_table:1'
+    await perform(slot, { mouseButton: 1 }, true, expected, `table recipe ingredient ${slot}`)
+  }
+  await perform(0, {}, true, { 9: 'stick:4', 37: 'oak_planks:2', cursor: 'crafting_table:1' }, 'craft exactly one table')
+  await perform(10, {}, true, { 9: 'stick:4', 10: 'crafting_table:1', 37: 'oak_planks:2' }, 'store table output')
+  await perform(37, {}, true, { 9: 'stick:4', 10: 'crafting_table:1', cursor: 'oak_planks:2' }, 'prepare grid return')
+  await perform(4, { mouseButton: 1 }, true, { 4: 'oak_planks:1', 9: 'stick:4', 10: 'crafting_table:1', cursor: 'oak_planks:1' }, 'leave one plank on cursor and one in grid')
+  const before = state.packets.length
+  state.bot._client.write('close_window', { windowId: 0 })
+  const returned = () => Object.values(liveState()).filter(stack => stack === 'oak_planks:2').length === 1 ||
+    Object.values(liveState()).filter(stack => stack === 'oak_planks:1').length === 2
+  await wait(() => state.packets.length > before && !state.cursor?.itemCount &&
+    [0, 1, 2, 3, 4].every(slot => !count(state.slots[slot])) && returned(),
+  'grid/cursor were not fully returned on close')
+  assert.equal(itemName(state.slots[9]), 'stick:4')
+  assert.equal(itemName(state.slots[10]), 'crafting_table:1')
+  assert.equal(Object.keys(liveState()).length, Object.values(liveState()).includes('oak_planks:2') ? 3 : 4)
+  assert.equal(state.drops.length, 1, 'crafting close dropped an item or created a duplicate')
+  console.log(`PASS ${state.version}: planks, sticks and table, exact consumption, stale/forged rejection, grid and cursor restitution.`)
+}
+
+try {
+  for (const enabled of [false, true]) {
+    const server = await launch(enabled ? 'opt-in' : 'default-off', enabled)
+    await Promise.all(profiles.map((profile, index) => check(server, enter(server, profile), index, enabled)))
+    await stop(server, true)
+  }
+} catch (error) {
+  for (const server of servers) console.error(server.lines.slice(-18).join('\n'))
+  throw error
+} finally {
+  for (const bot of clients) if (!bot._client.ended) bot.quit()
+  await Promise.all(servers.filter(server => !server.done).map(server => stop(server, false)))
+  await rm(root, { recursive: true, force: true })
+}

@@ -691,8 +691,12 @@ impl Game {
         if !self.config.experimental_ground_items {
             return Err("Experimental ground items are disabled.".to_owned());
         }
-        if !commands::TEST_ITEM_NAMES.contains(&name) || !(1..=64).contains(&count) {
-            return Err("Only plain stone-family fixture stacks of 1–64 items are supported.".to_owned());
+        let allowed = commands::TEST_ITEM_NAMES.contains(&name)
+            || (name == "oak_log" && self.config.experimental_plain_crafting);
+        if !allowed || !(1..=64).contains(&count) {
+            return Err(
+                "Only stone-family fixtures, or oak logs with crafting enabled, are supported.".to_owned(),
+            );
         }
         let item = morecore_data::item_by_name(name).ok_or("Unknown fixture item")?;
         let &(dim, region) = self.index.get(&player).ok_or("Player is no longer online")?;
@@ -2053,6 +2057,10 @@ impl Game {
                 record.checkpoint_at = self.tick.saturating_add(1);
                 self.autosave.schedule(record.checkpoint_at, id);
             }
+        }
+        if self.config.experimental_plain_crafting && !region.players[index].inventory.close_plain_crafting()
+        {
+            return Err("Make room in your inventory to take the crafting ingredients first.".to_owned());
         }
         let source_entities: Vec<_> = region
             .players

@@ -507,12 +507,12 @@ impl Region {
             }
             PlayPacket::ContainerClick(click) => {
                 if ctx.config.experimental_plain_inventory {
-                    self.handle_plain_inventory_click(i, click);
+                    self.handle_plain_inventory_click(i, click, ctx.config.experimental_plain_crafting);
                 }
             }
             PlayPacket::ContainerClose { window } => {
                 if ctx.config.experimental_plain_inventory && window == 0 {
-                    self.handle_plain_inventory_close(i);
+                    self.handle_plain_inventory_close(i, ctx.config.experimental_plain_crafting);
                 }
             }
             PlayPacket::ContainerAck(ack) => {
@@ -545,7 +545,9 @@ impl Region {
                 self.ack_block_changes(i, sequence);
             }
             PlayPacket::SetCreativeSlot { slot, item } => {
-                if !ctx.config.persistent_world || slot >= 5 {
+                if ctx.config.experimental_plain_crafting && (0..5).contains(&slot) {
+                    Self::send_plain_inventory_snapshot(&mut self.players[i]);
+                } else if !ctx.config.persistent_world || slot >= 5 {
                     self.handle_set_creative_slot(i, slot, item);
                 }
             }
