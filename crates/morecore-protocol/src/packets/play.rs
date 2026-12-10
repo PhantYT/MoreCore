@@ -1399,12 +1399,14 @@ impl Clientbound for StopSound<'_> {
     }
 }
 
-/// A positional command sound at normal volume and pitch, with the vanilla variable-range holder.
+/// A positional command sound with the vanilla variable-range holder.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CommandSound<'a> {
     pub category: SoundCategory,
     pub sound: &'a Identifier,
     pub pos: [f64; 3],
+    pub volume: f32,
+    pub pitch: f32,
     pub seed: i64,
 }
 
@@ -1438,8 +1440,8 @@ impl Clientbound for CommandSound<'_> {
         for coord in coords {
             out.write_i32(coord as i32);
         }
-        out.write_f32(1.0); // volume
-        out.write_f32(1.0); // pitch
+        out.write_f32(self.volume);
+        out.write_f32(self.pitch);
         if v != V1_16_5 {
             out.write_i64(self.seed);
         }

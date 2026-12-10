@@ -3047,6 +3047,137 @@ mod tests {
     }
 
     #[test]
+    fn falling_block_respects_world_slots_when_target_region_has_room() {
+        use crate::config::{core::CoreFile, properties::Properties};
+        use crate::net::{access::AccessControl, status::StatusStatic};
+        use morecore_data::{BlockState, item_by_name};
+        use morecore_protocol::packets::play::ItemStack;
+        use morecore_world::gravity::GravityIntent;
+
+        let mut properties = Properties::default();
+        properties.fill_defaults();
+        let dir = std::env::temp_dir().join(format!("morecore-gravity-cap-{:032x}", rand::random::<u128>()));
+        let mut config = ServerConfig::from_parts(&dir, &properties, &CoreFile::default()).unwrap();
+        config.online_mode = false;
+        config.gravity_integration = true;
+        config.single_region = false;
+        let config = Arc::new(config);
+        let (events_tx, events_rx) = crossbeam_channel::unbounded();
+        let access = AccessControl::start(&dir, false, events_tx.clone()).unwrap();
+        let net = NetShared::new(
+            config.clone(),
+            events_tx,
+            StatusStatic {
+                motd: Text::literal("test"),
+                max_players: 0,
+                hide_online_players: true,
+                favicon: None,
+            },
+            access,
+        )
+        .unwrap();
+        let (shutdown, _) = watch::channel(false);
+        let mut game = Game::new(config, Arc::new(net), events_rx, shutdown, &dir).unwrap();
+        let dimension = Dimension::Overworld;
+        let source = BlockPos::new(8, 6, 8);
+        let sand = BlockState::parse("sand").unwrap();
+        let east_sections = [3, 6, 9, 12].map(|x| SectionPos::new(x, 0));
+        let (target, owners) = {
+            let world = game.worlds[dimension as usize].as_mut().unwrap();
+            let target = world.regions.create();
+            world
+                .regions
+                .get_mut(target)
+                .unwrap()
+                .sections
+                .add_ref(SectionPos::of(source.chunk()));
+            let owners = east_sections.map(|section| {
+                let owner = world.regions.create();
+                world.regions.get_mut(owner).unwrap().sections.add_ref(section);
+                owner
+            });
+            world.regions.resolve(game.tick);
+            assert_eq!(world.regions.len(), 5);
+            let ctx = Shared {
+                config: &game.config,
+                world: &world.info,
+                tick: game.tick,
+                encoder: game.encoder,
+                has_ops: false,
+                ground_drop_id: None,
+            };
+            assert!(
+                world
+                    .regions
+                    .get_mut(target)
+                    .unwrap()
+                    .set_block(source, sand, &ctx)
+                    .is_some()
+            );
+            (target, owners)
+        };
+        let stack = ItemStack::new(item_by_name("stone").unwrap(), 1);
+        for (section, owner) in east_sections.into_iter().zip(owners) {
+            for _ in 0..region::GROUND_ITEM_ADMISSION {
+                let id = game.allocate_entity_id().unwrap();
+                let world = game.worlds[dimension as usize].as_mut().unwrap();
+                let x = f64::from(section.x << (regions::SECTION_SHIFT + 4)) + 8.5;
+                let item = ground_item::GroundItem::new(
+                    id,
+                    id as u128 + 1,
+                    [x, 65.125, 8.5],
+                    stack,
+                    game.tick,
+                    world.info.min_y(),
+                    world.info.max_y(),
+                )
+                .unwrap();
+                world.regions.get_mut(owner).unwrap().add_ground_item(item);
+            }
+        }
+        let snapshot = |game: &Game| {
+            let world = game.worlds[dimension as usize].as_ref().unwrap();
+            let region = world.regions.get(target).unwrap();
+            (
+                world
+                    .regions
+                    .iter()
+                    .map(|(_, r)| r.drop_slot_count())
+                    .sum::<usize>(),
+                region.drop_slot_count(),
+                region.chunks.loaded_terrain_block(source),
+            )
+        };
+        assert_eq!(snapshot(&game), (128, 0, Some(sand)));
+        let before = game.next_entity_id;
+        let intent = GravityIntent {
+            source,
+            expected: sand,
+            due: game.tick,
+        };
+        assert!(!game.begin_falling_block(dimension, intent));
+        assert_eq!(game.next_entity_id, before);
+        assert_eq!(snapshot(&game), (128, 0, Some(sand)));
+        {
+            let world = game.worlds[dimension as usize].as_mut().unwrap();
+            world.regions.get_mut(owners[0]).unwrap().remove_ground_item(0);
+        }
+        assert_eq!(snapshot(&game), (127, 0, Some(sand)));
+        assert!(game.begin_falling_block(dimension, intent));
+        assert_eq!(game.next_entity_id, before + 1);
+        assert_eq!(snapshot(&game), (128, 1, Some(BlockState::AIR)));
+        // A replay of the consumed intent cannot duplicate the block even
+        // after another slot opens (so the world limit cannot mask it).
+        {
+            let world = game.worlds[dimension as usize].as_mut().unwrap();
+            world.regions.get_mut(owners[0]).unwrap().remove_ground_item(0);
+        }
+        assert!(!game.begin_falling_block(dimension, intent));
+        assert_eq!(game.next_entity_id, before + 1);
+        assert_eq!(snapshot(&game), (127, 1, Some(BlockState::AIR)));
+    }
+
+    #[test]
     fn manual_save_all_requires_every_worker_acknowledgement() {
         let mut checkpoint = ManualCheckpoint {
             requester: commands::Source::Console,

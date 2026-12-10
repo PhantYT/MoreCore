@@ -26,6 +26,10 @@ pub enum Parser {
         min: Option<i32>,
         max: Option<i32>,
     },
+    Float {
+        min: Option<i32>,
+        max: Option<i32>,
+    },
     String(StringKind),
     Entity {
         single: bool,
@@ -44,6 +48,7 @@ impl Parser {
         match self {
             Self::Bool => "brigadier:bool",
             Self::Integer { .. } => "brigadier:integer",
+            Self::Float { .. } => "brigadier:float",
             Self::String(_) => "brigadier:string",
             Self::Entity { .. } => "minecraft:entity",
             Self::GameProfile => "minecraft:game_profile",
@@ -71,6 +76,15 @@ impl Parser {
                 }
                 if let Some(max) = max {
                     out.write_i32(max);
+                }
+            }
+            Self::Float { min, max } => {
+                out.write_u8(u8::from(min.is_some()) | (u8::from(max.is_some()) << 1));
+                if let Some(min) = min {
+                    out.write_f32(min as f32);
+                }
+                if let Some(max) = max {
+                    out.write_f32(max as f32);
                 }
             }
             Self::String(kind) => out.write_varint(match kind {

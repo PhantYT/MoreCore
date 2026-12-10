@@ -84,7 +84,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["playsound"],
         level: 2,
-        usage: "/playsound <sound> <source> <player|@a|@s>",
+        usage: "/playsound <sound> <source> <player|@a|@s> [x y z [volume [pitch [minVolume]]]]",
     },
     Command {
         names: &["stopsound"],
@@ -202,7 +202,20 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let sound = t.server_argument(root, "sound", Parser::ResourceLocation, false);
                     for (category, _) in SOUND_CATEGORIES {
                         let source = t.literal(sound, category, false);
-                        t.server_argument(source, "targets", word, true);
+                        let targets = t.server_argument(source, "targets", word, true);
+                        let position = t.argument(targets, "pos", Parser::Vec3, true);
+                        let mut node = position;
+                        for (label, max) in [("volume", 4), ("pitch", 2), ("minVolume", 1)] {
+                            node = t.argument(
+                                node,
+                                label,
+                                Parser::Float {
+                                    min: Some(0),
+                                    max: Some(max),
+                                },
+                                true,
+                            );
+                        }
                     }
                 }
                 "stopsound" => {
@@ -834,16 +847,89 @@ fn common_command_sound(value: &str) -> Option<morecore_types::Identifier> {
     .then_some(id)
 }
 
-fn in_sound_range(source: [f64; 3], listener: [f64; 3]) -> bool {
-    source
-        .into_iter()
-        .zip(listener)
-        .map(|(a, b)| (a - b).powi(2))
-        .sum::<f64>()
-        <= 16.0 * 16.0
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SoundOptions {
+    source: [f64; 3],
+    volume: f32,
+    pitch: f32,
+    minimum: f32,
 }
 
-fn play_sound_command(g: &mut Game, src: Source, sound: &str, category: &str, target: &str) {
+fn parse_sound_options(origin: [f64; 3], args: &[&str]) -> Option<SoundOptions> {
+    let mut options = SoundOptions {
+        source: origin,
+        volume: 1.0,
+        pitch: 1.0,
+        minimum: 0.0,
+    };
+    if args.is_empty() {
+        return Some(options);
+    }
+    let [x, y, z, tail @ ..] = args else { return None };
+    if tail.len() > 3 {
+        return None;
+    }
+    for (axis, coordinate) in [x, y, z].into_iter().enumerate() {
+        let number = coordinate.strip_prefix('~').unwrap_or(coordinate);
+        if !number
+            .bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'-'))
+        {
+            return None;
+        }
+        let value = parse_coord(coordinate, origin[axis])?;
+        // Vec3 centers absolute integers horizontally, never relative values or Y.
+        let center = axis != 1 && !coordinate.starts_with('~') && !coordinate.contains('.');
+        options.source[axis] = value + if center { 0.5 } else { 0.0 };
+    }
+    if options.source[0].abs() >= 3.0e7
+        || options.source[2].abs() >= 3.0e7
+        || options.source[1].abs() >= 2.0e7
+    {
+        return None;
+    }
+    for ((slot, max), value) in [
+        (&mut options.volume, 4.0),
+        (&mut options.pitch, 2.0),
+        (&mut options.minimum, 1.0),
+    ]
+    .into_iter()
+    .zip(tail)
+    {
+        if !value
+            .bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'-'))
+        {
+            return None;
+        }
+        let parsed = value.parse::<f32>().ok()?;
+        if !(0.0..=max).contains(&parsed) {
+            return None;
+        }
+        *slot = parsed;
+    }
+    Some(options)
+}
+
+/// The source and gain for one listener. An exact tie uses the original source.
+fn command_sound_delivery(options: SoundOptions, listener: [f64; 3]) -> Option<([f64; 3], f32)> {
+    let delta = std::array::from_fn::<_, 3, _>(|axis| options.source[axis] - listener[axis]);
+    let distance_squared = delta.iter().map(|value| value.powi(2)).sum::<f64>();
+    let range = f64::from(options.volume.max(1.0)) * 16.0;
+    if distance_squared <= range * range {
+        Some((options.source, options.volume))
+    } else if options.minimum > 0.0 {
+        let factor = 2.0 / distance_squared.sqrt();
+        Some((
+            std::array::from_fn(|axis| listener[axis] + delta[axis] * factor),
+            options.minimum,
+        ))
+    } else {
+        None
+    }
+}
+
+fn play_sound_command(g: &mut Game, src: Source, sound: &str, category: &str, target: &str, args: &[&str]) {
     use morecore_protocol::packets::play::CommandSound;
     let (Some(sound), Some(category)) = (common_command_sound(sound), sound_category(category)) else {
         error(
@@ -868,6 +954,14 @@ fn play_sound_command(g: &mut Game, src: Source, sound: &str, category: &str, ta
             )
         }
     };
+    let Some(options) = parse_sound_options(pos, args) else {
+        error(
+            g,
+            src,
+            Text::literal("Expected absolute or ~ coordinates, volume 0..4, pitch 0..2, minVolume 0..1."),
+        );
+        return;
+    };
     let single = match (target, src) {
         ("@a", _) => None,
         ("@s", Source::Player(id)) => Some(id),
@@ -880,25 +974,25 @@ fn play_sound_command(g: &mut Game, src: Source, sound: &str, category: &str, ta
     }
     let recipients: Vec<_> = g
         .players()
-        .filter(|player| {
-            single.is_none_or(|id| id == player.id)
-                && dimension == g.dimension_of(player.id)
-                && in_sound_range(pos, player.pos)
+        .filter(|player| single.is_none_or(|id| id == player.id) && dimension == g.dimension_of(player.id))
+        .filter_map(|player| {
+            command_sound_delivery(options, player.pos).map(|(pos, volume)| (player.id, pos, volume))
         })
-        .map(|player| player.id)
         .collect();
     if recipients.is_empty() {
         error(g, src, tr("commands.playsound.failed", Vec::new()));
         return;
     }
-    let packet = CommandSound {
-        category,
-        sound: &sound,
-        pos,
-        seed: g.tick.rotate_left(21) as i64,
-    };
-    for id in recipients {
-        g.player_mut(id).conn.send(&packet);
+    let seed = g.tick.rotate_left(21) as i64;
+    for (id, pos, volume) in recipients {
+        g.player_mut(id).conn.send(&CommandSound {
+            category,
+            sound: &sound,
+            pos,
+            volume,
+            pitch: options.pitch,
+            seed,
+        });
     }
 }
 
@@ -1139,7 +1233,7 @@ pub(super) fn run_measured(
                 error(g, src, tr("argument.entity.notfound.player", Vec::new()));
             }
         }
-        "playsound" if args.len() == 3 => play_sound_command(g, src, args[0], args[1], args[2]),
+        "playsound" if args.len() >= 3 => play_sound_command(g, src, args[0], args[1], args[2], &args[3..]),
         "stopsound" if !args.is_empty() => {
             let Some((category, sound)) = parse_stop_sound(&args[1..]) else {
                 error(
@@ -1774,9 +1868,35 @@ mod tests {
         assert!(common_command_sound("minecraft:block.note_block.harp").is_some());
         assert!(common_command_sound("mod:block.note_block.harp").is_none());
         assert!(common_command_sound("missing.synth.sound").is_none());
-        assert!(in_sound_range([0.0; 3], [16.0, 0.0, 0.0]));
-        assert!(!in_sound_range([0.0; 3], [0.0, 16.01, 0.0]));
-        assert!(!in_sound_range([0.0; 3], [12.0, 12.0, 0.0]));
+        let ordinary = parse_sound_options([0.0; 3], &[]).unwrap();
+        assert_eq!(
+            command_sound_delivery(ordinary, [16.0, 0.0, 0.0]),
+            Some(([0.0; 3], 1.0))
+        );
+        assert!(command_sound_delivery(ordinary, [0.0, 16.01, 0.0]).is_none());
+        assert!(command_sound_delivery(ordinary, [12.0, 12.0, 0.0]).is_none());
+        let optional = parse_sound_options([12.0, 64.0, 12.0], &["0", "~", "~2", "2", "0.5", ".1"]).unwrap();
+        assert_eq!(optional.source, [0.5, 64.0, 14.0]);
+        assert_eq!(optional.pitch, 0.5);
+        assert_eq!(
+            command_sound_delivery(optional, [32.5, 64.0, 14.0]),
+            Some((optional.source, 2.0))
+        );
+        assert_eq!(
+            command_sound_delivery(optional, [40.5, 64.0, 14.0]),
+            Some(([38.5, 64.0, 14.0], 0.1))
+        );
+        for bad in [
+            &["^", "^", "^"][..],
+            &["0", "0", "0", "NaN"],
+            &["0e0", "0", "0"],
+            &["0", "0", "0", "1e0"],
+            &["0", "0", "0", "4.01"],
+            &["0", "0", "0", "1", "3"],
+            &["0", "0", "0", "1", "1", "1.01"],
+        ] {
+            assert!(parse_sound_options([0.0; 3], bad).is_none());
+        }
     }
 
     #[test]

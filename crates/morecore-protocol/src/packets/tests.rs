@@ -415,6 +415,8 @@ fn command_sound_uses_native_position_with_default_volume_and_pitch() {
         category: SoundCategory::Music,
         sound: &name,
         pos: [-0.2, 64.5, 0.1],
+        volume: 0.25,
+        pitch: 1.25,
         seed: 35,
     };
     for v in [V1_16_5, V1_21_4, V1_21_11] {
@@ -439,8 +441,8 @@ fn command_sound_uses_native_position_with_default_volume_and_pitch() {
             ],
             [-1, 516, 0]
         );
-        assert_eq!(reader.f32().unwrap(), 1.0);
-        assert_eq!(reader.f32().unwrap(), 1.0);
+        assert_eq!(reader.f32().unwrap(), 0.25);
+        assert_eq!(reader.f32().unwrap(), 1.25);
         if v != V1_16_5 {
             assert_eq!(reader.i64().unwrap(), 35);
         }
