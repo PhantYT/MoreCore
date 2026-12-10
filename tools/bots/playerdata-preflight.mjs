@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { constants, createReadStream } from 'node:fs'
 import { access, copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -11,6 +11,7 @@ import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { gzipSync, gunzipSync } from 'node:zlib'
+import mineflayer from 'mineflayer'
 import nbt from 'prismarine-nbt'
 import { openClient } from './local-client.mjs'
 
@@ -27,6 +28,9 @@ assert.equal(digest.digest('hex'), '64bb6d763bed0a9f1d632ec347938594144943ed', '
 const dir = await mkdtemp(join(tmpdir(), 'mc-local-playerdata-preflight-'))
 const names = ['PlainWitness', 'OpaqueWitness']
 const customItem = 'PrivateFixtureName'
+const testRestart = process.env.MC_TEST_PLAYER_RESTART === '1'
+const vanillaPosition = [33.25, -60, 18.75]
+const restartedPosition = [48.25, -60, 31.75]
 const nativeDir = join(dir, 'native-server')
 const world = join(nativeDir, 'world')
 const variants = join(dir, 'variants')
@@ -107,9 +111,19 @@ async function createVanillaProfiles () {
     await waitFor(() => saw('Done ('), 'Official Minecraft did not boot', 150_000)
     assert.ok(saw('Starting minecraft server version 1.21.11'))
     for (const name of names) clients.push(openClient(port, '1.21.11', name))
+    let nativeVitals
+    clients[0].client.on('update_health', packet => {
+      nativeVitals = [packet.health, packet.food, packet.foodSaturation]
+    })
     await waitFor(() => names.every(name => saw(`${name} joined the game`)), 'Fixture clients did not both join', 30_000)
     proc.stdin.write(`give ${names[0]} minecraft:diamond 1\ngive ${names[1]} minecraft:diamond[minecraft:custom_name='${customItem}'] 1\n`)
     await waitFor(() => saw(`Gave 1 [Diamond] to ${names[0]}`) && saw(`Gave 1 [${customItem}] to ${names[1]}`), 'Official fixture items were not granted', 10_000)
+    if (testRestart) {
+      proc.stdin.write(`gamemode survival ${names[0]}\ntp ${names[0]} ${vanillaPosition.join(' ')}\neffect give ${names[0]} minecraft:hunger 4 255 true\n`)
+      await waitFor(() => nativeVitals?.[1] <= 16, 'Official fixture did not acquire nondefault food', 12_000)
+      proc.stdin.write(`damage ${names[0]} 7 minecraft:generic\n`)
+      await waitFor(() => nativeVitals?.[0] === 13, 'Official fixture did not acquire nondefault health', 8_000)
+    }
     proc.stdin.end('save-all flush\nstop\n')
     stopTimer = setTimeout(() => proc.kill('SIGKILL'), 20_000)
     assert.deepEqual(await exit, { code: 0, signal: null })
@@ -184,6 +198,131 @@ async function verifyStaging () {
     code: 1,
     stderr: /Staging destination exists/
   })
+  return dest
+}
+
+async function withMoreCore (cwd, action) {
+  const proc = spawn(binary, [], {
+    cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
+  })
+  const log = []
+  const clients = []
+  let failure
+  let port
+  const exit = new Promise(resolve => {
+    proc.once('error', error => { failure = error; resolve({ code: null, signal: null }) })
+    proc.once('close', (code, signal) => resolve({ code, signal }))
+  })
+  proc.stdin.on('error', error => { failure = error })
+  for (const stream of [proc.stdout, proc.stderr]) {
+    createInterface({ input: stream }).on('line', line => {
+      log.push(line)
+      if (line.includes('Starting Minecraft server on 127.0.0.1:')) port = Number(line.match(/:(\d+)$/)?.[1])
+    })
+  }
+  async function waitFor (ready, message, fail = () => undefined) {
+    const end = performance.now() + 20_000
+    while (!ready()) {
+      if (failure || fail() || proc.exitCode !== null || proc.signalCode !== null || performance.now() > end) {
+        throw Error(`${message}\n${failure ?? fail() ?? ''}\n${log.slice(-30).join('\n')}`)
+      }
+      await sleep(30)
+    }
+  }
+  async function joinPlayer (username) {
+    const bot = mineflayer.createBot({
+      host: '127.0.0.1', port, version: '1.21.11', username, auth: 'offline',
+      physicsEnabled: false, hideErrors: true
+    })
+    clients.push(bot)
+    const state = { bot }
+    bot.on('error', error => { state.failure = error })
+    bot.on('kicked', reason => { state.failure = JSON.stringify(reason) })
+    bot._client.on('position', p => { state.initialPosition ??= [p.x, p.y, p.z] })
+    bot._client.on('update_health', p => { state.initialVitals ??= [p.health, p.food, p.foodSaturation] })
+    bot._client.on('window_items', p => { if (p.windowId === 0) state.inventorySeen = true })
+    await waitFor(() => state.initialPosition && state.initialVitals && state.inventorySeen && bot.entity,
+      'MoreCore did not deliver initial position, vitals and inventory.', () => state.failure)
+    return state
+  }
+  let timer
+  try {
+    await waitFor(() => port && log.some(line => line.includes('Done (')), 'Isolated MoreCore did not boot')
+    await action(joinPlayer, waitFor)
+    proc.stdin.end('stop\n')
+    timer = setTimeout(() => proc.kill('SIGKILL'), 20_000)
+    assert.deepEqual(await exit, { code: 0, signal: null })
+  } finally {
+    clearTimeout(timer)
+    for (const bot of clients) if (!bot._client.ended) bot.quit()
+    if (proc.pid && proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL')
+    await exit
+  }
+}
+
+async function verifyRestart (staging) {
+  const vanillaBefore = await manifest(world)
+  const stagedBefore = await manifest(staging)
+  const name = `${uuid(names[0])}.dat`
+  const stagedFile = join(staging, 'playerdata', name)
+  const readProfile = async (path) => nbt.simplify(nbt.parseUncompressed(gunzipSync(await readFile(path))))
+  const original = await readProfile(stagedFile)
+  const vitals = [original.Health, original.foodLevel, original.foodSaturationLevel]
+  assert.deepEqual(original.Pos, vanillaPosition)
+  assert.equal(vitals[0], 13)
+  assert.ok(vitals[1] > 0 && vitals[1] <= 16)
+  assert.deepEqual(original.Inventory.map(item => [item.id, item.count]), [['minecraft:diamond', 1]])
+
+  const cwd = join(dir, 'isolated-morecore')
+  await mkdir(cwd)
+  await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
+  await writeFile(join(cwd, 'server.properties'), [
+    'server-ip=127.0.0.1', 'server-port=0', 'online-mode=false', 'view-distance=2',
+    'gamemode=survival', 'spawn-protection=0', ''
+  ].join('\n'))
+  await writeFile(join(cwd, 'morecore.toml'),
+    '[world]\npersistent = true\nautosave-interval-seconds = 3600\n' +
+    'experimental-vitals = true\nexperimental-persistent-vitals = true\n')
+  await writeFile(join(cwd, 'ops.json'), JSON.stringify([{ name: names[0], uuid: uuid(names[0]), level: 4 }]))
+  // Bootstrap MoreCore's own world; never point the runtime at the vanilla world or standalone stage.
+  await withMoreCore(cwd, async () => {})
+  const playerdata = join(cwd, 'morecore-world', 'playerdata')
+  const target = join(playerdata, name)
+  await mkdir(playerdata, { recursive: true })
+  await copyFile(stagedFile, target, constants.COPYFILE_EXCL)
+  const materialized = await readFile(target)
+  assert.deepEqual(materialized, await readFile(stagedFile))
+  await assert.rejects(copyFile(stagedFile, target, constants.COPYFILE_EXCL), { code: 'EEXIST' })
+  assert.deepEqual(await readFile(target), materialized)
+
+  const diamonds = bot => bot.inventory.items().filter(item => item.name === 'diamond').map(item => item.count)
+  await withMoreCore(cwd, async (joinPlayer, waitFor) => {
+    const control = await joinPlayer('UnstagedWitness')
+    assert.notDeepEqual(control.initialPosition, vanillaPosition)
+    assert.equal(control.initialVitals[0], 20)
+    assert.equal(control.initialVitals[1], 20)
+    assert.deepEqual(diamonds(control.bot), [])
+    const witness = await joinPlayer(names[0])
+    assert.deepEqual(witness.initialPosition, vanillaPosition)
+    assert.deepEqual(witness.initialVitals, vitals)
+    assert.deepEqual(diamonds(witness.bot), [1])
+    witness.bot.chat(`/tp ${restartedPosition.join(' ')}`)
+    await waitFor(() => restartedPosition.every((v, i) => witness.bot.entity.position.toArray()[i] === v),
+      'MoreCore did not move the witness before the restart', () => witness.failure)
+  })
+
+  const checkpoint = await readProfile(target)
+  assert.deepEqual(checkpoint.Pos, restartedPosition)
+  assert.deepEqual(checkpoint.Inventory, original.Inventory)
+  assert.deepEqual([checkpoint.Health, checkpoint.foodLevel, checkpoint.foodSaturationLevel], vitals)
+  await withMoreCore(cwd, async (joinPlayer) => {
+    const witness = await joinPlayer(names[0])
+    assert.deepEqual(witness.initialPosition, restartedPosition)
+    assert.deepEqual(witness.initialVitals, vitals)
+    assert.deepEqual(diamonds(witness.bot), [1])
+  })
+  assert.deepEqual(await manifest(world), vanillaBefore)
+  assert.deepEqual(await manifest(staging), stagedBefore)
 }
 
 try {
@@ -200,8 +339,12 @@ try {
   assert.match(guarded, /matching filename UUID: 1; plain subset candidates: 0/)
   assert.match(guarded, /opaque inventory\/equipment 0; custom dimension 1/)
   assert.match(guarded, /invalid\/corrupt 1; filename UUID mismatch 1/)
-  if (process.env.MC_TEST_PLAYER_STAGE === '1') {
-    await verifyStaging()
+  if (process.env.MC_TEST_PLAYER_STAGE === '1' || testRestart) {
+    const staging = await verifyStaging()
+    if (testRestart) {
+      await verifyRestart(staging)
+      console.log('Official Java profile restored in isolated MoreCore: matching name/UUID only, native position/vitals/diamond, moved position persisted after restart. Source and standalone stage unchanged.')
+    }
     console.log('Official Java player staging: mixed source refused, default dry-run created nothing, exact copy isolated, existing destination refused.')
   }
   console.log('Official Java 1.21.11 playerdata: 2 current, 1 plain, 1 component-bearing, 2 backups ignored. Custom dimension, duplicate slot and mismatched UUID are excluded; no identities or file changes.')

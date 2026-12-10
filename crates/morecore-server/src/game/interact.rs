@@ -192,6 +192,7 @@ enum ManualPlant {
     Wheat,
     Carrot,
     Beetroot,
+    Potato,
 }
 
 impl ManualPlant {
@@ -202,6 +203,8 @@ impl ManualPlant {
             Some(Self::Carrot)
         } else if config.experimental_survival_beetroot_planting && Self::Beetroot.matches(stack) {
             Some(Self::Beetroot)
+        } else if config.experimental_survival_potato_planting && Self::Potato.matches(stack) {
+            Some(Self::Potato)
         } else {
             None
         }
@@ -212,6 +215,7 @@ impl ManualPlant {
             Self::Wheat => "wheat_seeds",
             Self::Carrot => "carrot",
             Self::Beetroot => "beetroot_seeds",
+            Self::Potato => "potato",
         }
     }
 
@@ -250,6 +254,7 @@ impl ManualPlant {
             Self::Wheat => "wheat[age=0]",
             Self::Carrot => "carrots[age=0]",
             Self::Beetroot => "beetroots[age=0]",
+            Self::Potato => "potatoes[age=0]",
         })
     }
 }
@@ -3181,6 +3186,7 @@ mod tests {
             (ManualPlant::Wheat, "wheat[age=0]"),
             (ManualPlant::Carrot, "carrots[age=0]"),
             (ManualPlant::Beetroot, "beetroots[age=0]"),
+            (ManualPlant::Potato, "potatoes[age=0]"),
         ] {
             for soil in ["farmland[moisture=0]", "farmland[moisture=7]"] {
                 assert_eq!(plant.state(state(soil), air, Direction::Up), state(crop));
@@ -3205,7 +3211,12 @@ mod tests {
     #[test]
     fn crop_planting_consumes_only_a_current_trusted_selected_unit() {
         let named = |name| ItemStack::new(morecore_data::item_by_name(name).unwrap(), 2);
-        for plant in [ManualPlant::Wheat, ManualPlant::Carrot, ManualPlant::Beetroot] {
+        for plant in [
+            ManualPlant::Wheat,
+            ManualPlant::Carrot,
+            ManualPlant::Beetroot,
+            ManualPlant::Potato,
+        ] {
             let seed = named(plant.item_name());
             let mut inventory = inventory::Inventory::default();
             let slot = inventory.hand_slot(Hand::Main);
@@ -3215,7 +3226,8 @@ mod tests {
             let other = match plant {
                 ManualPlant::Wheat => ManualPlant::Carrot,
                 ManualPlant::Carrot => ManualPlant::Beetroot,
-                ManualPlant::Beetroot => ManualPlant::Wheat,
+                ManualPlant::Beetroot => ManualPlant::Potato,
+                ManualPlant::Potato => ManualPlant::Wheat,
             };
             assert!(inventory.insert_plain(named(other.item_name())).is_none());
             assert!(plant.consume_plan(&inventory, Hand::Main).is_none());
@@ -3231,6 +3243,16 @@ mod tests {
             assert!(inventory.commit_plain_drop(last));
             assert!(inventory.main_hand().is_none());
         }
+    }
+
+    #[test]
+    fn crop_planting_never_accepts_trusted_poisonous_potatoes() {
+        let poisoned = ItemStack::new(morecore_data::item_by_name("poisonous_potato").unwrap(), 1);
+        let mut inventory = inventory::Inventory::default();
+        assert!(inventory.insert_plain(poisoned).is_none());
+        assert_eq!(inventory.main_hand(), Some(poisoned));
+        assert!(ManualPlant::Potato.consume_plan(&inventory, Hand::Main).is_none());
+        assert_eq!(inventory.main_hand(), Some(poisoned));
     }
 
     #[test]

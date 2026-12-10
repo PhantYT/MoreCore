@@ -17,6 +17,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 pub const SECTION_SHIFT: i32 = 3;
 /// Sections at most this many sections apart (Chebyshev distance) belong to one region.
 pub const MERGE_RADIUS: i32 = 1;
+/// Upper bound for distinct regions encountered in one neighbourhood scan.
+const MERGE_NEIGHBOURS: usize = ((2 * MERGE_RADIUS + 1) * (2 * MERGE_RADIUS + 1)) as usize;
 /// Dead sections are dropped (and the region checked for a split) at least this often.
 const CHECK_INTERVAL_TICKS: u64 = 100;
 
@@ -75,6 +77,12 @@ struct Section {
     refs: u32,
     /// Assigned to the region; only owned sections may be used.
     owned: bool,
+}
+
+impl Section {
+    fn is_dead(self) -> bool {
+        self.owned && self.refs == 0
+    }
 }
 
 /// A region's sections: how many things need each, and which ones the region owns.
@@ -137,8 +145,22 @@ impl Sections {
         self.map.get(&s).is_some_and(|sec| sec.owned)
     }
 
-    fn recount_dead(&mut self) {
-        self.dead = self.map.values().filter(|sec| sec.owned && sec.refs == 0).count();
+    /// Adds a merge's incoming section without rescanning the surviving map.
+    fn merge_section(&mut self, pos: SectionPos, incoming: Section) {
+        match self.map.entry(pos) {
+            Entry::Occupied(entry) => {
+                let current = entry.into_mut();
+                let was_dead = current.is_dead();
+                current.refs += incoming.refs;
+                current.owned |= incoming.owned;
+                self.dead += usize::from(current.is_dead());
+                self.dead -= usize::from(was_dead);
+            }
+            Entry::Vacant(entry) => {
+                self.dead += usize::from(incoming.is_dead());
+                entry.insert(incoming);
+            }
+        }
     }
 }
 
@@ -261,13 +283,15 @@ impl<T: RegionData> Regionizer<T> {
                 _ => continue,
             }
             if !self.single {
-                let mut near: Vec<RegionId> = Vec::new();
+                let mut near = [0; MERGE_NEIGHBOURS];
+                let mut near_len = 0;
                 let mut has_local_neighbor = false;
                 for n in s.near(MERGE_RADIUS) {
                     if let Some(&o) = self.owner.get(&n) {
                         has_local_neighbor |= o == id;
-                        if o != id && !near.contains(&o) {
-                            near.push(o);
+                        if o != id && !near[..near_len].contains(&o) {
+                            near[near_len] = o;
+                            near_len += 1;
                         }
                     }
                 }
@@ -277,7 +301,7 @@ impl<T: RegionData> Regionizer<T> {
                 if !has_local_neighbor {
                     self.slot_mut(id).sections_mut().check_connectivity = true;
                 }
-                for o in near {
+                for &o in &near[..near_len] {
                     let (keep, gone) = self.merge(id, o);
                     absorbed.insert(gone, keep);
                     id = keep;
@@ -332,21 +356,11 @@ impl<T: RegionData> Regionizer<T> {
             if sec.owned {
                 owner.insert(s, keep);
             }
-            match sections.map.entry(s) {
-                Entry::Occupied(e) => {
-                    let mine = e.into_mut();
-                    mine.refs += sec.refs;
-                    mine.owned |= sec.owned;
-                }
-                Entry::Vacant(e) => {
-                    e.insert(sec);
-                }
-            }
+            sections.merge_section(s, sec);
         }
         sections.wanted.extend(theirs.wanted);
         sections.checked = sections.checked.min(theirs.checked);
         sections.check_connectivity |= theirs.check_connectivity;
-        sections.recount_dead();
         mine.absorb(other);
         (keep, gone)
     }
@@ -359,14 +373,18 @@ impl<T: RegionData> Regionizer<T> {
         let sections = region.sections_mut();
         sections.checked = tick;
         sections.check_connectivity = false;
-        sections.map.retain(|s, sec| {
-            let dead = sec.owned && sec.refs == 0;
-            if dead {
-                owner.remove(s);
-            }
-            !dead
-        });
-        sections.dead = 0;
+        // A far teleport can request connectivity checking while every old section
+        // is alive. Avoid the retain-all pass; component discovery stays identical.
+        if sections.dead != 0 {
+            sections.map.retain(|s, sec| {
+                let dead = sec.is_dead();
+                if dead {
+                    owner.remove(s);
+                }
+                !dead
+            });
+            sections.dead = 0;
+        }
         if sections.map.is_empty() {
             // Nothing needs the region: whatever it holds needs no section (nothing, by design).
             self.slots[id as usize] = None;
@@ -400,8 +418,8 @@ impl<T: RegionData> Regionizer<T> {
             *data.sections_mut() = moved;
             let new_id = self.insert(data);
             for s in &set {
-                if self.owner.contains_key(s) {
-                    self.owner.insert(*s, new_id);
+                if let Some(owner) = self.owner.get_mut(s) {
+                    *owner = new_id;
                 }
             }
             changed.push(new_id);
@@ -528,6 +546,66 @@ mod tests {
             .find(|(_, d)| d.items.iter().any(|(l, _)| *l == label))
             .map(|(id, _)| id)
             .unwrap()
+    }
+
+    #[test]
+    fn merged_dead_count_matches_full_recount_for_all_section_states() {
+        let options = [
+            Section { refs: 0, owned: true },
+            Section { refs: 2, owned: true },
+            Section {
+                refs: 3,
+                owned: false,
+            },
+        ];
+        let pos = s(0, 0);
+        let unrelated = s(2, 0);
+        for before in std::iter::once(None).chain(options.into_iter().map(Some)) {
+            for incoming in options {
+                let mut sections = Sections::default();
+                sections.map.insert(unrelated, options[0]);
+                if let Some(before) = before {
+                    sections.map.insert(pos, before);
+                }
+                sections.dead = sections.map.values().filter(|sec| sec.is_dead()).count();
+                sections.merge_section(pos, incoming);
+                assert_eq!(
+                    sections.map.get(&pos),
+                    Some(&before.map_or(incoming, |prior| Section {
+                        refs: prior.refs + incoming.refs,
+                        owned: prior.owned || incoming.owned,
+                    }))
+                );
+                assert_eq!(
+                    sections.dead,
+                    sections.map.values().filter(|sec| sec.is_dead()).count()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn taking_a_dead_foreign_section_revives_it_without_a_second_prune() {
+        let mut r = Regionizer::<Things>::new(false);
+        for i in 0..10 {
+            add(&mut r, i, s(i as i32, 0));
+        }
+        add(&mut r, 20, s(20, 0));
+        r.resolve(1);
+        remove(&mut r, 0);
+        r.resolve(2);
+        let stale_owner = r.owner_of(s(0, 0)).expect("dead below the prune threshold");
+        assert_eq!(r.get(stale_owner).unwrap().sections.dead, 1);
+        let distant = region_of(&r, 20);
+        let data = r.get_mut(distant).unwrap();
+        data.sections.add_ref(s(0, 0));
+        data.items.push((21, s(0, 0)));
+        r.resolve(3);
+        r.check();
+        assert_eq!(r.owner_of(s(0, 0)), Some(stale_owner));
+        assert_eq!(r.get(stale_owner).unwrap().sections.dead, 0);
+        assert_eq!(region_of(&r, 21), stale_owner);
+        assert_ne!(region_of(&r, 20), stale_owner);
     }
 
     #[test]
