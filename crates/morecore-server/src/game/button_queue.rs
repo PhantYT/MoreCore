@@ -1,4 +1,4 @@
-//! Per-region button, lamp and repeater timers. This queue owns deadlines only; the region owns section
+//! Per-region button, lamp, repeater and torch timers. This queue owns deadlines only; the region owns section
 //! references and verifies the expected current state before applying a release.
 
 use std::collections::BTreeMap;
@@ -9,6 +9,7 @@ use rustc_hash::FxHashMap;
 
 const ADMISSION_CAP: usize = 128;
 const LAMP_OFF_TICKS: u64 = 4;
+const TORCH_TICKS: u64 = 2;
 type OrderKey = (u64, i32, i32, i32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +17,7 @@ pub(super) enum ReleaseKind {
     Button,
     Lamp,
     Repeater,
+    Torch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +94,27 @@ impl ButtonQueue {
         };
         self.schedule(ButtonRelease {
             kind: ReleaseKind::Repeater,
+            pos,
+            expected,
+            released: replacement,
+            due,
+        })
+    }
+
+    /// Queue the exact delayed inversion for a torch. The runtime validates input
+    /// and the expected state again at execution; duplicate timers are not extended.
+    pub(super) fn schedule_torch(
+        &mut self,
+        pos: BlockPos,
+        expected: BlockState,
+        replacement: BlockState,
+        now: u64,
+    ) -> bool {
+        let Some(due) = now.checked_add(TORCH_TICKS) else {
+            return false;
+        };
+        self.schedule(ButtonRelease {
+            kind: ReleaseKind::Torch,
             pos,
             expected,
             released: replacement,
@@ -278,6 +301,39 @@ mod tests {
         assert_eq!(at_four[1].kind, ReleaseKind::Lamp);
         assert_eq!(queue.take_due(16), vec![timers[2]]);
         assert_eq!(queue.take_due(18), vec![timers[3]]);
+    }
+
+    #[test]
+    fn torch_delay_is_exact_with_mixed_events_cancel_rearm_and_overflow() {
+        let expected = BlockState::parse("redstone_wall_torch[facing=west,lit=true]").unwrap();
+        let replacement = expected.with("lit", "false").unwrap();
+        let pos = BlockPos::new(-1, 0, 0);
+        let mut queue = ButtonQueue::default();
+        assert!(!queue.schedule_torch(pos, expected, replacement, u64::MAX - 1));
+        assert!(queue.schedule_torch(pos, expected, replacement, 10));
+        assert!(!queue.schedule_torch(pos, expected, replacement, 11));
+        assert_eq!(queue.peek(pos).unwrap().due, 12);
+        assert!(queue.cancel(pos));
+        assert!(queue.schedule_torch(pos, expected, replacement, 11));
+        let button = release(1, 0, 0, 13);
+        assert!(queue.schedule(button));
+        assert!(queue.take_due(12).is_empty());
+        assert_eq!(
+            queue.take_due(13),
+            vec![
+                ButtonRelease {
+                    kind: ReleaseKind::Torch,
+                    pos,
+                    expected,
+                    released: replacement,
+                    due: 13,
+                },
+                button,
+            ],
+        );
+        assert!(queue.schedule_torch(pos, replacement, expected, u64::MAX - 2));
+        assert!(queue.take_due(u64::MAX - 1).is_empty());
+        assert_eq!(queue.take_due(u64::MAX)[0].released, expected);
     }
 
     #[test]

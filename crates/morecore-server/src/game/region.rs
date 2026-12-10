@@ -239,6 +239,18 @@ impl Region {
         }
     }
 
+    pub(super) fn schedule_torch(
+        &mut self,
+        pos: BlockPos,
+        expected: BlockState,
+        replacement: BlockState,
+        now: u64,
+    ) {
+        if self.may_use(pos.chunk()) && self.buttons.schedule_torch(pos, expected, replacement, now) {
+            self.sections.add_ref(SectionPos::of(pos.chunk()));
+        }
+    }
+
     pub(super) fn cancel_button(&mut self, pos: BlockPos) {
         if self.buttons.cancel(pos) {
             self.sections.remove_ref(SectionPos::of(pos.chunk()));
@@ -255,7 +267,7 @@ impl Region {
             if entry.kind == ReleaseKind::Lamp
                 && (!ctx.config.experimental_direct_redstone
                     || !matches!(
-                        self.lamp_action_at(entry.pos, entry.expected, ctx.config.experimental_flat_wire, ctx.config.experimental_repeaters),
+                        self.lamp_action_at(entry.pos, entry.expected, ctx.config.experimental_flat_wire, ctx.config.experimental_repeaters, ctx.config.experimental_redstone_torches),
                         Some(super::block::lamp_power::LampAction::Unpowered(state)) if state == entry.released
                     ))
             {
@@ -264,7 +276,20 @@ impl Region {
             if entry.kind == ReleaseKind::Repeater
                 && (!ctx.config.experimental_repeaters
                     || self
-                        .repeater_target_at(entry.pos, entry.expected)
+                        .repeater_target_at(
+                            entry.pos,
+                            entry.expected,
+                            ctx.config.experimental_redstone_torches,
+                        )
+                        .map(|(state, _)| state)
+                        != Some(entry.released))
+            {
+                continue;
+            }
+            if entry.kind == ReleaseKind::Torch
+                && (!ctx.config.experimental_redstone_torches
+                    || self
+                        .torch_target_at(entry.pos, entry.expected)
                         .map(|(state, _)| state)
                         != Some(entry.released))
             {
