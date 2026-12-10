@@ -68,6 +68,7 @@ pub enum GameEvent {
     Left(PlayerId, String),
     /// A console command line.
     Console(String),
+    Access(Box<crate::net::access::AccessResult>),
     Shutdown,
 }
 
@@ -306,6 +307,7 @@ impl Game {
                 }
                 GameEvent::Left(id, reason) => self.remove_player(id, &reason, None),
                 GameEvent::Console(line) => commands::run(self, commands::Source::Console, &line),
+                GameEvent::Access(result) => self.access_changed(*result),
                 GameEvent::Shutdown => self.stopping = true,
             }
             if self.stopping {
@@ -429,7 +431,33 @@ impl Game {
         }
     }
 
-    fn join(&mut self, req: JoinRequest) {
+    fn access_changed(&mut self, result: crate::net::access::AccessResult) {
+        let recheck = result.recheck;
+        commands::access_done(self, result);
+        if recheck {
+            let removed: Vec<_> = self
+                .players()
+                .filter_map(|p| {
+                    self.net
+                        .access_denial(p.profile.uuid, p.address, self.config.enforce_whitelist)
+                        .map(|reason| (p.id, reason))
+                })
+                .collect();
+            for (id, reason) in removed {
+                self.kick(id, reason);
+            }
+        }
+    }
+
+    fn join(&mut self, mut req: JoinRequest) {
+        // A login may have finished its network check before an administrator changed the lists.
+        if let Some(reason) = self.net.access_denial(req.profile.uuid, req.address, true) {
+            if let Ok(packet) = encode(&PlayDisconnect { reason }, req.version) {
+                req.conn.disconnect_with(packet);
+            }
+            return;
+        }
+
         let old = self
             .players()
             .find(|p| p.profile.uuid == req.profile.uuid)

@@ -41,7 +41,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Everything connection tasks share.
 pub struct NetShared {
-    access: access::AccessLists,
+    pub(crate) access: access::AccessControl,
     operators: ArcSwap<rustc_hash::FxHashSet<u128>>,
     pub config: Arc<ServerConfig>,
     /// RSA key for online mode without a proxy.
@@ -61,7 +61,7 @@ impl NetShared {
         config: Arc<ServerConfig>,
         game: crossbeam_channel::Sender<GameEvent>,
         status_static: StatusStatic,
-        access: access::AccessLists,
+        access: access::AccessControl,
         operator_ids: impl Iterator<Item = u128>,
     ) -> Result<Self, String> {
         let direct_online = config.online_mode && config.proxy == ProxyMode::None;
@@ -88,6 +88,11 @@ impl NetShared {
             next_player: AtomicU64::new(1),
             throttle: Mutex::new(HashMap::new()),
         })
+    }
+
+    pub(crate) fn access_denial(&self, uuid: u128, address: IpAddr, apply_whitelist: bool) -> Option<Text> {
+        let is_op = apply_whitelist && self.operators.load().contains(&uuid);
+        self.access.player_denial(uuid, address, apply_whitelist, is_op)
     }
 
     pub(crate) fn update_operator_ids(&self, ids: impl Iterator<Item = u128>) {

@@ -11,6 +11,11 @@ use morecore_text::{NamedColor, Text};
 use morecore_types::GameMode;
 
 use super::{Game, PlayerId, info_entry, join};
+use crate::{
+    config::ProxyMode,
+    net::access::{AccessCommand, AccessResult},
+    profile::{GameProfile, is_valid_name, parse_uuid, uuid_string},
+};
 
 /// Who runs a command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +83,36 @@ const COMMANDS: &[Command] = &[
         usage: "/kick <player> [reason]",
     },
     Command {
+        names: &["whitelist"],
+        level: 3,
+        usage: "/whitelist <on|off|list|reload|add NAME_OR_UUID [name]|remove NAME_OR_UUID>",
+    },
+    Command {
+        names: &["ban"],
+        level: 3,
+        usage: "/ban <player|uuid> [reason]",
+    },
+    Command {
+        names: &["ban-ip"],
+        level: 3,
+        usage: "/ban-ip <address|online player> [reason]",
+    },
+    Command {
+        names: &["pardon"],
+        level: 3,
+        usage: "/pardon <name|uuid>",
+    },
+    Command {
+        names: &["pardon-ip"],
+        level: 3,
+        usage: "/pardon-ip <address>",
+    },
+    Command {
+        names: &["banlist"],
+        level: 3,
+        usage: "/banlist [players|ips]",
+    },
+    Command {
         names: &["op"],
         level: 3,
         usage: "/op <player>",
@@ -142,12 +177,34 @@ pub fn tree_for(level: u8) -> CommandTree {
                         true,
                     );
                 }
-                "kick" => {
+                "kick" | "ban" => {
                     let n = t.literal(0, name, false);
                     let target = t.argument(n, "targets", word, true);
                     t.argument(target, "reason", greedy, true);
                 }
-                "op" | "deop" => {
+                "ban-ip" | "pardon-ip" => {
+                    let n = t.literal(0, name, false);
+                    t.argument(n, "address", greedy, true);
+                }
+                "whitelist" => {
+                    let n = t.literal(0, name, false);
+                    for action in ["on", "off", "list", "reload"] {
+                        t.literal(n, action, true);
+                    }
+                    for action in ["add", "remove"] {
+                        let a = t.literal(n, action, false);
+                        let target = t.argument(a, "target", word, true);
+                        if action == "add" {
+                            t.argument(target, "name", word, true);
+                        }
+                    }
+                }
+                "banlist" => {
+                    let n = t.literal(0, name, true);
+                    t.literal(n, "players", true);
+                    t.literal(n, "ips", true);
+                }
+                "op" | "deop" | "pardon" => {
                     let n = t.literal(0, name, false);
                     t.argument(n, "targets", word, true);
                 }
@@ -167,6 +224,113 @@ fn reply(g: &mut Game, src: Source, text: Text) {
 
 fn error(g: &mut Game, src: Source, text: Text) {
     reply(g, src, text.color(NamedColor::Red));
+}
+
+pub(super) fn access_done(g: &mut Game, done: AccessResult) {
+    if matches!(done.source, Source::Player(id) if !g.index.contains_key(&id)) {
+        return;
+    }
+    match done.result {
+        Ok(message) => reply(g, done.source, Text::literal(message)),
+        Err(message) => error(g, done.source, Text::literal(message)),
+    }
+}
+
+fn access_profile(g: &Game, name: &str) -> Option<GameProfile> {
+    if let Some(uuid) = parse_uuid(name) {
+        return Some(GameProfile {
+            uuid,
+            name: uuid_string(uuid),
+            properties: Vec::new(),
+        });
+    }
+    if let Some(id) = g.find_player(name) {
+        return Some(g.player(id).profile.clone());
+    }
+    (!g.config.online_mode && g.config.proxy == ProxyMode::None && is_valid_name(name))
+        .then(|| GameProfile::offline(name))
+}
+
+fn access_command(
+    g: &Game,
+    source: Source,
+    name: &str,
+    args: &[&str],
+    rest: &str,
+) -> Result<Option<AccessCommand>, &'static str> {
+    use AccessCommand::*;
+    let profile = |name| {
+        access_profile(g, name)
+            .ok_or("Unknown player. For online mode or proxy, the player must be connected.")
+    };
+    let with_reason = |target: &str| {
+        let reason = rest[target.len()..].trim();
+        if reason.is_empty() {
+            "Banned by an operator.".into()
+        } else {
+            reason.chars().take(256).collect()
+        }
+    };
+    Ok(Some(match (name, args) {
+        ("whitelist", ["on"]) => Enable(true),
+        ("whitelist", ["off"]) => Enable(false),
+        ("whitelist", ["reload"]) => Reload,
+        ("whitelist", ["list"]) => ListWhitelist,
+        ("whitelist", ["add", target]) => {
+            let p = profile(target)?;
+            AddWhitelist {
+                uuid: p.uuid,
+                name: p.name,
+            }
+        }
+        ("whitelist", ["add", target, name]) => {
+            let uuid = parse_uuid(target).ok_or("Use a UUID when supplying a name.")?;
+            if !is_valid_name(name) {
+                return Err("Invalid Minecraft name.");
+            }
+            AddWhitelist {
+                uuid,
+                name: (*name).into(),
+            }
+        }
+        ("whitelist", ["remove", target]) => RemoveWhitelist((*target).into()),
+        ("ban", [target, ..]) => {
+            let p = profile(target)?;
+            BanPlayer {
+                uuid: p.uuid,
+                name: p.name,
+                reason: with_reason(target),
+                by: source_name(g, source),
+            }
+        }
+        ("ban-ip", [target, ..]) => {
+            let ip = target
+                .parse()
+                .ok()
+                .or_else(|| g.find_player(target).map(|id| g.player(id).address))
+                .ok_or("Enter an IP address or the name of a connected player.")?;
+            BanIp {
+                ip,
+                reason: with_reason(target),
+                by: source_name(g, source),
+            }
+        }
+        ("pardon", [target]) => PardonPlayer((*target).into()),
+        ("pardon-ip", [target]) => PardonIp(target.parse().map_err(|_| "Invalid IP address.")?),
+        ("banlist", []) => ListBans {
+            players: true,
+            ips: true,
+        },
+        ("banlist", ["players"]) => ListBans {
+            players: true,
+            ips: false,
+        },
+        ("banlist", ["ips"]) => ListBans {
+            players: false,
+            ips: true,
+        },
+        _ => return Ok(None),
+    }))
 }
 
 fn tr(key: &str, args: Vec<Text>) -> Text {
@@ -355,6 +519,18 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
             // Reply first if the target is the source.
             reply(g, src, tr("commands.kick.success", vec![name, shown]));
             g.kick(t, reason);
+        }
+        "whitelist" | "ban" | "ban-ip" | "pardon" | "pardon-ip" | "banlist" => {
+            let result = access_command(g, src, cmd.names[0], &args, rest);
+            match result {
+                Ok(Some(request)) => {
+                    if let Err(message) = g.net.access.queue(src, request) {
+                        error(g, src, Text::literal(message));
+                    }
+                }
+                Ok(None) => error(g, src, Text::literal(format!("Usage: {}", cmd.usage))),
+                Err(message) => error(g, src, Text::literal(message)),
+            }
         }
         "op" | "deop" if args.len() == 1 => {
             let Some(t) = g.find_player(args[0]) else {

@@ -75,7 +75,8 @@ fn run(dir: &Path, config: Arc<ServerConfig>, started: Instant) -> Result<(), St
         favicon: load_favicon(dir),
     };
     let ops = Ops::load(dir, config.op_permission_level);
-    let access = morecore_server::net::access::AccessLists::load(dir)?;
+    let access =
+        morecore_server::net::access::AccessControl::start(dir, config.whitelist_enabled, events_tx.clone())?;
     let shared = Arc::new(NetShared::new(
         Arc::clone(&config),
         events_tx.clone(),

@@ -49,6 +49,7 @@ PROXY v1/v2 на HAProxy 3.0.11. Профили Mojang со скинами ещ�
 | Приём соединений, handshake, status (ответ протоколом клиента, иначе 774 «MoreCore 1.16.5/1.21.4/1.21.11»), legacy-пинг 0xFE, favicon | `net/mod.rs`, `net/status.rs` |
 | Вход: offline, online (Mojang `hasJoined`, шифрование), Velocity modern forwarding (v1–4, HMAC-SHA256), BungeeCord + BungeeGuard; проверка имени, «сервер полон», дубль входа, throttle (кроме 127.0.0.1 и работы за прокси) | `net/login.rs`, `auth/` |
 | Доступ при входе: `white-list`, `whitelist.json`, `banned-players.json`, `banned-ips.json`; временные баны учитывают часовой пояс, операторы обходят только whitelist | `net/access.rs`, `net/login.rs`, `tools/bots/access.mjs` |
+| Управление доступом без перезапуска: `/whitelist`, `/ban`, `/ban-ip`, `/pardon`, `/pardon-ip`, `/banlist`, `enforce-whitelist`; отдельный последовательный поток записи | `game/commands.rs`, `net/access.rs`, `tools/bots/access-admin.mjs` |
 | PROXY v1/v2: обязательный предзаголовок только от явного списка доверенных TCP-адресов, по умолчанию выключен | `net/proxy_protocol.rs`, `config/`; HAProxy локально |
 | Configuration 1.21.x: бренд, feature flags, known packs, реестры и теги (кадры кэшируются по версии) | `net/configuration.rs` |
 | Чтение/запись в play: отдельные задачи Tokio, keep-alive 15 с / таймаут 30 с, лимит пакетов в секунду, учёт байтов очереди, один gather-write за тик, кик медленных клиентов | `net/play.rs`, `net/outbound.rs`, `net/conn.rs` |
@@ -96,8 +97,8 @@ PROXY v1/v2 на HAProxy 3.0.11. Профили Mojang со скинами ещ�
 3. **M1, нагрузка.** Цель среднего MSPT < 5 мс показана для 500 лёгких ботов и в одном, и в восьми регионах.
    Дальше повторить с p95/p99, измерить всплески массового входа и уменьшить паузу при массовом переносе групп; при необходимости ускорить трекер
    (сейчас O(n²) внутри региона).
-4. **M1, мелочи.** Tab-complete; добавить административные команды whitelist/ban/pardon и
-   `enforce-whitelist`. Файлы списков уже проверяются при входе, ручные правки пока требуют перезапуска.
+4. **M1, мелочи.** Tab-complete. Белый список и баны управляются без перезапуска. В online-mode
+   добавлять не подключённого игрока можно по UUID; поиск офлайн-профиля по имени ждёт `usercache.json`.
    `/save-all`-заглушки не делать — только с M2.
 5. M2: Anvil, `level.dat`, `playerdata`, асинхронная загрузка чанков, свет, nether/end. С сохранением —
    выгружать и изменённые чанки (сейчас они держатся в памяти, `game/world.rs`).

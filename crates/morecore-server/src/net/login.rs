@@ -117,11 +117,7 @@ pub async fn login(
         ProxyMode::None => (GameProfile::offline(&start.name), conn.addr.ip()),
     };
 
-    let is_op = config.whitelist_enabled && shared.operators.load().contains(&profile.uuid);
-    if let Some(reason) = shared
-        .access
-        .player_denial(profile.uuid, address, config.whitelist_enabled, is_op)
-    {
+    if let Some(reason) = shared.access_denial(profile.uuid, address, true) {
         return Err(Rejected::new(reason));
     }
 
