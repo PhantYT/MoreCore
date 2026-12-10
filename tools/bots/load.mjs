@@ -42,6 +42,13 @@ const sleepUntil = async (test, timeout) => {
     await sleep(50)
   }
 }
+function latencyMs (values) {
+  if (values.length === 0) return null
+  values.sort((a, b) => a - b)
+  const rounded = value => Math.round(value * 100) / 100
+  const p = rank => rounded(values[Math.ceil(rank * values.length / 100) - 1])
+  return { p50: p(50), p95: p(95), p99: p(99), max: rounded(values.at(-1)) }
+}
 try {
   await writeFile(join(dir, 'eula.txt'), 'eula=true\n')
   await writeFile(join(dir, 'server.properties'), `online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nmax-players=${count + 1}\nview-distance=2\nsimulation-distance=2\nlevel-type=minecraft:flat\nplayer-idle-timeout=0\n`)
@@ -66,14 +73,14 @@ try {
       }
     })
   }
-  const samplePhase = async (phase, elapsedSec) => {
+  const samplePhase = async (phase, elapsedSec, details = {}) => {
     status = undefined
     server.stdin.write('tps\n')
     await sleepUntil(() => status?.players === count, 10_000)
     if (!Number.isFinite(status.p99)) throw new Error('This MoreCore binary does not report MSPT percentiles')
     const proc = await readFile(`/proc/${server.pid}/status`, 'utf8').catch(() => '')
     const rssKiB = Number(proc.match(/^VmRSS:\s+(\d+)/m)?.[1]) || null
-    const sample = { phase, ...status, rssKiB, elapsedSec: Math.round(elapsedSec * 1000) / 1000 }
+    const sample = { phase, ...status, rssKiB, elapsedSec: Math.round(elapsedSec * 1000) / 1000, ...details }
     console.log(JSON.stringify(sample))
     return sample
   }
@@ -89,20 +96,52 @@ try {
   const arrivals = await samplePhase('arrivals', (performance.now() - arrivalsStart) / 1000)
   let redistribution = null
   if (topology === 'spread') {
-    const spreadStart = performance.now()
-    // Eight groups spaced far enough apart for independent regions. The benchmark remains on loopback.
+    const destinationX = n => 1024 * (n % 8) + 0.5
+    // First position and first ready centre chunk, both observed by the client.
+    const probes = []
     for (let n = 0; n < clients.length; n++) {
-      const x = 1024 * (n % 8) + 0.5
-      if (n % 8 !== 0) clients[n].client.chat(`/tp ${x} 4 0.5`)
+      if (n % 8 === 0) continue
+      const c = clients[n]
+      const x = destinationX(n)
+      const probe = { c, x }
+      const observe = () => {
+        if (c.x !== x) return
+        probe.positionAt ??= performance.now()
+        if (c.centerChunkReady) probe.readyAt ??= performance.now()
+      }
+      probe.observe = observe
+      probes.push(probe)
+      // openClient registers its state update listeners before these.
+      c.client.on('position', observe)
+      c.client.on('map_chunk', observe)
     }
-    const atDestination = (c, i) => c.x === 1024 * (i % 8) + 0.5 && c.centerChunkReady
+    const spreadStart = performance.now()
+    for (const probe of probes) {
+      probe.sentAt = performance.now()
+      probe.c.client.chat(`/tp ${probe.x} 4 0.5`)
+    }
+    const dispatchedMs = Math.round((performance.now() - spreadStart) * 100) / 100
+    const atDestination = (c, i) => c.x === destinationX(i) && c.centerChunkReady
     try {
-      await sleepUntil(() => clients.every(atDestination), 45_000)
+      await sleepUntil(() => clients.every(atDestination) &&
+        probes.every(p => Number.isFinite(p.readyAt)), 45_000)
     } catch (e) {
       console.error(clients.filter((c, i) => !atDestination(c, i)).slice(0, 8).map(c => [c.username, c.x, c.chunks, c.centerChunkReady, c.error]))
       throw e
+    } finally {
+      for (const { c, observe } of probes) {
+        c.client.off('position', observe)
+        c.client.off('map_chunk', observe)
+      }
     }
-    redistribution = await samplePhase('redistribution', (performance.now() - spreadStart) / 1000)
+    redistribution = await samplePhase('redistribution', (performance.now() - spreadStart) / 1000, {
+      movedClients: probes.length,
+      dispatchMs: dispatchedMs,
+      commandToPositionMs: latencyMs(probes.map(p => p.positionAt - p.sentAt)),
+      positionToCenterChunkMs: latencyMs(probes.map(p => p.readyAt - p.positionAt)),
+      commandToCenterChunkMs: latencyMs(probes.map(p => p.readyAt - p.sentAt))
+    })
+
   }
   const start = performance.now()
   let result

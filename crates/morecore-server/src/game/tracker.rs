@@ -325,6 +325,19 @@ impl OccupiedChunks {
     }
 }
 
+fn dense_visibility_changes(g: &Region) -> Vec<VisibilityChange> {
+    let mut changes = Vec::new();
+    for (v, viewer) in g.players.iter().enumerate() {
+        for (t, target) in g.players.iter().enumerate().filter(|(t, _)| *t != v) {
+            let show = should_see(viewer, target);
+            if show != target.viewers.contains(&viewer.id) {
+                changes.push((v, t, show));
+            }
+        }
+    }
+    changes
+}
+
 fn update_visibility(g: &mut Region, full: bool) {
     let n = g.players.len();
     let mut changes: Vec<VisibilityChange> = Vec::new();
@@ -342,11 +355,7 @@ fn update_visibility(g: &mut Region, full: bool) {
         if let Some(chunks) = occupied.filter(|chunks| chunks.is_sparse(n)) {
             changes = chunks.changes(g);
         } else {
-            for v in 0..n {
-                for t in (0..n).filter(|&t| t != v) {
-                    check(v, t);
-                }
-            }
+            changes = dense_visibility_changes(g);
         }
     } else {
         // A stationary pair's distance and sent chunks did not change.
@@ -678,15 +687,7 @@ mod tests {
     }
 
     fn assert_matches_dense(region: &Region) -> Vec<VisibilityChange> {
-        let mut dense = Vec::new();
-        for (v, viewer) in region.players.iter().enumerate() {
-            for (t, target) in region.players.iter().enumerate().filter(|(t, _)| *t != v) {
-                let show = should_see(viewer, target);
-                if target.viewers.contains(&viewer.id) != show {
-                    dense.push((v, t, show));
-                }
-            }
-        }
+        let dense = dense_visibility_changes(region);
         let chunks = OccupiedChunks::new(&region.players);
         assert_eq!(chunks.changes(region), dense);
         dense
@@ -767,6 +768,87 @@ mod tests {
             }
         }
         assert!(!assert_matches_dense(&region).is_empty());
+    }
+
+    #[test]
+    #[ignore = "local same-build microbenchmark; run with --ignored --nocapture"]
+    fn sparse_visibility_same_build_benchmark() {
+        use std::{hint::black_box, time::Duration};
+
+        const PLAYERS: usize = 500;
+        const GROUP_WIDTH: usize = 5;
+        const RUNS: usize = 9;
+        const CALLS_PER_RUN: usize = 10;
+        let mut region = Region::default();
+        for n in 0..PLAYERS {
+            let group = n / GROUP_WIDTH;
+            let x = -160.0 * group as f64 + (n % GROUP_WIDTH) as f64;
+            let mut p = player((n + 1) as PlayerId, [x, 65.0, -16.0], 2);
+            let center = p.chunk();
+            for x in center.x - 2..=center.x + 2 {
+                for z in center.z - 2..=center.z + 2 {
+                    p.view.sent.insert(ChunkPos::new(x, z));
+                }
+            }
+            // Two nearby previous viewers, a far-away previous viewer, and new viewers.
+            let first = group * GROUP_WIDTH;
+            for step in [1, 2] {
+                p.viewers
+                    .insert((first + ((n + step) % GROUP_WIDTH) + 1) as PlayerId);
+            }
+            p.viewers.insert(((n + GROUP_WIDTH) % PLAYERS + 1) as PlayerId);
+            region.add_player(p);
+        }
+        let chunks = OccupiedChunks::new(&region.players);
+        assert!(chunks.is_sparse(PLAYERS));
+        let changes = assert_matches_dense(&region);
+        assert_eq!(changes.len(), PLAYERS * 3);
+        let mut candidates = 0;
+        for player in &region.players {
+            chunks.candidates(player, |_| candidates += 1);
+        }
+        let prior_edges: usize = region.players.iter().map(|p| p.viewers.len()).sum();
+        assert_eq!(candidates, PLAYERS * GROUP_WIDTH);
+        assert_eq!(prior_edges, PLAYERS * 3);
+
+        let dense = || dense_visibility_changes(black_box(&region));
+        let indexed = || {
+            let g = black_box(&region);
+            let chunks = OccupiedChunks::new(&g.players);
+            assert!(chunks.is_sparse(g.players.len()));
+            chunks.changes(g)
+        };
+        let measure = |pass: &dyn Fn() -> Vec<VisibilityChange>| {
+            let start = Instant::now();
+            for _ in 0..CALLS_PER_RUN {
+                black_box(pass());
+            }
+            start.elapsed() / CALLS_PER_RUN as u32
+        };
+        // One warmup run per path, then alternate order to limit incidental first-run bias.
+        black_box(measure(&dense));
+        black_box(measure(&indexed));
+        let mut dense_times = Vec::<Duration>::new();
+        let mut indexed_times = Vec::<Duration>::new();
+        for run in 0..RUNS {
+            if run % 2 == 0 {
+                dense_times.push(measure(&dense));
+                indexed_times.push(measure(&indexed));
+            } else {
+                indexed_times.push(measure(&indexed));
+                dense_times.push(measure(&dense));
+            }
+        }
+        dense_times.sort_unstable();
+        indexed_times.sort_unstable();
+        println!(
+            "players={PLAYERS}, buckets={}, visible_changes={}, dense_pairs={}, indexed_candidates={candidates}, prior_edges={prior_edges}, dense_median_us={:.2}, indexed_median_us={:.2}",
+            chunks.by_position.len(),
+            changes.len(),
+            PLAYERS * (PLAYERS - 1),
+            dense_times[RUNS / 2].as_secs_f64() * 1e6,
+            indexed_times[RUNS / 2].as_secs_f64() * 1e6,
+        );
     }
 
     #[test]
