@@ -2,8 +2,6 @@
 //! The caller owns invalidation on replacement/unload (including same-state
 //! replacement), and samples current inputs only after validating a due job.
 
-#![allow(dead_code, reason = "pure comparator scheduling precedes region wiring")]
-
 use std::collections::BTreeSet;
 
 use morecore_data::BlockState;
@@ -41,6 +39,51 @@ pub(super) struct ComparatorTicks {
 }
 
 impl ComparatorTicks {
+    pub fn split_off(&mut self, mut moving: impl FnMut(BlockPos) -> bool) -> Self {
+        let mut other = Self::default();
+        for job in self.jobs() {
+            if moving(job.pos) {
+                self.cancel(job.pos);
+                other.insert(job);
+            }
+        }
+        other
+    }
+
+    pub fn absorb(&mut self, other: Self) {
+        let mut jobs = self.jobs();
+        jobs.extend(other.jobs());
+        jobs.sort_unstable_by_key(|job| job.key());
+        *self = Self::default();
+        for job in jobs {
+            if self.at_pos.len() == CAPACITY {
+                break;
+            }
+            if !self.at_pos.contains_key(&job.pos) {
+                self.insert(job);
+            }
+        }
+    }
+
+    fn jobs(&self) -> Vec<ComparatorTick> {
+        self.at_pos.values().copied().collect()
+    }
+
+    pub fn discard_where(&mut self, mut discard: impl FnMut(BlockPos) -> bool) {
+        for job in self.jobs() {
+            if discard(job.pos) {
+                self.cancel(job.pos);
+            }
+        }
+    }
+
+    fn insert(&mut self, job: ComparatorTick) {
+        if let Some(old) = self.at_pos.insert(job.pos, job) {
+            self.ordered.remove(&old.key());
+        }
+        self.ordered.insert(job.key());
+    }
+
     /// Coalesces repeat notices without postponing the first due tick. A new
     /// direction replaces an obsolete ticket, fresh two-tick delay included.
     /// Invalid state, clock overflow or full capacity leaves the queue unchanged.
@@ -59,10 +102,7 @@ impl ComparatorTicks {
             return false;
         };
         let job = ComparatorTick { pos, due, facing };
-        if let Some(old) = self.at_pos.insert(pos, job) {
-            self.ordered.remove(&old.key());
-        }
-        self.ordered.insert(job.key());
+        self.insert(job);
         true
     }
 
@@ -99,6 +139,40 @@ pub(super) struct ComparatorOutputs {
 }
 
 impl ComparatorOutputs {
+    pub fn split_off(&mut self, mut moving: impl FnMut(BlockPos) -> bool) -> Self {
+        let mut other = Self::default();
+        self.cells.retain(|&pos, value| {
+            if moving(pos) {
+                other.cells.insert(pos, *value);
+                false
+            } else {
+                true
+            }
+        });
+        other
+    }
+
+    pub fn absorb(&mut self, other: Self) {
+        // Retaining incumbent cells avoids a gratuitous reset. Entries that
+        // cannot be adopted are unknown and never emit synthetic 15 power.
+        for pos in other.positions() {
+            if self.cells.len() == CAPACITY {
+                break;
+            }
+            self.cells.entry(pos).or_insert(other.cells[&pos]);
+        }
+    }
+
+    pub fn positions(&self) -> Vec<BlockPos> {
+        let mut positions: Vec<_> = self.cells.keys().copied().collect();
+        positions.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
+        positions
+    }
+
+    pub fn discard_where(&mut self, mut discard: impl FnMut(BlockPos) -> bool) {
+        self.cells.retain(|&pos, _| !discard(pos));
+    }
+
     /// A known zero differs from missing data or a different orientation.
     pub fn get(&self, pos: BlockPos, state: BlockState) -> Option<u8> {
         let facing = comparator::input_direction(state)?;

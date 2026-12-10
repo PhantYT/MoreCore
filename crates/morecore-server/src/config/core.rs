@@ -44,6 +44,8 @@ legacy-sends-per-tick = 16
 [world]
 # Optional nearby block-placement audio for a small wood/stone/glass whitelist.
 experimental-placement-sound = false
+# Optional horizontal comparators. Requires volatile block use and direct redstone.
+experimental-comparators = false
 # Operator test fixtures for static server-created ground items (no drops/physics).
 experimental-ground-items = false
 # Optional, stationary empty-hand mining on a limited whitelist (no loot or tools).
@@ -158,6 +160,7 @@ pub struct WorldSection {
     pub experimental_direct_redstone: bool,
     pub experimental_flat_wire: bool,
     pub experimental_repeaters: bool,
+    pub experimental_comparators: bool,
     pub experimental_redstone_torches: bool,
     pub experimental_neighbor_connections: bool,
     pub experimental_ground_drops: bool,
@@ -198,6 +201,7 @@ impl Default for WorldSection {
             experimental_direct_redstone: false,
             experimental_flat_wire: false,
             experimental_repeaters: false,
+            experimental_comparators: false,
             experimental_redstone_torches: false,
             experimental_neighbor_connections: false,
             experimental_ground_drops: false,

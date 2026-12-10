@@ -91,6 +91,7 @@ pub struct ServerConfig {
     pub experimental_direct_redstone: bool,
     pub experimental_flat_wire: bool,
     pub experimental_repeaters: bool,
+    pub experimental_comparators: bool,
     pub experimental_redstone_torches: bool,
     pub experimental_neighbor_connections: bool,
     pub experimental_ground_drops: bool,
@@ -344,6 +345,10 @@ impl ServerConfig {
                 && !core.world.persistent,
             experimental_repeaters: core.world.experimental_repeaters
                 && core.world.experimental_flat_wire
+                && core.world.experimental_direct_redstone
+                && core.world.experimental_block_use
+                && !core.world.persistent,
+            experimental_comparators: core.world.experimental_comparators
                 && core.world.experimental_direct_redstone
                 && core.world.experimental_block_use
                 && !core.world.persistent,
@@ -749,6 +754,26 @@ mod tests {
                 assert!(!config.experimental_chests);
                 assert!(!config.experimental_double_chests);
             }
+        }
+    }
+
+    #[test]
+    fn comparators_require_volatile_block_use_and_direct_redstone_but_not_wire() {
+        let default: CoreFile = toml::from_str(DEFAULT_FILE).unwrap();
+        assert!(!default.world.experimental_comparators);
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..16 {
+            core.world.experimental_comparators = flags & 1 != 0;
+            core.world.experimental_block_use = flags & 2 != 0;
+            core.world.experimental_direct_redstone = flags & 4 != 0;
+            core.world.persistent = flags & 8 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_comparators, flags == 7);
+            assert!(!config.experimental_flat_wire);
+            assert!(!config.experimental_repeaters);
+            assert!(!config.experimental_chest_transfer);
         }
     }
 

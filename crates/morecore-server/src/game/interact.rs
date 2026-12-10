@@ -617,6 +617,12 @@ impl Region {
                 self.refresh_repeaters(ctx, batch);
             }
         }
+        if ctx.config.experimental_comparators {
+            self.refresh_comparators(ctx, changes);
+            for batch in wire_changes.chunks(32) {
+                self.refresh_comparators(ctx, batch);
+            }
+        }
         if ctx.config.experimental_direct_redstone {
             self.refresh_direct_lamps(ctx, changes);
             for batch in wire_changes.chunks(32) {
@@ -641,15 +647,26 @@ impl Region {
                 .then(|| self.chunks.block(neighbor))
                 .flatten()
         });
+        let mut unknown_comparator = false;
         if state.block().name == "redstone_lamp"
             && Direction::ALL.into_iter().zip(neighbors).any(|(face, neighbor)| {
                 neighbor.is_some_and(|source| {
-                    (allow_torches && block::torch_state::emits_towards(source, face.opposite()))
+                    let toward = face.opposite();
+                    if config.experimental_comparators
+                        && block::comparator_state::output_direction(source) == Some(toward)
+                    {
+                        match self.comparator_strength_at(pos.relative(face), source, toward) {
+                            Some(strength) if strength > 0 => return true,
+                            Some(_) => (),
+                            None => unknown_comparator = true,
+                        }
+                    }
+                    (allow_torches && block::torch_state::emits_towards(source, toward))
                         || (config.experimental_pressure_plates
                             && block::plate_state::powered(source) == Some(true))
                         || (face.is_horizontal()
                             && ((allow_wire && block::wire_state::wire_power(source).is_some_and(|p| p > 0))
-                                || (allow_repeaters && Self::repeater_emits(source, face.opposite()))))
+                                || (allow_repeaters && Self::repeater_emits(source, toward))))
                 })
             })
         {
@@ -657,10 +674,15 @@ impl Region {
                 .with("lit", "true")
                 .map(block::lamp_power::LampAction::Powered);
         }
-        block::lamp_power::lamp_power(state, neighbors)
+        let action = block::lamp_power::lamp_power(state, neighbors);
+        if unknown_comparator && matches!(action, Some(block::lamp_power::LampAction::Unpowered(_))) {
+            Some(block::lamp_power::LampAction::Unknown)
+        } else {
+            action
+        }
     }
 
-    fn refresh_direct_lamps(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
+    pub(super) fn refresh_direct_lamps(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
         use block::lamp_power::LampAction;
         if changed.is_empty() || changed.len() > 32 {
             return;
@@ -1611,6 +1633,17 @@ impl Region {
             return;
         }
 
+        if ctx.config.experimental_comparators {
+            // Volatile chest stores have not placed/removed a block; notify the
+            // comparator inputs through both exact cells only after a transfer.
+            let halves = pair.map_or([Some(pos), None], |parts| parts.map(Some));
+            for chest_pos in halves.into_iter().flatten() {
+                if let Some(state) = self.chunks.block(chest_pos) {
+                    self.refresh_comparators(ctx, &[(chest_pos, state)]);
+                }
+            }
+        }
+
         // All valid viewers of the same region-owned slots get their own window ID and state.
         let viewers: Vec<_> = self
             .players
@@ -1722,6 +1755,11 @@ impl Region {
         }
         if ctx.config.experimental_repeaters {
             if let Some(toggled) = block::repeater_state::cycle_delay(state) {
+                return self.change_blocks(ctx, &[(pos, toggled)], None);
+            }
+        }
+        if ctx.config.experimental_comparators {
+            if let Some(toggled) = block::comparator_state::cycle_mode(state) {
                 return self.change_blocks(ctx, &[(pos, toggled)], None);
             }
         }

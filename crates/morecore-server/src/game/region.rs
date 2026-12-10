@@ -21,6 +21,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::button_queue::{ButtonQueue, ButtonRelease, ReleaseKind};
 use super::chest_storage::ChestStorage;
+use super::comparator_runtime::ComparatorRuntime;
 use super::ground_item::GroundItem;
 use super::player::Player;
 use super::regions::{RegionData, SectionPos, SectionRect, Sections};
@@ -75,6 +76,7 @@ pub struct Region {
     pub players: Vec<Player>,
     pub(super) ground_items: Vec<GroundItem>,
     pub(super) buttons: ButtonQueue,
+    pub(super) comparators: ComparatorRuntime,
     pub(super) chests: FxHashMap<BlockPos, ChestStorage>,
     index: FxHashMap<PlayerId, usize>,
     pub tasks: Vec<GlobalTask>,
@@ -116,6 +118,7 @@ impl RegionData for Region {
         self.chunks.absorb(other.chunks);
         self.ground_items.extend(other.ground_items);
         self.buttons.absorb(other.buttons);
+        self.comparators.absorb(other.comparators);
         for (pos, storage) in other.chests {
             let previous = self.chests.insert(pos, storage);
             debug_assert!(previous.is_none(), "region chest ownership must be disjoint");
@@ -139,12 +142,14 @@ impl RegionData for Region {
             .partition(|item| in_part(item.chunk()));
         self.ground_items = kept_items;
         let buttons = self.buttons.split_off(|pos| in_part(pos.chunk()));
+        let comparators = self.comparators.split_off(|pos| in_part(pos.chunk()));
         let (chests, kept_chests) = std::mem::take(&mut self.chests)
             .into_iter()
             .partition(|(pos, _)| in_part(pos.chunk()));
         self.chests = kept_chests;
         let mut new = Region {
             buttons,
+            comparators,
             chests,
             chunks,
             players: moved,
@@ -458,7 +463,11 @@ impl Region {
         if !self.can_change_block(pos, ctx) || !load(&mut self.chunks, &mut self.sections, pos.chunk(), ctx) {
             return None;
         }
-        self.chunks.set_block(pos, state)
+        let old = self.chunks.set_block(pos, state)?;
+        if ctx.config.experimental_comparators {
+            self.comparators.invalidate(pos, old, state);
+        }
+        Some(old)
     }
 
     /// The block getter placement rules use: chunks the region may not use read as air.
@@ -475,6 +484,9 @@ impl Region {
         let started = Instant::now();
         if ctx.config.experimental_block_use {
             self.release_due_buttons(ctx);
+        }
+        if ctx.config.experimental_comparators {
+            self.tick_comparators(ctx);
         }
         self.process_inboxes(ctx);
         if ctx.config.experimental_chests || ctx.config.experimental_retained_chest_view {
@@ -495,7 +507,11 @@ impl Region {
         }
         tracker::tick(self, ctx);
         if ctx.tick % UNLOAD_INTERVAL_TICKS == 0 {
-            for pos in self.chunks.unload_unused(ctx.tick) {
+            let gone = self.chunks.unload_unused(ctx.tick);
+            if ctx.config.experimental_comparators {
+                self.comparators.unload(&gone);
+            }
+            for pos in gone {
                 self.sections.remove_ref(SectionPos::of(pos));
             }
         }
