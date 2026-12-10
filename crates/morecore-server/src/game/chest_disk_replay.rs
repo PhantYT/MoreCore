@@ -481,4 +481,190 @@ mod tests {
             Some(marker.as_slice())
         );
     }
+    const CRASH_TEST: &str = "game::chest_disk_replay::tests::real_process_kill_after_a_synced_participant";
+    const CRASH_CHILD: &str = "MORECORE_TEST_CHEST_RECOVERY_CHILD_V1";
+    const CRASH_GUARD: &str = ".chest-crash-owned";
+    const CRASH_READY: &str = ".chest-crash-ready";
+
+    fn crash_worker(token: &str) {
+        use std::{io::Write, thread, time::Duration};
+
+        let root = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        assert_eq!(
+            root.parent(),
+            Some(base.as_path()),
+            "not a disposable fixture parent"
+        );
+        assert!(
+            root.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("morecore-chest-disk-replay-")),
+            "not a disposable fixture directory"
+        );
+        assert_eq!(fs::read_to_string(root.join(CRASH_GUARD)).unwrap(), token);
+        let (role, nonce) = token.split_once(':').unwrap();
+        assert_eq!(nonce.len(), 32);
+        assert!(nonce.bytes().all(|b| b.is_ascii_hexdigit()));
+
+        let marker = read_pending(&root).unwrap().unwrap();
+        let record = JournalRecord::decode(&marker).unwrap();
+        assert_eq!(
+            (record.dimension, record.pos, record.player_uuid),
+            (Dimension::Overworld, POS, UUID)
+        );
+        assert!(sync_pending(&root, pending_digest(&marker)).unwrap());
+        let mut world = WorldDisk::open(&root).unwrap();
+        let biome = biome_by_name("plains").unwrap();
+        let playerdata = root.join("playerdata");
+        let (expected_chest, expected_player) = match role {
+            "chest" => {
+                world
+                    .replace_retained_chest_image(
+                        POS,
+                        -64,
+                        384,
+                        biome,
+                        record.chunk_before,
+                        record.chunk_nbt(),
+                    )
+                    .unwrap();
+                (record.chunk_after, record.player_before)
+            }
+            "player" => {
+                replace_persisted_inventory_image(
+                    &playerdata,
+                    UUID,
+                    record.player_before,
+                    record.player_nbt(),
+                )
+                .unwrap();
+                (record.chunk_before, record.player_after)
+            }
+            _ => panic!("invalid crash fixture participant"),
+        };
+        assert_eq!(
+            pending_digest(&world.read_retained_chest_image(POS, -64, 384, biome).unwrap()),
+            expected_chest
+        );
+        assert_eq!(
+            pending_digest(&read_persisted_inventory_image(&playerdata, UUID).unwrap()),
+            expected_player
+        );
+        assert_eq!(read_pending(&root).unwrap().as_deref(), Some(marker.as_slice()));
+        let mut ready = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(root.join(CRASH_READY))
+            .unwrap();
+        ready.write_all(token.as_bytes()).unwrap();
+        ready.sync_all().unwrap();
+        drop(ready);
+
+        // Stay alive so the parent cuts the process abruptly, never while a write
+        // is still in progress. This is bounded even if the parent is interrupted.
+        thread::sleep(Duration::from_secs(30));
+        panic!("parent did not kill isolated recovery fixture");
+    }
+
+    struct CrashChild(std::process::Child);
+
+    impl Drop for CrashChild {
+        fn drop(&mut self) {
+            if matches!(self.0.try_wait(), Ok(None)) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
+
+    #[test]
+    fn real_process_kill_after_a_synced_participant() {
+        use std::{
+            os::unix::process::ExitStatusExt,
+            process::{Command, Stdio},
+            thread,
+            time::{Duration, Instant},
+        };
+
+        if let Some(token) = std::env::var_os(CRASH_CHILD) {
+            crash_worker(token.to_str().expect("invalid crash fixture token"));
+            return;
+        }
+
+        for role in ["chest", "player"] {
+            let f = Fixture::new();
+            let marker = f.record.encode().unwrap();
+            let expected = f.publish(&marker);
+            let token = format!("{role}:{:032x}", rand::random::<u128>());
+            fs::write(f.root().join(CRASH_GUARD), &token).unwrap();
+            let mut child = CrashChild(
+                Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", CRASH_TEST])
+                    .current_dir(f.root())
+                    .env(CRASH_CHILD, &token)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            );
+            let end = Instant::now() + Duration::from_secs(15);
+            loop {
+                assert!(
+                    child.0.try_wait().unwrap().is_none(),
+                    "{role} child stopped before SIGKILL"
+                );
+                let ready = fs::read_to_string(f.root().join(CRASH_READY));
+                if ready.is_ok_and(|content| content == token) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < end,
+                    "{role} child never reported its synced write"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            child.0.kill().unwrap();
+            let stopped = child.0.wait().unwrap();
+            assert_eq!(stopped.signal(), Some(9), "child must terminate by SIGKILL");
+
+            let mut world = f.world();
+            assert_eq!(
+                read_pending(f.root()).unwrap().as_deref(),
+                Some(marker.as_slice())
+            );
+            let (expected_chest, expected_player) = if role == "chest" {
+                (f.record.chunk_nbt(), f.before_player.as_slice())
+            } else {
+                (f.before_chest.as_slice(), f.record.player_nbt())
+            };
+            assert_eq!(f.raw_chest(&mut world), expected_chest);
+            assert_eq!(f.raw_player(), expected_player);
+            assert_eq!(
+                replay_pending_chest_transfer(&mut world, expected, f.biome).unwrap(),
+                ReplayOutcome { synced_writes: 1 }
+            );
+
+            let final_chest = f.raw_chest(&mut world);
+            let final_player = f.raw_player();
+            assert_eq!(final_chest, f.record.chunk_nbt());
+            assert_eq!(final_player, f.record.player_nbt());
+            assert_eq!(read_pending(f.root()).unwrap(), None);
+            let chest = ChunkNbt::decode(&final_chest, POS.chunk(), -64, 384, f.biome).unwrap();
+            let slots = chest.retained_plain_chest(POS).unwrap();
+            assert_eq!(slots[0], stone(5));
+            assert_eq!(slots[2], stone(64));
+            assert_eq!(slots.iter().flatten().map(|stack| stack.count).sum::<i32>(), 69);
+            assert_eq!(chest.retained_plain_chest(SECOND), Some([None; 27]));
+            let player = PlayerData::decode(&final_player).unwrap();
+            assert!((9..45).all(|slot| player.inventory.get(slot).is_none()));
+
+            assert!(matches!(
+                replay_pending_chest_transfer(&mut world, expected, f.biome),
+                Err(ReplayError::Backend(OfflineReplayError::MissingMarker))
+            ));
+            assert_eq!(f.raw_chest(&mut world), final_chest);
+            assert_eq!(f.raw_player(), final_player);
+        }
+    }
 }

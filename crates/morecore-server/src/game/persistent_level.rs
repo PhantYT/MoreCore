@@ -18,6 +18,7 @@ use morecore_nbt::{Compound, List, Tag};
 use morecore_types::{BlockPos, Dimension, GameMode, Identifier};
 use morecore_world::FlatSettings;
 
+use super::chest_journal_file::read_pending;
 use super::level_data::{DATA_VERSION_1_21_11, LevelData, LevelDataError, LevelSpawn};
 
 pub const WORLD_DIRECTORY: &str = "morecore-world";
@@ -49,6 +50,14 @@ pub enum PersistentLevelError {
     StaleLevel,
     #[error("invalid managed level metadata: {0}")]
     Metadata(&'static str),
+    #[error("unresolved chest transfer journal in {root:?}; startup refused, journal preserved")]
+    PendingChestJournal { root: PathBuf },
+    #[error("cannot safely check chest transfer journal in {root:?}; startup refused: {source}")]
+    ChestJournalCheck {
+        root: PathBuf,
+        #[source]
+        source: io::Error,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -66,6 +75,21 @@ pub struct PersistentLevel {
     level: LevelData,
     metadata: WorldMetadata,
     _session: WorldSession,
+}
+
+/// The owned session lock must be held before checking the marker. Presence,
+/// corruption or an unreadable marker all block workers without modifying it.
+fn reject_pending_chest_journal(root: &Path) -> Result<(), PersistentLevelError> {
+    match read_pending(root) {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => Err(PersistentLevelError::PendingChestJournal {
+            root: root.to_owned(),
+        }),
+        Err(source) => Err(PersistentLevelError::ChestJournalCheck {
+            root: root.to_owned(),
+            source,
+        }),
+    }
 }
 
 impl PersistentLevel {
@@ -130,6 +154,7 @@ impl PersistentLevel {
         };
 
         let metadata = extract(&level, dimension)?;
+        reject_pending_chest_journal(&root)?;
         Ok(Self {
             root,
             dimension,
@@ -191,6 +216,7 @@ impl PersistentLevel {
             ));
         }
         let metadata = extract(&level, dimension)?;
+        reject_pending_chest_journal(&root)?;
         Ok(Self {
             root,
             level,
@@ -1753,6 +1779,18 @@ mod tests {
         for dim in Dimension::ALL {
             let member = PersistentLevel::open_pregen_in_dimension(&root, dim).unwrap();
             assert_eq!(member.level.spawn().unwrap().dimension.as_str(), dim.key());
+            let member_root = member.world_root().to_owned();
+            drop(member);
+            let marker = member_root.join("morecore-chest-transfer.pending");
+            fs::write(&marker, b"pending from earlier owner").unwrap();
+            assert!(matches!(
+                PersistentLevel::open_pregen_in_dimension(&root, dim),
+                Err(PersistentLevelError::PendingChestJournal { root: found }) if found == member_root
+            ));
+            assert_eq!(fs::read(&marker).unwrap(), b"pending from earlier owner");
+            assert!(!member_root.join(SESSION_FILE).exists());
+            fs::remove_file(marker).unwrap();
+            assert!(PersistentLevel::open_pregen_in_dimension(&root, dim).is_ok());
         }
         let mislabeled = root.join(managed_directory(Dimension::End)).join(OWNER_FILE);
         fs::write(&mislabeled, "00000000000000000000000000000000").unwrap();
@@ -2138,6 +2176,48 @@ mod tests {
         let root = world.world_root().to_owned();
         drop(world);
         assert!(!root.join(SESSION_FILE).exists());
+        assert!(f.open().is_ok());
+    }
+
+    #[test]
+    fn managed_startup_refuses_any_pending_chest_marker_and_releases_session() {
+        let f = Fixture::new();
+        let world = f.open().unwrap();
+        let root = world.world_root().to_owned();
+        drop(world);
+        let original_level = fs::read(root.join(LEVEL_FILE)).unwrap();
+        let original_owner = fs::read(root.join(OWNER_FILE)).unwrap();
+        let marker = root.join("morecore-chest-transfer.pending");
+        for raw in [b"".as_slice(), b"broken pending bytes"] {
+            fs::write(&marker, raw).unwrap();
+            assert!(
+                matches!(f.open(), Err(PersistentLevelError::PendingChestJournal { root: found }) if found == root)
+            );
+            assert_eq!(fs::read(&marker).unwrap(), raw);
+            assert!(!root.join(SESSION_FILE).exists());
+        }
+        fs::remove_file(&marker).unwrap();
+        fs::create_dir(&marker).unwrap();
+        assert!(matches!(
+            f.open(),
+            Err(PersistentLevelError::ChestJournalCheck { .. })
+        ));
+        assert!(marker.is_dir());
+        assert!(!root.join(SESSION_FILE).exists());
+        fs::remove_dir(&marker).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join(LEVEL_FILE), &marker).unwrap();
+            assert!(matches!(
+                f.open(),
+                Err(PersistentLevelError::ChestJournalCheck { .. })
+            ));
+            assert!(fs::symlink_metadata(&marker).unwrap().is_symlink());
+            assert!(!root.join(SESSION_FILE).exists());
+            fs::remove_file(&marker).unwrap();
+        }
+        assert_eq!(fs::read(root.join(LEVEL_FILE)).unwrap(), original_level);
+        assert_eq!(fs::read(root.join(OWNER_FILE)).unwrap(), original_owner);
         assert!(f.open().is_ok());
     }
 
