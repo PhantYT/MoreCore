@@ -95,11 +95,7 @@ impl Region {
 
     /// Spawn protection and the world border (vanilla's `mayInteract`).
     fn may_build_at(&self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
-        if !self.may_use(pos.chunk())
-            || (ctx.config.pregen_only && !self.chunks.is_writable(pos.chunk()))
-            || pos.x.abs() >= BORDER
-            || pos.z.abs() >= BORDER
-        {
+        if !self.can_change_block(pos, ctx) || pos.x.abs() >= BORDER || pos.z.abs() >= BORDER {
             return false;
         }
         let radius = ctx.config.spawn_protection;
@@ -255,33 +251,26 @@ impl Region {
                 changes.push((test, BlockState::AIR));
             }
         }
-        if ctx.config.pregen_only
-            && changes
-                .iter()
-                .any(|(pos, _)| !self.chunks.is_writable(pos.chunk()))
-        {
-            self.resend_block(ctx, i, pos);
+        let actor = self.players[i].id;
+        if !self.change_blocks(ctx, &changes, Some(actor)) {
+            for &(test, _) in &changes {
+                self.resend_block(ctx, i, test);
+            }
             return false;
         }
-        let actor = self.players[i].id;
-        self.change_blocks(ctx, &changes, Some(actor));
         true
     }
 
     /// Sets blocks and shows the changes to everyone who has the chunks; with `broken_by`, others
-    /// also see the old blocks break.
+    /// also see the old blocks break. A read-only or unavailable part rejects the whole operation.
     pub(super) fn change_blocks(
         &mut self,
         ctx: &Shared<'_>,
         changes: &[(BlockPos, BlockState)],
         broken_by: Option<PlayerId>,
-    ) {
-        if ctx.config.pregen_only
-            && changes
-                .iter()
-                .any(|(pos, _)| !self.chunks.is_writable(pos.chunk()))
-        {
-            return;
+    ) -> bool {
+        if changes.iter().any(|(pos, _)| !self.can_change_block(*pos, ctx)) {
+            return false;
         }
         for &(pos, new) in changes {
             let old = match self.set_block(pos, new, ctx) {
@@ -317,6 +306,7 @@ impl Region {
                 }
             }
         }
+        true
     }
 
     pub(super) fn handle_use_item_on(
@@ -345,10 +335,11 @@ impl Region {
             return;
         }
         let (_, max_y) = self.build_limits(ctx, p);
+        let mut placed = false;
         if pos.y > max_y {
             self.build_too_high(i, max_y);
         } else if p.awaiting_teleport.is_none() && self.may_build_at(ctx, i, pos) {
-            let placed = self.use_item_on_block(ctx, i, hand, pos, face, cursor);
+            placed = self.use_item_on_block(ctx, i, hand, pos, face, cursor);
             let p = &self.players[i];
             let holds_block = p
                 .inventory
@@ -357,6 +348,19 @@ impl Region {
                 .is_some();
             if !placed && face == Direction::Up && pos.y >= max_y && holds_block {
                 self.build_too_high(i, max_y);
+            }
+        }
+        if !placed {
+            let p = &mut self.players[i];
+            let slot = p.inventory.hand_slot(hand);
+            let may_predict = p.inventory.get(slot).is_some_and(|item| {
+                block::item_block(item.item).is_some()
+                    || morecore_data::ITEMS
+                        .get(usize::from(item.item))
+                        .is_some_and(|info| info.name == "ender_eye")
+            });
+            if p.game_mode == GameMode::Survival && may_predict {
+                p.inventory.sync_slot(slot);
             }
         }
         // Whatever happened, the client gets both blocks as the server has them.
@@ -409,7 +413,10 @@ impl Region {
         let Some(stack) = inv.get(inv.hand_slot(hand)) else {
             return false;
         };
-        let item_name = morecore_data::ITEMS[usize::from(stack.item)].name;
+        let Some(info) = morecore_data::ITEMS.get(usize::from(stack.item)) else {
+            return false;
+        };
+        let item_name = info.name;
         if item_name == "ender_eye" {
             let creative = p.game_mode == GameMode::Creative;
             let slot = inv.hand_slot(hand);
@@ -434,15 +441,11 @@ impl Region {
                 })
                 .flatten();
             let Some(changes) = changes else {
-                if !creative
-                    && clicked.block().name == "end_portal_frame"
-                    && clicked.get("eye") == Some("false")
-                {
-                    self.players[i].inventory.sync_slot(slot);
-                }
                 return false;
             };
-            self.change_blocks(ctx, &changes, None);
+            if !self.change_blocks(ctx, &changes, None) {
+                return false;
+            }
             if !creative {
                 self.players[i]
                     .inventory
@@ -469,9 +472,8 @@ impl Region {
             }) else {
                 return false;
             };
-            self.change_blocks(ctx, &changes, None);
             // Item durability/components are not implemented; do not consume the whole tool.
-            return true;
+            return self.change_blocks(ctx, &changes, None);
         }
         let Some(item_block) = block::item_block(stack.item) else {
             return false;
@@ -494,11 +496,14 @@ impl Region {
             return false;
         };
         if blocks.missing
-            || placement.parts.iter().any(|(pos, _)| {
-                !self.may_use(pos.chunk())
-                    || (ctx.config.persistent_world && !self.chunks.is_writable(pos.chunk()))
-            })
+            || placement
+                .parts
+                .iter()
+                .any(|(pos, _)| !self.can_change_block(*pos, ctx))
         {
+            for &(part, _) in &placement.parts {
+                self.resend_block(ctx, i, part);
+            }
             return false;
         }
         let (main_pos, main_state) = placement.parts[0];
@@ -513,7 +518,9 @@ impl Region {
         if blocked {
             return false;
         }
-        self.change_blocks(ctx, &placement.parts, None);
+        if !self.change_blocks(ctx, &placement.parts, None) {
+            return false;
+        }
         if !creative {
             self.players[i].inventory.consume(hand);
         }

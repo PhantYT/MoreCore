@@ -211,10 +211,19 @@ impl Region {
         self.chunks.block(pos)
     }
 
+    /// Preflight a write without force-loading any chunks. Nonpersistent regions may materialize
+    /// missing chunks in their own sections; persistent regions require a writable loaded record.
+    pub(super) fn can_change_block(&self, pos: BlockPos, ctx: &Shared<'_>) -> bool {
+        (ctx.world.min_y()..=ctx.world.max_y()).contains(&pos.y)
+            && self.may_use(pos.chunk())
+            && (self.chunks.is_writable(pos.chunk())
+                || (!ctx.config.persistent_world && !self.chunks.is_loaded(pos.chunk())))
+    }
+
     /// Sets a block; returns the previous state, or `None` if the region may not use the chunk or
     /// `pos` is outside the world's height.
     pub fn set_block(&mut self, pos: BlockPos, state: BlockState, ctx: &Shared<'_>) -> Option<BlockState> {
-        if !load(&mut self.chunks, &mut self.sections, pos.chunk(), ctx) {
+        if !self.can_change_block(pos, ctx) || !load(&mut self.chunks, &mut self.sections, pos.chunk(), ctx) {
             return None;
         }
         self.chunks.set_block(pos, state)

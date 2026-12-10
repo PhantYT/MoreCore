@@ -18,3 +18,12 @@ pub(crate) fn import_alternate(
 ) -> Result<String, String> {
     morecore_server::game::persistent_level::import_pregen_dimension(source, destination, dimension, spawn)
 }
+
+pub(crate) fn import_group(
+    source: &Path,
+    destination: &Path,
+    nether_spawn: [i32; 3],
+    end_spawn: [i32; 3],
+) -> Result<String, String> {
+    morecore_server::game::persistent_level::import_pregen_group(source, destination, nether_spawn, end_spawn)
+}

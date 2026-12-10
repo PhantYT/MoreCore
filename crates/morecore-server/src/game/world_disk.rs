@@ -82,6 +82,10 @@ impl StoredChunk {
         self.document.end_gateway_exit(source)
     }
 
+    pub(super) fn permits_terrain_edit(&self) -> bool {
+        !self.revision.is_some_and(|revision| revision.external) && self.document.permits_terrain_edit()
+    }
+
     /// Shares current terrain with encoders/savers without a deep copy.
     pub(super) fn apply_light_snapshot(&mut self, chunk: Arc<Chunk>) {
         self.document.apply_light_snapshot(chunk);
@@ -534,6 +538,54 @@ mod tests {
             .unwrap();
         assert_eq!(loaded.end_gateway_exit(source), Some(target));
         assert_eq!(loaded.document.encode().unwrap(), original);
+
+        // Imported block-entity metadata remains accessible while any mixed write must fail
+        // before touching the first writable block or preparing an Anvil save.
+        use crate::game::{
+            Shared,
+            region::Region,
+            regions::{Regionizer, SectionPos},
+            world::WorldInfo,
+        };
+        assert!(!loaded.permits_terrain_edit());
+        let next = ChunkPos::new(POS.x + 1, POS.z);
+        let mut regions = Regionizer::<Region>::new(false);
+        let owner = regions.create();
+        let region = regions.get_mut(owner).unwrap();
+        for p in [POS, next] {
+            region.sections.add_ref(SectionPos::of(p));
+        }
+        let world = WorldInfo::flat(dim, Default::default());
+        assert!(region.chunks.load(next, 0, &world));
+        assert!(region.chunks.insert_stored(loaded, 0));
+        regions.resolve(0);
+        let owner = regions.owner_of(SectionPos::of(POS)).unwrap();
+        let region = regions.get_mut(owner).unwrap();
+        let writable = BlockPos::new(next.x * 16, 75, next.z * 16);
+        assert!(region.chunks.is_writable(next));
+        assert!(!region.chunks.is_writable(POS));
+        assert!(region.chunks.frames(POS).is_some());
+        assert_eq!(region.chunks.set_block(source, BlockState::AIR), None);
+        fs::write(fixture.0.join("eula.txt"), "eula=true\n").unwrap();
+        fs::write(
+            fixture.0.join("morecore.toml"),
+            "[world]\ndimension='end'\npersistent=true\n",
+        )
+        .unwrap();
+        let config = crate::config::ServerConfig::load(&fixture.0).unwrap();
+        let ctx = Shared {
+            config: &config,
+            world: &world,
+            tick: 0,
+            encoder: crate::net::play_encoder(&config),
+            has_ops: false,
+        };
+        assert!(!region.change_blocks(&ctx, &[(writable, stone()), (source, BlockState::AIR)], None));
+        assert_eq!(region.chunks.block(writable), Some(BlockState::AIR));
+        assert_eq!(region.chunks.block(source), BlockState::parse("end_gateway"));
+        assert!(region.chunks.prepare_saves(8).is_empty());
+        assert!(region.change_blocks(&ctx, &[(writable, stone())], None));
+        assert_eq!(region.chunks.prepare_saves(8).len(), 1);
     }
 
     #[cfg(unix)]
@@ -671,6 +723,7 @@ mod tests {
         fs::write(&sidecar, &encoded[..size]).unwrap();
         let mut stored = load(&mut disk).unwrap().unwrap();
         assert_eq!(stored.chunk().pos(), POS);
+        assert!(!stored.permits_terrain_edit());
         assert!(matches!(
             disk.save_chunk(&mut stored),
             Err(WorldDiskError::ExternalWrite(POS))

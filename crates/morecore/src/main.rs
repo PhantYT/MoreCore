@@ -41,7 +41,7 @@ fn main() {
         Some("world-import") => {
             fn usage() -> ! {
                 eprintln!(
-                    "Usage: morecore world-import [--pregen-only [--dimension nether|end --spawn X Y Z]] <source-world> <new-destination-directory>"
+                    "Usage: morecore world-import [--pregen-only [--dimension nether|end --spawn X Y Z | --multiworld --nether-spawn X Y Z --end-spawn X Y Z]] <source-world> <new-destination-directory>"
                 );
                 std::process::exit(2)
             }
@@ -72,6 +72,28 @@ fn main() {
                     Path::new(&destination),
                     &dimension,
                     spawn,
+                ))
+            } else if pregen && source.as_deref() == Some(std::ffi::OsStr::new("--multiworld")) {
+                let mut spawn = |flag| {
+                    if args.next().as_deref() != Some(std::ffi::OsStr::new(flag)) {
+                        usage();
+                    }
+                    std::array::from_fn(|_| {
+                        args.next()
+                            .and_then(|s| s.to_str()?.parse::<i32>().ok())
+                            .unwrap_or_else(|| usage())
+                    })
+                };
+                let nether_spawn = spawn("--nether-spawn");
+                let end_spawn = spawn("--end-spawn");
+                let (Some(source), Some(destination), None) = (args.next(), args.next(), args.next()) else {
+                    usage();
+                };
+                Some(world_import::import_group(
+                    Path::new(&source),
+                    Path::new(&destination),
+                    nether_spawn,
+                    end_spawn,
                 ))
             } else {
                 let (Some(source), Some(destination), None) = (source, args.next(), args.next()) else {

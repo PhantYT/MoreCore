@@ -541,6 +541,41 @@ pub(super) fn multiworld_root(server_dir: &Path) -> Result<PathBuf, PersistentLe
     Ok(root)
 }
 
+const PREGEN_GROUP_MARKER: &str = ".morecore-pregen-group-v1";
+
+fn pregen_group_manifest(group: &Path) -> Result<String, PersistentLevelError> {
+    let mut manifest = String::from("MoreCore pregen group v1\n");
+    for dimension in Dimension::ALL {
+        let root = group.join(managed_directory(dimension));
+        require_dir(&root)?;
+        let marker = root.join(OWNER_FILE);
+        require_file(&marker)?;
+        manifest.push_str(&read_owner(&marker)?);
+        manifest.push('\n');
+    }
+    Ok(manifest)
+}
+
+/// Open an already imported group, never bootstrap one. Individual worlds still require their
+/// own normal session locks and metadata checks.
+pub fn open_pregen_group(server_dir: &Path) -> Result<PathBuf, PersistentLevelError> {
+    let group = server_dir.canonicalize()?.join(MULTIWORLD_DIRECTORY);
+    require_dir(&group)?;
+    let path = group.join(PREGEN_GROUP_MARKER);
+    require_file(&path)?;
+    let expected = pregen_group_manifest(&group)?;
+    let mut actual = Vec::new();
+    File::open(path)?
+        .take(expected.len() as u64 + 1)
+        .read_to_end(&mut actual)?;
+    if actual != expected.as_bytes() {
+        return Err(PersistentLevelError::Unowned(
+            "pregen group member identities do not match",
+        ));
+    }
+    Ok(group)
+}
+
 fn create_root(root: &Path) -> Result<bool, io::Error> {
     #[cfg(unix)]
     let mkdir = {
@@ -788,12 +823,12 @@ fn publish_pregen_identity(
 /// The destination is exclusively created; a failed write leaves a quarantined partial copy
 /// without an enabled server config. It is never reused on a subsequent invocation.
 pub fn import_flat_overworld(source: &Path, destination: &Path) -> Result<String, String> {
-    import_selected(source, destination, false, Dimension::Overworld, None)
+    import_selected(source, destination, false, Dimension::Overworld, None, true)
 }
 
 /// Import canonical vanilla noise terrain into an isolated Overworld with no generator.
 pub fn import_pregen_overworld(source: &Path, destination: &Path) -> Result<String, String> {
-    import_selected(source, destination, true, Dimension::Overworld, None)
+    import_selected(source, destination, true, Dimension::Overworld, None, true)
 }
 
 /// Import only the finished terrain of an alternate vanilla dimension. The explicit spawn is
@@ -814,24 +849,81 @@ pub fn import_pregen_dimension(
         true,
         dimension,
         Some(BlockPos::new(spawn[0], spawn[1], spawn[2])),
+        true,
     )
 }
 
-fn import_selected(
+/// Import three canonical terrain dimensions into one new, standalone grouped instance.
+pub fn import_pregen_group(
     source: &Path,
     destination: &Path,
-    pregen_only: bool,
-    dimension: Dimension,
-    requested_spawn: Option<BlockPos>,
+    nether_spawn: [i32; 3],
+    end_spawn: [i32; 3],
 ) -> Result<String, String> {
-    use morecore_types::ChunkPos;
-    use morecore_world::{
-        anvil::{ChunkPayload, Compression, RegionFile, RegionPos},
-        chunk_nbt::ChunkNbt,
-    };
+    let fmt = |e: &dyn std::fmt::Display| e.to_string();
+    let (source, destination) = checked_import_paths(source, destination)?;
+    let source_level = source.join(LEVEL_FILE);
+    require_file(&source_level).map_err(|e| fmt(&e))?;
+    let before = LevelData::read(&source_level).map_err(|e| fmt(&e))?;
+    if !create_root(&destination).map_err(|e| fmt(&e))? {
+        return Err("destination already exists; choose an unused directory".into());
+    }
+    let staging = destination.join(".pregen-import-staging");
+    let result: Result<String, String> = (|| {
+        if !create_root(&staging).map_err(|e| fmt(&e))? {
+            return Err("pregen group staging already exists".into());
+        }
+        let coords = |[x, y, z]: [i32; 3]| Some(BlockPos::new(x, y, z));
+        let mut members = Vec::new();
+        let mut report = String::new();
+        for (dim, spawn) in [
+            (Dimension::Overworld, None),
+            (Dimension::Nether, coords(nether_spawn)),
+            (Dimension::End, coords(end_spawn)),
+        ] {
+            let child = staging.join(managed_directory(dim));
+            report.push_str(&import_selected(&source, &child, true, dim, spawn, false)?);
+            members.push((dim, child));
+        }
+        if LevelData::read(&source_level).map_err(|e| fmt(&e))? != before {
+            return Err("source level.dat changed; stop vanilla before importing".into());
+        }
+        let group = destination.join(MULTIWORLD_DIRECTORY);
+        if !create_root(&group).map_err(|e| fmt(&e))? {
+            return Err("destination group already exists".into());
+        }
+        for (dim, child) in members {
+            let name = managed_directory(dim);
+            let final_path = group.join(name);
+            if final_path.symlink_metadata().is_ok() {
+                return Err("destination member already exists".into());
+            }
+            fs::rename(child.join(name), &final_path).map_err(|e| fmt(&e))?;
+            sync_dir(&child);
+            fs::remove_dir(child).map_err(|e| fmt(&e))?;
+        }
+        fs::remove_dir(&staging).map_err(|e| fmt(&e))?;
+        let manifest = pregen_group_manifest(&group).map_err(|e| fmt(&e))?;
+        create_owned_file(&group.join(PREGEN_GROUP_MARKER), manifest.as_bytes()).map_err(|e| fmt(&e))?;
+        sync_dir(&group);
+        create_owned_file(&destination.join("morecore.toml"),
+            b"[world]\ndimension = \"overworld\"\nmultiworld = true\npersistent = true\ngenerator = \"pregen-only\"\n",
+        ).map_err(|e| fmt(&e))?;
+        sync_dir(&destination);
+        Ok(format!(
+            "{report}Imported grouped pregen terrain into {}. Start MoreCore there after manually accepting the EULA. Players, entities and POI were not imported.\n",
+            destination.display()
+        ))
+    })();
+    result.map_err(|e| {
+        format!(
+            "{e}; incomplete group left at {} (not enabled)",
+            destination.display()
+        )
+    })
+}
 
-    use super::world_disk::{deflate, inflate};
-
+fn checked_import_paths(source: &Path, destination: &Path) -> Result<(PathBuf, PathBuf), String> {
     let fmt = |e: &dyn std::fmt::Display| e.to_string();
     // Normalize trailing slashes before inspecting each path component for symlinks.
     let requested: PathBuf = source.components().collect();
@@ -851,6 +943,27 @@ fn import_selected(
     if destination.starts_with(&source) {
         return Err("destination must be outside the vanilla source".into());
     }
+    Ok((source, destination))
+}
+
+fn import_selected(
+    source: &Path,
+    destination: &Path,
+    pregen_only: bool,
+    dimension: Dimension,
+    requested_spawn: Option<BlockPos>,
+    publish_config: bool,
+) -> Result<String, String> {
+    use morecore_types::ChunkPos;
+    use morecore_world::{
+        anvil::{ChunkPayload, Compression, RegionFile, RegionPos},
+        chunk_nbt::ChunkNbt,
+    };
+
+    use super::world_disk::{deflate, inflate};
+
+    let fmt = |e: &dyn std::fmt::Display| e.to_string();
+    let (source, destination) = checked_import_paths(source, destination)?;
     let level_path = source.join(LEVEL_FILE);
     require_file(&level_path).map_err(|e| fmt(&e))?;
     let original = LevelData::read(&level_path).map_err(|e| fmt(&e))?;
@@ -1076,10 +1189,18 @@ fn import_selected(
                 flat.base_y, layers, biome,
             )
         };
-        create_owned_file(&destination.join("morecore.toml"), config.as_bytes()).map_err(|e| fmt(&e))?;
+        if publish_config {
+            create_owned_file(&destination.join("morecore.toml"), config.as_bytes()).map_err(|e| fmt(&e))?;
+        }
         sync_dir(&destination);
         drop(managed_flat);
         drop(pregen_session);
+        if !publish_config {
+            return Ok(format!(
+                "{}: {chunks} finished chunks, {protochunks} known incomplete protochunks omitted.\n",
+                dimension.key()
+            ));
+        }
         Ok(format!(
             "Imported {chunks} {} terrain chunks into {}; omitted {protochunks} known incomplete protochunks; normalized {normalized} legacy flat records from the official upgrader. Start MoreCore from that directory after manually accepting the EULA. Players, entities/POI and other dimensions were not imported.\n",
             if dimension == Dimension::Overworld {
@@ -1619,6 +1740,39 @@ mod tests {
             reopened.level.data().get_compound("WorldGenSettings"),
             Some(&source_gen)
         );
+        let grouped = server.0.join("grouped");
+        assert!(
+            import_pregen_group(&vanilla.0, &grouped, [3, 70, 3], [3, 70, 3])
+                .unwrap()
+                .contains("Imported grouped")
+        );
+        assert!(!grouped.join("eula.txt").exists());
+        assert!(!grouped.join(".pregen-import-staging").exists());
+        let root = open_pregen_group(&grouped).unwrap();
+        assert!(multiworld_root(&grouped).is_err());
+        for dim in Dimension::ALL {
+            let member = PersistentLevel::open_pregen_in_dimension(&root, dim).unwrap();
+            assert_eq!(member.level.spawn().unwrap().dimension.as_str(), dim.key());
+        }
+        let mislabeled = root.join(managed_directory(Dimension::End)).join(OWNER_FILE);
+        fs::write(&mislabeled, "00000000000000000000000000000000").unwrap();
+        assert!(open_pregen_group(&grouped).is_err());
+        let partial = server.0.join("partial-grouped");
+        assert!(
+            import_pregen_group(&vanilla.0, &partial, [3, 70, 3], [4, 70, 3])
+                .unwrap_err()
+                .contains("clear feet/head")
+        );
+        assert!(!partial.join("morecore.toml").exists());
+        assert!(!partial.join(MULTIWORLD_DIRECTORY).exists());
+        assert!(open_pregen_group(&partial).is_err());
+        for dim in [Dimension::Overworld, Dimension::Nether] {
+            let stage = partial
+                .join(".pregen-import-staging")
+                .join(managed_directory(dim));
+            assert!(stage.exists());
+            assert!(!stage.join("morecore.toml").exists());
+        }
     }
 
     #[test]

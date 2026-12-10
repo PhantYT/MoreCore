@@ -236,8 +236,8 @@ fn update_palette(section_tag: &mut Compound, name: &str, palette: List, data: V
     section_tag.insert(name, holder);
 }
 
-fn write_section(tag: &mut Compound, section: &Section) -> Result<()> {
-    if tag
+fn has_opaque_block_palette_metadata(section: &Compound) -> bool {
+    section
         .get_compound("block_states")
         .and_then(|entry| entry.get("palette"))
         .is_some_and(|tag| {
@@ -245,10 +245,25 @@ fn write_section(tag: &mut Compound, section: &Section) -> Result<()> {
                 entry.iter().any(|(key, _)| !matches!(key, "Name" | "Properties"))
             }))
         })
-    {
-        return Err(ChunkNbtError::UnsafeEdit("block palette metadata"));
-    }
+}
 
+fn terrain_edit_blocker(document: &Compound, sections: &[Compound]) -> Option<&'static str> {
+    ["block_entities", "entities", "block_ticks", "fluid_ticks"]
+        .into_iter()
+        .find(|key| {
+            document
+                .get(key)
+                .is_some_and(|tag| !matches!(tag, Tag::List(items) if items.is_empty()))
+        })
+        .or_else(|| {
+            sections
+                .iter()
+                .any(has_opaque_block_palette_metadata)
+                .then_some("block palette metadata")
+        })
+}
+
+fn write_section(tag: &mut Compound, section: &Section) -> Result<()> {
     let blocks = section.blocks();
     let (states, state_data) = blocks.single().map_or_else(
         || pack_palette((0..SECTION_BLOCKS).map(|i| blocks.get(i)), 4),
@@ -341,6 +356,7 @@ pub struct ChunkNbt {
     chunk: Arc<Chunk>,
     original: Arc<Compound>,
     gateway_exits: Option<Arc<GatewayExits>>,
+    terrain_edit_blocker: Option<&'static str>,
     name: String,
     dirty: bool,
 }
@@ -351,6 +367,7 @@ impl ChunkNbt {
             chunk: Arc::new(chunk),
             original: Arc::new(Compound::new()),
             gateway_exits: None,
+            terrain_edit_blocker: None,
             name: String::new(),
             dirty: true,
         }
@@ -358,6 +375,13 @@ impl ChunkNbt {
 
     pub fn chunk(&self) -> &Chunk {
         &self.chunk
+    }
+
+    /// Whether this document can rewrite terrain without losing or invalidating unsupported data.
+    /// Check before mutating live terrain; the same precomputed guard still protects encoding.
+    #[inline]
+    pub fn permits_terrain_edit(&self) -> bool {
+        self.terrain_edit_blocker.is_none()
     }
 
     /// Looks up a retained, exact vanilla 1.21.11 End gateway link without modifying its NBT.
@@ -474,10 +498,12 @@ impl ChunkNbt {
         // Runtime light uses the core's current approximations, not foreign cached light.
         chunk.recalculate_light();
         let gateway_exits = exact_gateway_exits(&chunk, &original);
+        let terrain_edit_blocker = terrain_edit_blocker(&original, entries);
         Ok(Self {
             chunk: Arc::new(chunk),
             original: Arc::new(original),
             gateway_exits,
+            terrain_edit_blocker,
             name,
             dirty: false,
         })
@@ -500,15 +526,10 @@ impl ChunkNbt {
     fn updated_root(&self) -> Result<Compound> {
         let chunk = &self.chunk;
         let (bottom, top) = section_bounds(chunk.min_y(), chunk.height())?;
-        let mut root = self.original.as_ref().clone();
-        for key in ["block_entities", "entities", "block_ticks", "fluid_ticks"] {
-            if root
-                .get(key)
-                .is_some_and(|tag| !matches!(tag, Tag::List(items) if items.is_empty()))
-            {
-                return Err(ChunkNbtError::UnsafeEdit(key));
-            }
+        if let Some(key) = self.terrain_edit_blocker {
+            return Err(ChunkNbtError::UnsafeEdit(key));
         }
+        let mut root = self.original.as_ref().clone();
         root.insert("DataVersion", DATA_VERSION);
         root.insert("xPos", chunk.pos().x);
         root.insert("zPos", chunk.pos().z);
@@ -773,6 +794,49 @@ mod tests {
         };
         assert_eq!(sections[0].get_i64("foreign_section"), Some(47));
         assert!(sections[0].get("SkyLight").is_none());
+    }
+
+    #[test]
+    fn terrain_edit_guard_covers_every_unsafe_record_and_palette_metadata() {
+        assert!(ChunkNbt::from_chunk(flat()).permits_terrain_edit());
+        let safe = header().with("sections", List::End);
+        let keys = ["block_entities", "entities", "block_ticks", "fluid_ticks"];
+        let mut with_empty = safe.clone();
+        for key in keys {
+            with_empty.insert(key, List::Compound(Vec::new()));
+            for tag in [Tag::List(List::Compound(vec![Compound::new()])), Tag::Int(0)] {
+                let root = safe.clone().with(key, tag);
+                let bytes = serialized(&root);
+                let mut document = decode(&bytes).unwrap();
+                assert!(!document.permits_terrain_edit(), "{key}");
+                assert_eq!(document.encode().unwrap(), bytes);
+                document.chunk_mut();
+                assert!(matches!(document.encode(), Err(ChunkNbtError::UnsafeEdit(reason)) if reason == key));
+            }
+        }
+        assert!(decode(&serialized(&with_empty)).unwrap().permits_terrain_edit());
+
+        let root = safe.with(
+            "sections",
+            List::Compound(vec![Compound::new().with("Y", -4_i8).with(
+                "block_states",
+                Compound::new().with(
+                    "palette",
+                    List::Compound(vec![
+                    Compound::new().with("Name", "minecraft:stone").with("foreign", 42),
+                ]),
+                ),
+            )]),
+        );
+        let bytes = serialized(&root);
+        let mut document = decode(&bytes).unwrap();
+        assert!(!document.permits_terrain_edit());
+        assert_eq!(document.encode().unwrap(), bytes);
+        document.chunk_mut();
+        assert!(matches!(
+            document.encode(),
+            Err(ChunkNbtError::UnsafeEdit("block palette metadata"))
+        ));
     }
 
     #[test]

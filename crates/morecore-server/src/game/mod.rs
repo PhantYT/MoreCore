@@ -54,7 +54,7 @@ use self::level_io::LevelIo;
 use self::light_engine::LightEngine;
 use self::ops::Ops;
 use self::persistent_chunks::PersistentChunks;
-use self::persistent_level::{PersistentLevel, WorldMetadata, multiworld_root};
+use self::persistent_level::{PersistentLevel, WorldMetadata, multiworld_root, open_pregen_group};
 use self::persistent_player::PersistentPlayer;
 use self::player::Player;
 use self::player_io::PlayerIo;
@@ -217,7 +217,7 @@ impl WorldRuntime {
             }
             .map_err(|e| format!("cannot open the managed MoreCore world {}: {e}", dim.key()))?;
             let metadata = level.metadata();
-            if config.pregen_only && dim != Dimension::Overworld {
+            if config.pregen_only && (config.multiworld || dim != Dimension::Overworld) {
                 // Refuse to join into a placeholder if copied terrain was moved or damaged
                 // after import. Only validate the spawn record here; players may legitimately
                 // change the original floor/ceiling once the world is running.
@@ -406,8 +406,9 @@ impl WorldRuntime {
         let spawn = self.info.spawn;
         let search = |hint| {
             portal_exit::plan(hint, min, max, |pos| {
-                if protected_radius > 0
-                    && pos.x.abs_diff(spawn.x).max(pos.z.abs_diff(spawn.z)) <= protected_radius as u32
+                if !region.chunks.is_writable(pos.chunk())
+                    || (protected_radius > 0
+                        && pos.x.abs_diff(spawn.x).max(pos.z.abs_diff(spawn.z)) <= protected_radius as u32)
                 {
                     return None;
                 }
@@ -491,7 +492,13 @@ impl Game {
         server_dir: &Path,
     ) -> Result<Self, String> {
         let grouped = (config.persistent_world && config.multiworld)
-            .then(|| multiworld_root(server_dir))
+            .then(|| {
+                if config.pregen_only {
+                    open_pregen_group(server_dir)
+                } else {
+                    multiworld_root(server_dir)
+                }
+            })
             .transpose()
             .map_err(|e| format!("cannot open the managed MoreCore multiworld group: {e}"))?;
         let save_dir = config
@@ -1169,6 +1176,7 @@ impl Game {
             .flatten();
         if is_nether
             && land.is_none()
+            && !self.config.pregen_only
             && self.config.portal_preload
             && may_preload
             && self.portal_tickets.len() < MAX_PORTAL_TICKETS
@@ -1190,18 +1198,19 @@ impl Game {
             );
             return;
         }
-        let construction = if is_nether && land.is_none() && self.portal_build_available {
-            // At most one bounded search per tick, independent of how many players enter.
-            self.portal_build_available = false;
-            let protection = if self.ops.is_empty() {
-                0
+        let construction =
+            if is_nether && land.is_none() && !self.config.pregen_only && self.portal_build_available {
+                // At most one bounded search per tick, independent of how many players enter.
+                self.portal_build_available = false;
+                let protection = if self.ops.is_empty() {
+                    0
+                } else {
+                    self.config.spawn_protection
+                };
+                destination.plan_nether_exit(center, version, protection)
             } else {
-                self.config.spawn_protection
+                None
             };
-            destination.plan_nether_exit(center, version, protection)
-        } else {
-            None
-        };
         let land = land
             .or_else(|| construction.as_ref().map(|plan| plan.arrival))
             .unwrap_or(destination.info.spawn);
@@ -1233,11 +1242,12 @@ impl Game {
                 encoder: self.encoder,
                 has_ops: !self.ops.is_empty(),
             };
-            if plan.blocks.iter().all(|(p, _)| {
-                region.may_use(p.chunk()) && region.chunks.block(*p).is_some_and(|b| b.is_air())
-            }) {
-                region.change_blocks(&ctx, &plan.blocks, None);
-            } else {
+            let safe = plan.blocks.iter().all(|(p, _)| {
+                region.may_use(p.chunk())
+                    && region.chunks.is_writable(p.chunk())
+                    && region.chunks.block(*p).is_some_and(|b| b.is_air())
+            });
+            if !safe || !region.change_blocks(&ctx, &plan.blocks, None) {
                 // Refuse to overwrite anything if the set is no longer wholly writable after
                 // the region topology changed. The new dimension stays, with normal spawn fallback.
                 let spawn = world.info.spawn;

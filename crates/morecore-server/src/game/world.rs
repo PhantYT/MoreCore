@@ -228,10 +228,12 @@ impl Chunks {
         self.map.contains_key(&pos)
     }
 
-    /// Only actual loaded terrain is writable. Placeholder chunks are a wire view of missing
-    /// Anvil slots, never an authoritative source of blocks or light.
+    /// Only loaded terrain the disk codec can safely round-trip is writable. Placeholders
+    /// for missing records and unsupported imported metadata remain read-only.
     pub fn is_writable(&self, pos: ChunkPos) -> bool {
-        self.map.get(&pos).is_some_and(|chunk| !chunk.placeholder)
+        self.map
+            .get(&pos)
+            .is_some_and(|h| !h.placeholder && h.stored.permits_terrain_edit())
     }
 
     pub(super) fn insert_placeholder(&mut self, pos: ChunkPos, tick: u64, world: &WorldInfo) -> bool {
@@ -470,7 +472,10 @@ impl Chunks {
     /// Sets a block; returns the previous state, or `None` if the chunk is not loaded or `pos` is
     /// outside the world's height.
     pub fn set_block(&mut self, pos: BlockPos, state: BlockState) -> Option<BlockState> {
-        let h = self.map.get_mut(&pos.chunk()).filter(|h| !h.placeholder)?;
+        let h = self
+            .map
+            .get_mut(&pos.chunk())
+            .filter(|h| !h.placeholder && h.stored.permits_terrain_edit())?;
         let chunk = h.stored.chunk();
         if !(chunk.min_y()..chunk.min_y() + chunk.height() as i32).contains(&pos.y) {
             return None;

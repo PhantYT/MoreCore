@@ -346,11 +346,10 @@ fn parse_world(world: &core::WorldSection) -> Result<(Dimension, bool), ConfigEr
     })?;
     let pregen_only = match world.generator.trim() {
         "flat" => false,
-        "pregen-only" if world.persistent && !world.multiworld && !world.portal_preload => true,
+        "pregen-only" if world.persistent && !world.portal_preload => true,
         "pregen-only" => {
             return Err(invalid(
-                "world.generator = pregen-only requires persistent=true, multiworld=false and portal-preload=false"
-                    .into(),
+                "world.generator = pregen-only requires persistent=true and portal-preload=false".into(),
             ));
         }
         other => {
@@ -535,29 +534,26 @@ mod tests {
     }
 
     #[test]
-    fn pregen_only_is_explicit_and_requires_persistent_standalone_dimension() {
+    fn pregen_only_accepts_standalone_or_grouped_but_disallows_preloading() {
         let mut props = Properties::default();
         props.fill_defaults();
         let mut core = CoreFile::default();
         core.world.generator = "pregen-only".into();
         assert!(ServerConfig::from_parts(Path::new("."), &props, &core).is_err());
         core.world.persistent = true;
-        assert!(
-            ServerConfig::from_parts(Path::new("."), &props, &core)
-                .unwrap()
-                .pregen_only
-        );
-        core.world.multiworld = true;
-        assert!(ServerConfig::from_parts(Path::new("."), &props, &core).is_err());
-        core.world.multiworld = false;
-        for dimension in Dimension::ALL {
-            core.world.dimension = dimension.key().into();
-            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
-            assert!(config.pregen_only);
-            assert_eq!(config.dimension, dimension);
+        for multiworld in [false, true] {
+            core.world.multiworld = multiworld;
+            for dimension in Dimension::ALL {
+                core.world.dimension = dimension.key().into();
+                let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+                assert!(config.pregen_only);
+                assert_eq!(config.multiworld, multiworld);
+                assert_eq!(config.dimension, dimension);
+            }
+            core.world.portal_preload = true;
+            assert!(ServerConfig::from_parts(Path::new("."), &props, &core).is_err());
+            core.world.portal_preload = false;
         }
-        core.world.portal_preload = true;
-        assert!(ServerConfig::from_parts(Path::new("."), &props, &core).is_err());
     }
 
     #[test]

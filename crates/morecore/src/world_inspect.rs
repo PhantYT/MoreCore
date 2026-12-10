@@ -320,7 +320,7 @@ fn write_alt_readiness(
     };
     writeln!(
         report,
-        "{name} readiness: {status}; canonical FULL {}, known proto {}, noncanonical/unknown {}; section origin 0 in {} payloads; dimension import not supported (blocks, entities and POI not validated for import).",
+        "{name} readiness: {status}; canonical FULL {}, known proto {}, noncanonical/unknown {}; section origin 0 in {} payloads; metadata check only (block payloads, entities and POI not validated for import).",
         deep.full, deep.proto, deep.noncanonical, deep.alternate_geometry,
     ).unwrap();
 }
@@ -876,7 +876,7 @@ mod tests {
         let report = inspect_deep(&root.0).unwrap();
         assert!(report.contains("minecraft:the_nether readiness: canonical finished metadata found; canonical FULL 1, known proto 1"));
         assert!(report.contains("minecraft:the_end readiness: partial sample; readiness unknown"));
-        assert!(report.contains("dimension import not supported"));
+        assert!(report.contains("metadata check only"));
         assert!(!inspect(&root.0).unwrap().contains("readiness:"));
         assert_eq!(fs::read(nether).unwrap(), good);
         assert_eq!(fs::read(end).unwrap(), partial);
