@@ -42,7 +42,6 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Everything connection tasks share.
 pub struct NetShared {
     pub(crate) access: access::AccessControl,
-    operators: ArcSwap<rustc_hash::FxHashSet<u128>>,
     pub config: Arc<ServerConfig>,
     /// RSA key for online mode without a proxy.
     pub key: Option<ServerKey>,
@@ -62,7 +61,6 @@ impl NetShared {
         game: crossbeam_channel::Sender<GameEvent>,
         status_static: StatusStatic,
         access: access::AccessControl,
-        operator_ids: impl Iterator<Item = u128>,
     ) -> Result<Self, String> {
         let direct_online = config.online_mode && config.proxy == ProxyMode::None;
         let key = if direct_online {
@@ -77,7 +75,6 @@ impl NetShared {
         };
         Ok(Self {
             access,
-            operators: ArcSwap::from_pointee(operator_ids.collect()),
             config,
             key,
             sessions,
@@ -91,12 +88,7 @@ impl NetShared {
     }
 
     pub(crate) fn access_denial(&self, uuid: u128, address: IpAddr, apply_whitelist: bool) -> Option<Text> {
-        let is_op = apply_whitelist && self.operators.load().contains(&uuid);
-        self.access.player_denial(uuid, address, apply_whitelist, is_op)
-    }
-
-    pub(crate) fn update_operator_ids(&self, ids: impl Iterator<Item = u128>) {
-        self.operators.store(Arc::new(ids.collect()));
+        self.access.player_denial(uuid, address, apply_whitelist)
     }
 
     /// Whether `ip` logged in too recently (connection throttle). Like CraftBukkit, connections from

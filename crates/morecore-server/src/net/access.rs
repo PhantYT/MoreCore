@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     config::properties::Properties,
-    game::{GameEvent, commands::Source},
+    game::{GameEvent, commands::Source, ops::Ops},
     profile::{parse_uuid, uuid_string},
 };
 
@@ -27,6 +27,7 @@ struct AccessLists {
     whitelist: FxHashMap<u128, String>,
     players: FxHashMap<u128, (String, Ban)>,
     ips: FxHashMap<IpAddr, Ban>,
+    ops: Arc<Ops>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -291,6 +292,13 @@ impl AccessLists {
     fn apply(&mut self, dir: &Path, command: AccessCommand) -> Result<String, String> {
         use AccessCommand::*;
         match command {
+            SetOperator { uuid, name, level } => {
+                let ops = Arc::make_mut(&mut self.ops);
+                ops.set(uuid, &name, level);
+                let bytes = ops.encode().map_err(|e| e.to_string())?;
+                atomic_write(dir, "ops.json", &bytes)?;
+                Ok(name)
+            }
             Enable(enabled) => {
                 let file = dir.join("server.properties");
                 let existing = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -306,7 +314,9 @@ impl AccessLists {
                 .into())
             }
             Reload => {
-                *self = Self::load(dir, self.enabled)?;
+                let mut next = Self::load(dir, self.enabled)?;
+                next.ops = Arc::clone(&self.ops);
+                *self = next;
                 Ok("Access lists reloaded.".into())
             }
             ListWhitelist => Ok(list("Whitelist", self.whitelist.values().cloned())),
@@ -442,6 +452,11 @@ fn atomic_write(dir: &Path, file: &str, bytes: &[u8]) -> Result<(), String> {
 }
 
 pub(crate) enum AccessCommand {
+    SetOperator {
+        uuid: u128,
+        name: String,
+        level: Option<u8>,
+    },
     Enable(bool),
     Reload,
     ListWhitelist,
@@ -473,6 +488,7 @@ pub struct AccessResult {
     pub(crate) source: Source,
     pub(crate) result: Result<String, String>,
     pub(crate) recheck: bool,
+    pub(crate) operator: Option<(u128, bool)>,
 }
 
 /// A single disk writer avoids out-of-order saves. Logins read an immutable snapshot.
@@ -484,7 +500,9 @@ pub struct AccessControl {
 
 impl AccessControl {
     pub fn start(dir: &Path, enabled: bool, events: Sender<GameEvent>) -> Result<Self, String> {
-        let state = Arc::new(ArcSwap::from_pointee(AccessLists::load(dir, enabled)?));
+        let mut initial = AccessLists::load(dir, enabled)?;
+        initial.ops = Arc::new(Ops::load(dir));
+        let state = Arc::new(ArcSwap::from_pointee(initial));
         let snapshot = Arc::clone(&state);
         let dir = dir.to_path_buf();
         let (queue, rx) = crossbeam_channel::bounded(64);
@@ -496,22 +514,29 @@ impl AccessControl {
                         command,
                         AccessCommand::ListWhitelist | AccessCommand::ListBans { .. }
                     );
+                    let operator = match &command {
+                        AccessCommand::SetOperator { uuid, level, .. } => Some((*uuid, level.is_some())),
+                        _ => None,
+                    };
                     let mut next = (*snapshot.load_full()).clone();
                     let result = next.apply(&dir, command);
-                    let recheck = change && result.is_ok();
-                    if recheck {
+                    let changed = change && result.is_ok();
+                    if changed {
                         snapshot.store(Arc::new(next));
                     }
-                    if events
-                        .send(GameEvent::Access(Box::new(AccessResult {
-                            source,
-                            result,
-                            recheck,
-                        })))
-                        .is_err()
-                    {
-                        break;
+                    if let Err(error) = &result {
+                        if operator.is_some() {
+                            // Even if a stop command prevents the game from consuming a completion.
+                            tracing::warn!("operator change was not saved: {error}");
+                        }
                     }
+                    // If the game has already stopped, drain the rest of the accepted writes.
+                    let _ = events.send(GameEvent::Access(Box::new(AccessResult {
+                        source,
+                        result,
+                        recheck: changed && operator.is_none(),
+                        operator: operator.filter(|_| changed),
+                    })));
                 }
             })
             .map_err(|e| format!("cannot start access list writer: {e}"))?;
@@ -533,20 +558,22 @@ impl AccessControl {
             })
     }
 
+    pub(crate) fn operator_level(&self, uuid: u128) -> u8 {
+        self.state.load().ops.level(uuid)
+    }
+
+    pub(crate) fn has_operators(&self) -> bool {
+        !self.state.load().ops.is_empty()
+    }
+
     pub(super) fn ip_denial(&self, address: IpAddr) -> Option<Text> {
         self.state.load().ip_denial(address)
     }
 
-    pub(super) fn player_denial(
-        &self,
-        uuid: u128,
-        address: IpAddr,
-        apply_whitelist: bool,
-        is_op: bool,
-    ) -> Option<Text> {
-        self.state
-            .load()
-            .player_denial(uuid, address, apply_whitelist, is_op)
+    pub(super) fn player_denial(&self, uuid: u128, address: IpAddr, apply_whitelist: bool) -> Option<Text> {
+        let state = self.state.load();
+        let is_op = apply_whitelist && state.ops.level(uuid) > 0;
+        state.player_denial(uuid, address, apply_whitelist, is_op)
     }
 }
 
@@ -562,6 +589,138 @@ impl Drop for AccessControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("morecore-ops-{:016x}", rand::random::<u64>()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn set_operator(access: &AccessControl, uuid: u128, level: Option<u8>) {
+        access
+            .queue(
+                Source::Console,
+                AccessCommand::SetOperator {
+                    uuid,
+                    name: format!("Op{uuid}"),
+                    level,
+                },
+            )
+            .unwrap();
+    }
+
+    fn done(rx: &crossbeam_channel::Receiver<GameEvent>) -> AccessResult {
+        let GameEvent::Access(result) = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap() else {
+            panic!("expected access completion");
+        };
+        *result
+    }
+
+    #[test]
+    fn operator_changes_commit_in_order_and_keep_vanilla_fields() {
+        let dir = TempDir::new();
+        let file = dir.0.join("ops.json");
+        fs::write(
+            &file,
+            format!(
+                r#"[{{"uuid":"{}","name":"Existing","level":4,"bypassesPlayerLimit":true}}]"#,
+                uuid_string(17),
+            ),
+        )
+        .unwrap();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let access = AccessControl::start(&dir.0, true, tx).unwrap();
+        let ip = IpAddr::from([127, 0, 0, 1]);
+        assert!(access.has_operators());
+        assert_eq!(access.operator_level(17), 4);
+        assert!(access.player_denial(9, ip, true).is_some());
+        set_operator(&access, 9, Some(2));
+        let grant = done(&rx);
+        assert_eq!(grant.result, Ok("Op9".into()));
+        assert_eq!(grant.operator, Some((9, true)));
+        assert!(!grant.recheck);
+        assert_eq!(access.operator_level(9), 2);
+        assert!(access.player_denial(9, ip, true).is_none());
+        let persisted = Ops::load(&dir.0);
+        assert_eq!(persisted.level(9), 2);
+
+        set_operator(&access, 9, None);
+        access.queue(Source::Console, AccessCommand::Reload).unwrap();
+        set_operator(&access, 10, Some(3));
+        assert_eq!(done(&rx).operator, Some((9, false)));
+        assert_eq!(done(&rx).result, Ok("Access lists reloaded.".into()));
+        assert_eq!(done(&rx).operator, Some((10, true)));
+        assert!(access.player_denial(9, ip, true).is_some());
+        assert!(access.player_denial(10, ip, true).is_none());
+        assert_eq!(access.operator_level(17), 4);
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["bypassesPlayerLimit"], true);
+        assert_eq!(rows[1]["bypassesPlayerLimit"], false);
+        assert_eq!(rows[1]["level"], 3);
+    }
+
+    #[test]
+    fn operator_write_failure_does_not_change_live_permissions() {
+        let dir = TempDir::new();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let access = AccessControl::start(&dir.0, false, tx).unwrap();
+        set_operator(&access, 9, Some(3));
+        assert!(done(&rx).result.is_ok());
+
+        let file = dir.0.join("ops.json");
+        fs::rename(&file, dir.0.join("old-ops.json")).unwrap();
+        fs::create_dir(&file).unwrap();
+        set_operator(&access, 9, None);
+        set_operator(&access, 10, Some(4));
+        for _ in 0..2 {
+            let failure = done(&rx);
+            assert!(failure.result.unwrap_err().contains("ops.json"));
+            assert_eq!(failure.operator, None);
+            assert!(!failure.recheck);
+        }
+        assert_eq!(access.operator_level(9), 3);
+        assert_eq!(access.operator_level(10), 0);
+        assert!(
+            fs::read_dir(&dir.0).unwrap().all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp"))
+        );
+        fs::remove_dir(file).unwrap();
+        set_operator(&access, 11, Some(1));
+        assert!(done(&rx).result.is_ok());
+        let persisted = Ops::load(&dir.0);
+        assert_eq!(persisted.level(9), 3);
+        assert_eq!(persisted.level(10), 0);
+        assert_eq!(persisted.level(11), 1);
+    }
+
+    #[test]
+    fn accepted_operator_writes_drain_on_shutdown_without_game_receiver() {
+        let dir = TempDir::new();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let access = AccessControl::start(&dir.0, false, tx).unwrap();
+        drop(rx);
+        set_operator(&access, 9, Some(3));
+        set_operator(&access, 9, None);
+        set_operator(&access, 10, Some(4));
+        drop(access);
+        let persisted = Ops::load(&dir.0);
+        assert_eq!(persisted.level(9), 0);
+        assert_eq!(persisted.level(10), 4);
+    }
 
     #[test]
     fn reads_offsets_and_leap_dates() {

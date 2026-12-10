@@ -93,7 +93,7 @@ impl Game {
             world: &world.info,
             tick: self.tick,
             encoder: self.encoder,
-            has_ops: !self.ops.is_empty(),
+            has_ops: self.net.access.has_operators(),
             ground_drop_id: None,
         };
         let Some(region) = world.regions.get(region_id) else {
@@ -385,7 +385,7 @@ impl Game {
             world: info,
             tick: self.tick,
             encoder: self.encoder,
-            has_ops: !self.ops.is_empty(),
+            has_ops: self.net.access.has_operators(),
             ground_drop_id: None,
         };
         region.refresh_retained_chest_views(

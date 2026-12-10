@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use morecore_server::config::{ConfigError, ProxyMode, ServerConfig};
-use morecore_server::game::ops::Ops;
 use morecore_server::game::{Game, GameEvent};
 use morecore_server::net::status::{StatusStatic, load_favicon};
 use morecore_server::net::{NetShared, listen};
@@ -198,7 +197,6 @@ fn run(dir: &Path, config: Arc<ServerConfig>, started: Instant) -> Result<(), St
         hide_online_players: config.hide_online_players,
         favicon: load_favicon(dir),
     };
-    let ops = Ops::load(dir, config.op_permission_level);
     let access =
         morecore_server::net::access::AccessControl::start(dir, config.whitelist_enabled, events_tx.clone())?;
     let shared = Arc::new(NetShared::new(
@@ -206,7 +204,6 @@ fn run(dir: &Path, config: Arc<ServerConfig>, started: Instant) -> Result<(), St
         events_tx.clone(),
         status_static,
         access,
-        ops.ids(),
     )?);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
@@ -216,7 +213,6 @@ fn run(dir: &Path, config: Arc<ServerConfig>, started: Instant) -> Result<(), St
         Arc::clone(&shared),
         events_rx,
         shutdown_tx,
-        ops,
         dir,
     )?;
     let listener = runtime
@@ -238,6 +234,8 @@ fn run(dir: &Path, config: Arc<ServerConfig>, started: Instant) -> Result<(), St
 
     // Give the writers a moment to deliver the disconnect messages.
     runtime.shutdown_timeout(Duration::from_secs(3));
+    // Dropping the last network reference drains the accepted access-list writes.
+    drop(shared);
     tracing::info!("Stopped");
     result
 }

@@ -35,7 +35,7 @@ mod level_io;
 mod light_engine;
 mod melee;
 pub mod mining;
-pub mod ops;
+pub(crate) mod ops;
 mod persistent_chunks;
 pub mod persistent_level;
 pub mod persistent_player;
@@ -77,7 +77,6 @@ use tokio::sync::watch;
 use self::broadcast::Frames;
 use self::level_io::LevelIo;
 use self::light_engine::LightEngine;
-use self::ops::Ops;
 use self::persistent_chunks::PersistentChunks;
 use self::persistent_level::{PersistentLevel, WorldMetadata, multiworld_root, open_pregen_group};
 use self::persistent_player::PersistentPlayer;
@@ -577,7 +576,6 @@ pub struct Game {
     index: FxHashMap<PlayerId, (Dimension, RegionId)>,
     pub tick: u64,
     next_entity_id: i32,
-    pub ops: Ops,
     pub stats: TickStats,
     pub stopping: bool,
     status_dirty: bool,
@@ -592,7 +590,6 @@ impl Game {
         net: Arc<NetShared>,
         events: crossbeam_channel::Receiver<GameEvent>,
         shutdown: watch::Sender<bool>,
-        ops: Ops,
         server_dir: &Path,
     ) -> Result<Self, String> {
         let grouped = (config.persistent_world && config.multiworld)
@@ -666,7 +663,6 @@ impl Game {
             index: FxHashMap::default(),
             tick: 0,
             next_entity_id: 1,
-            ops,
             stats: TickStats::new(),
             stopping: false,
             status_dirty: true,
@@ -1176,7 +1172,12 @@ impl Game {
                 }
             }
         }
-        let (config, tick, encoder, has_ops) = (&self.config, self.tick, self.encoder, !self.ops.is_empty());
+        let (config, tick, encoder, has_ops) = (
+            &self.config,
+            self.tick,
+            self.encoder,
+            self.net.access.has_operators(),
+        );
         let tick_world = |world: &mut WorldRuntime, parallel| {
             let ctx = Shared {
                 config,
@@ -1657,7 +1658,7 @@ impl Game {
             if is_nether && land.is_none() && !self.config.pregen_only && self.portal_build_available {
                 // At most one bounded search per tick, independent of how many players enter.
                 self.portal_build_available = false;
-                let protection = if self.ops.is_empty() {
+                let protection = if !self.net.access.has_operators() {
                     0
                 } else {
                     self.config.spawn_protection
@@ -1695,7 +1696,7 @@ impl Game {
                 world: &world.info,
                 tick: self.tick,
                 encoder: self.encoder,
-                has_ops: !self.ops.is_empty(),
+                has_ops: self.net.access.has_operators(),
                 ground_drop_id: None,
             };
             let safe = plan.blocks.iter().all(|(p, _)| {
@@ -1794,7 +1795,7 @@ impl Game {
                             world: &world.info,
                             tick: self.tick,
                             encoder: self.encoder,
-                            has_ops: !self.ops.is_empty(),
+                            has_ops: self.net.access.has_operators(),
                             ground_drop_id,
                         };
                         let region = world.regions.get_mut(region).expect("indexed region exists");
@@ -1925,7 +1926,7 @@ impl Game {
             f64::from(spawn.y),
             f64::from(spawn.z) + 0.5,
         ];
-        let op_level = self.ops.level(req.profile.uuid);
+        let op_level = self.net.access.operator_level(req.profile.uuid);
         let mut player = Player {
             id: req.id,
             entity_id,
@@ -2082,7 +2083,7 @@ impl Game {
             world: &world.info,
             tick: self.tick,
             encoder: self.encoder,
-            has_ops: !self.ops.is_empty(),
+            has_ops: self.net.access.has_operators(),
             ground_drop_id: None,
         };
         let Some(mut p) = world
@@ -2193,7 +2194,7 @@ impl Game {
             world: &world.info,
             tick: self.tick,
             encoder: self.encoder,
-            has_ops: !self.ops.is_empty(),
+            has_ops: self.net.access.has_operators(),
             ground_drop_id: None,
         };
         let region = world.regions.get_mut(rid).expect("indexed region exists");
@@ -2284,7 +2285,7 @@ impl Game {
             world: &previous.info,
             tick: self.tick,
             encoder: self.encoder,
-            has_ops: !self.ops.is_empty(),
+            has_ops: self.net.access.has_operators(),
             ground_drop_id: None,
         };
         let region = previous

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { openClient } from './local-client.mjs'
+import { openClient, versions } from './local-client.mjs'
 
 const dir = await mkdtemp(join(tmpdir(), 'mc-local-access-admin-'))
 const clients = []
@@ -140,6 +140,44 @@ try {
   assert.equal(unaffected.ended, false)
   const unaffectedAgain = await player('Guest')
   assert.equal(unaffectedAgain.ended, false)
+  await rm(join(dir, 'banned-players.json'), { recursive: true })
+  await rename(join(dir, 'old-ban-file'), join(dir, 'banned-players.json'))
+  // Every protocol gets an updated command tree and operator status after persistence.
+  for (const [index, version] of versions.entries()) {
+    const name = `Operator${index}`
+    const subject = await player(name, undefined, '127.0.0.1', version)
+    const levels = []
+    const trees = []
+    subject.client.on('entity_status', packet => {
+      if (packet.entityStatus >= 24 && packet.entityStatus <= 28) levels.push(packet.entityStatus - 24)
+    })
+    subject.client.on('declare_commands', data => trees.push(JSON.stringify(data)))
+    await consoleCommand(`op ${name}`, `commands.op.success ${name}`)
+    assert.equal((await readJson('ops.json')).find(row => row.uuid === uuid(name))?.level, 4)
+    await until(() => levels.at(-1) === 4 && trees.at(-1)?.includes('"ban"'), `${version}: missing operator status/tree`)
+    if (index === 0) {
+      await rename(join(dir, 'ops.json'), join(dir, 'old-ops-file'))
+      await mkdir(join(dir, 'ops.json'))
+      await consoleCommand(`deop ${name}`, 'ops.json:')
+      assert.deepEqual(levels, [4])
+      assert.equal(trees.length, 1)
+      await rm(join(dir, 'ops.json'), { recursive: true })
+      await rename(join(dir, 'old-ops-file'), join(dir, 'ops.json'))
+    }
+    await consoleCommand(`deop ${name}`, `commands.deop.success ${name}`)
+    assert.ok(!(await readJson('ops.json')).some(row => row.uuid === uuid(name)))
+    await until(() => levels.at(-1) === 0 && trees.length === 2 && !trees.at(-1).includes('"ban"'), `${version}: missing deoperator status/tree`)
+  }
+
+  // The writer drains accepted operations even if the global game loop stops immediately.
+  server.stdin.write('op Guest\ndeop Guest\nop Guest\n')
+  await stop()
+  assert.equal((await readJson('ops.json')).find(row => row.uuid === uuid('Guest'))?.level, 4)
+  await start()
+  await consoleCommand('whitelist on', 'Whitelist enabled.')
+  const opGuest = await player('Guest')
+  assert.equal(opGuest.ended, false)
+  console.log('Live operators: command trees and levels on all three protocols, write failure, ordered shutdown, restart and whitelist bypass verified.')
   console.log('Live access: permissions, kicks, whitelist reload, ban/pardon, IPs, restart persistence and failed writes verified.')
 } finally {
   for (const c of clients) if (!c.ended) c.client.end('access admin test finished')

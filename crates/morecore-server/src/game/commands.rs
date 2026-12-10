@@ -454,10 +454,30 @@ fn error(g: &mut Game, src: Source, text: Text) {
 }
 
 pub(super) fn access_done(g: &mut Game, done: AccessResult) {
+    // A disconnected requester does not cancel the change; the target may also have rejoined.
+    if let Some((uuid, _)) = done.operator {
+        // If a later write has already committed, do not publish an older level to the client.
+        let level = g.net.access.operator_level(uuid);
+        let target = g.players().find(|p| p.profile.uuid == uuid).map(|p| p.id);
+        if let Some(target) = target {
+            let p = g.player_mut(target);
+            p.op_level = level;
+            p.conn.send(&join::op_level_event(p.entity_id, level));
+            p.conn.send(&tree_for(level));
+        }
+    }
     if matches!(done.source, Source::Player(id) if !g.index.contains_key(&id)) {
         return;
     }
     match done.result {
+        Ok(name) if done.operator.is_some() => {
+            let key = if done.operator.is_some_and(|(_, granted)| granted) {
+                "commands.op.success"
+            } else {
+                "commands.deop.success"
+            };
+            reply(g, done.source, tr(key, vec![Text::literal(name)]));
+        }
         Ok(message) => reply(g, done.source, Text::literal(message)),
         Err(message) => error(g, done.source, Text::literal(message)),
     }
@@ -966,20 +986,12 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
                 error(g, src, tr("argument.player.unknown", Vec::new()));
                 return;
             };
-            let level = (cmd.names[0] == "op").then_some(g.ops.default_level);
+            let level = (cmd.names[0] == "op").then_some(g.config.op_permission_level.clamp(1, 4));
             let (uuid, name) = (g.player(t).profile.uuid, g.player(t).profile.name.clone());
-            g.ops.set(uuid, &name, level);
-            g.net.update_operator_ids(g.ops.ids());
-            let p = g.player_mut(t);
-            p.op_level = level.unwrap_or(0);
-            p.conn.send(&join::op_level_event(p.entity_id, p.op_level));
-            p.conn.send(&tree_for(p.op_level));
-            let key = if level.is_some() {
-                "commands.op.success"
-            } else {
-                "commands.deop.success"
-            };
-            reply(g, src, tr(key, vec![Text::literal(name)]));
+            let command = AccessCommand::SetOperator { uuid, name, level };
+            if let Err(message) = g.net.access.queue(src, command) {
+                error(g, src, Text::literal(message));
+            }
         }
         "save-all" if args.is_empty() => match g.request_save_all(src) {
             Ok(message) => reply(g, src, Text::literal(message)),
