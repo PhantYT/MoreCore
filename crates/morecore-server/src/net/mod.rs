@@ -6,6 +6,7 @@ pub mod conn;
 pub mod login;
 pub mod outbound;
 pub mod play;
+mod proxy_protocol;
 pub mod status;
 
 use std::collections::HashMap;
@@ -128,7 +129,20 @@ pub async fn listen(listener: TcpListener, shared: Arc<NetShared>, mut shutdown:
     }
 }
 
-async fn handle(stream: TcpStream, addr: SocketAddr, shared: Arc<NetShared>) {
+async fn handle(mut stream: TcpStream, peer: SocketAddr, shared: Arc<NetShared>) {
+    let mut addr = peer;
+    if let Some(trusted) = &shared.config.proxy_protocol {
+        if !trusted.contains(&peer.ip().to_canonical()) {
+            return;
+        }
+        match tokio::time::timeout(Duration::from_secs(3), proxy_protocol::read_header(&mut stream)).await {
+            Ok(Ok(forwarded)) => addr = forwarded.unwrap_or(peer),
+            _ => {
+                tracing::debug!(%peer, "PROXY preamble missing, invalid, or timed out");
+                return;
+            }
+        }
+    }
     let _ = stream.set_nodelay(true);
     match tokio::time::timeout(HANDSHAKE_TIMEOUT, legacy_ping(&stream, &shared)).await {
         Ok(Ok(true)) | Err(_) => return,

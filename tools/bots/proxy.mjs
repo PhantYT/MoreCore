@@ -1,16 +1,17 @@
 // End-to-end login against the official proxy binary and a private MoreCore instance.
-// Usage: node proxy.mjs {modern|legacy|bungeeguard|bungeecord} /absolute/path/to/proxy.jar
+// Usage: node proxy.mjs {modern|legacy|bungeeguard|bungeecord|haproxy-v1|haproxy-v2} /absolute/path/to/proxy
 import { createHash, randomBytes } from 'node:crypto'
 import { spawn, execFileSync } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:net'
+import { connect, createServer } from 'node:net'
 import { resolve, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { openClient, versions } from './local-client.mjs'
 
 const [mode, jarArg] = process.argv.slice(2)
-if (!['modern', 'legacy', 'bungeeguard', 'bungeecord'].includes(mode) || !jarArg) throw new Error('Provide a proxy mode and an official local JAR')
+const transportProxy = ['haproxy-v1', 'haproxy-v2'].includes(mode)
+if (!transportProxy && !['modern', 'legacy', 'bungeeguard', 'bungeecord'].includes(mode) || !jarArg) throw new Error('Provide a proxy mode and an official local JAR or executable')
 const jar = resolve(jarArg)
 const root = await mkdtemp(join(tmpdir(), 'mc-local-proxy-'))
 const clients = []
@@ -53,15 +54,26 @@ try {
   const secret = randomBytes(32).toString('hex')
   await writeFile(join(backDir, 'eula.txt'), 'eula=true\n')
   await writeFile(join(backDir, 'server.properties'), 'online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nview-distance=2\n')
-  const backendMode = mode === 'modern' ? 'velocity' : 'bungeecord'
-  await writeFile(join(backDir, 'morecore.toml'), `[proxy]\nmode = "${backendMode}"\n${mode === 'bungeeguard' ? `bungeeguard-tokens = ["${secret}"]\n` : ''}`)
+  const backendMode = transportProxy ? 'none' : mode === 'modern' ? 'velocity' : 'bungeecord'
+  await writeFile(join(backDir, 'morecore.toml'), `${transportProxy ? '[network]\nproxy-protocol = true\nproxy-protocol-trusted-ips = ["127.0.0.1"]\n' : ''}[proxy]\nmode = "${backendMode}"\n${mode === 'bungeeguard' ? `bungeeguard-tokens = ["${secret}"]\n` : ''}`)
   await writeFile(join(backDir, 'forwarding.secret'), secret + '\n', { mode: 0o600 })
   const backend = launch(bin, [], backDir)
   await wait(() => backend.log.includes('Done'), 10_000)
   const backendPort = Number(backend.log.match(/server on 127\.0\.0\.1:(\d+)/)?.[1])
   if (!backendPort) throw new Error('MoreCore did not report its local test port')
   const proxyPort = await localPort()
-  if (mode === 'bungeecord') {
+  if (transportProxy) {
+    await writeFile(join(proxyDir, 'haproxy.cfg'), `defaults
+  mode tcp
+  timeout connect 3s
+  timeout client 20s
+  timeout server 20s
+
+listen local_minecraft
+  bind 127.0.0.1:${proxyPort}
+  server backend 127.0.0.1:${backendPort} ${mode === 'haproxy-v1' ? 'send-proxy' : 'send-proxy-v2'}
+`)
+  } else if (mode === 'bungeecord') {
     await writeFile(join(proxyDir, 'config.yml'), `online_mode: false
 enforce_secure_profile: false
 ip_forward: true
@@ -95,8 +107,24 @@ listeners:
     await writeFile(join(proxyDir, 'velocity.toml'), config)
     await writeFile(join(proxyDir, 'forwarding.secret'), secret + '\n', { mode: 0o600 })
   }
-  const proxy = launch(java, ['-Xms64m', '-Xmx384m', '-jar', jar], proxyDir)
-  await wait(() => /Listening on /i.test(proxy.log), 45_000)
+  const proxy = transportProxy
+    ? launch(jar, ['-db', '-f', 'haproxy.cfg'], proxyDir)
+    : launch(java, ['-Xms64m', '-Xmx384m', '-jar', jar], proxyDir)
+  if (transportProxy) {
+    let ready = false
+    const deadline = Date.now() + 10_000
+    while (!ready && Date.now() < deadline && !proxy.ended) {
+      ready = await new Promise(resolve => {
+        const s = connect({ host: '127.0.0.1', port: proxyPort })
+        s.once('connect', () => { s.destroy(); resolve(true) })
+        s.once('error', () => resolve(false))
+      })
+      if (!ready) await sleep(50)
+    }
+    if (!ready) throw new Error('HAProxy did not open the local port')
+  } else {
+    await wait(() => /Listening on /i.test(proxy.log), 45_000)
+  }
   for (const [i, version] of versions.entries()) {
     const username = `ProxyTest${i}`
     const client = openClient(proxyPort, version, username, '127.0.0.2')

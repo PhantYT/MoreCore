@@ -63,6 +63,8 @@ pub struct ServerConfig {
     /// Radius around the spawn point where only operators build (when the ops list is not empty).
     pub spawn_protection: i32,
     pub proxy: ProxyMode,
+    /// When present, only these TCP peers can use the listener and must supply a PROXY preamble.
+    pub proxy_protocol: Option<Vec<IpAddr>>,
     pub max_outbound_queue: usize,
     pub packet_limit_per_second: u32,
     /// Minimum time between logins from one address; `None` behind a proxy or when disabled.
@@ -177,6 +179,37 @@ impl ServerConfig {
             }
         };
 
+        let proxy_protocol = if core.network.proxy_protocol {
+            let invalid = |message: String| ConfigError::Invalid {
+                file: "morecore.toml",
+                message,
+            };
+            if core.network.proxy_protocol_trusted_ips.is_empty() {
+                return Err(invalid(
+                    "network.proxy-protocol requires at least one trusted TCP peer IP".into(),
+                ));
+            }
+            let ips = core
+                .network
+                .proxy_protocol_trusted_ips
+                .iter()
+                .map(|s| {
+                    s.trim()
+                        .parse::<IpAddr>()
+                        .map(|ip| ip.to_canonical())
+                        .map_err(|_| invalid(format!("invalid PROXY peer IP: {s}")))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if ips.iter().any(IpAddr::is_unspecified) {
+                return Err(invalid(
+                    "a PROXY peer must be a specific IP, not a wildcard".into(),
+                ));
+            }
+            Some(ips)
+        } else {
+            None
+        };
+
         let connection_throttle = (proxy == ProxyMode::None && core.network.connection_throttle_ms > 0)
             .then(|| Duration::from_millis(u64::from(core.network.connection_throttle_ms)));
 
@@ -221,6 +254,7 @@ impl ServerConfig {
             op_permission_level: props.int("op-permission-level").clamp(1, 4) as u8,
             spawn_protection: props.int("spawn-protection").clamp(0, 29_999_984) as i32,
             proxy,
+            proxy_protocol,
             max_outbound_queue: core.network.max_outbound_queue_mb.max(1) as usize * 1024 * 1024,
             packet_limit_per_second: core.network.packet_limit_per_second,
             connection_throttle,
@@ -325,6 +359,24 @@ mod tests {
             ProxyMode::Velocity {
                 secret: b"s3cret".to_vec()
             }
+        );
+    }
+
+    #[test]
+    fn proxy_protocol_requires_explicit_non_wildcard_peers() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        let load = |c: &CoreFile| ServerConfig::from_parts(Path::new("."), &props, c);
+        assert!(load(&core).unwrap().proxy_protocol.is_none());
+        core.network.proxy_protocol = true;
+        assert!(load(&core).is_err());
+        core.network.proxy_protocol_trusted_ips = vec!["0.0.0.0".into()];
+        assert!(load(&core).is_err());
+        core.network.proxy_protocol_trusted_ips = vec!["::ffff:127.0.0.1".into(), "2001:db8::2".into()];
+        assert_eq!(
+            load(&core).unwrap().proxy_protocol.unwrap(),
+            ["127.0.0.1", "2001:db8::2"].map(|s| s.parse::<IpAddr>().unwrap())
         );
     }
 

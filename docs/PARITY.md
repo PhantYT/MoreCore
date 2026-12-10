@@ -16,6 +16,7 @@
 | Status, legacy-пинг 0xFE | есть | | unit `net/status.rs`, боты |
 | Вход offline/online, шифрование, сжатие | есть | | unit `morecore-protocol`, боты (offline) |
 | Velocity modern forwarding, совместимые legacy/BungeeGuard и BungeeCord | есть | на локальном стенде проверены вход, UUID, исходный IP и чанки; профили Mojang со скинами не проверялись | `tools/bots/proxy.mjs`, unit `auth/` |
+| Транспортный PROXY v1/v2 | есть | включается отдельно, только для доверенных TCP-адресов | `tools/bots/proxy.mjs`, HAProxy |
 | Keep-alive, таймаут 30 с | есть | | боты (`MC_STAY` > 30) |
 
 ## Мир и игроки

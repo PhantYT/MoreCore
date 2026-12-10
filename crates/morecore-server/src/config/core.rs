@@ -15,6 +15,10 @@ packet-limit-per-second = 500
 # Minimum time between logins from one IP address in milliseconds (0 = off). Not applied behind a
 # proxy, where every player comes from the proxy's address.
 connection-throttle-ms = 4000
+# Require HAProxy PROXY v1/v2 before Minecraft framing (not Velocity forwarding).
+# Keep disabled unless bridges on this listener send the preamble.
+proxy-protocol = false
+proxy-protocol-trusted-ips = []
 
 [proxy]
 # none | velocity | bungeecord
@@ -63,6 +67,8 @@ pub struct NetworkSection {
     pub max_outbound_queue_mb: u32,
     pub packet_limit_per_second: u32,
     pub connection_throttle_ms: u32,
+    pub proxy_protocol: bool,
+    pub proxy_protocol_trusted_ips: Vec<String>,
 }
 
 impl Default for NetworkSection {
@@ -72,6 +78,8 @@ impl Default for NetworkSection {
             max_outbound_queue_mb: 32,
             packet_limit_per_second: 500,
             connection_throttle_ms: 4000,
+            proxy_protocol: false,
+            proxy_protocol_trusted_ips: Vec::new(),
         }
     }
 }
