@@ -9,7 +9,7 @@ use std::{
     borrow::Cow,
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Read, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -66,6 +66,142 @@ pub struct WorldMetadata {
     pub day_time: i64,
     pub spawn: BlockPos,
     pub game_mode: GameMode,
+}
+
+/// Exclusive access to an existing stopped managed dimension for offline
+/// recovery. It accepts a pending journal but neither interprets nor removes
+/// it. It cannot adopt a vanilla save and must never overlap a running server.
+pub struct OfflineWorldLease {
+    root: PathBuf,
+    dimension: Dimension,
+    _session: WorldSession,
+}
+
+impl OfflineWorldLease {
+    pub fn acquire(root: &Path, dimension: Dimension) -> Result<Self, PersistentLevelError> {
+        let root = checked_offline_root(root)?;
+        let owner_path = root.join(OWNER_FILE);
+        let level_path = root.join(LEVEL_FILE);
+        require_file(&owner_path)?;
+        require_file(&level_path)?;
+        let session = WorldSession::acquire(&root)?;
+        // Read and validate the metadata only while holding the same lock as
+        // normal startup. Any error below releases just this session.
+        require_file(&owner_path)?;
+        require_file(&level_path)?;
+        let uid = read_owner(&owner_path)?;
+        let level = LevelData::read(&level_path)?;
+        let marker = owned_marker(&level, &uid)?;
+        if dimension == Dimension::Overworld
+            && ["dimension", "min_y", "height"]
+                .iter()
+                .any(|key| marker.get(key).is_some())
+        {
+            return Err(PersistentLevelError::Unowned(
+                "unexpected Overworld dimension fingerprint",
+            ));
+        }
+        let terrain = dimension_terrain_root(&root, dimension);
+        match marker.get("terrain") {
+            None => {
+                let profile = marker
+                    .get_compound("flat")
+                    .ok_or(PersistentLevelError::Unowned("missing managed flat profile"))?;
+                let flat = offline_flat_settings(profile, dimension)?;
+                validate_managed(&level, &uid, &flat, &flat_profile(&flat, dimension)?, dimension)?;
+                check_optional_dir(&terrain)?;
+                check_optional_dir(&terrain.join("region"))?;
+            }
+            Some(Tag::String(kind)) if kind == "pregen-only" => {
+                validate_pregen(&level, marker, dimension)?;
+                require_dir(&terrain)?;
+                require_dir(&terrain.join("region"))?;
+            }
+            Some(_) => return Err(PersistentLevelError::Unowned("unknown managed terrain mode")),
+        }
+        check_optional_dir(&root.join("playerdata"))?;
+        extract(&level, dimension)?;
+        Ok(Self {
+            root,
+            dimension,
+            _session: session,
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn dimension(&self) -> Dimension {
+        self.dimension
+    }
+}
+
+fn checked_offline_root(root: &Path) -> Result<PathBuf, PersistentLevelError> {
+    if root.as_os_str().is_empty() {
+        return Err(PersistentLevelError::Unowned("missing explicit world root"));
+    }
+    let absolute = if root.is_absolute() {
+        root.to_owned()
+    } else {
+        std::env::current_dir()?.join(root)
+    };
+    let mut checked = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::ParentDir => {
+                return Err(PersistentLevelError::Unowned("world root uses parent traversal"));
+            }
+            Component::CurDir => continue,
+            Component::Prefix(_) | Component::RootDir => checked.push(component.as_os_str()),
+            Component::Normal(name) => {
+                checked.push(name);
+                require_dir(&checked)?;
+            }
+        }
+    }
+    require_dir(&checked)?;
+    Ok(checked)
+}
+
+fn offline_flat_settings(
+    profile: &Compound,
+    dimension: Dimension,
+) -> Result<FlatSettings, PersistentLevelError> {
+    use morecore_world::FlatLayer;
+
+    let invalid = PersistentLevelError::Unowned("invalid retained flat profile");
+    let (Some(Tag::Int(base_y)), Some(Tag::List(List::Compound(layers))), Some(biome)) = (
+        profile.get("base_y"),
+        profile.get("layers"),
+        profile.get_str("biome").and_then(morecore_data::biome_by_name),
+    ) else {
+        return Err(invalid);
+    };
+    if layers.is_empty() || layers.len() > dimension.height() as usize {
+        return Err(invalid);
+    }
+    let mut parsed = Vec::with_capacity(layers.len());
+    for layer in layers {
+        let (Some(Tag::Int(height)), Some(block)) = (
+            layer.get("height"),
+            layer.get_str("block").and_then(BlockState::default_of),
+        ) else {
+            return Err(invalid);
+        };
+        if *height <= 0 {
+            return Err(invalid);
+        }
+        parsed.push(FlatLayer {
+            height: *height as u32,
+            block,
+        });
+    }
+    Ok(FlatSettings {
+        layers: parsed,
+        biome,
+        base_y: *base_y,
+    })
 }
 
 /// Held from startup until all game and disk workers have stopped.
@@ -190,31 +326,7 @@ impl PersistentLevel {
         let level = LevelData::read(&level_path)?;
         let uid = read_owner(&root.join(OWNER_FILE))?;
         let marker = owned_marker(&level, &uid)?;
-        if marker.get_str("terrain") != Some("pregen-only") {
-            return Err(PersistentLevelError::Unowned(
-                "world was not imported as pregen-only",
-            ));
-        }
-        let dimension_matches = if dimension == Dimension::Overworld {
-            marker.get("dimension").is_none()
-        } else {
-            marker.get_str("dimension") == Some(dimension.key())
-                && marker.get_i64("min_y") == Some(i64::from(dimension.min_y()))
-                && marker.get_i64("height") == Some(i64::from(dimension.height()))
-        };
-        if !dimension_matches {
-            return Err(PersistentLevelError::Unowned(
-                "pregen-only world belongs to another dimension",
-            ));
-        }
-        let worldgen = canonical_noise(&level).ok_or(PersistentLevelError::Unowned(
-            "invalid canonical noise generation metadata",
-        ))?;
-        if marker.get_str("worldgen") != Some(worldgen_hash(worldgen)?.as_str()) {
-            return Err(PersistentLevelError::Unowned(
-                "pregen-only world generation metadata changed",
-            ));
-        }
+        validate_pregen(&level, marker, dimension)?;
         let metadata = extract(&level, dimension)?;
         reject_pending_chest_journal(&root)?;
         Ok(Self {
@@ -508,6 +620,39 @@ fn validate_managed(
     Ok(())
 }
 
+fn validate_pregen(
+    level: &LevelData,
+    marker: &Compound,
+    dimension: Dimension,
+) -> Result<(), PersistentLevelError> {
+    if marker.get_str("terrain") != Some("pregen-only") {
+        return Err(PersistentLevelError::Unowned(
+            "world was not imported as pregen-only",
+        ));
+    }
+    let dimension_matches = if dimension == Dimension::Overworld {
+        marker.get("dimension").is_none()
+    } else {
+        marker.get_str("dimension") == Some(dimension.key())
+            && marker.get_i64("min_y") == Some(i64::from(dimension.min_y()))
+            && marker.get_i64("height") == Some(i64::from(dimension.height()))
+    };
+    if !dimension_matches {
+        return Err(PersistentLevelError::Unowned(
+            "pregen-only world belongs to another dimension",
+        ));
+    }
+    let worldgen = canonical_noise(level).ok_or(PersistentLevelError::Unowned(
+        "invalid canonical noise generation metadata",
+    ))?;
+    if marker.get_str("worldgen") != Some(worldgen_hash(worldgen)?.as_str()) {
+        return Err(PersistentLevelError::Unowned(
+            "pregen-only world generation metadata changed",
+        ));
+    }
+    Ok(())
+}
+
 fn extract(level: &LevelData, dimension: Dimension) -> Result<WorldMetadata, PersistentLevelError> {
     let missing = PersistentLevelError::Metadata;
     let spawn = level.spawn().ok_or_else(|| missing("world spawn"))?;
@@ -717,9 +862,10 @@ impl Drop for WorldSession {
     fn drop(&mut self) {
         // Never unlink a different owner's lock if a human intervened while the server ran.
         let mut current = Vec::new();
-        if File::open(&self.path)
-            .and_then(|file| file.take(128).read_to_end(&mut current))
-            .is_ok()
+        if fs::symlink_metadata(&self.path).is_ok_and(|meta| meta.is_file())
+            && File::open(&self.path)
+                .and_then(|file| file.take(128).read_to_end(&mut current))
+                .is_ok()
             && current == self.token.as_bytes()
         {
             if let Err(error) = fs::remove_file(&self.path) {
@@ -1789,6 +1935,11 @@ mod tests {
             ));
             assert_eq!(fs::read(&marker).unwrap(), b"pending from earlier owner");
             assert!(!member_root.join(SESSION_FILE).exists());
+            let lease = OfflineWorldLease::acquire(&member_root, dim).unwrap();
+            assert_eq!(lease.dimension(), dim);
+            assert!(member_root.join(SESSION_FILE).is_file());
+            drop(lease);
+            assert!(!member_root.join(SESSION_FILE).exists());
             fs::remove_file(marker).unwrap();
             assert!(PersistentLevel::open_pregen_in_dimension(&root, dim).is_ok());
         }
@@ -2219,6 +2370,61 @@ mod tests {
         assert_eq!(fs::read(root.join(LEVEL_FILE)).unwrap(), original_level);
         assert_eq!(fs::read(root.join(OWNER_FILE)).unwrap(), original_owner);
         assert!(f.open().is_ok());
+    }
+
+    #[test]
+    fn offline_world_lease_permits_pending_without_modifying_metadata_or_other_locks() {
+        let f = Fixture::new();
+        let world = f.open().unwrap();
+        let root = world.world_root().to_owned();
+        assert!(matches!(
+            OfflineWorldLease::acquire(&root, Dimension::Overworld),
+            Err(PersistentLevelError::Locked)
+        ));
+        assert!(world.world_root().join(SESSION_FILE).is_file());
+        assert!(OfflineWorldLease::acquire(&f.0, Dimension::Overworld).is_err());
+        assert!(!f.0.join(SESSION_FILE).exists());
+        drop(world);
+
+        let marker = root.join("morecore-chest-transfer.pending");
+        fs::write(&marker, b"preserve for offline recovery").unwrap();
+        let original_level = fs::read(root.join(LEVEL_FILE)).unwrap();
+        let original_owner = fs::read(root.join(OWNER_FILE)).unwrap();
+        assert!(matches!(
+            f.open(),
+            Err(PersistentLevelError::PendingChestJournal { .. })
+        ));
+        assert!(OfflineWorldLease::acquire(&root, Dimension::Nether).is_err());
+        assert!(!root.join(SESSION_FILE).exists());
+
+        let lease = OfflineWorldLease::acquire(&root, Dimension::Overworld).unwrap();
+        assert_eq!(lease.root(), root);
+        assert_eq!(lease.dimension(), Dimension::Overworld);
+        assert!(matches!(f.open(), Err(PersistentLevelError::Locked)));
+        drop(lease);
+        assert!(!root.join(SESSION_FILE).exists());
+        assert_eq!(fs::read(&marker).unwrap(), b"preserve for offline recovery");
+        assert_eq!(fs::read(root.join(LEVEL_FILE)).unwrap(), original_level);
+        assert_eq!(fs::read(root.join(OWNER_FILE)).unwrap(), original_owner);
+
+        // A replaced/stale lock must remain until an operator verifies it.
+        let lease = OfflineWorldLease::acquire(&root, Dimension::Overworld).unwrap();
+        let lock = root.join(SESSION_FILE);
+        fs::write(&lock, "different owner").unwrap();
+        drop(lease);
+        assert_eq!(fs::read(&lock).unwrap(), b"different owner");
+        assert!(matches!(
+            OfflineWorldLease::acquire(&root, Dimension::Overworld),
+            Err(PersistentLevelError::Locked)
+        ));
+        fs::remove_file(lock).unwrap();
+        #[cfg(unix)]
+        {
+            let alias = f.0.join("alias");
+            std::os::unix::fs::symlink(&root, &alias).unwrap();
+            assert!(OfflineWorldLease::acquire(&alias.join("."), Dimension::Overworld).is_err());
+            assert!(!root.join(SESSION_FILE).exists());
+        }
     }
 
     #[test]

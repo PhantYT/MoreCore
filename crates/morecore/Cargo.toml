@@ -13,9 +13,11 @@ path = "src/main.rs"
 
 [dependencies]
 libdeflater.workspace = true
+morecore-data.workspace = true
 morecore-nbt.workspace = true
 morecore-server.workspace = true
 morecore-text.workspace = true
+morecore-types.workspace = true
 crossbeam-channel.workspace = true
 mimalloc.workspace = true
 tokio.workspace = true

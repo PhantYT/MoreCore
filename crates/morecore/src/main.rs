@@ -13,6 +13,7 @@ use morecore_server::net::status::{StatusStatic, load_favicon};
 use morecore_server::net::{NetShared, listen};
 use tokio::sync::watch;
 
+mod chest_recover;
 mod world_import;
 mod world_inspect;
 mod world_upgrade;
@@ -24,6 +25,17 @@ fn main() {
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
     let result = match command.as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("chest-recover") => match chest_recover::parse(args) {
+            Ok(chest_recover::Command::Help) => {
+                print!("{}", chest_recover::HELP);
+                return;
+            }
+            Ok(command) => Some(chest_recover::run(command)),
+            Err(error) => {
+                eprintln!("{error}\n{}", chest_recover::HELP);
+                std::process::exit(2);
+            }
+        },
         Some("world-inspect") => {
             let first = args.next();
             let deep = first.as_deref() == Some(std::ffi::OsStr::new("--deep"));

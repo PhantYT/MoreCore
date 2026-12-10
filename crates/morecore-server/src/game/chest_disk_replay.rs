@@ -667,4 +667,5 @@ mod tests {
             assert_eq!(f.raw_player(), final_player);
         }
     }
+    mod cli_test;
 }
