@@ -1,12 +1,12 @@
-//! Bounded lifetime and visibility bookkeeping for a static item drop.
+//! Bounded lifetime, visibility and optional vertical motion for an item drop.
 //!
 //! The region owns this object. Its caller checks world/region membership, sent chunks, range,
 //! client representability and inventory admission before showing an item or consuming its stack.
-//! There is no physics, merging or persistence here.
+//! No horizontal motion, fluid physics, merging or persistence is modeled here.
 
 use morecore_data::{AIR_ITEM, ITEMS};
 use morecore_protocol::packets::play::{ItemEntityAppearance, ItemStack};
-use morecore_types::ChunkPos;
+use morecore_types::{BlockPos, ChunkPos};
 use rustc_hash::FxHashSet;
 
 use super::PlayerId;
@@ -16,6 +16,36 @@ const PICKUP_DELAY: u64 = 10;
 const LIFETIME: u64 = 6_000;
 const MAX_VIEWERS: usize = 1_024;
 
+// Chosen bounded approximation for the first vertical-only slice, not a vanilla motion claim.
+const FALL_ACCELERATION: f64 = 0.04;
+const MAX_FALL_SPEED: f64 = 1.5;
+const FLOOR_CLEARANCE: f64 = 0.125;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum FallCell {
+    Air,
+    FullSolid,
+    /// Unloaded/unowned chunks, unsupported collision shapes, or undecodable states.
+    Unknown,
+    Fluid,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum FallStep {
+    Static,
+    Moved,
+    Rested,
+    Frozen,
+    /// Would leave the world through its bottom; position is clamped and the caller can remove it.
+    ReachedWorldBottom,
+}
+
+#[derive(Debug, Default)]
+struct FallMotion {
+    down_speed: f64,
+    reached_bottom: bool,
+}
+
 /// One region-owned item. The small stack and appearance can be copied without cloning viewers.
 #[derive(Debug)]
 pub(super) struct GroundItem {
@@ -24,6 +54,9 @@ pub(super) struct GroundItem {
     uuid: u128,
     stack: ItemStack,
     born: u64,
+    min_y: i32,
+    max_y: i32,
+    fall: Option<FallMotion>,
     viewers: FxHashSet<PlayerId>,
 }
 
@@ -61,8 +94,85 @@ impl GroundItem {
             uuid,
             stack,
             born: now,
+            min_y,
+            max_y,
+            fall: None,
             viewers: FxHashSet::default(),
         })
+    }
+
+    /// Toggle on deterministic gravity. Repeating this does not reset a drop's speed or state.
+    pub fn enable_fall(&mut self) {
+        self.fall.get_or_insert_with(FallMotion::default);
+    }
+
+    /// Take one vertical step in already-known world cells. The probe must never load terrain.
+    /// A blocked or unrecognized sweep is atomic: leave coordinates unchanged and discard speed.
+    pub fn step_fall(&mut self, mut probe: impl FnMut(BlockPos) -> FallCell) -> FallStep {
+        let Some(fall) = &mut self.fall else {
+            return FallStep::Static;
+        };
+        if fall.reached_bottom {
+            return FallStep::ReachedWorldBottom;
+        }
+        let [x, old_y, z] = self.pos;
+        let floor_y = f64::from(self.min_y);
+        if !self.pos.iter().all(|coordinate| coordinate.is_finite())
+            || x.abs() >= WORLD_BORDER
+            || z.abs() >= WORLD_BORDER
+            || old_y < floor_y
+            || old_y >= f64::from(self.max_y) + 1.0
+        {
+            fall.down_speed = 0.0;
+            return FallStep::Frozen;
+        }
+
+        let x = x.floor() as i32;
+        let z = z.floor() as i32;
+        let occupied = old_y.floor() as i32;
+        if probe(BlockPos::new(x, occupied, z)) != FallCell::Air {
+            fall.down_speed = 0.0;
+            return FallStep::Frozen;
+        }
+
+        let speed = (fall.down_speed + FALL_ACCELERATION).min(MAX_FALL_SPEED);
+        let next_y = (old_y - speed).max(floor_y);
+        // Probe every cell the bottom of the drop reaches, top first. If it lands exactly
+        // on a cell's top boundary, include the cell below that boundary.
+        let top = (old_y - FLOOR_CLEARANCE).floor() as i32;
+        let bottom = ((next_y - FLOOR_CLEARANCE).ceil() - 1.0).max(floor_y) as i32;
+        for y in (bottom..=top).rev() {
+            if y == occupied {
+                continue; // Already known air.
+            }
+            match probe(BlockPos::new(x, y, z)) {
+                FallCell::Air => {}
+                FallCell::FullSolid => {
+                    let resting_y = f64::from(y) + 1.0 + FLOOR_CLEARANCE;
+                    fall.down_speed = 0.0;
+                    if resting_y > old_y {
+                        // Position is already embedded in the clearance of a new obstacle.
+                        // Don't tunnel into the block or teleport the item upwards.
+                        return FallStep::Frozen;
+                    }
+                    self.pos[1] = resting_y;
+                    return FallStep::Rested;
+                }
+                FallCell::Unknown | FallCell::Fluid => {
+                    fall.down_speed = 0.0;
+                    return FallStep::Frozen;
+                }
+            }
+        }
+
+        self.pos[1] = next_y;
+        if next_y == floor_y {
+            fall.down_speed = 0.0;
+            fall.reached_bottom = true;
+            return FallStep::ReachedWorldBottom;
+        }
+        fall.down_speed = speed;
+        FallStep::Moved
     }
 
     pub fn chunk(&self) -> ChunkPos {
@@ -173,6 +283,118 @@ mod tests {
             assert!(GroundItem::new(42, 17, pos, stack, 0, -64, 319).is_none());
         }
         assert_eq!(drop_at(0).chunk(), ChunkPos::new(-1, -2));
+    }
+
+    #[test]
+    fn static_items_never_probe_and_opt_in_falls_to_exact_floor_clearance() {
+        let mut item = drop_at(0);
+        let before = item.appearance().unwrap();
+        assert_eq!(
+            item.step_fall(|_| panic!("static item must not query terrain")),
+            FallStep::Static
+        );
+        assert_eq!(item.appearance(), Some(before));
+        item.enable_fall();
+        let floor = |p: BlockPos| {
+            assert_eq!((p.x, p.z), (-1, -17));
+            if p.y <= 63 {
+                FallCell::FullSolid
+            } else {
+                FallCell::Air
+            }
+        };
+        let mut landed = false;
+        for _ in 0..30 {
+            let previous = item.pos;
+            let step = item.step_fall(floor);
+            assert_eq!((item.pos[0], item.pos[2]), (before.pos[0], before.pos[2]));
+            assert!(item.pos[1] <= previous[1]);
+            assert!(item.pos[1] >= 64.125);
+            if step == FallStep::Rested {
+                landed = true;
+                break;
+            }
+            assert_eq!(step, FallStep::Moved);
+        }
+        assert!(landed);
+        assert_eq!(item.pos[1], 64.125);
+        assert_eq!(item.step_fall(floor), FallStep::Rested);
+        assert_eq!(item.pos[1], 64.125);
+        assert_eq!(item.step_fall(|_| FallCell::Air), FallStep::Moved); // Support removed.
+        assert!(item.pos[1] < 64.125);
+    }
+
+    #[test]
+    fn terminal_speed_sweeps_cells_and_unknown_or_fluid_freezes_without_position_change() {
+        let start = [-0.5, 6.45, -16.1];
+        for obstruction in [FallCell::Unknown, FallCell::Fluid] {
+            let mut item = GroundItem::new(1, 1, start, gold(1), 0, -64, 319).unwrap();
+            item.enable_fall();
+            item.fall.as_mut().unwrap().down_speed = MAX_FALL_SPEED;
+            let mut touched = Vec::new();
+            assert_eq!(
+                item.step_fall(|p| {
+                    touched.push(p.y);
+                    if p.y == 5 { obstruction } else { FallCell::Air }
+                }),
+                FallStep::Frozen
+            );
+            assert_eq!(touched, [6, 5]);
+            assert_eq!(item.pos, start);
+            assert_eq!(item.fall.as_ref().unwrap().down_speed, 0.0);
+            assert_eq!(item.step_fall(|_| FallCell::Fluid), FallStep::Frozen);
+            assert_eq!(item.pos, start);
+        }
+
+        let mut item = GroundItem::new(1, 1, start, gold(1), 0, -64, 319).unwrap();
+        item.enable_fall();
+        item.fall.as_mut().unwrap().down_speed = MAX_FALL_SPEED;
+        item.enable_fall(); // Idempotent; still travels more than one cell this tick absent a floor.
+        assert_eq!(
+            item.step_fall(|p| if p.y == 5 {
+                FallCell::FullSolid
+            } else {
+                FallCell::Air
+            }),
+            FallStep::Rested
+        );
+        assert_eq!(item.pos, [start[0], 6.125, start[2]]);
+    }
+
+    #[test]
+    fn floorless_drop_stops_at_world_min_and_never_probes_outside() {
+        let min_y = i32::MIN;
+        let mut item = GroundItem::new(
+            1,
+            1,
+            [0.5, f64::from(min_y) + 0.25, 0.5],
+            gold(1),
+            0,
+            min_y,
+            min_y,
+        )
+        .unwrap();
+        item.enable_fall();
+        assert_eq!(
+            item.step_fall(|p| {
+                assert_eq!(p.y, min_y);
+                FallCell::Air
+            }),
+            FallStep::Moved
+        );
+        item.fall.as_mut().unwrap().down_speed = MAX_FALL_SPEED;
+        assert_eq!(
+            item.step_fall(|p| {
+                assert_eq!(p.y, min_y);
+                FallCell::Air
+            }),
+            FallStep::ReachedWorldBottom
+        );
+        assert_eq!(item.pos[1], f64::from(min_y));
+        assert_eq!(
+            item.step_fall(|_| panic!("terminal drop may no longer probe")),
+            FallStep::ReachedWorldBottom
+        );
     }
 
     #[test]

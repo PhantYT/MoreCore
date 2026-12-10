@@ -191,11 +191,18 @@ impl Region {
                 self.ack_block_changes(i, sequence);
             }
             PlayerActionKind::DropItem | PlayerActionKind::DropAllItems => {
-                let p = &mut self.players[i];
-                if p.game_mode != GameMode::Spectator {
-                    // Item entities come with M3; the dropped item is gone.
-                    p.inventory
-                        .drop_selected(action == PlayerActionKind::DropAllItems);
+                let all = action == PlayerActionKind::DropAllItems;
+                if self.players[i].game_mode != GameMode::Spectator {
+                    self.players[i].cancel_mining();
+                    if ctx.config.experimental_ground_drops {
+                        if !self.try_plain_drop(ctx, i, all) {
+                            let p = &mut self.players[i];
+                            p.inventory.sync_slot(p.inventory.selected_slot());
+                        }
+                    } else {
+                        // Historical slot-only behavior outside the opt-in experiment.
+                        self.players[i].inventory.drop_selected(all);
+                    }
                 }
             }
             PlayerActionKind::SwapItemWithOffhand => {
@@ -207,6 +214,67 @@ impl Region {
             }
             PlayerActionKind::ReleaseUseItem | PlayerActionKind::Other(_) => {}
         }
+    }
+
+    /// Q releases one proven plain item; Ctrl+Q releases the entire stack. An obstructed
+    /// release, unloaded destination, or exhausted entity budget does not remove inventory.
+    fn try_plain_drop(&mut self, ctx: &Shared<'_>, i: usize, all: bool) -> bool {
+        let p = &self.players[i];
+        if p.removed
+            || p.awaiting_teleport.is_some()
+            || p.dimension_switch_pending
+            || self.ground_items.len() >= super::region::GROUND_ITEM_ADMISSION
+        {
+            return false;
+        }
+        let Some(id) = ctx.ground_drop_id else {
+            return false;
+        };
+        let Some(plan) = p.inventory.plan_plain_drop(all) else {
+            return false;
+        };
+        let yaw = f64::from(p.yaw).to_radians();
+        let delta = [-yaw.sin() * 1.75, yaw.cos() * 1.75];
+        let y = p.pos[1] + 0.875;
+        let pos_at = |fraction: f64| [p.pos[0] + delta[0] * fraction, y, p.pos[2] + delta[1] * fraction];
+        // Only a short clear line through loaded air. Sampling the body of this small item
+        // prevents diagonal releases across an obstructed corner.
+        let has_room = |at: [f64; 3]| {
+            [-0.125, 0.125].into_iter().all(|dx| {
+                [-0.125, 0.125].into_iter().all(|dz| {
+                    [0.0, 0.25].into_iter().all(|dy| {
+                        let block = BlockPos::new(
+                            (at[0] + dx).floor() as i32,
+                            (at[1] + dy).floor() as i32,
+                            (at[2] + dz).floor() as i32,
+                        );
+                        p.view.sent.contains(&block.chunk())
+                            && self.may_use(block.chunk())
+                            && self.chunks.block(block).is_some_and(BlockState::is_air)
+                    })
+                })
+            })
+        };
+        if !(0..=14).all(|step| has_room(pos_at(f64::from(step) / 14.0))) {
+            return false;
+        }
+        let Some(mut entity) = super::ground_item::GroundItem::new(
+            id,
+            rand::random::<u128>().max(1),
+            pos_at(1.0),
+            plan.stack(),
+            ctx.tick,
+            ctx.world.min_y(),
+            ctx.world.max_y(),
+        ) else {
+            return false;
+        };
+        entity.enable_fall();
+        if !self.players[i].inventory.commit_plain_drop(plan) {
+            return false;
+        }
+        self.add_ground_item(entity);
+        true
     }
 
     fn block_break_action(
@@ -352,7 +420,9 @@ impl Region {
         p.cancel_mining();
         let actor = p.id;
         if let Some(plan) = tool_finished {
-            let Some(id) = ctx.mined_drop_id else { return false };
+            let Some(id) = ctx.ground_drop_id else {
+                return false;
+            };
             if self.ground_items.len() >= super::region::GROUND_ITEM_ADMISSION || !self.may_use(pos.chunk()) {
                 return false;
             }

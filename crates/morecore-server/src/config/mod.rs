@@ -80,6 +80,7 @@ pub struct ServerConfig {
     pub persistent_world: bool,
     pub experimental_survival_mining: bool,
     pub experimental_ground_items: bool,
+    pub experimental_ground_drops: bool,
     pub experimental_pickaxe_mining: bool,
     pub pregen_only: bool,
     pub autosave_interval_ticks: u64,
@@ -291,6 +292,10 @@ impl ServerConfig {
             persistent_world: core.world.persistent,
             experimental_survival_mining: core.world.experimental_survival_mining,
             experimental_ground_items: core.world.experimental_ground_items,
+            // Ground entities do not survive restart yet.
+            experimental_ground_drops: core.world.experimental_ground_drops
+                && core.world.experimental_ground_items
+                && !core.world.persistent,
             // Tool damage is not saved by the persistent item codec yet.
             experimental_pickaxe_mining: core.world.experimental_pickaxe_mining
                 && core.world.experimental_survival_mining
@@ -600,6 +605,20 @@ mod tests {
                 .unwrap()
                 .experimental_survival_mining
         );
+    }
+
+    #[test]
+    fn plain_ground_drops_require_both_opt_ins_and_volatile_world() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..8 {
+            core.world.experimental_ground_drops = flags & 1 != 0;
+            core.world.experimental_ground_items = flags & 2 != 0;
+            core.world.persistent = flags & 4 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_ground_drops, flags == 3);
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ use morecore_protocol::packets::play::{
 use morecore_types::{GameMode, ProtocolVersion};
 
 use super::broadcast::Frames;
-use super::ground_item::GroundItem;
+use super::ground_item::{FallCell, FallStep, GroundItem};
 use super::player::{Player, SentPosition, quantize};
 use super::region::Region;
 use super::{PlayerId, Shared};
@@ -44,25 +44,66 @@ fn reserve_ground_view(
     item.add_viewer(viewer).then_some(packets)
 }
 
-/// Ground fixtures are static and visible only after a same-region viewer received their chunk.
+/// Ground items are visible only after a same-region viewer received their chunk.
 pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
     const PICKUP_RADIUS_SQUARED: f64 = 1.25 * 1.25;
     let mut index = 0;
     while index < region.ground_items.len() {
         let item = &mut region.ground_items[index];
-        let Some(appearance) = item.appearance().filter(|_| !item.expired(ctx.tick)) else {
+        if item.stack().is_none() || item.expired(ctx.tick) {
+            region.remove_ground_item(index);
+            continue;
+        }
+        let old_pos = item.pos;
+        let fall = item.step_fall(|pos| {
+            let Some(state) = region.chunks.block(pos) else {
+                return FallCell::Unknown;
+            };
+            if state.is_air() {
+                return FallCell::Air;
+            }
+            let info = morecore_world::state::StateInfo::of(state.0);
+            if info.has_fluid() {
+                FallCell::Fluid
+            } else if info.blocks_motion() && info.light_filter() == 15 && state.block().name != "magma_block"
+            {
+                FallCell::FullSolid
+            } else {
+                FallCell::Unknown
+            }
+        });
+        if fall == FallStep::ReachedWorldBottom {
+            region.remove_ground_item(index);
+            continue;
+        }
+        let Some(appearance) = item.appearance() else {
             region.remove_ground_item(index);
             continue;
         };
+        let movement = (old_pos != item.pos).then_some(TeleportEntity {
+            entity_id: item.entity_id,
+            pos: item.pos,
+            velocity: [0.0; 3],
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: fall == FallStep::Rested,
+        });
+        let mut moves = movement.as_ref().map(|packet| Frames::new(packet, ctx.encoder));
         let chunk = item.chunk();
         for p in &mut region.players {
             let visible = !p.removed
                 && !p.conn.is_closed()
                 && p.awaiting_teleport.is_none()
                 && !p.dimension_switch_pending
-                && p.view.sent.contains(&chunk);
+                && p.view.sent.contains(&chunk)
+                && (p.version != ProtocolVersion::V1_16_5 || (0.0..256.0).contains(&item.pos[1]));
             if visible {
-                if let Some((spawn, metadata)) = reserve_ground_view(item, appearance, p.id, p.version) {
+                if item.has_viewer(p.id) {
+                    if let Some(frame) = moves.as_mut().and_then(|packets| packets.get(p.version)) {
+                        p.conn.send_frame(frame);
+                    }
+                } else if let Some((spawn, metadata)) = reserve_ground_view(item, appearance, p.id, p.version)
+                {
                     p.conn.send(&spawn);
                     p.conn.send(&metadata);
                 }

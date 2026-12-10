@@ -1,0 +1,254 @@
+// Exercise opt-in Q and Ctrl+Q ground drops on private loopback fixtures.
+// Run: MC_PLAIN_DROP_BINARY=/path/to/morecore node tools/bots/plain-drop.mjs
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import mineflayer from 'mineflayer'
+import prismarineItem from 'prismarine-item'
+import { Vec3 } from 'vec3'
+import { versions } from './local-client.mjs'
+
+const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-drop-'))
+const binary = process.env.MC_PLAIN_DROP_BINARY
+  ? resolve(process.env.MC_PLAIN_DROP_BINARY)
+  : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const servers = []
+const clients = new Set()
+const profiles = versions.map((version, index) => ({ version, index, name: `PlainDrop${index}`, level: 3 }))
+function uuid (name) {
+  const b = createHash('md5').update(`OfflinePlayer:${name}`).digest()
+  b[6] = (b[6] & 15) | 48
+  b[8] = (b[8] & 63) | 128
+  const h = b.toString('hex')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
+async function until (ready, message, fail = () => undefined, timeout = 15_000) {
+  const end = performance.now() + timeout
+  for (;;) {
+    const error = fail()
+    if (error) throw error
+    if (await ready()) return
+    if (performance.now() > end) throw new Error(message)
+    await sleep(20)
+  }
+}
+
+async function launch (label, experimental) {
+  const cwd = join(root, label)
+  await mkdir(cwd)
+  await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
+  await writeFile(join(cwd, 'server.properties'), [
+    'online-mode=false', 'server-ip=127.0.0.1', 'server-port=0', 'view-distance=2',
+    'gamemode=survival', 'spawn-protection=0', ''
+  ].join('\n'))
+  await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
+    name, uuid: uuid(name), level, bypassesPlayerLimit: false
+  }))))
+  // Keep the drop key absent in the control fixture, but enable the test-item source.
+  await writeFile(join(cwd, 'morecore.toml'),
+    '[world]\nexperimental-ground-items = true\n' +
+    (experimental ? 'experimental-ground-drops = true\n' : ''))
+  const proc = spawn(binary, [], {
+    cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
+  })
+  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined }
+  servers.push(server)
+  server.closed = new Promise(resolve => {
+    proc.once('close', (code, signal) => {
+      server.done = true
+      resolve({ code, signal })
+    })
+  })
+  proc.once('error', error => { server.error = error })
+  proc.stdin.on('error', error => { server.error ??= error })
+  for (const stream of [proc.stdout, proc.stderr]) {
+    createInterface({ input: stream }).on('line', line => {
+      server.lines.push(line)
+      if (server.lines.length > 100) server.lines.shift()
+      const port = line.match(/127\.0\.0\.1:(\d+)/)
+      if (/server on|Listening on/i.test(line) && port) server.port = Number(port[1])
+      if (line.includes('Done (')) server.ready = true
+    })
+  }
+  await until(() => server.port && server.ready, `${label}: fixture did not bind`, () => problem(server))
+  return server
+}
+
+async function stop (server, graceful) {
+  if (!server.done && !server.error) {
+    if (graceful) server.proc.stdin.end('stop\n')
+    else server.proc.kill()
+  }
+  const timer = setTimeout(() => server.proc.kill('SIGKILL'), 10_000)
+  try {
+    const result = await server.closed
+    if (graceful) assert.deepEqual(result, { code: 0, signal: null })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function problem (server, state) {
+  return state?.error ?? server.error ?? (server.done ? new Error('Ground-item fixture unexpectedly stopped') : undefined)
+}
+
+function enter (server, profile) {
+  const { name, version } = profile
+  const state = { name, version, legacy: version === '1.16.5', positions: 0, drops: [], metadata: [], removals: [], moves: [], slots: [], sequence: 0 }
+  const bot = state.bot = mineflayer.createBot({
+    host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
+    logErrors: false, hideErrors: true, physicsEnabled: false
+  })
+  clients.add(bot)
+  bot.once('end', reason => {
+    clients.delete(bot)
+    state.error ??= new Error(`${name} ${reason ?? 'disconnected'}`)
+  })
+  bot.on('error', error => { state.error = error })
+  bot.on('kicked', reason => { state.error = new Error(`Kicked ${name}: ${JSON.stringify(reason)}`) })
+  bot._client.on('position', p => {
+    state.positions++
+    state.position = [p.x, p.y, p.z]
+  })
+  bot._client.on('spawn_entity', p => {
+    if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
+  })
+  bot._client.on(state.legacy ? 'entity_teleport' : 'sync_entity_position', p => state.moves.push(p))
+  bot._client.on('entity_metadata', p => state.metadata.push(p))
+  bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
+  bot._client.on('set_slot', p => state.slots.push(p))
+  return state
+}
+
+function positionPacket (state, at) {
+  const [x, y, z] = at
+  state.bot.entity.position.set(x, y, z)
+  state.bot.entity.onGround = true
+  const flags = state.legacy ? { onGround: true } : {
+    flags: { onGround: true, hasHorizontalCollision: false }
+  }
+  state.bot._client.write('position', { x, y, z, ...flags })
+}
+
+async function teleport (server, state, at) {
+  const fail = () => problem(server, state)
+  const [x, y, z] = at
+  await until(() => state.bot.entity && state.positions, state.name + ': initial spawn not observed', fail)
+  const previous = state.positions
+  state.bot.chat('/tp ' + at.join(' '))
+  await until(() => state.positions > previous && at.every((n, i) => n === state.position[i]),
+    state.name + ': fixture teleport not observed', fail)
+  await until(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === 'grass_block',
+    state.name + ': fixture terrain not loaded', fail)
+  positionPacket(state, at)
+  await sleep(130)
+}
+
+function inventoryCount (state) {
+  return state.bot.inventory.items().filter(item => item.name === 'stone')
+    .reduce((sum, item) => sum + item.count, 0)
+}
+
+function drop (state, whole) {
+  state.bot._client.write('block_dig', {
+    status: whole ? 3 : 4, location: { x: 0, y: 0, z: 0 }, face: 0,
+    sequence: ++state.sequence
+  })
+}
+
+async function check (server, state, index, enabled) {
+  const x = 5.5 + index * 160
+  const anchor = [x, 4, 5.5]
+  const finish = [x, 4, 7.25]
+  const fail = () => problem(server, state)
+  const wait = (ready, message) => until(ready, state.version + ': ' + message, fail)
+  await teleport(server, state, anchor)
+
+  state.bot.chat('/morecore test-item stone 5')
+  await wait(() => state.drops.length === 1, 'source stack not spawned')
+  positionPacket(state, [x + 2, 4, 5.5])
+  await wait(() => inventoryCount(state) === 5 && state.removals.includes(state.drops[0].entityId),
+    'cannot pick up trusted source stack')
+  positionPacket(state, anchor)
+  state.bot._client.write('look', {
+    yaw: 0, pitch: 0, ...(state.legacy ? { onGround: true } :
+      { flags: { onGround: true, hasHorizontalCollision: false } })
+  })
+  await sleep(120)
+  drop(state, false)
+  // The disabled implementation only updates its local slot prediction, not the wire.
+  if (!enabled) {
+    await sleep(500)
+    assert.equal(state.drops.length, 1, 'Default unexpectedly enabled ground drops')
+    console.log(`PASS ${state.version}: no ground entity without opt-in.`)
+    return
+  }
+
+  await wait(() => inventoryCount(state) === 4 && state.drops.length === 2, 'Q did not release exactly one')
+  drop(state, true)
+  await wait(() => inventoryCount(state) === 0 && state.drops.length === 3, 'Ctrl+Q did not release the remainder')
+  drop(state, true) // Empty-hand replay must not duplicate either stack.
+  for (const [i, expectedCount] of [1, 4].entries()) {
+    const packet = state.drops[i + 1]
+    const id = packet.entityId
+    assert.deepEqual([packet.x, packet.z], [x, 7.25])
+    assert.ok(packet.y >= 4.835 - 1e-10 && packet.y <= 4.875, 'spawn must be at release height or one gravity step below')
+    const entries = () => state.metadata.filter(p => p.entityId === id)
+      .flatMap(p => p.metadata.filter(entry => entry.key === (state.legacy ? 7 : 8)))
+    await wait(() => entries().length === 1, 'initial item metadata missing')
+    assert.equal(entries()[0].value.itemId, state.bot.registry.itemsByName.stone.id)
+    assert.equal(entries()[0].value.itemCount, expectedCount)
+    const changes = () => state.moves.filter(p => p.entityId === id)
+    await wait(() => changes().some(p => p.onGround && p.y === 4.125), 'item never fell to floor')
+    const movement = changes()
+    assert.ok(movement.length >= 2 && movement.some(p => p.y > 4.125 && p.y < 4.875))
+    assert.ok(movement.every((p, i) => p.x === x && p.z === 7.25 &&
+      p.y <= (i === 0 ? 4.875 : movement[i - 1].y)), 'fall must be vertical and monotonic')
+  }
+
+  positionPacket(state, finish)
+  await wait(() => inventoryCount(state) === 5 &&
+    state.drops.slice(1).every(p => state.removals.includes(p.entityId)), 'did not reclaim both stacks')
+  await sleep(200)
+  assert.equal(inventoryCount(state), 5, 'pickup duplicated or lost inventory')
+  assert.equal(state.drops.length, 3, 'extra appearance after empty drop or pickup')
+  assert.equal(new Set(state.drops.map(p => p.entityId)).size, 3)
+  for (const { entityId } of state.drops) {
+    assert.equal(state.removals.filter(id => id === entityId).length, 1)
+  }
+  // Creative slot ingress does not prove a stack plain even when it has the same material.
+  state.bot.chat('/gamemode creative')
+  await wait(() => state.bot.game.gameMode === 'creative', 'cannot enter creative fixture')
+  const Item = prismarineItem(state.bot.registry)
+  const stone = state.bot.registry.itemsByName.stone.id
+  await state.bot.creative.setInventorySlot(36, new Item(stone, 7))
+  const previous = state.slots.length
+  drop(state, true)
+  await wait(() => state.slots.slice(previous).some(p => p.slot === 36 &&
+    p.item?.itemId === stone && p.item.itemCount === 7), 'refused creative item not reconciled')
+  assert.equal(state.drops.length, 3, 'untrusted creative stack produced a ground entity')
+  assert.equal(inventoryCount(state), 7, 'untrusted creative stack was removed')
+  console.log(`PASS ${state.version}: Q one, Ctrl+Q remainder, vertical fall, pickup without duplication, untrusted creative slot refused.`)
+}
+
+try {
+  for (const enabled of [false, true]) {
+    const server = await launch(enabled ? 'opt-in' : 'default-off', enabled)
+    await Promise.all(profiles.map((profile, index) => check(server, enter(server, profile), index, enabled)))
+    await stop(server, true)
+  }
+} catch (error) {
+  for (const server of servers) console.error(server.lines.slice(-18).join('\n'))
+  throw error
+} finally {
+  for (const bot of clients) if (!bot._client.ended) bot.quit()
+  await Promise.all(servers.filter(server => !server.done).map(server => stop(server, false)))
+  await rm(root, { recursive: true, force: true })
+}

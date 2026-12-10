@@ -341,6 +341,25 @@ impl Region {
         }
     }
 
+    pub(super) fn needs_ground_id(
+        p: &Player,
+        config: &crate::config::ServerConfig,
+        packet: Option<&PlayPacket>,
+    ) -> bool {
+        use morecore_protocol::packets::play::PlayerActionKind as Action;
+        match packet {
+            Some(PlayPacket::PlayerAction {
+                action: Action::StopDestroyBlock,
+                ..
+            }) => config.experimental_pickaxe_mining && p.pickaxe_mining.target().is_some(),
+            Some(PlayPacket::PlayerAction {
+                action: Action::DropItem | Action::DropAllItems,
+                ..
+            }) => config.experimental_ground_drops && p.game_mode != morecore_types::GameMode::Spectator,
+            _ => false,
+        }
+    }
+
     /// Players' packets in the order they came. A command stops a player's packets here: the
     /// global phase runs it and the packets after it (commands may reach other regions).
     fn process_inboxes(&mut self, ctx: &Shared<'_>) {
@@ -351,16 +370,7 @@ impl Region {
                     p.inbox.clear();
                     break;
                 }
-                let mined_stop = ctx.config.experimental_pickaxe_mining
-                    && p.pickaxe_mining.target().is_some()
-                    && matches!(
-                        p.inbox.front(),
-                        Some(PlayPacket::PlayerAction {
-                            action: morecore_protocol::packets::play::PlayerActionKind::StopDestroyBlock,
-                            ..
-                        })
-                    );
-                if mined_stop
+                if Self::needs_ground_id(p, ctx.config, p.inbox.front())
                     || matches!(
                         p.inbox.front(),
                         Some(PlayPacket::Command { .. } | PlayPacket::TabComplete { .. })

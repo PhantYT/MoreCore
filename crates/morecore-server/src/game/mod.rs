@@ -172,8 +172,8 @@ pub(super) struct Shared<'a> {
     tick: u64,
     encoder: FrameEncoder,
     has_ops: bool,
-    /// Available only while the coordinator commits one pair of terrain and loot updates.
-    mined_drop_id: Option<i32>,
+    /// Candidate ID for this coordinator packet; consumed only if a drop was committed.
+    ground_drop_id: Option<i32>,
 }
 
 struct OnlineRecord {
@@ -1018,7 +1018,7 @@ impl Game {
                 tick,
                 encoder,
                 has_ops,
-                mined_drop_id: None,
+                ground_drop_id: None,
             };
             if parallel && world.regions.len() > 1 {
                 world
@@ -1508,7 +1508,7 @@ impl Game {
                 tick: self.tick,
                 encoder: self.encoder,
                 has_ops: !self.ops.is_empty(),
-                mined_drop_id: None,
+                ground_drop_id: None,
             };
             let safe = plan.blocks.iter().all(|(p, _)| {
                 region.may_use(p.chunk())
@@ -1577,16 +1577,10 @@ impl Game {
                     p => {
                         let (dim, region) = self.index[&id];
                         let world = self.worlds[dim as usize].as_mut().expect("indexed world");
-                        let mined_stop = self.config.experimental_pickaxe_mining
-                            && matches!(
-                                &p,
-                                PlayPacket::PlayerAction {
-                                    action:
-                                        morecore_protocol::packets::play::PlayerActionKind::StopDestroyBlock,
-                                    ..
-                                }
-                            );
-                        let mined_drop_id = (mined_stop
+                        let runtime = world.regions.get(region).expect("indexed region exists");
+                        let i = runtime.player_index(id).expect("indexed player exists");
+                        let wants_drop = Region::needs_ground_id(&runtime.players[i], &self.config, Some(&p));
+                        let ground_drop_id = (wants_drop
                             && self.next_entity_id > 0
                             && world
                                 .regions
@@ -1601,12 +1595,12 @@ impl Game {
                             tick: self.tick,
                             encoder: self.encoder,
                             has_ops: !self.ops.is_empty(),
-                            mined_drop_id,
+                            ground_drop_id,
                         };
                         let region = world.regions.get_mut(region).expect("indexed region exists");
                         let i = region.player_index(id).expect("indexed player exists");
                         region.handle_packet(&ctx, i, p);
-                        if mined_drop_id.is_some_and(|assigned| {
+                        if ground_drop_id.is_some_and(|assigned| {
                             region
                                 .ground_items
                                 .last()
@@ -1866,7 +1860,7 @@ impl Game {
             tick: self.tick,
             encoder: self.encoder,
             has_ops: !self.ops.is_empty(),
-            mined_drop_id: None,
+            ground_drop_id: None,
         };
         let Some(mut p) = world
             .regions
@@ -1975,7 +1969,7 @@ impl Game {
             tick: self.tick,
             encoder: self.encoder,
             has_ops: !self.ops.is_empty(),
-            mined_drop_id: None,
+            ground_drop_id: None,
         };
         let region = world.regions.get_mut(rid).expect("indexed region exists");
         let i = region.player_index(id).expect("indexed player exists");
@@ -2035,7 +2029,7 @@ impl Game {
             tick: self.tick,
             encoder: self.encoder,
             has_ops: !self.ops.is_empty(),
-            mined_drop_id: None,
+            ground_drop_id: None,
         };
         let region = previous
             .regions

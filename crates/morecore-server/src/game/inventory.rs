@@ -16,12 +16,12 @@ const HEAD: usize = 5;
 
 // A stale token never becomes valid by restoring visible slot contents or by replacing
 // an Inventory. Refuse further authority in the (unreachable in practice) exhaustion case.
-static NEXT_PICKAXE_GENERATION: AtomicU64 = AtomicU64::new(1);
+static NEXT_SELECTED_GENERATION: AtomicU64 = AtomicU64::new(1);
 
-fn next_pickaxe_generation() -> u64 {
-    let mut current = NEXT_PICKAXE_GENERATION.load(Ordering::Relaxed);
+fn next_selected_generation() -> u64 {
+    let mut current = NEXT_SELECTED_GENERATION.load(Ordering::Relaxed);
     while let Some(next) = current.checked_add(1) {
-        match NEXT_PICKAXE_GENERATION.compare_exchange_weak(
+        match NEXT_SELECTED_GENERATION.compare_exchange_weak(
             current,
             next,
             Ordering::Relaxed,
@@ -59,6 +59,22 @@ pub struct SlotChanges {
     pub slots: Vec<(i16, Option<ItemStack>)>,
 }
 
+/// A preview of the selected known-plain drop, not authorization to spawn an item
+/// until committed. Identity and held counts are private and cannot be changed by callers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PlainDropPlan {
+    stack: ItemStack,
+    held: ItemStack,
+    selected: u8,
+    generation: u64,
+}
+
+impl PlainDropPlan {
+    pub(super) fn stack(self) -> ItemStack {
+        self.stack
+    }
+}
+
 #[derive(Debug)]
 pub struct Inventory {
     slots: [Option<ItemStack>; SLOTS],
@@ -69,8 +85,8 @@ pub struct Inventory {
     plain: u64,
     /// Ordinary tools explicitly issued by the server, not client or save writes.
     trusted_pickaxes: u64,
-    /// Fresh process-wide generation of the active selected-tool capability, or zero.
-    pickaxe_generation: u64,
+    /// Fresh process-wide identity for the selected plain stack or trusted tool, or zero.
+    selected_generation: u64,
     /// Slots whose content the client does not know yet (bit per slot).
     unsent: u64,
     state_id: i32,
@@ -83,7 +99,7 @@ impl Default for Inventory {
             selected: 0,
             plain: 0,
             trusted_pickaxes: 0,
-            pickaxe_generation: 0,
+            selected_generation: 0,
             unsent: 0,
             // The join sends the empty inventory with state 1.
             state_id: 1,
@@ -98,11 +114,11 @@ impl Clone for Inventory {
             selected: self.selected,
             plain: self.plain,
             trusted_pickaxes: self.trusted_pickaxes,
-            pickaxe_generation: 0,
+            selected_generation: 0,
             unsent: self.unsent,
             state_id: self.state_id,
         };
-        copy.refresh_pickaxe_generation();
+        copy.refresh_selected_generation();
         copy
     }
 }
@@ -121,7 +137,7 @@ impl Inventory {
     }
 
     /// Sets a slot and queues it for the client. A generic write cannot attest components
-    /// and revokes an outstanding selected-tool token even if visible fields match.
+    /// and revokes an outstanding selected-slot token even if visible fields match.
     pub fn set(&mut self, slot: usize, item: Option<ItemStack>) {
         let item = item.filter(|i| i.count > 0);
         if let Some(s) = self.slots.get_mut(slot) {
@@ -138,15 +154,16 @@ impl Inventory {
         self.plain &= !bit;
         self.trusted_pickaxes &= !bit;
         if slot == self.selected_slot() {
-            self.pickaxe_generation = 0;
+            self.selected_generation = 0;
         }
     }
 
-    fn refresh_pickaxe_generation(&mut self) {
-        self.pickaxe_generation = if self.trusted_pickaxes & (1 << self.selected_slot()) == 0 {
+    fn refresh_selected_generation(&mut self) {
+        self.selected_generation = if (self.plain | self.trusted_pickaxes) & (1 << self.selected_slot()) == 0
+        {
             0
         } else {
-            next_pickaxe_generation()
+            next_selected_generation()
         };
     }
 
@@ -154,7 +171,7 @@ impl Inventory {
         self.set(slot, Some(stack));
         self.trusted_pickaxes |= 1 << slot;
         if slot == self.selected_slot() {
-            self.refresh_pickaxe_generation();
+            self.refresh_selected_generation();
         }
     }
 
@@ -174,7 +191,10 @@ impl Inventory {
 
     /// State of the current trusted main-hand pickaxe, to anchor a mining attempt.
     pub(super) fn selected_pickaxe(&self) -> Option<PickaxeIdentity> {
-        PickaxeIdentity::from_trusted_slot(self.selected, self.pickaxe_generation, self.main_hand()?)
+        if self.trusted_pickaxes & (1 << self.selected_slot()) == 0 {
+            return None;
+        }
+        PickaxeIdentity::from_trusted_slot(self.selected, self.selected_generation, self.main_hand()?)
     }
 
     /// Apply exactly one wear using the token of the accepted break. A rejected or
@@ -210,11 +230,10 @@ impl Inventory {
     fn set_moved(&mut self, slot: usize, (stack, plain, trusted): (Option<ItemStack>, bool, bool)) {
         if let Some(stack) = stack.filter(|_| trusted) {
             self.set_trusted_pickaxe(slot, stack);
+        } else if let Some(stack) = stack.filter(|_| plain) {
+            self.set_plain(slot, stack);
         } else {
             self.set(slot, stack);
-            if plain && stack.is_some() {
-                self.plain |= 1 << slot;
-            }
         }
     }
 
@@ -278,6 +297,52 @@ impl Inventory {
     fn set_plain(&mut self, slot: usize, stack: ItemStack) {
         self.set(slot, Some(stack));
         self.plain |= 1 << slot;
+        if slot == self.selected_slot() {
+            self.refresh_selected_generation();
+        }
+    }
+
+    /// Validate a plain selected-stack drop without changing the slots or pending updates.
+    pub(super) fn plan_plain_drop(&self, whole_stack: bool) -> Option<PlainDropPlan> {
+        let bit = 1 << self.selected_slot();
+        if self.selected_generation == 0 || self.plain & bit == 0 || self.trusted_pickaxes & bit != 0 {
+            return None;
+        }
+        let held = self.main_hand()?;
+        let max = i32::from(ITEMS.get(usize::from(held.item))?.max_stack);
+        if held.item == AIR_ITEM || held.damage != 0 || !(1..=max).contains(&held.count) {
+            return None;
+        }
+        let count = if whole_stack { held.count } else { 1 };
+        Some(PlainDropPlan {
+            stack: ItemStack { count, ..held },
+            held,
+            selected: self.selected,
+            generation: self.selected_generation,
+        })
+    }
+
+    /// Take precisely the planned count if the exact original selection is still held.
+    /// A valid commit consumes the identity, even when a partial stack remains plain.
+    pub(super) fn commit_plain_drop(&mut self, plan: PlainDropPlan) -> bool {
+        let whole_stack = plan.stack.count == plan.held.count;
+        if self.plan_plain_drop(whole_stack) != Some(plan) {
+            return false;
+        }
+        let remaining = plan.held.count - plan.stack.count;
+        let slot = self.selected_slot();
+        if remaining == 0 {
+            self.set(slot, None);
+        } else {
+            self.set_plain(
+                slot,
+                ItemStack {
+                    count: remaining,
+                    ..plan.held
+                },
+            );
+        }
+        true
     }
 
     /// Reconcile a client-predicted use even when the authoritative stack did not change.
@@ -295,7 +360,7 @@ impl Inventory {
     pub fn select(&mut self, hotbar: u8) {
         if hotbar < 9 && hotbar != self.selected {
             self.selected = hotbar;
-            self.refresh_pickaxe_generation();
+            self.refresh_selected_generation();
         }
     }
 
@@ -653,6 +718,105 @@ mod tests {
         inv.take_changes().unwrap();
         assert_eq!(inv.insert_plain(dropped), Some(dropped));
         assert!(inv.take_changes().is_none());
+        assert!(inv.selected_pickaxe().is_none());
+    }
+
+    #[test]
+    fn plain_drop_preflight_is_read_only_and_commits_precise_amount_once() {
+        let mut inv = Inventory::default();
+        inv.set_known(OFFHAND, Some(named("stone", 27)));
+        inv.set_known(HEAD, Some(named("stone", 9)));
+        inv.set_known(2, Some(named("dirt", 5)));
+        assert_eq!(inv.insert_plain(named("stone", 4)), None);
+        inv.take_changes().unwrap();
+
+        let single = inv.plan_plain_drop(false).unwrap();
+        let same_generation_stack = inv.plan_plain_drop(true).unwrap();
+        assert_eq!(single.stack(), named("stone", 1));
+        assert_eq!(same_generation_stack.stack(), named("stone", 4));
+        assert_eq!(inv.main_hand(), Some(named("stone", 4)));
+        assert!(inv.take_changes().is_none());
+
+        assert!(inv.commit_plain_drop(single));
+        assert!(!inv.commit_plain_drop(single));
+        assert!(!inv.commit_plain_drop(same_generation_stack));
+        assert_eq!(
+            inv.take_changes().unwrap().slots,
+            vec![(36, Some(named("stone", 3)))]
+        );
+
+        let remainder = inv.plan_plain_drop(true).unwrap();
+        assert_eq!(remainder.stack(), named("stone", 3));
+        assert!(inv.commit_plain_drop(remainder));
+        assert!(!inv.commit_plain_drop(remainder));
+        assert_eq!(inv.take_changes().unwrap().slots, vec![(36, None)]);
+        assert_eq!(inv.off_hand(), Some(named("stone", 27)));
+        assert_eq!(inv.get(HEAD), Some(named("stone", 9)));
+        assert_eq!(inv.get(2), Some(named("dirt", 5)));
+        assert!(inv.plan_plain_drop(false).is_none());
+    }
+
+    #[test]
+    fn plain_drop_rejects_reselected_replaced_swapped_or_foreign_slots() {
+        let mut inv = Inventory::default();
+        let mut other = Inventory::default();
+        let visible = named("stone", 7);
+        assert_eq!(inv.insert_plain(visible), None);
+        assert_eq!(other.insert_plain(visible), None);
+        let initial = inv.plan_plain_drop(true).unwrap();
+        assert!(!other.commit_plain_drop(initial));
+        assert!(!inv.clone().commit_plain_drop(initial));
+        assert_eq!(other.main_hand(), Some(visible));
+
+        inv.select(1);
+        inv.select(0);
+        assert!(!inv.commit_plain_drop(initial));
+        let before_swap = inv.plan_plain_drop(false).unwrap();
+        inv.swap_hands();
+        assert!(inv.plan_plain_drop(false).is_none());
+        assert_eq!(inv.off_hand(), Some(visible));
+        inv.swap_hands();
+        assert!(!inv.commit_plain_drop(before_swap));
+
+        let before_generic = inv.plan_plain_drop(true).unwrap();
+        inv.set_known(HOTBAR_START, Some(visible));
+        assert_eq!(inv.main_hand(), Some(visible));
+        assert!(!inv.commit_plain_drop(before_generic));
+        assert!(inv.plan_plain_drop(true).is_none());
+        inv.set_known(HOTBAR_START, None);
+        assert_eq!(inv.insert_plain(visible), None);
+        assert!(!inv.commit_plain_drop(before_generic));
+        assert!(inv.commit_plain_drop(inv.plan_plain_drop(true).unwrap()));
+    }
+
+    #[test]
+    fn plain_drop_rejects_unknown_worn_issued_and_malformed_items() {
+        let mut inv = Inventory::default();
+        assert!(inv.plan_plain_drop(false).is_none());
+        inv.set(HOTBAR_START, Some(named("stone", 1)));
+        assert!(inv.plan_plain_drop(true).is_none());
+        inv.set(HOTBAR_START, None);
+        let fresh = named("iron_pickaxe", 1);
+        assert!(inv.issue_pickaxe(HOTBAR_START, fresh.item));
+        assert!(inv.plan_plain_drop(false).is_none());
+        assert!(inv.wear_selected_pickaxe(inv.selected_pickaxe().unwrap()));
+        assert!(inv.plan_plain_drop(true).is_none());
+
+        for invalid in [
+            named("air", 1),
+            ItemStack::new(u16::MAX, 1),
+            named("stone", 65),
+            named("ender_pearl", 17),
+            fresh.with_damage(1),
+        ] {
+            // Even bad internal provenance cannot bypass canonical validation.
+            inv.set_plain(HOTBAR_START, invalid);
+            assert!(inv.plan_plain_drop(false).is_none(), "{invalid:?}");
+        }
+        inv.set(HOTBAR_START, None);
+        assert_eq!(inv.insert_plain(fresh), None);
+        assert!(inv.plan_plain_drop(false).is_some());
+        // Shared generation is never, by itself, pickaxe trust.
         assert!(inv.selected_pickaxe().is_none());
     }
 

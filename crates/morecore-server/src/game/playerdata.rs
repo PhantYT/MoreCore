@@ -17,6 +17,7 @@ use morecore_protocol::packets::play::ItemStack;
 use morecore_types::{GameMode, Identifier, ProtocolVersion};
 
 use super::inventory::{Inventory, OFFHAND, SLOTS, window_slot};
+use super::mining::tool::is_supported_pickaxe;
 use crate::profile::uuid_string;
 
 const DATA_VERSION: i32 = ProtocolVersion::CANONICAL.data_version();
@@ -57,7 +58,7 @@ pub enum Error {
 /// A named NBT document and the portion of it MoreCore can interpret.
 ///
 /// Unknown top-level fields (e.g. advancements-related data, attributes and EnderItems) are
-/// carried through unmodified. Inventory stacks with components cannot be represented faithfully
+/// carried through unmodified. Inventory stacks with unmodeled components cannot be represented faithfully
 /// by the live inventory today: consumers must check `inventory_supported()` before applying an
 /// inventory. Encoding can still update player state while preserving such an untouched inventory.
 #[derive(Clone, Debug)]
@@ -362,11 +363,10 @@ fn read_inventory(root: &Compound) -> Result<(Inventory, bool), Error> {
 }
 
 fn read_stack(item: &Compound) -> Option<ItemStack> {
-    if item.iter().any(|(key, value)| match key {
-        "id" | "Slot" | "count" => false,
-        "components" => !value.as_compound().is_some_and(Compound::is_empty),
-        _ => true,
-    }) {
+    if item
+        .iter()
+        .any(|(key, _)| !matches!(key, "id" | "Slot" | "count" | "components"))
+    {
         return None;
     }
     let id = item_by_name(item.get_str("id")?)?;
@@ -375,7 +375,23 @@ fn read_stack(item: &Compound) -> Option<ItemStack> {
         None => 1,
         _ => return None,
     };
-    (id != AIR_ITEM).then_some(ItemStack::new(id, count))
+    if id == AIR_ITEM {
+        return None;
+    }
+    let stack = ItemStack::new(id, count);
+    match item.get("components") {
+        None => Some(stack),
+        Some(Tag::Compound(components)) if components.is_empty() => Some(stack),
+        Some(Tag::Compound(components)) if components.len() == 1 => {
+            let Some(Tag::Int(damage)) = components.get("minecraft:damage") else {
+                return None;
+            };
+            let stack = stack.with_damage(u16::try_from(*damage).ok()?);
+            // Representable saved wear is not runtime provenance: read_slot uses set_known.
+            is_supported_pickaxe(stack).then_some(stack)
+        }
+        _ => None,
+    }
 }
 
 fn write_inventory(root: &mut Compound, inv: &Inventory) -> Result<(), Error> {
@@ -414,9 +430,19 @@ fn write_stack(item: ItemStack) -> Result<Compound, Error> {
         .get(usize::from(item.item))
         .filter(|_| item.item != AIR_ITEM && item.count > 0)
         .ok_or(Error::Invalid("item stack"))?;
-    Ok(Compound::new()
+    let mut tag = Compound::new()
         .with("id", format!("minecraft:{}", data.name))
-        .with("count", item.count))
+        .with("count", item.count);
+    if item.damage != 0 {
+        if !is_supported_pickaxe(item) {
+            return Err(Error::Invalid("item damage"));
+        }
+        tag.insert(
+            "components",
+            Compound::new().with("minecraft:damage", i32::from(item.damage)),
+        );
+    }
+    Ok(tag)
 }
 
 #[cfg(test)]
@@ -510,6 +536,58 @@ mod tests {
             equipment.get_compound("head").unwrap().get_str("id"),
             Some("minecraft:iron_helmet")
         );
+    }
+
+    #[test]
+    fn supported_pickaxe_wear_round_trips_without_granting_trust() {
+        let mut player = sample();
+        let worn = item("golden_pickaxe", 1).with_damage(31);
+        player.inventory.set_known(36, Some(worn));
+        player.inventory.set_known(37, Some(item("stone_pickaxe", 1)));
+        let first = nbt(&player);
+        let mut loaded = read_nbt(&first).unwrap();
+        assert!(loaded.inventory_supported());
+        assert_eq!(loaded.inventory.get(36), Some(worn));
+        assert!(loaded.inventory.selected_pickaxe().is_none());
+        loaded.inventory.set_known(38, Some(item("stone", 1)));
+        let rewritten = nbt(&loaded);
+        let Some(Tag::List(List::Compound(items))) = rewritten.get("Inventory") else {
+            panic!("expected Inventory list")
+        };
+        let damage = Compound::new().with("minecraft:damage", 31i32);
+        assert_eq!(items[0].get_compound("components"), Some(&damage));
+        assert!(items[1].get("components").is_none());
+        assert_eq!(read_nbt(&rewritten).unwrap().inventory.get(36), Some(worn));
+    }
+
+    #[test]
+    fn rejects_noncanonical_pickaxe_components_and_invalid_wear() {
+        let base = Compound::new()
+            .with("id", "minecraft:golden_pickaxe")
+            .with("count", 1i32);
+        for components in [
+            Compound::new().with("minecraft:damage", -1i32),
+            Compound::new().with("minecraft:damage", 32i32),
+            Compound::new().with("minecraft:damage", 65_536i32),
+            Compound::new().with("minecraft:damage", 3i8),
+            Compound::new().with("damage", 3i32),
+            Compound::new()
+                .with("minecraft:damage", 3i32)
+                .with("minecraft:unbreakable", Compound::new()),
+        ] {
+            assert!(read_stack(&base.clone().with("components", components)).is_none());
+        }
+        assert!(
+            read_stack(
+                &base
+                    .with("count", 2i32)
+                    .with("components", Compound::new().with("minecraft:damage", 3i32))
+            )
+            .is_none()
+        );
+        assert!(write_stack(item("golden_pickaxe", 1).with_damage(32)).is_err());
+        assert!(write_stack(item("shield", 1).with_damage(1)).is_err());
+        assert!(write_stack(item("golden_pickaxe", 2).with_damage(1)).is_err());
     }
 
     #[test]
