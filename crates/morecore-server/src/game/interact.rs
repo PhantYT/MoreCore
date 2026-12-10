@@ -183,6 +183,17 @@ impl Region {
         face: Direction,
         sequence: i32,
     ) {
+        if self.players[i].inventory.cursor().is_some()
+            && matches!(
+                action,
+                PlayerActionKind::DropItem
+                    | PlayerActionKind::DropAllItems
+                    | PlayerActionKind::SwapItemWithOffhand
+            )
+        {
+            Self::send_plain_inventory_snapshot(&mut self.players[i]);
+            return;
+        }
         match action {
             PlayerActionKind::StartDestroyBlock
             | PlayerActionKind::AbortDestroyBlock
@@ -290,7 +301,10 @@ impl Region {
         let (min_y, max_y) = self.build_limits(ctx, p);
         let mode = p.game_mode;
         let reachable = can_reach(p, pos) && (min_y..=max_y).contains(&pos.y);
-        let ok = if !reachable || (ctx.config.persistent_world && !self.chunks.is_loaded(pos.chunk())) {
+        let ok = if !reachable
+            || p.inventory.cursor().is_some()
+            || (ctx.config.persistent_world && !self.chunks.is_loaded(pos.chunk()))
+        {
             self.players[i].cancel_mining();
             false
         } else if mode == GameMode::Creative {
@@ -641,7 +655,10 @@ impl Region {
         let mut placed = false;
         if pos.y > max_y {
             self.build_too_high(i, max_y);
-        } else if p.awaiting_teleport.is_none() && self.may_interact_at(ctx, i, pos) {
+        } else if p.awaiting_teleport.is_none()
+            && p.inventory.cursor().is_none()
+            && self.may_interact_at(ctx, i, pos)
+        {
             placed = self.use_item_on_block(ctx, i, hand, pos, face, cursor);
             let p = &self.players[i];
             let holds_block = p
@@ -924,9 +941,12 @@ impl Region {
         let accepted = p.awaiting_teleport.is_none()
             && matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
             && click.state_id.is_none_or(|id| id == p.inventory.state_id())
-            && click.button == 0
-            && click.mode == 0
-            && p.inventory.click_plain_left(click.slot);
+            && match (click.mode, click.button) {
+                (0, 0) => p.inventory.click_plain_left(click.slot),
+                (0, 1) => p.inventory.click_plain_right(click.slot),
+                (1, 0 | 1) => p.inventory.click_plain_shift(click.slot),
+                _ => false,
+            };
         if accepted {
             p.cancel_mining();
         }

@@ -1,6 +1,8 @@
 //! The player's inventory, in the slot numbers of its window (window 0): 0 crafting result,
 //! 1–4 crafting grid, 5–8 armour (head to feet), 9–35 main inventory, 36–44 hotbar, 45 off hand.
 
+mod quick_move;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use morecore_data::{AIR_ITEM, ITEMS};
@@ -331,7 +333,11 @@ impl Inventory {
     /// Validate a plain selected-stack drop without changing the slots or pending updates.
     pub(super) fn plan_plain_drop(&self, whole_stack: bool) -> Option<PlainDropPlan> {
         let bit = 1 << self.selected_slot();
-        if self.selected_generation == 0 || self.plain & bit == 0 || self.trusted_pickaxes & bit != 0 {
+        if self.slot_reserved(self.selected_slot())
+            || self.selected_generation == 0
+            || self.plain & bit == 0
+            || self.trusted_pickaxes & bit != 0
+        {
             return None;
         }
         let held = self.main_hand()?;
@@ -379,61 +385,169 @@ impl Inventory {
         self.plain_cursor.is_some_and(|cursor| cursor.source == slot)
     }
 
-    /// Session-only, authoritative window 0 left click on an ordinary inventory slot.
-    /// No client-provided slot diff, cursor payload, merge, or swap is used.
+    /// Canonical capacity for a known plain cursor item. This first window slice excludes
+    /// pickaxes and never accepts damaged stacks or unsupported item IDs.
+    fn window_stack_limit(stack: ItemStack) -> Option<i32> {
+        let info = ITEMS.get(usize::from(stack.item))?;
+        let limit = i32::from(info.max_stack);
+        (stack.item != AIR_ITEM
+            && stack.damage == 0
+            && (1..=limit).contains(&stack.count)
+            && !info.name.ends_with("_pickaxe"))
+        .then_some(limit)
+    }
+
+    fn known_window_stack(&self, slot: usize) -> Option<(ItemStack, i32)> {
+        let bit = 1 << slot;
+        if self.plain & bit == 0 || self.trusted_pickaxes & bit != 0 {
+            return None;
+        }
+        let stack = self.get(slot)?;
+        Some((stack, Self::window_stack_limit(stack)?))
+    }
+
+    fn window_click_slot(slot: i16) -> Option<usize> {
+        let slot = usize::try_from(slot).ok()?;
+        (MAIN_START..OFFHAND).contains(&slot).then_some(slot)
+    }
+
+    fn same_window_count(&self, slot: usize, item: u16) -> Option<i32> {
+        if self.get(slot).is_none() {
+            return Some(0);
+        }
+        let (current, _) = self.known_window_stack(slot)?;
+        (current.item == item).then_some(current.count)
+    }
+
+    /// Session-only, authoritative window 0 left click: take all, or place as many as
+    /// fit in an empty/matching ordinary slot, with no unlike swap or client slot diff.
     pub(super) fn click_plain_left(&mut self, slot: i16) -> bool {
-        let Ok(slot) = usize::try_from(slot) else {
+        self.click_plain(slot, true)
+    }
+
+    /// Session-only right click: take the larger half, or place exactly one.
+    pub(super) fn click_plain_right(&mut self, slot: i16) -> bool {
+        self.click_plain(slot, false)
+    }
+
+    fn click_plain(&mut self, slot: i16, whole_stack: bool) -> bool {
+        let Some(slot) = Self::window_click_slot(slot) else {
             return false;
         };
-        if !(MAIN_START..OFFHAND).contains(&slot) {
-            return false;
-        }
         if let Some(cursor) = self.plain_cursor {
-            if self.get(slot).is_some() {
+            let Some(limit) = Self::window_stack_limit(cursor.stack) else {
+                return false;
+            };
+            let Some(occupied) = self.same_window_count(slot, cursor.stack.item) else {
+                return false;
+            };
+            let requested = if whole_stack { cursor.stack.count } else { 1 };
+            let moved = requested.min(limit - occupied);
+            if moved <= 0 {
                 return false;
             }
+            // Only a validated cursor operation may write its reserved source. Release the
+            // guard for this one authoritative write, then retain it if anything remains held.
             self.plain_cursor = None;
-            self.set_plain(slot, cursor.stack);
+            self.set_plain(slot, ItemStack::new(cursor.stack.item, occupied + moved));
+            let remaining = cursor.stack.count - moved;
+            if remaining > 0 {
+                self.plain_cursor = Some(PlainCursor {
+                    stack: ItemStack::new(cursor.stack.item, remaining),
+                    source: cursor.source,
+                });
+            }
             return true;
         }
 
-        let bit = 1 << slot;
-        let Some(stack) = self.get(slot) else {
+        let Some((stack, _)) = self.known_window_stack(slot) else {
             return false;
         };
-        let Some(info) = ITEMS.get(usize::from(stack.item)) else {
-            return false;
+        let taken = if whole_stack {
+            stack.count
+        } else {
+            (stack.count + 1) / 2
         };
-        if self.plain & bit == 0
-            || self.trusted_pickaxes & bit != 0
-            || stack.item == AIR_ITEM
-            || stack.damage != 0
-            || !(1..=i32::from(info.max_stack)).contains(&stack.count)
-            || info.name.ends_with("_pickaxe")
-        {
-            return false;
+        let remaining = stack.count - taken;
+        if remaining > 0 {
+            self.set_plain(slot, ItemStack::new(stack.item, remaining));
+        } else {
+            self.set(slot, None);
         }
-        self.set(slot, None);
-        self.plain_cursor = Some(PlainCursor { stack, source: slot });
+        self.plain_cursor = Some(PlainCursor {
+            stack: ItemStack::new(stack.item, taken),
+            source: slot,
+        });
         true
     }
 
-    /// Return the cursor intact to its reserved source. If that invariant was broken,
-    /// use a free ordinary slot instead; if there is none, leave the cursor untouched.
+    /// Authoritative shift click with an empty cursor. Moves towards the opposite band
+    /// (main/hotbar) in ascending order, after computing the complete edit without side effects.
+    pub(super) fn click_plain_shift(&mut self, slot: i16) -> bool {
+        if self.plain_cursor.is_some() {
+            return false;
+        }
+        let Some(slot) = Self::window_click_slot(slot) else {
+            return false;
+        };
+        let Some((source, limit)) = self.known_window_stack(slot) else {
+            return false;
+        };
+        let range = if is_hotbar(slot) {
+            MAIN_START..HOTBAR_START
+        } else {
+            HOTBAR_START..OFFHAND
+        };
+        let destinations: Vec<_> = range
+            .map(|pos| {
+                (
+                    pos,
+                    self.get(pos),
+                    self.same_window_count(pos, source.item).is_some(),
+                )
+            })
+            .collect();
+        let Some((changes, remaining)) = quick_move::plan(source, &destinations, limit) else {
+            return false;
+        };
+        for (destination, stack) in changes {
+            self.set_plain(destination, stack);
+        }
+        if let Some(stack) = remaining {
+            self.set_plain(slot, stack);
+        } else {
+            self.set(slot, None);
+        }
+        true
+    }
+
+    /// Return the cursor intact to its reserved source, merging with the remainder only
+    /// when the whole cursor fits. Otherwise use a free ordinary slot, or leave it held.
     /// True means no item is held on the cursor on return.
     pub(super) fn close_plain_cursor(&mut self) -> bool {
         let Some(cursor) = self.plain_cursor else {
             return true;
         };
-        let slot = if self.get(cursor.source).is_none() {
-            cursor.source
-        } else if let Some(free) = search_order().find(|&slot| self.get(slot).is_none()) {
-            free
-        } else {
+        let Some(limit) = Self::window_stack_limit(cursor.stack) else {
+            return false;
+        };
+        let destination = self
+            .same_window_count(cursor.source, cursor.stack.item)
+            .filter(|&count| cursor.stack.count <= limit - count)
+            .map(|count| (cursor.source, count))
+            .or_else(|| {
+                search_order()
+                    .find(|&slot| self.get(slot).is_none())
+                    .map(|slot| (slot, 0))
+            });
+        let Some((slot, occupied)) = destination else {
             return false;
         };
         self.plain_cursor = None;
-        self.set_plain(slot, cursor.stack);
+        self.set_plain(
+            slot,
+            ItemStack::new(cursor.stack.item, occupied + cursor.stack.count),
+        );
         true
     }
 
@@ -499,6 +613,10 @@ impl Inventory {
     /// Takes one item, or the whole stack, from the selected slot (the client already did).
     pub fn drop_selected(&mut self, whole_stack: bool) -> Option<ItemStack> {
         let slot = self.selected_slot();
+        if self.slot_reserved(slot) {
+            self.sync_slot(slot);
+            return None;
+        }
         let stack = self.get(slot)?;
         let taken = if whole_stack { stack.count } else { 1 };
         self.set_known(
@@ -963,7 +1081,7 @@ mod tests {
     }
 
     #[test]
-    fn cursor_rejects_nonordinary_slots_unknown_items_pickaxes_and_merges() {
+    fn cursor_rejects_nonordinary_slots_unknown_items_pickaxes_and_unlike_or_unknown_targets() {
         let mut inv = Inventory::default();
         for bad in [i16::MIN, -1, 0, 1, 5, 8, 45, 46, i16::MAX] {
             assert!(!inv.click_plain_left(bad), "bad slot {bad}");
@@ -985,15 +1103,143 @@ mod tests {
         assert!(!inv.click_plain_left(HOTBAR_START as i16));
         assert_eq!(inv.main_hand(), Some(worn));
         inv.set_plain(HOTBAR_START, named("stone", 8));
-        inv.set_plain(MAIN_START, named("stone", 16));
+        inv.set_plain(MAIN_START, named("dirt", 16));
+        inv.set_known(MAIN_START + 1, Some(named("stone", 3)));
         inv.take_changes();
         assert!(inv.click_plain_left(HOTBAR_START as i16));
         inv.take_changes();
         assert!(!inv.click_plain_left(MAIN_START as i16));
         assert!(!inv.click_plain_left(OFFHAND as i16));
         assert_eq!(inv.cursor(), Some(named("stone", 8)));
-        assert_eq!(inv.get(MAIN_START), Some(named("stone", 16)));
+        assert!(!inv.click_plain_right((MAIN_START + 1) as i16));
+        assert_eq!(inv.get(MAIN_START), Some(named("dirt", 16)));
+        assert_eq!(inv.get(MAIN_START + 1), Some(named("stone", 3)));
         assert!(inv.take_changes().is_none());
+    }
+
+    #[test]
+    fn right_click_splits_odd_count_places_one_and_closes_into_reserved_partial_source() {
+        let mut inv = Inventory::default();
+        inv.set_plain(HOTBAR_START, named("stone", 7));
+        let old_drop = inv.plan_plain_drop(true).unwrap();
+        inv.take_changes().unwrap();
+
+        assert!(inv.click_plain_right(HOTBAR_START as i16));
+        assert_eq!(inv.main_hand(), Some(named("stone", 3)));
+        assert_eq!(inv.cursor(), Some(named("stone", 4)));
+        assert!(!inv.commit_plain_drop(old_drop));
+        assert!(inv.plan_plain_drop(false).is_none());
+        assert_eq!(inv.drop_selected(false), None);
+        inv.set_known(HOTBAR_START, None);
+        assert_eq!(inv.main_hand(), Some(named("stone", 3)));
+
+        assert!(inv.click_plain_right(HOTBAR_START as i16));
+        assert_eq!(inv.main_hand(), Some(named("stone", 4)));
+        assert_eq!(inv.cursor(), Some(named("stone", 3)));
+        assert!(inv.click_plain_right(MAIN_START as i16));
+        assert_eq!(inv.get(MAIN_START), Some(named("stone", 1)));
+        assert!(inv.click_plain_right(MAIN_START as i16));
+        assert_eq!(inv.get(MAIN_START), Some(named("stone", 2)));
+        assert_eq!(inv.cursor(), Some(named("stone", 1)));
+
+        assert!(inv.close_plain_cursor());
+        assert_eq!(inv.cursor(), None);
+        assert_eq!(inv.main_hand(), Some(named("stone", 5)));
+        assert_eq!(inv.plan_plain_drop(true).unwrap().stack(), named("stone", 5));
+        assert_eq!(
+            inv.take_changes().unwrap().slots,
+            vec![
+                (MAIN_START as i16, Some(named("stone", 2))),
+                (HOTBAR_START as i16, Some(named("stone", 5))),
+            ]
+        );
+    }
+
+    #[test]
+    fn left_merge_caps_destination_and_never_discards_remainder() {
+        let mut inv = Inventory::default();
+        inv.set_plain(HOTBAR_START, named("ender_pearl", 11));
+        inv.set_plain(MAIN_START, named("ender_pearl", 15));
+        inv.take_changes().unwrap();
+        assert!(inv.click_plain_left(HOTBAR_START as i16));
+        assert!(inv.click_plain_left(MAIN_START as i16));
+        assert_eq!(inv.get(MAIN_START), Some(named("ender_pearl", 16)));
+        assert_eq!(inv.cursor(), Some(named("ender_pearl", 10)));
+        inv.take_changes().unwrap();
+        assert!(!inv.click_plain_right(MAIN_START as i16));
+        assert!(!inv.click_plain_left(MAIN_START as i16));
+        assert!(inv.take_changes().is_none());
+        assert!(inv.close_plain_cursor());
+        assert_eq!(inv.main_hand(), Some(named("ender_pearl", 10)));
+    }
+
+    #[test]
+    fn close_is_all_or_nothing_if_source_cannot_receive_entire_cursor() {
+        let mut inv = Inventory::default();
+        inv.set_plain(HOTBAR_START, named("stone", 64));
+        for slot in search_order().filter(|&s| s != HOTBAR_START) {
+            inv.set_known(slot, Some(named("dirt", 64)));
+        }
+        assert!(inv.click_plain_right(HOTBAR_START as i16));
+        assert_eq!(inv.main_hand(), Some(named("stone", 32)));
+        assert_eq!(inv.cursor(), Some(named("stone", 32)));
+        assert_eq!(inv.insert_plain(named("stone", 1)), Some(named("stone", 1)));
+        inv.take_changes().unwrap();
+
+        // Simulate an unexpected source mutation bypassing the reservation guards.
+        inv.slots[HOTBAR_START] = Some(named("stone", 60));
+        assert!(!inv.close_plain_cursor());
+        assert_eq!(inv.main_hand(), Some(named("stone", 60)));
+        assert_eq!(inv.cursor(), Some(named("stone", 32)));
+        assert!(inv.take_changes().is_none());
+
+        inv.set_known(MAIN_START, None);
+        assert!(inv.close_plain_cursor());
+        assert_eq!(inv.cursor(), None);
+        assert_eq!(inv.main_hand(), Some(named("stone", 60)));
+        assert_eq!(inv.get(MAIN_START), Some(named("stone", 32)));
+    }
+
+    #[test]
+    fn shift_moves_only_to_opposite_band_and_keeps_partial_source_plain() {
+        let mut inv = Inventory::default();
+        inv.set_plain(HOTBAR_START, named("stone", 30));
+        inv.set_plain(MAIN_START, named("stone", 63));
+        // Unknown matching destination doesn't get merged even though it has spare room.
+        inv.set_known(MAIN_START + 1, Some(named("stone", 1)));
+        for slot in MAIN_START + 2..HOTBAR_START {
+            inv.set_known(slot, Some(named("dirt", 64)));
+        }
+        let old = inv.plan_plain_drop(true).unwrap();
+        inv.take_changes().unwrap();
+
+        assert!(inv.click_plain_shift(HOTBAR_START as i16));
+        assert_eq!(inv.main_hand(), Some(named("stone", 29)));
+        assert_eq!(inv.get(MAIN_START), Some(named("stone", 64)));
+        assert_eq!(inv.get(MAIN_START + 1), Some(named("stone", 1)));
+        assert_eq!(inv.plan_plain_drop(true).unwrap().stack(), named("stone", 29));
+        assert!(!inv.commit_plain_drop(old));
+        assert_eq!(
+            inv.take_changes().unwrap().slots,
+            vec![
+                (MAIN_START as i16, Some(named("stone", 64))),
+                (HOTBAR_START as i16, Some(named("stone", 29))),
+            ]
+        );
+        assert!(!inv.click_plain_shift(HOTBAR_START as i16));
+        assert!(inv.take_changes().is_none());
+
+        assert!(inv.click_plain_right(HOTBAR_START as i16));
+        assert!(
+            !inv.click_plain_shift(MAIN_START as i16),
+            "shift requires an empty cursor"
+        );
+        assert!(inv.close_plain_cursor());
+        assert!(inv.click_plain_shift(MAIN_START as i16));
+        assert_eq!(inv.get(MAIN_START), None);
+        assert_eq!(inv.main_hand(), Some(named("stone", 64)));
+        assert_eq!(inv.get(HOTBAR_START + 1), Some(named("stone", 29)));
+        assert_eq!(inv.cursor(), None);
     }
 
     #[test]

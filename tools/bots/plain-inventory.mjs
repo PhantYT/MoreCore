@@ -262,8 +262,8 @@ async function check (server, state, index, enabled) {
     inventory(0, 0, 5, 'legacy click before matching ACK')
     state.bot._client.write('transaction', { windowId: 0, action: rejected, accepted: true })
   }
-  await perform(9, { mouseButton: 1 }, false, [0, 0, 5], 'right click')
-  await perform(9, { mode: 1 }, false, [0, 0, 5], 'shift click')
+  await perform(9, { mouseButton: 2, mode: 2 }, false, [0, 0, 5], 'unsupported hotbar swap')
+  await perform(9, { mode: 1 }, false, [0, 0, 5], 'shift click with occupied cursor')
   await perform(9, {}, true, [0, 5, 0], 'place in empty slot')
   await perform(9, {}, true, [0, 0, 5], 'pick back up')
   const before = state.packets.length
@@ -271,8 +271,22 @@ async function check (server, state, index, enabled) {
   await wait(() => state.packets.length > before && count(state.slots[9]) === 5 &&
     count(state.cursor) === 0, 'close did not restore cursor to source')
   inventory(0, 5, 0, 'after close')
+  await perform(9, { mouseButton: 1 }, true, [0, 2, 3], 'right click lifts rounded-up half')
+  await perform(36, { mouseButton: 1, forged: true }, true, [1, 2, 2], 'right click puts exactly one in the hotbar')
+  const beforeSplitClose = state.packets.length
+  state.bot._client.write('close_window', { windowId: 0 })
+  await wait(() => state.packets.length > beforeSplitClose && count(state.slots[9]) === 4 &&
+    count(state.cursor) === 0, 'close did not refund remaining split cursor into source')
+  inventory(1, 4, 0, 'after partially placing a split stack and closing')
+  await perform(36, {}, true, [0, 4, 1], 'pick up the single matching item')
+  await perform(9, {}, true, [0, 5, 0], 'left click merges matching stacks')
+  await perform(9, { mode: 1 }, true, [5, 0, 0], 'shift click sends main inventory to hotbar')
+  await perform(36, { mode: 1, mouseButton: 1 }, true, [0, 5, 0], 'shift right click sends hotbar to main inventory')
+  await perform(9, { mouseButton: 1 }, true, [0, 2, 3], 'split again to exercise shift merge')
+  await perform(36, {}, true, [3, 2, 0], 'seed matching stack in hotbar')
+  await perform(36, { mode: 1 }, true, [0, 5, 0], 'shift click merges before using an empty slot')
   assert.equal(state.drops.length, 1, 'inventory actions spawned a ghost ground stack')
-  console.log(`PASS ${state.version}: full pickup/place, invalid-click reconciliation, cursor return and no duplication.`)
+  console.log(`PASS ${state.version}: split/place/close, matching merge, Shift in both directions, invalid-click reconciliation and no duplication.`)
 }
 
 try {
