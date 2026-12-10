@@ -179,6 +179,37 @@ try {
   assert.equal(opGuest.ended, false)
   console.log('Live operators: command trees and levels on all three protocols, write failure, ordered shutdown, restart and whitelist bypass verified.')
   console.log('Live access: permissions, kicks, whitelist reload, ban/pardon, IPs, restart persistence and failed writes verified.')
+
+  // Online-mode startup does not contact Mojang; these console commands use only the local file.
+  await stop()
+  const properties = await readFile(join(dir, 'server.properties'), 'utf8')
+  const cacheUuid = '069a79f4-44e9-4726-a5be-fca90e38aaf5'
+  const cache = JSON.stringify([
+    { name: 'CachedName', uuid: cacheUuid, expiresOn: '2099-01-01 03:00:00 +0300' },
+    { name: 'ExpiredName', uuid: uuid('ExpiredName'), expiresOn: '2000-01-01 00:00:00 +0000' }
+  ])
+  await writeFile(join(dir, 'usercache.json'), cache)
+  await writeFile(join(dir, 'server.properties'), properties.replace(/^online-mode=false$/m, 'online-mode=true'))
+  await start()
+  await consoleCommand('whitelist add cACheDName', 'Added CachedName to the whitelist.')
+  assert.ok((await readJson('whitelist.json')).some(row => row.uuid === cacheUuid && row.name === 'CachedName'))
+  await consoleCommand('whitelist remove CachedName', 'Removed CachedName from the whitelist.')
+  await consoleCommand('ban CachedName cache fixture', 'Banned CachedName.')
+  assert.ok((await readJson('banned-players.json')).some(row => row.uuid === cacheUuid && row.name === 'CachedName'))
+  await consoleCommand('pardon CachedName', 'Pardoned CachedName.')
+  await consoleCommand(`ban ${cacheUuid} an entry stored only by UUID`, `Banned ${cacheUuid}.`)
+  await consoleCommand('pardon cACheDName', `Pardoned ${cacheUuid}.`)
+  await consoleCommand('whitelist add ExpiredName', 'no unexpired cache entry matched')
+
+  await stop()
+  await writeFile(join(dir, 'server.properties'), properties)
+  await start()
+  await consoleCommand('whitelist add CachedName', 'Added CachedName to the whitelist.')
+  const whitelist = await readJson('whitelist.json')
+  assert.ok(whitelist.some(row => row.uuid === uuid('CachedName') && row.name === 'CachedName'))
+  assert.ok(!whitelist.some(row => row.uuid === cacheUuid))
+  assert.equal(await readFile(join(dir, 'usercache.json'), 'utf8'), cache)
+  console.log('Read-only vanilla usercache: online console resolution, missing/expired identities, and offline UUID precedence verified.')
 } finally {
   for (const c of clients) if (!c.ended) c.client.end('access admin test finished')
   await stop()

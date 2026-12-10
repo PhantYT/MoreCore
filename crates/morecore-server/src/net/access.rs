@@ -2,7 +2,7 @@
 
 use std::{
     fs::{self, OpenOptions},
-    io::Write as _,
+    io::{Read as _, Write as _},
     net::IpAddr,
     path::Path,
     sync::Arc,
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::{
     config::properties::Properties,
     game::{GameEvent, commands::Source, ops::Ops},
-    profile::{parse_uuid, uuid_string},
+    profile::{GameProfile, is_valid_name, parse_uuid, uuid_string},
 };
 
 #[derive(Clone, Default)]
@@ -28,6 +28,119 @@ struct AccessLists {
     players: FxHashMap<u128, (String, Ban)>,
     ips: FxHashMap<IpAddr, Ban>,
     ops: Arc<Ops>,
+    admin_profiles: Arc<AdminProfiles>,
+}
+
+const USER_CACHE_LIMIT: u64 = 1024 * 1024;
+
+#[derive(Default)]
+struct AdminProfiles(FxHashMap<String, Option<CachedProfile>>);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UserCacheRow {
+    name: String,
+    uuid: String,
+    expires_on: String,
+}
+
+struct CachedProfile {
+    profile: GameProfile,
+    expires: i64,
+}
+
+fn parse_cached_uuid(uuid: &str) -> Option<u128> {
+    let bytes = uuid.as_bytes();
+    let valid = match bytes.len() {
+        32 => bytes.iter().all(u8::is_ascii_hexdigit),
+        36 => bytes.iter().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                *b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        }),
+        _ => false,
+    };
+    valid.then(|| parse_uuid(uuid)).flatten().filter(|&id| id != 0)
+}
+
+impl AdminProfiles {
+    /// Read only a bounded local vanilla cache at startup or access-list reload.
+    fn load(dir: &Path) -> Self {
+        let path = dir.join("usercache.json");
+        let read = || -> Result<Self, Box<dyn std::error::Error>> {
+            let metadata = match fs::metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+                Err(e) => return Err(e.into()),
+            };
+            if !metadata.is_file() || metadata.len() > USER_CACHE_LIMIT {
+                return Err("not a regular file of at most 1 MiB".into());
+            }
+            let mut bytes = Vec::new();
+            fs::File::open(&path)?
+                .take(USER_CACHE_LIMIT + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > USER_CACHE_LIMIT {
+                return Err("file exceeded 1 MiB while reading".into());
+            }
+            Ok(Self::parse(&bytes, now())?)
+        };
+        read().unwrap_or_else(|e| {
+            tracing::warn!("ignoring {} for admin commands: {e}", path.display());
+            Self::default()
+        })
+    }
+
+    fn parse(bytes: &[u8], time: i64) -> Result<Self, serde_json::Error> {
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(bytes)?;
+        let mut entries = FxHashMap::<_, Option<CachedProfile>>::default();
+        for row in rows {
+            let Ok(row) = serde_json::from_value::<UserCacheRow>(row) else {
+                continue;
+            };
+            let (Some(uuid), Some(expires)) = (parse_cached_uuid(&row.uuid), parse_expiry(&row.expires_on))
+            else {
+                continue;
+            };
+            if !is_valid_name(&row.name) || expires <= time {
+                continue;
+            }
+            let key = row.name.to_ascii_lowercase();
+            let next = CachedProfile {
+                profile: GameProfile {
+                    uuid,
+                    name: row.name,
+                    properties: Vec::new(),
+                },
+                expires,
+            };
+            match entries.entry(key) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(Some(next));
+                }
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    if let Some(old) = slot.get_mut() {
+                        if old.profile.uuid != next.profile.uuid {
+                            // A name collision is ambiguous, regardless of row order or age.
+                            *slot.get_mut() = None;
+                        } else if next.expires > old.expires
+                            || (next.expires == old.expires && next.profile.name < old.profile.name)
+                        {
+                            *old = next;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Self(entries))
+    }
+
+    fn find(&self, name: &str, time: i64) -> Option<GameProfile> {
+        let entry = self.0.get(&name.to_ascii_lowercase())?.as_ref()?;
+        (entry.expires > time).then(|| entry.profile.clone())
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -193,6 +306,7 @@ impl AccessLists {
     fn load(dir: &Path, enabled: bool) -> Result<Self, String> {
         let mut out = Self {
             enabled,
+            admin_profiles: Arc::new(AdminProfiles::load(dir)),
             ..Self::default()
         };
         for entry in read::<ProfileEntry>(dir, "whitelist.json")? {
@@ -325,10 +439,11 @@ impl AccessLists {
                 self.save_whitelist(dir)?;
                 Ok(format!("Added {name} to the whitelist."))
             }
-            RemoveWhitelist(target) => {
+            RemoveWhitelist { target, fallback } => {
                 let uuid = unique_id(
                     self.whitelist.iter().map(|(&id, name)| (id, name.as_str())),
                     &target,
+                    fallback,
                 )?;
                 let name = self.whitelist.remove(&uuid).unwrap_or_default();
                 self.save_whitelist(dir)?;
@@ -345,10 +460,11 @@ impl AccessLists {
                 self.save_players(dir)?;
                 Ok(format!("Banned {name}."))
             }
-            PardonPlayer(target) => {
+            PardonPlayer { target, fallback } => {
                 let uuid = unique_id(
                     self.players.iter().map(|(&id, (name, _))| (id, name.as_str())),
                     &target,
+                    fallback,
                 )?;
                 let (name, _) = self.players.remove(&uuid).expect("matched ban entry");
                 self.save_players(dir)?;
@@ -399,15 +515,25 @@ fn list(title: &str, values: impl Iterator<Item = String>) -> String {
     )
 }
 
-fn unique_id<'a>(entries: impl Iterator<Item = (u128, &'a str)>, target: &str) -> Result<u128, String> {
-    let uuid = parse_uuid(target);
-    let mut found = entries
-        .filter(|(id, name)| uuid.map_or_else(|| name.eq_ignore_ascii_case(target), |uuid| uuid == *id));
-    let first = found.next().ok_or("No matching entry.")?;
-    if found.next().is_some() {
-        return Err("Several entries match. Specify the UUID.".into());
+fn unique_id<'a>(
+    entries: impl Iterator<Item = (u128, &'a str)>,
+    target: &str,
+    fallback: Option<u128>,
+) -> Result<u128, String> {
+    let explicit = parse_uuid(target);
+    let mut matched = None;
+    let mut fallback_exists = false;
+    for (uuid, name) in entries {
+        fallback_exists |= fallback == Some(uuid);
+        if explicit.map_or_else(|| name.eq_ignore_ascii_case(target), |explicit| explicit == uuid)
+            && matched.replace(uuid).is_some()
+        {
+            return Err("Several entries match. Specify the UUID.".into());
+        }
     }
-    Ok(first.0)
+    matched
+        .or(fallback.filter(|_| fallback_exists && explicit.is_none()))
+        .ok_or_else(|| "No matching entry.".into())
 }
 
 fn save_json(dir: &Path, file: &str, value: &impl Serialize) -> Result<(), String> {
@@ -464,14 +590,20 @@ pub(crate) enum AccessCommand {
         uuid: u128,
         name: String,
     },
-    RemoveWhitelist(String),
+    RemoveWhitelist {
+        target: String,
+        fallback: Option<u128>,
+    },
     BanPlayer {
         uuid: u128,
         name: String,
         reason: String,
         by: String,
     },
-    PardonPlayer(String),
+    PardonPlayer {
+        target: String,
+        fallback: Option<u128>,
+    },
     BanIp {
         ip: IpAddr,
         reason: String,
@@ -556,6 +688,14 @@ impl AccessControl {
                 TrySendError::Full(_) => "Access list writer is busy. Try again.",
                 TrySendError::Disconnected(_) => "Access list writer is not available.",
             })
+    }
+
+    /// Identity hint for explicit admin commands only; never consulted by login or privilege checks.
+    pub(crate) fn cached_admin_profile(&self, name: &str) -> Option<GameProfile> {
+        if !is_valid_name(name) {
+            return None;
+        }
+        self.state.load().admin_profiles.find(name, now())
     }
 
     pub(crate) fn operator_level(&self, uuid: u128) -> u8 {
@@ -720,6 +860,95 @@ mod tests {
         let persisted = Ops::load(&dir.0);
         assert_eq!(persisted.level(9), 0);
         assert_eq!(persisted.level(10), 4);
+    }
+
+    #[test]
+    fn usercache_skips_bad_and_expired_rows_and_resolves_unambiguous_names() {
+        let bytes = serde_json::to_vec(&serde_json::json!([
+            {"name":"CaseName","uuid":uuid_string(1),"expiresOn":"2030-01-01 03:00:00 +0300"},
+            {"name":"casename","uuid":uuid_string(1),"expiresOn":"2030-01-02 00:00:00 +0000"},
+            {"name":"Old","uuid":uuid_string(2),"expiresOn":"1970-01-01 00:00:00 +0000"},
+            {"name":"bad name","uuid":uuid_string(3),"expiresOn":"2030-01-01 00:00:00 +0000"},
+            {"name":"BadTime","uuid":uuid_string(3),"expiresOn":"2030-02-31 00:00:00 +0000"},
+            {"name":"Clash","uuid":uuid_string(4),"expiresOn":"2030-01-01 00:00:00 +0000"},
+            {"name":"CLASH","uuid":uuid_string(5),"expiresOn":"2030-01-02 00:00:00 +0000"},
+            {"name":"BadUuid","uuid":"bad","expiresOn":"2030-01-01 00:00:00 +0000"},
+            {"name":"EmptyUuid","uuid":uuid_string(0),"expiresOn":"2030-01-01 00:00:00 +0000"},
+            {"name":"WrongDashes","uuid":"0-0000000-0000-0000-0000-000000000001","expiresOn":"2030-01-01 00:00:00 +0000"},
+            {"name":"MissingExpiry","uuid":uuid_string(7)},
+            false
+        ]))
+        .unwrap();
+        let cache = AdminProfiles::parse(&bytes, 0).unwrap();
+        let profile = cache.find("CASENaMe", 0).unwrap();
+        assert_eq!((profile.uuid, profile.name.as_str()), (1, "casename"));
+        assert!(profile.properties.is_empty());
+        for miss in [
+            "Old",
+            "bad name",
+            "BadTime",
+            "Clash",
+            "BadUuid",
+            "EmptyUuid",
+            "WrongDashes",
+            "MissingExpiry",
+        ] {
+            assert!(cache.find(miss, 0).is_none(), "{miss}");
+        }
+        let expiry = parse_expiry("2030-01-02 00:00:00 +0000").unwrap();
+        assert!(cache.find("CaseName", expiry - 1).is_some());
+        assert!(cache.find("CaseName", expiry).is_none());
+    }
+
+    #[test]
+    fn usercache_is_read_only_bounded_and_never_grants_login_or_op() {
+        let dir = TempDir::new();
+        let file = dir.0.join("usercache.json");
+        let row = |uuid| {
+            format!(
+                r#"[{{"name":"Cached","uuid":"{}","expiresOn":"2099-01-01 00:00:00 +0000"}}]"#,
+                uuid_string(uuid)
+            )
+        };
+        fs::write(&file, row(81)).unwrap();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let access = AccessControl::start(&dir.0, true, tx).unwrap();
+        assert_eq!(access.cached_admin_profile("cACheD").unwrap().uuid, 81);
+        assert!(
+            access
+                .player_denial(81, IpAddr::from([127, 0, 0, 1]), true)
+                .is_some()
+        );
+        assert_eq!(access.operator_level(81), 0);
+        let reload = || {
+            access.queue(Source::Console, AccessCommand::Reload).unwrap();
+            assert!(done(&rx).result.is_ok());
+        };
+        fs::write(&file, row(82)).unwrap();
+        reload();
+        assert_eq!(access.cached_admin_profile("Cached").unwrap().uuid, 82);
+        assert_eq!(fs::read_to_string(&file).unwrap(), row(82));
+
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_len(USER_CACHE_LIMIT + 1)
+            .unwrap();
+        reload();
+        assert!(access.cached_admin_profile("Cached").is_none());
+        assert_eq!(fs::metadata(&file).unwrap().len(), USER_CACHE_LIMIT + 1);
+    }
+
+    #[test]
+    fn access_list_matches_exact_entries_before_explicit_name_fallback() {
+        let entries = [(1, "Matched"), (2, "OldName")];
+        assert_eq!(unique_id(entries.into_iter(), "matcheD", Some(2)).unwrap(), 1);
+        assert_eq!(unique_id(entries.into_iter(), "NewName", Some(2)).unwrap(), 2);
+        assert!(unique_id(entries.into_iter(), "NewName", Some(3)).is_err());
+        assert!(unique_id(entries.into_iter(), &uuid_string(5), Some(2)).is_err());
+        let ambiguous = [(1, "Matched"), (2, "MATCHED")];
+        assert!(unique_id(ambiguous.into_iter(), "matched", Some(2)).is_err());
     }
 
     #[test]

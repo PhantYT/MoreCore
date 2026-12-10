@@ -494,8 +494,23 @@ fn access_profile(g: &Game, name: &str) -> Option<GameProfile> {
     if let Some(id) = g.find_player(name) {
         return Some(g.player(id).profile.clone());
     }
-    (!g.config.online_mode && g.config.proxy == ProxyMode::None && is_valid_name(name))
-        .then(|| GameProfile::offline(name))
+    if !g.config.online_mode && g.config.proxy == ProxyMode::None {
+        return is_valid_name(name).then(|| GameProfile::offline(name));
+    }
+    cached_access_profile(g, name)
+}
+
+fn cached_access_profile(g: &Game, name: &str) -> Option<GameProfile> {
+    (g.config.online_mode || g.config.proxy != ProxyMode::None)
+        .then(|| g.net.access.cached_admin_profile(name))
+        .flatten()
+}
+
+fn access_removal_fallback(g: &Game, name: &str) -> Option<u128> {
+    if !g.config.online_mode && g.config.proxy == ProxyMode::None {
+        return None;
+    }
+    access_profile(g, name).map(|p| p.uuid)
 }
 
 fn access_command(
@@ -508,7 +523,7 @@ fn access_command(
     use AccessCommand::*;
     let profile = |name| {
         access_profile(g, name)
-            .ok_or("Unknown player. For online mode or proxy, the player must be connected.")
+            .ok_or("Unknown player. Use the UUID or connect the player; no unexpired cache entry matched.")
     };
     let with_reason = |target: &str| {
         let reason = rest[target.len()..].trim();
@@ -540,7 +555,10 @@ fn access_command(
                 name: (*name).into(),
             }
         }
-        ("whitelist", ["remove", target]) => RemoveWhitelist((*target).into()),
+        ("whitelist", ["remove", target]) => RemoveWhitelist {
+            target: (*target).into(),
+            fallback: access_removal_fallback(g, target),
+        },
         ("ban", [target, ..]) => {
             let p = profile(target)?;
             BanPlayer {
@@ -562,7 +580,10 @@ fn access_command(
                 by: source_name(g, source),
             }
         }
-        ("pardon", [target]) => PardonPlayer((*target).into()),
+        ("pardon", [target]) => PardonPlayer {
+            target: (*target).into(),
+            fallback: access_removal_fallback(g, target),
+        },
         ("pardon-ip", [target]) => PardonIp(target.parse().map_err(|_| "Invalid IP address.")?),
         ("banlist", []) => ListBans {
             players: true,
