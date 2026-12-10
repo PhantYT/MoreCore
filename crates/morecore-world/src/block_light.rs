@@ -159,6 +159,7 @@ pub fn calculate(center: &Chunk, neighbors: &[Option<Arc<Chunk>>; 9]) -> Vec<Lig
         } else {
             neighbors[slot].as_deref().filter(|chunk| {
                 Some(chunk.pos()) == position_for(center.pos(), slot)
+                    && chunk.dimension() == center.dimension()
                     && chunk.min_y() == center.min_y()
                     && chunk.sections().len() == center.sections().len()
             })

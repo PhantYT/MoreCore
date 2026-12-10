@@ -10,7 +10,7 @@ use std::sync::{
 };
 
 use morecore_data::BlockState;
-use morecore_types::{BlockPos, ChunkPos};
+use morecore_types::{BlockPos, ChunkPos, Dimension};
 use morecore_world::{Chunk, FlatGenerator, FlatSettings, StateInfo, block_light};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -18,8 +18,8 @@ use super::world_disk::StoredChunk;
 
 use crate::net::outbound::ChunkFrames;
 
-pub const OVERWORLD_MIN_Y: i32 = -64;
-pub const OVERWORLD_HEIGHT: u32 = 384;
+pub const OVERWORLD_MIN_Y: i32 = Dimension::Overworld.min_y();
+pub const OVERWORLD_HEIGHT: u32 = Dimension::Overworld.height();
 /// Clean chunks nobody sees are dropped after this many ticks; their next load starts at disk.
 const UNLOAD_DELAY_TICKS: u64 = 20 * 30;
 
@@ -27,7 +27,7 @@ const UNLOAD_DELAY_TICKS: u64 = 20 * 30;
 /// phase between region ticks changes it (TZ MT-11).
 pub struct WorldInfo {
     pub name: &'static str,
-    pub dimension_type: &'static str,
+    pub dimension: Dimension,
     generator: Arc<FlatGenerator>,
     flat_sky_exact: bool,
     /// Ticks since the world was created.
@@ -38,17 +38,27 @@ pub struct WorldInfo {
 
 impl WorldInfo {
     pub fn flat_overworld(settings: FlatSettings) -> Self {
+        Self::flat(Dimension::Overworld, settings)
+    }
+
+    pub fn flat(dimension: Dimension, settings: FlatSettings) -> Self {
         let spawn = BlockPos::new(0, settings.surface_y(), 0);
         // The default flat template stays on the cheap path. Partial filters or faces can
         // need diffusion, especially next to a later terrain edit.
-        let flat_sky_exact = settings.layers.iter().all(|l| {
-            let info = StateInfo::of(l.block.0);
-            info.light_filter() == 15 || (info.light_filter() == 0 && info.light_shape() == 0)
-        });
+        let flat_sky_exact = !dimension.has_skylight()
+            || settings.layers.iter().all(|l| {
+                let info = StateInfo::of(l.block.0);
+                info.light_filter() == 15 || (info.light_filter() == 0 && info.light_shape() == 0)
+            });
         Self {
-            name: "minecraft:overworld",
-            dimension_type: "minecraft:overworld",
-            generator: Arc::new(FlatGenerator::new(settings, OVERWORLD_MIN_Y, OVERWORLD_HEIGHT)),
+            name: dimension.key(),
+            dimension,
+            generator: Arc::new(FlatGenerator::new_in_dimension(
+                settings,
+                dimension.min_y(),
+                dimension.height(),
+                dimension,
+            )),
             flat_sky_exact,
             age: 0,
             day_time: 6000,
@@ -62,12 +72,12 @@ impl WorldInfo {
 
     /// The lowest block y of the world.
     pub fn min_y(&self) -> i32 {
-        OVERWORLD_MIN_Y
+        self.dimension.min_y()
     }
 
     /// The highest block y of the world.
     pub fn max_y(&self) -> i32 {
-        OVERWORLD_MIN_Y + OVERWORLD_HEIGHT as i32 - 1
+        self.dimension.min_y() + self.dimension.height() as i32 - 1
     }
 }
 
@@ -129,6 +139,7 @@ pub(super) struct LightStatus {
     pub emits: bool,
     pub block_lit: bool,
     /// Nonuniform/unknown terrain that may alter neighboring sky patches.
+    pub has_skylight: bool,
     pub sky_nonflat: bool,
     /// This chunk's prior sky diffusion may need clearing after a neighbor unloads.
     pub sky_relit: bool,
@@ -209,6 +220,7 @@ impl Chunks {
             stamp: TerrainStamp(h.incarnation, h.revision),
             emits: h.may_emit,
             block_lit: h.has_block_light,
+            has_skylight: h.stored.chunk().has_skylight(),
             sky_nonflat: h.sky_nonflat,
             sky_relit: h.sky_relit,
         })
@@ -338,7 +350,7 @@ impl Chunks {
                 h.may_emit = block_light::may_emit(h.stored.chunk());
             }
             let blocking_changed = new_info.light_blocking_changed(old_info);
-            h.sky_nonflat |= blocking_changed;
+            h.sky_nonflat |= blocking_changed && h.stored.chunk().has_skylight();
             if old_info.emission() != new_info.emission() || blocking_changed {
                 self.mark_light(pos.chunk(), true);
             }

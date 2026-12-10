@@ -262,8 +262,13 @@ fn write_bitset(out: &mut Vec<u8>, bits: &[bool]) {
 }
 
 /// Light data of 1.18+ packets (all sections of the chunk plus one below and one above).
-fn write_light_data(out: &mut Vec<u8>, chunk: &Chunk) {
-    let (sky, block) = (chunk.sky_light(), chunk.block_light());
+fn write_light_data(out: &mut Vec<u8>, chunk: &Chunk, version: ProtocolVersion) {
+    let sky = if chunk.has_skylight_for(version) {
+        chunk.sky_light()
+    } else {
+        &[]
+    };
+    let block = chunk.block_light();
     let sky_dark: Vec<bool> = sky.iter().map(LightLayer::is_dark).collect();
     let block_dark: Vec<bool> = block.iter().map(LightLayer::is_dark).collect();
     let lit = |dark: &[bool]| dark.iter().map(|d| !d).collect::<Vec<bool>>();
@@ -288,9 +293,13 @@ fn write_legacy_light(out: &mut Vec<u8>, chunk: &Chunk) {
     out.write_varint(pos.x);
     out.write_varint(pos.z);
     out.write_bool(true); // trust edges
-    let sky: Vec<&LightLayer> = (-1..=LEGACY_SECTIONS)
-        .map(|sy| layer_at(chunk.sky_light(), chunk, sy, &BRIGHT))
-        .collect();
+    let sky: Vec<&LightLayer> = if chunk.has_skylight_for(ProtocolVersion::V1_16_5) {
+        (-1..=LEGACY_SECTIONS)
+            .map(|sy| layer_at(chunk.sky_light(), chunk, sy, &BRIGHT))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let block: Vec<&LightLayer> = (-1..=LEGACY_SECTIONS)
         .map(|sy| layer_at(chunk.block_light(), chunk, sy, &DARK))
         .collect();
@@ -369,7 +378,7 @@ fn write_modern_chunk(out: &mut Vec<u8>, chunk: &Chunk, v: ProtocolVersion) {
         }
     });
     out.write_varint(0); // block entities
-    write_light_data(out, chunk);
+    write_light_data(out, chunk, v);
 }
 
 /// Packets that send `chunk` to a client of version `v`, in sending order.
@@ -394,9 +403,73 @@ pub fn light_update(chunk: &Chunk, v: ProtocolVersion) -> (PlayS2C, Vec<u8>) {
     if v.chunk_packet_has_light() {
         out.write_varint(chunk.pos().x);
         out.write_varint(chunk.pos().z);
-        write_light_data(&mut out, chunk);
+        write_light_data(&mut out, chunk, v);
     } else {
         write_legacy_light(&mut out, chunk);
     }
     (PlayS2C::UpdateLight, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use morecore_protocol::Reader;
+    use morecore_types::{ChunkPos, Dimension};
+
+    #[test]
+    fn no_skylight_masks_keep_block_light_in_legacy_and_modern_packets() {
+        // Use a single section so the legacy encoder also has to pad out-of-range sky layers.
+        for dimension in [Dimension::Nether, Dimension::End] {
+            let mut chunk = Chunk::new_in_dimension(ChunkPos::new(-1, 2), 0, 16, 0, dimension);
+            chunk.replace_block_light(vec![
+                LightLayer::Uniform(0),
+                LightLayer::Uniform(7),
+                LightLayer::Uniform(0),
+            ]);
+            for version in [
+                ProtocolVersion::V1_16_5,
+                ProtocolVersion::V1_21_4,
+                ProtocolVersion::V1_21_11,
+            ] {
+                if dimension == Dimension::End && version == ProtocolVersion::V1_21_11 {
+                    continue;
+                }
+                let (kind, body) = light_update(&chunk, version);
+                assert_eq!(kind, PlayS2C::UpdateLight);
+                let mut reader = Reader::new(&body);
+                assert_eq!(reader.varint().unwrap(), -1);
+                assert_eq!(reader.varint().unwrap(), 2);
+                if version == ProtocolVersion::V1_16_5 {
+                    assert!(reader.bool().unwrap());
+                    assert_eq!(reader.varint().unwrap(), 0);
+                    assert_eq!(reader.varint().unwrap(), 0b10);
+                    assert_eq!(reader.varint().unwrap(), 0);
+                    assert_eq!(reader.varint().unwrap(), ((1 << 18) - 1) ^ 0b10);
+                } else {
+                    assert_eq!(reader.varint().unwrap(), 0);
+                    assert_eq!(reader.varint().unwrap(), 1);
+                    assert_eq!(reader.u64().unwrap(), 0b10);
+                    assert_eq!(reader.varint().unwrap(), 0); // empty-sky mask is also absent
+                    assert_eq!(reader.varint().unwrap(), 1);
+                    assert_eq!(reader.u64().unwrap(), 0b101);
+                    assert_eq!(reader.varint().unwrap(), 0); // sky arrays
+                    assert_eq!(reader.varint().unwrap(), 1); // block arrays
+                }
+                assert_eq!(
+                    reader.byte_array(crate::light::LAYER_BYTES).unwrap(),
+                    [0x77; crate::light::LAYER_BYTES]
+                );
+                reader.finish().unwrap();
+            }
+        }
+        let end = Chunk::new_in_dimension(ChunkPos::new(0, 0), 0, 16, 0, Dimension::End);
+        assert!(end.has_skylight());
+        let (_, body) = light_update(&end, ProtocolVersion::V1_21_11);
+        let mut reader = Reader::new(&body);
+        for varint in [0, 0, 1] {
+            // chunk coords then one sky-mask long
+            assert_eq!(reader.varint().unwrap(), varint);
+        }
+        assert_eq!(reader.u64().unwrap(), 0b111);
+    }
 }

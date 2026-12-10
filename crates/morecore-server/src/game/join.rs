@@ -32,7 +32,7 @@ pub(super) fn send_join(g: &Game, p: &mut Player) {
         game_mode: p.game_mode,
         previous_game_mode: None,
         world_names: &world_names,
-        dimension_type: g.world.dimension_type,
+        dimension_type: g.world.dimension.key(),
         world_name: g.world.name,
         hashed_seed: 0,
         max_players: c.max_players.min(i32::MAX as u32) as i32,
@@ -45,7 +45,7 @@ pub(super) fn send_join(g: &Game, p: &mut Player) {
         is_flat: true,
         death_location: None,
         portal_cooldown: 0,
-        sea_level: 63,
+        sea_level: g.world.dimension.sea_level(),
         enforces_secure_chat: false,
     });
     if v == ProtocolVersion::V1_16_5 {

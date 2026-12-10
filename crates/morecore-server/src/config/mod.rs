@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use morecore_data::BlockState;
-use morecore_types::GameMode;
+use morecore_types::{Dimension, GameMode};
 use morecore_world::{FlatLayer, FlatSettings};
 
 use self::core::{CoreFile, DEFAULT_FILE};
@@ -72,6 +72,7 @@ pub struct ServerConfig {
     /// Minimum time between logins from one address; `None` behind a proxy or when disabled.
     pub connection_throttle: Option<Duration>,
     pub legacy_chunk_sends_per_tick: u32,
+    pub dimension: Dimension,
     pub flat: FlatSettings,
     pub persistent_world: bool,
     pub autosave_interval_ticks: u64,
@@ -96,23 +97,24 @@ impl ServerConfig {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Properties::default(),
             Err(e) => return Err(io_err(&props_path)(e)),
         };
-        if props.fill_defaults() {
-            std::fs::write(&props_path, props.to_file_string()).map_err(io_err(&props_path))?;
-        }
-
         let core_path = dir.join("morecore.toml");
-        let core_text = match std::fs::read_to_string(&core_path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                std::fs::write(&core_path, DEFAULT_FILE).map_err(io_err(&core_path))?;
-                DEFAULT_FILE.to_owned()
-            }
+        let (core_text, write_core) = match std::fs::read_to_string(&core_path) {
+            Ok(text) => (text, false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (DEFAULT_FILE.to_owned(), true),
             Err(e) => return Err(io_err(&core_path)(e)),
         };
         let core: CoreFile = toml::from_str(&core_text).map_err(|e| ConfigError::Invalid {
             file: "morecore.toml",
             message: e.to_string(),
         })?;
+        // Never bootstrap files for an invalid dimension/persistence combination.
+        parse_dimension(&core.world)?;
+        if props.fill_defaults() {
+            std::fs::write(&props_path, props.to_file_string()).map_err(io_err(&props_path))?;
+        }
+        if write_core {
+            std::fs::write(&core_path, DEFAULT_FILE).map_err(io_err(&core_path))?;
+        }
 
         check_eula(dir)?;
 
@@ -123,6 +125,12 @@ impl ServerConfig {
         let invalid = |message: String| ConfigError::Invalid {
             file: "server.properties",
             message,
+        };
+        let dimension = parse_dimension(&core.world)?;
+        let flat = match dimension {
+            Dimension::Overworld => parse_flat(&core.world)?,
+            Dimension::Nether => dimension_flat("nether_wastes", &[("bedrock", 1), ("netherrack", 3)]),
+            Dimension::End => dimension_flat("the_end", &[("end_stone", 4)]),
         };
         let ip = props.string("server-ip");
         let ip: IpAddr = if ip.trim().is_empty() {
@@ -265,7 +273,8 @@ impl ServerConfig {
             packet_limit_per_second: core.network.packet_limit_per_second,
             connection_throttle,
             legacy_chunk_sends_per_tick: core.chunks.legacy_sends_per_tick.clamp(1, 1024),
-            flat: parse_flat(&core.world)?,
+            dimension,
+            flat,
             persistent_world: core.world.persistent,
             autosave_interval_ticks: if core.world.persistent {
                 u64::from(core.world.autosave_interval_seconds) * 20
@@ -303,6 +312,39 @@ fn check_eula(dir: &Path) -> Result<(), ConfigError> {
 }
 
 /// Parses `minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block` (vanilla preset layer syntax).
+fn parse_dimension(world: &core::WorldSection) -> Result<Dimension, ConfigError> {
+    let invalid = |message: String| ConfigError::Invalid {
+        file: "morecore.toml",
+        message,
+    };
+    let dimension = world.dimension.trim().parse::<Dimension>().map_err(|_| {
+        invalid(format!(
+            "unknown world.dimension `{}`; expected overworld, nether, or end",
+            world.dimension
+        ))
+    })?;
+    if world.persistent && dimension != Dimension::Overworld {
+        return Err(invalid(
+            "world.persistent=true is only supported for the overworld; nether and end are temporary".into(),
+        ));
+    }
+    Ok(dimension)
+}
+
+fn dimension_flat(biome: &str, layers: &[(&str, u32)]) -> FlatSettings {
+    FlatSettings {
+        biome: morecore_data::biome_by_name(biome).expect("built-in dimension biome"),
+        layers: layers
+            .iter()
+            .map(|&(name, height)| FlatLayer {
+                block: BlockState::parse(name).expect("built-in dimension block"),
+                height,
+            })
+            .collect(),
+        base_y: 60,
+    }
+}
+
 fn parse_flat(world: &core::WorldSection) -> Result<FlatSettings, ConfigError> {
     let invalid = |message: String| ConfigError::Invalid {
         file: "morecore.toml",
@@ -352,8 +394,73 @@ mod tests {
         assert_eq!(c.difficulty, 1);
         assert_eq!(c.compression_threshold, Some(256));
         assert_eq!(c.proxy, ProxyMode::None);
+        assert_eq!(c.dimension, Dimension::Overworld);
         assert_eq!(c.flat, FlatSettings::default());
         assert!(!c.enforce_secure_profile);
+    }
+
+    #[test]
+    fn temporary_dimensions_have_distinct_builtin_flat_terrain() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        core.world.flat_base_y = -64;
+        core.world.flat_layers = "unknown_overworld_block".into();
+        for (name, dimension, biome, surface) in [
+            (
+                "minecraft:the_nether",
+                Dimension::Nether,
+                "nether_wastes",
+                "netherrack",
+            ),
+            ("end", Dimension::End, "the_end", "end_stone"),
+        ] {
+            core.world.dimension = name.into();
+            let c = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(c.dimension, dimension);
+            assert!(!c.persistent_world);
+            assert_eq!(c.flat.biome, morecore_data::biome_by_name(biome).unwrap());
+            assert_eq!(c.flat.base_y, 60);
+            assert_eq!(c.flat.layers.iter().map(|l| l.height).sum::<u32>(), 4);
+            assert_eq!(
+                c.flat.layers.last().unwrap().block,
+                BlockState::parse(surface).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_alt_dimension_persistence_before_creating_files() {
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let tmp = TempDir(std::env::temp_dir().join(format!(
+            "morecore-dimension-test-{}-{:032x}",
+            std::process::id(),
+            rand::random::<u128>()
+        )));
+        let dir = &tmp.0;
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(
+            dir.join("morecore.toml"),
+            "[world]\ndimension = 'nether'\npersistent = true\n",
+        )
+        .unwrap();
+        let err = ServerConfig::load(dir).unwrap_err().to_string();
+        assert!(err.contains("only supported for the overworld"), "{err}");
+        for name in ["morecore-world", "server.properties", "eula.txt"] {
+            assert!(!dir.join(name).exists(), "unexpected {name}");
+        }
+        std::fs::write(dir.join("morecore.toml"), "[world]\ndimension = 'unknown'\n").unwrap();
+        assert!(
+            ServerConfig::load(dir)
+                .unwrap_err()
+                .to_string()
+                .contains("unknown world.dimension")
+        );
     }
 
     #[test]

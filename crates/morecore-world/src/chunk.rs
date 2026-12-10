@@ -5,7 +5,7 @@
 pub mod nbt;
 
 use morecore_data::BlockState;
-use morecore_types::{ChunkPos, Direction};
+use morecore_types::{ChunkPos, Dimension, Direction, ProtocolVersion};
 
 use crate::light::LightLayer;
 use crate::section::{Section, block_index};
@@ -86,6 +86,7 @@ pub struct Chunk {
     pos: ChunkPos,
     min_y: i32,
     sections: Box<[Section]>,
+    dimension: Dimension,
     /// `sections.len() + 2` layers; layer 0 is the section below the bottom.
     sky_light: Box<[LightLayer]>,
     block_light: Box<[LightLayer]>,
@@ -95,6 +96,17 @@ pub struct Chunk {
 impl Chunk {
     /// An all-air chunk. `min_y` and `height` must be multiples of 16 (as in dimension types).
     pub fn new(pos: ChunkPos, min_y: i32, height: u32, biome: u16) -> Self {
+        Self::new_in_dimension(pos, min_y, height, biome, Dimension::Overworld)
+    }
+
+    /// An all-air chunk in the specified lighting dimension.
+    pub fn new_in_dimension(
+        pos: ChunkPos,
+        min_y: i32,
+        height: u32,
+        biome: u16,
+        dimension: Dimension,
+    ) -> Self {
         assert!(
             min_y % 16 == 0 && height % 16 == 0 && height > 0,
             "invalid chunk dimensions"
@@ -104,8 +116,10 @@ impl Chunk {
             pos,
             min_y,
             sections: vec![Section::filled(BlockState::AIR.0, biome); count].into_boxed_slice(),
-            // Nothing blocks the sky in an empty chunk.
-            sky_light: vec![LightLayer::Uniform(15); count + 2].into_boxed_slice(),
+            dimension,
+            // Even dimensions without a sky retain valid light-layer indices for packet masks.
+            sky_light: vec![LightLayer::Uniform(if dimension.has_skylight() { 15 } else { 0 }); count + 2]
+                .into_boxed_slice(),
             block_light: vec![LightLayer::Uniform(0); count + 2].into_boxed_slice(),
             heightmaps: std::array::from_fn(|_| Box::new([0u16; 256])),
         }
@@ -191,7 +205,7 @@ impl Chunk {
             let (x, z) = ((x & 15) as usize, (z & 15) as usize);
             let new = StateInfo::of(state.0);
             self.update_heightmaps(x, (y - self.min_y) as usize, z, new);
-            if update_sky && new.light_blocking_changed(StateInfo::of(old)) {
+            if self.has_skylight() && update_sky && new.light_blocking_changed(StateInfo::of(old)) {
                 self.recalculate_sky_column(x, z);
             }
         }
@@ -227,6 +241,20 @@ impl Chunk {
         &self.heightmaps[kind.slot()]
     }
 
+    /// Whether this chunk belongs to a dimension with sky light.
+    pub fn has_skylight(&self) -> bool {
+        self.dimension.has_skylight()
+    }
+
+    /// Whether this dimension's registry enables sky light for the specified client.
+    pub fn has_skylight_for(&self, version: ProtocolVersion) -> bool {
+        self.dimension.has_skylight_for(version)
+    }
+
+    pub fn dimension(&self) -> Dimension {
+        self.dimension
+    }
+
     /// Light layers including the one below and the one above the chunk.
     pub fn sky_light(&self) -> &[LightLayer] {
         &self.sky_light
@@ -245,12 +273,14 @@ impl Chunk {
     /// Install calculated sky light independently of block light.
     pub fn replace_sky_light(&mut self, layers: Vec<LightLayer>) {
         assert_eq!(layers.len(), self.sky_light.len(), "wrong sky light height");
-        self.sky_light = layers.into_boxed_slice();
+        if self.has_skylight() {
+            self.sky_light = layers.into_boxed_slice();
+        }
     }
 
-    /// Sky light at local `x`, `z` and world `y` (15 above the chunk).
+    /// Sky light at local `x`, `z` and world `y` (outside lighting depends on the dimension).
     pub fn sky_light_at(&self, x: i32, y: i32, z: i32) -> u8 {
-        self.light_at(&self.sky_light, x, y, z, 15)
+        self.light_at(&self.sky_light, x, y, z, if self.has_skylight() { 15 } else { 0 })
     }
 
     pub fn block_light_at(&self, x: i32, y: i32, z: i32) -> u8 {
@@ -258,7 +288,7 @@ impl Chunk {
     }
 
     fn light_at(&self, layers: &[LightLayer], x: i32, y: i32, z: i32, outside: u8) -> u8 {
-        let layer = ((y - self.min_y) >> 4) + 1;
+        let layer = ((i64::from(y) - i64::from(self.min_y)) >> 4) + 1;
         match usize::try_from(layer).ok().and_then(|l| layers.get(l)) {
             Some(l) => l.get(block_index(x as u32, y as u32, z as u32)),
             None => outside,
@@ -314,6 +344,10 @@ impl Chunk {
     /// and resets block light. Horizontal propagation and block light sources are handled by the
     /// light engine (milestone M2); flat and empty worlds are exact with this.
     pub fn recalculate_light(&mut self) {
+        self.block_light.fill(LightLayer::Uniform(0));
+        if !self.has_skylight() {
+            return;
+        }
         let mut levels = [15u8; 256];
         let air = StateInfo::of(BlockState::AIR.0);
         let mut above = [air; 256];
@@ -355,9 +389,6 @@ impl Chunk {
             }
             self.sky_light[li] = LightLayer::from_levels(&buf);
         }
-        self.block_light
-            .iter_mut()
-            .for_each(|l| *l = LightLayer::Uniform(0));
     }
 
     /// Recomputes the sky light of one column (after a block change).
@@ -402,6 +433,26 @@ impl Chunk {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dimensions_without_skylight_remain_dark_after_edits_and_relighting() {
+        let mut chunk = Chunk::new_in_dimension(ChunkPos::new(0, 0), 0, 16, 0, Dimension::Nether);
+        assert!(!chunk.has_skylight());
+        chunk.replace_sky_light(vec![LightLayer::Uniform(15); 3]);
+        let torch = BlockState::parse("minecraft:torch").unwrap();
+        let stone = BlockState::parse("minecraft:stone").unwrap();
+        chunk.set_block(0, 1, 0, stone);
+        chunk.set_block(0, 1, 0, torch);
+        chunk.recalculate_light();
+        let block = crate::block_light::calculate(&chunk, &std::array::from_fn(|_| None));
+        chunk.replace_block_light(block);
+        for y in [i32::MIN, -16, 1, 16, i32::MAX] {
+            assert_eq!(chunk.sky_light_at(0, y, 0), 0);
+        }
+        assert_eq!(chunk.sky_light(), vec![LightLayer::Uniform(0); 3]);
+        assert_eq!(chunk.block_light_at(0, 1, 0), 14);
+        assert_eq!(chunk.block_light_at(1, 1, 0), 13);
+    }
+
     use super::*;
 
     fn state(s: &str) -> BlockState {

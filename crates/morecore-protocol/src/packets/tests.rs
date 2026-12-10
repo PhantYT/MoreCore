@@ -119,6 +119,57 @@ fn join_game_1_21_parses_back() {
 }
 
 #[test]
+fn dimensions_match_the_vanilla_registry_on_each_supported_client() {
+    use morecore_types::Dimension;
+
+    for dim in Dimension::ALL {
+        let key = dim.key();
+        for v in ProtocolVersion::ALL {
+            let raw = if v == V1_16_5 {
+                morecore_data::legacy_dimension_type(key).unwrap()
+            } else {
+                let registry = morecore_data::SYNCED_REGISTRIES[v.index()]
+                    .iter()
+                    .find(|r| r.id == "minecraft:dimension_type")
+                    .unwrap();
+                let id = synced_registry_id(v, registry.id, key).unwrap() as usize;
+                assert_eq!(registry.entries[id].key, key);
+                registry.entries[id].nbt_payload()
+            };
+            let mut nbt = vec![10];
+            if v == V1_16_5 {
+                nbt.extend([0, 0]);
+            }
+            nbt.extend(raw);
+            let d = Reader::new(&nbt).nbt(v).unwrap().unwrap();
+            assert_eq!(
+                d.get_i64("has_skylight"),
+                Some(i64::from(dim.has_skylight_for(v))),
+                "{key} {v:?}"
+            );
+            let logical = if v == V1_16_5 && dim == Dimension::Overworld {
+                256
+            } else {
+                dim.logical_height()
+            };
+            assert_eq!(
+                d.get_i64("logical_height"),
+                Some(i64::from(logical)),
+                "{key} {v:?}"
+            );
+            if v.has_configuration_state() {
+                assert_eq!(d.get_i64("min_y"), Some(i64::from(dim.min_y())), "{key} {v:?}");
+                assert_eq!(d.get_i64("height"), Some(i64::from(dim.height())), "{key} {v:?}");
+            }
+            let mut join = join_game();
+            join.dimension_type = key;
+            join.world_name = key;
+            assert!(!body(&join, v).is_empty());
+        }
+    }
+}
+
+#[test]
 fn join_game_unknown_dimension_is_an_error() {
     let mut jg = join_game();
     jg.dimension_type = "minecraft:does_not_exist";

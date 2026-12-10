@@ -140,7 +140,8 @@ impl LightEngine {
                 continue;
             };
             let needs_block = target.block_lit || status.iter().flatten().any(|s| s.emits);
-            let needs_sky = target.sky_relit || status.iter().flatten().any(|s| s.sky_nonflat);
+            let needs_sky =
+                target.has_skylight && (target.sky_relit || status.iter().flatten().any(|s| s.sky_nonflat));
             if !needs_block && !needs_sky {
                 continue;
             }

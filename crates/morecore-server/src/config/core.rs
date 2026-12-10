@@ -42,6 +42,9 @@ tick-threads = 0
 legacy-sends-per-tick = 16
 
 [world]
+# One active dimension per server: overworld, nether, or end. The latter two are temporary
+# flat test worlds; no persistence or portals. Flat settings below only apply to the overworld.
+dimension = "overworld"
 # Experimental disk saves in the dedicated morecore-world folder (new MoreCore worlds only).
 persistent = false
 # Interval for online player and level checkpoints in persistent mode; 0 disables periodic saves.
@@ -49,7 +52,7 @@ autosave-interval-seconds = 60
 # Y of the first flat layer. Vanilla 1.18+ starts at the bottom of the world (-64); 0 keeps the
 # ground inside the 0..255 range that 1.16.5 clients can see.
 flat-base-y = 0
-# Flat layers from the bottom up: "block*count" separated by commas.
+# Flat layers from the bottom up: "count*block" separated by commas.
 flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block"
 flat-biome = "minecraft:plains"
 "#;
@@ -125,6 +128,7 @@ impl Default for ChunksSection {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct WorldSection {
+    pub dimension: String,
     pub persistent: bool,
     pub autosave_interval_seconds: u32,
     pub flat_base_y: i32,
@@ -135,6 +139,7 @@ pub struct WorldSection {
 impl Default for WorldSection {
     fn default() -> Self {
         Self {
+            dimension: "overworld".into(),
             persistent: false,
             autosave_interval_seconds: 60,
             flat_base_y: 0,

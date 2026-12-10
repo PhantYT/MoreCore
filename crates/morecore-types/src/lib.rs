@@ -1,9 +1,11 @@
 //! Basic types shared by every MoreCore crate.
 
+mod dimension;
 mod ident;
 mod pos;
 mod version;
 
+pub use dimension::{Dimension, UnknownDimension};
 pub use ident::{Identifier, IdentifierError};
 pub use pos::{BlockPos, ChunkPos, Direction, Vec3};
 pub use version::ProtocolVersion;

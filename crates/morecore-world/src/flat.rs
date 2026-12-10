@@ -1,7 +1,7 @@
 //! Superflat generator: horizontal layers of blocks over one biome.
 
 use morecore_data::BlockState;
-use morecore_types::ChunkPos;
+use morecore_types::{ChunkPos, Dimension};
 
 use crate::chunk::Chunk;
 
@@ -53,7 +53,11 @@ pub struct FlatGenerator {
 
 impl FlatGenerator {
     pub fn new(settings: FlatSettings, min_y: i32, height: u32) -> Self {
-        let mut c = Chunk::new(ChunkPos::new(0, 0), min_y, height, settings.biome);
+        Self::new_in_dimension(settings, min_y, height, Dimension::Overworld)
+    }
+
+    pub fn new_in_dimension(settings: FlatSettings, min_y: i32, height: u32, dimension: Dimension) -> Self {
+        let mut c = Chunk::new_in_dimension(ChunkPos::new(0, 0), min_y, height, settings.biome, dimension);
         let mut y = settings.base_y;
         for layer in &settings.layers {
             for _ in 0..layer.height {
@@ -111,5 +115,15 @@ mod tests {
             1
         );
         assert!(c.heap_size() < 16 * 1024, "{} bytes", c.heap_size());
+    }
+    #[test]
+    fn flat_generator_keeps_skyless_dimension_identity() {
+        let generator = FlatGenerator::new_in_dimension(FlatSettings::default(), 0, 256, Dimension::Nether);
+        let chunk = generator.generate(ChunkPos::new(-2, 4));
+        assert_eq!(chunk.pos(), ChunkPos::new(-2, 4));
+        assert!(!chunk.has_skylight());
+        assert_eq!(chunk.sky_light().len(), 18);
+        assert!(chunk.sky_light().iter().all(crate::LightLayer::is_dark));
+        assert_ne!(chunk.block(0, 3, 0), BlockState::AIR);
     }
 }

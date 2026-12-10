@@ -223,7 +223,7 @@ impl Game {
         } else {
             None
         };
-        let mut world = WorldInfo::flat_overworld(config.flat.clone());
+        let mut world = WorldInfo::flat(config.dimension, config.flat.clone());
         if let Some((_, level)) = &storage {
             let metadata = level.metadata();
             world.age = metadata.age;

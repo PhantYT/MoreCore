@@ -188,12 +188,16 @@ impl Grid<'_> {
 /// (northwest through southeast); slot 4 is replaced by the target. Missing or mismatched chunks
 /// cannot supply light or carry a path. Dimensions without skylight should not invoke this pass.
 pub fn calculate(center: &Chunk, neighbors: &[Option<Arc<Chunk>>; 9]) -> Vec<LightLayer> {
+    if !center.has_skylight() {
+        return vec![LightLayer::Uniform(0); center.sections().len() + 2];
+    }
     let chunks = std::array::from_fn(|slot| {
         if slot == 4 {
             Some(center)
         } else {
             neighbors[slot].as_deref().filter(|chunk| {
                 Some(chunk.pos()) == position_for(center.pos(), slot)
+                    && chunk.dimension() == center.dimension()
                     && chunk.min_y() == center.min_y()
                     && chunk.sections().len() == center.sections().len()
             })
@@ -296,6 +300,14 @@ mod tests {
 
     fn light(layers: &[LightLayer], x: i32, y: i32, z: i32) -> u8 {
         layers[(((y + 16) >> 4) + 1) as usize].get(crate::section::block_index(x as u32, y as u32, z as u32))
+    }
+
+    #[test]
+    fn skylight_solver_keeps_a_nether_chunk_dark() {
+        let center =
+            Chunk::new_in_dimension(ChunkPos::new(0, 0), 0, 256, 0, morecore_types::Dimension::Nether);
+        let chunks = std::array::from_fn(|_| None);
+        assert_eq!(calculate(&center, &chunks), vec![LightLayer::Uniform(0); 18]);
     }
 
     #[test]
