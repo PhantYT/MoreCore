@@ -1582,6 +1582,55 @@ fn death_message_and_respawn_command_match_independent_wire_fixtures() {
 }
 
 #[test]
+fn named_block_sound_wire_matches_independent_legacy_and_modern_decoders() {
+    // Fixture decoded via minecraft-protocol for each version, including a zero direct
+    // holder selector on modern protocols. Coordinates are (-2.5, 64.5, 7.5).
+    let packet = BlockSound {
+        sound: "minecraft:block.wood.place",
+        pos: BlockPos::new(-3, 64, 7),
+        volume: 1.0,
+        pitch: 0.8,
+        seed: 0x0102_0304_0506_0708,
+    };
+    let legacy = b"\x1aminecraft:block.wood.place\x04\xff\xff\xff\xec\x00\x00\x02\x04\x00\x00\x00\x3c\x3f\x80\x00\x00\x3f\x4c\xcc\xcd";
+    let modern = b"\x00\x1aminecraft:block.wood.place\x00\x04\xff\xff\xff\xec\x00\x00\x02\x04\x00\x00\x00\x3c\x3f\x80\x00\x00\x3f\x4c\xcc\xcd\x01\x02\x03\x04\x05\x06\x07\x08";
+    for (v, id, expected) in [
+        (V1_16_5, 0x18, legacy.as_slice()),
+        (V1_21_4, 0x6f, modern.as_slice()),
+        (V1_21_11, 0x73, modern.as_slice()),
+    ] {
+        assert_eq!(packet.id(v), Some(id));
+        assert_eq!(body(&packet, v), expected);
+    }
+    for invalid in [
+        BlockSound {
+            sound: "block.wood.place",
+            ..packet
+        },
+        BlockSound {
+            sound: "minecraft:",
+            ..packet
+        },
+        BlockSound {
+            volume: f32::NAN,
+            ..packet
+        },
+        BlockSound {
+            pitch: -0.5,
+            ..packet
+        },
+        BlockSound {
+            pos: BlockPos::new(i32::MAX, 0, 0),
+            ..packet
+        },
+    ] {
+        let mut bytes = vec![0x42];
+        assert!(invalid.encode_body(&mut bytes, V1_21_11).is_err());
+        assert_eq!(bytes, [0x42]);
+    }
+}
+
+#[test]
 fn attack_entity_and_hurt_feedback_match_independent_wire_fixtures() {
     // Produced and decoded by minecraft-protocol's play codec per version.
     let attack = b"\xc1\x02\x01\x01";

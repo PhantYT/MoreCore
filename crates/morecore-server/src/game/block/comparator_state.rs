@@ -1,0 +1,249 @@
+//! Pure horizontal comparator inputs, mode and ordinary chest fullness.
+//! Runtime power propagation, retained comparator output and timing are separate.
+
+#![allow(dead_code, reason = "pure comparator rules precede runtime propagation")]
+
+use morecore_data::{AIR_ITEM, BlockState, ITEMS};
+use morecore_protocol::packets::play::ItemStack;
+use morecore_types::Direction;
+
+const MAX_POWER: u8 = 15;
+const SINGLE_CHEST_SLOTS: usize = 27;
+const DOUBLE_CHEST_SLOTS: usize = 54;
+const STACK_UNITS: u32 = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::game) enum ComparatorMode {
+    Compare,
+    Subtract,
+}
+
+fn comparator(state: BlockState) -> bool {
+    state.is_valid() && state.block().name == "comparator"
+}
+
+/// The facing property points to the main input, as for an ordinary repeater.
+pub(in crate::game) fn input_direction(state: BlockState) -> Option<Direction> {
+    if !comparator(state) {
+        return None;
+    }
+    let facing = state.get("facing")?;
+    [
+        Direction::North,
+        Direction::East,
+        Direction::South,
+        Direction::West,
+    ]
+    .into_iter()
+    .find(|direction| direction.name() == facing)
+}
+
+pub(in crate::game) fn output_direction(state: BlockState) -> Option<Direction> {
+    input_direction(state).map(Direction::opposite)
+}
+
+pub(in crate::game) fn mode(state: BlockState) -> Option<ComparatorMode> {
+    if !comparator(state) {
+        return None;
+    }
+    match state.get("mode")? {
+        "compare" => Some(ComparatorMode::Compare),
+        "subtract" => Some(ComparatorMode::Subtract),
+        _ => None,
+    }
+}
+
+pub(in crate::game) fn set_mode(state: BlockState, next: ComparatorMode) -> Option<BlockState> {
+    if !comparator(state) {
+        return None;
+    }
+    let value = match next {
+        ComparatorMode::Compare => "compare",
+        ComparatorMode::Subtract => "subtract",
+    };
+    state.with("mode", value)
+}
+
+pub(in crate::game) fn cycle_mode(state: BlockState) -> Option<BlockState> {
+    let next = match mode(state)? {
+        ComparatorMode::Compare => ComparatorMode::Subtract,
+        ComparatorMode::Subtract => ComparatorMode::Compare,
+    };
+    set_mode(state, next)
+}
+
+pub(in crate::game) fn powered(state: BlockState) -> Option<bool> {
+    if !comparator(state) {
+        return None;
+    }
+    match state.get("powered")? {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Set only the visual powered bit. Analog output itself is not a block property.
+pub(in crate::game) fn set_powered(state: BlockState, power: bool) -> Option<BlockState> {
+    if !comparator(state) {
+        return None;
+    }
+    state.with("powered", if power { "true" } else { "false" })
+}
+
+/// Compare uses the full rear input when it is at least the stronger side.
+/// Subtract removes that strongest side, not both sides combined.
+pub(in crate::game) fn output(mode: ComparatorMode, rear: u8, left: u8, right: u8) -> u8 {
+    let rear = rear.min(MAX_POWER);
+    let side = left.max(right).min(MAX_POWER);
+    match mode {
+        ComparatorMode::Compare if rear >= side => rear,
+        ComparatorMode::Compare => 0,
+        ComparatorMode::Subtract => rear.saturating_sub(side),
+    }
+}
+
+/// Signal from a plain, ordinary chest: zero when empty, otherwise one plus
+/// floor(14 × mean fraction filled). Both ordinary single and double sizes are
+/// supported. Canonical item caps are 1, 16 or 64, so each occupied fraction is
+/// measured in exact sixty-fourths; no rounding drift at a strength boundary.
+///
+/// The caller attests components: ItemStack cannot preserve unmodeled ones.
+pub(in crate::game) fn chest_signal(slots: &[Option<ItemStack>]) -> Option<u8> {
+    if !matches!(slots.len(), SINGLE_CHEST_SLOTS | DOUBLE_CHEST_SLOTS) {
+        return None;
+    }
+    let mut filled = 0u32;
+    for stack in slots.iter().flatten() {
+        let max = u32::from(ITEMS.get(usize::from(stack.item))?.max_stack);
+        if stack.item == AIR_ITEM || stack.damage != 0 || !matches!(max, 1 | 16 | 64) {
+            return None;
+        }
+        let count = u32::try_from(stack.count).ok()?;
+        if !(1..=max).contains(&count) {
+            return None;
+        }
+        filled += count * (STACK_UNITS / max);
+    }
+    if filled == 0 {
+        return Some(0);
+    }
+    Some((1 + 14 * filled / (slots.len() as u32 * STACK_UNITS)) as u8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ComparatorMode::{Compare, Subtract};
+    use Direction::{East, North, South, West};
+
+    fn item(name: &str, count: i32) -> ItemStack {
+        ItemStack::new(morecore_data::item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn state_transitions_preserve_facing_and_the_other_property() {
+        for (facing, outward) in [(North, South), (East, West), (South, North), (West, East)] {
+            let state = BlockState::from_properties(
+                "comparator",
+                [
+                    ("facing", facing.name()),
+                    ("mode", "compare"),
+                    ("powered", "false"),
+                ],
+            )
+            .unwrap();
+            assert_eq!(input_direction(state), Some(facing));
+            assert_eq!(output_direction(state), Some(outward));
+            assert_eq!(mode(state), Some(Compare));
+            assert_eq!(powered(state), Some(false));
+            let subtract = cycle_mode(state).unwrap();
+            assert_eq!(subtract, state.with("mode", "subtract").unwrap());
+            assert_eq!(mode(subtract), Some(Subtract));
+            assert_eq!(cycle_mode(subtract), Some(state));
+            let on = set_powered(subtract, true).unwrap();
+            assert_eq!(powered(on), Some(true));
+            assert_eq!(on, subtract.with("powered", "true").unwrap());
+            assert_eq!(set_powered(on, false), Some(subtract));
+            assert_eq!(set_mode(on, Compare), on.with("mode", "compare"));
+        }
+        for state in [BlockState::default_of("repeater").unwrap(), BlockState(u16::MAX)] {
+            assert_eq!(input_direction(state), None);
+            assert_eq!(output_direction(state), None);
+            assert_eq!(mode(state), None);
+            assert_eq!(cycle_mode(state), None);
+            assert_eq!(set_mode(state, Compare), None);
+            assert_eq!(powered(state), None);
+            assert_eq!(set_powered(state, true), None);
+        }
+    }
+
+    #[test]
+    fn analog_modes_use_only_the_strongest_clamped_side() {
+        for rear in 0u8..=15 {
+            for left in 0u8..=15 {
+                for right in 0u8..=15 {
+                    let strongest = left.max(right);
+                    assert_eq!(
+                        output(Compare, rear, left, right),
+                        if rear >= strongest { rear } else { 0 }
+                    );
+                    assert_eq!(
+                        output(Subtract, rear, left, right),
+                        rear.saturating_sub(strongest)
+                    );
+                }
+            }
+        }
+        assert_eq!(output(Compare, 255, 255, 253), 15);
+        assert_eq!(output(Subtract, 255, 0, 7), 8);
+        assert_eq!(output(Subtract, 14, 255, 0), 0);
+    }
+
+    #[test]
+    fn chest_calculates_exact_normalized_count_boundaries() {
+        let mut single = [None; SINGLE_CHEST_SLOTS];
+        assert_eq!(chest_signal(&single), Some(0));
+        single[0] = Some(item("stone", 1));
+        assert_eq!(chest_signal(&single), Some(1));
+        single[0] = Some(item("stone", 64));
+        single[1] = Some(item("stone", 59));
+        assert_eq!(chest_signal(&single), Some(1)); // 123 * 14 < 27 * 64
+        single[1] = Some(item("stone", 60));
+        assert_eq!(chest_signal(&single), Some(2)); // 124 * 14 >= 27 * 64
+
+        single[0] = Some(item("wooden_sword", 1));
+        single[1] = Some(item("ender_pearl", 15));
+        assert_eq!(chest_signal(&single), Some(2)); // Same 124 units from max 1 and 16.
+        single.fill(Some(item("ender_pearl", 16)));
+        single[0] = Some(item("stone", 63));
+        assert_eq!(chest_signal(&single), Some(14));
+        single[0] = Some(item("wooden_sword", 1));
+        assert_eq!(chest_signal(&single), Some(15));
+
+        let mut double = [None; DOUBLE_CHEST_SLOTS];
+        double[..SINGLE_CHEST_SLOTS].copy_from_slice(&single);
+        assert_eq!(chest_signal(&double), Some(8));
+        double[SINGLE_CHEST_SLOTS..].copy_from_slice(&single);
+        assert_eq!(chest_signal(&double), Some(15));
+    }
+
+    #[test]
+    fn chest_declines_unknown_or_noncanonical_plain_stacks_and_wrong_lengths() {
+        assert_eq!(chest_signal(&[]), None);
+        assert_eq!(chest_signal(&[None; 28]), None);
+        let mut chest = [None; SINGLE_CHEST_SLOTS];
+        for invalid in [
+            ItemStack::new(AIR_ITEM, 1),
+            ItemStack::new(u16::MAX, 1),
+            item("stone", 0),
+            item("stone", -1),
+            item("stone", 65),
+            item("ender_pearl", 17),
+            item("wooden_sword", 1).with_damage(1),
+        ] {
+            chest[26] = Some(invalid);
+            assert_eq!(chest_signal(&chest), None);
+        }
+    }
+}

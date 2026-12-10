@@ -4,7 +4,7 @@
 use morecore_data::packets::{PlayC2S, PlayS2C};
 use morecore_data::{SYNCED_REGISTRIES, legacy_dimension_codec, legacy_dimension_type};
 use morecore_text::Text;
-use morecore_types::{BlockPos, Direction, GameMode, ProtocolVersion};
+use morecore_types::{BlockPos, Direction, GameMode, Identifier, ProtocolVersion};
 
 use super::{
     ClientInformation, Clientbound, CustomPayloadC2S, KeepAliveC2S, PongC2S, Property, Serverbound,
@@ -1224,6 +1224,71 @@ impl Clientbound for BlockDestroyEffect {
         out.write_position(self.pos);
         out.write_i32(i32::from(morecore_data::remap::block_state(v, self.state)));
         out.write_bool(false);
+        Ok(())
+    }
+}
+
+/// A named sound in the blocks category, centered on a block coordinate.
+/// Modern inline holders avoid relying on registry ID remapping; legacy clients
+/// receive the equivalent named sound effect without a seed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlockSound<'a> {
+    pub sound: &'a str,
+    pub pos: BlockPos,
+    pub volume: f32,
+    pub pitch: f32,
+    pub seed: i64,
+}
+
+impl Clientbound for BlockSound<'_> {
+    const NAME: &'static str = "sound_effect";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        if v == V1_16_5 {
+            PlayS2C::NamedSoundEffect.id(v)
+        } else {
+            PlayS2C::SoundEffect.id(v)
+        }
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if !Identifier::parse(self.sound).is_ok_and(|id| id.as_str() == self.sound && !id.path().is_empty()) {
+            return Err(EncodeError::Unrepresentable("block sound identifier", v.name()));
+        }
+        if !self.volume.is_finite() || self.volume < 0.0 || !self.pitch.is_finite() || self.pitch < 0.0 {
+            return Err(EncodeError::Unrepresentable(
+                "block sound volume or pitch",
+                v.name(),
+            ));
+        }
+        let coordinate = |value: i32| {
+            value
+                .checked_mul(8)
+                .and_then(|value| value.checked_add(4))
+                .ok_or(EncodeError::Unrepresentable("block sound coordinate", v.name()))
+        };
+        let [x, y, z] = [
+            coordinate(self.pos.x)?,
+            coordinate(self.pos.y)?,
+            coordinate(self.pos.z)?,
+        ];
+
+        if v != V1_16_5 {
+            out.write_varint(0); // inline holder
+        }
+        out.write_string_checked(self.sound, MAX_STRING)?;
+        if v != V1_16_5 {
+            out.write_bool(false); // no fixed audible range
+        }
+        out.write_varint(4); // BLOCKS
+        out.write_i32(x);
+        out.write_i32(y);
+        out.write_i32(z);
+        out.write_f32(self.volume);
+        out.write_f32(self.pitch);
+        if v != V1_16_5 {
+            out.write_i64(self.seed);
+        }
         Ok(())
     }
 }
