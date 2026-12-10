@@ -83,6 +83,7 @@ pub struct ServerConfig {
     pub experimental_ground_drops: bool,
     pub experimental_plain_inventory: bool,
     pub experimental_plain_crafting: bool,
+    pub experimental_vitals: bool,
     pub experimental_pickaxe_mining: bool,
     pub pregen_only: bool,
     pub autosave_interval_ticks: u64,
@@ -296,6 +297,7 @@ impl ServerConfig {
             experimental_ground_items: core.world.experimental_ground_items,
             // The test cursor is session-only and is not included in playerdata.
             experimental_plain_inventory: core.world.experimental_plain_inventory && !core.world.persistent,
+            experimental_vitals: core.world.experimental_vitals && !core.world.persistent,
             experimental_plain_crafting: core.world.experimental_plain_crafting
                 && core.world.experimental_plain_inventory
                 && !core.world.persistent,
@@ -612,6 +614,19 @@ mod tests {
                 .unwrap()
                 .experimental_survival_mining
         );
+    }
+
+    #[test]
+    fn vitals_require_explicit_opt_in_and_volatile_world() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..4 {
+            core.world.experimental_vitals = flags & 1 != 0;
+            core.world.persistent = flags & 2 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_vitals, flags == 1);
+        }
     }
 
     #[test]

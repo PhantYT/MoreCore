@@ -6,6 +6,7 @@ pub mod block;
 pub mod broadcast;
 pub mod commands;
 mod end_gateway;
+mod fall;
 mod ground_item;
 mod interact;
 pub mod inventory;
@@ -29,6 +30,7 @@ mod regions;
 pub mod storage_io;
 mod tracker;
 pub mod view;
+mod vitals;
 pub mod world;
 pub mod world_disk;
 
@@ -663,6 +665,37 @@ impl Game {
         }
         self.next_entity_id = id.checked_add(1).unwrap_or(0);
         Some(id)
+    }
+
+    pub(super) fn change_test_vitals(
+        &mut self,
+        player: PlayerId,
+        kind: &str,
+        value: f32,
+    ) -> Result<bool, &'static str> {
+        if !self.config.experimental_vitals {
+            return Err("Experimental vitals are disabled.");
+        }
+        let p = self.player_mut(player);
+        if !matches!(
+            p.game_mode,
+            morecore_types::GameMode::Survival | morecore_types::GameMode::Adventure
+        ) {
+            return Err("The vitals fixture requires survival or adventure mode.");
+        }
+        if !(0.0..=20.0).contains(&value) || value == 0.0 {
+            return Err("Choose a positive amount no greater than 20.");
+        }
+        let changed = match kind {
+            "damage" => p.vitals.hurt_nonlethal(value),
+            "heal" => p.vitals.heal(value),
+            "exhaust" => p.vitals.exhaust(value),
+            _ => return Err("Choose damage, heal, or exhaust."),
+        };
+        if changed {
+            p.send_vitals();
+        }
+        Ok(changed)
     }
 
     pub(super) fn issue_test_pickaxe(&mut self, player: PlayerId, name: &str) -> Result<(), &'static str> {
@@ -1747,6 +1780,9 @@ impl Game {
             mining: mining::MiningState::default(),
             pickaxe_mining: Default::default(),
             mining_face: None,
+            vitals: Default::default(),
+            fall: Default::default(),
+            last_sprint_cost: None,
             next_teleport_id: 0,
             view: ChunkView::new(morecore_types::ChunkPos::from_block_coords(pos[0], pos[2]), 2),
             viewers: Default::default(),
@@ -2110,7 +2146,11 @@ impl Game {
             p.inventory.close_plain_cursor();
             p.rejected_inventory_action = None;
         }
+        p.fall.reset();
         join::send_dimension_change(&target.info, &mut p);
+        if self.config.experimental_vitals {
+            p.send_vitals();
+        }
         let region = target.add_player(p);
         self.index.insert(id, (dimension, region));
         self.resolve_regions();

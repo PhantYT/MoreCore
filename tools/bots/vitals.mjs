@@ -1,0 +1,246 @@
+// Exercise opt-in survival vitals with real protocol clients on private loopback fixtures.
+// Run: MC_VITALS_BINARY=/path/to/morecore node tools/bots/vitals.mjs
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import mineflayer from 'mineflayer'
+import { Vec3 } from 'vec3'
+import { versions } from './local-client.mjs'
+
+const root = await mkdtemp(join(tmpdir(), 'mc-local-vitals-'))
+const binary = process.env.MC_VITALS_BINARY
+  ? resolve(process.env.MC_VITALS_BINARY)
+  : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const servers = []
+const clients = new Set()
+const profiles = versions.map((version, index) => ({ version, index, name: `Vitals${index}`, level: 3 }))
+function uuid (name) {
+  const b = createHash('md5').update(`OfflinePlayer:${name}`).digest()
+  b[6] = (b[6] & 15) | 48
+  b[8] = (b[8] & 63) | 128
+  const h = b.toString('hex')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
+async function until (ready, message, fail = () => undefined, timeout = 15_000) {
+  const end = performance.now() + timeout
+  for (;;) {
+    const error = fail()
+    if (error) throw error
+    if (await ready()) return
+    if (performance.now() > end) throw new Error(message)
+    await sleep(20)
+  }
+}
+
+async function launch (label, experimental) {
+  const cwd = join(root, label)
+  await mkdir(cwd)
+  await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
+  await writeFile(join(cwd, 'server.properties'), [
+    'online-mode=false', 'server-ip=127.0.0.1', 'server-port=0', 'view-distance=2',
+    'gamemode=survival', 'spawn-protection=0', ''
+  ].join('\n'))
+  await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
+    name, uuid: uuid(name), level, bypassesPlayerLimit: false
+  }))))
+  if (experimental) {
+    await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-vitals = true\n')
+  }
+  const proc = spawn(binary, [], {
+    cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
+  })
+  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined }
+  servers.push(server)
+  server.closed = new Promise(resolve => {
+    proc.once('close', (code, signal) => {
+      server.done = true
+      resolve({ code, signal })
+    })
+  })
+  proc.once('error', error => { server.error = error })
+  proc.stdin.on('error', error => { server.error ??= error })
+  for (const stream of [proc.stdout, proc.stderr]) {
+    createInterface({ input: stream }).on('line', line => {
+      server.lines.push(line)
+      if (server.lines.length > 100) server.lines.shift()
+      const port = line.match(/127\.0\.0\.1:(\d+)/)
+      if (/server on|Listening on/i.test(line) && port) server.port = Number(port[1])
+      if (line.includes('Done (')) server.ready = true
+    })
+  }
+  await until(() => server.port && server.ready, `${label}: fixture did not bind`, () => problem(server))
+  return server
+}
+
+async function stop (server, graceful) {
+  if (!server.done && !server.error) {
+    if (graceful) server.proc.stdin.end('stop\n')
+    else server.proc.kill()
+  }
+  const timer = setTimeout(() => server.proc.kill('SIGKILL'), 10_000)
+  try {
+    const result = await server.closed
+    if (graceful) assert.deepEqual(result, { code: 0, signal: null })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function problem (server, state) {
+  return state?.error ?? server.error ?? (server.done ? new Error('Vitals fixture unexpectedly stopped') : undefined)
+}
+
+function enter (server, profile) {
+  const { name, version } = profile
+  const state = { name, version, legacy: version === '1.16.5', positions: 0, health: [], messages: [], fence: 0 }
+  const bot = state.bot = mineflayer.createBot({
+    host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
+    logErrors: false, hideErrors: true, physicsEnabled: false
+  })
+  clients.add(bot)
+  bot.once('end', reason => {
+    clients.delete(bot)
+    state.error ??= new Error(`${name} ${reason ?? 'disconnected'}`)
+  })
+  bot.on('error', error => { state.error = error })
+  bot.on('kicked', reason => { state.error = new Error(`Kicked ${name}: ${JSON.stringify(reason)}`) })
+  bot._client.on('position', p => {
+    state.positions++
+    state.position = [p.x, p.y, p.z]
+  })
+  bot._client.on('update_health', p => state.health.push([p.health, p.food, p.foodSaturation]))
+  bot.on('messagestr', text => state.messages.push(text))
+  return state
+}
+
+function positionPacket (state, at, onGround) {
+  const [x, y, z] = at
+  state.bot.entity.position.set(x, y, z)
+  state.bot.entity.onGround = onGround
+  const flags = state.legacy ? { onGround } : { flags: { onGround, hasHorizontalCollision: false } }
+  state.bot._client.write('position', { x, y, z, ...flags })
+}
+
+async function check (server, state, index, enabled) {
+  const x = 5.5 + index * 160
+  const z = 5.5
+  const fail = () => problem(server, state)
+  const wait = (ready, message) => until(ready, state.version + ': ' + message, fail)
+  await wait(() => state.bot.entity && state.positions, 'initial spawn not observed')
+  const same = (a, b) => a?.length === b.length && b.every((value, i) => value === a[i])
+  const sendFence = async () => {
+    const marker = `mcvitals_${state.name}_${++state.fence}`
+    state.bot.chat('/me ' + marker)
+    await wait(() => state.messages.some(p => p.includes(marker)), 'server did not process follow-up command')
+    await sleep(120)
+  }
+  const tele = async y => {
+    const previous = state.positions
+    const to = [x, y, z]
+    state.bot.chat('/tp ' + to.join(' '))
+    await wait(() => state.positions > previous && same(state.position, to), 'fixture teleport not observed')
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), 3, Math.floor(z)))?.name === 'grass_block',
+      'flat grass terrain not loaded')
+    await sendFence()
+  }
+  const trip = async points => {
+    for (const [height, onGround] of points) {
+      positionPacket(state, [x, height, z], onGround)
+      await sleep(65)
+    }
+    await sendFence()
+  }
+  const fall = async () => {
+    await tele(12)
+    await trip([[12, false], [11, false], [9, false], [7, false], [5, false], [4, true]])
+  }
+  const expectUnchanged = (mark, label) => assert.deepEqual(state.health.slice(mark), [], label)
+  const expectLast = async (value, label, mark) => {
+    await wait(() => state.health.slice(mark).some(p => same(p, value)), label)
+    assert.deepEqual(state.health.slice(mark), [value], label)
+  }
+  const command = async (text, value, label) => {
+    const mark = state.health.length
+    state.bot.chat('/morecore test-vitals ' + text)
+    await sendFence()
+    if (value) await expectLast(value, label, mark)
+    else expectUnchanged(mark, label)
+  }
+  const mode = async name => {
+    state.bot.chat('/gamemode ' + name)
+    await wait(() => state.bot.game.gameMode === name, 'gamemode change not observed: ' + name)
+    await sendFence()
+  }
+
+  if (!enabled) {
+    const mark = state.health.length
+    await fall()
+    expectUnchanged(mark, 'fall damage must stay disabled by default')
+    await command('damage 8', null, 'operator fixture must stay disabled by default')
+    console.log(`PASS ${state.version}: no experimental fall/command updates without opt-in.`)
+    return
+  }
+
+  await wait(() => state.health.some(p => same(p, [20, 20, 5])), 'initial vitals snapshot not observed')
+  await mode('creative')
+  const creative = state.health.length
+  await fall()
+  expectUnchanged(creative, 'creative fall should not damage')
+  await command('damage 8', null, 'operator fixture must not change creative vitals')
+  await mode('survival')
+  await tele(12)
+  const unsupportedLanding = state.health.length
+  await trip([[12, false], [10, false], [8, false], [6, true]])
+  expectUnchanged(unsupportedLanding, 'airborne position cannot claim a supported landing')
+
+  const mark = state.health.length
+  await fall()
+  await expectLast([15, 20, 5], 'one eight-block landing should deal five damage', mark)
+  await trip([[4, true], [4, true], [4, true]])
+  await expectLast([15, 20, 5], 'repeated landing flags must not repeat damage', mark)
+
+  await command('heal 2', [17, 20, 5], 'heals exactly two points')
+  await command('heal 21', null, 'oversize fixture amount must be refused')
+  await command('heal 20', [20, 20, 5], 'healing is capped at twenty')
+  await command('exhaust 20', [20, 20, 0], 'exhaustion drains saturation before food')
+  await command('exhaust 4', [20, 19, 0], 'later exhaustion drains one food')
+  const sprint = actionId => state.bot._client.write('entity_action', {
+    entityId: state.bot.entity.id, actionId, jumpBoost: 0
+  })
+  const beforeSprint = state.health.length
+  sprint('start_sprinting')
+  for (let move = 0; move < 22; move++) {
+    // At 20 TPS, these samples occupy separate ticks. Start/stop use symbolic
+    // action IDs because the numeric wire mapping changes in 1.21.11.
+    positionPacket(state, [x + (move % 2 === 0 ? 2 : 0), 4, z], true)
+    await sleep(65)
+  }
+  sprint('stop_sprinting')
+  await sendFence()
+  await expectLast([20, 18, 0], 'supported sprint consumes exactly one more food point', beforeSprint)
+  await command('damage 20', [1, 18, 0], 'experimental damage is nonlethal')
+  await command('damage 4', null, 'additional damage at the floor must be quiet')
+  console.log(`PASS ${state.version}: exact fall damage, creative immunity, unsupported/repeated landing ignored, capped healing, saturation-first exhaustion (including sprint) and nonlethal operator damage.`)
+}
+
+try {
+  for (const enabled of [false, true]) {
+    const server = await launch(enabled ? 'opt-in' : 'default-off', enabled)
+    await Promise.all(profiles.map((profile, index) => check(server, enter(server, profile), index, enabled)))
+    await stop(server, true)
+  }
+} catch (error) {
+  for (const server of servers) console.error(server.lines.slice(-18).join('\n'))
+  throw error
+} finally {
+  for (const bot of clients) if (!bot._client.ended) bot.quit()
+  await Promise.all(servers.filter(server => !server.done).map(server => stop(server, false)))
+  await rm(root, { recursive: true, force: true })
+}

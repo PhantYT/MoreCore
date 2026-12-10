@@ -5,8 +5,8 @@ use morecore_data::packets::PlayS2C;
 use morecore_protocol::packets::play::{
     ChangeDifficulty, EntityEvent, GameEvent, InitializeWorldBorder, JoinGame, PlayCustomPayload,
     PlayerAbilities, RawPlay, Respawn, ServerData, SetCenterChunk, SetContainerContent,
-    SetDefaultSpawnPosition, SetEntityData, SetExperience, SetHealth, SetHeldItem, SyncPlayerPosition,
-    UpdateTime, game_event,
+    SetDefaultSpawnPosition, SetEntityData, SetExperience, SetHeldItem, SyncPlayerPosition, UpdateTime,
+    game_event,
 };
 use morecore_types::{Dimension, ProtocolVersion};
 
@@ -134,11 +134,7 @@ pub(super) fn send_join(g: &Game, dimension: Dimension, p: &mut Player) {
         entity_id: p.entity_id,
         entries: p.metadata(v),
     });
-    p.conn.send(&SetHealth {
-        health: 20.0,
-        food: 20,
-        saturation: 5.0,
-    });
+    p.send_vitals();
     p.conn.send(&SetExperience {
         progress: 0.0,
         level: 0,

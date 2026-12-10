@@ -63,6 +63,9 @@ pub struct Player {
     pub(super) mining: super::mining::MiningState,
     pub(super) pickaxe_mining: super::mining::PickaxeMiningState,
     pub(super) mining_face: Option<Direction>,
+    pub(super) vitals: super::vitals::Vitals,
+    pub(super) fall: super::fall::FallTracker,
+    pub(super) last_sprint_cost: Option<u64>,
 
     pub view: ChunkView,
     /// Players that currently see this player.
@@ -88,6 +91,16 @@ pub struct Player {
 }
 
 impl Player {
+    pub(super) fn send_vitals(&mut self) {
+        use morecore_protocol::packets::play::SetHealth;
+        let stats = self.vitals.snapshot();
+        self.conn.send(&SetHealth {
+            health: stats.health,
+            food: stats.food,
+            saturation: stats.saturation,
+        });
+    }
+
     pub(super) fn cancel_mining(&mut self) {
         self.mining.cancel();
         self.pickaxe_mining.cancel();

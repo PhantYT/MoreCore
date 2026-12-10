@@ -220,6 +220,11 @@ pub fn tree_for(level: u8) -> CommandTree {
                 "morecore" => {
                     let root = t.literal(0, name, false);
                     t.literal(root, "storage", true);
+                    let vital = t.literal(root, "test-vitals", false);
+                    for name in ["damage", "heal", "exhaust"] {
+                        let action = t.literal(vital, name, false);
+                        t.argument(action, "amount", word, true);
+                    }
                     let pickaxe = t.literal(root, "test-pickaxe", false);
                     t.server_argument(pickaxe, "pickaxe", word, true);
                     let fixture = t.literal(root, "test-item", false);
@@ -728,6 +733,33 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
                 Err(message) => error(g, src, Text::literal(message)),
             }
         }
+        "morecore" if args.first() == Some(&"test-vitals") => {
+            let Source::Player(player) = src else {
+                error(
+                    g,
+                    src,
+                    Text::literal("The vitals fixture requires an in-game operator."),
+                );
+                return;
+            };
+            let ["test-vitals", kind, value] = args.as_slice() else {
+                error(
+                    g,
+                    src,
+                    Text::literal("Usage: /morecore test-vitals <damage|heal|exhaust> <amount>"),
+                );
+                return;
+            };
+            let Ok(value) = value.parse::<f32>() else {
+                error(g, src, Text::literal("Invalid vitals amount."));
+                return;
+            };
+            match g.change_test_vitals(player, kind, value) {
+                Ok(true) => reply(g, src, Text::literal("Vitals changed.")),
+                Ok(false) => reply(g, src, Text::literal("No visible vitals change.")),
+                Err(message) => error(g, src, Text::literal(message)),
+            }
+        }
         "morecore" if args.first() == Some(&"test-pickaxe") => {
             let Source::Player(player) = src else {
                 error(
@@ -894,6 +926,7 @@ fn set_game_mode(g: &mut Game, t: PlayerId, mode: GameMode) {
         return;
     }
     p.cancel_mining();
+    p.fall.reset();
     p.game_mode = mode;
     p.conn.send(&GameEvent {
         event: game_event::CHANGE_GAME_MODE,

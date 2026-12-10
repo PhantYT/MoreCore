@@ -585,6 +585,7 @@ impl Region {
             p.yaw = yaw;
             p.pitch = pitch;
         }
+        let was_on_ground = p.on_ground;
         p.on_ground = m.on_ground;
         if !m.on_ground {
             p.cancel_mining();
@@ -614,10 +615,74 @@ impl Region {
             p.last_activity = Instant::now();
             p.cancel_mining();
         }
-        p.visibility_moved |= (new[0], new[2]) != (p.pos[0], p.pos[2]);
+        let previous = p.pos;
+        p.visibility_moved |= (new[0], new[2]) != (previous[0], previous[2]);
         p.pos = new;
-        if p.chunk() != old_chunk {
+        if ctx.config.experimental_vitals && (new != previous || was_on_ground != m.on_ground) {
+            self.observe_vitals(ctx, i, previous, new, m.on_ground);
+        }
+        if self.players[i].chunk() != old_chunk {
             self.update_view(ctx, i);
+        }
+    }
+
+    fn observe_vitals(
+        &mut self,
+        ctx: &Shared<'_>,
+        i: usize,
+        previous: [f64; 3],
+        next: [f64; 3],
+        on_ground: bool,
+    ) {
+        use super::fall::FallSurface;
+        use morecore_types::{Direction, GameMode};
+
+        let p = &mut self.players[i];
+        if !matches!(p.game_mode, GameMode::Survival | GameMode::Adventure) {
+            p.fall.reset();
+            return;
+        }
+        let [x, y, z] = next;
+        let feet = BlockPos::new(x.floor() as i32, y.floor() as i32, z.floor() as i32);
+        let chunk = feet.chunk();
+        let air = |pos| self.chunks.block(pos).is_some_and(BlockState::is_air);
+        let loaded = self.sections.owns(SectionPos::of(chunk))
+            && p.view.sent.contains(&chunk)
+            && air(feet)
+            && air(feet.relative(Direction::Up));
+        let support = loaded
+            && (y - y.round()).abs() < 0.001
+            && self
+                .chunks
+                .block(feet.relative(Direction::Down))
+                .is_some_and(|floor| {
+                    let info = morecore_world::state::StateInfo::of(floor.0);
+                    info.blocks_motion() && info.light_filter() == 15 && !info.has_fluid()
+                });
+        let straight = previous[0].floor() == x.floor() && previous[2].floor() == z.floor();
+        let clear_column = straight && loaded && {
+            let from = previous[1].floor() as i32;
+            let (low, high) = (feet.y.min(from), feet.y.max(from));
+            (low..=high).all(|fy| air(BlockPos::new(feet.x, fy, feet.z)))
+        };
+        let surface = if !clear_column {
+            FallSurface::Unknown
+        } else if on_ground && support {
+            FallSurface::Landed
+        } else if !on_ground {
+            FallSurface::Air
+        } else {
+            FallSurface::Unknown
+        };
+        let damage = p.fall.observe(previous[1], y, surface, ctx.tick);
+        let mut changed = damage.is_some_and(|amount| p.vitals.hurt_nonlethal(amount));
+        let distance = (x - previous[0]).hypot(z - previous[2]);
+        if p.sprinting && on_ground && support && distance > 0.001 && p.last_sprint_cost != Some(ctx.tick) {
+            p.last_sprint_cost = Some(ctx.tick);
+            changed |= p.vitals.exhaust((distance as f32 * 0.1).min(0.2));
+        }
+        if changed {
+            p.send_vitals();
         }
     }
 
@@ -644,6 +709,7 @@ impl Region {
         let id = p.next_teleport_id;
         p.awaiting_teleport = Some((id, ctx.tick));
         p.cancel_mining();
+        p.fall.reset();
         p.pos = pos;
         p.yaw = yaw;
         p.pitch = pitch;
