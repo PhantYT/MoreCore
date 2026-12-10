@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves, summarizePair, summarizeSpreadWaves, createDriverDelay } from './load-report.mjs'
+import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves, summarizePair, summarizeSpreadWaves, createDriverDelay, createDriverStalls } from './load-report.mjs'
 
 test('waves are bounded and preserve exact order, groups and the final remainder', () => {
   assert.equal(spreadWaveSize(), 0)
@@ -188,4 +188,61 @@ test('paired driver readouts require comparable resolution and valid explicit sa
   assert.throws(() => summarizePair(regions, single), /paired workload/)
   single.redistribution.driverDelay.timerIntervalMs = { p50: 10, p95: 20, max: 30 }
   assert.doesNotThrow(() => summarizePair(regions, single))
+})
+
+test('timer gap windows use the driver clock, including an overdue timer clipped at phase end', () => {
+  let now = 0, callback
+  const cancels = []
+  assert.equal(createDriverStalls(false, () => { throw new Error('disabled clock used') }), null)
+  const monitor = createDriverStalls(true, () => now, fn => { callback = fn; return 7 }, id => cancels.push(id))
+  monitor.start()
+  now = 25; callback()
+  now = 120; callback()
+  now = 135; callback()
+  now = 220
+  const report = monitor.finish()
+  assert.deepEqual(cancels, [7])
+  assert.deepEqual(report, { resolutionMs: 10, minimumLateMs: 50, wakes: 3, truncated: 0, windows: [
+    { start: 35, end: 120, endedByTimerWake: true },
+    { start: 145, end: 220, endedByTimerWake: false }
+  ] })
+  const waves = [[{ sentAt: 50, positionAt: 157, readyAt: 200 }, { sentAt: 0, positionAt: 20, readyAt: 195 }]]
+  const [wave] = summarizeSpreadWaves(waves, 0, report.windows)
+  assert.deepEqual(wave.lastReady.driverStallOverlap, {
+    commandToPosition: { windows: 2, observedLateMs: 82, clippedAtPhaseEnd: true },
+    positionToCenter: { windows: 1, observedLateMs: 43, clippedAtPhaseEnd: true }
+  })
+  assert.equal(summarizeSpreadWaves(waves, 0)[0].lastReady.driverStallOverlap, undefined)
+})
+
+test('timer gap report caps records and preserves dropped-window coverage', () => {
+  let now = 0, callback
+  const monitor = createDriverStalls(true, () => now, fn => { callback = fn }, () => {})
+  monitor.start()
+  for (let i = 0; i < 80; i++) {
+    now += 60
+    callback()
+  }
+  const { windows, wakes, truncated } = monitor.finish()
+  assert.equal(windows.length, 64)
+  assert.equal(wakes, 80)
+  assert.equal(truncated, 16)
+  assert(windows.every(w => w.end - w.start === 50 && w.endedByTimerWake))
+})
+
+test('paired window reports require matching instrumentation and nonoverlapping bounded windows', () => {
+  const regions = leg('regions')
+  const single = leg('single')
+  regions.redistribution.driverStalls = { resolutionMs: 10, minimumLateMs: 50, wakes: 2, truncated: 0, windows: [
+    { startOffsetMs: 10, endOffsetMs: 90, endedByTimerWake: true },
+    { startOffsetMs: 100, endOffsetMs: 180, endedByTimerWake: false }
+  ] }
+  assert.throws(() => summarizePair(regions, single), /paired workload/)
+  single.redistribution.driverStalls = structuredClone(regions.redistribution.driverStalls)
+  assert.doesNotThrow(() => summarizePair(regions, single))
+  single.redistribution.driverStalls.windows[1].startOffsetMs = 85
+  assert.throws(() => summarizePair(regions, single), /paired workload/)
+  single.redistribution.driverStalls.windows[1].startOffsetMs = 100
+  single.redistribution.driverStalls.truncated = 2
+  assert.throws(() => summarizePair(regions, single), /paired workload/)
 })

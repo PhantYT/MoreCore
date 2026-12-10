@@ -386,16 +386,17 @@ async function check (server, actor, viewer, enabled) {
   await place('red_sand', reshaped.offset(0, 1, 0), reshaped.offset(0, 2, 0))
   dig(reshaped.offset(0, 1, 0))
   await wait(() => participants.every(state => observed(state, 'flight', reshaped).length === 1), 'support-change fixture did not start')
-  await sleep(300)
-  const frozen = participants.map(state => {
+  const motionCount = state => {
     const [active] = observed(state, 'flight', reshaped)
     return fallingMotion(state, active.packet.entityId).length
-  })
-  await sleep(300)
-  for (const [i, state] of participants.entries()) {
-    const [active] = observed(state, 'flight', reshaped)
-    assert.equal(fallingMotion(state, active.packet.entityId).length, frozen[i],
-      'blocked flight still moving over slab')
+  }
+  // With the initial move in the spawn, the following five under-gravity
+  // steps approach the slab before the sixth would cross its cell boundary.
+  await wait(() => participants.every(state => motionCount(state) >= 5), 'flight did not reach blocked approach')
+  await fence()
+  await sleep(200)
+  for (const state of participants) {
+    assert.equal(motionCount(state), 5, 'blocked flight still moving over slab')
   }
   assert.ok(has(reshaped, 'stone_slab') && has(reshaped.offset(0, 1, 0), 'air') &&
     has(reshaped.offset(0, 2, 0), 'air'))
@@ -418,6 +419,38 @@ async function check (server, actor, viewer, enabled) {
   }
   console.log(`PASS ${actor.version}: active blocked flight resumes onto player-built full glass without a duplicate.`)
   console.log(`PASS ${actor.version}: actor and observer receive accurate falling motion and no stale motion while blocked.`)
+  // A true double slab has a full-cube collision; the half floor already
+  // used above remains an explicitly different, blocked case.
+  const stackedSlab = first.offset(0, 0, 3)
+  await place('stone_slab', stackedSlab.offset(0, -1, 0), stackedSlab)
+  provision('stone_slab')
+  use(stackedSlab)
+  const slabBlock = state => state.bot.blockAt(stackedSlab)
+  await wait(() => participants.every(state => slabBlock(state)?.getProperties()?.type === 'double'),
+    'second slab did not merge into the original block')
+  for (const state of participants) {
+    const slab = slabBlock(state)
+    assert.equal(String(slab.getProperties().waterlogged), 'false')
+    const registry = state.bot.registry
+    const shapes = registry.blockCollisionShapes
+    const localState = slab.stateId - registry.blocksByName.stone_slab.minStateId
+    assert.deepEqual(shapes.shapes[shapes.blocks.stone_slab[localState]], [[0, 0, 0, 1, 1, 1]])
+  }
+  await place('stone', stackedSlab, stackedSlab.offset(0, 1, 0))
+  await place('gravel', stackedSlab.offset(0, 1, 0), stackedSlab.offset(0, 2, 0))
+  dig(stackedSlab.offset(0, 1, 0))
+  await wait(() => has(stackedSlab.offset(0, 1, 0), 'gravel') && has(stackedSlab.offset(0, 2, 0), 'air'),
+    'dry double slab did not support landing')
+  for (const state of participants) {
+    const flights = observed(state, 'flight', stackedSlab)
+    assert.equal(flights.length, 1)
+    checkMotion(state, flights[0].packet, stackedSlab.y + 2)
+    assert.equal(logs.get(state).filter(e => e.event === 'remove' && e.packet.entityId === flights[0].packet.entityId).length, 1)
+    assert.equal(observed(state, 'item', stackedSlab).length, 0)
+    assert.equal(slabBlock(state).getProperties().type, 'double')
+  }
+  console.log(`PASS ${actor.version}: dry player-built double stone slab catches gravel; halves stay unsupported.`)
+
 
 
 

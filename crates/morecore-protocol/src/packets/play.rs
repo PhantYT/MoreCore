@@ -1399,6 +1399,54 @@ impl Clientbound for StopSound<'_> {
     }
 }
 
+/// A positional command sound at normal volume and pitch, with the vanilla variable-range holder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CommandSound<'a> {
+    pub category: SoundCategory,
+    pub sound: &'a Identifier,
+    pub pos: [f64; 3],
+    pub seed: i64,
+}
+
+impl Clientbound for CommandSound<'_> {
+    const NAME: &'static str = "sound_effect";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        if v == V1_16_5 {
+            PlayS2C::NamedSoundEffect.id(v)
+        } else {
+            PlayS2C::SoundEffect.id(v)
+        }
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        let coords = self.pos.map(|component| component * 8.0);
+        if !coords
+            .iter()
+            .all(|coordinate| (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(coordinate))
+        {
+            return Err(EncodeError::Unrepresentable("command sound coordinate", v.name()));
+        }
+        if v != V1_16_5 {
+            out.write_varint(0); // inline holder
+        }
+        out.write_string_checked(self.sound.as_str(), MAX_STRING)?;
+        if v != V1_16_5 {
+            out.write_bool(false); // variable audible range
+        }
+        out.write_varint(self.category as i32);
+        for coord in coords {
+            out.write_i32(coord as i32);
+        }
+        out.write_f32(1.0); // volume
+        out.write_f32(1.0); // pitch
+        if v != V1_16_5 {
+            out.write_i64(self.seed);
+        }
+        Ok(())
+    }
+}
+
 /// A named sound in the blocks category, centered on a block coordinate.
 /// Modern inline holders avoid relying on registry ID remapping; legacy clients
 /// receive the equivalent named sound effect without a seed.

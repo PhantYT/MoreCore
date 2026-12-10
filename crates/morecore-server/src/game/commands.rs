@@ -82,6 +82,11 @@ const COMMANDS: &[Command] = &[
         usage: "/title <player|@a|@s> <title|subtitle|actionbar|clear|reset|times> ...",
     },
     Command {
+        names: &["playsound"],
+        level: 2,
+        usage: "/playsound <sound> <source> <player|@a|@s>",
+    },
+    Command {
         names: &["stopsound"],
         level: 2,
         usage: "/stopsound <player|@a|@s> [source [sound] | * <sound>]",
@@ -191,6 +196,14 @@ pub fn tree_for(level: u8) -> CommandTree {
                 "me" | "say" => {
                     let n = t.literal(0, name, false);
                     t.argument(n, "message", greedy, true);
+                }
+                "playsound" => {
+                    let root = t.literal(0, name, false);
+                    let sound = t.server_argument(root, "sound", Parser::ResourceLocation, false);
+                    for (category, _) in SOUND_CATEGORIES {
+                        let source = t.literal(sound, category, false);
+                        t.server_argument(source, "targets", word, true);
+                    }
                 }
                 "stopsound" => {
                     let root = t.literal(0, name, false);
@@ -434,6 +447,19 @@ fn options<'a>(
             return player_names().into_iter().map(str::to_owned).collect();
         }
         ("title", [_]) => &["title", "subtitle", "actionbar", "clear", "reset", "times"],
+        ("playsound", [_]) => {
+            return SOUND_CATEGORIES
+                .iter()
+                .map(|(name, _)| (*name).to_owned())
+                .collect();
+        }
+        ("playsound", [_, source]) if sound_category(source).is_some() => {
+            return player_names()
+                .into_iter()
+                .chain(["@a", "@s"])
+                .map(str::to_owned)
+                .collect();
+        }
         ("stopsound", [_]) => {
             return SOUND_CATEGORIES
                 .iter()
@@ -791,8 +817,92 @@ const SOUND_CATEGORIES: [(&str, SoundCategory); 10] = [
     ("voice", SoundCategory::Voice),
 ];
 
+fn sound_category(name: &str) -> Option<SoundCategory> {
+    SOUND_CATEGORIES.iter().find(|(n, _)| *n == name).map(|(_, c)| *c)
+}
+
+fn common_command_sound(value: &str) -> Option<morecore_types::Identifier> {
+    if value.len() > 256 {
+        return None;
+    }
+    let id = morecore_types::Identifier::parse(value).ok()?;
+    (id.is_vanilla()
+        && !id.path().is_empty()
+        && morecore_types::ProtocolVersion::ALL
+            .into_iter()
+            .all(|version| morecore_data::registry::id(version, "sound_event", id.as_str()).is_some()))
+    .then_some(id)
+}
+
+fn in_sound_range(source: [f64; 3], listener: [f64; 3]) -> bool {
+    source
+        .into_iter()
+        .zip(listener)
+        .map(|(a, b)| (a - b).powi(2))
+        .sum::<f64>()
+        <= 16.0 * 16.0
+}
+
+fn play_sound_command(g: &mut Game, src: Source, sound: &str, category: &str, target: &str) {
+    use morecore_protocol::packets::play::CommandSound;
+    let (Some(sound), Some(category)) = (common_command_sound(sound), sound_category(category)) else {
+        error(
+            g,
+            src,
+            Text::literal("Expected a sound and source shared by all supported Minecraft versions."),
+        );
+        return;
+    };
+    let (dimension, pos) = match src {
+        Source::Player(id) => (g.dimension_of(id), g.player(id).pos),
+        Source::Console => {
+            let dimension = Dimension::Overworld;
+            let spawn = g.world_for(dimension).spawn;
+            (
+                dimension,
+                [
+                    f64::from(spawn.x) + 0.5,
+                    f64::from(spawn.y),
+                    f64::from(spawn.z) + 0.5,
+                ],
+            )
+        }
+    };
+    let single = match (target, src) {
+        ("@a", _) => None,
+        ("@s", Source::Player(id)) => Some(id),
+        (name, _) if !name.starts_with('@') => g.find_player(name),
+        _ => None,
+    };
+    if target != "@a" && single.is_none() {
+        error(g, src, tr("argument.entity.notfound.player", Vec::new()));
+        return;
+    }
+    let recipients: Vec<_> = g
+        .players()
+        .filter(|player| {
+            single.is_none_or(|id| id == player.id)
+                && dimension == g.dimension_of(player.id)
+                && in_sound_range(pos, player.pos)
+        })
+        .map(|player| player.id)
+        .collect();
+    if recipients.is_empty() {
+        error(g, src, tr("commands.playsound.failed", Vec::new()));
+        return;
+    }
+    let packet = CommandSound {
+        category,
+        sound: &sound,
+        pos,
+        seed: g.tick.rotate_left(21) as i64,
+    };
+    for id in recipients {
+        g.player_mut(id).conn.send(&packet);
+    }
+}
+
 fn parse_stop_sound(args: &[&str]) -> Option<(Option<SoundCategory>, Option<morecore_types::Identifier>)> {
-    let source = |name: &str| SOUND_CATEGORIES.iter().find(|(n, _)| *n == name).map(|(_, c)| *c);
     let sound = |id: &str| {
         if id.len() > 256 {
             return None;
@@ -804,8 +914,8 @@ fn parse_stop_sound(args: &[&str]) -> Option<(Option<SoundCategory>, Option<more
     Some(match args {
         [] => (None, None),
         ["*", id] => (None, Some(sound(id)?)),
-        [name] => (Some(source(name)?), None),
-        [name, id] => (Some(source(name)?), Some(sound(id)?)),
+        [name] => (Some(sound_category(name)?), None),
+        [name, id] => (Some(sound_category(name)?), Some(sound(id)?)),
         _ => return None,
     })
 }
@@ -1029,6 +1139,7 @@ pub(super) fn run_measured(
                 error(g, src, tr("argument.entity.notfound.player", Vec::new()));
             }
         }
+        "playsound" if args.len() == 3 => play_sound_command(g, src, args[0], args[1], args[2]),
         "stopsound" if !args.is_empty() => {
             let Some((category, sound)) = parse_stop_sound(&args[1..]) else {
                 error(
@@ -1655,6 +1766,17 @@ mod tests {
             });
             assert_eq!(candidates, if level >= 2 { vec!["get"] } else { Vec::new() });
         }
+    }
+
+    #[test]
+    fn playsound_accepts_common_registry_names_and_checks_closed_radius() {
+        assert!(common_command_sound("block.note_block.harp").is_some());
+        assert!(common_command_sound("minecraft:block.note_block.harp").is_some());
+        assert!(common_command_sound("mod:block.note_block.harp").is_none());
+        assert!(common_command_sound("missing.synth.sound").is_none());
+        assert!(in_sound_range([0.0; 3], [16.0, 0.0, 0.0]));
+        assert!(!in_sound_range([0.0; 3], [0.0, 16.01, 0.0]));
+        assert!(!in_sound_range([0.0; 3], [12.0, 12.0, 0.0]));
     }
 
     #[test]

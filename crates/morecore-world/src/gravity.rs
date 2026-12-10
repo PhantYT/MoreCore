@@ -79,8 +79,13 @@ const FALL_DRAG: f64 = 0.98;
 const FALL_HEIGHT: f64 = 0.98_f32 as f64;
 
 fn exact_full_support(state: BlockState) -> bool {
+    // A verified dry double stone slab is a full cube. Half slabs and
+    // explicitly waterlogged states remain outside the landing contract.
+    if state.block().name == "stone_slab" {
+        return state.get("type") == Some("double") && state.get("waterlogged") == Some("false");
+    }
     // Collision metadata is only a non-empty shape indication. Scope the
-    // planner to proven full cubes, not slabs, fences, or other partials.
+    // remaining planner cases to proven full cubes, not partial shapes.
     matches!(
         state.block().name,
         "stone"
@@ -399,6 +404,36 @@ mod tests {
                         if target == BlockPos::new(-3, 8, 4) && state == block("red_sand")
                 ),
                 "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_dry_double_stone_slabs_stop_a_flight_as_full_support() {
+        let flight = GravityFlight {
+            feet: 8.3,
+            velocity_y: -1.5,
+            ..flight(10)
+        };
+        let terrain = |floor| move |pos: BlockPos| Some(if pos.y == 7 { floor } else { BlockState::AIR });
+        let slab = block("stone_slab");
+        let double = slab
+            .with("type", "double")
+            .unwrap()
+            .with("waterlogged", "false")
+            .unwrap();
+        assert!(matches!(
+            flight.step(0, 100, terrain(double), |_| true),
+            GravityStep::Land { target, .. } if target == BlockPos::new(-3, 8, 4)
+        ));
+        for support in [
+            slab.with("type", "top").unwrap(),
+            slab.with("type", "bottom").unwrap(),
+            double.with("waterlogged", "true").unwrap(),
+        ] {
+            assert_eq!(
+                flight.step(0, 100, terrain(support), |_| true),
+                GravityStep::Deferred
             );
         }
     }

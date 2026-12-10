@@ -106,6 +106,12 @@ try {
           c.title.push([meta.name, data])
         }
       })
+      c.playsound = []
+      c.client.on('packet', (data, meta) => {
+        if (['sound_effect', 'named_sound_effect'].includes(meta.name) && JSON.stringify(data).includes('block.note_block.harp')) {
+          c.playsound.push(data)
+        }
+      })
       c.stopsound = []
       c.client.on('stop_sound', data => { c.stopsound.push(data) })
       c.actionbars = []
@@ -163,6 +169,23 @@ try {
     await complete(guest, '/tellraw ', 9, 0, [])
     await complete(admin, '/tellraw @', 9, 1, ['@a', '@s'])
     await complete(admin, '/tellraw Gu', 9, 2, ['Guest0', 'Guest1', 'Guest2'])
+    assert.match(JSON.stringify(admin.tree), /"playsound"/)
+    assert.doesNotMatch(JSON.stringify(guest.tree), /"playsound"/)
+    await complete(admin, '/playsound block.note_block.harp music @', 39, 1, ['@a', '@s'])
+    const prePlays = new Map(clients.map(c => [c, c.playsound.length]))
+    admin.client.chat(`/playsound minecraft:block.note_block.harp music ${guest.username}`)
+    await until(() => guest.playsound.length === prePlays.get(guest) + 1, 'PlaySound native targeted packet missing')
+    const audio = guest.playsound.at(-1)
+    assert.equal(audio.soundCategory, version === '1.16.5' ? 1 : 'music')
+    assert.deepEqual([audio.volume, audio.pitch], [1, 1])
+    await expectCommand(guest, '/playsound block.note_block.harp music @a', /command.unknown.command/)
+    await expectCommand(admin, '/playsound missing.synth.sound music @a', /Expected a sound/)
+    await expectCommand(admin, '/tp 32 ~ ~', /commands.teleport.success.location.single/)
+    await until(() => admin.x === 32, 'PlaySound source did not teleport away')
+    await expectCommand(admin, `/playsound block.note_block.harp music ${guest.username}`, /commands.playsound.failed/)
+    await expectCommand(admin, `/tp ${guest.username}`, /commands.teleport.success.entity.single/)
+    assert.equal(guest.playsound.length, prePlays.get(guest) + 1)
+    assert.ok(clients.filter(c => c !== guest).every(c => c.playsound.length === prePlays.get(c)))
     assert.match(JSON.stringify(admin.tree), /"stopsound"/)
     assert.doesNotMatch(JSON.stringify(guest.tree), /"stopsound"/)
     await complete(guest, '/stopsound @', 11, 1, [])
@@ -297,6 +320,7 @@ try {
     await complete(admin, '/worldborder g', 13, 1, [])
     await complete(admin, '/help se', 6, 2, [])
     await expectCommand(admin, '/help seed', /commands.help.failed/)
+    await complete(admin, '/playsound block.note_block.harp music @', 39, 1, [])
     await complete(admin, '/stopsound @', 11, 1, [])
     await complete(admin, '/title @', 7, 1, [])
     await complete(admin, '/tellraw @', 9, 1, [])

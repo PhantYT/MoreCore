@@ -36,6 +36,7 @@ pub enum Parser {
     Vec3,
     /// Chat text with selectors.
     Message,
+    ResourceLocation,
 }
 
 impl Parser {
@@ -49,6 +50,7 @@ impl Parser {
             Self::BlockPos => "minecraft:block_pos",
             Self::Vec3 => "minecraft:vec3",
             Self::Message => "minecraft:message",
+            Self::ResourceLocation => "minecraft:resource_location",
         }
     }
 
@@ -79,7 +81,12 @@ impl Parser {
             Self::Entity { single, players_only } => {
                 out.write_u8(u8::from(single) | (u8::from(players_only) << 1));
             }
-            Self::Bool | Self::GameProfile | Self::BlockPos | Self::Vec3 | Self::Message => {}
+            Self::Bool
+            | Self::GameProfile
+            | Self::BlockPos
+            | Self::Vec3
+            | Self::Message
+            | Self::ResourceLocation => {}
         }
         Ok(())
     }

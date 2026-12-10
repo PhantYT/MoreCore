@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { openClient, versions } from './local-client.mjs'
-import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves, summarizeSpreadWaves, parseSelfTeleportTiming, createDriverDelay } from './load-report.mjs'
+import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves, summarizeSpreadWaves, parseSelfTeleportTiming, createDriverDelay, createDriverStalls } from './load-report.mjs'
 
 const count = Number(process.env.MC_BENCH_PLAYERS ?? 500)
 const hold = Number(process.env.MC_BENCH_HOLD_SECONDS ?? 65)
@@ -162,7 +162,8 @@ try {
       c.client.on('map_chunk', observe)
     }
     const driverMonitor = createDriverDelay(process.env.MC_BENCH_DRIVER_DELAY === '1')
-    let driverDelay
+    const driverStallMonitor = createDriverStalls(process.env.MC_BENCH_DRIVER_STALLS === '1')
+    let driverDelay, driverStalls
     const spreadStart = performance.now()
     const waves = spreadWaves(probes, waveSize)
     const atDestination = (c, i) => c.x === destinationX(i) && c.centerChunkReady
@@ -172,6 +173,7 @@ try {
     const spreadDeadline = spreadStart + (waves.length > 1 ? 180_000 : 45_000)
     try {
       driverMonitor?.start()
+      driverStallMonitor?.start()
       dispatchedMs = await dispatchSpreadWaves(waves, probe => {
         probe.sentAt = performance.now()
         probe.c.client.chat(`/tp ${probe.x} 4 0.5`)
@@ -182,6 +184,7 @@ try {
       console.error(clients.filter((c, i) => !atDestination(c, i)).slice(0, 8).map(c => [c.username, c.x, c.chunks, c.centerChunkReady, c.error]))
       throw e
     } finally {
+      driverStalls = driverStallMonitor?.finish()
       driverDelay = driverMonitor?.finish()
       for (const { c, observe } of probes) {
         c.client.off('position', observe)
@@ -192,9 +195,17 @@ try {
     redistribution = await samplePhase('redistribution', elapsedSec, {
       movedClients: probes.length,
       ...(driverDelay ? { driverDelay } : {}),
+      ...(driverStalls ? { driverStalls: {
+        ...driverStalls,
+        windows: driverStalls.windows.map(w => ({
+          startOffsetMs: Math.round((w.start - spreadStart) * 100) / 100,
+          endOffsetMs: Math.round((w.end - spreadStart) * 100) / 100,
+          endedByTimerWake: w.endedByTimerWake
+        }))
+      } } : {}),
       dispatchMs: Math.round(dispatchedMs * 100) / 100,
       waveSizes: waves.map(wave => wave.length),
-      ...(waveSize > 0 ? { waveDiagnostics: summarizeSpreadWaves(waves, spreadStart) } : {}),
+      ...(waveSize > 0 ? { waveDiagnostics: summarizeSpreadWaves(waves, spreadStart, driverStalls?.windows) } : {}),
       destinationGroupCounts: destinationGroupCounts(count),
       commandToPositionMs: latencyMs(probes.map(p => p.positionAt - p.sentAt)),
       positionToCenterChunkMs: latencyMs(probes.map(p => p.readyAt - p.positionAt)),

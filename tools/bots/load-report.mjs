@@ -1,6 +1,64 @@
 // Scheduling and reporting helpers for the bounded loopback load fixture.
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 
+const RESOLUTION_MS = 10
+const MIN_LATE_MS = 50
+const RECORD_LIMIT = 64
+
+// Records observed intervals when a measurement timer failed to wake on time;
+// does NOT identify a CPU task, blocked socket, or individual delayed response.
+export function createDriverStalls (enabled, clock = () => performance.now(), schedule = setTimeout, cancel = clearTimeout) {
+  if (!enabled) return null
+  let next
+  let deadline
+  let stopped = true
+  const windows = []
+  let wakes = 0
+  let truncated = 0
+  const classify = (now, endedByTimerWake) => {
+    if (now - deadline < MIN_LATE_MS) return
+    if (windows.length < RECORD_LIMIT) windows.push({ start: deadline, end: now, endedByTimerWake })
+    else truncated++
+  }
+  const callback = () => {
+    if (stopped) return
+    const now = clock()
+    wakes++
+    classify(now, true)
+    deadline = now + RESOLUTION_MS
+    next = schedule(callback, RESOLUTION_MS)
+  }
+  return {
+    start () {
+      stopped = false
+      deadline = clock() + RESOLUTION_MS
+      next = schedule(callback, RESOLUTION_MS)
+    },
+    finish () {
+      stopped = true
+      cancel(next)
+      classify(clock(), false)
+      return { resolutionMs: RESOLUTION_MS, minimumLateMs: MIN_LATE_MS, wakes, truncated, windows }
+    }
+  }
+}
+
+export function overlapWithDriverStalls (windows, sentAt, positionAt, readyAt) {
+  const overlap = (start, end) => windows.reduce((result, window) => {
+    const ms = Math.max(0, Math.min(end, window.end) - Math.max(start, window.start))
+    if (ms > 0) {
+      result.windows++
+      result.observedLateMs += ms
+      if (!window.endedByTimerWake) result.clippedAtPhaseEnd = true
+    }
+    return result
+  }, { windows: 0, observedLateMs: 0, clippedAtPhaseEnd: false })
+  return {
+    commandToPosition: overlap(sentAt, positionAt),
+    positionToCenter: overlap(positionAt, readyAt)
+  }
+}
+
 // Timers measure scheduling in the benchmark driver, not time spent handling
 // any specific teleport or packet. Empty distributions stay null.
 export function createDriverDelay (enabled, make = monitorEventLoopDelay) {
@@ -95,6 +153,23 @@ function validDriverDelay (delay) {
   return [p50, p95, max].every(Number.isFinite) && p50 >= 0 && p50 <= p95 && p95 <= max
 }
 
+function validDriverStalls (report) {
+  if (!report || report.resolutionMs !== RESOLUTION_MS || report.minimumLateMs !== MIN_LATE_MS ||
+      !Number.isSafeInteger(report.wakes) || report.wakes < 0 ||
+      !Number.isSafeInteger(report.truncated) || report.truncated < 0 ||
+      !Array.isArray(report.windows) || report.windows.length > RECORD_LIMIT ||
+      report.windows.length + report.truncated > report.wakes + 1) return false
+  let last = 0
+  return report.windows.every((window, i) => {
+    const { startOffsetMs: start, endOffsetMs: end, endedByTimerWake } = window ?? {}
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < last ||
+        end + 0.01 < start + MIN_LATE_MS || typeof endedByTimerWake !== 'boolean' ||
+        (!endedByTimerWake && i !== report.windows.length - 1)) return false
+    last = end
+    return true
+  })
+}
+
 export function summarizePair (regions, single) {
   const legs = { regions, single }
   const count = regions.count
@@ -107,6 +182,7 @@ export function summarizePair (regions, single) {
   const expectedWaves = spreadWaves(Array(movedClients), waves).map(wave => wave.length)
   const expectedTelemetry = Array.isArray(regions.slowTicks)
   const expectedDriverDelay = regions.redistribution?.driverDelay !== undefined
+  const expectedDriverStalls = regions.redistribution?.driverStalls !== undefined
   for (const [mode, leg] of Object.entries(legs)) {
     const expectedWorkers = mode === 'regions' ? regions.tickWorkers : 1
     const expectedRegions = mode === 'regions' ? groups.length : 1
@@ -115,6 +191,8 @@ export function summarizePair (regions, single) {
         leg.tickWorkers !== regions.tickWorkers || leg.spreadWaveSize !== waves ||
         Array.isArray(leg.slowTicks) !== expectedTelemetry ||
         (redistribution?.driverDelay !== undefined) !== expectedDriverDelay ||
+        (redistribution?.driverStalls !== undefined) !== expectedDriverStalls ||
+        (expectedDriverStalls && !validDriverStalls(redistribution?.driverStalls)) ||
         (expectedDriverDelay && (!validDriverDelay(redistribution?.driverDelay) ||
           redistribution.driverDelay.resolutionMs !== regions.redistribution.driverDelay?.resolutionMs)) ||
         leg.result?.players !== count || leg.result.regions !== expectedRegions || leg.result.workers !== expectedWorkers ||
@@ -145,7 +223,7 @@ export function summarizePair (regions, single) {
 
 // Client-observed wave timing. The last ack may belong to a different
 // client than the max or percentile of any individual interval.
-export function summarizeSpreadWaves (waves, startedAt) {
+export function summarizeSpreadWaves (waves, startedAt, driverWindows) {
   if (!Number.isFinite(startedAt) || startedAt < 0) throw new RangeError('Invalid spread start timestamp')
   const ms = value => Math.round(value * 100) / 100
   const distribution = values => {
@@ -185,6 +263,13 @@ export function summarizeSpreadWaves (waves, startedAt) {
         positionToCenterChunkMs: ms(lastReady.readyAt - lastReady.positionAt),
         commandToCenterChunkMs: ms(lastReady.readyAt - lastReady.sentAt)
       }
+    }
+    if (driverWindows !== undefined) {
+      const overlaps = overlapWithDriverStalls(driverWindows, lastReady.sentAt, lastReady.positionAt, lastReady.readyAt)
+      for (const interval of Object.values(overlaps)) {
+        interval.observedLateMs = ms(interval.observedLateMs)
+      }
+      row.lastReady.driverStallOverlap = overlaps
     }
     previousReadyAt = lastReady.readyAt
     return row

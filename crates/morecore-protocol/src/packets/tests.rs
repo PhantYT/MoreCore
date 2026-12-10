@@ -409,6 +409,46 @@ fn player_info_remove() {
 }
 
 #[test]
+fn command_sound_uses_native_position_with_default_volume_and_pitch() {
+    let name = morecore_types::Identifier::vanilla("block.note_block.harp");
+    let packet = CommandSound {
+        category: SoundCategory::Music,
+        sound: &name,
+        pos: [-0.2, 64.5, 0.1],
+        seed: 35,
+    };
+    for v in [V1_16_5, V1_21_4, V1_21_11] {
+        let bytes = body(&packet, v);
+        let mut reader = Reader::new(&bytes);
+        if v != V1_16_5 {
+            assert_eq!(reader.varint().unwrap(), 0);
+        }
+        assert_eq!(
+            reader.string(MAX_STRING).unwrap(),
+            "minecraft:block.note_block.harp"
+        );
+        if v != V1_16_5 {
+            assert!(!reader.bool().unwrap());
+        }
+        assert_eq!(reader.varint().unwrap(), 1);
+        assert_eq!(
+            [
+                reader.i32().unwrap(),
+                reader.i32().unwrap(),
+                reader.i32().unwrap()
+            ],
+            [-1, 516, 0]
+        );
+        assert_eq!(reader.f32().unwrap(), 1.0);
+        assert_eq!(reader.f32().unwrap(), 1.0);
+        if v != V1_16_5 {
+            assert_eq!(reader.i64().unwrap(), 35);
+        }
+        reader.finish().unwrap();
+    }
+}
+
+#[test]
 fn stop_sound_flags_and_field_layouts_stay_compatible() {
     let identifier = morecore_types::Identifier::vanilla("test");
     for version in [V1_16_5, V1_21_4, V1_21_11] {
