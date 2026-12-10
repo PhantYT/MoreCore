@@ -752,6 +752,102 @@ mod tests {
     }
 
     #[test]
+    fn retained_chest_save_refuses_stale_inventory_and_preserves_every_other_record() {
+        use morecore_nbt::{List, ReadLimits, Tag, read_named, write_named};
+        use morecore_protocol::packets::play::ItemStack;
+        use morecore_world::chest_nbt::{CHEST_SLOTS, write_plain_chest};
+
+        let f = Fixture::new();
+        let mut disk = f.open();
+        let (_, region_path) = f.region(POS);
+        let chest = BlockState::parse("chest[facing=west,type=single]").unwrap();
+        let first = BlockPos::new(POS.x * 16 + 2, 70, POS.z * 16 + 3);
+        let second = BlockPos::new(POS.x * 16 + 10, 70, POS.z * 16 + 3);
+        let marker = BlockPos::new(POS.x * 16 + 1, 69, POS.z * 16 + 4);
+        let mut chunk = Chunk::new(POS, MIN_Y, HEIGHT, biome());
+        chunk.set_block(first.x, first.y, first.z, chest);
+        chunk.set_block(second.x, second.y, second.z, chest);
+        chunk.set_block(marker.x, marker.y, marker.z, stone());
+
+        let item = |name, count| ItemStack::new(morecore_data::item_by_name(name).unwrap(), count);
+        let mut initial = [None; CHEST_SLOTS];
+        initial[0] = Some(item("stone", 5));
+        let mut other = [None; CHEST_SLOTS];
+        other[26] = Some(item("oak_planks", 7));
+        let second_record = write_plain_chest(second, &other).unwrap();
+        let bytes = ChunkNbt::from_chunk(chunk).encode().unwrap();
+        let (name, mut terrain) = read_named(&mut bytes.as_slice(), ReadLimits::default()).unwrap();
+        terrain.insert(
+            "block_entities",
+            List::Compound(vec![
+                write_plain_chest(first, &initial).unwrap(),
+                second_record.clone(),
+            ]),
+        );
+        let mut original = Vec::new();
+        write_named(&mut original, &name, &terrain).unwrap();
+        terrain.remove("block_entities");
+        let document = ChunkNbt::decode(&original, POS, MIN_Y, HEIGHT, biome()).unwrap();
+        disk.save_chunk(&mut StoredChunk {
+            document,
+            revision: None,
+        })
+        .unwrap();
+
+        // Separate loads model two pending candidates without concurrent region-file writers.
+        let mut verified = load(&mut disk).unwrap().unwrap();
+        let mut other_handle = f.open();
+        let mut stale = load(&mut other_handle).unwrap().unwrap();
+        assert_eq!(verified.retained_plain_chest(first), Some(initial));
+        assert_eq!(stale.retained_plain_chest(first), Some(initial));
+
+        let mut selected = initial;
+        selected[0] = None;
+        selected[26] = Some(item("ender_pearl", 16));
+        let mut divergent = initial;
+        divergent[3] = Some(item("cobblestone", 40));
+        assert!(
+            verified
+                .document
+                .replace_retained_plain_chest(first, &initial, &selected)
+        );
+        assert!(
+            stale
+                .document
+                .replace_retained_plain_chest(first, &initial, &divergent)
+        );
+
+        disk.save_chunk(&mut verified).unwrap();
+        let expected_file = fs::read(&region_path).unwrap();
+        assert!(matches!(
+            other_handle.save_chunk(&mut stale),
+            Err(WorldDiskError::StaleChunk(POS))
+        ));
+        assert_eq!(fs::read(&region_path).unwrap(), expected_file);
+
+        let reopened = load(&mut f.open()).unwrap().unwrap();
+        assert_eq!(reopened.retained_plain_chest(first), Some(selected));
+        assert_eq!(reopened.retained_plain_chest(second), Some(other));
+        assert_eq!(reopened.chunk().block(first.x, first.y, first.z), chest);
+        assert_eq!(reopened.chunk().block(second.x, second.y, second.z), chest);
+        assert_eq!(reopened.chunk().block(marker.x, marker.y, marker.z), stone());
+        let bytes = reopened.document.encode().unwrap();
+        let (saved_name, mut saved) = read_named(&mut bytes.as_slice(), ReadLimits::default()).unwrap();
+        assert_eq!(saved_name, name);
+        assert_eq!(
+            saved.remove("block_entities"),
+            Some(Tag::List(List::Compound(vec![
+                write_plain_chest(first, &selected).unwrap(),
+                second_record,
+            ])))
+        );
+        assert_eq!(
+            saved, terrain,
+            "inventory-only save must not re-encode terrain fields"
+        );
+    }
+
+    #[test]
     fn reopens_negative_region_and_refuses_to_overwrite_stale_document() {
         let f = Fixture::new();
         let mut disk = f.open();

@@ -15,6 +15,7 @@ use morecore_data::{BIOMES, BlockState, biome_by_name, block::block_by_name};
 #[cfg(test)]
 use morecore_nbt::read_named;
 use morecore_nbt::{Compound, List, NbtError, ReadLimits, Tag, read_named_with_duplicates, write_named};
+use morecore_protocol::packets::play::ItemStack;
 use morecore_types::{BlockPos, ChunkPos, Dimension};
 
 use super::{Chunk, HeightmapKind};
@@ -641,10 +642,11 @@ impl ChunkNbt {
 
     /// Reads one exact, retained vanilla 1.21.11 single chest. This view does not
     /// authorize edits to the chest, its chunk, or any other retained records.
-    pub fn retained_plain_chest(
-        &self,
-        pos: BlockPos,
-    ) -> Option<[Option<morecore_protocol::packets::play::ItemStack>; 27]> {
+    pub fn retained_plain_chest(&self, pos: BlockPos) -> Option<[Option<ItemStack>; 27]> {
+        self.retained_chest_at(pos).map(|(_, slots)| slots)
+    }
+
+    fn retained_chest_at(&self, pos: BlockPos) -> Option<(usize, [Option<ItemStack>; 27])> {
         const BORDER: u32 = 29_999_984;
         let chunk = self.chunk();
         let in_chunk = |p: BlockPos| {
@@ -668,7 +670,7 @@ impl ChunkNbt {
         }
         let mut positions = BTreeSet::new();
         let mut selected = None;
-        for record in records {
+        for (index, record) in records.iter().enumerate() {
             let (Some(Tag::Int(x)), Some(Tag::Int(y)), Some(Tag::Int(z))) =
                 (record.get("x"), record.get("y"), record.get("z"))
             else {
@@ -682,10 +684,51 @@ impl ChunkNbt {
                 return None;
             }
             if record_pos == pos {
-                selected = Some(record);
+                selected = Some((index, record));
             }
         }
-        crate::chest_nbt::read_plain_chest(selected?, pos).ok()
+        let (index, record) = selected?;
+        crate::chest_nbt::read_plain_chest(record, pos)
+            .ok()
+            .map(|slots| (index, slots))
+    }
+
+    /// Replace only the Items of one retained vanilla single chest on clean terrain.
+    /// The expected contents must exactly match. Returns true on a successful replacement
+    /// or exact no-op; false leaves the retained document unchanged.
+    pub fn replace_retained_plain_chest(
+        &mut self,
+        pos: BlockPos,
+        expected: &[Option<ItemStack>; 27],
+        updated: &[Option<ItemStack>; 27],
+    ) -> bool {
+        if self.dirty != TerrainDirty::Clean {
+            return false;
+        }
+        let Some((index, current)) = self.retained_chest_at(pos) else {
+            return false;
+        };
+        if &current != expected {
+            return false;
+        }
+        if updated == expected {
+            return true;
+        }
+        let Ok(mut canonical) = crate::chest_nbt::write_plain_chest(pos, updated) else {
+            return false;
+        };
+        let Some(items) = canonical.remove("Items") else {
+            return false;
+        };
+        let original = Arc::make_mut(&mut self.original);
+        let Some(Tag::List(List::Compound(records))) = original.get_mut("block_entities") else {
+            return false;
+        };
+        let Some(record) = records.get_mut(index) else {
+            return false;
+        };
+        record.insert("Items", items);
+        true
     }
 
     /// Shares the current immutable world state without copying chunk sections.
@@ -948,6 +991,64 @@ mod tests {
         for list in rejected {
             assert_eq!(fixture(list).retained_plain_chest(pos), None);
         }
+    }
+
+    #[test]
+    fn retained_chest_replacement_preserves_everything_but_one_items_list() {
+        let pos = BlockPos::new(-527, 60, 502);
+        let mut chunk = flat();
+        let state = BlockState::parse("chest[facing=west,type=single]").unwrap();
+        chunk.set_block(pos.x, pos.y, pos.z, state);
+        let mut expected = [None; 27];
+        let stone = morecore_data::item_by_name("stone").unwrap();
+        expected[26] = Some(ItemStack::new(stone, 9));
+        let mut updated = expected;
+        updated[26] = Some(ItemStack::new(stone, 7));
+        let neighboring = Compound::new()
+            .with("id", "example:unknown_entity")
+            .with("x", pos.x + 1)
+            .with("y", pos.y)
+            .with("z", pos.z)
+            .with("FutureRecord", Tag::LongArray(vec![10, 30]));
+        let original_record = crate::chest_nbt::write_plain_chest(pos, &expected).unwrap();
+        let root = parsed(&ChunkNbt::from_chunk(chunk).encode().unwrap())
+            .with("SomeFutureChunkField", "unchanged")
+            .with(
+                "block_entities",
+                List::Compound(vec![neighboring.clone(), original_record.clone()]),
+            );
+        let bytes = serialized(&root);
+        let mut doc = decode(&bytes).unwrap();
+        let copy = doc.clone();
+        let old_terrain = doc.snapshot();
+        assert!(!doc.replace_retained_plain_chest(pos, &updated, &expected));
+        let mut invalid = updated;
+        invalid[0] = Some(ItemStack::new(stone, 65));
+        assert!(!doc.replace_retained_plain_chest(pos, &expected, &invalid));
+        assert!(doc.replace_retained_plain_chest(pos, &expected, &expected));
+        assert_eq!(doc.encode().unwrap(), bytes);
+        assert!(Arc::ptr_eq(&doc.original, &copy.original));
+
+        assert!(doc.replace_retained_plain_chest(pos, &expected, &updated));
+        assert!(Arc::ptr_eq(&doc.chunk, &old_terrain));
+        assert_eq!(copy.encode().unwrap(), bytes);
+        let encoded = doc.encode().unwrap();
+        let new_items = crate::chest_nbt::write_plain_chest(pos, &updated)
+            .unwrap()
+            .remove("Items")
+            .unwrap();
+        let expected_root = root.with(
+            "block_entities",
+            List::Compound(vec![neighboring, original_record.with("Items", new_items)]),
+        );
+        assert_eq!(parsed(&encoded), expected_root);
+        let mut reloaded = decode(&encoded).unwrap();
+        assert_eq!(reloaded.retained_plain_chest(pos), Some(updated));
+        assert_eq!(reloaded.chunk().block(pos.x, pos.y, pos.z), state);
+        assert!(!reloaded.permits_terrain_edit());
+        assert!(!reloaded.can_edit_block(pos));
+        reloaded.chunk_mut();
+        assert!(!reloaded.replace_retained_plain_chest(pos, &updated, &updated));
     }
 
     #[test]
