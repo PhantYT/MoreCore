@@ -7,6 +7,7 @@ use morecore_types::{ChunkPos, Dimension};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
+    PlayerId,
     pregen::Pregen,
     region::Region,
     regions::{Regionizer, SectionPos},
@@ -34,11 +35,49 @@ enum Pending {
     Pregen(ChunkPos),
 }
 
+/// Spend a shared budget one successful read per player per round. Player ids are stable
+/// across topology changes; a removed cursor naturally resumes at its next surviving id.
+fn admit_read_rounds<I>(
+    mut readers: Vec<(PlayerId, I)>,
+    cursor: &mut Option<PlayerId>,
+    mut budget: usize,
+    mut admit: impl FnMut(ChunkPos) -> io::Result<bool>,
+) -> io::Result<()>
+where
+    I: Iterator<Item = ChunkPos>,
+{
+    if readers.is_empty() || budget == 0 {
+        return Ok(());
+    }
+    readers.sort_unstable_by_key(|(id, _)| *id);
+    if let Some(last) = *cursor {
+        let start = readers.partition_point(|(id, _)| *id <= last);
+        readers.rotate_left(start);
+    }
+    let mut readers = VecDeque::from(readers);
+    while budget > 0 {
+        let Some((id, mut positions)) = readers.pop_front() else {
+            break;
+        };
+        for pos in positions.by_ref() {
+            if admit(pos)? {
+                budget -= 1;
+                *cursor = Some(id);
+                readers.push_back((id, positions));
+                break;
+            }
+        }
+        // No admissible chunks left for this player: discard its iterator until the next tick.
+    }
+    Ok(())
+}
+
 pub(super) struct PersistentChunks {
     io: StorageIo,
     pregen_only: bool,
     pending: FxHashMap<Ticket, Pending>,
     loading: FxHashSet<ChunkPos>,
+    read_cursor: Option<PlayerId>,
     portal_reads: usize,
     failed_portal_loads: VecDeque<ChunkPos>,
     pub(super) pregen: Pregen,
@@ -51,6 +90,7 @@ impl PersistentChunks {
             pregen_only,
             pending: FxHashMap::default(),
             loading: FxHashSet::default(),
+            read_cursor: None,
             portal_reads: 0,
             failed_portal_loads: VecDeque::new(),
             pregen: Pregen::default(),
@@ -128,44 +168,57 @@ impl PersistentChunks {
         // Writes get queue space before read-ahead. Limit total admitted work regardless of view
         // distance, number of players or count of pending chunks.
         self.queue_saves(regions, WRITE_BUDGET.min(CAPACITY - self.pending.len()))?;
-        let mut budget = READ_BUDGET.min(CAPACITY - self.pending.len());
-        for (_, region) in regions.iter() {
-            if budget == 0 {
-                break;
-            }
-            for p in &region.players {
-                for pos in p.view.next_pending(READ_AHEAD) {
-                    if budget == 0 {
-                        break;
-                    }
-                    if !region.may_use(pos) || region.chunks.is_loaded(pos) || self.loading.contains(&pos) {
-                        continue;
-                    }
-                    let ticket = self
-                        .io
-                        .submit(DiskWork::LoadChunk {
-                            pos,
-                            min_y: world.dimension.min_y(),
-                            height: world.dimension.height(),
-                            default_biome: biome,
-                        })
-                        .map_err(|e| {
-                            io::Error::other(format!("could not queue chunk {pos:?}: {:?}", e.why))
-                        })?;
-                    self.pending.insert(ticket, Pending::Load(pos));
-                    self.loading.insert(pos);
-                    budget -= 1;
-                }
-                if budget == 0 {
-                    break;
-                }
-            }
+        let budget = READ_BUDGET.min(CAPACITY - self.pending.len());
+        if budget > 0 {
+            self.queue_player_reads(regions, world, biome, budget)?;
         }
         self.queue_pregen(regions, world)?;
         if let Some(message) = self.pregen.take_notice() {
             tracing::info!("{message}");
         }
         Ok(())
+    }
+
+    fn queue_player_reads(
+        &mut self,
+        regions: &Regionizer<Region>,
+        world: &WorldInfo,
+        biome: u16,
+        budget: usize,
+    ) -> io::Result<()> {
+        let mut readers = Vec::new();
+        for (_, region) in regions.iter() {
+            for p in &region.players {
+                if p.removed || !p.view.has_pending() {
+                    continue;
+                }
+                let mut candidates = p
+                    .view
+                    .next_pending(READ_AHEAD)
+                    .filter(|&pos| region.may_use(pos) && !region.chunks.is_loaded(pos))
+                    .peekable();
+                if candidates.peek().is_some() {
+                    readers.push((p.id, candidates));
+                }
+            }
+        }
+        admit_read_rounds(readers, &mut self.read_cursor, budget, |pos| {
+            if self.loading.contains(&pos) {
+                return Ok(false);
+            }
+            let ticket = self
+                .io
+                .submit(DiskWork::LoadChunk {
+                    pos,
+                    min_y: world.dimension.min_y(),
+                    height: world.dimension.height(),
+                    default_biome: biome,
+                })
+                .map_err(|e| io::Error::other(format!("could not queue chunk {pos:?}: {:?}", e.why)))?;
+            self.pending.insert(ticket, Pending::Load(pos));
+            self.loading.insert(pos);
+            Ok(true)
+        })
     }
 
     fn queue_pregen(&mut self, regions: &Regionizer<Region>, world: &WorldInfo) -> io::Result<()> {
@@ -392,6 +445,67 @@ mod tests {
             io.work_summary(),
             "chunk I/O outstanding 1/96 (load 0, portal 1, save 0, pregen 0)"
         );
+    }
+
+    #[test]
+    fn read_admission_rotates_across_more_players_than_fit_in_one_tick() {
+        let mut cursor = None;
+        let mut served = Vec::new();
+        let readers = |tick| {
+            (1..=40)
+                .rev()
+                .map(|id| {
+                    (
+                        id,
+                        (0..24).map(move |offset| ChunkPos::new(id as i32, tick * 24 + offset)),
+                    )
+                })
+                .collect()
+        };
+
+        admit_read_rounds(readers(0), &mut cursor, READ_BUDGET, |pos| {
+            served.push(pos.x);
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(served, (1..=32).collect::<Vec<_>>());
+        assert_eq!(cursor, Some(32));
+
+        // Player 32 left while regions reordered. Resume at 33 even without a live cursor owner.
+        let mut second: Vec<_> = readers(1);
+        second.retain(|(id, _)| *id != 32);
+        served.clear();
+        admit_read_rounds(second, &mut cursor, READ_BUDGET, |pos| {
+            served.push(pos.x);
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(served, (33..=40).chain(1..=24).collect::<Vec<_>>());
+        assert_eq!(cursor, Some(24));
+    }
+
+    #[test]
+    fn read_admission_shares_overlapping_windows_then_recycles_unused_turns() {
+        let mut cursor = None;
+        let mut loading = FxHashSet::default();
+        loading.insert(ChunkPos::new(1, 0));
+        let mut accepted = Vec::new();
+        let readers = [(3, vec![2, 4, 5, 6]), (1, vec![1]), (2, vec![1, 2, 3])]
+            .into_iter()
+            .map(|(id, cols)| (id, cols.into_iter().map(|x| ChunkPos::new(x, 0))))
+            .collect();
+        admit_read_rounds(readers, &mut cursor, 5, |pos| {
+            let new = loading.insert(pos);
+            if new {
+                accepted.push(pos.x);
+            }
+            Ok(new)
+        })
+        .unwrap();
+        // One already pending, two shared, five new loads, with the most demanding player
+        // using surplus slots after the other two readers are exhausted.
+        assert_eq!(accepted, [2, 4, 3, 5, 6]);
+        assert_eq!(cursor, Some(3));
     }
 
     #[test]

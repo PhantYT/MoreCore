@@ -113,7 +113,9 @@ impl ChunkView {
         if self.unacked >= self.max_unacked || self.pending.is_empty() {
             return Vec::new();
         }
-        let cap = self.desired_per_tick.max(1.0);
+        // Keep the fractional credit between ticks. Cap the burst at the next
+        // whole chunk so a blocked view does not accumulate a backlog of credits.
+        let cap = self.desired_per_tick.ceil();
         self.batch_quota = (self.batch_quota + self.desired_per_tick).min(cap);
         if self.batch_quota < 1.0 {
             return Vec::new();
@@ -129,15 +131,17 @@ impl ChunkView {
 
     /// The client acknowledged a batch and asks for `chunks_per_tick`.
     pub fn batch_received(&mut self, chunks_per_tick: f32) {
-        self.unacked = self.unacked.saturating_sub(1);
+        let Some(unacked) = self.unacked.checked_sub(1) else {
+            // Extra acknowledgements do not unlock batches or alter the quota.
+            return;
+        };
+        self.unacked = unacked;
         self.desired_per_tick = if chunks_per_tick.is_nan() {
             0.01
         } else {
             chunks_per_tick.clamp(0.01, 64.0)
         };
-        if self.unacked == 0 {
-            self.batch_quota = 1.0;
-        }
+        self.batch_quota = self.batch_quota.min(self.desired_per_tick);
         self.max_unacked = MAX_UNACKED;
     }
 
@@ -223,6 +227,23 @@ mod tests {
     }
 
     #[test]
+    fn slow_ack_does_not_grant_extra_credit_and_unsolicited_ack_is_ignored() {
+        let mut v = ChunkView::new(ChunkPos::new(0, 0), 8);
+        v.batch_received(64.0);
+        assert_eq!(v.next_batch(|_| true).len(), 9);
+        assert!(v.next_batch(|_| true).is_empty());
+        v.batch_received(0.25);
+        for _ in 0..3 {
+            assert!(v.next_batch(|_| true).is_empty());
+            v.batch_received(64.0);
+        }
+        assert_eq!(v.next_batch(|_| true).len(), 1);
+        v.batch_received(0.25);
+        assert!(v.next_batch(|_| true).is_empty());
+        assert_eq!(v.desired_per_tick, 0.25);
+    }
+
+    #[test]
     fn batching_follows_client_rate() {
         let mut v = ChunkView::new(ChunkPos::new(0, 0), 8);
         let first = v.next_batch(|_| true);
@@ -230,8 +251,9 @@ mod tests {
         // Only one batch in flight before the first acknowledgement.
         assert!(v.next_batch(|_| true).is_empty());
         v.batch_received(2.5);
-        // Quota restarts at 1 and grows by the client's rate each tick (capped at that rate).
         assert_eq!(v.next_batch(|_| true).len(), 2);
+        v.batch_received(2.5);
+        assert_eq!(v.next_batch(|_| true).len(), 3);
         v.batch_received(f32::NAN);
         assert_eq!(v.desired_per_tick, 0.01);
     }

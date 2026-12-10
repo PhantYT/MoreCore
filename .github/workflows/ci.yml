@@ -74,3 +74,4 @@ jobs:
       - run: |
           MC_END_GATEWAY_BINARY="$GITHUB_WORKSPACE/target/release/morecore" node tools/bots/end-gateway.mjs
           MC_PREGEN_BINARY="$GITHUB_WORKSPACE/target/release/morecore" node tools/bots/pregen.mjs
+          MC_CHUNK_BINARY="$GITHUB_WORKSPACE/target/release/morecore" node tools/bots/chunk-flow.mjs
