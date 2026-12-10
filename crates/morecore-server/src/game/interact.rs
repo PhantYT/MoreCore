@@ -604,10 +604,11 @@ impl Region {
         if changed.is_empty() || changed.len() > 32 {
             return;
         }
-        let mut candidates = Vec::with_capacity(changed.len() * 5);
+        let mut candidates = Vec::with_capacity(changed.len() * 6);
         for &(pos, _) in changed {
             candidates.push(pos);
             candidates.extend(SIDES.into_iter().map(|side| pos.relative(side)));
+            candidates.push(pos.relative(Direction::Down)); // A wall reacts to its cap.
         }
         candidates.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
         candidates.dedup();
@@ -621,7 +622,9 @@ impl Region {
             let name = state.block().name;
             let is_fence = name.ends_with("_fence");
             let is_pane = name.ends_with("glass_pane") || name == "iron_bars";
-            if !is_fence && !is_pane {
+            let is_stair = name.ends_with("_stairs");
+            let is_wall = name.ends_with("_wall");
+            if !is_fence && !is_pane && !is_stair && !is_wall {
                 continue;
             }
             let neighbors = SIDES.map(|direction| {
@@ -632,12 +635,20 @@ impl Region {
             });
             let planned = if is_fence {
                 block::fence_connections::connected_fence(state, neighbors)
-            } else {
+            } else if is_pane {
                 block::pane_connections::connected_pane(state, neighbors)
+            } else if is_stair {
+                block::stair_connections::connected_stair(state, neighbors)
+            } else {
+                block::wall_connections::connected_wall(
+                    state,
+                    neighbors,
+                    self.chunks.block(pos.relative(Direction::Up)),
+                )
             };
             if let Some(new) = planned.filter(|s| *s != state) {
-                // Topology here depends on neighbor kinds, not reciprocal arm bits. Do
-                // not schedule recursively or fabricate states in unloaded chunks.
+                // These shapes use neighbor kinds, facings and caps, not reciprocal
+                // arm bits. Do not recurse or fabricate states in unloaded chunks.
                 self.change_blocks_raw(ctx, &[(pos, new)], None);
             }
         }
