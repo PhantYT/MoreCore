@@ -209,7 +209,7 @@ impl WorldRuntime {
         let mut root = None;
         let storage = if let Some(dir) = save_dir {
             let level = if config.pregen_only {
-                PersistentLevel::open_pregen(dir, "MoreCore", config.game_mode)
+                PersistentLevel::open_pregen_in_dimension(dir, dim)
             } else if dim == Dimension::Overworld {
                 PersistentLevel::open(dir, &flat, "MoreCore", config.game_mode)
             } else {
@@ -217,6 +217,29 @@ impl WorldRuntime {
             }
             .map_err(|e| format!("cannot open the managed MoreCore world {}: {e}", dim.key()))?;
             let metadata = level.metadata();
+            if config.pregen_only && dim != Dimension::Overworld {
+                // Refuse to join into a placeholder if copied terrain was moved or damaged
+                // after import. Only validate the spawn record here; players may legitimately
+                // change the original floor/ceiling once the world is running.
+                let spawn_chunk = metadata.spawn.chunk();
+                let mut disk = world_disk::WorldDisk::open_in_dimension(level.world_root(), dim)
+                    .map_err(|e| format!("cannot inspect imported spawn for {}: {e}", dim.key()))?;
+                if disk
+                    .load_chunk(spawn_chunk, dim.min_y(), dim.height(), info.default_biome())
+                    .map_err(|e| {
+                        format!(
+                            "cannot read imported spawn chunk {spawn_chunk:?} for {}: {e}",
+                            dim.key()
+                        )
+                    })?
+                    .is_none()
+                {
+                    return Err(format!(
+                        "imported spawn chunk {spawn_chunk:?} is missing for {}",
+                        dim.key()
+                    ));
+                }
+            }
             info.age = metadata.age;
             info.day_time = metadata.day_time;
             info.spawn = metadata.spawn;

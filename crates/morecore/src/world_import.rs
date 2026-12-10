@@ -9,3 +9,12 @@ pub(crate) fn import_world(source: &Path, destination: &Path) -> Result<String, 
 pub(crate) fn import_pregen(source: &Path, destination: &Path) -> Result<String, String> {
     morecore_server::game::persistent_level::import_pregen_overworld(source, destination)
 }
+
+pub(crate) fn import_alternate(
+    source: &Path,
+    destination: &Path,
+    dimension: &str,
+    spawn: [i32; 3],
+) -> Result<String, String> {
+    morecore_server::game::persistent_level::import_pregen_dimension(source, destination, dimension, spawn)
+}

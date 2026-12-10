@@ -39,21 +39,51 @@ fn main() {
             })
         }
         Some("world-import") => {
+            fn usage() -> ! {
+                eprintln!(
+                    "Usage: morecore world-import [--pregen-only [--dimension nether|end --spawn X Y Z]] <source-world> <new-destination-directory>"
+                );
+                std::process::exit(2)
+            }
             let first = args.next();
             let pregen = first.as_deref() == Some(std::ffi::OsStr::new("--pregen-only"));
             let source = if pregen { args.next() } else { first };
-            let (Some(source), Some(destination), None) = (source, args.next(), args.next()) else {
-                eprintln!(
-                    "Usage: morecore world-import [--pregen-only] <source-world> <new-destination-directory>"
-                );
-                std::process::exit(2);
-            };
-            let (source, destination) = (Path::new(&source), Path::new(&destination));
-            Some(if pregen {
-                world_import::import_pregen(source, destination)
+            if pregen && source.as_deref() == Some(std::ffi::OsStr::new("--dimension")) {
+                let dimension = args
+                    .next()
+                    .and_then(|s| s.into_string().ok())
+                    .unwrap_or_else(|| usage());
+                if !matches!(dimension.as_str(), "nether" | "end")
+                    || args.next().as_deref() != Some(std::ffi::OsStr::new("--spawn"))
+                {
+                    usage();
+                }
+                let mut coord = || {
+                    args.next()
+                        .and_then(|s| s.to_str()?.parse::<i32>().ok())
+                        .unwrap_or_else(|| usage())
+                };
+                let spawn = [coord(), coord(), coord()];
+                let (Some(source), Some(destination), None) = (args.next(), args.next(), args.next()) else {
+                    usage();
+                };
+                Some(world_import::import_alternate(
+                    Path::new(&source),
+                    Path::new(&destination),
+                    &dimension,
+                    spawn,
+                ))
             } else {
-                world_import::import_world(source, destination)
-            })
+                let (Some(source), Some(destination), None) = (source, args.next(), args.next()) else {
+                    usage();
+                };
+                let (source, destination) = (Path::new(&source), Path::new(&destination));
+                Some(if pregen {
+                    world_import::import_pregen(source, destination)
+                } else {
+                    world_import::import_world(source, destination)
+                })
+            }
         }
         Some("world-upgrade-prepare") => {
             let (Some(source), Some(destination), None) = (args.next(), args.next(), args.next()) else {

@@ -44,7 +44,7 @@ legacy-sends-per-tick = 16
 [world]
 # Initial dimension: overworld, nether, or end.
 dimension = "overworld"
-# flat generates missing terrain; pregen-only keeps missing persistent Overworld chunks read-only.
+# flat generates missing terrain; pregen-only keeps missing chunks read-only in a standalone persistent dimension.
 generator = "flat"
 # Run all three flat worlds on the same server.
 multiworld = false

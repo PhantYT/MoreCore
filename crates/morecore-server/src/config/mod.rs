@@ -346,10 +346,10 @@ fn parse_world(world: &core::WorldSection) -> Result<(Dimension, bool), ConfigEr
     })?;
     let pregen_only = match world.generator.trim() {
         "flat" => false,
-        "pregen-only" if world.persistent && !world.multiworld && dimension == Dimension::Overworld => true,
+        "pregen-only" if world.persistent && !world.multiworld && !world.portal_preload => true,
         "pregen-only" => {
             return Err(invalid(
-                "world.generator = pregen-only requires persistent=true, multiworld=false and Overworld"
+                "world.generator = pregen-only requires persistent=true, multiworld=false and portal-preload=false"
                     .into(),
             ));
         }
@@ -535,7 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn pregen_only_is_explicit_and_requires_persistent_standalone_overworld() {
+    fn pregen_only_is_explicit_and_requires_persistent_standalone_dimension() {
         let mut props = Properties::default();
         props.fill_defaults();
         let mut core = CoreFile::default();
@@ -550,10 +550,14 @@ mod tests {
         core.world.multiworld = true;
         assert!(ServerConfig::from_parts(Path::new("."), &props, &core).is_err());
         core.world.multiworld = false;
-        for dimension in [Dimension::Nether, Dimension::End] {
+        for dimension in Dimension::ALL {
             core.world.dimension = dimension.key().into();
-            assert!(ServerConfig::from_parts(Path::new("."), &props, &core).is_err());
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert!(config.pregen_only);
+            assert_eq!(config.dimension, dimension);
         }
+        core.world.portal_preload = true;
+        assert!(ServerConfig::from_parts(Path::new("."), &props, &core).is_err());
     }
 
     #[test]

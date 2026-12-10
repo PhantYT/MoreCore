@@ -93,12 +93,7 @@ impl PersistentLevel {
             ));
         }
 
-        let directory = match dimension {
-            Dimension::Overworld => WORLD_DIRECTORY,
-            Dimension::Nether => "morecore-world-nether",
-            Dimension::End => "morecore-world-end",
-        };
-        let root = server_dir.canonicalize()?.join(directory);
+        let root = server_dir.canonicalize()?.join(managed_directory(dimension));
         let fresh = create_root(&root)?;
         if !fresh {
             require_dir(&root)?;
@@ -150,11 +145,20 @@ impl PersistentLevel {
         _name: &str,
         _game_mode: GameMode,
     ) -> Result<Self, PersistentLevelError> {
-        let root = server_dir.canonicalize()?.join(WORLD_DIRECTORY);
+        Self::open_pregen_in_dimension(server_dir, Dimension::Overworld)
+    }
+
+    pub fn open_pregen_in_dimension(
+        server_dir: &Path,
+        dimension: Dimension,
+    ) -> Result<Self, PersistentLevelError> {
+        let root = server_dir.canonicalize()?.join(managed_directory(dimension));
         require_dir(&root)?;
         require_file(&root.join(OWNER_FILE))?;
         let session = WorldSession::acquire(&root)?;
-        require_dir(&root.join("region"))?;
+        let terrain = dimension_terrain_root(&root, dimension);
+        require_dir(&terrain)?;
+        require_dir(&terrain.join("region"))?;
         check_optional_dir(&root.join("playerdata"))?;
         let level_path = root.join(LEVEL_FILE);
         require_file(&level_path)?;
@@ -166,6 +170,18 @@ impl PersistentLevel {
                 "world was not imported as pregen-only",
             ));
         }
+        let dimension_matches = if dimension == Dimension::Overworld {
+            marker.get("dimension").is_none()
+        } else {
+            marker.get_str("dimension") == Some(dimension.key())
+                && marker.get_i64("min_y") == Some(i64::from(dimension.min_y()))
+                && marker.get_i64("height") == Some(i64::from(dimension.height()))
+        };
+        if !dimension_matches {
+            return Err(PersistentLevelError::Unowned(
+                "pregen-only world belongs to another dimension",
+            ));
+        }
         let worldgen = canonical_noise(&level).ok_or(PersistentLevelError::Unowned(
             "invalid canonical noise generation metadata",
         ))?;
@@ -174,7 +190,6 @@ impl PersistentLevel {
                 "pregen-only world generation metadata changed",
             ));
         }
-        let dimension = Dimension::Overworld;
         let metadata = extract(&level, dimension)?;
         Ok(Self {
             root,
@@ -216,6 +231,22 @@ impl PersistentLevel {
         self.level = next;
         self.metadata = metadata;
         Ok(())
+    }
+}
+
+fn managed_directory(dimension: Dimension) -> &'static str {
+    match dimension {
+        Dimension::Overworld => WORLD_DIRECTORY,
+        Dimension::Nether => "morecore-world-nether",
+        Dimension::End => "morecore-world-end",
+    }
+}
+
+fn dimension_terrain_root(root: &Path, dimension: Dimension) -> PathBuf {
+    match dimension {
+        Dimension::Overworld => root.to_owned(),
+        Dimension::Nether => root.join("DIM-1"),
+        Dimension::End => root.join("DIM1"),
     }
 }
 
@@ -702,6 +733,7 @@ fn publish_pregen_identity(
     original: &LevelData,
     worldgen: &Compound,
     metadata: WorldMetadata,
+    dimension: Dimension,
 ) -> Result<(), PersistentLevelError> {
     let uid = format!("{:032x}", rand::random::<u128>());
     let flat = FlatSettings::default();
@@ -711,29 +743,40 @@ fn publish_pregen_identity(
         original
             .level_name()
             .filter(|n| !n.trim().is_empty() && n.len() <= 256)
-            .unwrap_or("Imported Overworld terrain"),
+            .unwrap_or("Imported world terrain"),
         metadata.game_mode,
         &uid,
         Dimension::Overworld,
     )?;
     let mut data = default.data().clone();
     data.insert("WorldGenSettings", worldgen.clone());
-    data.insert(
-        META_TAG,
-        Compound::new()
-            .with("schema", SCHEMA)
-            .with("id", uid.as_str())
-            .with("terrain", "pregen-only")
-            .with("worldgen", worldgen_hash(worldgen)?),
-    );
+    let mut marker = Compound::new()
+        .with("schema", SCHEMA)
+        .with("id", uid.as_str())
+        .with("terrain", "pregen-only")
+        .with("worldgen", worldgen_hash(worldgen)?);
+    if dimension != Dimension::Overworld {
+        marker.insert("dimension", dimension.key());
+        marker.insert("min_y", dimension.min_y());
+        marker.insert("height", dimension.height() as i32);
+    }
+    data.insert(META_TAG, marker);
     let mut managed = LevelData::from_root(String::new(), Compound::new().with("Data", data))?;
     managed.set_time(metadata.age, metadata.day_time);
     managed.copy_native_environment_from(original);
-    managed.set_spawn(
+    let spawn = if dimension == Dimension::Overworld {
         original
             .spawn()
-            .ok_or(PersistentLevelError::Metadata("world spawn"))?,
-    )?;
+            .ok_or(PersistentLevelError::Metadata("world spawn"))?
+    } else {
+        LevelSpawn {
+            dimension: Identifier::parse(dimension.key()).expect("built-in dimension id"),
+            position: metadata.spawn,
+            yaw: 0.0,
+            pitch: 0.0,
+        }
+    };
+    managed.set_spawn(spawn)?;
     managed.write_atomic(&root.join(LEVEL_FILE))?;
     create_owned_file(&root.join(OWNER_FILE), uid.as_bytes())?;
     sync_dir(root);
@@ -745,15 +788,42 @@ fn publish_pregen_identity(
 /// The destination is exclusively created; a failed write leaves a quarantined partial copy
 /// without an enabled server config. It is never reused on a subsequent invocation.
 pub fn import_flat_overworld(source: &Path, destination: &Path) -> Result<String, String> {
-    import_overworld(source, destination, false)
+    import_selected(source, destination, false, Dimension::Overworld, None)
 }
 
 /// Import canonical vanilla noise terrain into an isolated Overworld with no generator.
 pub fn import_pregen_overworld(source: &Path, destination: &Path) -> Result<String, String> {
-    import_overworld(source, destination, true)
+    import_selected(source, destination, true, Dimension::Overworld, None)
 }
 
-fn import_overworld(source: &Path, destination: &Path, pregen_only: bool) -> Result<String, String> {
+/// Import only the finished terrain of an alternate vanilla dimension. The explicit spawn is
+/// checked in the copied fully generated chunk; no portal, player or other dimension is imported.
+pub fn import_pregen_dimension(
+    source: &Path,
+    destination: &Path,
+    selected: &str,
+    spawn: [i32; 3],
+) -> Result<String, String> {
+    let dimension = selected.parse::<Dimension>().map_err(|e| e.to_string())?;
+    if dimension == Dimension::Overworld {
+        return Err("alternate pregen-only import requires nether or end".into());
+    }
+    import_selected(
+        source,
+        destination,
+        true,
+        dimension,
+        Some(BlockPos::new(spawn[0], spawn[1], spawn[2])),
+    )
+}
+
+fn import_selected(
+    source: &Path,
+    destination: &Path,
+    pregen_only: bool,
+    dimension: Dimension,
+    requested_spawn: Option<BlockPos>,
+) -> Result<String, String> {
     use morecore_types::ChunkPos;
     use morecore_world::{
         anvil::{ChunkPayload, Compression, RegionFile, RegionPos},
@@ -784,7 +854,7 @@ fn import_overworld(source: &Path, destination: &Path, pregen_only: bool) -> Res
     let level_path = source.join(LEVEL_FILE);
     require_file(&level_path).map_err(|e| fmt(&e))?;
     let original = LevelData::read(&level_path).map_err(|e| fmt(&e))?;
-    let (flat, metadata, worldgen) = if pregen_only {
+    let (flat, mut metadata, worldgen) = if pregen_only {
         if original.data_version() != Some(DATA_VERSION_1_21_11) || original.data().get(META_TAG).is_some() {
             return Err("only a vanilla Java 1.21.11 source is supported".into());
         }
@@ -800,7 +870,23 @@ fn import_overworld(source: &Path, destination: &Path, pregen_only: bool) -> Res
         let (flat, metadata) = vanilla_flat_profile(&original)?;
         (flat, metadata, None)
     };
-    let source_region_dir = source.join("region");
+    if let Some(spawn) = requested_spawn {
+        metadata.spawn = spawn;
+        validate_metadata(metadata, dimension).map_err(|e| fmt(&e))?;
+        let lowest = dimension.min_y() + 1;
+        let highest = dimension.min_y() + dimension.height() as i32 - 2;
+        if !(lowest..=highest).contains(&spawn.y) {
+            return Err("spawn needs space for a floor, feet and head within the selected dimension".into());
+        }
+    }
+    let default_biome = match dimension {
+        Dimension::Overworld => flat.biome,
+        Dimension::Nether => morecore_data::biome_by_name("nether_wastes").expect("built-in biome"),
+        Dimension::End => morecore_data::biome_by_name("the_end").expect("built-in biome"),
+    };
+    let source_terrain = dimension_terrain_root(&source, dimension);
+    require_dir(&source_terrain).map_err(|e| fmt(&e))?;
+    let source_region_dir = source_terrain.join("region");
     require_dir(&source_region_dir).map_err(|e| fmt(&e))?;
     let mut regions = Vec::new();
     let mut bytes = 0u64;
@@ -850,7 +936,7 @@ fn import_overworld(source: &Path, destination: &Path, pregen_only: bool) -> Res
         let mut managed_flat = None;
         let mut pregen_session = None;
         let root = if pregen_only {
-            let root = destination.join(WORLD_DIRECTORY);
+            let root = destination.join(managed_directory(dimension));
             if !create_root(&root).map_err(|e| fmt(&e))? {
                 return Err("import world root already exists".into());
             }
@@ -871,8 +957,8 @@ fn import_overworld(source: &Path, destination: &Path, pregen_only: bool) -> Res
             managed_flat = Some(managed);
             root
         };
-        let region_dir = root.join("region");
-        fs::create_dir(&region_dir).map_err(|e| fmt(&e))?;
+        let region_dir = dimension_terrain_root(&root, dimension).join("region");
+        fs::create_dir_all(&region_dir).map_err(|e| fmt(&e))?;
         let mut chunks = 0usize;
         let mut protochunks = 0usize;
         let mut normalized = 0usize;
@@ -917,19 +1003,27 @@ fn import_overworld(source: &Path, destination: &Path, pregen_only: bool) -> Res
                     let at_chunk = |e: &dyn std::fmt::Display| format!("chunk {}, {}: {e}", pos.x, pos.z);
                     let raw = inflate(record.compression, encoded).map_err(|e| at_chunk(&e))?;
                     let Some(terrain) =
-                        canonical_import_record(&raw, pos, !pregen_only).map_err(|e| at_chunk(&e))?
+                        canonical_import_record_in_dimension(&raw, pos, !pregen_only, dimension)
+                            .map_err(|e| at_chunk(&e))?
                     else {
                         proto_slots.push((z * 32 + x) as u64);
                         continue;
                     };
-                    ChunkNbt::decode(
+                    let verified = ChunkNbt::decode_in_dimension(
                         &terrain,
                         pos,
-                        Dimension::Overworld.min_y(),
-                        Dimension::Overworld.height(),
-                        flat.biome,
+                        dimension.min_y(),
+                        dimension.height(),
+                        default_biome,
+                        dimension,
                     )
                     .map_err(|e| at_chunk(&e))?;
+                    if metadata.spawn.chunk() == pos {
+                        if requested_spawn.is_some() && !safe_import_spawn(verified.chunk(), metadata.spawn) {
+                            return Err("spawn needs a dry safe solid floor and clear feet/head in the selected terrain".into());
+                        }
+                        have_spawn_chunk = true;
+                    }
                     if let Cow::Owned(terrain) = terrain {
                         let encoded = deflate(pos, &terrain).map_err(|e| at_chunk(&e))?;
                         region
@@ -938,7 +1032,6 @@ fn import_overworld(source: &Path, destination: &Path, pregen_only: bool) -> Res
                         normalized += 1;
                     }
                     chunks += 1;
-                    have_spawn_chunk |= metadata.spawn.chunk() == pos;
                 }
             }
             drop(region);
@@ -956,14 +1049,20 @@ fn import_overworld(source: &Path, destination: &Path, pregen_only: bool) -> Res
             return Err("source level.dat changed; stop vanilla before importing".into());
         }
         sync_dir(&region_dir);
+        if dimension != Dimension::Overworld {
+            sync_dir(&dimension_terrain_root(&root, dimension));
+        }
         let config = if let Some(worldgen) = worldgen {
             if !have_spawn_chunk {
                 return Err(
                     "spawn is not in a fully generated chunk; pregen-only cannot generate a spawn".into(),
                 );
             }
-            publish_pregen_identity(&root, &original, worldgen, metadata).map_err(|e| fmt(&e))?;
-            "[world]\ndimension = \"overworld\"\npersistent = true\ngenerator = \"pregen-only\"\n".to_owned()
+            publish_pregen_identity(&root, &original, worldgen, metadata, dimension).map_err(|e| fmt(&e))?;
+            format!(
+                "[world]\ndimension = \"{}\"\npersistent = true\ngenerator = \"pregen-only\"\n",
+                dimension.key()
+            )
         } else {
             let layers = flat
                 .layers
@@ -982,7 +1081,12 @@ fn import_overworld(source: &Path, destination: &Path, pregen_only: bool) -> Res
         drop(managed_flat);
         drop(pregen_session);
         Ok(format!(
-            "Imported {chunks} Overworld terrain chunks into {}; omitted {protochunks} known incomplete protochunks; normalized {normalized} legacy flat records from the official upgrader. Start MoreCore from that directory after manually accepting the EULA. Players, entities/POI and other dimensions were not imported.\n",
+            "Imported {chunks} {} terrain chunks into {}; omitted {protochunks} known incomplete protochunks; normalized {normalized} legacy flat records from the official upgrader. Start MoreCore from that directory after manually accepting the EULA. Players, entities/POI and other dimensions were not imported.\n",
+            if dimension == Dimension::Overworld {
+                "Overworld"
+            } else {
+                dimension.key()
+            },
             destination.display()
         ))
     })();
@@ -994,12 +1098,46 @@ fn import_overworld(source: &Path, destination: &Path, pregen_only: bool) -> Res
     })
 }
 
+fn safe_import_spawn(chunk: &morecore_world::Chunk, p: BlockPos) -> bool {
+    let state = |y| chunk.block(p.x, y, p.z).block().name;
+    let air = |y| matches!(state(y), "air" | "cave_air" | "void_air");
+    air(p.y)
+        && air(p.y + 1)
+        && matches!(
+            state(p.y - 1),
+            "bedrock"
+                | "netherrack"
+                | "end_stone"
+                | "obsidian"
+                | "crying_obsidian"
+                | "stone"
+                | "cobblestone"
+                | "blackstone"
+                | "basalt"
+                | "smooth_basalt"
+                | "nether_bricks"
+                | "end_stone_bricks"
+                | "dirt"
+                | "grass_block"
+        )
+}
+
 /// Validate an exact 1.21.11 record in the expected slot before permitting omission or repair.
 /// Only the flat importer accepts the narrow, fully materialized official DFU shape.
+#[cfg(test)]
 fn canonical_import_record(
     raw: &[u8],
     pos: morecore_types::ChunkPos,
     flat_import: bool,
+) -> Result<Option<Cow<'_, [u8]>>, String> {
+    canonical_import_record_in_dimension(raw, pos, flat_import, Dimension::Overworld)
+}
+
+fn canonical_import_record_in_dimension(
+    raw: &[u8],
+    pos: morecore_types::ChunkPos,
+    flat_import: bool,
+    dimension: Dimension,
 ) -> Result<Option<Cow<'_, [u8]>>, String> {
     use morecore_nbt::{ReadLimits, read_named, write_named};
 
@@ -1024,12 +1162,14 @@ fn canonical_import_record(
             return Err(format!("invalid terrain record {field}"));
         }
     }
-    let bottom = Dimension::Overworld.min_y() / 16;
-    let sections = (Dimension::Overworld.height() / 16) as i32;
+    let bottom = dimension.min_y() / 16;
+    let sections = (dimension.height() / 16) as i32;
     let valid_base = root.get("yPos") == Some(&Tag::Int(bottom));
     match root.get_str("Status") {
         Some("minecraft:full" | "full") if valid_base => Ok(Some(Cow::Borrowed(raw))),
-        Some("minecraft:full") if flat_import && root.get("yPos").is_none() => {
+        Some("minecraft:full")
+            if flat_import && dimension == Dimension::Overworld && root.get("yPos").is_none() =>
+        {
             normalize_legacy_flat_record(&mut root, bottom, sections)?;
             let mut bytes = Vec::new();
             write_named(&mut bytes, &name, &root).map_err(|e| e.to_string())?;
@@ -1389,6 +1529,58 @@ mod tests {
         let destination = server.0.join("imported");
         assert!(PersistentLevel::open_pregen(&server.0, name, GameMode::Survival).is_err());
         assert!(!server.0.join(WORLD_DIRECTORY).exists());
+        for (dim, key, floor) in [
+            (Dimension::Nether, "nether", "netherrack"),
+            (Dimension::End, "end", "end_stone"),
+        ] {
+            let biome = if dim == Dimension::Nether {
+                "nether_wastes"
+            } else {
+                "the_end"
+            };
+            let mut chunk = Chunk::new_in_dimension(
+                ChunkPos::new(0, 0),
+                0,
+                256,
+                morecore_data::biome_by_name(biome).unwrap(),
+                dim,
+            );
+            chunk.set_block(3, 69, 3, BlockState::parse(floor).unwrap());
+            chunk.set_block(4, 69, 3, BlockState::parse(floor).unwrap());
+            chunk.set_block(4, 71, 3, BlockState::parse(floor).unwrap());
+            WorldDisk::open_in_dimension(&vanilla.0, dim)
+                .unwrap()
+                .save_chunk(&mut StoredChunk::new(chunk))
+                .unwrap();
+            let bad = server.0.join(format!("bad-{key}"));
+            assert!(
+                import_pregen_dimension(&vanilla.0, &bad, key, [4, 70, 3])
+                    .unwrap_err()
+                    .contains("clear feet/head")
+            );
+            assert!(!bad.join("morecore.toml").exists());
+            assert!(!bad.join(managed_directory(dim)).join(OWNER_FILE).exists());
+            let out = server.0.join(key);
+            assert!(
+                import_pregen_dimension(&vanilla.0, &out, key, [3, 70, 3])
+                    .unwrap()
+                    .contains("Imported 1")
+            );
+            assert!(!out.join("eula.txt").exists());
+            assert!(!out.join(WORLD_DIRECTORY).exists());
+            let managed = PersistentLevel::open_pregen_in_dimension(&out, dim).unwrap();
+            assert_eq!(managed.level.spawn().unwrap().dimension.as_str(), dim.key());
+            assert_eq!(managed.metadata().spawn, BlockPos::new(3, 70, 3));
+            assert!(
+                dimension_terrain_root(managed.world_root(), dim)
+                    .join("region/r.0.0.mca")
+                    .exists()
+            );
+            assert_eq!(
+                managed.level.data().get_compound("WorldGenSettings"),
+                Some(&source_gen)
+            );
+        }
         assert!(import_flat_overworld(&vanilla.0, &destination).is_err());
         let mut disk = WorldDisk::open(&vanilla.0).unwrap();
         let mut chunk = Chunk::new(ChunkPos::new(0, 0), -64, 384, flat.biome);
