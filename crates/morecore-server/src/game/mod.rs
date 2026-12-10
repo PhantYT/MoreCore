@@ -897,7 +897,7 @@ impl Game {
         Some(id)
     }
 
-    /// Coordinator-only endpoint; public configuration cannot activate the integration harness.
+    /// Coordinator-only admission for guarded falling blocks in volatile worlds.
     fn begin_falling_block(
         &mut self,
         dimension: Dimension,

@@ -100,6 +100,12 @@ try {
     const guest = openClient(port, version, `Guest${i}`)
     for (const c of [admin, guest]) {
       c.client.on('declare_commands', data => { c.tree = data })
+      c.tellraw = []
+      c.client.on('packet', (data, meta) => {
+        if (!['chat', 'system_chat'].includes(meta.name)) return
+        const packet = JSON.stringify(data)
+        if (packet.includes('tellraw-probe-')) c.tellraw.push(packet)
+      })
       c.client.on('difficulty', data => { c.difficulty = data.difficulty })
       c.client.on('initialize_world_border', data => { c.diameter = data.newDiameter })
       c.client.on('world_border', data => { if (data.action === 3) c.diameter = data.new_radius })
@@ -133,6 +139,28 @@ try {
     await complete(guest, '/diffic', 1, 6, [])
     await complete(admin, '/diffic', 1, 6, ['difficulty'])
     await complete(admin, '/difficulty ', 12, 0, [])
+    assert.match(JSON.stringify(admin.tree), /"tellraw"/)
+    assert.doesNotMatch(JSON.stringify(guest.tree), /"tellraw"/)
+    await complete(guest, '/tellraw ', 9, 0, [])
+    await complete(admin, '/tellraw @', 9, 1, ['@a', '@s'])
+    await complete(admin, '/tellraw Gu', 9, 2, ['Guest0', 'Guest1', 'Guest2'])
+    const namedProbe = `tellraw-probe-named-${i}`
+    admin.client.chat(`/tellraw ${guest.username} {"text":"${namedProbe}","color":"gold","bold":true}`)
+    await until(() => guest.tellraw.some(p => p.includes(namedProbe)), 'Named tellraw did not reach target')
+    assert.ok(guest.tellraw.find(p => p.includes(namedProbe)).includes('gold'))
+    const selfProbe = `tellraw-probe-self-${i}`
+    admin.client.chat(`/tellraw @s "${selfProbe}"`)
+    await until(() => admin.tellraw.some(p => p.includes(selfProbe)), 'Self tellraw did not reach sender')
+    const allProbe = `tellraw-probe-all-${i}`
+    server.stdin.write(`tellraw @a "${allProbe}"\n`)
+    await until(() => clients.every(c => c.tellraw.some(p => p.includes(allProbe))), 'Console all-target tellraw did not reach every connection')
+    assert.ok(clients.filter(c => c !== guest).every(c => !c.tellraw.some(p => p.includes(namedProbe))))
+    assert.ok(clients.filter(c => c !== admin).every(c => !c.tellraw.some(p => p.includes(selfProbe))))
+    assert.ok(clients.every(c => c.tellraw.filter(p => p.includes(allProbe)).length === 1))
+    await expectCommand(guest, '/tellraw @a "tellraw-probe-denied"', /command.unknown.command/)
+    await expectCommand(admin, '/tellraw @a {"text":"tellraw-probe-denied","clickEvent":{}}', /Expected a supported JSON text component/)
+    await expectCommand(admin, '/tellraw @a[limit=1] "tellraw-probe-denied"', /argument.entity.notfound.player/)
+    assert.ok(clients.every(c => !c.tellraw.some(p => p.includes('tellraw-probe-denied'))))
     await expectCommand(guest, '/difficulty', /command.unknown.command/)
     const difficultyReply = await expectCommand(admin, '/difficulty', /commands.difficulty.query/)
     assert.ok(difficultyReply.includes(`options.difficulty.${admin.difficulty}`))
@@ -200,9 +228,10 @@ try {
     await complete(admin, '/pardon D', 8, 1, [])
     await complete(admin, '/whitelist remove a', 18, 1, [])
     await complete(admin, '/worldborder g', 13, 1, [])
+    await complete(admin, '/tellraw @', 9, 1, [])
     await complete(admin, '/diffic', 1, 6, [])
     await expectCommand(admin, '/difficulty', /command.unknown.command/)
-    console.log(`PASS ${version}: ACL literals, operator-only offline targets, expiry, privilege revocation, world border, time and difficulty queries, online names, UTF-16 ranges, and empty replies.`)
+    console.log(`PASS ${version}: ACL literals, operator-only offline targets, expiry, privilege revocation, world border, time and difficulty queries, bounded tellraw, online names, UTF-16 ranges, and empty replies.`)
   }
 } finally {
   for (const c of clients) if (!c.ended) c.client.end('tab test finished')

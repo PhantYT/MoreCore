@@ -123,23 +123,29 @@ fn clearance_owned(region: &Region, pos: BlockPos) -> bool {
 }
 
 impl Region {
-    /// Apply a small cap to cross-thread notifications in this dormant mode.
-    /// Full budgets leave blocks untouched rather than evict deadlines or presume gravity.
     pub(super) fn notify_gravity_changes(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
+        self.notify_gravity_rechecks(ctx, changes.iter().map(|&(pos, _)| pos));
+    }
+
+    /// Cap cross-thread notifications; the coordinator re-reads only owned loaded terrain.
+    /// Full budgets leave blocks untouched rather than evict deadlines or presume gravity.
+    fn notify_gravity_rechecks(&mut self, ctx: &Shared<'_>, positions: impl Iterator<Item = BlockPos>) {
         const EVENTS_PER_REGION_TICK: u8 = 32;
+        if ctx.config.persistent_world || ctx.config.pregen_only || !ctx.config.gravity_integration {
+            return;
+        }
         let (tick, used) = &mut self.gravity_notification_budget;
         if *tick != ctx.tick {
             (*tick, *used) = (ctx.tick, 0);
         }
-        let count = usize::from(EVENTS_PER_REGION_TICK - *used).min(changes.len());
-        *used += count as u8;
-        self.tasks.extend(changes.iter().take(count).map(|&(pos, _)| {
-            super::region::GlobalTask::GravityChanged {
+        for pos in positions.take(usize::from(EVENTS_PER_REGION_TICK - *used)) {
+            *used += 1;
+            self.tasks.push(super::region::GlobalTask::GravityChanged {
                 dimension: ctx.world.dimension,
                 pos,
                 tick: ctx.tick,
-            }
-        }));
+            });
+        }
     }
 
     /// The caller reserves a unique protocol ID on the coordinator before
@@ -275,6 +281,11 @@ impl Region {
     }
 
     fn finish_falling_block(&mut self, ctx: &Shared<'_>, entity: FallingBlock) {
+        // A scheduled upper layer can fail while this flight still intersects
+        // its source cell. A lower landing only reports a terrain change at
+        // the landing cell, not at the now-clear source. Revisit the source
+        // and its immediate neighbor after either landing or item recovery.
+        self.notify_gravity_rechecks(ctx, std::iter::once(entity.origin()));
         self.sections.remove_ref(SectionPos::of(entity.column));
         self.chunks.remove_viewer(entity.column, ctx.tick);
         for id in entity.viewers {

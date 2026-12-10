@@ -1,0 +1,329 @@
+// Exercise ordinary falling blocks with real loopback clients.
+// Run: MC_FALLING_BLOCKS_BINARY=/path/to/morecore node tools/bots/plain-falling-blocks.mjs
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import mineflayer from 'mineflayer'
+import { Vec3 } from 'vec3'
+import prismarineItem from 'prismarine-item'
+import { versions } from './local-client.mjs'
+
+const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-falling-blocks-'))
+const binary = process.env.MC_FALLING_BLOCKS_BINARY
+  ? resolve(process.env.MC_FALLING_BLOCKS_BINARY)
+  : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const servers = []
+const clients = new Set()
+const profiles = versions.flatMap((version, index) => [
+  { version, index, name: `FlatFallActor${index}`, level: 3 },
+  { version, index, name: `FlatFallViewer${index}`, level: 3 }
+])
+function uuid (name) {
+  const b = createHash('md5').update(`OfflinePlayer:${name}`).digest()
+  b[6] = (b[6] & 15) | 48
+  b[8] = (b[8] & 63) | 128
+  const h = b.toString('hex')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
+async function until (ready, message, fail = () => undefined, timeout = 15_000) {
+  const end = performance.now() + timeout
+  for (;;) {
+    const error = fail()
+    if (error) throw error
+    if (await ready()) return
+    if (performance.now() > end) throw new Error(message)
+    await sleep(20)
+  }
+}
+
+async function launch (label, experimental, persistent) {
+  const cwd = join(root, label)
+  await mkdir(cwd)
+  await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
+  await writeFile(join(cwd, 'server.properties'), [
+    'online-mode=false', 'server-ip=127.0.0.1', 'server-port=0', 'view-distance=2',
+    'gamemode=creative', 'spawn-protection=0', ''
+  ].join('\n'))
+  await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
+    name, uuid: uuid(name), level, bypassesPlayerLimit: false
+  }))))
+  await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+    (experimental ? 'experimental-falling-blocks = true\n' : '') +
+    (persistent ? 'persistent = true\n' : ''))
+  const proc = spawn(binary, [], {
+    cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
+  })
+  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined }
+  servers.push(server)
+  server.closed = new Promise(resolve => {
+    proc.once('close', (code, signal) => {
+      server.done = true
+      resolve({ code, signal })
+    })
+  })
+  proc.once('error', error => { server.error = error })
+  proc.stdin.on('error', error => { server.error ??= error })
+  for (const stream of [proc.stdout, proc.stderr]) {
+    createInterface({ input: stream }).on('line', line => {
+      server.lines.push(line)
+      if (server.lines.length > 100) server.lines.shift()
+      const port = line.match(/127\.0\.0\.1:(\d+)/)
+      if (/server on|Listening on/i.test(line) && port) server.port = Number(port[1])
+      if (line.includes('Done (')) server.ready = true
+    })
+  }
+  await until(() => server.port && server.ready, `${label}: fixture did not bind`, () => problem(server))
+  return server
+}
+
+async function stop (server, graceful) {
+  if (!server.done && !server.error) {
+    if (graceful) server.proc.stdin.end('stop\n')
+    else server.proc.kill()
+  }
+  const timer = setTimeout(() => server.proc.kill('SIGKILL'), 10_000)
+  try {
+    const result = await server.closed
+    if (graceful) assert.deepEqual(result, { code: 0, signal: null })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function problem (server, state) {
+  return state?.error ?? server.error ?? (server.done ? new Error('Falling-block fixture unexpectedly stopped') : undefined)
+}
+
+function enter (server, profile) {
+  const { name, version } = profile
+  const state = { name, version, legacy: version === '1.16.5', positions: 0, messages: [], fence: 0, sequence: 0 }
+  const bot = state.bot = mineflayer.createBot({
+    host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
+    logErrors: false, hideErrors: true, physicsEnabled: false
+  })
+  clients.add(bot)
+  bot.once('end', reason => {
+    clients.delete(bot)
+    state.error ??= new Error(`${name} ${reason ?? 'disconnected'}`)
+  })
+  bot.on('error', error => { state.error = error })
+  bot.on('kicked', reason => { state.error = new Error(`Kicked ${name}: ${JSON.stringify(reason)}`) })
+  bot._client.on('position', p => {
+    state.positions++
+    state.position = [p.x, p.y, p.z]
+  })
+  bot.on('messagestr', text => state.messages.push(text))
+  return state
+}
+
+function positionPacket (state, at, onGround) {
+  const [x, y, z] = at
+  state.bot.entity.position.set(x, y, z)
+  state.bot.entity.onGround = onGround
+  const flags = state.legacy ? { onGround } : { flags: { onGround, hasHorizontalCollision: false } }
+  state.bot._client.write('position', { x, y, z, ...flags })
+}
+
+const equal = (a, b) => a?.length === b.length && b.every((value, i) => value === a[i])
+
+
+async function check (server, actor, viewer, enabled) {
+  const x = 8.5 + Number(actor.name.at(-1)) * 160
+  const participants = [actor, viewer]
+  const wait = (ready, message, timeout) => until(ready, actor.version + ': ' + message,
+    () => problem(server, actor) ?? problem(server, viewer), timeout)
+  const fence = async (state = actor) => {
+    const marker = `mcfall_${state.name}_${++state.fence}`
+    state.bot.chat('/me ' + marker)
+    await wait(() => state.messages.some(m => m.includes(marker)), 'server did not process packet fence')
+  }
+  async function teleport (state, at) {
+    await wait(() => state.bot.entity && state.positions, 'client did not join')
+    const previous = state.positions
+    state.bot.chat('/tp ' + at.join(' '))
+    await wait(() => state.positions > previous && equal(state.position, at), 'fixture teleport missing')
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(at[0]), 3, Math.floor(at[2])))?.name === 'grass_block',
+      'flat terrain not loaded')
+    positionPacket(state, at, true)
+    await fence(state)
+  }
+  await Promise.all([teleport(actor, [x, 4, 5.5]), teleport(viewer, [x + 3, 4, 8.5])])
+  const logs = new Map()
+  for (const state of participants) {
+    const log = []
+    const client = state.bot._client
+    logs.set(state, log)
+    client.on('spawn_entity', packet => {
+      const falling = state.bot.registry.entitiesByName.falling_block.id
+      const dropped = state.bot.registry.entitiesByName.item.id
+      if (packet.type === falling || packet.type === dropped) {
+        log.push({ event: packet.type === falling ? 'flight' : 'item', packet })
+      }
+    })
+    client.on('entity_metadata', packet => log.push({ event: 'metadata', packet }))
+    client.on('entity_destroy', packet => {
+      for (const id of packet.entityIds) log.push({ event: 'remove', packet: { entityId: id } })
+    })
+  }
+  const inColumn = (entry, pos) =>
+    entry.packet.x === pos.x + 0.5 && entry.packet.z === pos.z + 0.5
+  const observed = (state, event, pos) => logs.get(state).filter(entry => entry.event === event && inColumn(entry, pos))
+  const has = (pos, name) => participants.every(state => state.bot.blockAt(pos)?.name === name)
+  const Item = prismarineItem(actor.bot.registry)
+  const provision = name => {
+    const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 36, item: Item.toNotch(item) })
+    actor.bot._client.write('held_item_slot', { slotId: 0 })
+  }
+  const use = (support, direction = 1) => actor.bot._client.write('block_place', {
+    hand: 0, location: support, direction, cursorX: direction === 4 ? 0 : 0.5,
+    cursorY: direction === 1 ? 1 : 0.5, cursorZ: 0.5,
+    insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
+  })
+  async function place (item, support, target) {
+    provision(item)
+    use(support)
+    await wait(() => has(target, item), `did not place ${item} at ${target}`)
+  }
+  const dig = location => actor.bot._client.write('block_dig', {
+    status: 0, location, face: 1, sequence: ++actor.sequence
+  })
+
+  const first = new Vec3(Math.floor(x), 4, 7)
+  const second = first.offset(1, 0, 0)
+  const slab = first.offset(-1, 0, 0)
+  const wall = slab.offset(-1, 0, 0)
+  for (const [pos, name] of [[first, 'sand'], [second, 'red_sand']]) {
+    await place('stone', pos.offset(0, -1, 0), pos)
+    await place(name, pos, pos.offset(0, 1, 0))
+  }
+  await place('stone_slab', slab.offset(0, -1, 0), slab)
+  await place('stone', slab, slab.offset(0, 1, 0))
+  await place('gravel', slab.offset(0, 1, 0), slab.offset(0, 2, 0))
+  for (let y = 0; y < 3; y++) await place('stone', wall.offset(0, y - 1, 0), wall.offset(0, y, 0))
+  const blockedSource = slab.offset(0, 2, 0)
+  for (const target of [first, second, slab.offset(0, 1, 0)]) dig(target)
+  if (!enabled) {
+    await wait(() => has(first, 'air') && has(second, 'air') &&
+      has(slab.offset(0, 1, 0), 'air'), 'support breaks not observed in disabled fixture')
+    await sleep(350)
+    assert.ok(has(first.offset(0, 1, 0), 'sand') && has(second.offset(0, 1, 0), 'red_sand') &&
+      has(blockedSource, 'gravel'))
+    assert.ok(participants.every(state => logs.get(state).every(e => e.event !== 'flight')))
+    console.log(`PASS ${actor.version}: disabled/persistent leaves unsupported blocks unchanged.`)
+    return
+  }
+
+  await wait(() => has(first, 'sand') && has(second, 'red_sand') && has(blockedSource, 'air') &&
+    participants.every(state => observed(state, 'flight', slab).length === 1), 'falling did not land/freeze correctly')
+  provision('stone')
+  // Adjacent support west of the reserved origin: click its east face.
+  actor.bot._client.write('block_place', { hand: 0, location: wall.offset(0, 2, 0), direction: 5,
+    cursorX: 1, cursorY: 0.5, cursorZ: 0.5, insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence })
+  await fence()
+  assert.ok(has(blockedSource, 'air'), 'block write overwrote reserved recovery origin')
+  await wait(() => participants.every(state => observed(state, 'item', slab).length === 1),
+    'blocked flight did not recover into an item', 8000)
+  await wait(() => participants.every(state => {
+    const [{ packet: { entityId } }] = observed(state, 'item', slab)
+    return logs.get(state).some(e => e.event === 'metadata' && e.packet.entityId === entityId &&
+      e.packet.metadata?.some(m => m.key === (state.legacy ? 7 : 8) && m.value?.itemCount === 1))
+  }), 'recovered stack metadata did not arrive')
+  for (const state of participants) {
+    const log = logs.get(state)
+    for (const [pos, block] of [[first, 'sand'], [second, 'red_sand'], [slab, 'gravel']]) {
+      const flights = observed(state, 'flight', pos)
+      assert.equal(flights.length, 1, `duplicate/missing ${block} flight`)
+      const { entityId, objectUUID, objectData } = flights[0].packet
+      assert.equal(state.bot.registry.blocksByStateId[objectData]?.name, block, 'wrong falling block wire state')
+      const removed = log.filter(e => e.event === 'remove' && e.packet.entityId === entityId)
+      assert.equal(removed.length, 1, 'falling removal must happen exactly once')
+      assert.ok(log.indexOf(removed[0]) > log.indexOf(flights[0]))
+      if (block === 'gravel') {
+        const [item] = observed(state, 'item', pos)
+        assert.equal(item.packet.entityId, entityId, 'recovery allocated a second entity ID')
+        assert.equal(item.packet.objectUUID, objectUUID, 'recovery allocated a second entity UUID')
+        assert.ok(log.indexOf(removed[0]) < log.indexOf(item), 'item spawn preceded falling removal')
+        const metadata = log.find(e => e.event === 'metadata' && e.packet.entityId === entityId &&
+          e.packet.metadata?.some(m => m.key === (state.legacy ? 7 : 8) && m.value?.itemCount === 1))
+        const stack = metadata.packet.metadata.find(m => m.key === (state.legacy ? 7 : 8) && m.value?.itemCount === 1).value
+        assert.equal(state.bot.registry.items[stack.itemId]?.name, 'gravel')
+      } else {
+        assert.equal(observed(state, 'item', pos).length, 0)
+      }
+    }
+  }
+  assert.ok(has(first.offset(0, 1, 0), 'air') && has(second.offset(0, 1, 0), 'air') &&
+    has(blockedSource, 'air') && has(slab, 'stone_slab'))
+  console.log(`PASS ${actor.version}: sand/red sand land; blocked gravel respawns exactly once as a same-ID item.`)
+  // The change caused by starting one flight must schedule the block above it.
+  // Three layers and only a single original support removal distinguish a real cascade.
+  const stacked = first.offset(0, 0, -3)
+  await place('stone', stacked.offset(0, -1, 0), stacked)
+  const stack = ['sand', 'gravel', 'red_sand']
+  for (const [i, block] of stack.entries()) {
+    await place(block, stacked.offset(0, i, 0), stacked.offset(0, i + 1, 0))
+  }
+  dig(stacked)
+  await wait(() => stack.every((block, i) => has(stacked.offset(0, i, 0), block)) &&
+    has(stacked.offset(0, 3, 0), 'air'), 'stacked cascade did not finish in order', 7000).catch(error => {
+    for (const state of participants) {
+      console.error(state.version, state.name,
+        [0, 1, 2, 3].map(y => state.bot.blockAt(stacked.offset(0, y, 0))?.name),
+        logs.get(state).filter(e => inColumn(e, stacked)).map(e => [e.event, e.packet.entityId, e.packet.y, e.packet.objectData]))
+    }
+    throw error
+  })
+  for (const state of participants) {
+    const flights = observed(state, 'flight', stacked)
+    assert.equal(flights.length, stack.length, 'the stack spawned an extra or missing flight')
+    assert.deepEqual(flights.map(e => state.bot.registry.blocksByStateId[e.packet.objectData]?.name), stack)
+    assert.equal(new Set(flights.map(e => e.packet.entityId)).size, stack.length)
+    for (const { packet } of flights) {
+      assert.equal(logs.get(state).filter(e => e.event === 'remove' && e.packet.entityId === packet.entityId).length, 1)
+    }
+    assert.equal(observed(state, 'item', stacked).length, 0, 'successful cascade should not emit item drops')
+  }
+  // These two packets enter the same TCP stream without a fence between them.
+  // Even if split across ticks, the configured two-tick deadline permits restoration.
+  const restored = stacked.offset(1, 0, 0)
+  await place('stone', restored.offset(0, -1, 0), restored)
+  await place('sand', restored, restored.offset(0, 1, 0))
+  provision('stone')
+  dig(restored)
+  use(restored.offset(0, -1, 0))
+  await fence()
+  await sleep(350)
+  assert.ok(has(restored, 'stone') && has(restored.offset(0, 1, 0), 'sand'), 'support restoration failed')
+  assert.ok(participants.every(state => !observed(state, 'flight', restored).length &&
+    !observed(state, 'item', restored).length), 'restored support should prevent new entities')
+  console.log(`PASS ${actor.version}: stacked cascade lands three blocks exactly once and restored support cancels the flight.`)
+
+}
+
+try {
+  for (const [label, feature, persistent] of [
+    ['default-off', false, false],
+    ['persistent-guard', true, true],
+    ['volatile-on', true, false]
+  ]) {
+    const server = await launch(label, feature, persistent)
+    await Promise.all(versions.map((_, i) => check(server,
+      enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), feature && !persistent)))
+    await stop(server, true)
+  }
+} catch (error) {
+  for (const server of servers) console.error(server.lines.slice(-18).join('\n'))
+  throw error
+} finally {
+  for (const bot of clients) if (!bot._client.ended) bot.quit()
+  await Promise.all(servers.filter(server => !server.done).map(server => stop(server, false)))
+  await rm(root, { recursive: true, force: true })
+}

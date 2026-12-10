@@ -148,6 +148,7 @@ impl Default for ChunksSection {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct WorldSection {
+    pub experimental_falling_blocks: bool,
     pub experimental_ground_items: bool,
     pub experimental_wheat_harvest: bool,
     pub experimental_carrot_harvest: bool,
@@ -207,6 +208,7 @@ pub struct WorldSection {
 impl Default for WorldSection {
     fn default() -> Self {
         Self {
+            experimental_falling_blocks: false,
             experimental_survival_mining: false,
             experimental_ground_items: false,
             experimental_wheat_harvest: false,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves, summarizePair } from './load-report.mjs'
+import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves, summarizePair, summarizeSpreadWaves } from './load-report.mjs'
 
 test('waves are bounded and preserve exact order, groups and the final remainder', () => {
   assert.equal(spreadWaveSize(), 0)
@@ -103,4 +103,37 @@ test('captured sums and maxima stay separate, with explicit sample coverage and 
   assert.equal(summarizePair(regions, leg('single', [])).slowTickSamples.matchingObservedGlobalTaskBatches, null)
   assert.deepEqual(summarizePair(regions, leg('single', [])).slowTickSamples.single.metrics, {})
   assert.equal(summarizePair(regions, leg('single', regions.slowTicks)).slowTickSamples.matchingObservedGlobalTaskBatches, true)
+})
+
+test('wave diagnostics isolate acknowledgement tail from independent intervals and gate delays', () => {
+  const a = { sentAt: 10, positionAt: 31, readyAt: 33 }
+  const b = { sentAt: 11, positionAt: 17, readyAt: 40 }
+  const c = { sentAt: 44, positionAt: 44, readyAt: 55 }
+  assert.deepEqual(summarizeSpreadWaves([[a, b], [c]], 8), [
+    {
+      clients: 2, dispatchOffsetMs: 2, readyOffsetMs: 32, postPreviousGateMs: null,
+      commandToPositionMs: { p50: 6, p95: 21, max: 21 },
+      positionToCenterChunkMs: { p50: 2, p95: 23, max: 23 },
+      commandToCenterChunkMs: { p50: 23, p95: 29, max: 29 },
+      lastReady: { commandToPositionMs: 6, positionToCenterChunkMs: 23, commandToCenterChunkMs: 29 }
+    },
+    {
+      clients: 1, dispatchOffsetMs: 36, readyOffsetMs: 47, postPreviousGateMs: 4,
+      commandToPositionMs: { p50: 0, p95: 0, max: 0 },
+      positionToCenterChunkMs: { p50: 11, p95: 11, max: 11 },
+      commandToCenterChunkMs: { p50: 11, p95: 11, max: 11 },
+      lastReady: { commandToPositionMs: 0, positionToCenterChunkMs: 11, commandToCenterChunkMs: 11 }
+    }
+  ])
+  const lateDispatch = { sentAt: 29, positionAt: 30, readyAt: 40 }
+  const metrics = summarizeSpreadWaves([[a, lateDispatch]], 8)[0]
+  assert.equal(metrics.commandToCenterChunkMs.max, 23)
+  assert.equal(metrics.lastReady.commandToCenterChunkMs, 11)
+  const tie = { ...lateDispatch, readyAt: 33 }
+  assert.equal(summarizeSpreadWaves([[a, tie]], 8)[0].lastReady.commandToCenterChunkMs, 23)
+  assert.deepEqual(summarizeSpreadWaves([], 8), [])
+  assert.throws(() => summarizeSpreadWaves([[]], 8), /empty/i)
+  assert.throws(() => summarizeSpreadWaves([[b], [a]], 8), /overlap/)
+  assert.throws(() => summarizeSpreadWaves([[{ ...a, positionAt: 50 }]], 8), /timestamp/)
+  assert.throws(() => summarizeSpreadWaves([[{ ...a, readyAt: undefined }]], 8), /timestamp/)
 })

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { openClient, versions } from './local-client.mjs'
-import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves } from './load-report.mjs'
+import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves, summarizeSpreadWaves } from './load-report.mjs'
 
 const count = Number(process.env.MC_BENCH_PLAYERS ?? 500)
 const hold = Number(process.env.MC_BENCH_HOLD_SECONDS ?? 65)
@@ -179,10 +179,12 @@ try {
         c.client.off('map_chunk', observe)
       }
     }
-    redistribution = await samplePhase('redistribution', (performance.now() - spreadStart) / 1000, {
+    const elapsedSec = (performance.now() - spreadStart) / 1000
+    redistribution = await samplePhase('redistribution', elapsedSec, {
       movedClients: probes.length,
       dispatchMs: Math.round(dispatchedMs * 100) / 100,
       waveSizes: waves.map(wave => wave.length),
+      ...(waveSize > 0 ? { waveDiagnostics: summarizeSpreadWaves(waves, spreadStart) } : {}),
       destinationGroupCounts: destinationGroupCounts(count),
       commandToPositionMs: latencyMs(probes.map(p => p.positionAt - p.sentAt)),
       positionToCenterChunkMs: latencyMs(probes.map(p => p.readyAt - p.positionAt)),

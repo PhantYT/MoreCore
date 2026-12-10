@@ -50,7 +50,7 @@ pub enum GlobalTask {
         state_id: i32,
         pos: BlockPos,
     },
-    /// Accepted block mutation; the coordinator owns the world's gravity deadlines.
+    /// A block mutation or a flight clearing its origin; the coordinator re-reads the affected column.
     GravityChanged {
         dimension: morecore_types::Dimension,
         pos: BlockPos,

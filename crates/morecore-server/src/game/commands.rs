@@ -77,6 +77,11 @@ const COMMANDS: &[Command] = &[
         usage: "/say <message>",
     },
     Command {
+        names: &["tellraw"],
+        level: 2,
+        usage: "/tellraw <player|@a|@s> <JSON text>",
+    },
+    Command {
         names: &["seed"],
         level: 2,
         usage: "/seed",
@@ -173,7 +178,7 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let n = t.literal(0, name, false);
                     t.argument(n, "message", greedy, true);
                 }
-                "msg" => {
+                "msg" | "tellraw" => {
                     let n = t.literal(0, name, false);
                     let target = t.server_argument(n, "targets", word, false);
                     t.argument(target, "message", greedy, true);
@@ -382,6 +387,13 @@ fn options<'a>(
         ("tp", [who]) if !who.starts_with(['~', '^']) && who.parse::<f64>().is_err() => {
             return player_names().into_iter().map(str::to_owned).collect();
         }
+        ("tellraw", []) => {
+            return player_names()
+                .into_iter()
+                .chain(["@a", "@s"])
+                .map(str::to_owned)
+                .collect();
+        }
         ("pardon", []) => return operator_targets(AccessTargetHints::BannedPlayers),
         ("whitelist", ["remove"]) => return operator_targets(AccessTargetHints::Whitelist),
         ("msg" | "tp" | "op" | "deop" | "kick" | "ban" | "ban-ip", []) | ("whitelist", ["add"]) => {
@@ -490,6 +502,60 @@ fn reply(g: &mut Game, src: Source, text: Text) {
         Source::Console => tracing::info!("{}", text.to_plain()),
         Source::Player(i) => g.send_message(i, text),
     }
+}
+
+fn parse_tellraw(input: &str) -> Option<Text> {
+    use serde_json::Value;
+
+    fn component(value: Value, depth: u8, budget: &mut usize) -> Option<Text> {
+        if depth > 8 || *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
+        fn literal(value: String) -> Option<Text> {
+            // JSON escapes cannot be used to inject a second command or control character.
+            (!value.chars().any(|c| c.is_control() && c != '\n')).then(|| Text::literal(value))
+        }
+        match value {
+            Value::String(value) => literal(value),
+            Value::Object(mut object) => {
+                let mut text = match object.remove("text")? {
+                    Value::String(value) => literal(value)?,
+                    _ => return None,
+                };
+                for (key, value) in object {
+                    match key.as_str() {
+                        "color" => text.style.color = Some(morecore_text::Color::parse(value.as_str()?)?),
+                        "bold" => text.style.bold = Some(value.as_bool()?),
+                        "italic" => text.style.italic = Some(value.as_bool()?),
+                        "underlined" => text.style.underlined = Some(value.as_bool()?),
+                        "strikethrough" => text.style.strikethrough = Some(value.as_bool()?),
+                        "obfuscated" => text.style.obfuscated = Some(value.as_bool()?),
+                        "extra" => {
+                            let Value::Array(children) = value else {
+                                return None;
+                            };
+                            if children.len() > *budget {
+                                return None;
+                            }
+                            for child in children {
+                                text.extra.push(component(child, depth + 1, budget)?);
+                            }
+                        }
+                        // Selectors, dynamic content and interaction events are not supported.
+                        _ => return None,
+                    }
+                }
+                Some(text)
+            }
+            _ => None,
+        }
+    }
+
+    if input.len() > 4096 {
+        return None;
+    }
+    component(serde_json::from_str(input).ok()?, 0, &mut 64)
 }
 
 fn difficulty_query(id: u8) -> Text {
@@ -754,6 +820,32 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
                 vec![Text::literal(source_name(g, src)), Text::literal(rest)],
             );
             g.broadcast_message(text);
+        }
+        "tellraw" if args.len() >= 2 => {
+            let target = args[0];
+            let message = rest[target.len()..].trim();
+            let Some(text) = parse_tellraw(message) else {
+                error(g, src, Text::literal("Expected a supported JSON text component."));
+                return;
+            };
+            let recipient = match (target, src) {
+                ("@a", _) => {
+                    g.broadcast(&morecore_protocol::packets::play::SystemChat {
+                        content: text,
+                        overlay: false,
+                    });
+                    return;
+                }
+                ("@s", Source::Player(id)) => Some(id),
+                ("@s", Source::Console) => None,
+                (name, _) if !name.starts_with('@') => g.find_player(name),
+                _ => None,
+            };
+            if let Some(id) = recipient {
+                g.send_message(id, text);
+            } else {
+                error(g, src, tr("argument.entity.notfound.player", Vec::new()));
+            }
         }
         "msg" if args.len() >= 2 => {
             let Some(t) = g.find_player(args[0]) else {
@@ -1320,6 +1412,67 @@ mod tests {
                 panic!("no access data for border query")
             });
             assert_eq!(candidates, if level >= 2 { vec!["get"] } else { Vec::new() });
+        }
+    }
+
+    #[test]
+    fn tellraw_accepts_only_bounded_literal_text_and_style() {
+        let t = parse_tellraw(
+            r##"{"text":"hey","color":"#12ab34","bold":true,"extra":["!",{"text":"n","italic":true}]}"##,
+        )
+        .expect("literal styled component");
+        assert_eq!(t.to_plain(), "hey!n");
+        assert_eq!(t.style.bold, Some(true));
+        assert_eq!(t.style.color, Some(morecore_text::Color::Rgb(0x12ab34)));
+        assert_eq!(t.extra[1].style.italic, Some(true));
+        for invalid in [
+            r#"{"selector":"@a"}"#,
+            r#"{"text":"x","click_event":{"action":"run_command","command":"/stop"}}"#,
+            r#"{"text":"x","extra":[{"text":"y","hoverEvent":{"action":"show_text","value":"x"}}]}"#,
+            r#"{"text":"x","bold":"true"}"#,
+            r#"{"text":"x","color":"unknown"}"#,
+            r#"{"text":"x","extra":"y"}"#,
+            r#"["unsupported", "array"]"#,
+            r#""a\u0000b""#,
+        ] {
+            assert!(parse_tellraw(invalid).is_none(), "{invalid}");
+        }
+        let mut nested = r#""x""#.to_owned();
+        for _ in 0..9 {
+            nested = format!(r#"{{"text":"","extra":[{nested}]}}"#);
+        }
+        assert!(parse_tellraw(&nested).is_none());
+        let children = vec![r#""x""#; 64].join(",");
+        assert!(parse_tellraw(&format!(r#"{{"text":"","extra":[{children}]}}"#)).is_none());
+        assert!(parse_tellraw(&format!(r#""{}""#, "x".repeat(4096))).is_none());
+    }
+
+    #[test]
+    fn tellraw_tree_and_suggestions_require_level_two() {
+        use morecore_protocol::packets::commands::NodeKind;
+
+        for level in 0..=4 {
+            let tree = tree_for(level);
+            assert_eq!(
+                tree.nodes[0].children.iter().any(|&id| {
+                    matches!(&tree.nodes[id as usize].kind, NodeKind::Literal(name) if name == "tellraw")
+                }),
+                level >= 2
+            );
+            let targets = options(
+                level,
+                &["tellraw"],
+                || vec!["Admin"],
+                |_| panic!("no access data"),
+            );
+            assert_eq!(
+                targets,
+                if level >= 2 {
+                    vec!["Admin", "@a", "@s"]
+                } else {
+                    Vec::new()
+                }
+            );
         }
     }
 

@@ -78,7 +78,7 @@ pub struct ServerConfig {
     pub flat: FlatSettings,
     overworld_flat: Option<FlatSettings>,
     pub persistent_world: bool,
-    /// Internal integration harness only. Never read from server configuration.
+    /// Opt-in falling blocks, ignored in persistent worlds.
     pub(crate) gravity_integration: bool,
     pub experimental_survival_mining: bool,
     pub experimental_ground_items: bool,
@@ -333,7 +333,7 @@ impl ServerConfig {
             flat,
             overworld_flat,
             persistent_world: core.world.persistent,
-            gravity_integration: false,
+            gravity_integration: core.world.experimental_falling_blocks && !core.world.persistent,
             experimental_survival_mining: core.world.experimental_survival_mining,
             experimental_wheat_harvest: core.world.experimental_wheat_harvest
                 && core.world.experimental_ground_items
@@ -1309,6 +1309,22 @@ mod tests {
             core.world.persistent = flags & 8 != 0;
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
             assert_eq!(config.experimental_pickaxe_mining, flags == 7);
+        }
+    }
+
+    #[test]
+    fn falling_blocks_require_explicit_volatile_world_opt_in() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        for (world, active) in [
+            ("", false),
+            ("experimental-falling-blocks = false", false),
+            ("experimental-falling-blocks = true", true),
+            ("experimental-falling-blocks = true\npersistent = true", false),
+        ] {
+            let core: CoreFile = toml::from_str(&format!("[world]\n{world}")).unwrap();
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.gravity_integration, active, "{world}");
         }
     }
 

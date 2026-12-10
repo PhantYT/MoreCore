@@ -103,3 +103,51 @@ export function summarizePair (regions, single) {
     }
   }
 }
+
+// Client-observed wave timing. The last ack may belong to a different
+// client than the max or percentile of any individual interval.
+export function summarizeSpreadWaves (waves, startedAt) {
+  if (!Number.isFinite(startedAt) || startedAt < 0) throw new RangeError('Invalid spread start timestamp')
+  const ms = value => Math.round(value * 100) / 100
+  const distribution = values => {
+    values.sort((a, b) => a - b)
+    const at = p => ms(values[Math.ceil(values.length * p) - 1])
+    return { p50: at(0.5), p95: at(0.95), max: at(1) }
+  }
+  let previousReadyAt
+  return waves.map(probes => {
+    if (probes.length === 0) throw new RangeError('Empty spread wave')
+    let firstSentAt = Infinity
+    let lastReady
+    const toPosition = [], toCenter = [], afterPosition = []
+    for (const probe of probes) {
+      const { sentAt, positionAt, readyAt } = probe
+      if (![sentAt, positionAt, readyAt].every(Number.isFinite) || sentAt < startedAt ||
+          positionAt < sentAt || readyAt < positionAt) throw new RangeError('Invalid spread probe timestamps')
+      firstSentAt = Math.min(firstSentAt, sentAt)
+      if (!lastReady || readyAt > lastReady.readyAt) lastReady = probe
+      toPosition.push(positionAt - sentAt)
+      toCenter.push(readyAt - sentAt)
+      afterPosition.push(readyAt - positionAt)
+    }
+    if (previousReadyAt !== undefined && firstSentAt < previousReadyAt) {
+      throw new RangeError('Spread waves overlap before acknowledgement')
+    }
+    const row = {
+      clients: probes.length,
+      dispatchOffsetMs: ms(firstSentAt - startedAt),
+      readyOffsetMs: ms(lastReady.readyAt - startedAt),
+      postPreviousGateMs: previousReadyAt === undefined ? null : ms(firstSentAt - previousReadyAt),
+      commandToPositionMs: distribution(toPosition),
+      positionToCenterChunkMs: distribution(afterPosition),
+      commandToCenterChunkMs: distribution(toCenter),
+      lastReady: {
+        commandToPositionMs: ms(lastReady.positionAt - lastReady.sentAt),
+        positionToCenterChunkMs: ms(lastReady.readyAt - lastReady.positionAt),
+        commandToCenterChunkMs: ms(lastReady.readyAt - lastReady.sentAt)
+      }
+    }
+    previousReadyAt = lastReady.readyAt
+    return row
+  })
+}
