@@ -23,19 +23,30 @@ export function openClient (port, version, username, source = '127.0.0.1') {
     }
   })
   let loaded = false
+  const received = new Set()
+  const key = (x, z) => `${x},${z}`
+  const centerKey = () => key(Math.floor(state.x / 16), Math.floor(state.z / 16))
   client.on('position', p => {
     state.x = p.x
     state.z = p.z
-    state.centerChunkReady = false
+    // A teleported position can be resent while its already-delivered chunk stays loaded.
+    state.centerChunkReady = received.has(centerKey())
     client.write('teleport_confirm', { teleportId: p.teleportId })
   })
   client.on('map_chunk', ({ x, z }) => {
     state.chunks++
-    if (x === Math.floor(state.x / 16) && z === Math.floor(state.z / 16)) state.centerChunkReady = true
+    const chunk = key(x, z)
+    received.add(chunk)
+    if (chunk === centerKey()) state.centerChunkReady = true
     if (!loaded && version !== '1.16.5') {
       loaded = true
       client.write('player_loaded', {})
     }
+  })
+  client.on('unload_chunk', ({ chunkX, chunkZ }) => {
+    const chunk = key(chunkX, chunkZ)
+    received.delete(chunk)
+    if (chunk === centerKey()) state.centerChunkReady = false
   })
   client.on('chunk_batch_finished', () => client.write('chunk_batch_received', { chunksPerTick: 8 }))
   client.on('error', e => { state.error = e.message })

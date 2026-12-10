@@ -115,6 +115,19 @@ impl TickStats {
         )
     }
 
+    /// Nearest-rank percentiles. Sort a copy only when diagnostics are requested, not on the tick.
+    pub fn mspt_percentiles(&self) -> [f64; 3] {
+        let mut samples = self.mspt.clone();
+        if samples.is_empty() {
+            return [0.0; 3];
+        }
+        samples.sort_unstable();
+        [50, 95, 99].map(|p| {
+            let i = (p * samples.len()).div_ceil(100) - 1;
+            f64::from(samples[i]) / 1000.0
+        })
+    }
+
     /// Ticks per second since start, at most 20.
     pub fn tps(&self) -> f64 {
         let secs = self.started.elapsed().as_secs_f64();
@@ -650,5 +663,22 @@ fn info_entry(p: &Player) -> PlayerInfoEntry {
         display_name: None,
         list_order: 0,
         show_hat: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tick_percentiles_use_the_last_1200_samples() {
+        let mut stats = TickStats::new();
+        assert_eq!(stats.mspt_percentiles(), [0.0; 3]);
+        stats.record(Duration::from_secs(8));
+        for n in 1..=1200 {
+            stats.record(Duration::from_micros(n * 10));
+        }
+        assert_eq!(stats.mspt_percentiles(), [6.0, 11.4, 11.88]);
+        assert_eq!(stats.mspt().1, 12.0);
     }
 }

@@ -230,9 +230,10 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
         "tps" => {
             let (avg, max) = g.stats.mspt();
             let (chunks, bytes) = g.chunk_stats();
+            let [p50, p95, p99] = g.stats.mspt_percentiles();
             let (regions, workers, longest) = g.region_stats();
             let text = format!(
-                "TPS: {:.1}, MSPT: {avg:.2} ms average, {max:.2} ms max (last minute); players: {}, chunks: {} ({} KiB); regions: {regions}, tick workers: {workers}, slowest region: {longest:.2} ms",
+                "TPS: {:.1}, MSPT: {avg:.2} ms average, {max:.2} ms max (last minute); players: {}, chunks: {} ({} KiB); regions: {regions}, tick workers: {workers}, slowest region: {longest:.2} ms; p50: {p50:.2} ms, p95: {p95:.2} ms, p99: {p99:.2} ms",
                 g.stats.tps(),
                 g.players().count(),
                 chunks,

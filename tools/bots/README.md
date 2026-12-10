@@ -55,3 +55,47 @@ MC_PORT=25565 node check.mjs
 Один бот телепортируется в дальнюю область: проверяются чанки, разделение при сохранении
 глобального таб-листа и чата, затем телепорт к игроку и повторное появление сущностей.
 `MC_THREAD_MODE=single tools/bots/run.sh` проверяет то же в режиме одного региона.
+
+
+### Реальный прокси
+
+Перед тестом соберите `cargo build --locked --release -p morecore`. Запуск из `tools/bots`;
+`JAVA` задаёт путь к подходящему Java, если его нет в PATH. Нужен официальный JAR (тест ничего
+не скачивает):
+
+```bash
+node proxy.mjs modern /path/to/velocity.jar
+node proxy.mjs legacy /path/to/velocity.jar
+node proxy.mjs bungeeguard /path/to/velocity.jar
+node proxy.mjs bungeecord /path/to/BungeeCord.jar
+node proxy.mjs haproxy-v1 /usr/sbin/haproxy
+node proxy.mjs haproxy-v2 /usr/sbin/haproxy
+```
+
+Сценарий использует loopback, временные каталоги и отдельный секрет; действующие серверы, внешние
+адреса и учётные записи не нужны. Проверка исходного IP использует второй адрес loopback,
+подтверждена на Linux.
+
+В своей конфигурации включайте транспортный заголовок только если фронтенд действительно его
+отправляет. Для локального HAProxy это `[network] proxy-protocol = true` и
+`proxy-protocol-trusted-ips = ["127.0.0.1"]`. На VDS укажите фактические адреса доверенных
+прокси и не открывайте такой backend для прямых подключений. Это отдельная настройка от
+Velocity modern forwarding.
+
+### Локальная нагрузка
+
+Из `tools/bots`, после сборки и `npm ci`:
+
+```bash
+node load.mjs
+MC_BENCH_TOPOLOGY=spread node load.mjs
+MC_BENCH_TOPOLOGY=spread MC_BENCH_THREAD_MODE=single node load.mjs
+```
+
+Тест запускает собственный MoreCore на случайном порту loopback. Максимум 500 облегчённых
+клиентов, без модов, физики и действий после размещения. По умолчанию: 500 клиентов, обзор 2
+чанка, 4 рабочих потока, удержание 65 секунд после входа всех; `spread` распределяет их по
+восьми удалённым областям. Промежуточные строки — JSON с TPS, MSPT, p50/p95/p99 (если их возвращает /tps) и RSS сервера на Linux; последний
+замер при удержании более минуты исключает основную фазу подключения из окна MSPT.
+`MC_BENCH_PLAYERS`, `MC_BENCH_HOLD_SECONDS`, `MC_BENCH_THREADS` можно уменьшить для пробного запуска.
+Это не имитация полноценного выживания или нагрузки Java-плагинов.
