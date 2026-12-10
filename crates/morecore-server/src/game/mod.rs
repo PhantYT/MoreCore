@@ -3,6 +3,7 @@
 
 mod autosave;
 pub mod block;
+mod bossbar;
 pub mod broadcast;
 mod button_queue;
 pub mod chest_disk_prepare;
@@ -738,6 +739,7 @@ pub struct Game {
     portal_build_available: bool,
     portal_tickets: FxHashMap<PlayerId, PortalTicket>,
     end_gateway_passages: FxHashMap<PlayerId, end_gateway::Passage>,
+    boss_bars: bossbar::BossBars,
 }
 
 impl Game {
@@ -827,6 +829,7 @@ impl Game {
             portal_build_available: true,
             portal_tickets: FxHashMap::default(),
             end_gateway_passages: FxHashMap::default(),
+            boss_bars: bossbar::BossBars::default(),
         })
     }
 
@@ -2384,6 +2387,7 @@ impl Game {
     /// Removes a player; with `kick` the client gets that message first.
     pub fn remove_player(&mut self, id: PlayerId, reason: &str, kick: Option<Text>) {
         self.end_gateway_passages.remove(&id);
+        self.boss_bars.forget_viewer(id);
         let Some((dim, region)) = self.index.remove(&id) else {
             if let Some(io) = &mut self.player_io {
                 io.cancel_join(id);

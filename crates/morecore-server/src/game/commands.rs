@@ -77,9 +77,19 @@ const COMMANDS: &[Command] = &[
         usage: "/say <message>",
     },
     Command {
+        names: &["bossbar"],
+        level: 2,
+        usage: "/bossbar <add id JSON | remove id | list | set id players [player|@a|@s]>",
+    },
+    Command {
         names: &["title"],
         level: 2,
         usage: "/title <player|@a|@s> <title|subtitle|actionbar|clear|reset|times> ...",
+    },
+    Command {
+        names: &["setblock"],
+        level: 2,
+        usage: "/setblock <x y z> <air|andesite|cobblestone|diorite|dirt|glass|granite|stone> [replace|keep]",
     },
     Command {
         names: &["particle"],
@@ -202,6 +212,13 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let n = t.literal(0, name, false);
                     t.argument(n, "message", greedy, true);
                 }
+                "setblock" => {
+                    let root = t.literal(0, name, false);
+                    let pos = t.argument(root, "pos", Parser::BlockPos, false);
+                    let block = t.server_argument(pos, "block", Parser::ResourceLocation, true);
+                    t.literal(block, "replace", true);
+                    t.literal(block, "keep", true);
+                }
                 "particle" => {
                     let root = t.literal(0, name, false);
                     let kind = t.server_argument(root, "particle", Parser::ResourceLocation, true);
@@ -258,6 +275,19 @@ pub fn tree_for(level: u8) -> CommandTree {
                     }
                     let any = t.literal(target, "*", false);
                     t.argument(any, "sound", greedy, true);
+                }
+                "bossbar" => {
+                    let root = t.literal(0, name, false);
+                    let add = t.literal(root, "add", false);
+                    let identifier = t.argument(add, "id", Parser::ResourceLocation, false);
+                    t.argument(identifier, "title", greedy, true);
+                    let remove = t.literal(root, "remove", false);
+                    t.argument(remove, "id", Parser::ResourceLocation, true);
+                    t.literal(root, "list", true);
+                    let set = t.literal(root, "set", false);
+                    let identifier = t.argument(set, "id", Parser::ResourceLocation, false);
+                    let players = t.literal(identifier, "players", true);
+                    t.server_argument(players, "targets", word, true);
                 }
                 "title" => {
                     let n = t.literal(0, name, false);
@@ -490,7 +520,18 @@ fn options<'a>(
         ("tp", [who]) if !who.starts_with(['~', '^']) && who.parse::<f64>().is_err() => {
             return player_names().into_iter().map(str::to_owned).collect();
         }
+        ("bossbar", []) => &["add", "remove", "list", "set"],
+        ("bossbar", ["set", _]) => &["players"],
+        ("bossbar", ["set", _, "players"]) => {
+            return player_names()
+                .into_iter()
+                .chain(["@a", "@s"])
+                .map(str::to_owned)
+                .collect();
+        }
         ("title", [_]) => &["title", "subtitle", "actionbar", "clear", "reset", "times"],
+        ("setblock", [_, _, _]) => SAFE_COMMAND_BLOCKS,
+        ("setblock", [_, _, _, _]) => &["replace", "keep"],
         ("particle", [_, _, _, _, _, _, _, _, _]) => &["normal"],
         ("particle", [_, _, _, _, _, _, _, _, _, "normal"]) => {
             return player_names()
@@ -697,6 +738,136 @@ fn parse_tellraw(input: &str) -> Option<Text> {
     component(serde_json::from_str(input).ok()?, 0, &mut 64)
 }
 
+fn bossbar_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
+    use super::bossbar::Error as BarError;
+    use morecore_protocol::packets::boss::{BossColor, BossEvent, BossFlags, BossOperation, BossOverlay};
+    use morecore_types::Identifier;
+
+    let parse_id = |id: &str| (id.len() <= 64).then(|| Identifier::parse(id).ok()).flatten();
+    let fail = |g: &mut Game, message: &'static str| error(g, src, Text::literal(message));
+    let changes = match args {
+        ["list"] => {
+            let ids: Vec<_> = g.boss_bars.ids().map(Identifier::as_str).collect();
+            let message = if ids.is_empty() {
+                "No boss bars.".to_owned()
+            } else {
+                format!("Boss bars: {}", ids.join(", "))
+            };
+            reply(g, src, Text::literal(message));
+            return;
+        }
+        ["add", raw_id, _, ..] => {
+            let Some(id) = parse_id(raw_id) else {
+                fail(g, "Expected a namespaced boss bar ID up to 64 bytes.");
+                return;
+            };
+            let tail = rest["add".len()..].trim_start();
+            let Some(title) = parse_tellraw(tail[raw_id.len()..].trim_start()) else {
+                fail(g, "Expected a supported JSON text component.");
+                return;
+            };
+            match g.boss_bars.create(id, title) {
+                Ok(()) => reply(g, src, Text::literal("Created boss bar (no viewers assigned).")),
+                Err(BarError::AlreadyExists) => fail(g, "That boss bar already exists."),
+                Err(BarError::TooManyBars | BarError::IdSpaceExhausted) => {
+                    fail(g, "Boss bar capacity reached.")
+                }
+                Err(_) => unreachable!("creation returns only capacity or duplicate errors"),
+            }
+            return;
+        }
+        ["remove", raw_id] => {
+            let Some(id) = parse_id(raw_id) else {
+                fail(g, "Expected a namespaced boss bar ID up to 64 bytes.");
+                return;
+            };
+            g.boss_bars.remove(&id)
+        }
+        ["set", raw_id, "players", targets @ ..] if targets.len() <= 1 => {
+            let Some(id) = parse_id(raw_id) else {
+                fail(g, "Expected a namespaced boss bar ID up to 64 bytes.");
+                return;
+            };
+            let viewers: Vec<PlayerId> = match targets {
+                [] => Vec::new(),
+                ["@a"] => g
+                    .players()
+                    .filter(|p| !p.removed)
+                    .take(super::bossbar::MAX_RECIPIENTS + 1)
+                    .map(|p| p.id)
+                    .collect(),
+                ["@s"] if matches!(src, Source::Player(_)) => match src {
+                    Source::Player(id) => vec![id],
+                    Source::Console => unreachable!("self selector requires player"),
+                },
+                [name] if !name.starts_with('@') => match g.find_player(name) {
+                    Some(id) => vec![id],
+                    None => {
+                        fail(g, "No such online boss bar viewer.");
+                        return;
+                    }
+                },
+                _ => {
+                    fail(g, "Expected an online player, @a, or player-only @s.");
+                    return;
+                }
+            };
+            g.boss_bars.assign(&id, viewers)
+        }
+        _ => {
+            fail(
+                g,
+                "Usage: /bossbar <add id JSON | remove id | list | set id players [player|@a|@s]>.",
+            );
+            return;
+        }
+    };
+    let changes = match changes {
+        Ok(changes) => changes,
+        Err(BarError::NotFound) => {
+            fail(g, "No such boss bar.");
+            return;
+        }
+        Err(BarError::TooManyViewers) => {
+            fail(g, "More than 256 viewers would match; no viewers changed.");
+            return;
+        }
+        Err(_) => unreachable!("recipient actions return only existence or capacity errors"),
+    };
+    let remove = BossEvent {
+        uuid: changes.uuid,
+        operation: BossOperation::Remove,
+    };
+    for player in changes.remove {
+        if g.index.contains_key(&player) && !g.player(player).removed {
+            g.player_mut(player).conn.send(&remove);
+        }
+    }
+    if let Some(title) = changes.title {
+        let add = BossEvent {
+            uuid: changes.uuid,
+            operation: BossOperation::Add {
+                title: &title,
+                progress: 0.0,
+                color: BossColor::White,
+                overlay: BossOverlay::Progress,
+                flags: BossFlags::default(),
+            },
+        };
+        for player in changes.add {
+            if g.index.contains_key(&player) && !g.player(player).removed {
+                g.player_mut(player).conn.send(&add);
+            }
+        }
+    }
+    let reply_text = if args[0] == "remove" {
+        "Removed boss bar."
+    } else {
+        "Boss bar viewers updated."
+    };
+    reply(g, src, Text::literal(reply_text));
+}
+
 fn difficulty_query(id: u8) -> Text {
     let key = match id {
         0 => "options.difficulty.peaceful",
@@ -877,6 +1048,142 @@ fn command_source_position(g: &Game, src: Source) -> (Dimension, [f64; 3]) {
                 ],
             )
         }
+    }
+}
+
+const SAFE_COMMAND_BLOCKS: &[&str] = &[
+    "air",
+    "andesite",
+    "cobblestone",
+    "diorite",
+    "dirt",
+    "glass",
+    "granite",
+    "stone",
+];
+
+fn plain_command_block(name: &str) -> Option<morecore_data::BlockState> {
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    if !SAFE_COMMAND_BLOCKS.contains(&name) {
+        return None;
+    }
+    morecore_data::BlockState::default_of(name)
+}
+
+fn parse_block_coordinate(raw: &str, origin: f64) -> Option<i32> {
+    let (relative, value) = raw.strip_prefix('~').map_or((false, raw), |value| (true, value));
+    if !value.bytes().all(|c| c.is_ascii_digit() || c == b'-') {
+        return None;
+    }
+    let value = if relative && value.is_empty() {
+        0
+    } else {
+        value.parse::<i32>().ok()?
+    };
+    if relative {
+        (origin.floor() as i32).checked_add(value)
+    } else {
+        Some(value)
+    }
+}
+
+fn change_plain_command_block(
+    g: &mut Game,
+    dimension: Dimension,
+    pos: morecore_types::BlockPos,
+    new: morecore_data::BlockState,
+    keep: bool,
+) -> Result<(), &'static str> {
+    let world = g.worlds[dimension as usize]
+        .as_mut()
+        .ok_or("World is unavailable.")?;
+    if !(world.info.min_y()..=world.info.max_y()).contains(&pos.y) {
+        return Err("Block position is outside this world's build height.");
+    }
+    let owner = world
+        .regions
+        .owner_of(super::regions::SectionPos::of(pos.chunk()))
+        .ok_or("Block is not in a loaded, writable chunk.")?;
+    let region = world
+        .regions
+        .get_mut(owner)
+        .ok_or("Block's region is unavailable.")?;
+    let old = region
+        .chunks
+        .block(pos)
+        .ok_or("Block is not in a loaded, writable chunk.")?;
+    if plain_command_block(old.block().name) != Some(old) {
+        return Err("Existing block is not safe for this plain-block command.");
+    }
+    if keep && !old.is_air() {
+        return Err("Keep mode requires an air block.");
+    }
+    if old == new {
+        return Err("No block was changed.");
+    }
+    let ctx = super::Shared {
+        config: &g.config,
+        world: &world.info,
+        tick: g.tick,
+        encoder: g.encoder,
+        has_ops: g.net.access.has_operators(),
+        ground_drop_id: None,
+    };
+    if !region.chunks.can_edit_block(pos, g.config.pregen_only)
+        || !region.change_blocks(&ctx, &[(pos, new)], None)
+        || region.chunks.block(pos) != Some(new)
+    {
+        return Err("Block is not in a loaded, writable chunk.");
+    }
+    Ok(())
+}
+
+fn setblock_command(g: &mut Game, src: Source, args: &[&str]) {
+    let (raw, block, keep) = match args {
+        [x, y, z, block] | [x, y, z, block, "replace"] => ([x, y, z], block, false),
+        [x, y, z, block, "keep"] => ([x, y, z], block, true),
+        _ => {
+            error(
+                g,
+                src,
+                Text::literal("Expected position, a plain block and optional replace or keep."),
+            );
+            return;
+        }
+    };
+    let (dimension, origin) = command_source_position(g, src);
+    let [Some(x), Some(y), Some(z)] =
+        std::array::from_fn(|axis| parse_block_coordinate(raw[axis], origin[axis]))
+    else {
+        error(
+            g,
+            src,
+            Text::literal("Expected three integer or ~ block coordinates."),
+        );
+        return;
+    };
+    if x.unsigned_abs() >= 30_000_000 || z.unsigned_abs() >= 30_000_000 {
+        error(g, src, Text::literal("Block position is outside the world."));
+        return;
+    }
+    let Some(state) = plain_command_block(block) else {
+        error(g, src, Text::literal("Expected a supported plain block."));
+        return;
+    };
+    let pos = morecore_types::BlockPos::new(x, y, z);
+    match change_plain_command_block(g, dimension, pos, state, keep) {
+        Ok(()) => reply(
+            g,
+            src,
+            tr(
+                "commands.setblock.success",
+                [x, y, z]
+                    .into_iter()
+                    .map(|n| Text::literal(n.to_string()))
+                    .collect(),
+            ),
+        ),
+        Err(message) => error(g, src, Text::literal(message)),
     }
 }
 
@@ -1403,6 +1710,8 @@ pub(super) fn run_measured(
                 error(g, src, tr("argument.entity.notfound.player", Vec::new()));
             }
         }
+        "setblock" => setblock_command(g, src, &args),
+        "bossbar" => bossbar_command(g, src, &args, rest),
         "particle" if !args.is_empty() => particle_command(g, src, args[0], &args[1..]),
         "playsound" if args.len() >= 3 => play_sound_command(g, src, args[0], args[1], args[2], &args[3..]),
         "stopsound" if !args.is_empty() => {
@@ -2031,6 +2340,33 @@ mod tests {
             });
             assert_eq!(candidates, if level >= 2 { vec!["get"] } else { Vec::new() });
         }
+    }
+
+    #[test]
+    fn setblock_coordinates_and_registry_subset_are_fail_closed() {
+        assert_eq!(parse_block_coordinate("~", -0.5), Some(-1));
+        assert_eq!(parse_block_coordinate("~2", -0.5), Some(1));
+        assert_eq!(parse_block_coordinate("40", -0.5), Some(40));
+        for invalid in ["^", "~0.5", "+1", "1.5", "1e2", "999999999999"] {
+            assert!(parse_block_coordinate(invalid, 0.0).is_none());
+        }
+        assert_eq!(plain_command_block("air"), Some(morecore_data::BlockState::AIR));
+        assert!(plain_command_block("minecraft:granite").is_some());
+        for unsafe_block in [
+            "chest",
+            "tnt",
+            "oak_door",
+            "command_block",
+            "minecraft:stone[foo=bar]",
+        ] {
+            assert!(plain_command_block(unsafe_block).is_none());
+        }
+        let no_players = Vec::new;
+        assert!(options(0, &["setblock", "0", "0", "0"], no_players, |_| Vec::new()).is_empty());
+        assert_eq!(
+            options(2, &["setblock", "0", "0", "0"], no_players, |_| Vec::new()),
+            SAFE_COMMAND_BLOCKS
+        );
     }
 
     #[test]

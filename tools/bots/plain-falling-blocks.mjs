@@ -450,6 +450,43 @@ async function check (server, actor, viewer, enabled) {
     assert.equal(slabBlock(state).getProperties().type, 'double')
   }
   console.log(`PASS ${actor.version}: dry player-built double stone slab catches gravel; halves stay unsupported.`)
+  // The original blocked gravel recovery is still in view. With full
+  // storage, approaching must leave the trusted stack on the ground.
+  const recoveredId = observed(actor, 'item', slab)[0].packet.entityId
+  const gravelCount = () => actor.bot.inventory.items().filter(item => item.name === 'gravel')
+    .reduce((n, item) => n + item.count, 0)
+  const removedCount = state => logs.get(state).filter(e => e.event === 'remove' && e.packet.entityId === recoveredId).length
+  const itemCount = state => observed(state, 'item', slab).filter(e => e.packet.entityId === recoveredId).length
+  // The earlier viewer-range case deliberately untracked prior items as
+  // well. Account only for pickups after the current view interval started.
+  const baseline = participants.map(state => ({ removes: removedCount(state), spawns: itemCount(state) }))
+  const itemEvents = (removals) => participants.every((state, index) =>
+    removedCount(state) === baseline[index].removes + removals && itemCount(state) === baseline[index].spawns)
+  assert.ok(baseline.every(state => state.spawns > 0 && state.spawns === state.removes))
+  const stone = new Item(actor.bot.registry.itemsByName.stone.id, 64)
+  for (let slot = 9; slot <= 44; slot++) {
+    actor.bot._client.write('set_creative_slot', { slot, item: Item.toNotch(stone) })
+  }
+  await fence()
+  assert.equal(gravelCount(), 0)
+  // Ordinary movement in the same chunk (rather than a server teleport)
+  // preserves both tracking intervals and permits exact removal accounting.
+  positionPacket(actor, [slab.x + 0.5, blockedSource.y + 0.125, slab.z + 0.5], false)
+  await fence()
+  await sleep(350)
+  assert.equal(gravelCount(), 0, 'full authoritative storage somehow accepted gravel')
+  assert.ok(itemEvents(0), 'item disappeared with no room to pick it up')
+  actor.bot._client.write('set_creative_slot', { slot: 9, item: Item.toNotch(null) })
+  await fence()
+  await wait(() => actor.bot.inventory.slots[9]?.name === 'gravel' &&
+    actor.bot.inventory.slots[9]?.count === 1 && itemEvents(1),
+  'the reopened slot did not receive exactly one authoritative gravel and a final removal')
+  await sleep(200)
+  assert.equal(gravelCount(), 1)
+  assert.ok(itemEvents(1))
+  assert.ok(has(blockedSource, 'air'))
+  console.log(`PASS ${actor.version}: full storage leaves recovery intact; one free slot gets exactly one gravel without respawn.`)
+
 
 
 

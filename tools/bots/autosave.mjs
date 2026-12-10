@@ -18,7 +18,8 @@ const cwd = await mkdtemp(join(tmpdir(), 'mc-local-autosave-'))
 const binary = process.env.MC_AUTOSAVE_BINARY || process.env.MC_STORAGE_BINARY
   ? resolve(process.env.MC_AUTOSAVE_BINARY || process.env.MC_STORAGE_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
-const manual = process.env.MC_AUTOSAVE_MANUAL === '1'
+const setblock = process.env.MC_AUTOSAVE_SETBLOCK === '1'
+const manual = setblock || process.env.MC_AUTOSAVE_MANUAL === '1'
 const world = join(cwd, 'morecore-world')
 const level = join(world, 'level.dat')
 const lock = join(world, '.morecore-session.lock')
@@ -197,6 +198,40 @@ try {
     originalClients.push(bot)
     await editOnlinePlayer(server, bot, f)
   }
+  const commandEdits = new Map()
+  if (setblock) {
+    for (const [i, f] of fixtures.entries()) {
+      const bot = originalClients[i]
+      const pos = bot.entity.position.floored().offset(3, 0, 0)
+      const location = [pos.x, pos.y, pos.z].join(' ')
+      await until(() => bot.blockAt(pos)?.name === 'air',
+        `${f.version}: no air in a loaded target chunk`, () => botError(bot) ?? serverError(server))
+      bot.chat(`/setblock ${location} minecraft:granite keep`)
+      await until(() => bot.blockAt(pos)?.name === 'granite',
+        `${f.version}: command did not publish the block change`, () => botError(bot) ?? serverError(server))
+      const rejected = async (command, expected) => {
+        let received = false
+        const check = message => { if (expected.test(message)) received = true }
+        bot.on('messagestr', check)
+        try {
+          bot.chat(command)
+          await until(() => received, `${f.version}: rejected command has no explicit error: ${command}`,
+            () => botError(bot) ?? serverError(server))
+          assert.equal(bot.blockAt(pos)?.name, 'granite')
+        } finally {
+          bot.off('messagestr', check)
+        }
+      }
+      await rejected(`/setblock ${location} dirt keep`, /Keep mode requires an air block/)
+      await rejected(`/setblock ${location} chest replace`, /Expected a supported plain block/)
+      await rejected(`/setblock ${location} stone destroy`, /optional replace or keep/)
+      await rejected('/setblock 100000 4 100000 stone', /not in a loaded, writable chunk/)
+      bot.chat(`/setblock ${location} minecraft:glass replace`)
+      await until(() => bot.blockAt(pos)?.name === 'glass',
+        `${f.version}: replace command did not publish glass`, () => botError(bot) ?? serverError(server))
+      commandEdits.set(f.version, pos)
+    }
+  }
   let terrainEdit
   if (manual) {
     const bot = originalClients.at(-1)
@@ -212,6 +247,24 @@ try {
     })
     await until(() => bot.blockAt(terrainEdit)?.name === 'oak_log',
       'Terrain change did not reach the checkpoint fixture', () => botError(bot) ?? serverError(server))
+  }
+  if (setblock) {
+    const f = fixtures.at(-1)
+    const bot = originalClients.at(-1)
+    const pos = commandEdits.get(f.version)
+    let denied = false
+    const check = message => { if (/unknown|command\.unknown\.command/i.test(message)) denied = true }
+    bot.on('messagestr', check)
+    try {
+      server.proc.stdin.write(`deop ${f.name}\n`)
+      await until(() => server.lines.some(line => line.includes('commands.deop.success') && line.includes(f.name)),
+        'Could not verify that setblock operator privilege was revoked', () => serverError(server))
+      bot.chat(`/setblock ${pos.x} ${pos.y} ${pos.z} air`)
+      await until(() => denied, 'Revoked player received no setblock permission error', () => botError(bot) ?? serverError(server))
+      assert.equal(bot.blockAt(pos)?.name, 'glass')
+    } finally {
+      bot.off('messagestr', check)
+    }
   }
   server.proc.stdin.write(`time set ${day}\n`)
   if (manual) {
@@ -269,6 +322,11 @@ try {
     if (manual && f.version === '1.21.11') {
       await until(() => bot.blockAt(terrainEdit)?.name === 'oak_log',
         'save-all terrain edit missing after SIGKILL', () => botError(bot) ?? serverError(server))
+    }
+    if (setblock) {
+      await until(() => bot.blockAt(commandEdits.get(f.version))?.name === 'glass',
+        `${f.version}: setblock edit missing after checkpoint and SIGKILL`, () => botError(bot) ?? serverError(server))
+      console.log(`PASS ${f.version}: setblock keep/replace packet and checkpoint restore.`)
     }
     assert.ok(bot.time.time >= recoveredDay && bot.time.time < recoveredDay + 1_000,
       `${f.version}: expected restored world time >= ${recoveredDay}, got ${bot.time.time}`)
