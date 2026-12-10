@@ -3,18 +3,16 @@
 use morecore_data::TAGS_PACKET_BODY;
 use morecore_data::packets::PlayS2C;
 use morecore_protocol::packets::play::{
-    ChangeDifficulty, EmptyContainerContent, EntityEvent, GameEvent, InitializeWorldBorder, JoinGame,
-    PlayCustomPayload, PlayerAbilities, RawPlay, ServerData, SetCenterChunk, SetDefaultSpawnPosition,
+    ChangeDifficulty, EntityEvent, GameEvent, InitializeWorldBorder, JoinGame, PlayCustomPayload,
+    PlayerAbilities, RawPlay, ServerData, SetCenterChunk, SetContainerContent, SetDefaultSpawnPosition,
     SetEntityData, SetExperience, SetHealth, SetHeldItem, SyncPlayerPosition, UpdateTime, game_event,
 };
 use morecore_types::ProtocolVersion;
 
+use super::inventory::SLOTS;
 use super::player::Player;
 use super::{Game, commands};
 use crate::net::configuration::brand_payload;
-
-/// Slots of the player's inventory window (crafting, armour, main, hotbar, off hand).
-const PLAYER_INVENTORY_SLOTS: u16 = 46;
 
 /// Entity event that sets the client's operator level (24 + level).
 pub fn op_level_event(entity_id: i32, level: u8) -> EntityEvent {
@@ -67,7 +65,9 @@ pub(super) fn send_join(g: &Game, p: &mut Player) {
         flying_speed: 0.05,
         walking_speed: 0.1,
     });
-    p.conn.send(&SetHeldItem { slot: 0 });
+    p.conn.send(&SetHeldItem {
+        slot: p.inventory.selected(),
+    });
     if v == ProtocolVersion::V1_16_5 {
         // 1.21.x got tags during configuration; 1.16.5 needs them for climbing, fluids and more.
         p.conn.send(&RawPlay {
@@ -120,12 +120,14 @@ pub(super) fn send_join(g: &Game, p: &mut Player) {
             value: 0.0,
         });
     }
-    // The client draws its own skin layers from its entity's metadata, so it gets it too.
-    p.conn.send(&EmptyContainerContent {
+    let slots: [_; SLOTS] = std::array::from_fn(|slot| p.inventory.get(slot));
+    p.conn.send(&SetContainerContent {
         window_id: 0,
         state_id: 1,
-        slots: PLAYER_INVENTORY_SLOTS,
+        slots: &slots,
+        carried: None,
     });
+    // The client draws its own skin layers from its entity's metadata, so it gets it too.
     p.conn.send(&SetEntityData {
         entity_id: p.entity_id,
         entries: p.metadata(v),

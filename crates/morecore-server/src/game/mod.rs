@@ -13,6 +13,7 @@ mod persistent_chunks;
 mod persistent_level;
 pub mod persistent_player;
 pub mod player;
+mod player_io;
 pub mod playerdata;
 mod region;
 mod regions;
@@ -45,7 +46,10 @@ use self::broadcast::Frames;
 use self::ops::Ops;
 use self::persistent_chunks::PersistentChunks;
 use self::persistent_level::PersistentLevel;
+use self::persistent_player::PersistentPlayer;
 use self::player::Player;
+use self::player_io::PlayerIo;
+use self::playerdata::PlayerData;
 use self::region::{GlobalTask, Region, claim_of};
 use self::regions::{RegionId, Regionizer, SectionPos};
 use self::view::ChunkView;
@@ -166,8 +170,11 @@ pub struct Game {
     shutdown: watch::Sender<bool>,
     pub encoder: FrameEncoder,
     pub world: WorldInfo,
+    // Fields are dropped in declaration order: close player IO before releasing the world lock.
+    player_io: Option<PlayerIo>,
     storage: Option<(PersistentChunks, PersistentLevel)>,
     storage_error: Option<std::io::Error>,
+    player_records: FxHashMap<PlayerId, PersistentPlayer>,
     regions: Regionizer<Region>,
     pool: Option<rayon::ThreadPool>,
     index: FxHashMap<PlayerId, RegionId>,
@@ -188,12 +195,17 @@ impl Game {
         ops: Ops,
         server_dir: &Path,
     ) -> Result<Self, String> {
+        let mut player_io = None;
         let storage = if config.persistent_world {
             let level = PersistentLevel::open(server_dir, &config.flat, "MoreCore", config.game_mode)
                 .map_err(|e| format!("cannot open the managed MoreCore world: {e}"))?;
             let chunks = PersistentChunks::start(level.world_root())
                 .map_err(|e| format!("cannot start world storage: {e}"))?;
-            tracing::info!("Experimental terrain persistence enabled (player data not restored)");
+            player_io = Some(
+                PlayerIo::start(level.world_root())
+                    .map_err(|e| format!("cannot start player storage: {e}"))?,
+            );
+            tracing::info!("Experimental world and player persistence enabled");
             Some((chunks, level))
         } else {
             None
@@ -230,6 +242,8 @@ impl Game {
             world,
             storage,
             storage_error: None,
+            player_io,
+            player_records: FxHashMap::default(),
             regions: Regionizer::new(single),
             pool,
             index: FxHashMap::default(),
@@ -264,6 +278,13 @@ impl Game {
             }
         }
         self.stop();
+        // Keep the managed-world session locked until *both* disk workers have stopped.
+        if let Some(players) = self.player_io.take() {
+            if let Err(error) = players.finish() {
+                tracing::error!(%error, "player storage did not finish");
+                self.storage_error.get_or_insert(error);
+            }
+        }
         if let Some((chunks, mut level)) = self.storage.take() {
             chunks.finish(&mut self.regions, &self.world, self.tick)?;
             let mut metadata = level.metadata();
@@ -352,6 +373,31 @@ impl Game {
             }
             if self.stopping {
                 return;
+            }
+        }
+
+        if let Some(io) = &mut self.player_io {
+            let ready = match io.advance() {
+                Ok(ready) => ready,
+                Err(error) => {
+                    tracing::error!(%error, "player storage failed; stopping without accepting stale data");
+                    self.storage_error = Some(error);
+                    self.stopping = true;
+                    return;
+                }
+            };
+            for ready in ready {
+                let mut req = *ready.request;
+                if req.conn.is_closed() {
+                    continue;
+                }
+                match ready.result {
+                    Ok(player) => self.enter_world(req, player),
+                    Err(error) => {
+                        tracing::warn!(%error, "could not load player {}", req.profile.name);
+                        reject_join(&mut req, Text::literal("Could not load your saved player data."));
+                    }
+                }
             }
         }
 
@@ -504,11 +550,22 @@ impl Game {
     }
 
     fn join(&mut self, mut req: JoinRequest) {
-        // A login may have finished its network check before an administrator changed the lists.
+        if req.conn.is_closed() {
+            return;
+        }
         if let Some(reason) = self.net.access_denial(req.profile.uuid, req.address, true) {
-            if let Ok(packet) = encode(&PlayDisconnect { reason }, req.version) {
-                req.conn.disconnect_with(packet);
-            }
+            reject_join(&mut req, reason);
+            return;
+        }
+        if self
+            .player_io
+            .as_ref()
+            .is_some_and(|io| !io.may_queue(req.profile.uuid))
+        {
+            reject_join(
+                &mut req,
+                Text::literal("Player storage is busy. Please reconnect."),
+            );
             return;
         }
 
@@ -519,6 +576,26 @@ impl Game {
         if let Some(old) = old {
             let reason = Text::translatable("multiplayer.disconnect.duplicate_login", Vec::new());
             self.remove_player(old, "logged in from another location", Some(reason));
+        }
+        if let Some(io) = &mut self.player_io {
+            io.queue_join(Box::new(req));
+        } else {
+            self.enter_world(req, None);
+        }
+    }
+
+    fn enter_world(&mut self, mut req: JoinRequest, saved: Option<Box<PlayerData>>) {
+        // Access lists may have changed since this login requested its record.
+        if let Some(reason) = self.net.access_denial(req.profile.uuid, req.address, true) {
+            reject_join(&mut req, reason);
+            return;
+        }
+        if self.config.max_players > 0 && self.index.len() >= self.config.max_players as usize {
+            reject_join(
+                &mut req,
+                Text::translatable("multiplayer.disconnect.server_full", Vec::new()),
+            );
+            return;
         }
         let entity_id = self.next_entity_id;
         self.next_entity_id = self.next_entity_id.wrapping_add(1).max(1);
@@ -563,6 +640,29 @@ impl Game {
             inbox: VecDeque::new(),
             removed: false,
         };
+        if self.player_io.is_some() {
+            let record = match saved {
+                Some(saved) => PersistentPlayer::from_loaded(*saved, player.profile.uuid, self.world.name),
+                None => PersistentPlayer::from_live(&player, self.world.name),
+            };
+            let restored = record.and_then(|record| {
+                record.restore(&mut player)?;
+                Ok(record)
+            });
+            match restored {
+                Ok(record) => {
+                    self.player_records.insert(player.id, record);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "could not restore player {}", player.profile.name);
+                    let reason = Text::literal("Could not restore your saved player data.");
+                    if let Ok(packet) = encode(&PlayDisconnect { reason }, player.version) {
+                        player.conn.disconnect_with(packet);
+                    }
+                    return;
+                }
+            }
+        }
         let radius = player.view_radius(self.config.view_distance);
         player.view = ChunkView::new(player.chunk(), radius);
         player.claim = claim_of(player.chunk(), radius);
@@ -613,6 +713,9 @@ impl Game {
     /// Removes a player; with `kick` the client gets that message first.
     pub fn remove_player(&mut self, id: PlayerId, reason: &str, kick: Option<Text>) {
         let Some(region) = self.index.remove(&id) else {
+            if let Some(io) = &mut self.player_io {
+                io.cancel_join(id);
+            }
             return;
         };
         let ctx = Shared {
@@ -629,6 +732,21 @@ impl Game {
         else {
             return;
         };
+        if let Some(record) = self.player_records.remove(&id) {
+            match record.into_snapshot(&p, self.world.name) {
+                Ok(data) => self
+                    .player_io
+                    .as_mut()
+                    .expect("player storage active")
+                    .queue_save(data),
+                Err(error) => {
+                    tracing::error!(%error, "could not snapshot player {}", p.profile.name);
+                    self.storage_error
+                        .get_or_insert_with(|| std::io::Error::other(error));
+                    self.stopping = true;
+                }
+            }
+        }
         if let Some(text) = kick {
             if let Ok(packet) = encode(&PlayDisconnect { reason: text }, p.version) {
                 p.conn.disconnect_with(packet);
@@ -734,6 +852,12 @@ impl Game {
             self.remove_player(id, "server stopped", Some(reason.clone()));
         }
         let _ = self.shutdown.send(true);
+    }
+}
+
+fn reject_join(req: &mut JoinRequest, reason: Text) {
+    if let Ok(packet) = encode(&PlayDisconnect { reason }, req.version) {
+        req.conn.disconnect_with(packet);
     }
 }
 

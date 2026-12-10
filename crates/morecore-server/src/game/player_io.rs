@@ -1,0 +1,188 @@
+//! Single-writer player record lifecycle. The coordinator admits a login only after any older
+//! save for its UUID completes. Network session IDs are separate from UUIDs: cancellation of an
+//! old connection never cancels a newer connection with the same profile.
+
+use std::{collections::VecDeque, io, path::Path};
+
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use super::{
+    JoinRequest, PlayerId,
+    playerdata::PlayerData,
+    storage_io::{Completion, DiskReply, DiskWork, StorageIo, Ticket},
+    world_disk::WorldDiskError,
+};
+
+const CAPACITY: usize = 96;
+const BUDGET: usize = 24;
+const MAX_WAITING: usize = 96;
+
+enum Pending {
+    Load(Box<JoinRequest>),
+    Save(u128),
+}
+
+pub(super) struct LoginReady {
+    pub request: Box<JoinRequest>,
+    pub result: Result<Option<Box<PlayerData>>, WorldDiskError>,
+}
+
+pub(super) struct PlayerIo {
+    io: StorageIo,
+    pending: FxHashMap<Ticket, Pending>,
+    waiting: VecDeque<Box<JoinRequest>>,
+    writes: VecDeque<Box<PlayerData>>,
+    joining: FxHashSet<u128>,
+    saving: FxHashSet<u128>,
+}
+
+impl PlayerIo {
+    pub fn start(root: &Path) -> io::Result<Self> {
+        Ok(Self {
+            io: StorageIo::start(root.to_owned(), CAPACITY)?,
+            pending: FxHashMap::default(),
+            waiting: VecDeque::new(),
+            writes: VecDeque::new(),
+            joining: FxHashSet::default(),
+            saving: FxHashSet::default(),
+        })
+    }
+
+    pub fn may_queue(&self, uuid: u128) -> bool {
+        !self.joining.contains(&uuid) && self.joining.len() + self.saving.len() < MAX_WAITING
+    }
+
+    pub fn queue_join(&mut self, req: Box<JoinRequest>) {
+        assert!(self.joining.insert(req.profile.uuid));
+        self.waiting.push_back(req);
+    }
+
+    pub fn cancel_join(&mut self, id: PlayerId) {
+        if let Some(i) = self.waiting.iter().position(|req| req.id == id) {
+            let req = self.waiting.remove(i).expect("waiting index valid");
+            self.joining.remove(&req.profile.uuid);
+        }
+        // In-flight reads are consumed normally. The connection is already closed and cannot join.
+    }
+
+    pub fn queue_save(&mut self, player: PlayerData) {
+        assert!(self.saving.insert(player.uuid()), "one writer per player UUID");
+        self.writes.push_back(Box::new(player));
+    }
+
+    pub fn advance(&mut self) -> io::Result<Vec<LoginReady>> {
+        let mut ready = Vec::new();
+        for _ in 0..BUDGET {
+            match self.io.poll() {
+                Ok(done) => {
+                    if let Some(login) = self.complete(done, true)? {
+                        ready.push(login);
+                    }
+                }
+                Err(crossbeam_channel::TryRecvError::Empty) => break,
+                Err(e) => return Err(io::Error::other(e)),
+            }
+        }
+        self.submit_writes(CAPACITY.saturating_sub(self.pending.len()).min(BUDGET))?;
+        let mut budget = CAPACITY.saturating_sub(self.pending.len()).min(BUDGET);
+        for _ in 0..self.waiting.len() {
+            if budget == 0 {
+                break;
+            }
+            let req = self.waiting.pop_front().expect("waiting count fixed");
+            let uuid = req.profile.uuid;
+            if req.conn.is_closed() {
+                self.joining.remove(&uuid);
+            } else if self.saving.contains(&uuid) {
+                self.waiting.push_back(req);
+            } else {
+                let ticket = self
+                    .io
+                    .submit(DiskWork::LoadPlayer(uuid))
+                    .map_err(|e| io::Error::other(format!("could not queue player load: {:?}", e.why)))?;
+                self.pending.insert(ticket, Pending::Load(req));
+                budget -= 1;
+            }
+        }
+        Ok(ready)
+    }
+
+    fn submit_writes(&mut self, budget: usize) -> io::Result<()> {
+        for _ in 0..budget {
+            let Some(data) = self.writes.pop_front() else {
+                break;
+            };
+            let uuid = data.uuid();
+            match self.io.submit(DiskWork::SavePlayer(data)) {
+                Ok(ticket) => {
+                    self.pending.insert(ticket, Pending::Save(uuid));
+                }
+                Err(reject) => {
+                    if let DiskWork::SavePlayer(data) = reject.work {
+                        self.writes.push_front(data);
+                    }
+                    return Err(io::Error::other(format!(
+                        "could not queue player save: {:?}",
+                        reject.why
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn complete(&mut self, done: Completion, retry_failed: bool) -> io::Result<Option<LoginReady>> {
+        match self.pending.remove(&done.ticket) {
+            Some(Pending::Load(request)) => {
+                self.joining.remove(&request.profile.uuid);
+                let result = match done.result {
+                    Ok(DiskReply::Player(player)) => Ok(player),
+                    Err(fail) => Err(fail.error),
+                    _ => return Err(io::Error::other("unexpected player load reply")),
+                };
+                Ok(Some(LoginReady { request, result }))
+            }
+            Some(Pending::Save(uuid)) => match done.result {
+                Ok(DiskReply::Saved) => {
+                    self.saving.remove(&uuid);
+                    Ok(None)
+                }
+                Err(fail) => {
+                    if retry_failed {
+                        if let DiskWork::SavePlayer(data) = fail.work {
+                            self.writes.push_front(data);
+                        }
+                    }
+                    Err(io::Error::other(format!(
+                        "could not save player {uuid:032x}: {}",
+                        fail.error
+                    )))
+                }
+                _ => Err(io::Error::other("unexpected player save reply")),
+            },
+            None => Err(io::Error::other("unknown player storage completion")),
+        }
+    }
+
+    pub fn finish(mut self) -> io::Result<()> {
+        self.waiting.clear();
+        // Drain all other accounts even if a single save failed. Errors remain visible and no
+        // subsequent login can read a stale copy while an earlier save is unresolved.
+        let mut first_error = None;
+        loop {
+            while !self.pending.is_empty() {
+                let done = self.io.wait()?;
+                if let Err(e) = self.complete(done, false) {
+                    tracing::error!(%e, "failed to flush player record");
+                    first_error.get_or_insert(e);
+                }
+            }
+            if self.writes.is_empty() {
+                break;
+            }
+            self.submit_writes(CAPACITY)?;
+        }
+        self.io.finish()?;
+        first_error.map_or(Ok(()), Err)
+    }
+}

@@ -382,7 +382,11 @@ impl Region {
                 // Using items in the air (food, bows…) comes with M3; the prediction is settled.
                 self.ack_block_changes(i, sequence);
             }
-            PlayPacket::SetCreativeSlot { slot, item } => self.handle_set_creative_slot(i, slot, item),
+            PlayPacket::SetCreativeSlot { slot, item } => {
+                if !ctx.config.persistent_world || slot >= 5 {
+                    self.handle_set_creative_slot(i, slot, item);
+                }
+            }
             PlayPacket::PickItemFromBlock { pos, include_data: _ } => self.handle_pick_block(ctx, i, pos),
             PlayPacket::PickInventorySlot { slot } => self.handle_pick_slot(i, slot),
             PlayPacket::Command { .. } | PlayPacket::TabComplete { .. } => {

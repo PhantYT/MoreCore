@@ -1252,16 +1252,17 @@ impl Clientbound for SetExperience {
     }
 }
 
-/// Contents of a container whose slots are all empty (and nothing on the cursor). Item stacks are
-/// not modelled yet; this is what a new player's inventory (window 0, 46 slots) looks like.
+/// Complete contents of an open container (window 0 is the player's inventory).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EmptyContainerContent {
+pub struct SetContainerContent<'a> {
     pub window_id: u8,
     pub state_id: i32,
-    pub slots: u16,
+    pub slots: &'a [Option<ItemStack>],
+    /// The stack currently held by the cursor (sent only on modern clients).
+    pub carried: Option<ItemStack>,
 }
 
-impl Clientbound for EmptyContainerContent {
+impl Clientbound for SetContainerContent<'_> {
     const NAME: &'static str = "container_set_content";
 
     fn id(&self, v: ProtocolVersion) -> Option<i32> {
@@ -1271,15 +1272,17 @@ impl Clientbound for EmptyContainerContent {
     fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
         if v == V1_16_5 {
             out.write_u8(self.window_id);
-            out.write_i16(self.slots as i16);
-            // Slot: present = false.
-            out.extend(std::iter::repeat_n(0u8, usize::from(self.slots)));
+            out.write_i16(self.slots.len() as i16);
         } else {
             out.write_varint(i32::from(self.window_id));
             out.write_varint(self.state_id);
-            out.write_varint(i32::from(self.slots));
-            // Slot: count 0; then the empty carried item.
-            out.extend(std::iter::repeat_n(0u8, usize::from(self.slots) + 1));
+            out.write_varint(self.slots.len() as i32);
+        }
+        for item in self.slots {
+            ItemStack::write_optional(item.as_ref(), out, v);
+        }
+        if v != V1_16_5 {
+            ItemStack::write_optional(self.carried.as_ref(), out, v);
         }
         Ok(())
     }

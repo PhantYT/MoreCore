@@ -749,10 +749,11 @@ fn health_and_experience_layout() {
 
 #[test]
 fn empty_inventory_layout() {
-    let p = EmptyContainerContent {
+    let p = SetContainerContent {
         window_id: 0,
         state_id: 1,
-        slots: 46,
+        slots: &[None; 46],
+        carried: None,
     };
     let legacy = body(&p, V1_16_5);
     assert_eq!(&legacy[..3], [0, 0, 46]);
@@ -763,6 +764,58 @@ fn empty_inventory_layout() {
         // 46 empty slots and the empty carried item.
         assert_eq!(modern.len(), 3 + 47, "{v}");
         assert!(modern[3..].iter().all(|&b| b == 0));
+    }
+}
+
+#[test]
+fn populated_inventory_layout() {
+    let stone = morecore_data::ITEMS
+        .iter()
+        .position(|i| i.name == "stone")
+        .unwrap() as u16;
+    let mut slots = [None; 46];
+    for (slot, count) in [(5, 1), (12, 3), (40, 17), (45, 5)] {
+        slots[slot] = Some(ItemStack::new(stone, count));
+    }
+    let p = SetContainerContent {
+        window_id: 0,
+        state_id: 1,
+        slots: &slots,
+        carried: None,
+    };
+    for v in [V1_16_5, V1_21_4, V1_21_11] {
+        let wire = body(&p, v);
+        let mut r = Reader::new(&wire);
+        let stone = i32::from(morecore_data::remap::item(v, stone));
+        assert_eq!(r.u8().unwrap(), 0, "{v}");
+        if v == V1_16_5 {
+            assert_eq!(r.i16().unwrap(), 46, "{v}");
+        } else {
+            assert_eq!(r.varint().unwrap(), 1, "{v}");
+            assert_eq!(r.varint().unwrap(), 46, "{v}");
+        }
+        for slot in slots {
+            let count = slot.map_or(0, |item| item.count);
+            if v == V1_16_5 {
+                assert_eq!(r.bool().unwrap(), count > 0, "{v}");
+                if count > 0 {
+                    assert_eq!(r.varint().unwrap(), stone, "{v}");
+                    assert_eq!(i32::from(r.i8().unwrap()), count, "{v}");
+                    assert_eq!(r.u8().unwrap(), 0, "{v}");
+                }
+            } else {
+                assert_eq!(r.varint().unwrap(), count, "{v}");
+                if count > 0 {
+                    assert_eq!(r.varint().unwrap(), stone, "{v}");
+                    assert_eq!(r.varint().unwrap(), 0, "{v}");
+                    assert_eq!(r.varint().unwrap(), 0, "{v}");
+                }
+            }
+        }
+        if v != V1_16_5 {
+            assert_eq!(r.varint().unwrap(), 0, "empty carried stack: {v}");
+        }
+        assert!(r.is_empty(), "{v}");
     }
 }
 
