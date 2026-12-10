@@ -1,8 +1,8 @@
 //! Named-NBT payloads for full Java 1.21.11 chunks. File sectors and compression belong to Anvil.
 //!
 //! The original NBT is retained as a template. Editing a chunk recomputes heightmaps and invalidates
-//! vanilla's cached light. Local edits may leave supported retained block ticks untouched;
-//! their cells and face neighbors remain protected. Other unsupported records block all terrain
+//! vanilla's cached light. Local edits may leave supported retained block and source-fluid ticks
+//! untouched; their cells and face neighbors remain protected. Other records block all terrain
 //! rewrites. Older DataVersions require a separate converter.
 
 use std::{
@@ -256,11 +256,13 @@ fn known_terrain_edit_blocker(
     document: &Compound,
     sections: &[Compound],
     scoped_block_ticks: bool,
+    scoped_fluid_ticks: bool,
 ) -> Option<&'static str> {
     ["block_entities", "entities", "block_ticks", "fluid_ticks"]
         .into_iter()
         .find(|key| {
-            if scoped_block_ticks && *key == "block_ticks" {
+            if (scoped_block_ticks && *key == "block_ticks") || (scoped_fluid_ticks && *key == "fluid_ticks")
+            {
                 return false;
             }
             document
@@ -284,7 +286,7 @@ fn section_entries(document: &Compound) -> std::result::Result<&[Compound], &'st
 }
 
 /// Screen canonical Java 1.21.11 chunk metadata for unrestricted terrain edit blockers.
-/// Local block edits may be possible even if this reports retained block ticks.
+/// Local block edits may still be possible if this reports retained block or fluid ticks.
 /// `Err` means the metadata could not be screened;
 /// `Ok(None)` says nothing about terrain validity, chunk status, or importability.
 pub fn terrain_edit_blocker(document: &Compound) -> std::result::Result<Option<&'static str>, &'static str> {
@@ -324,7 +326,7 @@ pub fn terrain_edit_blocker(document: &Compound) -> std::result::Result<Option<&
             }
         }
     }
-    Ok(known_terrain_edit_blocker(document, sections, false))
+    Ok(known_terrain_edit_blocker(document, sections, false, false))
 }
 
 fn write_section(tag: &mut Compound, section: &Section) -> Result<()> {
@@ -415,18 +417,50 @@ fn exact_gateway_exits(chunk: &Chunk, document: &Compound) -> Option<Arc<Gateway
     (!exits.is_empty()).then(|| Arc::new(exits))
 }
 
-const MAX_RETAINED_BLOCK_TICKS: usize = 4096;
+const MAX_RETAINED_TICKS: usize = 4096;
+
+#[derive(Clone, Copy)]
+enum TickKind {
+    Block,
+    Fluid,
+}
+
+impl TickKind {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Block => "block_ticks",
+            Self::Fluid => "fluid_ticks",
+        }
+    }
+
+    fn matches(self, name: &str, state: BlockState) -> bool {
+        let Some(block_id) = name.strip_prefix("minecraft:").and_then(block_by_name) else {
+            return false;
+        };
+        if state.block_id() != block_id {
+            return false;
+        }
+        match self {
+            Self::Block => true,
+            // Only exact standing lava/water blocks. A waterlogged block, flowing identifier,
+            // nonzero level, or stale tick is outside the first supported vanilla subset.
+            Self::Fluid => {
+                matches!(name, "minecraft:lava" | "minecraft:water") && state.get("level") == Some("0")
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
-enum RetainedBlockTicks {
+enum RetainedTicks {
     Empty,
     Scoped(Arc<BTreeSet<[i32; 3]>>),
     Unscoped,
 }
 
-impl RetainedBlockTicks {
-    fn from_canonical_document(document: &Compound, chunk: &Chunk) -> Self {
-        let Some(tag) = document.get("block_ticks") else {
+impl RetainedTicks {
+    fn from_canonical_document(document: &Compound, chunk: &Chunk, kind: TickKind) -> Self {
+        let Some(tag) = document.get(kind.key()) else {
             return Self::Empty;
         };
         // Match the existing guard: any empty list is harmless, independent of list element type.
@@ -436,7 +470,7 @@ impl RetainedBlockTicks {
         let Tag::List(List::Compound(records)) = tag else {
             return Self::Unscoped;
         };
-        if records.len() > MAX_RETAINED_BLOCK_TICKS {
+        if records.len() > MAX_RETAINED_TICKS {
             return Self::Unscoped;
         }
         const BORDER: u32 = 29_999_984;
@@ -455,16 +489,13 @@ impl RetainedBlockTicks {
             ) else {
                 return Self::Unscoped;
             };
-            let Some(block_id) = name.strip_prefix("minecraft:").and_then(block_by_name) else {
-                return Self::Unscoped;
-            };
             let pos = BlockPos::new(x, y, z);
             if pos.chunk() != chunk.pos()
                 || chunk.section_at(y).is_none()
                 || x.unsigned_abs() >= BORDER
                 || z.unsigned_abs() >= BORDER
                 || !(-3..=3).contains(&priority)
-                || chunk.block(x, y, z).block_id() != block_id
+                || !kind.matches(name, chunk.block(x, y, z))
             {
                 return Self::Unscoped;
             }
@@ -517,7 +548,8 @@ pub struct ChunkNbt {
     original: Arc<Compound>,
     gateway_exits: Option<Arc<GatewayExits>>,
     terrain_edit_blocker: Option<&'static str>,
-    retained_block_ticks: RetainedBlockTicks,
+    retained_block_ticks: RetainedTicks,
+    retained_fluid_ticks: RetainedTicks,
     name: String,
     dirty: TerrainDirty,
 }
@@ -529,7 +561,8 @@ impl ChunkNbt {
             original: Arc::new(Compound::new()),
             gateway_exits: None,
             terrain_edit_blocker: None,
-            retained_block_ticks: RetainedBlockTicks::Empty,
+            retained_block_ticks: RetainedTicks::Empty,
+            retained_fluid_ticks: RetainedTicks::Empty,
             name: String::new(),
             dirty: TerrainDirty::Tracked,
         }
@@ -543,14 +576,16 @@ impl ChunkNbt {
     /// Use `can_edit_block` for coordinate-scoped edits in chunks with retained ticks.
     #[inline]
     pub fn permits_terrain_edit(&self) -> bool {
-        self.terrain_edit_blocker.is_none() && matches!(self.retained_block_ticks, RetainedBlockTicks::Empty)
+        self.terrain_edit_blocker.is_none()
+            && matches!(self.retained_block_ticks, RetainedTicks::Empty)
+            && matches!(self.retained_fluid_ticks, RetainedTicks::Empty)
     }
 
     /// Whether retained scheduled ticks block an edit at this world position. Callers may check a
     /// loaded adjacent holder when an edit crosses its face-neighbor radius.
     #[inline]
     pub fn blocks_neighbor_edits(&self, pos: BlockPos) -> bool {
-        self.retained_block_ticks.protects(pos)
+        self.retained_block_ticks.protects(pos) || self.retained_fluid_ticks.protects(pos)
     }
 
     /// Check that a world position belongs to this holder and is safe to mutate.
@@ -700,11 +735,13 @@ impl ChunkNbt {
         // Runtime light uses the core's current approximations, not foreign cached light.
         chunk.recalculate_light();
         let gateway_exits = exact_gateway_exits(&chunk, &original);
-        let retained_block_ticks = RetainedBlockTicks::from_canonical_document(&original, &chunk);
+        let retained_block_ticks = RetainedTicks::from_canonical_document(&original, &chunk, TickKind::Block);
+        let retained_fluid_ticks = RetainedTicks::from_canonical_document(&original, &chunk, TickKind::Fluid);
         let terrain_edit_blocker = known_terrain_edit_blocker(
             &original,
             entries,
-            matches!(retained_block_ticks, RetainedBlockTicks::Scoped(_)),
+            matches!(retained_block_ticks, RetainedTicks::Scoped(_)),
+            matches!(retained_fluid_ticks, RetainedTicks::Scoped(_)),
         );
         Ok(Self {
             chunk: Arc::new(chunk),
@@ -712,6 +749,7 @@ impl ChunkNbt {
             gateway_exits,
             terrain_edit_blocker,
             retained_block_ticks,
+            retained_fluid_ticks,
             name,
             dirty: TerrainDirty::Clean,
         })
@@ -738,7 +776,12 @@ impl ChunkNbt {
             return Err(ChunkNbtError::UnsafeEdit(key));
         }
         if self.dirty == TerrainDirty::Unrestricted && !self.permits_terrain_edit() {
-            return Err(ChunkNbtError::UnsafeEdit("block_ticks"));
+            let kind = if matches!(self.retained_block_ticks, RetainedTicks::Empty) {
+                TickKind::Fluid
+            } else {
+                TickKind::Block
+            };
+            return Err(ChunkNbtError::UnsafeEdit(kind.key()));
         }
         let mut root = self.original.as_ref().clone();
         root.insert("DataVersion", DATA_VERSION);
@@ -1078,7 +1121,7 @@ mod tests {
             List::Compound(vec![tick.clone().with("x", pos.x - 1)]),
             List::Compound(vec![tick.clone().with("y", -65_i32)]),
             List::Compound(vec![tick.clone().with("foreign", 1_i32)]),
-            List::Compound(vec![tick; MAX_RETAINED_BLOCK_TICKS + 1]),
+            List::Compound(vec![tick; MAX_RETAINED_TICKS + 1]),
         ];
         for id in bad_records
             .into_iter()
@@ -1100,6 +1143,109 @@ mod tests {
             assert!(!document.can_edit_block(remote));
             assert_eq!(document.edit_block(remote, BlockState::AIR, true), None);
             assert_eq!(document.encode().unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn retained_source_fluid_ticks_round_trip_and_protect_face_neighbors() {
+        let water = BlockState::parse("water[level=0]").unwrap();
+        let lava = BlockState::parse("lava[level=0]").unwrap();
+        let stone = BlockState::default_of("stone").unwrap();
+        let mut chunk = flat();
+        let base = BlockPos::new(-33 * 16, 68, 31 * 16);
+        let other = base.offset(5, 0, 5);
+        let scheduled = [(base, water, "minecraft:water"), (other, lava, "minecraft:lava")];
+        let mut records = Vec::new();
+        for (pos, state, id) in scheduled {
+            chunk.set_block(pos.x, pos.y, pos.z, state).unwrap();
+            records.push(
+                Compound::new()
+                    .with("i", id)
+                    .with("p", 0_i32)
+                    .with("t", -18_i32)
+                    .with("x", pos.x)
+                    .with("y", pos.y)
+                    .with("z", pos.z),
+            );
+        }
+        let ticks = List::Compound(records);
+        let root = parsed(&ChunkNbt::from_chunk(chunk).encode().unwrap()).with("fluid_ticks", ticks.clone());
+        let bytes = serialized(&root);
+        let mut scoped = decode(&bytes).unwrap();
+        assert!(!scoped.permits_terrain_edit());
+        assert_eq!(terrain_edit_blocker(&root), Ok(Some("fluid_ticks")));
+        for (pos, _, _) in scheduled {
+            for [dx, dy, dz] in [
+                [0, 0, 0],
+                [1, 0, 0],
+                [-1, 0, 0],
+                [0, 1, 0],
+                [0, -1, 0],
+                [0, 0, 1],
+                [0, 0, -1],
+            ] {
+                let at = pos.offset(dx, dy, dz);
+                assert!(scoped.blocks_neighbor_edits(at));
+                assert!(!scoped.can_edit_block(at));
+                assert_eq!(scoped.edit_block(at, stone, true), None);
+            }
+        }
+        assert_eq!(scoped.encode().unwrap(), bytes);
+        let diagonal = base.offset(1, 0, 1);
+        assert!(scoped.can_edit_block(diagonal));
+        assert_eq!(scoped.edit_block(diagonal, stone, true), Some(BlockState::AIR));
+        let changed = scoped.encode().unwrap();
+        assert_eq!(parsed(&changed).get("fluid_ticks"), Some(&Tag::List(ticks)));
+        let reopened = decode(&changed).unwrap();
+        assert_eq!(reopened.chunk().block(diagonal.x, diagonal.y, diagonal.z), stone);
+        assert!(!reopened.can_edit_block(base));
+        assert!(reopened.can_edit_block(diagonal));
+
+        scoped.chunk_mut().set_block(base.x, base.y, base.z, stone);
+        assert!(matches!(
+            scoped.encode(),
+            Err(ChunkNbtError::UnsafeEdit("fluid_ticks"))
+        ));
+    }
+
+    #[test]
+    fn flowing_ambiguous_stale_or_malformed_fluid_ticks_remain_read_only() {
+        let at = BlockPos::new(-33 * 16, 68, 31 * 16);
+        for (block, name, delay) in [
+            ("lava[level=8]", "minecraft:flowing_lava", Tag::Int(4)),
+            ("lava[level=1]", "minecraft:lava", Tag::Int(4)),
+            ("lava[level=0]", "minecraft:flowing_lava", Tag::Int(4)),
+            ("water[level=3]", "minecraft:flowing_water", Tag::Int(4)),
+            ("water[level=0]", "minecraft:lava", Tag::Int(4)),
+            ("water[level=0]", "unknown:water", Tag::Int(4)),
+            ("water[level=0]", "minecraft:water", Tag::Byte(4)),
+            ("oak_stairs[waterlogged=true]", "minecraft:water", Tag::Int(4)),
+            ("stone", "minecraft:water", Tag::Int(4)),
+        ] {
+            let mut chunk = flat();
+            let block = BlockState::parse(block).unwrap();
+            chunk.set_block(at.x, at.y, at.z, block).unwrap();
+            let record = Compound::new()
+                .with("i", name)
+                .with("p", 0_i32)
+                .with("t", delay)
+                .with("x", at.x)
+                .with("y", at.y)
+                .with("z", at.z);
+            let root = parsed(&ChunkNbt::from_chunk(chunk).encode().unwrap())
+                .with("fluid_ticks", List::Compound(vec![record]));
+            let bytes = serialized(&root);
+            let mut document = decode(&bytes).unwrap();
+            let remote = at.offset(8, 0, 8);
+            assert!(!document.can_edit_block(remote), "{name} on {block}");
+            assert!(document.blocks_neighbor_edits(at.offset(-1, 0, 0)));
+            assert_eq!(document.edit_block(remote, block, false), None);
+            assert_eq!(document.encode().unwrap(), bytes);
+            document.chunk_mut();
+            assert!(matches!(
+                document.encode(),
+                Err(ChunkNbtError::UnsafeEdit("fluid_ticks"))
+            ));
         }
     }
 

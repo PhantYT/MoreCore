@@ -377,11 +377,19 @@ impl Chunk {
             return;
         }
         let mut levels = [15u8; 256];
+        // This vertical estimate only subtracts light. Background lateral diffusion is
+        // separate, so a dark column cannot light up again at a lower block.
+        let mut lit_columns = levels.len();
         let air = StateInfo::of(BlockState::AIR.0);
         let mut above = [air; 256];
         let layers = self.sky_light.len();
         let mut buf = [0u8; 4096];
         for li in (0..layers).rev() {
+            if lit_columns == 0 {
+                // Includes the packet padding layer below the world.
+                self.sky_light[..=li].fill(LightLayer::Uniform(0));
+                break;
+            }
             let section = li.checked_sub(1).and_then(|i| self.sections.get(i));
             let uniform = match section {
                 None => Some(air),
@@ -401,6 +409,12 @@ impl Chunk {
             } else {
                 for y in (0..16u32).rev() {
                     for col in 0..256u32 {
+                        let i = col as usize;
+                        let n = ((y << 8) | col) as usize;
+                        if levels[i] == 0 {
+                            buf[n] = 0;
+                            continue;
+                        }
                         let here = uniform.unwrap_or_else(|| {
                             StateInfo::of(section.expect("padding is uniform air").block(
                                 col & 15,
@@ -408,10 +422,19 @@ impl Chunk {
                                 col >> 4,
                             ))
                         });
-                        let i = col as usize;
-                        levels[i] = light_below(levels[i], above[i], here);
-                        above[i] = here;
-                        buf[((y << 8) | col) as usize] = levels[i];
+                        let level = light_below(levels[i], above[i], here);
+                        levels[i] = level;
+                        if level == 0 {
+                            lit_columns -= 1;
+                            above[i] = air; // Its shape cannot affect any lower result.
+                        } else {
+                            above[i] = here;
+                        }
+                        buf[n] = level;
+                    }
+                    if lit_columns == 0 {
+                        buf[..(y as usize * 256)].fill(0);
+                        break;
                     }
                 }
             }
@@ -510,6 +533,127 @@ mod tests {
 
         chunk.set_block(5, 16, 5, BlockState::AIR);
         assert_eq!(chunk.sky_light_at(5, 15, 5), 15);
+    }
+
+    fn recalculate_light_before(c: &mut Chunk) {
+        c.block_light.fill(LightLayer::Uniform(0));
+        if !c.has_skylight() {
+            return;
+        }
+        let mut levels = [15u8; 256];
+        let air = StateInfo::of(BlockState::AIR.0);
+        let mut above = [air; 256];
+        let layers = c.sky_light.len();
+        let mut buf = [0u8; 4096];
+        for li in (0..layers).rev() {
+            let section = li.checked_sub(1).and_then(|i| c.sections.get(i));
+            let uniform = match section {
+                None => Some(air),
+                Some(s) => s.blocks().single().map(StateInfo::of),
+            };
+            let pass_through = uniform.is_some_and(|s| s.light_filter() == 0 && s.light_shape() == 0)
+                && above.iter().all(|s| s.light_shape() == 0);
+            if pass_through {
+                let first = levels[0];
+                if levels.iter().all(|&l| l == first) {
+                    c.sky_light[li] = LightLayer::Uniform(first);
+                    continue;
+                }
+                for y in 0..16 {
+                    buf[y << 8..(y + 1) << 8].copy_from_slice(&levels);
+                }
+            } else {
+                for y in (0..16u32).rev() {
+                    for col in 0..256u32 {
+                        let here = uniform.unwrap_or_else(|| {
+                            StateInfo::of(section.expect("padding is uniform air").block(
+                                col & 15,
+                                y,
+                                col >> 4,
+                            ))
+                        });
+                        let i = col as usize;
+                        levels[i] = light_below(levels[i], above[i], here);
+                        above[i] = here;
+                        buf[((y << 8) | col) as usize] = levels[i];
+                    }
+                }
+            }
+            c.sky_light[li] = LightLayer::from_levels(&buf);
+        }
+    }
+
+    #[test]
+    fn dark_skylight_short_circuit_matches_the_original_layers() {
+        let palette = [
+            BlockState::AIR,
+            state("stone"),
+            state("glass"),
+            state("water"),
+            state("oak_leaves"),
+            state("oak_slab[type=top,waterlogged=false]"),
+            state("oak_slab[type=bottom,waterlogged=false]"),
+            state("oak_stairs[facing=north,half=bottom]"),
+            state("glowstone"),
+        ];
+
+        for dimension in [Dimension::Overworld, Dimension::Nether, Dimension::End] {
+            for scenario in 0..4 {
+                let min = dimension.min_y();
+                let h = dimension.height();
+                let mut chunk = Chunk::new_in_dimension(ChunkPos::new(-1, 2), min, h, 0, dimension);
+                let mut seed = 0xa1b2_c3d4_u32 ^ h ^ scenario;
+                for z in 0..16 {
+                    for x in 0..16 {
+                        match scenario {
+                            0 => continue, // All-air and padding.
+                            1 => {
+                                // All columns hit zero on a row in the upper section. Lower
+                                // portions must be explicitly zeroed, regardless of old contents.
+                                chunk.set_block_deferred_light(x, min + h as i32 - 4, z, palette[1]);
+                                chunk.set_block_deferred_light(x, min + 1, z, palette[8]);
+                            }
+                            2 => {
+                                // Most columns go dark but an opening, filters and partial
+                                // faces let some retain skylight through several sections.
+                                if (x + z * 2) % 7 != 0 {
+                                    chunk.set_block_deferred_light(x, min + h as i32 - 17, z, palette[1]);
+                                }
+                                for n in 1..16 {
+                                    let b = palette[2 + ((x + z + n) as usize % 7)];
+                                    chunk.set_block_deferred_light(x, min + h as i32 - 18 - n, z, b);
+                                }
+                            }
+                            _ => {
+                                for _ in 0..33 {
+                                    seed ^= seed << 13;
+                                    seed ^= seed >> 17;
+                                    seed ^= seed << 5;
+                                    let block = palette[seed.rotate_right(11) as usize % palette.len()];
+                                    chunk.set_block_deferred_light(x, min + (seed % h) as i32, z, block);
+                                }
+                            }
+                        }
+                    }
+                }
+                // A stale previous result must not survive, including in the lower padding.
+                if chunk.has_skylight() {
+                    chunk.sky_light.fill(LightLayer::Uniform(7));
+                }
+                chunk.block_light.fill(LightLayer::Uniform(9));
+                let mut expected = chunk.clone();
+                recalculate_light_before(&mut expected);
+                chunk.recalculate_light();
+                assert_eq!(
+                    chunk.sky_light, expected.sky_light,
+                    "sky layers differ in {dimension:?}, scenario {scenario}"
+                );
+                assert_eq!(
+                    chunk.block_light, expected.block_light,
+                    "block layers differ in {dimension:?}, scenario {scenario}"
+                );
+            }
+        }
     }
 
     #[test]
