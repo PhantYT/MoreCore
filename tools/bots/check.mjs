@@ -8,6 +8,7 @@
 //
 // Environment: MC_HOST, MC_PORT, MC_VERSIONS (comma-separated), MC_STAY (seconds to stay connected
 // at the end; above 30 it also checks keep-alive), MC_BOTS_PER_VERSION (default 1).
+// MC_SPLIT_VISIBILITY_TEST=1 additionally exercises concurrent opposite region splits.
 // Exit code 0 when every check passed.
 
 import mineflayer from 'mineflayer'
@@ -357,6 +358,41 @@ async function checkRegions (bots) {
   report(rejoined, 'cross-region /tp rejoins player tracking', fmt(traveler.entity.position))
 }
 
+// Distinct viewers are split and reunited in one burst; the tab audience stays global.
+async function checkConcurrentSplits (bots) {
+  const [anchor, east, west] = bots
+  const y = anchor.entity.position.y
+  const sees = (viewer, target) => Boolean(viewer.players[target.username]?.entity)
+  const trio = [anchor, east, west]
+  const allVisible = () => trio.every(a => trio.every(b => a === b || sees(a, b)))
+  const allHidden = () => trio.every(a => trio.every(b => a === b ||
+    (Boolean(a.players[b.username]) && !sees(a, b))))
+  anchor.chat(`/tp 0.5 ${y} 0.5`)
+  east.chat(`/tp ${anchor.username}`)
+  west.chat(`/tp ${anchor.username}`)
+  if (!await waitFor(allVisible, 5000)) {
+    report(false, 'all three versions initially see each other')
+    return
+  }
+  east.chat(`/tp 1024.5 ${y} 0.5`)
+  west.chat(`/tp -1023.5 ${y} 0.5`)
+  const ready = await waitFor(() => Math.abs(east.entity.position.x - 1024.5) < 0.01 &&
+    Math.abs(west.entity.position.x + 1023.5) < 0.01 &&
+    east.blockAt(new Vec3(1024, Math.floor(y) - 1, 0))?.name === 'grass_block' &&
+    west.blockAt(new Vec3(-1024, Math.floor(y) - 1, 0))?.name === 'grass_block' && allHidden(), 7000)
+  report(ready, 'simultaneous opposite splits remove all stale entities without dropping tab entries')
+  if (!ready) return
+  const statsAt = anchor.messages.length
+  const expectedRegions = env.MC_THREAD_MODE === 'single' ? 1 : 3
+  anchor.chat('/tps')
+  report(await waitFor(() => anchor.messages.slice(statsAt).some(m =>
+    m.includes(`regions: ${expectedRegions},`)), 4000),
+  'the simultaneous splits reached the configured region topology')
+  east.chat(`/tp ${anchor.username}`)
+  west.chat(`/tp ${anchor.username}`)
+  report(await waitFor(allVisible, 7000), 'concurrent shared-target returns restore all directed viewers')
+}
+
 // Opt-in local fixture: both client and server have view distance at least 2,
 // and the server caps it at 2, making the player tracking radius exactly 16 blocks.
 async function checkWithinChunkVisibility (bots) {
@@ -423,6 +459,7 @@ async function main () {
   await checkChat(bots)
   await checkCommands(bots)
   if (bots.length > 1 && env.MC_REGION_TEST === '1') await checkRegions(bots)
+  if (bots.length >= 3 && env.MC_SPLIT_VISIBILITY_TEST === '1') await checkConcurrentSplits(bots)
   if (bots.length > 1 && env.MC_VISIBILITY_TEST === '1') await checkWithinChunkVisibility(bots)
 
   if (STAY_SECONDS > 0) {

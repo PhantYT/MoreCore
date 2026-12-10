@@ -163,10 +163,10 @@ impl RegionData for Region {
         self.visibility_dirty = true;
         // A player's view lies in its own part, so nobody sees across the cut. Should a stale view
         // remain anyway, it ends here: no client keeps an entity nobody updates.
-        let moved_ids: FxHashSet<PlayerId> = new.players.iter().map(|p| p.id).collect();
-        let kept_ids: FxHashSet<PlayerId> = self.players.iter().map(|p| p.id).collect();
-        forget_viewers(&mut self.players, &mut new.players, &moved_ids);
-        forget_viewers(&mut new.players, &mut self.players, &kept_ids);
+        self.reindex();
+        new.reindex();
+        forget_viewers(&mut self.players, &mut new.players, &new.index);
+        forget_viewers(&mut new.players, &mut self.players, &self.index);
         for item in &mut new.ground_items {
             for p in &mut self.players {
                 if item.remove_viewer(p.id) {
@@ -181,27 +181,42 @@ impl RegionData for Region {
                 }
             }
         }
-        self.reindex();
-        new.reindex();
         new
     }
 }
 
-/// Removes `others` (by id in `other_ids`) from the viewers of `targets`, telling them.
-fn forget_viewers(targets: &mut [Player], others: &mut [Player], other_ids: &FxHashSet<PlayerId>) {
-    for t in targets.iter_mut() {
-        let stale: Vec<PlayerId> = t
-            .viewers
-            .iter()
-            .copied()
-            .filter(|v| other_ids.contains(v))
-            .collect();
-        for v in stale {
-            t.viewers.remove(&v);
-            if let Some(viewer) = others.iter_mut().find(|o| o.id == v) {
-                viewer.conn.send(&RemoveEntities {
-                    ids: vec![t.entity_id],
-                });
+/// Removes cross-region audiences and sends each viewer's removals in the same target order.
+/// The order in which different connections receive a packet for the same target is immaterial.
+fn forget_viewers(targets: &mut [Player], others: &mut [Player], other_index: &FxHashMap<PlayerId, usize>) {
+    for target in targets {
+        remove_cross_region_viewers(&mut target.viewers, other_index, |viewer| {
+            others[viewer].conn.send(&RemoveEntities {
+                ids: vec![target.entity_id],
+            });
+        });
+    }
+}
+
+/// Intersect the smaller side; in a one-player split this avoids walking every dense audience.
+/// The index also avoids looking up the recipient by linearly scanning the other region per edge.
+fn remove_cross_region_viewers(
+    viewers: &mut FxHashSet<PlayerId>,
+    other_index: &FxHashMap<PlayerId, usize>,
+    mut notify: impl FnMut(usize),
+) {
+    if viewers.len() <= other_index.len() {
+        viewers.retain(|id| {
+            if let Some(&viewer) = other_index.get(id) {
+                notify(viewer);
+                false
+            } else {
+                true
+            }
+        });
+    } else {
+        for (id, &viewer) in other_index {
+            if viewers.remove(id) {
+                notify(viewer);
             }
         }
     }
@@ -1316,6 +1331,37 @@ impl super::block::BlockGetter for Blocks<'_> {
 mod tests {
     use super::*;
     use morecore_protocol::packets::play::ItemStack;
+
+    #[test]
+    fn split_viewer_intersection_matches_old_audiences_and_per_connection_order() {
+        let other_index: FxHashMap<PlayerId, usize> =
+            (0..100).map(|i| ((i * 3 + 2) as PlayerId, 99 - i)).collect();
+        // Sparse audiences, dense audiences, unknown IDs, and a one-player split.
+        for other_index in [other_index.clone(), [(2, 0)].into_iter().collect()] {
+            let mut expected = vec![Vec::new(); 100];
+            let mut actual = vec![Vec::new(); 100];
+            for target in 0..120 {
+                let mut audience: FxHashSet<PlayerId> = if target % 2 == 0 {
+                    [2, 5, 10_000].into_iter().collect()
+                } else {
+                    (0..400).map(|id| id as PlayerId).collect()
+                };
+                let original = audience.clone();
+                let mut remaining = original.clone();
+                for &viewer in &original {
+                    if let Some(&index) = other_index.get(&viewer) {
+                        remaining.remove(&viewer);
+                        expected[index].push(target);
+                    }
+                }
+                remove_cross_region_viewers(&mut audience, &other_index, |viewer| {
+                    actual[viewer].push(target);
+                });
+                assert_eq!(audience, remaining, "target {target}");
+            }
+            assert_eq!(actual, expected);
+        }
+    }
 
     #[test]
     fn farmland_moisture_checks_cross_chunk_water_but_never_dries_unknown_terrain() {
