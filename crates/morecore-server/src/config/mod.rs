@@ -78,6 +78,7 @@ pub struct ServerConfig {
     pub flat: FlatSettings,
     overworld_flat: Option<FlatSettings>,
     pub persistent_world: bool,
+    pub experimental_survival_mining: bool,
     pub pregen_only: bool,
     pub autosave_interval_ticks: u64,
     pub single_region: bool,
@@ -286,6 +287,7 @@ impl ServerConfig {
             flat,
             overworld_flat,
             persistent_world: core.world.persistent,
+            experimental_survival_mining: core.world.experimental_survival_mining,
             pregen_only,
             autosave_interval_ticks: if core.world.persistent {
                 u64::from(core.world.autosave_interval_seconds) * 20
@@ -554,6 +556,24 @@ mod tests {
             assert!(ServerConfig::from_parts(Path::new("."), &props, &core).is_err());
             core.world.portal_preload = false;
         }
+    }
+
+    #[test]
+    fn survival_mining_is_explicitly_opt_in() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let core = CoreFile::default();
+        assert!(
+            !ServerConfig::from_parts(Path::new("."), &props, &core)
+                .unwrap()
+                .experimental_survival_mining
+        );
+        let core: CoreFile = toml::from_str("[world]\nexperimental-survival-mining = true\n").unwrap();
+        assert!(
+            ServerConfig::from_parts(Path::new("."), &props, &core)
+                .unwrap()
+                .experimental_survival_mining
+        );
     }
 
     #[test]

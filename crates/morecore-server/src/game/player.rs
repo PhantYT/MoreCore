@@ -9,7 +9,7 @@ use std::time::Instant;
 use morecore_protocol::packets::ClientInformation;
 use morecore_protocol::packets::play::{EquipmentSlot, ItemStack, MetaValue, Pose, entity_data};
 use morecore_text::Text;
-use morecore_types::{ChunkPos, GameMode, ProtocolVersion};
+use morecore_types::{ChunkPos, Direction, GameMode, ProtocolVersion};
 use rustc_hash::FxHashSet;
 
 use super::PlayerId;
@@ -60,6 +60,8 @@ pub struct Player {
     pub next_teleport_id: i32,
     pub(super) dimension_switch_pending: bool,
     pub(super) portal_timer: super::portal::PortalTimer,
+    pub(super) mining: super::mining::MiningState,
+    pub(super) mining_face: Option<Direction>,
 
     pub view: ChunkView,
     /// Players that currently see this player.
@@ -83,6 +85,11 @@ pub struct Player {
 }
 
 impl Player {
+    pub(super) fn cancel_mining(&mut self) {
+        self.mining.cancel();
+        self.mining_face = None;
+    }
+
     pub fn chunk(&self) -> ChunkPos {
         ChunkPos::from_block_coords(self.pos[0], self.pos[2])
     }

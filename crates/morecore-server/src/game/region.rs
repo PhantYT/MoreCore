@@ -242,6 +242,9 @@ impl Region {
     pub fn tick(&mut self, ctx: &Shared<'_>) {
         let started = Instant::now();
         self.process_inboxes(ctx);
+        if ctx.config.experimental_survival_mining {
+            self.validate_survival_mining(ctx);
+        }
         self.probe_portals(ctx);
         self.kick_idle(ctx, started);
         self.resend_teleports(ctx);
@@ -431,9 +434,9 @@ impl Region {
             PlayPacket::PlayerAction {
                 action,
                 pos,
-                face: _,
+                face,
                 sequence,
-            } => self.handle_player_action(ctx, i, action, pos, sequence),
+            } => self.handle_player_action(ctx, i, action, pos, face, sequence),
             PlayPacket::UseItemOn {
                 hand,
                 pos,
@@ -486,6 +489,9 @@ impl Region {
             p.pitch = pitch;
         }
         p.on_ground = m.on_ground;
+        if !m.on_ground {
+            p.cancel_mining();
+        }
         let Some(new) = m.pos else { return };
         let valid = new.iter().all(|c| c.is_finite())
             && new[0].abs() < 3.0e7
@@ -509,6 +515,7 @@ impl Region {
         let old_chunk = p.chunk();
         if new != p.pos {
             p.last_activity = Instant::now();
+            p.cancel_mining();
         }
         p.visibility_moved |= (new[0], new[2]) != (p.pos[0], p.pos[2]);
         p.pos = new;
@@ -524,6 +531,7 @@ impl Region {
             return;
         }
         p.removed = true;
+        p.cancel_mining();
         let player = p.id;
         self.tasks.push(GlobalTask::Remove {
             player,
@@ -538,6 +546,7 @@ impl Region {
         p.next_teleport_id = p.next_teleport_id.wrapping_add(1);
         let id = p.next_teleport_id;
         p.awaiting_teleport = Some((id, ctx.tick));
+        p.cancel_mining();
         p.pos = pos;
         p.yaw = yaw;
         p.pitch = pitch;

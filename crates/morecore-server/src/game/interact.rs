@@ -1,8 +1,8 @@
 //! Player actions on blocks and items: breaking and placing blocks, the held slot, the creative
 //! inventory, swapping hands and picking blocks.
 //!
-//! Breaking is creative-only until mining speeds, tools and drops come (M3): a survival player's
-//! digging is answered with the block's real state, so the client puts it back.
+//! Creative breaking is always supported. Experimental M3 survival mining is deliberately
+//! limited to stationary, empty-hand, no-loot actions against a narrow vanilla block set.
 
 use morecore_data::BlockState;
 use morecore_protocol::packets::play::{
@@ -15,6 +15,7 @@ use morecore_types::{BlockPos, Dimension, Direction, GameMode, ProtocolVersion};
 use super::block::{self, BlockGetter, PlaceContext};
 use super::broadcast::Frames;
 use super::inventory;
+use super::mining::MiningSample;
 use super::player::Player;
 use super::region::Region;
 use super::{PlayerId, Shared};
@@ -59,6 +60,46 @@ fn within_reach(eye: [f64; 3], pos: BlockPos, reach: f64) -> bool {
         .map(|k| (eye[k] - eye[k].clamp(min[k], min[k] + 1.0)).powi(2))
         .sum();
     d2 < reach * reach
+}
+
+/// Conservative point-to-face visibility for the stationary mining subset. At most a small
+/// number of loaded voxels towards a reachable face are checked, and any non-air occludes.
+fn clear_mining_ray(
+    eye: [f64; 3],
+    pos: BlockPos,
+    face: Direction,
+    mut clear: impl FnMut(BlockPos) -> bool,
+) -> bool {
+    if !within_reach(eye, pos, SURVIVAL_REACH) {
+        return false;
+    }
+    let normal = face.normal().map(f64::from);
+    let center = [pos.x, pos.y, pos.z].map(|v| f64::from(v) + 0.5);
+    let point: [f64; 3] = std::array::from_fn(|i| center[i] + normal[i] * 0.500_001);
+    if (0..3).map(|i| (eye[i] - point[i]) * normal[i]).sum::<f64>() <= 0.0 {
+        return false;
+    }
+    let mut cell = eye.map(|v| v.floor() as i32);
+    let end = point.map(|v| v.floor() as i32);
+    let delta: [f64; 3] = std::array::from_fn(|i| point[i] - eye[i]);
+    let step = delta.map(|d| if d > 0.0 { 1 } else { -1 });
+    for _ in 0..24 {
+        if !clear(BlockPos::new(cell[0], cell[1], cell[2])) {
+            return false;
+        }
+        if cell == end {
+            return true;
+        }
+        let axis = (0..3)
+            .filter(|&i| cell[i] != end[i] && delta[i] != 0.0)
+            .min_by(|&a, &b| {
+                let t = |i: usize| (f64::from(cell[i] + i32::from(step[i] > 0)) - eye[i]) / delta[i];
+                t(a).total_cmp(&t(b))
+            });
+        let Some(axis) = axis else { return false };
+        cell[axis] += step[axis];
+    }
+    false
 }
 
 /// Whether the player's box overlaps the block cube at `pos`.
@@ -139,13 +180,14 @@ impl Region {
         i: usize,
         action: PlayerActionKind,
         pos: BlockPos,
+        face: Direction,
         sequence: i32,
     ) {
         match action {
             PlayerActionKind::StartDestroyBlock
             | PlayerActionKind::AbortDestroyBlock
             | PlayerActionKind::StopDestroyBlock => {
-                self.block_break_action(ctx, i, action, pos);
+                self.block_break_action(ctx, i, action, pos, face);
                 self.ack_block_changes(i, sequence);
             }
             PlayerActionKind::DropItem | PlayerActionKind::DropAllItems => {
@@ -158,6 +200,7 @@ impl Region {
             }
             PlayerActionKind::SwapItemWithOffhand => {
                 let p = &mut self.players[i];
+                p.cancel_mining();
                 if p.game_mode != GameMode::Spectator {
                     p.inventory.swap_hands();
                 }
@@ -166,48 +209,146 @@ impl Region {
         }
     }
 
-    fn block_break_action(&mut self, ctx: &Shared<'_>, i: usize, action: PlayerActionKind, pos: BlockPos) {
+    fn block_break_action(
+        &mut self,
+        ctx: &Shared<'_>,
+        i: usize,
+        action: PlayerActionKind,
+        pos: BlockPos,
+        face: Direction,
+    ) {
         let p = &self.players[i];
         let legacy = p.version == ProtocolVersion::V1_16_5;
         let (min_y, max_y) = self.build_limits(ctx, p);
-        let creative = p.game_mode == GameMode::Creative;
-        if ctx.config.persistent_world && !self.chunks.is_loaded(pos.chunk()) {
-            return;
-        }
-        let ok = if !can_reach(p, pos) {
+        let mode = p.game_mode;
+        let reachable = can_reach(p, pos) && (min_y..=max_y).contains(&pos.y);
+        let ok = if !reachable || (ctx.config.persistent_world && !self.chunks.is_loaded(pos.chunk())) {
+            self.players[i].cancel_mining();
             false
-        } else if pos.y > max_y || pos.y < min_y {
-            self.resend_block(ctx, i, pos);
-            false
+        } else if mode == GameMode::Creative {
+            self.players[i].cancel_mining();
+            action != PlayerActionKind::StartDestroyBlock
+                || (self.may_build_at(ctx, i, pos) && self.destroy_block(ctx, i, pos))
+        } else if mode == GameMode::Survival && ctx.config.experimental_survival_mining {
+            self.survival_break_action(ctx, i, action, pos, face)
         } else {
-            match action {
-                PlayerActionKind::StartDestroyBlock => {
-                    if !self.may_build_at(ctx, i, pos) || !creative {
-                        // Survival digging (mining speed, tools, drops) comes in M3.
-                        self.resend_block(ctx, i, pos);
-                        false
-                    } else {
-                        self.destroy_block(ctx, i, pos)
-                    }
-                }
-                PlayerActionKind::StopDestroyBlock => {
-                    if !creative {
-                        self.resend_block(ctx, i, pos);
-                    }
-                    true
-                }
-                _ => true,
-            }
+            self.players[i].cancel_mining();
+            false
         };
+        if !ok {
+            // An untrusted rejection must not load or generate terrain just to send a correction.
+            if let Some(state) = self.chunks.block(pos) {
+                self.players[i].conn.send(&BlockUpdate { pos, state: state.0 });
+            }
+        }
         if legacy {
-            // 1.16.5 confirms every digging action with the block's state.
-            let state = self.block(pos, ctx).unwrap_or(BlockState::AIR);
+            // 1.16.5 still needs a negative acknowledgement for disallowed or unavailable digs.
+            let state = self.chunks.block(pos).unwrap_or(BlockState::AIR);
             self.players[i].conn.send(&LegacyDiggingAck {
                 pos,
                 state: state.0,
                 action,
                 successful: ok,
             });
+        }
+    }
+
+    fn survival_sample(
+        &self,
+        ctx: &Shared<'_>,
+        i: usize,
+        pos: BlockPos,
+        face: Direction,
+    ) -> Option<MiningSample> {
+        let p = &self.players[i];
+        if p.game_mode != GameMode::Survival
+            || p.awaiting_teleport.is_some()
+            || p.dimension_switch_pending
+            || p.sprinting
+            || !p.on_ground
+            || p.inventory.main_hand().is_some()
+            || !p.view.sent.contains(&pos.chunk())
+            || !self.may_build_at(ctx, i, pos)
+        {
+            return None;
+        }
+        let [x, y, z] = p.pos;
+        let block = |pos| self.chunks.block(pos);
+        let air = |pos| block(pos).is_some_and(BlockState::is_air);
+        // A ground-flag packet alone is not proof of support. Only full-block floor and dry,
+        // clear feet/head are supported; no slabs, climbing, underwater or airborne mining yet.
+        if (y - y.round()).abs() > 0.001 {
+            return None;
+        }
+        let feet = BlockPos::new(x.floor() as i32, y.round() as i32, z.floor() as i32);
+        let floor = block(feet.relative(Direction::Down))?;
+        let info = morecore_world::state::StateInfo::of(floor.0);
+        if !info.blocks_motion()
+            || info.light_filter() != 15
+            || info.has_fluid()
+            || floor.block().name == "magma_block"
+            || !air(feet)
+            || !air(feet.relative(Direction::Up))
+            || !clear_mining_ray([x, y + eye_height(p), z], pos, face, air)
+        {
+            return None;
+        }
+        Some(MiningSample {
+            target: pos,
+            state: block(pos)?,
+            position: p.pos,
+            hand: p.inventory.main_hand(),
+            on_ground: p.on_ground,
+        })
+    }
+
+    fn survival_break_action(
+        &mut self,
+        ctx: &Shared<'_>,
+        i: usize,
+        action: PlayerActionKind,
+        pos: BlockPos,
+        face: Direction,
+    ) -> bool {
+        if action == PlayerActionKind::AbortDestroyBlock {
+            let matching = self.players[i].mining.abort(pos);
+            self.players[i].cancel_mining();
+            if matching {
+                self.resend_block(ctx, i, pos);
+            }
+            return matching;
+        }
+        let Some(sample) = self.survival_sample(ctx, i, pos, face) else {
+            self.players[i].cancel_mining();
+            return false;
+        };
+        let p = &mut self.players[i];
+        if action == PlayerActionKind::StartDestroyBlock {
+            let started = p.mining.start(ctx.tick, sample);
+            p.mining_face = started.then_some(face);
+            return started;
+        }
+        let same_face = p.mining_face == Some(face);
+        let finished = same_face && p.mining.finish(ctx.tick, sample);
+        p.cancel_mining();
+        if !finished {
+            return false;
+        }
+        let actor = p.id;
+        self.change_blocks(ctx, &[(pos, BlockState::AIR)], Some(actor))
+    }
+
+    pub(super) fn validate_survival_mining(&mut self, ctx: &Shared<'_>) {
+        for i in 0..self.players.len() {
+            let p = &self.players[i];
+            let Some(pos) = p.mining.target() else { continue };
+            let sample = p
+                .mining_face
+                .and_then(|face| self.survival_sample(ctx, i, pos, face));
+            if !sample.is_some_and(|sample| self.players[i].mining.validate(ctx.tick, sample)) {
+                self.players[i].cancel_mining();
+                self.resend_block(ctx, i, pos);
+            }
         }
     }
 
@@ -296,6 +437,9 @@ impl Region {
             let mut updates = Frames::new(&update, ctx.encoder);
             let mut effects = Frames::new(&effect, ctx.encoder);
             for p in &mut self.players {
+                if p.mining.target() == Some(pos) {
+                    p.cancel_mining();
+                }
                 if !p.view.sent.contains(&chunk) {
                     continue;
                 }
@@ -566,7 +710,12 @@ impl Region {
     pub(super) fn handle_set_held_item(&mut self, i: usize, slot: i16) {
         let p = &mut self.players[i];
         match u8::try_from(slot) {
-            Ok(s) if s < 9 => p.inventory.select(s),
+            Ok(s) if s < 9 => {
+                if p.inventory.selected() != s {
+                    p.cancel_mining();
+                }
+                p.inventory.select(s);
+            }
             _ => tracing::warn!("{} tried to select an invalid hotbar slot {slot}", p.name()),
         }
     }
@@ -583,6 +732,7 @@ impl Region {
         };
         let p = &mut self.players[i];
         let creative = p.game_mode == GameMode::Creative;
+        p.cancel_mining();
         p.inventory.pick(item, creative);
         let slot = p.inventory.selected();
         p.conn.send(&SetHeldItem { slot });
@@ -594,6 +744,7 @@ impl Region {
             return;
         };
         let p = &mut self.players[i];
+        p.cancel_mining();
         p.inventory.pick_slot(window);
         let selected = p.inventory.selected();
         p.conn.send(&SetHeldItem { slot: selected });
@@ -624,6 +775,27 @@ impl Region {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mining_ray_requires_exposed_face_and_clear_loaded_cells() {
+        let eyes = [0.5, 5.62, 0.5];
+        let target = BlockPos::new(0, 5, 3);
+        assert!(clear_mining_ray(eyes, target, Direction::North, |_| true));
+        assert!(!clear_mining_ray(eyes, target, Direction::South, |_| true));
+        assert!(!clear_mining_ray(eyes, target, Direction::North, |p| p.z != 1));
+        assert!(!clear_mining_ray(
+            eyes,
+            BlockPos::new(0, 5, 9),
+            Direction::North,
+            |_| true
+        ));
+        assert!(clear_mining_ray(
+            eyes,
+            BlockPos::new(0, 4, -2),
+            Direction::South,
+            |_| true
+        ));
+    }
 
     #[test]
     fn reach_is_measured_to_the_block_box() {

@@ -42,6 +42,8 @@ tick-threads = 0
 legacy-sends-per-tick = 16
 
 [world]
+# Optional, stationary empty-hand mining on a limited whitelist (no loot or tools).
+experimental-survival-mining = false
 # Initial dimension: overworld, nether, or end.
 dimension = "overworld"
 # flat generates missing terrain; pregen-only keeps missing chunks read-only in an imported persistent world or group.
@@ -136,6 +138,7 @@ impl Default for ChunksSection {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct WorldSection {
+    pub experimental_survival_mining: bool,
     pub dimension: String,
     pub generator: String,
     pub multiworld: bool,
@@ -150,6 +153,7 @@ pub struct WorldSection {
 impl Default for WorldSection {
     fn default() -> Self {
         Self {
+            experimental_survival_mining: false,
             dimension: "overworld".into(),
             generator: "flat".into(),
             multiworld: false,

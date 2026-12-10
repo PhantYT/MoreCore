@@ -804,6 +804,7 @@ fn set_game_mode(g: &mut Game, t: PlayerId, mode: GameMode) {
     if p.game_mode == mode {
         return;
     }
+    p.cancel_mining();
     p.game_mode = mode;
     p.conn.send(&GameEvent {
         event: game_event::CHANGE_GAME_MODE,

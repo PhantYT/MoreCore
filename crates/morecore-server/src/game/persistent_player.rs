@@ -227,6 +227,8 @@ mod tests {
             next_teleport_id: 0,
             dimension_switch_pending: false,
             portal_timer: Default::default(),
+            mining: Default::default(),
+            mining_face: None,
             view: ChunkView::new(center, 2),
             viewers: Default::default(),
             sent: Default::default(),

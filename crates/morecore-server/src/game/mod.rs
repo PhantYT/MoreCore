@@ -12,6 +12,7 @@ mod join;
 pub mod level_data;
 mod level_io;
 mod light_engine;
+mod mining;
 pub mod ops;
 mod persistent_chunks;
 pub mod persistent_level;
@@ -1595,6 +1596,8 @@ impl Game {
             awaiting_teleport: None,
             dimension_switch_pending: false,
             portal_timer: portal::PortalTimer::default(),
+            mining: mining::MiningState::default(),
+            mining_face: None,
             next_teleport_id: 0,
             view: ChunkView::new(morecore_types::ChunkPos::from_block_coords(pos[0], pos[2]), 2),
             viewers: Default::default(),
@@ -1939,6 +1942,7 @@ impl Game {
         p.awaiting_teleport = Some((p.next_teleport_id, self.tick));
         p.dimension_switch_pending = true;
         p.portal_timer.reset_at(self.tick);
+        p.cancel_mining();
         let radius = p.view_radius(self.config.view_distance);
         p.view = ChunkView::new(p.chunk(), radius);
         p.claim = claim_of(p.chunk(), radius);

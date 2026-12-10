@@ -1,0 +1,294 @@
+// Exercise the opt-in empty-hand survival timer on private loopback fixtures, never a live server.
+// Run: MC_SURVIVAL_MINING_BINARY=/path/to/morecore node tools/bots/survival-mining.mjs
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import mineflayer from 'mineflayer'
+import prismarineItem from 'prismarine-item'
+import { Vec3 } from 'vec3'
+import { versions } from './local-client.mjs'
+
+const root = await mkdtemp(join(tmpdir(), 'mc-local-survival-mining-'))
+const binary = process.env.MC_SURVIVAL_MINING_BINARY
+  ? resolve(process.env.MC_SURVIVAL_MINING_BINARY)
+  : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const servers = []
+const clients = new Set()
+// Stone requires 150 authoritative ticks (nominally 7.5 s). Give loopback fixtures margin.
+const stoneWaitMs = 8_350
+const profiles = versions.map((version, index) => ({ version, index, name: `MineTest${index}` }))
+  .filter(profile => !process.env.MC_SURVIVAL_MINING_VERSION || profile.version === process.env.MC_SURVIVAL_MINING_VERSION)
+assert.ok(profiles.length, 'No supported client versions selected')
+
+function uuid (name) {
+  const b = createHash('md5').update(`OfflinePlayer:${name}`).digest()
+  b[6] = (b[6] & 15) | 48
+  b[8] = (b[8] & 63) | 128
+  const h = b.toString('hex')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
+async function until (ready, message, fail = () => undefined, timeout = 15_000) {
+  const end = performance.now() + timeout
+  for (;;) {
+    const error = fail()
+    if (error) throw error
+    if (await ready()) return
+    if (performance.now() > end) throw new Error(message)
+    await sleep(20)
+  }
+}
+
+async function launch (label, experimental) {
+  const cwd = join(root, label)
+  await mkdir(cwd)
+  await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
+  await writeFile(join(cwd, 'server.properties'), [
+    'online-mode=false', 'server-ip=127.0.0.1', 'server-port=0', 'view-distance=2',
+    'gamemode=creative', 'spawn-protection=0', ''
+  ].join('\n'))
+  await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name }) => ({
+    name, uuid: uuid(name), level: 3, bypassesPlayerLimit: false
+  }))))
+  // No key at all in the default fixture: this verifies the actual default.
+  if (experimental) {
+    await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-survival-mining = true\n')
+  }
+  const proc = spawn(binary, [], {
+    cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
+  })
+  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined }
+  servers.push(server)
+  server.closed = new Promise(resolve => {
+    proc.once('close', (code, signal) => {
+      server.done = true
+      resolve({ code, signal })
+    })
+  })
+  proc.once('error', error => { server.error = error })
+  proc.stdin.on('error', error => { server.error ??= error })
+  for (const stream of [proc.stdout, proc.stderr]) {
+    createInterface({ input: stream }).on('line', line => {
+      server.lines.push(line)
+      if (server.lines.length > 100) server.lines.shift()
+      const port = line.match(/127\.0\.0\.1:(\d+)/)
+      if (/server on|Listening on/i.test(line) && port) server.port = Number(port[1])
+      if (line.includes('Done (')) server.ready = true
+    })
+  }
+  await until(() => server.port && server.ready, `${label}: fixture did not bind`, () => problem(server))
+  return server
+}
+
+async function stop (server, graceful) {
+  if (!server.done && !server.error) {
+    if (graceful) server.proc.stdin.end('stop\n')
+    else server.proc.kill()
+  }
+  const timer = setTimeout(() => server.proc.kill('SIGKILL'), 10_000)
+  try {
+    const result = await server.closed
+    if (graceful) assert.deepEqual(result, { code: 0, signal: null })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function problem (server, state) {
+  return state?.error ?? server.error ?? (server.done ? new Error('Mining fixture unexpectedly stopped') : undefined)
+}
+
+function enter (server, profile) {
+  const { name, version } = profile
+  const state = { name, version, legacy: version === '1.16.5', sequence: 0, changed: [], acks: [], drops: [] }
+  const bot = state.bot = mineflayer.createBot({
+    host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
+    logErrors: false, hideErrors: true, physicsEnabled: false
+  })
+  clients.add(bot)
+  bot.once('end', reason => {
+    clients.delete(bot)
+    state.error ??= new Error(`${name} ${reason ?? 'disconnected'}`)
+  })
+  bot.on('error', error => { state.error = error })
+  bot.on('kicked', reason => { state.error = new Error(`Kicked ${name}: ${JSON.stringify(reason)}`) })
+  bot._client.on('position', p => {
+    state.positions = (state.positions ?? 0) + 1
+    state.position = [p.x, p.y, p.z]
+  })
+  bot._client.on('acknowledge_player_digging', packet => {
+    state.acks.push(packet)
+    if (state.acks.length > 100) state.acks.shift()
+  })
+  bot._client.on('block_change', p => {
+    state.changed.push(p)
+    if (state.changed.length > 100) state.changed.shift()
+  })
+  bot.on('entitySpawn', entity => {
+    if (entity.name === 'item') state.drops.push(entity.id)
+  })
+  return state
+}
+
+function positionPacket (state, at) {
+  const [x, y, z] = at
+  state.bot.entity.position.set(x, y, z)
+  state.bot.entity.onGround = true
+  const flags = state.legacy ? { onGround: true } : {
+    flags: { onGround: true, hasHorizontalCollision: false }
+  }
+  state.bot._client.write('position', { x, y, z, ...flags })
+}
+
+async function setup (server, profile) {
+  const state = enter(server, profile)
+  const bot = state.bot
+  const label = `${profile.version}: prepare fixture`
+  const fail = () => problem(server, state)
+  await until(() => bot.entity && state.positions, label + ': expected initial join', fail)
+  // Each test version gets an isolated chunk within the same private server fixture.
+  const base = profile.index * 48
+  const anchor = state.anchor = [base + 5.5, 4, 2.5]
+  state.first = new Vec3(base + 4, 4, 4)
+  state.second = new Vec3(base + 5, 4, 4)
+  state.creative = new Vec3(base + 6, 4, 4)
+  state.unsupported = new Vec3(base + 7, 4, 4)
+  const previous = state.positions
+  bot.chat('/tp ' + anchor.join(' '))
+  await until(() => state.positions > previous && anchor.every((n, i) => n === state.position[i]),
+    label + ': dedicated location not reached', fail)
+  await until(() => bot.blockAt(state.first.offset(0, -1, 0))?.name === 'grass_block',
+    label + ': location not loaded', fail)
+  positionPacket(state, anchor)
+  const Item = prismarineItem(bot.registry)
+  await bot.creative.setInventorySlot(36, new Item(bot.registry.itemsByName.stone.id, 16))
+  await bot.creative.setInventorySlot(37, new Item(bot.registry.itemsByName.apple.id, 1))
+  await bot.creative.setInventorySlot(39, new Item(bot.registry.itemsByName.dirt.id, 1))
+  const place = async (target, item) => {
+    bot._client.write('block_place', {
+      hand: 0, location: target.offset(0, -1, 0), direction: 1,
+      cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+      insideBlock: false, worldBorderHit: false, sequence: ++state.sequence
+    })
+    await until(() => bot.blockAt(target)?.name === item, label + ': did not place ' + item, fail)
+  }
+  bot.setQuickBarSlot(0)
+  for (const pos of [state.first, state.second, state.creative]) await place(pos, 'stone')
+  bot.setQuickBarSlot(3)
+  await place(state.unsupported, 'dirt')
+  bot.setQuickBarSlot(2)
+  await gameMode(server, state, 'survival')
+  assert.equal(bot.heldItem, null, label + ': mining hand is not empty')
+  return state
+}
+
+async function gameMode (server, state, mode) {
+  state.bot.chat('/gamemode ' + mode)
+  await until(() => state.bot.game.gameMode === mode, `${state.version}: expected ${mode}`, () => problem(server, state))
+  positionPacket(state, state.anchor)
+  await sleep(120)
+}
+
+function same (p, target) {
+  return p && p.x === target.x && p.y === target.y && p.z === target.z
+}
+
+async function dig (server, state, target, status, expected) {
+  const acks = state.acks
+  acks.length = 0
+  state.changed.length = 0
+  const sequence = ++state.sequence
+  const label = `${state.version}: action ${status} at ${target}`
+  // North (face 2) is exposed and directly visible from the anchored feet+eyes to this wall.
+  state.bot._client.write('block_dig', { status, location: target, face: 2, sequence })
+  let ack
+  await until(() => (ack = acks.find(p => state.legacy
+    ? p.status === status && same(p.location, target)
+    : p.sequenceId === sequence)), label + ': no breaking ack', () => problem(server, state))
+  if (expected !== undefined) {
+    if (state.legacy && expected === 'air') assert.equal(ack.successful, true, label + ': wrong legacy acknowledgement')
+    if (expected === 'air') {
+      await until(() => state.bot.blockAt(target)?.name === 'air', label + ': block not broken', () => problem(server, state))
+    } else {
+      await until(() => state.changed.some(p => same(p.location, target)),
+        label + ': declined finish did not resync the block', () => problem(server, state))
+      assert.equal(state.bot.blockAt(target)?.name, expected, label + ': unexpected block mutation')
+    }
+  }
+}
+
+async function checkDefault (server, state) {
+  const { first } = state
+  await dig(server, state, first, 0)
+  await sleep(stoneWaitMs)
+  await dig(server, state, first, 2, 'stone')
+  console.log(`PASS ${state.version}: default remains read-only in survival even after legal time.`)
+}
+
+async function checkOptIn (server, state) {
+  const { bot, first, second, unsupported } = state
+  await dig(server, state, unsupported, 0)
+  await dig(server, state, unsupported, 2, 'dirt')
+  await dig(server, state, first, 0)
+  await dig(server, state, first, 2, 'stone')
+
+  // Time passes: once legal, changing to a different target must not let an old Stop break it.
+  await dig(server, state, first, 0)
+  await sleep(stoneWaitMs)
+  await dig(server, state, second, 0)
+  await dig(server, state, first, 2, 'stone')
+
+  // A non-empty hand must cancel even a completed timer. Returning to the empty slot cannot
+  // resurrect that timer; being early on this attempt is not what makes it fail.
+  await dig(server, state, first, 0)
+  await sleep(stoneWaitMs)
+  bot.setQuickBarSlot(1)
+  await sleep(150)
+  bot.setQuickBarSlot(2)
+  await sleep(150)
+  await dig(server, state, first, 2, 'stone')
+
+  const droppedBefore = state.drops.length
+  await dig(server, state, first, 0)
+  await sleep(stoneWaitMs)
+  assert.equal(bot.blockAt(first)?.name, 'stone', `${state.version}: broke before Stop`)
+  await dig(server, state, first, 2, 'air')
+  await dig(server, state, first, 2)
+  await sleep(120)
+  assert.equal(bot.blockAt(first)?.name, 'air')
+  assert.equal(bot.blockAt(second)?.name, 'stone', `${state.version}: broke a different target`)
+  assert.equal(state.drops.length, droppedBefore, `${state.version}: survival mining spawned a drop`)
+  assert.equal(bot.heldItem, null, `${state.version}: empty hand gained a drop`)
+
+  await gameMode(server, state, 'creative')
+  await dig(server, state, state.creative, 0, 'air')
+  console.log(`PASS ${state.version}: opt-in early/wrong-target/held-slot cancellation; one timed no-drop stone break; original creative behavior.`)
+}
+
+async function check (label, enabled) {
+  const server = await launch(label, enabled)
+  const states = await Promise.all(profiles.map(profile => setup(server, profile)))
+  await Promise.all(states.map(state => enabled ? checkOptIn(server, state) : checkDefault(server, state)))
+  await stop(server, true)
+}
+
+try {
+  // Overlap timer waits across clients, not across test cases for a player.
+  const cases = ['default', 'opt-in'].filter(label => !process.env.MC_SURVIVAL_MINING_CASE ||
+    label === process.env.MC_SURVIVAL_MINING_CASE)
+  assert.ok(cases.length, 'Expected MC_SURVIVAL_MINING_CASE=default or opt-in')
+  await Promise.all(cases.map(label => check(label, label === 'opt-in')))
+} catch (error) {
+  for (const server of servers) console.error(server.lines.slice(-18).join('\n'))
+  throw error
+} finally {
+  for (const bot of clients) if (!bot._client.ended) bot.quit()
+  await Promise.all(servers.filter(server => !server.done).map(server => stop(server, false)))
+  await rm(root, { recursive: true, force: true })
+}

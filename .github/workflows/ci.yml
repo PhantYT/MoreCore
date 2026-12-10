@@ -76,3 +76,4 @@ jobs:
           MC_PREGEN_BINARY="$GITHUB_WORKSPACE/target/release/morecore" node tools/bots/pregen.mjs
           MC_CHUNK_BINARY="$GITHUB_WORKSPACE/target/release/morecore" node tools/bots/chunk-flow.mjs
           MC_AUTOSAVE_MANUAL=1 MC_AUTOSAVE_BINARY="$GITHUB_WORKSPACE/target/release/morecore" node tools/bots/autosave.mjs
+          MC_SURVIVAL_MINING_BINARY="$GITHUB_WORKSPACE/target/release/morecore" node tools/bots/survival-mining.mjs
