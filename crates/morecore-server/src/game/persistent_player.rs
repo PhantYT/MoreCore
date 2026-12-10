@@ -84,6 +84,28 @@ impl PersistentPlayer {
         Ok(())
     }
 
+    /// Opt-in restore for a participant that can freshly prove all retained
+    /// ordinary items. If any stack is unsupported, restore through the legacy
+    /// path and leave all main-inventory provenance unattested.
+    pub fn restore_with_plain_inventory(&self, player: &mut Player) -> Result<(), Error> {
+        self.restore(player)?;
+        if let Some(ordinary) = self.data.retained_plain_main_inventory() {
+            let original = &player.inventory;
+            let mut trusted = Inventory::default();
+            trusted.select(original.selected());
+            if trusted.apply_prepared_chest_inventory(&[None; 36], &ordinary) {
+                for slot in (5..9).chain(45..SLOTS) {
+                    trusted.set_known(slot, original.get(slot));
+                }
+                // Restore runs before sending the full initial window; avoid a
+                // redundant delta for these same stacks on the first tick.
+                let _ = trusted.take_changes();
+                player.inventory = trusted;
+            }
+        }
+        Ok(())
+    }
+
     /// Capture a snapshot for an I/O worker without mutating the envelope kept by the live player.
     pub fn snapshot(&self, player: &Player, dimension: &str) -> Result<PlayerData, Error> {
         self.clone().into_snapshot(player, dimension)
@@ -316,6 +338,47 @@ mod tests {
 
     fn stone(n: i32) -> ItemStack {
         ItemStack::new(item_by_name("stone").unwrap(), n)
+    }
+
+    #[test]
+    fn only_explicit_safe_retained_restore_attests_ordinary_slots() {
+        let mut p = player("PlainFixture");
+        let uuid = p.profile.uuid;
+        let mut generated = PlayerData::new(uuid, p.pos, [0.0; 2], GameMode::Survival, OVERWORLD);
+        generated.inventory.select(3);
+        generated.inventory.set(39, Some(stone(12)));
+        generated.inventory.set(9, Some(stone(4)));
+        generated
+            .inventory
+            .set(5, Some(ItemStack::new(item_by_name("iron_helmet").unwrap(), 1)));
+        assert!(generated.retained_plain_main_inventory().is_none());
+        let data = PlayerData::decode(&generated.encode().unwrap()).unwrap();
+        let snapshot = data.retained_plain_main_inventory().unwrap();
+        assert_eq!(snapshot[0], Some(stone(4)));
+        assert_eq!(snapshot[30], Some(stone(12)));
+        let record = PersistentPlayer::from_loaded(data, uuid, OVERWORLD).unwrap();
+        record.restore(&mut p).unwrap();
+        assert!(p.inventory.prepared_chest_snapshot().is_none());
+        record.restore_with_plain_inventory(&mut p).unwrap();
+        assert_eq!(p.inventory.prepared_chest_snapshot(), Some(snapshot));
+        assert_eq!(p.inventory.main_hand(), Some(stone(12)));
+        assert_eq!(p.inventory.selected(), 3);
+        assert_eq!(p.inventory.get(5), generated.inventory.get(5));
+        assert!(p.inventory.take_changes().is_none());
+        assert!(p.inventory.plan_plain_drop(false).is_some());
+
+        for name in ["wooden_pickaxe", "iron_sword", "diamond_helmet"] {
+            generated
+                .inventory
+                .set(9, Some(ItemStack::new(item_by_name(name).unwrap(), 1)));
+            let unsupported = PlayerData::decode(&generated.encode().unwrap()).unwrap();
+            assert!(unsupported.retained_plain_main_inventory().is_none());
+            let record = PersistentPlayer::from_loaded(unsupported, uuid, OVERWORLD).unwrap();
+            record.restore_with_plain_inventory(&mut p).unwrap();
+            assert_eq!(p.inventory.get(9), generated.inventory.get(9));
+            assert!(p.inventory.prepared_chest_snapshot().is_none());
+            assert!(p.inventory.plan_plain_drop(false).is_none());
+        }
     }
 
     #[test]

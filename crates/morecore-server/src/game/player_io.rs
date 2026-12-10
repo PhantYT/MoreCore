@@ -72,6 +72,14 @@ impl PlayerIo {
         self.saving.len() < CAPACITY / 2 && !self.saving.contains(&uuid)
     }
 
+    /// Read-only proof scoped to the current player coordinator. Joining covers
+    /// waiting requests and in-flight loads; saving covers queued and in-flight
+    /// writes including a superseding final logout snapshot.
+    #[allow(dead_code)] // Consumed by the future guarded runtime transfer coordinator.
+    pub(super) fn participant_is_drained(&self, uuid: u128) -> bool {
+        !self.joining.contains(&uuid) && !self.saving.contains(&uuid) && !self.final_saves.contains_key(&uuid)
+    }
+
     /// Includes queued snapshots, in-flight saves and superseding final logout snapshots.
     pub(super) fn has_pending_writes(&self) -> bool {
         !self.saving.is_empty()
@@ -225,6 +233,61 @@ mod tests {
     use morecore_types::GameMode;
 
     #[test]
+    fn participant_drain_proof_includes_waiting_and_inflight_loads() {
+        use crate::{
+            net::outbound::{ConnState, PlayerConn},
+            profile::GameProfile,
+        };
+        use morecore_protocol::packets::ClientInformation;
+        use morecore_types::ProtocolVersion;
+        use std::{net::Ipv4Addr, sync::Arc};
+
+        let path =
+            std::env::temp_dir().join(format!("morecore-player-drained-{:016x}", rand::random::<u64>()));
+        let mut io = PlayerIo::start(&path).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let request = |id| {
+            let version = ProtocolVersion::CANONICAL;
+            Box::new(JoinRequest {
+                id,
+                profile: GameProfile::offline("DrainedFixture"),
+                version,
+                address: Ipv4Addr::LOCALHOST.into(),
+                conn: PlayerConn::new(tx.clone(), Arc::new(ConnState::new()), version, 1 << 20),
+                info: ClientInformation {
+                    locale: "en_us".into(),
+                    view_distance: 2,
+                    chat_mode: 0,
+                    chat_colors: true,
+                    skin_parts: 0x7f,
+                    main_hand: 1,
+                    text_filtering: false,
+                    allow_server_listing: true,
+                    particle_status: 0,
+                },
+                brand: None,
+            })
+        };
+        let request1 = request(1);
+        let uuid = request1.profile.uuid;
+        assert!(io.participant_is_drained(uuid));
+        io.queue_join(request1);
+        assert!(!io.participant_is_drained(uuid));
+        io.cancel_join(1);
+        assert!(io.participant_is_drained(uuid));
+        io.queue_join(request(2));
+        assert!(io.advance().unwrap().is_empty());
+        assert!(!io.participant_is_drained(uuid));
+        io.cancel_join(2);
+        assert!(!io.participant_is_drained(uuid));
+        let done = io.io.wait().unwrap();
+        assert_eq!(io.complete(done, true).unwrap().unwrap().request.id, 2);
+        assert!(io.participant_is_drained(uuid));
+        io.finish().unwrap();
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
     fn final_save_supersedes_an_inflight_checkpoint() {
         struct Fixture(std::path::PathBuf);
         impl Drop for Fixture {
@@ -248,19 +311,25 @@ mod tests {
             )
         };
         assert!(!io.has_pending_writes());
+        assert!(io.participant_is_drained(uuid));
         io.queue_save(snapshot(2.0));
         assert!(io.has_pending_writes());
+        assert!(!io.participant_is_drained(uuid));
         io.submit_writes(CAPACITY).unwrap();
         assert!(io.has_pending_writes());
+        assert!(!io.participant_is_drained(uuid));
         assert!(!io.can_checkpoint(uuid));
         io.queue_save(snapshot(9.0));
         assert!(io.has_pending_writes());
+        assert!(!io.participant_is_drained(uuid));
+        assert!(io.participant_is_drained(uuid + 1));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         while io.has_pending_writes() {
             io.advance().unwrap();
             assert!(std::time::Instant::now() < deadline);
             std::thread::yield_now();
         }
+        assert!(io.participant_is_drained(uuid));
         io.finish().unwrap();
         let stored = WorldDisk::open(&fixture.0)
             .unwrap()

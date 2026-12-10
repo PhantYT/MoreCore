@@ -558,6 +558,16 @@ pub struct ChunkNbt {
     dirty: TerrainDirty,
 }
 
+/// Opaque proof of an exact chest-only transition from one retained NBT template.
+pub struct RetainedChestAdoption {
+    before: Arc<Compound>,
+    after: Arc<Compound>,
+    pos: ChunkPos,
+    dimension: Dimension,
+    min_y: i32,
+    height: u32,
+}
+
 impl ChunkNbt {
     pub fn from_chunk(chunk: Chunk) -> Self {
         Self {
@@ -728,6 +738,61 @@ impl ChunkNbt {
             return false;
         };
         record.insert("Items", items);
+        true
+    }
+
+    /// Reconstruct and compare the exact clean after-image on a background worker.
+    pub fn prepare_retained_chest_adoption(
+        &self,
+        saved: &Self,
+        pos: BlockPos,
+        expected: &[Option<ItemStack>; 27],
+        updated: &[Option<ItemStack>; 27],
+    ) -> Option<RetainedChestAdoption> {
+        let chunk = self.chunk();
+        let other = saved.chunk();
+        if self.dirty != TerrainDirty::Clean
+            || saved.dirty != TerrainDirty::Clean
+            || chunk.pos() != pos.chunk()
+            || other.pos() != chunk.pos()
+            || other.dimension() != chunk.dimension()
+            || other.min_y() != chunk.min_y()
+            || other.height() != chunk.height()
+            || expected == updated
+            || saved.retained_plain_chest(pos).as_ref() != Some(updated)
+        {
+            return None;
+        }
+        let mut candidate = self.clone();
+        if !candidate.replace_retained_plain_chest(pos, expected, updated)
+            || candidate.encode().ok()? != saved.encode().ok()?
+        {
+            return None;
+        }
+        Some(RetainedChestAdoption {
+            before: self.original.clone(),
+            after: saved.original.clone(),
+            pos: chunk.pos(),
+            dimension: chunk.dimension(),
+            min_y: chunk.min_y(),
+            height: chunk.height(),
+        })
+    }
+
+    /// Apply a worker-validated proof only to the same clean template, keeping live lighting.
+    /// The caller can retire the proof on the worker to avoid freeing the old NBT on tick.
+    pub fn apply_retained_chest_adoption(&mut self, adoption: &RetainedChestAdoption) -> bool {
+        let chunk = self.chunk();
+        if self.dirty != TerrainDirty::Clean
+            || !Arc::ptr_eq(&self.original, &adoption.before)
+            || chunk.pos() != adoption.pos
+            || chunk.dimension() != adoption.dimension
+            || chunk.min_y() != adoption.min_y
+            || chunk.height() != adoption.height
+        {
+            return false;
+        }
+        self.original = adoption.after.clone();
         true
     }
 

@@ -8,10 +8,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
     PlayerId,
+    chest_fenced_job::{FencedChestOutcome, FencedChestRequest},
     pregen::Pregen,
     region::Region,
     regions::{Regionizer, SectionPos},
-    storage_io::{Completion, DiskReply, DiskWork, StorageIo, SubmitFailure, Ticket},
+    storage_io::{Completion, DiskReply, DiskWork, Rejected, StorageIo, SubmitFailure, Ticket},
     world::{ChunkSaveToken, WorldInfo},
 };
 
@@ -79,6 +80,10 @@ pub(super) struct PersistentChunks {
     io: StorageIo,
     pregen_only: bool,
     pending: FxHashMap<Ticket, Pending>,
+    chest_in_flight: Option<Ticket>,
+    chest_completion: Option<Completion>,
+    chest_adoption: Option<Ticket>,
+    chest_recovery_required: bool,
     loading: FxHashSet<ChunkPos>,
     read_cursor: Option<PlayerId>,
     portal_reads: usize,
@@ -92,12 +97,94 @@ impl PersistentChunks {
             io: StorageIo::start_in_dimension(root.to_owned(), CAPACITY, dimension)?,
             pregen_only,
             pending: FxHashMap::default(),
+            chest_in_flight: None,
+            chest_completion: None,
+            chest_adoption: None,
+            chest_recovery_required: false,
             loading: FxHashSet::default(),
             read_cursor: None,
             portal_reads: 0,
             failed_portal_loads: VecDeque::new(),
             pregen: Pregen::default(),
         })
+    }
+
+    /// Queue a chest job only after this owner's earlier disk work has been
+    /// drained and its single-slot completion mailbox is empty. The caller
+    /// must independently own the world lease and fence other owners (notably
+    /// player autosaves), and reconcile caches after receiving the result.
+    #[allow(dead_code, reason = "reserved for the fenced chest coordinator")]
+    pub(super) fn try_submit_chest_transfer(
+        &mut self,
+        request: Box<FencedChestRequest>,
+    ) -> Result<Ticket, Rejected> {
+        let work = DiskWork::TransferChest(request);
+        if self.chest_recovery_required {
+            return Err(Rejected {
+                why: SubmitFailure::Closed,
+                work,
+            });
+        }
+        if !self.is_drained() || self.chest_fenced() {
+            return Err(Rejected {
+                why: SubmitFailure::Busy,
+                work,
+            });
+        }
+        let ticket = self.io.submit(work)?;
+        self.chest_in_flight = Some(ticket);
+        Ok(ticket)
+    }
+
+    /// Whether all previously admitted disk jobs have been delivered into
+    /// owner state. An unread chest result or recovery status can still
+    /// fence later writes even though the worker queue itself has drained.
+    pub(super) fn is_drained(&self) -> bool {
+        self.pending.is_empty() && self.chest_in_flight.is_none()
+    }
+
+    /// Retrieve the exact ticket and reply for the coordinator, including
+    /// any anomalous envelope that could not safely be associated/applied.
+    #[allow(dead_code, reason = "reserved for the fenced chest coordinator")]
+    pub(super) fn take_chest_completion(&mut self) -> Option<Completion> {
+        self.chest_completion.take()
+    }
+
+    /// Release a committed transfer's save fence only after adopting both new
+    /// snapshots in memory. Report failure to keep the owner blocked; stale,
+    /// unread, repeated or unrelated acknowledgements have no effect.
+    #[allow(dead_code, reason = "reserved for the fenced chest coordinator")]
+    pub(super) fn acknowledge_chest_adoption(&mut self, ticket: Ticket, ok: bool) -> bool {
+        if self.chest_recovery_required
+            || self.chest_completion.is_some()
+            || self.chest_adoption != Some(ticket)
+        {
+            return false;
+        }
+        self.chest_adoption = None;
+        self.chest_recovery_required = !ok;
+        true
+    }
+
+    fn chest_fenced(&self) -> bool {
+        self.chest_in_flight.is_some()
+            || self.chest_completion.is_some()
+            || self.chest_adoption.is_some()
+            || self.chest_recovery_required
+    }
+
+    fn chest_shutdown_guard(&self) -> io::Result<()> {
+        if self.chest_recovery_required {
+            return Err(io::Error::other(
+                "chest transfer requires recovery; chunk saves refused",
+            ));
+        }
+        if self.chest_completion.is_some() || self.chest_adoption.is_some() {
+            return Err(io::Error::other(
+                "unreconciled chest transfer completion; chunk saves refused",
+            ));
+        }
+        Ok(())
     }
 
     /// Snapshot of work already admitted to the bounded disk queue. Waiting views and
@@ -112,16 +199,23 @@ impl PersistentChunks {
                 Pending::Pregen(_) => pregen += 1,
             }
         }
-        let admitted = self.pending.len();
-        format!(
+        let chest = usize::from(self.chest_in_flight.is_some());
+        let admitted = self.pending.len() + chest;
+        let mut summary = format!(
             "chunk I/O outstanding {admitted}/{CAPACITY} (load {load}, portal {portal}, save {save}, pregen {pregen})"
-        )
+        );
+        if self.chest_fenced() {
+            use std::fmt::Write as _;
+            let _ = write!(summary, ", chest transfer fenced (pending {chest})");
+        }
+        summary
     }
 
     /// Submit a speculative portal read after normal tick admission. Calls never block.
     /// The caller holds a section ticket; delivery uses the current owner like an ordinary load.
     pub fn preload_portal(&mut self, pos: ChunkPos, world: &WorldInfo) -> io::Result<bool> {
-        if self.portal_reads >= PORTAL_OUTSTANDING
+        if self.chest_fenced()
+            || self.portal_reads >= PORTAL_OUTSTANDING
             || self.pending.len() >= CAPACITY - READ_BUDGET - WRITE_BUDGET
             || self.loading.contains(&pos)
             || self.portal_load_failed(pos)
@@ -153,14 +247,21 @@ impl PersistentChunks {
         self.failed_portal_loads.contains(&pos)
     }
 
-    pub fn before_tick(
+    /// Poll existing jobs only, without queuing any further reads, saves or
+    /// pre-generation. A chest completion is left for its explicit consumer.
+    pub(super) fn poll_completions(
         &mut self,
         regions: &mut Regionizer<Region>,
         world: &WorldInfo,
-        biome: u16,
         tick: u64,
     ) -> io::Result<()> {
+        if self.chest_recovery_required && self.chest_completion.is_none() {
+            return Err(io::Error::other("chest transfer requires recovery"));
+        }
         for _ in 0..COMPLETION_BUDGET {
+            if self.chest_completion.is_some() {
+                break;
+            }
             match self.io.poll() {
                 Ok(result) => self.apply_result(regions, world, tick, result, false)?,
                 Err(crossbeam_channel::TryRecvError::Empty) => break,
@@ -168,6 +269,20 @@ impl PersistentChunks {
             }
         }
 
+        Ok(())
+    }
+
+    pub fn before_tick(
+        &mut self,
+        regions: &mut Regionizer<Region>,
+        world: &WorldInfo,
+        biome: u16,
+        tick: u64,
+    ) -> io::Result<()> {
+        self.poll_completions(regions, world, tick)?;
+        if self.chest_fenced() {
+            return Ok(());
+        }
         // Writes get queue space before read-ahead. Limit total admitted work regardless of view
         // distance, number of players or count of pending chunks.
         self.queue_saves(regions, WRITE_BUDGET.min(CAPACITY - self.pending.len()))?;
@@ -304,6 +419,39 @@ impl PersistentChunks {
         work: Completion,
         closing: bool,
     ) -> io::Result<()> {
+        let expected_chest = self.chest_in_flight == Some(work.ticket);
+        let looks_like_chest = match &work.result {
+            Ok(DiskReply::ChestTransfer(_)) => true,
+            Err(error) => matches!(error.work, DiskWork::TransferChest(_)),
+            _ => false,
+        };
+        if expected_chest || looks_like_chest {
+            // Normal polling stops once this slot is set; neither ordinary
+            // ticket routing nor a second submission can overwrite it.
+            if expected_chest {
+                self.chest_in_flight = None;
+            }
+            let valid = expected_chest && matches!(&work.result, Ok(DiskReply::ChestTransfer(_)));
+            let ambiguous = matches!(
+                &work.result,
+                Ok(DiskReply::ChestTransfer(FencedChestOutcome::NeedsRecovery(_)))
+            );
+            self.chest_recovery_required |= !valid || ambiguous;
+            if valid
+                && matches!(
+                    &work.result,
+                    Ok(DiskReply::ChestTransfer(FencedChestOutcome::Applied(_)))
+                )
+            {
+                self.chest_adoption = Some(work.ticket);
+            }
+            self.chest_completion = Some(work);
+            return if valid {
+                Ok(())
+            } else {
+                Err(io::Error::other("mismatched chest transfer completion"))
+            };
+        }
         let pending = self
             .pending
             .remove(&work.ticket)
@@ -396,9 +544,11 @@ impl PersistentChunks {
         // Drain results first, then submit remaining edits (including edits newer than an in-flight
         // snapshot). Never spin retrying a persistent error on shutdown.
         loop {
-            while !self.pending.is_empty() {
+            self.chest_shutdown_guard()?;
+            while !self.is_drained() {
                 let result = self.io.wait()?;
                 self.apply_result(regions, world, tick, result, true)?;
+                self.chest_shutdown_guard()?;
             }
             if !regions.iter().any(|(_, region)| region.chunks.has_unsaved()) {
                 break;
@@ -408,7 +558,9 @@ impl PersistentChunks {
                 return Err(io::Error::other("dirty chunks made no progress at shutdown"));
             }
         }
-        self.io.finish()?;
+        if !self.io.finish()?.is_empty() {
+            return Err(io::Error::other("untracked world IO completion at shutdown"));
+        }
         Ok(())
     }
 }
@@ -432,6 +584,214 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn missing_chest_request() -> Box<FencedChestRequest> {
+        Box::new(FencedChestRequest {
+            pos: BlockPos::new(1, 0, 1),
+            uuid: 123,
+            source: crate::game::chest_prepare::TransferSource::Chest(0),
+            default_biome: morecore_data::biome_by_name("plains").unwrap(),
+            expected_player: [None; 36],
+            expected_chest: [None; 27],
+        })
+    }
+
+    fn wait_for_poll(io: &mut PersistentChunks, regions: &mut Regionizer<Region>, world: &WorldInfo) {
+        let start = std::time::Instant::now();
+        while !io.is_drained() {
+            io.poll_completions(regions, world, 1).unwrap();
+            assert!(start.elapsed() < std::time::Duration::from_secs(3));
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn chest_admission_preserves_request_and_routes_completion_only_to_explicit_consumer() {
+        use crate::game::{chest_disk_prepare::OfflinePrepareError, world_disk::WorldDiskError};
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        assert!(io.preload_portal(ChunkPos::new(0, 0), &world).unwrap());
+        let earlier = *io.pending.keys().next().unwrap();
+        let request = missing_chest_request();
+        let original_ptr = std::ptr::from_ref(request.as_ref());
+        let busy = io.try_submit_chest_transfer(request).err().unwrap();
+        assert_eq!(busy.why, SubmitFailure::Busy);
+        let DiskWork::TransferChest(request) = busy.work else {
+            panic!("request lost")
+        };
+        assert_eq!(std::ptr::from_ref(request.as_ref()), original_ptr);
+        wait_for_poll(&mut io, &mut regions, &world);
+        assert!(io.take_chest_completion().is_none());
+
+        let ticket = io
+            .try_submit_chest_transfer(request)
+            .map_err(|error| error.why)
+            .unwrap();
+        assert_eq!(ticket, earlier + 1);
+        assert!(!io.preload_portal(ChunkPos::new(1, 0), &world).unwrap());
+        wait_for_poll(&mut io, &mut regions, &world);
+        assert_eq!(
+            io.try_submit_chest_transfer(missing_chest_request())
+                .err()
+                .unwrap()
+                .why,
+            SubmitFailure::Busy
+        );
+        assert!(!io.preload_portal(ChunkPos::new(1, 0), &world).unwrap());
+        let completion = io.take_chest_completion().unwrap();
+        assert_eq!(completion.ticket, ticket);
+        assert!(matches!(
+            completion.result,
+            Ok(DiskReply::ChestTransfer(FencedChestOutcome::RejectedNoJournal(
+                OfflinePrepareError::Chest(WorldDiskError::MissingRetainedChest(_))
+            )))
+        ));
+        assert!(io.preload_portal(ChunkPos::new(1, 0), &world).unwrap());
+        io.finish(&mut regions, &world, 2).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn needs_recovery_keeps_disk_marker_and_refuses_shutdown_after_consumption() {
+        use crate::game::{
+            chest_fenced_job::FencedChestRecoveryReason,
+            chest_journal_file::{prepare_pending, read_pending},
+        };
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let root = f.0.canonicalize().unwrap();
+        let prior = b"existing pending journal";
+        prepare_pending(&root, prior).unwrap();
+        let ticket = io
+            .try_submit_chest_transfer(missing_chest_request())
+            .map_err(|error| error.why)
+            .unwrap();
+        wait_for_poll(&mut io, &mut regions, &world);
+        let completed = io.take_chest_completion().unwrap();
+        assert_eq!(completed.ticket, ticket);
+        assert!(matches!(
+            completed.result,
+            Ok(DiskReply::ChestTransfer(FencedChestOutcome::NeedsRecovery(
+                FencedChestRecoveryReason::ExistingJournal
+            )))
+        ));
+        assert!(io.is_drained());
+        assert_eq!(
+            io.try_submit_chest_transfer(missing_chest_request())
+                .err()
+                .unwrap()
+                .why,
+            SubmitFailure::Closed
+        );
+        assert!(!io.preload_portal(ChunkPos::new(0, 0), &world).unwrap());
+        let error = io.finish(&mut regions, &world, 2).unwrap_err();
+        assert!(error.to_string().contains("requires recovery"));
+        assert_eq!(read_pending(&root).unwrap().as_deref(), Some(prior.as_slice()));
+    }
+
+    #[test]
+    fn unassociated_reply_is_retained_and_never_treated_as_an_ordinary_load() {
+        use crate::game::chest_fenced_job::FencedChestRecoveryReason;
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let pos = ChunkPos::new(0, 0);
+        assert!(io.preload_portal(pos, &world).unwrap());
+        let ticket = *io.pending.keys().next().unwrap();
+        let unexpected = Completion {
+            ticket,
+            result: Ok(DiskReply::ChestTransfer(FencedChestOutcome::NeedsRecovery(
+                FencedChestRecoveryReason::ExistingJournal,
+            ))),
+        };
+        assert!(
+            io.apply_result(&mut regions, &world, 1, unexpected, false)
+                .is_err()
+        );
+        assert!(io.pending.contains_key(&ticket));
+        assert!(io.loading.contains(&pos));
+        let stored = io.take_chest_completion().unwrap();
+        assert_eq!(stored.ticket, ticket);
+        assert!(matches!(stored.result, Ok(DiskReply::ChestTransfer(_))));
+        assert!(io.finish(&mut regions, &world, 2).is_err());
+    }
+
+    #[test]
+    fn receiving_applied_does_not_unfence_until_exact_live_adoption_acknowledgement() {
+        use crate::game::chest_replay::ReplayOutcome;
+
+        for adopted in [true, false] {
+            let f = Fixture::new();
+            let world = WorldInfo::flat_overworld(Default::default());
+            let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+            let mut regions = Regionizer::<Region>::new(false);
+            // Inject the successful envelope without constructing another native map.
+            let ticket = 123;
+            io.chest_in_flight = Some(ticket);
+            io.apply_result(
+                &mut regions,
+                &world,
+                1,
+                Completion {
+                    ticket,
+                    result: Ok(DiskReply::ChestTransfer(FencedChestOutcome::Applied(
+                        ReplayOutcome { synced_writes: 2 },
+                    ))),
+                },
+                false,
+            )
+            .unwrap();
+            assert!(!io.acknowledge_chest_adoption(ticket, true), "unread completion");
+            assert_eq!(io.take_chest_completion().unwrap().ticket, ticket);
+            assert!(io.is_drained());
+            assert!(!io.acknowledge_chest_adoption(ticket + 1, true));
+            assert!(!io.preload_portal(ChunkPos::new(0, 0), &world).unwrap());
+            assert_eq!(
+                io.try_submit_chest_transfer(missing_chest_request())
+                    .err()
+                    .unwrap()
+                    .why,
+                SubmitFailure::Busy
+            );
+
+            assert!(io.acknowledge_chest_adoption(ticket, adopted));
+            assert!(!io.acknowledge_chest_adoption(ticket, true));
+            if adopted {
+                assert!(io.preload_portal(ChunkPos::new(0, 0), &world).unwrap());
+                io.finish(&mut regions, &world, 2).unwrap();
+            } else {
+                assert!(!io.preload_portal(ChunkPos::new(0, 0), &world).unwrap());
+                assert!(
+                    io.finish(&mut regions, &world, 2)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("requires recovery")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shutdown_drains_but_refuses_to_ignore_an_unread_chest_reply() {
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        io.try_submit_chest_transfer(missing_chest_request())
+            .map_err(|error| error.why)
+            .unwrap();
+        let error = io.finish(&mut regions, &world, 1).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("unreconciled chest transfer completion")
+        );
     }
 
     #[test]

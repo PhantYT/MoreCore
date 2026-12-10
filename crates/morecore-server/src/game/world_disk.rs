@@ -20,7 +20,7 @@ use morecore_types::{BlockPos, ChunkPos, Dimension};
 use morecore_world::{
     Chunk,
     anvil::{ChunkPayload, Compression, MAX_INLINE_BYTES, RegionFile, RegionPos},
-    chunk_nbt::{ChunkNbt, ChunkNbtError},
+    chunk_nbt::{ChunkNbt, ChunkNbtError, RetainedChestAdoption},
 };
 use sha2::{Digest, Sha256};
 
@@ -72,6 +72,13 @@ pub enum WorldDiskError {
 pub struct StoredChunk {
     document: ChunkNbt,
     revision: Option<RecordRevision>,
+}
+
+/// Proof that the exact durable checkpoint has a validated chest-only successor.
+pub struct PreparedChestAdoption {
+    nbt: RetainedChestAdoption,
+    before: RecordRevision,
+    after: RecordRevision,
 }
 
 impl StoredChunk {
@@ -197,6 +204,38 @@ impl StoredChunk {
 
         self.document = candidate;
         self.revision = Some(after_revision);
+        true
+    }
+
+    /// Prepare a cheap adoption from the fenced checkpoint and exact reloaded durable record.
+    /// Run this on the worker: it encodes and compares both clean after-images.
+    pub fn prepare_retained_chest_adoption(
+        checkpoint: &Self,
+        saved: &Self,
+        pos: BlockPos,
+        expected: &[Option<ItemStack>; 27],
+        updated: &[Option<ItemStack>; 27],
+    ) -> Option<PreparedChestAdoption> {
+        let (before, after) = (checkpoint.revision?, saved.revision?);
+        if before == after || before.external || after.external {
+            return None;
+        }
+        let nbt =
+            checkpoint
+                .document
+                .prepare_retained_chest_adoption(&saved.document, pos, expected, updated)?;
+        Some(PreparedChestAdoption { nbt, before, after })
+    }
+
+    /// Apply in constant time without I/O, encoding, or deep cloning. The caller should
+    /// return the borrowed token to the worker for disposal if freeing retained NBT is costly.
+    pub fn apply_retained_chest_adoption(&mut self, adoption: &PreparedChestAdoption) -> bool {
+        if self.revision != Some(adoption.before)
+            || !self.document.apply_retained_chest_adoption(&adoption.nbt)
+        {
+            return false;
+        }
+        self.revision = Some(adoption.after);
         true
     }
 
@@ -1096,6 +1135,33 @@ mod tests {
         assert_eq!(live.revision, checkpoint.revision);
         assert_eq!(live.document.encode().unwrap(), original);
         assert!(Arc::ptr_eq(&live_light, &live.snapshot()));
+
+        let prepare = |before: &StoredChunk, after: &StoredChunk, slots: &[Option<ItemStack>; 27]| {
+            StoredChunk::prepare_retained_chest_adoption(before, after, first, &initial, slots)
+        };
+        assert!(prepare(&checkpoint, &divergent_after, &selected).is_none());
+        assert!(prepare(&checkpoint, &reopened, &initial).is_none());
+        assert!(prepare(&checkpoint, &reopened, &divergent).is_none());
+        assert!(prepare(&checkpoint, &checkpoint, &selected).is_none());
+        let token = prepare(&checkpoint, &reopened, &selected).unwrap();
+        let mut disk_equal_but_different = StoredChunk {
+            document: ChunkNbt::decode(&original, POS, MIN_Y, HEIGHT, biome()).unwrap(),
+            revision: checkpoint.revision,
+        };
+        assert_eq!(disk_equal_but_different.document.encode().unwrap(), original);
+        assert!(!disk_equal_but_different.apply_retained_chest_adoption(&token));
+        let mut dirty = checkpoint.clone();
+        let _ = dirty.chunk_mut();
+        assert!(!dirty.apply_retained_chest_adoption(&token));
+        let mut wrong_revision = checkpoint.clone();
+        wrong_revision.revision = reopened.revision;
+        assert!(!wrong_revision.apply_retained_chest_adoption(&token));
+        let mut cheap_live = live.clone();
+        assert!(cheap_live.apply_retained_chest_adoption(&token));
+        assert_eq!(cheap_live.revision, reopened.revision);
+        assert_eq!(cheap_live.document.encode().unwrap(), after);
+        assert!(Arc::ptr_eq(&live_light, &cheap_live.snapshot()));
+        assert!(!cheap_live.apply_retained_chest_adoption(&token));
 
         assert!(live.adopt_retained_chest_after(&checkpoint, &reopened, first, &initial, &selected));
         assert_eq!(live.revision, reopened.revision);

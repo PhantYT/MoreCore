@@ -24,6 +24,7 @@ use super::mining::tool::is_supported_pickaxe;
 use super::vitals::Vitals;
 use crate::profile::uuid_string;
 
+const ORDINARY_START: usize = 9;
 const DATA_VERSION: i32 = ProtocolVersion::CANONICAL.data_version();
 const MAX_NBT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FILE_BYTES: usize = MAX_NBT_BYTES + 1024 * 1024;
@@ -113,6 +114,56 @@ impl PlayerData {
         !self.opaque_inventory
     }
 
+    /// Attest an entire retained ordinary window from a freshly loaded,
+    /// unchanged player document. A single unsafe slot revokes the whole proof;
+    /// special equipment retains its normal untrusted restore semantics.
+    pub fn retained_plain_main_inventory(&self) -> Option<[Option<ItemStack>; 36]> {
+        self.retained_component_free_inventory()?;
+        if !matches!(
+            self.original.get("Inventory"),
+            Some(Tag::List(List::Compound(_) | List::End))
+        ) {
+            return None;
+        }
+        let ordinary: [Option<ItemStack>; 36] =
+            self.slots_on_load[ORDINARY_START..OFFHAND].try_into().ok()?;
+        ordinary
+            .iter()
+            .flatten()
+            .all(|&item| ordinary_restore_item(item))
+            .then_some(ordinary)
+    }
+
+    fn retained_component_free_inventory(&self) -> Option<&[Compound]> {
+        if self.opaque_inventory
+            || self.retained_duplicate_keys
+            || self.inventory.cursor().is_some()
+            || slots(&self.inventory) != self.slots_on_load
+            || self
+                .slots_on_load
+                .iter()
+                .flatten()
+                .any(|&item| !plain_stack(item))
+        {
+            return None;
+        }
+        let stored = match self.original.get("Inventory") {
+            Some(Tag::List(List::Compound(entries))) => entries.as_slice(),
+            Some(Tag::List(entries)) if entries.is_empty() => &[],
+            _ => return None,
+        };
+        if stored.iter().any(|entry| !component_free(entry))
+            || self.original.get_compound("equipment").is_some_and(|equipment| {
+                equipment
+                    .iter()
+                    .any(|(_, tag)| !tag.as_compound().is_some_and(component_free))
+            })
+        {
+            return None;
+        }
+        Some(stored)
+    }
+
     /// Prepare a lossless update of main inventory slots 9–35 followed by
     /// hotbar slots 36–44. Requires an unchanged, non-opaque inventory and no
     /// held cursor. Leaves equipment and unchanged entries/provenance alone.
@@ -122,32 +173,11 @@ impl PlayerData {
         expected: &[Option<ItemStack>; 36],
         updated: &[Option<ItemStack>; 36],
     ) -> bool {
-        const MAIN_START: usize = 9;
-        if self.opaque_inventory
-            || self.retained_duplicate_keys
-            || self.inventory.cursor().is_some()
-            || slots(&self.inventory) != self.slots_on_load
-            || self.slots_on_load[MAIN_START..OFFHAND] != expected[..]
-            || self
-                .slots_on_load
-                .iter()
-                .chain(updated)
-                .flatten()
-                .any(|&item| !plain_stack(item))
-        {
+        let Some(stored) = self.retained_component_free_inventory() else {
             return false;
-        }
-        let stored = match self.original.get("Inventory") {
-            Some(Tag::List(List::Compound(entries))) => entries.as_slice(),
-            Some(Tag::List(entries)) if entries.is_empty() => &[],
-            _ => return false,
         };
-        if stored.iter().any(|entry| !component_free(entry))
-            || self.original.get_compound("equipment").is_some_and(|equipment| {
-                equipment
-                    .iter()
-                    .any(|(_, tag)| !tag.as_compound().is_some_and(component_free))
-            })
+        if self.slots_on_load[ORDINARY_START..OFFHAND] != expected[..]
+            || updated.iter().flatten().any(|&item| !plain_stack(item))
         {
             return false;
         }
@@ -167,7 +197,7 @@ impl PlayerData {
         for entry in stored {
             let window = match entry.get("Slot") {
                 Some(Tag::Byte(index @ 0..=35)) => {
-                    window_slot(*index as usize).map(|window| (*index, window - MAIN_START))
+                    window_slot(*index as usize).map(|window| (*index, window - ORDINARY_START))
                 }
                 _ => None,
             };
@@ -189,7 +219,7 @@ impl PlayerData {
             let Some(window) = window_slot(index) else {
                 return false;
             };
-            let ordinal = window - MAIN_START;
+            let ordinal = window - ORDINARY_START;
             if let Some(stack) = updated[ordinal].filter(|_| !written[ordinal]) {
                 let Some(entry) = make_entry(index as i8, stack) else {
                     return false;
@@ -200,7 +230,7 @@ impl PlayerData {
         Arc::make_mut(&mut self.original).insert("Inventory", List::Compound(entries));
         for (ordinal, (&old, &new)) in expected.iter().zip(updated).enumerate() {
             if old != new {
-                let window = ordinal + MAIN_START;
+                let window = ordinal + ORDINARY_START;
                 self.inventory.set(window, new);
                 self.slots_on_load[window] = new;
             }
@@ -617,6 +647,24 @@ fn plain_stack(item: ItemStack) -> bool {
             .is_some_and(|info| (1..=i32::from(info.max_stack)).contains(&item.count))
 }
 
+fn ordinary_restore_item(item: ItemStack) -> bool {
+    let Some(info) = ITEMS.get(usize::from(item.item)) else {
+        return false;
+    };
+    let name = info.name;
+    ![
+        "_pickaxe",
+        "_sword",
+        "_helmet",
+        "_chestplate",
+        "_leggings",
+        "_boots",
+    ]
+    .iter()
+    .any(|suffix| name.ends_with(suffix))
+        && !matches!(name, "shield" | "bow" | "crossbow" | "trident" | "mace")
+}
+
 fn component_free(entry: &Compound) -> bool {
     match entry.get("components") {
         None => true,
@@ -882,6 +930,7 @@ mod tests {
         let mut expected = empty;
         expected[27] = Some(item("wooden_pickaxe", 1));
         assert!(data.inventory_supported());
+        assert!(data.retained_plain_main_inventory().is_none());
         assert!(!data.replace_plain_main_inventory(&expected, &empty));
         assert_eq!(nbt(&data), root);
 
@@ -900,6 +949,7 @@ mod tests {
         raw.splice(at..at, count.iter().copied());
         let mut data = PlayerData::decode(&raw).unwrap();
         assert!(data.inventory_supported());
+        assert!(data.retained_plain_main_inventory().is_none());
         assert!(!data.replace_plain_main_inventory(&expected, &empty));
         assert_eq!(nbt(&data), root);
     }
