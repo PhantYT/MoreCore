@@ -24,7 +24,7 @@ use super::chest_storage::ChestStorage;
 use super::comparator_runtime::ComparatorRuntime;
 use super::ground_item::GroundItem;
 use super::player::Player;
-use super::regions::{RegionData, SectionPos, SectionRect, Sections};
+use super::regions::{RegionData, SectionPos, SectionRect, Sections, SplitPayloadTiming};
 use super::world::Chunks;
 use super::{PlayerId, Shared, tracker};
 use crate::net::outbound::{ChunkFrames, UnframedFanout};
@@ -134,10 +134,23 @@ impl RegionData for Region {
         self.visibility_dirty = true;
     }
 
-    fn split_off(&mut self, part: &FxHashSet<SectionPos>) -> Self {
+    fn split_off(&mut self, part: &FxHashSet<SectionPos>, timing: Option<&mut SplitPayloadTiming>) -> Self {
+        let mut watch = timing.map(|timing| SplitWatch {
+            timing,
+            last: Instant::now(),
+        });
         let in_part = |pos: ChunkPos| part.contains(&SectionPos::of(pos));
         let chunks = self.chunks.split_off(in_part);
+        if let Some(watch) = &mut watch {
+            watch.timing.moved_chunks += chunks.len();
+            watch.record(|t| &mut t.chunks);
+        }
         let moved = split_ordered(&mut self.players, |p| in_part(p.chunk()));
+        if let Some(watch) = &mut watch {
+            watch.timing.moved_players += moved.len();
+            watch.timing.kept_players += self.players.len();
+            watch.record(|t| &mut t.players);
+        }
         let (moved_items, kept_items): (Vec<_>, Vec<_>) = std::mem::take(&mut self.ground_items)
             .into_iter()
             .partition(|item| in_part(item.chunk()));
@@ -159,13 +172,31 @@ impl RegionData for Region {
             ..Region::default()
         };
         self.visibility_dirty = true;
+        if let Some(watch) = &mut watch {
+            watch.record(|t| &mut t.auxiliary);
+        }
         // A player's view lies in its own part, so nobody sees across the cut. Should a stale view
         // remain anyway, it ends here: no client keeps an entity nobody updates.
         if !new.players.is_empty() {
             self.reindex();
             new.reindex();
-            forget_viewers(&mut self.players, &mut new.players, &new.index);
-            forget_viewers(&mut new.players, &mut self.players, &self.index);
+        }
+        if let Some(watch) = &mut watch {
+            watch.record(|t| &mut t.indexes);
+        }
+        if !new.players.is_empty() {
+            if let Some(watch) = &mut watch {
+                watch.timing.viewer_removals +=
+                    forget_viewers::<true>(&mut self.players, &mut new.players, &new.index);
+                watch.timing.viewer_removals +=
+                    forget_viewers::<true>(&mut new.players, &mut self.players, &self.index);
+            } else {
+                forget_viewers::<false>(&mut self.players, &mut new.players, &new.index);
+                forget_viewers::<false>(&mut new.players, &mut self.players, &self.index);
+            }
+        }
+        if let Some(watch) = &mut watch {
+            watch.record(|t| &mut t.viewers);
         }
         for item in &mut new.ground_items {
             for p in &mut self.players {
@@ -181,7 +212,23 @@ impl RegionData for Region {
                 }
             }
         }
+        if let Some(watch) = &mut watch {
+            watch.record(|t| &mut t.item_viewers);
+        }
         new
+    }
+}
+
+struct SplitWatch<'a> {
+    timing: &'a mut SplitPayloadTiming,
+    last: Instant,
+}
+
+impl SplitWatch<'_> {
+    fn record(&mut self, elapsed: impl FnOnce(&mut SplitPayloadTiming) -> &mut Duration) {
+        let now = Instant::now();
+        *elapsed(self.timing) += now.duration_since(self.last);
+        self.last = now;
     }
 }
 
@@ -207,8 +254,14 @@ fn split_ordered<T>(values: &mut Vec<T>, take: impl Fn(&T) -> bool) -> Vec<T> {
 
 /// Removes cross-region audiences and sends each viewer's removals in the same target order.
 /// The order in which different connections receive a packet for the same target is immaterial.
-fn forget_viewers(targets: &mut [Player], others: &mut [Player], other_index: &FxHashMap<PlayerId, usize>) {
+fn forget_viewers<const MEASURE: bool>(
+    targets: &mut [Player],
+    others: &mut [Player],
+    other_index: &FxHashMap<PlayerId, usize>,
+) -> usize {
+    let mut removed = 0;
     for target in targets {
+        let before = if MEASURE { target.viewers.len() } else { 0 };
         let packet = || RemoveEntities {
             ids: vec![target.entity_id],
         };
@@ -230,7 +283,11 @@ fn forget_viewers(targets: &mut [Player], others: &mut [Player], other_index: &F
             // Only pay for the shared encoding path when at least two viewers need it.
             others[viewer].conn.send(&packet());
         }
+        if MEASURE {
+            removed += before - target.viewers.len();
+        }
     }
+    removed
 }
 
 /// Intersect the smaller side; in a one-player split this avoids walking every dense audience.
@@ -685,11 +742,14 @@ impl Region {
             let Some(soil) = self.chunks.block(pos.relative(Direction::Down)) else {
                 continue;
             };
+            let Some(bound) = super::block::crop_grow::natural_roll_bound(state, denominator) else {
+                continue;
+            };
             if let Some(new) = super::block::crop_grow::grow_naturally(
                 state,
                 soil,
                 Some(15),
-                rng.gen_range(0..denominator),
+                rng.gen_range(0..bound),
                 denominator,
             ) {
                 changes.push((pos, new));
@@ -1489,7 +1549,20 @@ mod tests {
             ],
             ..Region::default()
         };
-        let moved = region.split_off(&[SectionPos::of(ChunkPos::new(16, 0))].into_iter().collect());
+        let mut timing = SplitPayloadTiming::default();
+        let moved = region.split_off(
+            &[SectionPos::of(ChunkPos::new(16, 0))].into_iter().collect(),
+            Some(&mut timing),
+        );
+        assert_eq!(
+            (
+                timing.moved_chunks,
+                timing.moved_players,
+                timing.kept_players,
+                timing.viewer_removals
+            ),
+            (0, 0, 0, 0),
+        );
         assert_eq!(region.ground_items.len(), 1);
         assert_eq!(region.ground_items[0].entity_id, 1);
         assert_eq!(moved.ground_items.len(), 1);

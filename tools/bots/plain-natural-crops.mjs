@@ -160,7 +160,10 @@ async function check (server, actor, viewer, enabled) {
     { soilAt: corner, soil: 'farmland', item: 'wheat_seeds', crop: 'wheat', kind: 'open' },
     { soilAt: corner.offset(1, 0, 0), soil: 'farmland', item: 'carrot', crop: 'carrots', kind: 'open' },
     { soilAt: corner.offset(2, 0, 0), soil: 'farmland', item: 'wheat_seeds', crop: 'wheat', kind: 'covered' },
-    { soilAt: corner.offset(3, 0, 0), soil: 'stone', item: 'wheat_seeds', crop: 'wheat', kind: 'wrong' }
+    { soilAt: corner.offset(3, 0, 0), soil: 'stone', item: 'wheat_seeds', crop: 'wheat', kind: 'wrong' },
+    { soilAt: corner.offset(-1, 0, 0), soil: 'farmland', item: 'beetroot_seeds', crop: 'beetroots', kind: 'open' },
+    { soilAt: corner.offset(-2, 0, 0), soil: 'farmland', item: 'beetroot_seeds', crop: 'beetroots', kind: 'covered' },
+    { soilAt: corner.offset(-3, 0, 0), soil: 'stone', item: 'beetroot_seeds', crop: 'beetroots', kind: 'wrong' }
   ].map(plot => ({ ...plot, pos: plot.soilAt.offset(0, 1, 0) }))
   const Item = prismarineItem(actor.bot.registry)
   const clients = [actor, viewer]
@@ -183,14 +186,18 @@ async function check (server, actor, viewer, enabled) {
     use(support, direction)
     await wait(() => has(target, item), `did not place ${item} at ${target}`)
   }
-  const [wheat, carrots, covered, wrong] = plots
+  const [wheat, carrots, covered, wrong, beetroot, coveredBeet, wrongBeet] = plots
   const head = covered.pos.offset(0, 1, 0)
+  const beetHead = coveredBeet.pos.offset(0, 1, 0)
   const wall = head.offset(0, 0, -1)
-  for (let y = 4; y <= 6; y++) {
-    const at = new Vec3(wall.x, y, wall.z)
-    await place('stone', at.offset(0, -1, 0), at)
+  for (const cap of [head, beetHead]) {
+    const capWall = cap.offset(0, 0, -1)
+    for (let y = 4; y <= 6; y++) {
+      const at = new Vec3(capWall.x, y, capWall.z)
+      await place('stone', at.offset(0, -1, 0), at)
+    }
+    await place('stone', capWall, cap, 3)
   }
-  await place('stone', wall, head, 3)
 
   const edges = clients.map(state => {
     const history = plots.map(() => [])
@@ -222,7 +229,7 @@ async function check (server, actor, viewer, enabled) {
     return
   }
 
-  await wait(() => ageIs(wheat.pos, 7) && ageIs(carrots.pos, 7),
+  await wait(() => ageIs(wheat.pos, 7) && ageIs(carrots.pos, 7) && ageIs(beetroot.pos, 3),
     'open healthy crops did not mature in the deterministic test window', 20_000)
   const stages = Array.from({ length: 7 }, (_, age) => [age, age + 1])
   for (const history of edges) {
@@ -230,18 +237,26 @@ async function check (server, actor, viewer, enabled) {
     assert.deepEqual(history[1], stages, 'carrot stages skipped, regressed, or duplicated')
     assert.deepEqual(history[2], [], 'covered wheat grew')
     assert.deepEqual(history[3], [], 'wrong-soil wheat grew')
+    assert.deepEqual(history[4], stages.slice(0, 3), 'beetroot stages skipped, regressed, or duplicated')
+    assert.deepEqual(history[5], [], 'covered beetroot grew')
+    assert.deepEqual(history[6], [], 'wrong-soil beetroot grew')
   }
-  assert.ok(ageIs(covered.pos, 0) && ageIs(wrong.pos, 0))
+  assert.ok(ageIs(covered.pos, 0) && ageIs(wrong.pos, 0) && ageIs(coveredBeet.pos, 0) && ageIs(wrongBeet.pos, 0))
 
   select(7)
-  actor.bot._client.write('block_dig', { status: 0, location: head, face: 1, sequence: ++actor.sequence })
-  await wait(() => has(head, 'air'), 'cover removal did not replicate')
+  for (const cap of [head, beetHead]) {
+    actor.bot._client.write('block_dig', { status: 0, location: cap, face: 1, sequence: ++actor.sequence })
+    await wait(() => has(cap, 'air'), 'cover removal did not replicate')
+  }
   await wait(() => clients.every(state => age(state, covered.pos) > 0),
     'crop remained dormant after its opaque overhead cover was removed', 10_000)
+  await wait(() => ageIs(coveredBeet.pos, 3), 'beetroot did not reach age three after becoming uncovered', 10_000)
   await sleep(500)
   assert.ok(ageIs(wheat.pos, 7) && ageIs(carrots.pos, 7) && ageIs(wrong.pos, 0))
   assert.ok(edges.every(history => history[2][0]?.[0] === 0 && history[2][0]?.[1] === 1))
   assert.ok(edges.every(history => history[0].length === 7 && history[1].length === 7 && history[3].length === 0))
+  assert.ok(ageIs(beetroot.pos, 3) && ageIs(wrongBeet.pos, 0))
+  assert.ok(edges.every(history => history[4].length === 3 && history[5].length === 3 && history[6].length === 0))
   // Keep the chunk visible to both clients but remove its active players.
   // Replant under the cap, then take the cap off immediately before the
   // last Creative player switches to Spectator; there may be an initial tick.
@@ -272,7 +287,7 @@ async function check (server, actor, viewer, enabled) {
   actor.bot.chat('/gamemode creative')
   await wait(() => actor.bot.game.gameMode === 'creative' && age(actor, covered.pos) > paused &&
     age(actor, covered.pos) === age(viewer, covered.pos), 'crop did not resume when an active player returned', 10_000)
-  console.log(`PASS ${actor.version}: wheat/carrots advance +1 through age7; covered and wrong-soil stay age0; removing cover restarts growth, spectator-only view pauses then active player resumes; observer agrees.`)
+  console.log(`PASS ${actor.version}: wheat/carrots advance +1 through age 7 and beetroot through age 3; covered and wrong-soil stay age 0; removing cover restarts growth, spectator-only view pauses then active player resumes; observer agrees.`)
 }
 
 try {

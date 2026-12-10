@@ -175,6 +175,20 @@ export async function testNativeUpgrade (legacy) {
       return Number(chunks[2])
     }
     const oldCount = await inspect(source, fixture.dataVersion)
+    const rejectDirect = async (world, suffix, options, reason) => {
+      const destination = join(dir, `refused-${suffix}`)
+      await assert.rejects(run(binary, ['world-import', ...options, world, destination], { timeout: 45_000 }), {
+        code: 1,
+        stderr: reason
+      })
+      await assert.rejects(access(destination), { code: 'ENOENT' })
+    }
+    const versionRefusal = /only a vanilla Java 1\.21\.11 source is supported/
+    const nether = ['--pregen-only', '--dimension', 'nether', '--spawn', '0', '64', '0']
+    await rejectDirect(source, 'legacy-flat', [], versionRefusal)
+    await rejectDirect(source, 'legacy-pregen', ['--pregen-only'], versionRefusal)
+    await rejectDirect(source, 'legacy-nether', nether, versionRefusal)
+    assert.deepEqual(await manifest(source), original)
     await run(binary, ['world-upgrade-prepare', source, stage], { timeout: 45_000 })
     const stagedWorld = join(stage, 'world')
     const { 'session.lock': _lock, ...data } = original
@@ -186,6 +200,11 @@ export async function testNativeUpgrade (legacy) {
     await official(stage, newJar, '1.21.11', true)
     const canonicalCount = await inspect(stagedWorld, 4671)
     const upgraded = await manifest(stagedWorld)
+    // An official flat upgrade is still not the three stock noise settings required by
+    // isolated pregen dimensions. This fails on metadata, before opening/copying Nether chunks.
+    await rejectDirect(stagedWorld, 'upgraded-flat-nether', nether,
+      /only the three canonical vanilla dimensions with default noise and biome presets are supported/)
+    assert.deepEqual(await manifest(stagedWorld), upgraded)
     const outcome = await run(binary, ['world-import', stagedWorld, imported], { timeout: 45_000 })
     const importedRecords = outcome.stdout.match(/Imported (\d+) Overworld terrain chunks.*normalized (\d+) legacy flat records/)
     assert.ok(importedRecords && Number(importedRecords[1]) > 0, outcome.stdout)
@@ -199,7 +218,7 @@ export async function testNativeUpgrade (legacy) {
     await core(imported, false)
     assert.deepEqual(await manifest(source), original)
     assert.deepEqual(await manifest(stagedWorld), upgraded)
-    console.log(`Java ${legacy} → 1.21.11 → MoreCore: ${oldCount} legacy / ${canonicalCount} canonical Overworld records inspected, ${importedRecords[1]} imported, ${normalized} section origins normalized; remote diamond survived import and clean restart, SHA-256 manifests unchanged.`)
+    console.log(`Java ${legacy} → 1.21.11 → MoreCore: ${oldCount} legacy / ${canonicalCount} canonical Overworld records inspected, ${importedRecords[1]} imported, ${normalized} section origins normalized; remote diamond survived import and clean restart, direct legacy and upgraded-flat Nether imports refused without destination; SHA-256 manifests unchanged.`)
   } finally {
     if (process.env.MC_KEEP_UPGRADE_FIXTURE === '1') console.log(`Fixture saved: ${dir}`)
     else await rm(dir, { recursive: true, force: true })

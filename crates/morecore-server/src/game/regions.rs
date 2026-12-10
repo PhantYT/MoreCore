@@ -175,7 +175,22 @@ pub trait RegionData: Default {
     fn absorb(&mut self, other: Self);
     /// Moves what lies in the sections of `part` out into a new region (the sections themselves
     /// are moved by the caller).
-    fn split_off(&mut self, part: &FxHashSet<SectionPos>) -> Self;
+    fn split_off(&mut self, part: &FxHashSet<SectionPos>, timing: Option<&mut SplitPayloadTiming>) -> Self;
+}
+
+/// Disjoint payload steps, accumulated only inside the opt-in slow-tick report.
+#[derive(Default)]
+pub struct SplitPayloadTiming {
+    pub chunks: Duration,
+    pub players: Duration,
+    pub auxiliary: Duration,
+    pub indexes: Duration,
+    pub viewers: Duration,
+    pub item_viewers: Duration,
+    pub moved_chunks: usize,
+    pub moved_players: usize,
+    pub kept_players: usize,
+    pub viewer_removals: usize,
 }
 
 /// Nested resolver subtotals for the opt-in slow-tick report. None by default.
@@ -191,6 +206,7 @@ pub(super) struct ResolverTiming {
     pub connectivity: Duration,
     pub split: Duration,
     pub split_contents: Duration,
+    pub payload: SplitPayloadTiming,
 }
 
 fn timer(timing: &Option<&mut ResolverTiming>) -> Option<Instant> {
@@ -485,7 +501,7 @@ impl<T: RegionData> Regionizer<T> {
                 moved.map.insert(*s, sec);
             }
             let split_data_start = timer(timing);
-            let mut data = region.split_off(&set);
+            let mut data = region.split_off(&set, timing.as_deref_mut().map(|t| &mut t.payload));
             record(timing, split_data_start, |t| &mut t.split_contents);
             *data.sections_mut() = moved;
             let new_id = self.insert(data);
@@ -580,7 +596,7 @@ mod tests {
             self.items.extend(other.items);
         }
 
-        fn split_off(&mut self, part: &FxHashSet<SectionPos>) -> Self {
+        fn split_off(&mut self, part: &FxHashSet<SectionPos>, _: Option<&mut SplitPayloadTiming>) -> Self {
             let (moved, kept) = self.items.drain(..).partition(|(_, s)| part.contains(s));
             self.items = kept;
             Things {

@@ -32,10 +32,48 @@ pub(in crate::game) fn fertilize(state: BlockState, increase: u8) -> Option<Bloc
     state.with("age", AGES[(age + usize::from(increase)).min(MAX_AGE)])
 }
 
-/// Apply one caller-sampled natural growth attempt. The caller supplies known
-/// combined light and a uniform integer in 0..chance_denominator; only 0 wins.
-/// The probability and cadence are deliberate approximations, not a claim
-/// about vanilla's soil/hydration-dependent random-tick model.
+/// The next age and whether this crop skips a third of its random ticks.
+fn natural_next(state: BlockState) -> Option<(usize, bool)> {
+    if !state.is_valid() {
+        return None;
+    }
+    let beetroot = match state.block().name {
+        "wheat" | "carrots" | "potatoes" => false,
+        "beetroots" => true,
+        _ => return None,
+    };
+    let current = state.get("age")?;
+    let age = AGES.iter().position(|&age| age == current)?;
+    let max_age = if beetroot { 3 } else { MAX_AGE };
+    (age < max_age).then_some((age + 1, beetroot))
+}
+
+pub(in crate::game) fn can_grow_naturally(state: BlockState) -> bool {
+    natural_next(state).is_some()
+}
+
+/// Beetroot's vanilla random tick skips one third of attempts before the
+/// shared crop rule. Two winning outcomes out of 3D give the same probability
+/// as applying that extra gate independently, with one constant-time draw.
+fn natural_draw_rule(beetroot: bool, base_denominator: u32) -> Option<(u32, u32)> {
+    if base_denominator == 0 {
+        return None;
+    }
+    if beetroot {
+        Some((base_denominator.checked_mul(3)?, 2))
+    } else {
+        Some((base_denominator, 1))
+    }
+}
+
+pub(in crate::game) fn natural_roll_bound(state: BlockState, base_denominator: u32) -> Option<u32> {
+    let (_, beetroot) = natural_next(state)?;
+    natural_draw_rule(beetroot, base_denominator).map(|(bound, _)| bound)
+}
+
+/// Apply one caller-sampled attempt on known farmland in bright light. The
+/// base chance and cadence remain MoreCore's existing approximation of the
+/// vanilla light/soil-sensitive random-tick model.
 pub(in crate::game) fn grow_naturally(
     state: BlockState,
     below: BlockState,
@@ -43,16 +81,15 @@ pub(in crate::game) fn grow_naturally(
     roll: u32,
     chance_denominator: u32,
 ) -> Option<BlockState> {
-    if chance_denominator == 0
-        || roll != 0
-        || !matches!(light, Some(9..=15))
-        || !below.is_valid()
-        || below.block().name != "farmland"
-    {
+    if !matches!(light, Some(9..=15)) || !below.is_valid() || below.block().name != "farmland" {
         return None;
     }
-    let age = crop_age(state)?;
-    state.with("age", AGES.get(age + 1)?)
+    let (next_age, beetroot) = natural_next(state)?;
+    let (_, wins) = natural_draw_rule(beetroot, chance_denominator)?;
+    if roll >= wins {
+        return None;
+    }
+    state.with("age", AGES[next_age])
 }
 
 #[cfg(test)]
@@ -120,6 +157,48 @@ mod tests {
     }
 
     #[test]
+    fn beetroot_natural_growth_advances_one_to_age_three_but_does_not_change_fertilizer() {
+        let farmland = block("farmland");
+        for age in 0..=3 {
+            let state = block(&format!("beetroots[age={age}]"));
+            assert_eq!(can_grow_naturally(state), age < 3);
+            assert!(!can_fertilize(state));
+            let expected = AGES
+                .get(age + 1)
+                .filter(|_| age < 3)
+                .and_then(|next| state.with("age", next));
+            for roll in 0..=1 {
+                assert_eq!(grow_naturally(state, farmland, Some(9), roll, 1), expected);
+            }
+            assert_eq!(grow_naturally(state, farmland, Some(15), 2, 1), None);
+            assert_eq!(grow_naturally(state, block("soul_sand"), Some(15), 0, 1), None);
+            assert_eq!(grow_naturally(state, farmland, Some(8), 0, 1), None);
+        }
+    }
+
+    #[test]
+    fn beetroot_random_ticks_keep_exactly_two_thirds_of_the_base_chance() {
+        let farmland = block("farmland");
+        let beet = block("beetroots[age=1]");
+        let wheat = block("wheat[age=1]");
+        for base in [1, 4, 17] {
+            for (crop, bound, wins) in [(beet, 3 * base, 2), (wheat, base, 1)] {
+                assert_eq!(natural_roll_bound(crop, base), Some(bound));
+                assert_eq!(
+                    (0..bound)
+                        .filter(|&roll| grow_naturally(crop, farmland, Some(15), roll, base).is_some())
+                        .count(),
+                    wins
+                );
+            }
+        }
+        assert_eq!(natural_roll_bound(beet, 0), None);
+        assert_eq!(natural_roll_bound(beet, u32::MAX), None);
+        assert_eq!(natural_roll_bound(wheat, u32::MAX), Some(u32::MAX));
+        assert_eq!(natural_roll_bound(block("beetroots[age=3]"), 1), None);
+    }
+
+    #[test]
     fn natural_attempt_rejects_bad_light_soil_crop_and_draw() {
         let age0 = block("carrots");
         let soil = block("farmland");
@@ -135,7 +214,7 @@ mod tests {
             assert_eq!(grow_naturally(age0, dirt, Some(15), 0, 4), None);
         }
         for state in [
-            block("beetroots"),
+            block("beetroots[age=3]"),
             block("nether_wart"),
             block("poppy"),
             BlockState(u16::MAX),

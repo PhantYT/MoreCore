@@ -318,7 +318,7 @@ impl Chunks {
     /// chunks or mature/broken crops never create unload pins.
     pub(super) fn index_crop_edit(&mut self, pos: BlockPos, state: BlockState) {
         self.crops
-            .record(pos, super::block::crop_grow::can_fertilize(state));
+            .record(pos, super::block::crop_grow::can_grow_naturally(state));
     }
 
     pub(super) fn has_crop_candidates(&self) -> bool {
@@ -812,6 +812,19 @@ mod tests {
         assert!(gone.contains(&a.chunk()) && gone.contains(&b.chunk()));
         assert!(!chunks.has_crop_candidates());
         assert_eq!(chunks.next_crop_candidate(), None);
+    }
+
+    #[test]
+    fn beetroot_age_three_is_removed_from_natural_growth_index() {
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        let mut chunks = Chunks::default();
+        let pos = BlockPos::new(1, 5, 2);
+        assert!(chunks.load(pos.chunk(), 0, &world));
+        for age in 0..=3 {
+            let state = BlockState::parse(&format!("beetroots[age={age}]")).unwrap();
+            chunks.index_crop_edit(pos, state);
+            assert_eq!(chunks.next_crop_candidate(), (age < 3).then_some(pos));
+        }
     }
 
     #[test]
