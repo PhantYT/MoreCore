@@ -457,42 +457,52 @@ async function check (server, actor, viewer, enabled) {
 
 }
 
-async function checkLegacyHeightBoundary (server) {
+async function prepareHeightFixture (server, { label, playerY, targetY }) {
   const legacy = enter(server, profiles[0])
   const actor = enter(server, profiles[2])
   const modern = enter(server, profiles[5])
   const participants = [legacy, actor, modern]
-  const wait = (ready, message, timeout) => until(ready, 'height boundary: ' + message,
+  const wait = (ready, message, timeout) => until(ready, label + ": " + message,
     () => participants.map(state => problem(server, state)).find(Boolean), timeout)
   const teleport = async (state, x, z) => {
     await wait(() => state.bot.entity && state.positions, 'client did not join')
     const previous = state.positions
-    const at = [x, 254, z]
+    const at = [x, playerY, z]
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), 'fixture teleport missing')
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), 253, Math.floor(z)))?.name === 'grass_block',
-      'elevated terrain not loaded')
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), playerY - 1, Math.floor(z)))?.name === 'grass_block',
+      'ordinary flat terrain not loaded')
     positionPacket(state, at, true)
-    const marker = `mcfall_hi_${state.name}`
+    const marker = `mcfall_height_${state.name}`
     state.bot.chat('/me ' + marker)
     await wait(() => state.messages.some(m => m.includes(marker)), 'teleport fence missing')
   }
   await Promise.all([teleport(actor, 8.5, 5.5), teleport(legacy, 11.5, 5.5), teleport(modern, 11.5, 8.5)])
   const logs = new Map()
   for (const state of participants) {
-    const seen = { flight: [], item: [], moves: [], removes: [] }
+    const seen = { flight: [], item: [], moves: [], removes: [], ordered: [], metadata: [] }
     logs.set(state, seen)
     const client = state.bot._client
     client.on('spawn_entity', packet => {
       if (packet.x !== 8.5 || packet.z !== 7.5) return
-      if (packet.type === state.bot.registry.entitiesByName.falling_block.id) seen.flight.push(packet)
-      if (packet.type === state.bot.registry.entitiesByName.item.id) seen.item.push(packet)
+      if (packet.type === state.bot.registry.entitiesByName.falling_block.id) {
+        seen.flight.push(packet)
+        seen.ordered.push(['flight', packet.entityId])
+      }
+      if (packet.type === state.bot.registry.entitiesByName.item.id) {
+        seen.item.push(packet)
+        seen.ordered.push(['item', packet.entityId])
+      }
     })
     client.on(state.legacy ? 'entity_teleport' : 'sync_entity_position', packet => seen.moves.push(packet))
-    client.on('entity_destroy', packet => seen.removes.push(...packet.entityIds))
+    client.on('entity_metadata', packet => seen.metadata.push(packet))
+    client.on('entity_destroy', packet => {
+      seen.removes.push(...packet.entityIds)
+      for (const id of packet.entityIds) seen.ordered.push(['remove', id])
+    })
   }
   const Item = prismarineItem(actor.bot.registry)
-  const target = new Vec3(8, 254, 7)
+  const target = new Vec3(8, targetY, 7)
   const provision = name => {
     const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
     actor.bot._client.write('set_creative_slot', { slot: 36, item: Item.toNotch(item) })
@@ -507,6 +517,13 @@ async function checkLegacyHeightBoundary (server) {
     await wait(() => [actor, modern].every(state => state.bot.blockAt(pos)?.name === name),
       'could not place ' + name + ' at ' + pos)
   }
+  return { actor, participants, wait, logs, target, place }
+}
+
+async function checkLegacyHeightBoundary (server) {
+  const { actor, participants, wait, logs, target, place } = await prepareHeightFixture(server, {
+    label: 'legacy height boundary', playerY: 254, targetY: 254
+  })
   for (let dy = 0; dy < 5; dy++) await place('stone', target.offset(0, dy, 0))
   await place('gravel', target.offset(0, 5, 0))
   for (let dy = 4; dy >= 0; dy--) actor.bot._client.write('block_dig', {
@@ -536,6 +553,54 @@ async function checkLegacyHeightBoundary (server) {
   console.log('PASS 1.16.5/1.21.4/1.21.11: falling entity enters legacy height range once without changing identity.')
 }
 
+async function checkBottomRecovery (server) {
+  const { actor, participants, wait, logs, target, place } = await prepareHeightFixture(server, {
+    label: 'bottom recovery', playerY: 4, targetY: 0
+  })
+  await place('stone', target.offset(0, 4, 0))
+  await place('gravel', target.offset(0, 5, 0))
+  for (let dy = 4; dy >= 0; dy--) actor.bot._client.write('block_dig', {
+    status: 0, location: target.offset(0, dy, 0), face: 1, sequence: ++actor.sequence
+  })
+  await wait(() => participants.every(state => state.bot.blockAt(target)?.name === 'air'),
+    'the actual bedrock corridor did not open')
+  const recoveredStack = state => {
+    const { item, metadata } = logs.get(state)
+    return metadata.find(p => p.entityId === item[0]?.entityId &&
+      p.metadata.some(m => m.key === (state.legacy ? 7 : 8) && m.value?.itemCount === 1))
+      ?.metadata.find(m => m.key === (state.legacy ? 7 : 8))?.value
+  }
+  await wait(() => participants.every(state => logs.get(state).item.length === 1 && recoveredStack(state)),
+    'blocked world-bottom flight did not recover a one-item stack', 14000)
+  const baseline = logs.get(actor).flight[0]
+  assert.ok(baseline.y > 4)
+  for (const state of participants) {
+    const seen = logs.get(state)
+    assert.equal(seen.flight.length, 1)
+    const [flight] = seen.flight
+    const [item] = seen.item
+    assert.equal(flight.entityId, baseline.entityId)
+    assert.equal(flight.objectUUID, baseline.objectUUID)
+    assert.equal(item.entityId, flight.entityId)
+    assert.equal(item.objectUUID, flight.objectUUID)
+    assert.equal(item.y, 5.125, 'recovery not at the reserved source')
+    assert.equal(state.bot.registry.items[recoveredStack(state).itemId]?.name, 'gravel')
+    assert.equal(state.bot.registry.blocksByStateId[flight.objectData]?.name, 'gravel')
+    assert.deepEqual(seen.ordered.filter(([, id]) => id === flight.entityId).map(([event]) => event),
+      ['flight', 'remove', 'item'])
+    const path = [flight, ...seen.moves.filter(p => p.entityId === flight.entityId)]
+    assert.ok(path.length > 1)
+    if (state.legacy) {
+      assert.ok(path.every(p => p.y >= 0 && p.y < 256), '1.16.5 received a negative flight height')
+    } else {
+      assert.ok(path.every(p => p.y >= -64) && path.at(-1).y < -62,
+        'modern flight never reached its real lower height bound')
+    }
+    assert.equal(state.bot.blockAt(target.offset(0, 5, 0))?.name, 'air')
+  }
+  console.log('PASS 1.16.5/1.21.4/1.21.11: world-bottom flight recovers once at origin; legacy never receives negative heights.')
+}
+
 try {
   for (const [label, feature, persistent] of [
     ['default-off', false, false],
@@ -550,6 +615,9 @@ try {
   const elevated = await launch('legacy-height-boundary', true, false, 250)
   await checkLegacyHeightBoundary(elevated)
   await stop(elevated, true)
+  const bottom = await launch('world-bottom-recovery', true, false)
+  await checkBottomRecovery(bottom)
+  await stop(bottom, true)
 } catch (error) {
   for (const server of servers) console.error(server.lines.slice(-18).join('\n'))
   throw error

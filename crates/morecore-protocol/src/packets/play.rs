@@ -1391,11 +1391,20 @@ impl PlainParticleKind {
     }
 }
 
-/// A single stationary particle with normal client limiter, no options or extra payload.
+/// Bounded plain particles with normal client limiter and no type-specific payload.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlainParticle {
     pub kind: PlainParticleKind,
     pub pos: [f64; 3],
+    pub delta: [f32; 3],
+    pub speed: f32,
+    pub count: i32,
+}
+
+impl PlainParticle {
+    pub const MAX_DELTA: f32 = 4.0;
+    pub const MAX_SPEED: i32 = 2;
+    pub const MAX_COUNT: i32 = 32;
 }
 
 impl Clientbound for PlainParticle {
@@ -1411,6 +1420,15 @@ impl Clientbound for PlainParticle {
         if !self.pos.iter().all(|coordinate| coordinate.is_finite()) {
             return Err(EncodeError::Unrepresentable("plain particle position", v.name()));
         }
+        if !self
+            .delta
+            .iter()
+            .all(|v| (-Self::MAX_DELTA..=Self::MAX_DELTA).contains(v))
+            || !(0.0..=Self::MAX_SPEED as f32).contains(&self.speed)
+            || !(0..=Self::MAX_COUNT).contains(&self.count)
+        {
+            return Err(EncodeError::Unrepresentable("plain particle options", v.name()));
+        }
         if v == V1_16_5 {
             out.write_i32(kind);
         }
@@ -1421,10 +1439,11 @@ impl Clientbound for PlainParticle {
         for coord in self.pos {
             out.write_f64(coord);
         }
-        for _ in 0..4 {
-            out.write_f32(0.0); // three offsets and speed
+        for offset in self.delta {
+            out.write_f32(offset);
         }
-        out.write_i32(0); // native single deterministic particle
+        out.write_f32(self.speed);
+        out.write_i32(self.count); // 0 is the native single directional particle
         if v != V1_16_5 {
             out.write_varint(kind);
         }

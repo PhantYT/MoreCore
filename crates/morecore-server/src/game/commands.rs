@@ -84,7 +84,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["particle"],
         level: 2,
-        usage: "/particle <crit|flame|happy_villager|heart|note|smoke> [x y z]",
+        usage: "/particle <crit|flame|happy_villager|heart|note|smoke> [x y z [dx dy dz speed count]]",
     },
     Command {
         names: &["playsound"],
@@ -205,7 +205,26 @@ pub fn tree_for(level: u8) -> CommandTree {
                 "particle" => {
                     let root = t.literal(0, name, false);
                     let kind = t.server_argument(root, "particle", Parser::ResourceLocation, true);
-                    t.argument(kind, "pos", Parser::Vec3, true);
+                    let pos = t.argument(kind, "pos", Parser::Vec3, true);
+                    let delta = t.argument(pos, "delta", Parser::Vec3, false);
+                    let speed = t.argument(
+                        delta,
+                        "speed",
+                        Parser::Float {
+                            min: Some(0),
+                            max: Some(PlainParticle::MAX_SPEED),
+                        },
+                        false,
+                    );
+                    t.argument(
+                        speed,
+                        "count",
+                        Parser::Integer {
+                            min: Some(0),
+                            max: Some(PlainParticle::MAX_COUNT),
+                        },
+                        true,
+                    );
                 }
                 "playsound" => {
                     let root = t.literal(0, name, false);
@@ -859,6 +878,50 @@ fn particle_reaches(pos: [f64; 3], viewer: [f64; 3]) -> bool {
         < 32.0 * 32.0
 }
 
+fn parse_particle_options(kind: PlainParticleKind, origin: [f64; 3], args: &[&str]) -> Option<PlainParticle> {
+    let mut packet = PlainParticle {
+        kind,
+        pos: origin,
+        delta: [0.0; 3],
+        speed: 0.0,
+        count: 0,
+    };
+    if args.is_empty() {
+        return Some(packet);
+    }
+    let [_, _, _, options @ ..] = args else {
+        return None;
+    };
+    packet.pos = parse_sound_options(origin, &args[..3])?.source;
+    if options.is_empty() {
+        return Some(packet);
+    }
+    let [dx, dy, dz, speed, count] = options else {
+        return None;
+    };
+    let number = |raw: &str, min, max| {
+        if !raw
+            .bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'-'))
+        {
+            return None;
+        }
+        let value = raw.parse::<f32>().ok()?;
+        (min..=max).contains(&value).then_some(value)
+    };
+    for (delta, raw) in packet.delta.iter_mut().zip([dx, dy, dz]) {
+        *delta = number(raw, -PlainParticle::MAX_DELTA, PlainParticle::MAX_DELTA)?;
+    }
+    packet.speed = number(speed, 0.0, PlainParticle::MAX_SPEED as f32)?;
+    if !count.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    packet.count = count.parse().ok()?;
+    (0..=PlainParticle::MAX_COUNT)
+        .contains(&packet.count)
+        .then_some(packet)
+}
+
 fn particle_command(g: &mut Game, src: Source, name: &str, args: &[&str]) {
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
     let Some(kind) = PlainParticleKind::ALL
@@ -869,25 +932,25 @@ fn particle_command(g: &mut Game, src: Source, name: &str, args: &[&str]) {
         return;
     };
     let (dimension, origin) = command_source_position(g, src);
-    let pos = match args {
-        [] => Some(origin),
-        [_, _, _] => parse_sound_options(origin, args).map(|options| options.source),
-        _ => None,
-    };
-    let Some(pos) = pos else {
-        error(g, src, Text::literal("Expected three absolute or ~ coordinates."));
+    let Some(packet) = parse_particle_options(kind, origin, args) else {
+        error(
+            g,
+            src,
+            Text::literal(
+                "Expected three absolute or ~ coordinates and optional spread ±4, speed 0..2, count 0..32.",
+            ),
+        );
         return;
     };
     let targets: Vec<_> = g
         .players()
-        .filter(|player| dimension == g.dimension_of(player.id) && particle_reaches(pos, player.pos))
+        .filter(|player| dimension == g.dimension_of(player.id) && particle_reaches(packet.pos, player.pos))
         .map(|player| player.id)
         .collect();
     if targets.is_empty() {
         error(g, src, tr("commands.particle.failed", Vec::new()));
         return;
     }
-    let packet = PlainParticle { kind, pos };
     for target in targets {
         g.player_mut(target).conn.send(&packet);
     }
@@ -1930,6 +1993,31 @@ mod tests {
                 panic!("no access data for border query")
             });
             assert_eq!(candidates, if level >= 2 { vec!["get"] } else { Vec::new() });
+        }
+    }
+
+    #[test]
+    fn particle_spread_options_keep_defaults_and_bound_clients() {
+        let kind = PlainParticleKind::Smoke;
+        let origin = [0.5, 65.0, 0.5];
+        let default = parse_particle_options(kind, origin, &[]).unwrap();
+        assert_eq!(
+            (default.pos, default.delta, default.speed, default.count),
+            (origin, [0.0; 3], 0.0, 0)
+        );
+        let p = parse_particle_options(kind, origin, &["~", "65", "-1", "-4", "0", "4", "2", "32"]).unwrap();
+        assert_eq!(
+            (p.pos, p.delta, p.speed, p.count),
+            ([0.5, 65.0, -0.5], [-4.0, 0.0, 4.0], 2.0, 32)
+        );
+        for options in [
+            &["0", "0", "0", "0", "0", "0", "0", "33"][..],
+            &["0", "0", "0", "4.01", "0", "0", "0", "0"],
+            &["0", "0", "0", "0", "0", "0", "2.01", "0"],
+            &["0", "0", "0", "0", "0", "0", "0", "-1"],
+            &["0", "0", "0", "0", "0", "0", "0", "0", "force"],
+        ] {
+            assert!(parse_particle_options(kind, origin, options).is_none());
         }
     }
 

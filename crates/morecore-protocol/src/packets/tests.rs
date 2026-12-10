@@ -413,6 +413,9 @@ fn plain_particle_wire_uses_versioned_ids_and_no_option_payload() {
     let packet = PlainParticle {
         kind: PlainParticleKind::Smoke,
         pos: [1.5, 65.0, -0.5],
+        delta: [-1.0, 0.25, 4.0],
+        speed: 1.5,
+        count: 3,
     };
     for (v, id) in [(V1_16_5, 44), (V1_21_4, 58), (V1_21_11, 60)] {
         let bytes = body(&packet, v);
@@ -432,10 +435,10 @@ fn plain_particle_wire_uses_versioned_ids_and_no_option_payload() {
             ],
             packet.pos
         );
-        for _ in 0..4 {
-            assert_eq!(reader.f32().unwrap(), 0.0);
+        for expected in [packet.delta[0], packet.delta[1], packet.delta[2], packet.speed] {
+            assert_eq!(reader.f32().unwrap(), expected);
         }
-        assert_eq!(reader.i32().unwrap(), 0);
+        assert_eq!(reader.i32().unwrap(), packet.count);
         if v != V1_16_5 {
             assert_eq!(reader.varint().unwrap(), id);
         }
