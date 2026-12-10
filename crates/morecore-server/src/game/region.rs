@@ -247,9 +247,14 @@ impl Region {
                     p.inbox.clear();
                     break;
                 }
-                if matches!(p.inbox.front(), Some(PlayPacket::Command { .. })) {
-                    // Commands run after the region tick; count the pending input now.
-                    p.last_activity = Instant::now();
+                if matches!(
+                    p.inbox.front(),
+                    Some(PlayPacket::Command { .. } | PlayPacket::TabComplete { .. })
+                ) {
+                    // Commands use global state. Completion alone need not reset AFK.
+                    if matches!(p.inbox.front(), Some(PlayPacket::Command { .. })) {
+                        p.last_activity = Instant::now();
+                    }
                     self.tasks.push(GlobalTask::Deferred(p.id));
                     break;
                 }
@@ -376,7 +381,7 @@ impl Region {
             PlayPacket::SetCreativeSlot { slot, item } => self.handle_set_creative_slot(i, slot, item),
             PlayPacket::PickItemFromBlock { pos, include_data: _ } => self.handle_pick_block(ctx, i, pos),
             PlayPacket::PickInventorySlot { slot } => self.handle_pick_slot(i, slot),
-            PlayPacket::Command { .. } => {
+            PlayPacket::Command { .. } | PlayPacket::TabComplete { .. } => {
                 debug_assert!(false, "commands are run by the global phase");
             }
             PlayPacket::KeepAlive(_)

@@ -399,6 +399,10 @@ impl Game {
                 }
                 let Some(packet) = p.inbox.pop_front() else { return };
                 match packet {
+                    PlayPacket::TabComplete { transaction_id, text } => {
+                        let suggestions = commands::suggest(self, id, transaction_id, &text);
+                        self.player_mut(id).conn.send(&suggestions);
+                    }
                     PlayPacket::Command { command, .. } => {
                         p.last_activity = Instant::now();
                         commands::run(self, commands::Source::Player(id), &command)

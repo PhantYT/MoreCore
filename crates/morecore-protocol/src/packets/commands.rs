@@ -143,6 +143,18 @@ impl CommandTree {
         self.add(parent, NodeKind::Literal(name.to_owned()), executable)
     }
 
+    pub fn server_argument(&mut self, parent: u32, name: &str, parser: Parser, executable: bool) -> u32 {
+        self.add(
+            parent,
+            NodeKind::Argument {
+                name: name.to_owned(),
+                parser,
+                suggestions: Some("minecraft:ask_server"),
+            },
+            executable,
+        )
+    }
+
     pub fn argument(&mut self, parent: u32, name: &str, parser: Parser, executable: bool) -> u32 {
         self.add(
             parent,

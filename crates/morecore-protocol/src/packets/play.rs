@@ -56,6 +56,35 @@ impl Clientbound for RawPlay<'_> {
     }
 }
 
+/// Brigadier suggestions. Start and length are UTF-16 indices in the client's input.
+#[derive(Clone, Debug)]
+pub struct CommandSuggestions {
+    pub transaction_id: i32,
+    pub start: i32,
+    pub length: i32,
+    pub matches: Vec<String>,
+}
+
+impl Clientbound for CommandSuggestions {
+    const NAME: &'static str = "tab_complete";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::TabComplete.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, _: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_varint(self.transaction_id);
+        out.write_varint(self.start);
+        out.write_varint(self.length);
+        out.write_varint(self.matches.len() as i32);
+        for item in &self.matches {
+            out.write_string(item);
+            out.write_bool(false); // No tooltip, independent of the version's Text encoding.
+        }
+        Ok(())
+    }
+}
+
 /// Join Game ("login" in the play state).
 #[derive(Clone, Debug)]
 pub struct JoinGame<'a> {
@@ -1664,6 +1693,10 @@ pub enum PlayPacket {
     Command {
         command: String,
     },
+    TabComplete {
+        transaction_id: i32,
+        text: String,
+    },
     ClientInformation(ClientInformation),
     CustomPayload(CustomPayloadC2S),
     ChunkBatchReceived {
@@ -1727,6 +1760,10 @@ impl PlayPacket {
     pub fn decode(v: ProtocolVersion, id: i32, r: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let kind = PlayC2S::from_id(v, id).ok_or(DecodeError::UnknownPacket { state: "play", id })?;
         let p = match kind {
+            PlayC2S::TabComplete => Self::TabComplete {
+                transaction_id: r.varint()?,
+                text: r.string(2048)?.into_owned(),
+            },
             PlayC2S::TeleportConfirm => Self::ConfirmTeleport { id: r.varint()? },
             PlayC2S::Position => Self::Move(MovePlayer::decode(r, v, true, false)?),
             PlayC2S::PositionLook => Self::Move(MovePlayer::decode(r, v, true, true)?),

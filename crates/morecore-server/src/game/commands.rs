@@ -5,7 +5,7 @@
 
 use morecore_protocol::packets::commands::{CommandTree, Parser, StringKind};
 use morecore_protocol::packets::play::{
-    GameEvent, PlayerAbilities, PlayerInfoUpdate, UpdateTime, game_event, player_info,
+    CommandSuggestions, GameEvent, PlayerAbilities, PlayerInfoUpdate, UpdateTime, game_event, player_info,
 };
 use morecore_text::{NamedColor, Text};
 use morecore_types::GameMode;
@@ -146,26 +146,26 @@ pub fn tree_for(level: u8) -> CommandTree {
                 }
                 "msg" => {
                     let n = t.literal(0, name, false);
-                    let target = t.argument(n, "targets", word, false);
+                    let target = t.server_argument(n, "targets", word, false);
                     t.argument(target, "message", greedy, true);
                 }
                 "gamemode" => {
                     let n = t.literal(0, name, false);
                     for mode in ["survival", "creative", "adventure", "spectator"] {
                         let m = t.literal(n, mode, true);
-                        t.argument(m, "target", word, true);
+                        t.server_argument(m, "target", word, true);
                     }
                 }
                 "tp" => {
                     let n = t.literal(0, name, false);
                     t.argument(n, "location", Parser::Vec3, true);
-                    let target = t.argument(n, "destination", word, true);
-                    t.argument(target, "to", word, true);
+                    let target = t.server_argument(n, "destination", word, true);
+                    t.server_argument(target, "to", word, true);
                 }
                 "time" => {
                     let n = t.literal(0, name, false);
                     let set = t.literal(n, "set", false);
-                    t.argument(set, "time", word, true);
+                    t.server_argument(set, "time", word, true);
                     let add = t.literal(n, "add", false);
                     t.argument(
                         add,
@@ -179,12 +179,12 @@ pub fn tree_for(level: u8) -> CommandTree {
                 }
                 "kick" | "ban" => {
                     let n = t.literal(0, name, false);
-                    let target = t.argument(n, "targets", word, true);
+                    let target = t.server_argument(n, "targets", word, true);
                     t.argument(target, "reason", greedy, true);
                 }
                 "ban-ip" | "pardon-ip" => {
                     let n = t.literal(0, name, false);
-                    t.argument(n, "address", greedy, true);
+                    t.server_argument(n, "address", greedy, true);
                 }
                 "whitelist" => {
                     let n = t.literal(0, name, false);
@@ -193,7 +193,7 @@ pub fn tree_for(level: u8) -> CommandTree {
                     }
                     for action in ["add", "remove"] {
                         let a = t.literal(n, action, false);
-                        let target = t.argument(a, "target", word, true);
+                        let target = t.server_argument(a, "target", word, true);
                         if action == "add" {
                             t.argument(target, "name", word, true);
                         }
@@ -206,13 +206,104 @@ pub fn tree_for(level: u8) -> CommandTree {
                 }
                 "op" | "deop" | "pardon" => {
                     let n = t.literal(0, name, false);
-                    t.argument(n, "targets", word, true);
+                    t.server_argument(n, "targets", word, true);
                 }
                 _ => {}
             }
         }
     }
     t
+}
+
+const MAX_SUGGESTIONS: usize = 100;
+
+fn replacement_range(text: &str) -> (usize, i32, i32) {
+    // Command text sent by Minecraft may include the slash. Keep the replacement after it.
+    let first = usize::from(text.starts_with('/'));
+    let last = text.rfind(char::is_whitespace).map_or(first, |idx| {
+        idx + text[idx..].chars().next().expect("whitespace").len_utf8()
+    });
+    let utf16 = |s: &str| s.encode_utf16().count() as i32;
+    (last, utf16(&text[..last]), utf16(&text[last..]))
+}
+
+fn options<'a>(level: u8, prefix: &[&str], player_names: impl FnOnce() -> Vec<&'a str>) -> Vec<String> {
+    let Some((command, args)) = prefix.split_first() else {
+        return COMMANDS
+            .iter()
+            .filter(|cmd| cmd.level <= level)
+            .flat_map(|cmd| cmd.names)
+            .filter(|name| **name != "?")
+            .map(|name| (*name).to_owned())
+            .collect();
+    };
+    let command = command.to_ascii_lowercase();
+    let command = command.strip_prefix("minecraft:").unwrap_or(&command);
+    let Some(cmd) = COMMANDS
+        .iter()
+        .find(|c| c.level <= level && c.names.contains(&command))
+    else {
+        return Vec::new();
+    };
+    let candidates: &[&str] = match (cmd.names[0], args) {
+        ("gamemode", []) => &["survival", "creative", "adventure", "spectator"],
+        ("time", []) => &["set", "add"],
+        ("time", ["set"]) => &["day", "noon", "night", "midnight"],
+        ("whitelist", []) => &["on", "off", "list", "reload", "add", "remove"],
+        ("banlist", []) => &["players", "ips"],
+        ("gamemode", [mode]) if ["survival", "creative", "adventure", "spectator"].contains(mode) => {
+            return player_names().into_iter().map(str::to_owned).collect();
+        }
+        ("tp", [who]) if !who.starts_with(['~', '^']) && who.parse::<f64>().is_err() => {
+            return player_names().into_iter().map(str::to_owned).collect();
+        }
+        ("msg" | "tp" | "op" | "deop" | "kick" | "ban" | "ban-ip" | "pardon", [])
+        | ("whitelist", ["add" | "remove"]) => {
+            return player_names().into_iter().map(str::to_owned).collect();
+        }
+        _ => &[],
+    };
+    candidates.iter().map(|name| (*name).to_owned()).collect()
+}
+
+pub(super) fn suggest(g: &Game, player: PlayerId, transaction_id: i32, text: &str) -> CommandSuggestions {
+    let (begin, start, length) = replacement_range(text);
+    let prior = &text[..begin];
+    let tokens: Vec<_> = prior
+        .strip_prefix('/')
+        .unwrap_or(prior)
+        .split_ascii_whitespace()
+        .collect();
+    let typed = &text[begin..];
+    let lower = typed.to_ascii_lowercase();
+    let namespaced = tokens.is_empty() && lower.starts_with("minecraft:");
+    let denied_text = text.chars().any(|c| c.is_control() && c != '\t');
+    let mut matches: Vec<_> = if denied_text {
+        Vec::new()
+    } else {
+        options(g.player(player).op_level, &tokens, || {
+            g.players().map(|p| p.name()).collect()
+        })
+        .into_iter()
+        .map(|option| {
+            if namespaced {
+                format!("minecraft:{option}")
+            } else {
+                option
+            }
+        })
+        .filter(|option| option.to_ascii_lowercase().starts_with(&lower))
+        .collect()
+    };
+    matches.sort_unstable_by_key(|name| name.to_ascii_lowercase());
+    matches.dedup();
+    matches.truncate(MAX_SUGGESTIONS);
+    CommandSuggestions {
+        transaction_id,
+        start,
+        length,
+        matches,
+    }
 }
 
 fn reply(g: &mut Game, src: Source, text: Text) {

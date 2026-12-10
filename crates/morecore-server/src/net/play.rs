@@ -82,6 +82,7 @@ pub async fn read_loop(
     packet_limit: u32,
 ) -> ReadEnd {
     let mut limit = RateLimit::new(packet_limit);
+    let mut tab_limit = RateLimit::new(20).expect("positive tab refill");
     let kick = |reason: Text| {
         if let Ok(p) = encode(&PlayDisconnect { reason }, version) {
             // Charged like every queued message: the writer releases what it writes.
@@ -113,6 +114,7 @@ pub async fn read_loop(
             match decoded {
                 Ok(PlayPacket::KeepAlive(k)) => state.answer_keepalive(k.id),
                 Ok(PlayPacket::Other(_)) => {}
+                Ok(PlayPacket::TabComplete { .. }) if !tab_limit.allow() => {}
                 Ok(p) => {
                     if game.send(GameEvent::Packet(id, p)).is_err() {
                         return ended("server stopping", false);
