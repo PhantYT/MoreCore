@@ -194,6 +194,33 @@ impl LevelData {
         }
     }
 
+    /// Keep a narrowly typed whitelist for vanilla round-trips, not runtime simulation.
+    /// Permissions, gamerules, hardcore, and other dimensions' state are deliberately excluded.
+    pub(super) fn copy_native_environment_from(&mut self, source: &LevelData) {
+        for name in [
+            "Difficulty",
+            "DifficultyLocked",
+            "clearWeatherTime",
+            "rainTime",
+            "raining",
+            "thunderTime",
+            "thundering",
+        ] {
+            let Some(tag) = source.data().get(name) else {
+                continue;
+            };
+            let valid = match (name, tag) {
+                ("Difficulty", Tag::Byte(value)) => (0..=3).contains(value),
+                ("DifficultyLocked" | "raining" | "thundering", Tag::Byte(value)) => (0..=1).contains(value),
+                ("clearWeatherTime" | "rainTime" | "thunderTime", Tag::Int(value)) => *value >= 0,
+                _ => false,
+            };
+            if valid {
+                self.data_mut().insert(name, tag.clone());
+            }
+        }
+    }
+
     pub fn data_version(&self) -> Option<i32> {
         int(self.data(), "DataVersion")
     }

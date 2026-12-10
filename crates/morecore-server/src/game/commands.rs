@@ -118,7 +118,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["morecore"],
         level: 3,
-        usage: "/morecore pregen <radius|status|cancel> (radius 1–64 chunks) | /morecore dimension <overworld|nether|end> [player]",
+        usage: "/morecore pregen <radius|status|cancel> (radius 1–64 chunks) | /morecore dimension <overworld|nether|end> [player] | /morecore storage",
     },
     Command {
         names: &["op"],
@@ -214,6 +214,7 @@ pub fn tree_for(level: u8) -> CommandTree {
                 }
                 "morecore" => {
                     let root = t.literal(0, name, false);
+                    t.literal(root, "storage", true);
                     let dimension = t.literal(root, "dimension", false);
                     for name in DIMENSION_NAMES {
                         let target = t.literal(dimension, name, true);
@@ -279,7 +280,7 @@ fn options<'a>(level: u8, prefix: &[&str], player_names: impl FnOnce() -> Vec<&'
         ("time", []) => &["set", "add"],
         ("time", ["set"]) => &["day", "noon", "night", "midnight"],
         ("whitelist", []) => &["on", "off", "list", "reload", "add", "remove"],
-        ("morecore", []) => &["pregen", "dimension"],
+        ("morecore", []) => &["pregen", "dimension", "storage"],
         ("morecore", ["dimension"]) => DIMENSION_NAMES,
         ("morecore", ["dimension", name]) if DIMENSION_NAMES.contains(name) => {
             return player_names().into_iter().map(str::to_owned).collect();
@@ -721,6 +722,25 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
                 Err(message) => error(g, src, Text::literal(message)),
             }
         }
+        "morecore" if args == ["storage"] => {
+            // Game owns all regions here. Count holders, not terrain payloads or disk files.
+            let lines: Vec<_> = g
+                .worlds
+                .iter()
+                .flatten()
+                .map(|world| {
+                    let holders: usize = world.regions.iter().map(|(_, r)| r.chunks.len()).sum();
+                    let work = world.storage.as_ref().map_or_else(
+                        || "persistence disabled".to_owned(),
+                        |(chunks, _)| chunks.work_summary(),
+                    );
+                    format!("{}: {holders} chunk holders; {work}", world.info.name)
+                })
+                .collect();
+            for line in lines {
+                reply(g, src, Text::literal(line));
+            }
+        }
         "morecore" => {
             let dimension = match src {
                 Source::Console => g.config.dimension,
@@ -917,7 +937,8 @@ mod tests {
                             suggestions: None,
                         } if name == "radius")
                 }));
-                assert_eq!(options_at(&["morecore"]), ["pregen", "dimension"]);
+                assert_eq!(options_at(&["morecore"]), ["pregen", "dimension", "storage"]);
+                assert!(literal(root, "storage").unwrap().1.executable);
                 assert_eq!(options_at(&["morecore", "dimension"]), DIMENSION_NAMES);
                 let (dimension, dim_node) = literal(root, "dimension").unwrap();
                 assert!(!dim_node.executable);

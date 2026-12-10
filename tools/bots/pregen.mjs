@@ -158,6 +158,8 @@ function totals (line, created, existing, skipped) {
 try {
   const cwd = await fixture('persistent')
   const server = await start(cwd)
+  await lineAfter(server, command(server, 'morecore storage'),
+    /0 chunk holders; chunk I\/O outstanding 0\/96 \(load 0, portal 0, save 0, pregen 0\)/)
   const before = await terrain(cwd)
   assert.deepEqual(before.positions, [], 'Fresh server without clients wrote terrain unexpectedly')
   const done = await lineAfter(server, command(server, 'morecore pregen 1'), /Pregen complete/i)
@@ -194,12 +196,23 @@ try {
   guest.client.write('chat', { message: '/morecore pregen 2' })
   await until(() => chat.some(message => /unknown|permission|not allow/i.test(message)),
     `Non-admin did not receive command denial: ${chat.join(' | ')}`, () => guest.error && new Error(guest.error))
+  chat.length = 0
+  guest.client.write('chat', { message: '/morecore storage' })
+  await until(() => chat.some(message => /unknown|permission|not allow/i.test(message)),
+    'Non-operator should not see the storage snapshot', () => guest.error && new Error(guest.error))
+  assert.ok(chat.every(message => !message.includes('chunk holders')))
+  await lineAfter(server, command(server, 'op PregenGuest'), /commands\.op\.success PregenGuest/)
+  guest.client.write('chat', { message: '/morecore storage' })
+  await until(() => chat.some(message => /[1-9]\d* chunk holders; chunk I\/O outstanding/.test(message)),
+    'Operator should see loaded chunk holders and pending storage work', () => guest.error && new Error(guest.error))
   await lineAfter(server, command(server, 'morecore pregen status'), /Pregen cancel(l?ed)/i)
   await stop(server)
-  console.log('PASS persisted radius 1, all nine actual Anvil records, byte-identical repeat, cancellation and non-admin denial.')
+  console.log('PASS persisted radius 1, all nine actual Anvil records, byte-identical repeat, cancellation, and operator-only chunk I/O diagnostics.')
 
   const disabled = await fixture('disabled', false)
   const disabledServer = await start(disabled)
+  await lineAfter(disabledServer, command(disabledServer, 'morecore storage'),
+    /0 chunk holders; persistence disabled/)
   await lineAfter(disabledServer, command(disabledServer, 'morecore pregen 1'), /Pregen requires world\.persistent = true/i)
   assert.deepEqual(await terrain(disabled), { positions: [], digest: {} })
   await stop(disabledServer)

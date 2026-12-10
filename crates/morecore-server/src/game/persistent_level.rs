@@ -6,6 +6,7 @@
 //! Disk operations block and must run before/after the tick loop or on a storage worker.
 
 use std::{
+    borrow::Cow,
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -360,6 +361,15 @@ fn new_level(
         .with("initialized", true)
         .with("LastPlayed", unix_millis())
         .with("Difficulty", 1i8)
+        // Vanilla knows no End history for these worlds. An empty fight with legacy scan
+        // enabled matches the native unset state; do not copy source gateways or entities.
+        .with(
+            "DragonFight",
+            Compound::new()
+                .with("NeedsStateScanning", true)
+                .with("DragonKilled", false)
+                .with("PreviouslyKilled", false),
+        )
         .with(
             "DataPacks",
             Compound::new()
@@ -501,12 +511,15 @@ pub(super) fn multiworld_root(server_dir: &Path) -> Result<PathBuf, PersistentLe
 }
 
 fn create_root(root: &Path) -> Result<bool, io::Error> {
-    let mut mkdir = DirBuilder::new();
     #[cfg(unix)]
-    {
+    let mkdir = {
         use std::os::unix::fs::DirBuilderExt as _;
-        mkdir.mode(0o700);
-    }
+        let mut builder = DirBuilder::new();
+        builder.mode(0o700);
+        builder
+    };
+    #[cfg(not(unix))]
+    let mkdir = DirBuilder::new();
     match mkdir.create(root) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
@@ -715,6 +728,7 @@ fn publish_pregen_identity(
     );
     let mut managed = LevelData::from_root(String::new(), Compound::new().with("Data", data))?;
     managed.set_time(metadata.age, metadata.day_time);
+    managed.copy_native_environment_from(original);
     managed.set_spawn(
         original
             .spawn()
@@ -742,11 +756,11 @@ pub fn import_pregen_overworld(source: &Path, destination: &Path) -> Result<Stri
 fn import_overworld(source: &Path, destination: &Path, pregen_only: bool) -> Result<String, String> {
     use morecore_types::ChunkPos;
     use morecore_world::{
-        anvil::{ChunkPayload, RegionFile, RegionPos},
+        anvil::{ChunkPayload, Compression, RegionFile, RegionPos},
         chunk_nbt::ChunkNbt,
     };
 
-    use super::world_disk::inflate;
+    use super::world_disk::{deflate, inflate};
 
     let fmt = |e: &dyn std::fmt::Display| e.to_string();
     // Normalize trailing slashes before inspecting each path component for symlinks.
@@ -848,6 +862,7 @@ fn import_overworld(source: &Path, destination: &Path, pregen_only: bool) -> Res
             managed.save(metadata).map_err(|e| fmt(&e))?;
             let spawn = original.spawn().ok_or("missing vanilla spawn")?;
             managed.level.set_spawn(spawn).map_err(|e| fmt(&e))?;
+            managed.level.copy_native_environment_from(&original);
             managed
                 .level
                 .write_atomic(&managed.world_root().join(LEVEL_FILE))
@@ -860,6 +875,7 @@ fn import_overworld(source: &Path, destination: &Path, pregen_only: bool) -> Res
         fs::create_dir(&region_dir).map_err(|e| fmt(&e))?;
         let mut chunks = 0usize;
         let mut protochunks = 0usize;
+        let mut normalized = 0usize;
         let mut have_spawn_chunk = false;
         for (region_pos, from, expected_size) in regions {
             let path = region_dir.join(region_pos.file_name());
@@ -876,8 +892,8 @@ fn import_overworld(source: &Path, destination: &Path, pregen_only: bool) -> Res
             }
             output.sync_all().map_err(|e| fmt(&e))?;
             drop(output);
-            let mut region =
-                RegionFile::open(&path, region_pos).map_err(|e| format!("{}: {e}", path.display()))?;
+            let mut region = RegionFile::open_or_create(&path, region_pos)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
             let mut proto_slots = Vec::new();
             for z in 0..32 {
                 for x in 0..32 {
@@ -900,18 +916,27 @@ fn import_overworld(source: &Path, destination: &Path, pregen_only: bool) -> Res
                     };
                     let at_chunk = |e: &dyn std::fmt::Display| format!("chunk {}, {}: {e}", pos.x, pos.z);
                     let raw = inflate(record.compression, encoded).map_err(|e| at_chunk(&e))?;
-                    if !is_full_vanilla_record(&raw, pos).map_err(|e| at_chunk(&e))? {
+                    let Some(terrain) =
+                        canonical_import_record(&raw, pos, !pregen_only).map_err(|e| at_chunk(&e))?
+                    else {
                         proto_slots.push((z * 32 + x) as u64);
                         continue;
-                    }
+                    };
                     ChunkNbt::decode(
-                        &raw,
+                        &terrain,
                         pos,
                         Dimension::Overworld.min_y(),
                         Dimension::Overworld.height(),
                         flat.biome,
                     )
                     .map_err(|e| at_chunk(&e))?;
+                    if let Cow::Owned(terrain) = terrain {
+                        let encoded = deflate(pos, &terrain).map_err(|e| at_chunk(&e))?;
+                        region
+                            .write_chunk(pos, Compression::Zlib, record.timestamp, &encoded)
+                            .map_err(|e| at_chunk(&e))?;
+                        normalized += 1;
+                    }
                     chunks += 1;
                     have_spawn_chunk |= metadata.spawn.chunk() == pos;
                 }
@@ -957,7 +982,7 @@ fn import_overworld(source: &Path, destination: &Path, pregen_only: bool) -> Res
         drop(managed_flat);
         drop(pregen_session);
         Ok(format!(
-            "Imported {chunks} Overworld terrain chunks into {}; omitted {protochunks} known incomplete protochunks. Start MoreCore from that directory after manually accepting the EULA. Players, entities/POI and other dimensions were not imported.\n",
+            "Imported {chunks} Overworld terrain chunks into {}; omitted {protochunks} known incomplete protochunks; normalized {normalized} legacy flat records from the official upgrader. Start MoreCore from that directory after manually accepting the EULA. Players, entities/POI and other dimensions were not imported.\n",
             destination.display()
         ))
     })();
@@ -969,13 +994,17 @@ fn import_overworld(source: &Path, destination: &Path, pregen_only: bool) -> Res
     })
 }
 
-/// Validate an exact 1.21.11 record in the expected slot before permitting omission. Arbitrary
-/// spellings, older status registries, malformed NBT and trailing bytes are never discarded.
-fn is_full_vanilla_record(raw: &[u8], pos: morecore_types::ChunkPos) -> Result<bool, String> {
-    use morecore_nbt::{ReadLimits, read_named};
+/// Validate an exact 1.21.11 record in the expected slot before permitting omission or repair.
+/// Only the flat importer accepts the narrow, fully materialized official DFU shape.
+fn canonical_import_record(
+    raw: &[u8],
+    pos: morecore_types::ChunkPos,
+    flat_import: bool,
+) -> Result<Option<Cow<'_, [u8]>>, String> {
+    use morecore_nbt::{ReadLimits, read_named, write_named};
 
     let mut slice = raw;
-    let (_, root) = read_named(
+    let (name, mut root) = read_named(
         &mut slice,
         ReadLimits {
             max_depth: 64,
@@ -990,14 +1019,23 @@ fn is_full_vanilla_record(raw: &[u8], pos: morecore_types::ChunkPos) -> Result<b
         ("DataVersion", DATA_VERSION_1_21_11),
         ("xPos", pos.x),
         ("zPos", pos.z),
-        ("yPos", Dimension::Overworld.min_y() / 16),
     ] {
         if root.get(field) != Some(&Tag::Int(expected)) {
             return Err(format!("invalid terrain record {field}"));
         }
     }
+    let bottom = Dimension::Overworld.min_y() / 16;
+    let sections = (Dimension::Overworld.height() / 16) as i32;
+    let valid_base = root.get("yPos") == Some(&Tag::Int(bottom));
     match root.get_str("Status") {
-        Some("minecraft:full" | "full") => Ok(true),
+        Some("minecraft:full" | "full") if valid_base => Ok(Some(Cow::Borrowed(raw))),
+        Some("minecraft:full") if flat_import && root.get("yPos").is_none() => {
+            normalize_legacy_flat_record(&mut root, bottom, sections)?;
+            let mut bytes = Vec::new();
+            write_named(&mut bytes, &name, &root).map_err(|e| e.to_string())?;
+            Ok(Some(Cow::Owned(bytes)))
+        }
+        Some("minecraft:full" | "full") => Err("invalid terrain record yPos".into()),
         Some(
             "minecraft:empty"
             | "minecraft:structure_starts"
@@ -1010,9 +1048,52 @@ fn is_full_vanilla_record(raw: &[u8], pos: morecore_types::ChunkPos) -> Result<b
             | "minecraft:initialize_light"
             | "minecraft:light"
             | "minecraft:spawn",
-        ) => Ok(false),
+        ) if valid_base => Ok(None),
+        Some(_) if !valid_base => Err("invalid terrain record yPos".into()),
         _ => Err("unknown terrain chunk status".into()),
     }
+}
+
+/// The official 1.21.11 force-upgrade of 1.16.5 flat may not write a top-level yPos. It records
+/// the exact new bounds in blending_data and writes every section explicitly, but the newly
+/// synthesized section coordinates use NBT Int instead of Byte. Convert the types without
+/// shifting positions or changing blocks. Never infer bounds for partial/ambiguous data.
+fn normalize_legacy_flat_record(root: &mut Compound, bottom: i32, section_count: i32) -> Result<(), String> {
+    let top = bottom + section_count;
+    let expected_bounds = root.get_compound("blending_data").is_some_and(|bounds| {
+        bounds.get("min_section") == Some(&Tag::Int(bottom))
+            && bounds.get("max_section") == Some(&Tag::Int(top))
+    });
+    let bad_shape = || "missing yPos without complete official-upgrade section bounds".to_owned();
+    if !expected_bounds || root.get("below_zero_retrogen").is_some() {
+        return Err(bad_shape());
+    }
+    let Some(Tag::List(List::Compound(entries))) = root.get_mut("sections") else {
+        return Err(bad_shape());
+    };
+    if entries.len() != section_count as usize {
+        return Err(bad_shape());
+    }
+    let mut seen = [false; 256];
+    for entry in entries {
+        if entry.get_compound("block_states").is_none() || entry.get_compound("biomes").is_none() {
+            return Err(bad_shape());
+        }
+        let y = match entry.get("Y") {
+            Some(Tag::Byte(y)) => *y,
+            Some(Tag::Int(y)) => i8::try_from(*y).map_err(|_| bad_shape())?,
+            _ => return Err(bad_shape()),
+        };
+        let section = i32::from(y);
+        if !(bottom..top).contains(&section)
+            || std::mem::replace(&mut seen[(section - bottom) as usize], true)
+        {
+            return Err(bad_shape());
+        }
+        entry.insert("Y", y);
+    }
+    root.insert("yPos", bottom);
+    Ok(())
 }
 
 /// Clear only the selected location and timestamp entries in the *destination* archive. The
@@ -1099,7 +1180,7 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
+            let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
                 "morecore-persistent-level-{:016x}",
                 rand::random::<u64>()
             ));
@@ -1181,6 +1262,51 @@ mod tests {
         assert!(!rejected.join("morecore.toml").exists());
         assert!(!rejected.join("eula.txt").exists());
         assert_eq!(fs::read(source.0.join("region/r.0.0.mca")).unwrap(), corrupt);
+    }
+
+    #[test]
+    fn native_environment_copy_is_typed_and_does_not_import_permissions_or_end_progress() {
+        let f = Fixture::new();
+        let mut target = f.open().unwrap().level.clone();
+        let source = LevelData::from_root(
+            String::new(),
+            Compound::new().with(
+                "Data",
+                Compound::new()
+                    .with("DataVersion", DATA_VERSION_1_21_11)
+                    .with("Difficulty", 3i8)
+                    .with("DifficultyLocked", true)
+                    .with("raining", true)
+                    .with("rainTime", 300i32)
+                    .with("thundering", 2i8)
+                    .with("thunderTime", -7i32)
+                    .with("clearWeatherTime", 13i64)
+                    .with("allowCommands", true)
+                    .with("hardcore", true)
+                    .with("Player", Compound::new().with("UUID", "not copied"))
+                    .with("DragonFight", Compound::new().with("DragonKilled", true)),
+            ),
+        )
+        .unwrap();
+        target.copy_native_environment_from(&source);
+        for name in ["Difficulty", "DifficultyLocked", "raining", "rainTime"] {
+            assert_eq!(target.data().get(name), source.data().get(name));
+        }
+        for name in [
+            "thundering",
+            "thunderTime",
+            "clearWeatherTime",
+            "allowCommands",
+            "hardcore",
+            "Player",
+        ] {
+            assert!(target.data().get(name).is_none());
+        }
+        let end = target.data().get_compound("DragonFight").unwrap();
+        assert_eq!(end.get("NeedsStateScanning"), Some(&Tag::Byte(1)));
+        assert_eq!(end.get("DragonKilled"), Some(&Tag::Byte(0)));
+        assert_eq!(end.get("PreviouslyKilled"), Some(&Tag::Byte(0)));
+        assert!(end.get("Gateways").is_none());
     }
 
     #[test]
@@ -1304,6 +1430,94 @@ mod tests {
     }
 
     #[test]
+    fn legacy_flat_record_normalization_preserves_exact_section_positions() {
+        use morecore_types::ChunkPos;
+
+        let pos = ChunkPos::new(-6, -4);
+        let mut sections: Vec<_> = (-4..20)
+            .rev()
+            .map(|y| {
+                let tag = if y == 0 { Tag::Byte(0) } else { Tag::Int(y) };
+                Compound::new()
+                    .with("Y", tag)
+                    .with("block_states", Compound::new())
+                    .with("biomes", Compound::new())
+                    .with("untouched", y * 3)
+            })
+            .collect();
+        let upgraded = |sections: Vec<Compound>| {
+            Compound::new()
+                .with("DataVersion", DATA_VERSION_1_21_11)
+                .with("xPos", pos.x)
+                .with("zPos", pos.z)
+                .with("Status", "minecraft:full")
+                .with(
+                    "blending_data",
+                    Compound::new()
+                        .with("min_section", -4_i32)
+                        .with("max_section", 20_i32),
+                )
+                .with("sections", List::Compound(sections))
+        };
+        let encode = |root: &Compound| {
+            let mut raw = Vec::new();
+            morecore_nbt::write_named(&mut raw, "", root).unwrap();
+            raw
+        };
+        let raw = encode(&upgraded(sections.clone()));
+        let Some(Cow::Owned(normalized)) = canonical_import_record(&raw, pos, true).unwrap() else {
+            panic!("official upgrade shape should be rewritten");
+        };
+        let (_, document) = morecore_nbt::read_named(&mut normalized.as_slice(), Default::default()).unwrap();
+        assert_eq!(document.get("yPos"), Some(&Tag::Int(-4)));
+        let Some(Tag::List(List::Compound(entries))) = document.get("sections") else {
+            panic!("missing normalized sections");
+        };
+        for (entry, y) in entries.iter().zip((-4..20).rev()) {
+            assert_eq!(entry.get("Y"), Some(&Tag::Byte(y as i8)));
+            assert_eq!(entry.get("untouched"), Some(&Tag::Int(y * 3)));
+        }
+        assert!(canonical_import_record(&raw, pos, false).is_err());
+        assert!(canonical_import_record(&raw, ChunkPos::new(0, 0), true).is_err());
+        assert!(
+            canonical_import_record(
+                &encode(&upgraded(sections.clone()).with("yPos", -3_i32)),
+                pos,
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            canonical_import_record(
+                &encode(&upgraded(sections.clone()).with("yPos", -4_i8)),
+                pos,
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            canonical_import_record(
+                &encode(&upgraded(sections.clone()).with("below_zero_retrogen", Compound::new())),
+                pos,
+                true
+            )
+            .is_err()
+        );
+        let mut without_bounds = upgraded(sections.clone());
+        without_bounds.remove("blending_data");
+        assert!(canonical_import_record(&encode(&without_bounds), pos, true).is_err());
+        let mut missing_states = sections.clone();
+        missing_states[0].remove("block_states");
+        assert!(canonical_import_record(&encode(&upgraded(missing_states)), pos, true).is_err());
+        sections[0].insert("Y", 18_i32); // Duplicate.
+        assert!(canonical_import_record(&encode(&upgraded(sections.clone())), pos, true).is_err());
+        sections[0].insert("Y", 20_i32); // Outside bounds.
+        assert!(canonical_import_record(&encode(&upgraded(sections.clone())), pos, true).is_err());
+        sections.remove(0); // Incomplete.
+        assert!(canonical_import_record(&encode(&upgraded(sections)), pos, true).is_err());
+    }
+
+    #[test]
     fn recognized_proto_record_is_removed_only_from_the_copy() {
         use morecore_types::ChunkPos;
         use morecore_world::anvil::{Compression, RegionFile, RegionPos};
@@ -1322,16 +1536,16 @@ mod tests {
             raw
         };
         let raw = encode(&root);
-        assert!(matches!(is_full_vanilla_record(&raw, pos), Ok(false)));
-        assert!(is_full_vanilla_record(&raw, ChunkPos::new(0, 0)).is_err());
+        assert!(matches!(canonical_import_record(&raw, pos, true), Ok(None)));
+        assert!(canonical_import_record(&raw, ChunkPos::new(0, 0), true).is_err());
         let mut trailing = raw.clone();
         trailing.push(0);
-        assert!(is_full_vanilla_record(&trailing, pos).is_err());
+        assert!(canonical_import_record(&trailing, pos, true).is_err());
         root.insert("Status", "unknown");
-        assert!(is_full_vanilla_record(&encode(&root), pos).is_err());
+        assert!(canonical_import_record(&encode(&root), pos, true).is_err());
         root.insert("Status", "minecraft:features");
         root.insert("DataVersion", DATA_VERSION_1_21_11 - 1);
-        assert!(is_full_vanilla_record(&encode(&root), pos).is_err());
+        assert!(canonical_import_record(&encode(&root), pos, true).is_err());
 
         let region_pos = RegionPos { x: 0, z: 0 };
         let from = f.0.join("original.mca");

@@ -57,6 +57,24 @@ impl PersistentChunks {
         })
     }
 
+    /// Snapshot of work already admitted to the bounded disk queue. Waiting views and
+    /// dirty chunks not yet admitted are not included.
+    pub(super) fn work_summary(&self) -> String {
+        let [mut load, mut portal, mut save, mut pregen] = [0; 4];
+        for pending in self.pending.values() {
+            match pending {
+                Pending::Load(_) => load += 1,
+                Pending::PortalLoad(_) => portal += 1,
+                Pending::Save(_) => save += 1,
+                Pending::Pregen(_) => pregen += 1,
+            }
+        }
+        let admitted = self.pending.len();
+        format!(
+            "chunk I/O outstanding {admitted}/{CAPACITY} (load {load}, portal {portal}, save {save}, pregen {pregen})"
+        )
+    }
+
     /// Submit a speculative portal read after normal tick admission. Calls never block.
     /// The caller holds a section ticket; delivery uses the current owner like an ordinary load.
     pub fn preload_portal(&mut self, pos: ChunkPos, world: &WorldInfo) -> io::Result<bool> {
@@ -358,6 +376,22 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn work_summary_counts_pending_kinds_without_touching_disk() {
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        assert_eq!(
+            io.work_summary(),
+            "chunk I/O outstanding 0/96 (load 0, portal 0, save 0, pregen 0)"
+        );
+        assert!(io.preload_portal(ChunkPos::new(0, 0), &world).unwrap());
+        assert_eq!(
+            io.work_summary(),
+            "chunk I/O outstanding 1/96 (load 0, portal 1, save 0, pregen 0)"
+        );
     }
 
     #[test]
