@@ -381,3 +381,8 @@ MC_BENCH_TOPOLOGY=spread MC_BENCH_THREAD_MODE=single node load.mjs
 границе чанков и полный спад влажности после удаления воды, с
 наблюдателем и выключенным флагом.
 Бинарник задаётся через `MC_PLAIN_FARMLAND_MOISTURE_BINARY`.
+
+`node plain-farmland-tilling.mjs` проверяет обработку почвы
+на трёх протоколах: обычную и каменистую землю, неподходящую
+грань или верх, обновления наблюдателя и выключенный флаг.
+Бинарник задаётся через `MC_PLAIN_FARMLAND_TILLING_BINARY`.

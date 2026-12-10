@@ -109,6 +109,27 @@ fn is_bone_meal(stack: ItemStack) -> bool {
         .is_some_and(|item| item.name == "bone_meal")
 }
 
+/// Maximum ordinary tool wear from the canonical 1.21.11 item report.
+/// Copper has no mapping on older clients; normal item decoding decides
+/// which of these tools a given protocol can actually hold.
+fn hoe_max_damage(stack: ItemStack) -> Option<u16> {
+    let name = morecore_data::ITEMS.get(usize::from(stack.item))?.name;
+    match name {
+        "wooden_hoe" => Some(59),
+        "golden_hoe" => Some(32),
+        "stone_hoe" => Some(131),
+        "copper_hoe" => Some(190),
+        "iron_hoe" => Some(250),
+        "diamond_hoe" => Some(1561),
+        "netherite_hoe" => Some(2031),
+        _ => None,
+    }
+}
+
+fn usable_creative_hoe(stack: ItemStack) -> bool {
+    stack.count == 1 && hoe_max_damage(stack).is_some_and(|max| stack.damage < max)
+}
+
 /// Survival growth requires an attested ordinary selected stack; a visible
 /// client-provided ItemStack is not sufficient proof of its components.
 fn survival_fertilizer(inventory: &inventory::Inventory, hand: Hand) -> Option<inventory::PlainDropPlan> {
@@ -2106,8 +2127,16 @@ impl Region {
         }
         let p = &self.players[i];
         let slot = p.inventory.hand_slot(hand);
-        if ctx.config.experimental_crop_fertilization && p.inventory.get(slot).is_some_and(is_bone_meal) {
-            if !self.try_fertilize_crop(ctx, i, hand, pos) {
+        let held = p.inventory.get(slot);
+        let fertilize = ctx.config.experimental_crop_fertilization && held.is_some_and(is_bone_meal);
+        let till = ctx.config.experimental_farmland_tilling && held.and_then(hoe_max_damage).is_some();
+        if fertilize || till {
+            let changed = if fertilize {
+                self.try_fertilize_crop(ctx, i, hand, pos)
+            } else {
+                self.try_till_farmland(ctx, i, hand, pos, face)
+            };
+            if !changed {
                 if self.players[i].game_mode == GameMode::Survival {
                     self.players[i].inventory.sync_slot(slot);
                 }
@@ -2156,21 +2185,58 @@ impl Region {
         self.resend_block(ctx, i, pos.relative(face));
     }
 
-    fn try_fertilize_crop(&mut self, ctx: &Shared<'_>, player: usize, hand: Hand, pos: BlockPos) -> bool {
+    fn vetted_terrain_item_target(&self, ctx: &Shared<'_>, player: usize, pos: BlockPos) -> bool {
         let p = &self.players[player];
         let (min_y, max_y) = self.build_limits(ctx, p);
-        if p.removed
-            || p.awaiting_teleport.is_some()
-            || p.dimension_switch_pending
-            || p.open_chest.is_some()
-            || p.inventory.cursor().is_some()
-            || !(min_y..=max_y).contains(&pos.y)
-            || !p.view.sent.contains(&pos.chunk())
-            || !can_reach(p, pos)
-            || !self.may_build_at(ctx, player, pos)
+        !p.removed
+            && p.awaiting_teleport.is_none()
+            && !p.dimension_switch_pending
+            && p.open_chest.is_none()
+            && p.inventory.cursor().is_none()
+            && (min_y..=max_y).contains(&pos.y)
+            && p.view.sent.contains(&pos.chunk())
+            && can_reach(p, pos)
+            && self.may_build_at(ctx, player, pos)
+    }
+
+    fn try_till_farmland(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        hand: Hand,
+        pos: BlockPos,
+        face: Direction,
+    ) -> bool {
+        let p = &self.players[player];
+        // Untrusted and restored hoe stacks cannot carry a repeatable exact
+        // durable wear identity today. Do not silently add free survival tilling.
+        if p.game_mode != GameMode::Creative
+            || !self.vetted_terrain_item_target(ctx, player, pos)
+            || !p
+                .inventory
+                .get(p.inventory.hand_slot(hand))
+                .is_some_and(usable_creative_hoe)
+            || pos.y >= ctx.world.max_y()
         {
             return false;
         }
+        let Some(state) = self.chunks.loaded_terrain_block(pos) else {
+            return false;
+        };
+        let above = self.chunks.loaded_terrain_block(pos.relative(Direction::Up));
+        let Some(new) = block::farmland_till::till(state, above, face) else {
+            return false;
+        };
+        // Same single committed write path as other edits, including the
+        // optional farmland moisture index and normal neighbor notifications.
+        self.change_blocks(ctx, &[(pos, new)], None)
+    }
+
+    fn try_fertilize_crop(&mut self, ctx: &Shared<'_>, player: usize, hand: Hand, pos: BlockPos) -> bool {
+        if !self.vetted_terrain_item_target(ctx, player, pos) {
+            return false;
+        }
+        let p = &self.players[player];
         let Some(stack) = p.inventory.get(p.inventory.hand_slot(hand)) else {
             return false;
         };
@@ -2751,6 +2817,29 @@ impl Region {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_hoes_recognize_exact_canonical_tiers_and_never_admit_broken_stacks() {
+        for (name, max) in [
+            ("wooden_hoe", 59),
+            ("golden_hoe", 32),
+            ("stone_hoe", 131),
+            ("copper_hoe", 190),
+            ("iron_hoe", 250),
+            ("diamond_hoe", 1561),
+            ("netherite_hoe", 2031),
+        ] {
+            let id = morecore_data::item_by_name(name).unwrap();
+            let stack = ItemStack::new(id, 1);
+            assert_eq!(hoe_max_damage(stack), Some(max));
+            assert!(usable_creative_hoe(stack.with_damage(max - 1)));
+            assert!(!usable_creative_hoe(stack.with_damage(max)));
+            assert!(!usable_creative_hoe(ItemStack::new(id, 2)));
+        }
+        let shovel = ItemStack::new(morecore_data::item_by_name("wooden_shovel").unwrap(), 1);
+        assert!(hoe_max_damage(shovel).is_none());
+        assert!(!usable_creative_hoe(ItemStack::new(u16::MAX, 1)));
+    }
 
     #[test]
     fn fertilizer_consumption_requires_a_current_authoritative_main_hand_unit() {
