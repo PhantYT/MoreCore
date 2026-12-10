@@ -4,6 +4,8 @@
 //! Chunks are kept as `Arc<Chunk>` snapshots: sending a chunk hands the snapshot to network
 //! threads, which encode and compress it once per protocol version; a later change copies the chunk only if a send is still in flight.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::{
     Arc, LazyLock,
     atomic::{AtomicU64, Ordering},
@@ -219,11 +221,37 @@ pub(super) struct LightStatus {
     pub sky_relit: bool,
 }
 
+// Key order gives deterministic, bounded cursor advancement even in sparse
+// worlds. There is no per-tick scan of loaded chunks or a column's blocks.
+type CropChunkKey = (i32, i32);
+type CropKey = (i32, i32, i32);
+const CROP_CANDIDATES_PER_CHUNK: usize = 256;
+
+#[derive(Default)]
+struct CropCandidates {
+    positions: BTreeSet<CropKey>,
+    cursor: Option<CropKey>,
+}
+
+impl CropCandidates {
+    fn next(&mut self) -> Option<BlockPos> {
+        let key = self
+            .cursor
+            .and_then(|cursor| self.positions.range((Excluded(cursor), Unbounded)).next())
+            .or_else(|| self.positions.first())
+            .copied()?;
+        self.cursor = Some(key);
+        Some(BlockPos::new(key.0, key.1, key.2))
+    }
+}
+
 /// Loaded chunks of one region. A chunk that is not loaded reads as `None`: loading is explicit,
 /// so the region can account for what it holds.
 #[derive(Default)]
 pub struct Chunks {
     map: FxHashMap<ChunkPos, ChunkHolder>,
+    crop_chunks: BTreeMap<CropChunkKey, CropCandidates>,
+    crop_cursor: Option<CropChunkKey>,
     /// Only dirty holders that have no write in flight. Saving need not scan clean chunks.
     ready: FxHashSet<ChunkPos>,
     pending: usize,
@@ -234,6 +262,51 @@ pub struct Chunks {
 impl Chunks {
     pub fn is_loaded(&self, pos: ChunkPos) -> bool {
         self.map.contains_key(&pos)
+    }
+
+    /// Record only accepted edits in the opt-in volatile world. Full/removed
+    /// chunks or mature/broken crops never create unload pins.
+    pub(super) fn index_crop_edit(&mut self, pos: BlockPos, state: BlockState) {
+        let chunk = pos.chunk();
+        let key = (chunk.x, chunk.z);
+        let crop = (pos.x, pos.y, pos.z);
+        if super::block::crop_grow::can_fertilize(state) {
+            let entries = self.crop_chunks.entry(key).or_default();
+            if entries.positions.len() < CROP_CANDIDATES_PER_CHUNK {
+                entries.positions.insert(crop);
+            }
+        } else if let Some(entries) = self.crop_chunks.get_mut(&key) {
+            entries.positions.remove(&crop);
+            if entries.positions.is_empty() {
+                self.crop_chunks.remove(&key);
+            }
+        }
+    }
+
+    pub(super) fn has_crop_candidates(&self) -> bool {
+        !self.crop_chunks.is_empty()
+    }
+
+    pub(super) fn next_crop_candidate(&mut self) -> Option<BlockPos> {
+        let key = self
+            .crop_cursor
+            .and_then(|cursor| self.crop_chunks.range((Excluded(cursor), Unbounded)).next())
+            .or_else(|| self.crop_chunks.first_key_value())
+            .map(|(key, _)| *key)?;
+        self.crop_cursor = Some(key);
+        self.crop_chunks.get_mut(&key)?.next()
+    }
+
+    /// The actual signed terrain heightmap, not potentially delayed wire light.
+    /// Strict fallback: even transparent coverage rejects open-sky growth.
+    pub(super) fn crop_has_open_sky(&self, pos: BlockPos) -> bool {
+        let Some(holder) = self.map.get(&pos.chunk()).filter(|h| !h.placeholder) else {
+            return false;
+        };
+        let chunk = holder.stored.chunk();
+        chunk.has_skylight()
+            && chunk.height_at(morecore_world::chunk::HeightmapKind::WorldSurface, pos.x, pos.z)
+                == pos.y.saturating_add(1)
     }
 
     /// Whether the loaded record supports unrestricted whole-chunk edits. Per-block changes
@@ -584,6 +657,7 @@ impl Chunks {
                 || tick.saturating_sub(h.unused_since) < UNLOAD_DELAY_TICKS;
             if !keep {
                 gone.push(*pos);
+                self.crop_chunks.remove(&(pos.x, pos.z));
                 if h.may_emit || h.has_block_light || h.sky_nonflat || h.sky_relit {
                     self.light_changes.insert(*pos, true);
                 } else {
@@ -619,6 +693,7 @@ impl Chunks {
             "regions share a loaded chunk"
         );
         self.map.extend(other.map);
+        self.crop_chunks.extend(other.crop_chunks);
         self.ready.extend(other.ready);
         for (pos, adjacent) in other.light_changes {
             self.mark_light(pos, adjacent);
@@ -640,6 +715,10 @@ impl Chunks {
                     moved.pending += 1;
                 }
                 moved.map.insert(pos, h);
+                let key = (pos.x, pos.z);
+                if let Some(crops) = self.crop_chunks.remove(&key) {
+                    moved.crop_chunks.insert(key, crops);
+                }
             }
         }
         moved
@@ -649,6 +728,56 @@ impl Chunks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn natural_crop_index_cursors_move_with_chunks_and_never_pin_unloads() {
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        let mut chunks = Chunks::default();
+        let a = BlockPos::new(-16, 5, -9);
+        let b = BlockPos::new(1, 5, 2);
+        let c = BlockPos::new(2, 5, 2);
+        let seedling = BlockState::parse("wheat[age=0]").unwrap();
+        let mature = BlockState::parse("wheat[age=7]").unwrap();
+        assert!(chunks.load(a.chunk(), 0, &world));
+        assert!(chunks.load(b.chunk(), 0, &world));
+
+        // Index insertion alone does not dirty the terrain or add a viewer.
+        for pos in [c, a, b] {
+            chunks.index_crop_edit(pos, seedling);
+        }
+        let first = std::array::from_fn::<_, 4, _>(|_| chunks.next_crop_candidate());
+        assert_eq!(first, [Some(a), Some(b), Some(a), Some(c)]);
+        let mut other = chunks.split_off(|chunk| chunk == a.chunk());
+        assert_eq!(other.next_crop_candidate(), Some(a));
+        assert_eq!(chunks.next_crop_candidate(), Some(b));
+        other.index_crop_edit(a, mature);
+        assert!(!other.has_crop_candidates());
+        other.index_crop_edit(a, seedling);
+        chunks.absorb(other);
+        assert!(chunks.has_crop_candidates());
+        let gone = chunks.unload_unused(UNLOAD_DELAY_TICKS);
+        assert!(gone.contains(&a.chunk()) && gone.contains(&b.chunk()));
+        assert!(!chunks.has_crop_candidates());
+        assert_eq!(chunks.next_crop_candidate(), None);
+    }
+
+    #[test]
+    fn natural_crop_overtop_reads_authoritative_terrain_height() {
+        let mut chunks = Chunks::default();
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        let pos = BlockPos::new(3, 5, 5);
+        let crop = BlockState::parse("potatoes[age=0]").unwrap();
+        let stone = BlockState::parse("stone").unwrap();
+        let cover = BlockPos::new(3, 7, 5);
+        assert!(!chunks.crop_has_open_sky(pos));
+        assert!(chunks.load(pos.chunk(), 0, &world));
+        chunks.set_block(pos, crop).unwrap();
+        assert!(chunks.crop_has_open_sky(pos));
+        chunks.set_block(cover, stone).unwrap();
+        assert!(!chunks.crop_has_open_sky(pos));
+        chunks.set_block(cover, BlockState::AIR).unwrap();
+        assert!(chunks.crop_has_open_sky(pos));
+    }
 
     struct TestDir(std::path::PathBuf);
 

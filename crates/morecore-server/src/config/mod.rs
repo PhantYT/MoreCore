@@ -93,6 +93,8 @@ pub struct ServerConfig {
     pub experimental_sloped_wire: bool,
     pub experimental_crop_soil: bool,
     pub experimental_crop_fertilization: bool,
+    pub experimental_natural_crop_growth: bool,
+    pub natural_crop_growth_chance_denominator: u32,
     pub experimental_repeaters: bool,
     pub experimental_comparators: bool,
     pub experimental_redstone_torches: bool,
@@ -354,6 +356,12 @@ impl ServerConfig {
             experimental_crop_soil: core.world.experimental_crop_soil && !core.world.persistent,
             experimental_crop_fertilization: core.world.experimental_crop_fertilization
                 && !core.world.persistent,
+            experimental_natural_crop_growth: core.world.experimental_natural_crop_growth
+                && !core.world.persistent,
+            natural_crop_growth_chance_denominator: core
+                .world
+                .natural_crop_growth_chance_denominator
+                .clamp(1, 120_000),
             experimental_repeaters: core.world.experimental_repeaters
                 && core.world.experimental_flat_wire
                 && core.world.experimental_direct_redstone
@@ -786,6 +794,8 @@ mod tests {
             assert!(!config.experimental_sloped_wire);
             assert!(!config.experimental_crop_soil);
             assert!(!config.experimental_crop_fertilization);
+            assert!(!config.experimental_natural_crop_growth);
+            assert_eq!(config.natural_crop_growth_chance_denominator, 1200);
             assert!(!config.experimental_repeaters);
             assert!(!config.experimental_chest_transfer);
         }
@@ -939,6 +949,23 @@ mod tests {
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
             assert_eq!(config.experimental_crop_fertilization, flags & 3 == 1);
         }
+    }
+
+    #[test]
+    fn natural_crops_are_volatile_opt_in_with_bounded_sampling_odds() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for (probability, expected) in [(0, 1), (1, 1), (1200, 1200), (u32::MAX, 120_000)] {
+            core.world.experimental_natural_crop_growth = true;
+            core.world.natural_crop_growth_chance_denominator = probability;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert!(config.experimental_natural_crop_growth);
+            assert_eq!(config.natural_crop_growth_chance_denominator, expected);
+        }
+        core.world.persistent = true;
+        let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+        assert!(!config.experimental_natural_crop_growth);
     }
 
     #[test]

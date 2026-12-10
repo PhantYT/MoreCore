@@ -16,7 +16,7 @@ use morecore_protocol::packets::play::{
     PlayerCommandAction, RemoveEntities, SetCenterChunk, SyncPlayerPosition, input,
 };
 use morecore_text::Text;
-use morecore_types::{BlockPos, ChunkPos};
+use morecore_types::{BlockPos, ChunkPos, Dimension, Direction, GameMode};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::button_queue::{ButtonQueue, ButtonRelease, ReleaseKind};
@@ -461,6 +461,12 @@ impl Region {
             return None;
         }
         let old = self.chunks.set_block(pos, state)?;
+        if ctx.config.experimental_natural_crop_growth
+            && ctx.world.dimension == Dimension::Overworld
+            && old != state
+        {
+            self.chunks.index_crop_edit(pos, state);
+        }
         if ctx.config.experimental_comparators {
             self.comparators.invalidate(pos, old, state);
         }
@@ -499,6 +505,9 @@ impl Region {
         self.kick_idle(ctx, started);
         self.resend_teleports(ctx);
         self.send_chunks(ctx);
+        if ctx.config.experimental_natural_crop_growth {
+            self.tick_natural_crops(ctx);
+        }
         if !self.ground_items.is_empty() {
             tracker::tick_ground_items(self, ctx);
         }
@@ -515,6 +524,75 @@ impl Region {
         self.send_player_updates();
         self.kick_overloaded();
         self.last_tick = started.elapsed();
+    }
+
+    fn tick_natural_crops(&mut self, ctx: &Shared<'_>) {
+        use rand::Rng;
+
+        const CROP_PROBES_PER_TICK: usize = 4;
+        const VIEWERS_PER_PROBE: usize = 32;
+        // Conservative trusted-light fallback: require uncovered terrain
+        // during the daylight part of the only supported sky dimension.
+        if self.players.is_empty()
+            || !self.chunks.has_crop_candidates()
+            || ctx.world.dimension != Dimension::Overworld
+            || !(0..12_000).contains(&ctx.world.day_time.rem_euclid(24_000))
+        {
+            return;
+        }
+        let players = self.players.len();
+        let denominator = ctx.config.natural_crop_growth_chance_denominator;
+        let mut rng = rand::thread_rng();
+        let viewer_start = if players <= VIEWERS_PER_PROBE {
+            0
+        } else {
+            rng.gen_range(0..players)
+        };
+        let observed: [Option<BlockPos>; CROP_PROBES_PER_TICK] =
+            std::array::from_fn(|_| self.chunks.next_crop_candidate());
+        let range = u32::from(ctx.config.simulation_distance);
+        let mut changes = Vec::new();
+        for (i, pos) in observed.iter().copied().enumerate() {
+            let Some(pos) = pos.filter(|p| !observed[..i].contains(&Some(*p))) else {
+                continue;
+            };
+            let chunk = pos.chunk();
+            if !self.may_use(chunk)
+                || !self.chunks.crop_has_open_sky(pos)
+                || !(0..players.min(VIEWERS_PER_PROBE)).any(|offset| {
+                    let p = &self.players[(viewer_start + offset) % players];
+                    let center = p.chunk();
+                    !p.removed
+                        && p.vitals.is_alive()
+                        && p.game_mode != GameMode::Spectator
+                        && p.awaiting_teleport.is_none()
+                        && !p.dimension_switch_pending
+                        && center.x.abs_diff(chunk.x) <= range
+                        && center.z.abs_diff(chunk.z) <= range
+                        && p.view.sent.contains(&chunk)
+                })
+            {
+                continue;
+            }
+            let Some(state) = self.chunks.block(pos) else {
+                continue;
+            };
+            let Some(soil) = self.chunks.block(pos.relative(Direction::Down)) else {
+                continue;
+            };
+            if let Some(new) = super::block::crop_grow::grow_naturally(
+                state,
+                soil,
+                Some(15),
+                rng.gen_range(0..denominator),
+                denominator,
+            ) {
+                changes.push((pos, new));
+            }
+        }
+        if !changes.is_empty() {
+            self.change_blocks(ctx, &changes, None);
+        }
     }
 
     fn probe_portals(&mut self, ctx: &Shared<'_>) {
