@@ -120,6 +120,108 @@ pub enum GameEvent {
 }
 
 const TICK: Duration = Duration::from_millis(50);
+// Local, opt-in phase diagnostics. No account data, packet content, or command text is sampled.
+const SLOW_TICK_REPORT_LIMIT: u8 = 16;
+
+#[derive(Clone, Copy)]
+enum TickPhase {
+    Resume,
+    Dequeue,
+    PlayerIoAndClock,
+    OwnershipBefore,
+    PrepareTerrain,
+    Regions,
+    CollectTasks,
+    GlobalTasks,
+    OwnershipAfter,
+    PortalAndLighting,
+    Checkpoint,
+    Flush,
+}
+
+#[derive(Default)]
+struct OwnershipTiming {
+    calls: u32,
+    total: Duration,
+}
+
+struct TickTiming {
+    phase: TickPhase,
+    since: Instant,
+    micros: [u64; TickPhase::Flush as usize + 1],
+    regions: usize,
+    region_max: Duration,
+    region_sum: Duration,
+    global_tasks: usize,
+}
+
+impl TickTiming {
+    fn new(start: Instant) -> Self {
+        Self {
+            phase: TickPhase::Resume,
+            since: start,
+            micros: [0; TickPhase::Flush as usize + 1],
+            regions: 0,
+            region_max: Duration::ZERO,
+            region_sum: Duration::ZERO,
+            global_tasks: 0,
+        }
+    }
+
+    fn elapsed_us(duration: Duration) -> u64 {
+        duration.as_micros().try_into().unwrap_or(u64::MAX)
+    }
+
+    fn phase_end(&mut self, now: Instant) {
+        self.micros[self.phase as usize] = Self::elapsed_us(now.duration_since(self.since));
+        self.since = now;
+    }
+
+    fn advance(trace: &mut Option<&mut Self>, phase: TickPhase) {
+        if let Some(trace) = trace {
+            trace.phase_end(Instant::now());
+            trace.phase = phase;
+        }
+    }
+
+    fn report(mut self, tick: u64, total: Duration, end: Instant, ownership: OwnershipTiming) {
+        self.phase_end(end);
+        let phase = |p: TickPhase| self.micros[p as usize];
+        tracing::info!(
+            target: "morecore::slow_tick",
+            tick,
+            total_us = Self::elapsed_us(total),
+            resume_us = phase(TickPhase::Resume),
+            dequeue_us = phase(TickPhase::Dequeue),
+            player_io_clock_us = phase(TickPhase::PlayerIoAndClock),
+            ownership_before_us = phase(TickPhase::OwnershipBefore),
+            prepare_terrain_us = phase(TickPhase::PrepareTerrain),
+            regions_us = phase(TickPhase::Regions),
+            collect_tasks_us = phase(TickPhase::CollectTasks),
+            global_tasks_us = phase(TickPhase::GlobalTasks),
+            ownership_after_us = phase(TickPhase::OwnershipAfter),
+            portal_lighting_us = phase(TickPhase::PortalAndLighting),
+            checkpoint_us = phase(TickPhase::Checkpoint),
+            flush_us = phase(TickPhase::Flush),
+            regions = self.regions,
+            region_max_us = Self::elapsed_us(self.region_max),
+            region_sum_us = Self::elapsed_us(self.region_sum),
+            ownership_calls = ownership.calls,
+            ownership_total_us = Self::elapsed_us(ownership.total),
+            global_tasks = self.global_tasks,
+            "Slow tick timing"
+        );
+    }
+}
+
+fn reserve_slow_tick_report(remaining: &mut u8, elapsed: Duration) -> bool {
+    if *remaining == 0 || elapsed < TICK {
+        return false;
+    }
+    *remaining -= 1;
+    true
+}
+
 /// Tick time statistics for `/tps`.
 pub struct TickStats {
     /// Durations of the last 1200 ticks (one minute) in microseconds.
@@ -577,6 +679,7 @@ pub struct Game {
     pub tick: u64,
     next_entity_id: i32,
     pub stats: TickStats,
+    timing_ownership: Option<OwnershipTiming>,
     pub stopping: bool,
     status_dirty: bool,
     portal_build_available: bool,
@@ -664,6 +767,7 @@ impl Game {
             tick: 0,
             next_entity_id: 1,
             stats: TickStats::new(),
+            timing_ownership: None,
             stopping: false,
             status_dirty: true,
             portal_build_available: true,
@@ -674,11 +778,21 @@ impl Game {
 
     /// Runs ticks until the server stops.
     pub fn run(mut self) -> std::io::Result<()> {
+        let timing_enabled = std::env::var("MORECORE_TIMING_SLOW_TICKS").as_deref() == Ok("1");
+        let mut timing_reports = if timing_enabled { SLOW_TICK_REPORT_LIMIT } else { 0 };
         let mut next = Instant::now();
         while !self.stopping {
             let start = Instant::now();
-            self.tick_once();
-            self.stats.record(start.elapsed());
+            let mut timing = (timing_reports > 0).then(|| TickTiming::new(start));
+            self.timing_ownership = timing.as_ref().map(|_| OwnershipTiming::default());
+            self.tick_once(timing.as_mut());
+            let end = Instant::now();
+            let elapsed = end.duration_since(start);
+            self.stats.record(elapsed);
+            let ownership = self.timing_ownership.take();
+            if let Some(timing) = timing.filter(|_| reserve_slow_tick_report(&mut timing_reports, elapsed)) {
+                timing.report(self.tick, elapsed, end, ownership.unwrap_or_default());
+            }
             next += TICK;
             let now = Instant::now();
             if next > now {
@@ -1012,6 +1126,7 @@ impl Game {
 
     /// Rebuild mappings only for regions changed by this boundary. Region IDs are world-local.
     fn resolve_regions(&mut self) {
+        let start = self.timing_ownership.as_ref().map(|_| Instant::now());
         for world in self.worlds.iter_mut().flatten() {
             for id in world.regions.resolve(self.tick) {
                 if let Some(region) = world.regions.get(id) {
@@ -1020,6 +1135,10 @@ impl Game {
                     }
                 }
             }
+        }
+        if let (Some(timing), Some(start)) = (&mut self.timing_ownership, start) {
+            timing.calls = timing.calls.saturating_add(1);
+            timing.total += start.elapsed();
         }
     }
 
@@ -1094,7 +1213,7 @@ impl Game {
             )
     }
 
-    fn tick_once(&mut self) {
+    fn tick_once(&mut self, mut timing: Option<&mut TickTiming>) {
         self.tick += 1;
         self.portal_build_available = true;
         if self.live_chest.reservation.is_some() {
@@ -1114,6 +1233,7 @@ impl Game {
                 return;
             }
         }
+        TickTiming::advance(&mut timing, TickPhase::Dequeue);
         while let Ok(ev) = self.events.try_recv() {
             match ev {
                 GameEvent::Join(req) => self.join(*req),
@@ -1132,6 +1252,7 @@ impl Game {
             }
         }
 
+        TickTiming::advance(&mut timing, TickPhase::PlayerIoAndClock);
         if let Some(io) = &mut self.player_io {
             let ready = match io.advance() {
                 Ok(ready) => ready,
@@ -1155,7 +1276,9 @@ impl Game {
                 Self::send_time(world, self.encoder);
             }
         }
+        TickTiming::advance(&mut timing, TickPhase::OwnershipBefore);
         self.resolve_regions();
+        TickTiming::advance(&mut timing, TickPhase::PrepareTerrain);
         for world in self.worlds.iter_mut().flatten() {
             if let Some((chunks, _)) = &mut world.storage {
                 if let Err(error) = chunks.before_tick(
@@ -1172,6 +1295,7 @@ impl Game {
                 }
             }
         }
+        TickTiming::advance(&mut timing, TickPhase::Regions);
         let (config, tick, encoder, has_ops) = (
             &self.config,
             self.tick,
@@ -1220,6 +1344,16 @@ impl Game {
             }
         }
 
+        TickTiming::advance(&mut timing, TickPhase::CollectTasks);
+        if let Some(trace) = &mut timing {
+            trace.regions = active_regions;
+            for world in self.worlds.iter().flatten() {
+                for (_, region) in world.regions.iter() {
+                    trace.region_max = trace.region_max.max(region.last_tick);
+                    trace.region_sum += region.last_tick;
+                }
+            }
+        }
         let tasks: VecDeque<_> = self
             .worlds
             .iter_mut()
@@ -1227,17 +1361,24 @@ impl Game {
             .flat_map(|w| w.regions.iter_mut())
             .flat_map(|(_, r)| r.tasks.drain(..))
             .collect();
+        TickTiming::advance(&mut timing, TickPhase::GlobalTasks);
+        if let Some(trace) = &mut timing {
+            trace.global_tasks = tasks.len();
+        }
         self.process_global_tasks(tasks);
         if self.stopping || self.live_chest.reservation.is_some() {
             return;
         }
+        TickTiming::advance(&mut timing, TickPhase::OwnershipAfter);
         self.resolve_regions();
+        TickTiming::advance(&mut timing, TickPhase::PortalAndLighting);
         self.advance_portal_tickets();
         self.advance_end_gateways();
         for world in self.worlds.iter_mut().flatten() {
             world.lighting.step(&mut world.regions, self.encoder);
         }
 
+        TickTiming::advance(&mut timing, TickPhase::Checkpoint);
         if let Err(error) = self.checkpoint() {
             tracing::error!(%error, "world checkpoint failed; stopping safely");
             self.report_save_all("Save checkpoint failed: disk writes were not confirmed.");
@@ -1246,6 +1387,7 @@ impl Game {
             return;
         }
 
+        TickTiming::advance(&mut timing, TickPhase::Flush);
         if self.tick % 600 == 0 {
             self.broadcast_latency();
         }
@@ -2494,6 +2636,32 @@ mod tests {
                 .iter()
                 .all(|section| world.regions.owner_of(section).is_none())
         );
+    }
+
+    #[test]
+    fn slow_tick_timing_is_bounded_and_reports_only_ticks_at_least_50_ms() {
+        let mut budget = SLOW_TICK_REPORT_LIMIT;
+        assert!(!reserve_slow_tick_report(
+            &mut budget,
+            Duration::from_micros(49_999)
+        ));
+        assert_eq!(budget, SLOW_TICK_REPORT_LIMIT);
+        for _ in 0..SLOW_TICK_REPORT_LIMIT {
+            assert!(reserve_slow_tick_report(&mut budget, TICK));
+        }
+        assert!(!reserve_slow_tick_report(&mut budget, Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn slow_tick_timing_records_elapsed_in_the_previous_phase() {
+        let start = Instant::now();
+        let mut timing = TickTiming::new(start);
+        timing.phase_end(start + Duration::from_micros(23));
+        timing.phase = TickPhase::Dequeue;
+        timing.phase_end(start + Duration::from_micros(901));
+        assert_eq!(timing.micros[TickPhase::Resume as usize], 23);
+        assert_eq!(timing.micros[TickPhase::Dequeue as usize], 878);
+        assert_eq!(timing.micros[TickPhase::Regions as usize], 0);
     }
 
     #[test]

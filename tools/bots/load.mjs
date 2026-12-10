@@ -14,6 +14,7 @@ const hold = Number(process.env.MC_BENCH_HOLD_SECONDS ?? 65)
 const topology = process.env.MC_BENCH_TOPOLOGY ?? 'clustered'
 const mode = process.env.MC_BENCH_THREAD_MODE ?? 'regions'
 const tickWorkers = Number(process.env.MC_BENCH_THREADS ?? 4)
+const slowTiming = process.env.MC_BENCH_SLOW_TICKS === '1'
 if (!Number.isInteger(count) || count < 1 || count > 500 ||
     !Number.isInteger(hold) || hold < 5 || hold > 180 ||
     !Number.isInteger(tickWorkers) || tickWorkers < 1 || tickWorkers > 16 ||
@@ -35,6 +36,14 @@ let done = false
 let endpoint
 let status
 let lastLines = []
+let observedPhase = 'startup'
+const slowTicks = []
+const slowTickFields = [
+  'tick', 'total_us', 'resume_us', 'dequeue_us', 'player_io_clock_us', 'ownership_before_us',
+  'prepare_terrain_us', 'regions_us', 'collect_tasks_us', 'global_tasks_us', 'ownership_after_us',
+  'portal_lighting_us', 'checkpoint_us', 'flush_us', 'regions', 'region_max_us', 'region_sum_us',
+  'ownership_calls', 'ownership_total_us', 'global_tasks'
+]
 const sleepUntil = async (test, timeout) => {
   const end = performance.now() + timeout
   while (!test()) {
@@ -56,13 +65,27 @@ try {
   if (topology === 'spread') await writeFile(join(dir, 'ops.json'), JSON.stringify(Array.from({ length: count }, (_, n) => entry(n))))
   const bin = process.env.MC_BENCH_BINARY ? resolve(process.env.MC_BENCH_BINARY)
     : fileURLToPath(new URL('../../target/release/morecore', import.meta.url))
-  server = spawn(bin, [], { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' } })
+  server = spawn(bin, [], {
+    cwd: dir,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1', MORECORE_TIMING_SLOW_TICKS: slowTiming ? '1' : '0' }
+  })
   server.on('error', e => { lastLines.push(e.message); done = true })
   server.on('exit', () => { done = true })
   for (const stream of [server.stdout, server.stderr]) {
     createInterface({ input: stream }).on('line', line => {
       lastLines.push(line)
       if (lastLines.length > 24) lastLines.shift()
+      if (slowTiming && slowTicks.length < 16 && line.includes('Slow tick timing')) {
+        const sample = Object.fromEntries([...line.matchAll(/([a-z_]+)=(\d+)/g)]
+          .filter(([, key]) => slowTickFields.includes(key))
+          .map(([, key, value]) => [key, Number(value)]))
+        if (slowTickFields.every(key => Number.isSafeInteger(sample[key])) && sample.total_us >= 50_000) {
+          const timing = { observedPhase, ...sample }
+          slowTicks.push(timing)
+          console.log(JSON.stringify({ serverSlowTick: timing }))
+        }
+      }
       const port = line.match(/127\.0\.0\.1:(\d+)/)
       if (/server on|Listening on/i.test(line) && port) endpoint = Number(port[1])
       const tps = line.match(/TPS: ([\d.]+), MSPT: ([\d.]+) ms average, ([\d.]+) ms max.*players: (\d+), chunks: (\d+).*regions: (\d+), tick workers: (\d+)/)
@@ -85,6 +108,7 @@ try {
     return sample
   }
   await sleepUntil(() => Number.isInteger(endpoint) && endpoint > 0, 10_000)
+  observedPhase = 'arrivals'
   const arrivalsStart = performance.now()
   for (let n = 0; n < count; n++) {
     clients.push(openClient(endpoint, versions[n % versions.length], `load_${n}`))
@@ -96,6 +120,7 @@ try {
   const arrivals = await samplePhase('arrivals', (performance.now() - arrivalsStart) / 1000)
   let redistribution = null
   if (topology === 'spread') {
+    observedPhase = 'redistribution'
     const destinationX = n => 1024 * (n % 8) + 0.5
     // First position and first ready centre chunk, both observed by the client.
     const probes = []
@@ -143,6 +168,7 @@ try {
     })
 
   }
+  observedPhase = 'hold'
   const start = performance.now()
   let result
   do {
@@ -155,7 +181,7 @@ try {
   if (result.regions !== expectedRegions || result.workers !== expectedWorkers) {
     throw new Error(`Expected ${expectedRegions} regions / ${expectedWorkers} workers, got ${result.regions} / ${result.workers}`)
   }
-  console.log(JSON.stringify({ result, arrivals, redistribution, topology, mode, count, hold, tickWorkers, targetMeanUnder5: result.meanMspt < 5 }))
+  console.log(JSON.stringify({ result, arrivals, redistribution, topology, mode, count, hold, tickWorkers, targetMeanUnder5: result.meanMspt < 5, ...(slowTiming ? { slowTicks } : {}) }))
 } finally {
   for (const { client } of clients) client.end()
   if (server && !done) {
