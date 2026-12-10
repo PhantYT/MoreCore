@@ -107,22 +107,39 @@ fn clear_mining_ray(
 pub(super) enum ManualHarvest {
     Wheat,
     Carrot,
+    Beetroot,
 }
 
 impl ManualHarvest {
+    pub(super) fn any_enabled(config: &crate::config::ServerConfig) -> bool {
+        config.experimental_wheat_harvest
+            || config.experimental_carrot_harvest
+            || config.experimental_beetroot_harvest
+    }
+
     pub(super) fn enabled(config: &crate::config::ServerConfig, state: BlockState) -> Option<Self> {
         if config.experimental_wheat_harvest && block::wheat_harvest::is_wheat(state) {
             Some(Self::Wheat)
         } else if config.experimental_carrot_harvest && block::carrot_harvest::is_carrot(state) {
             Some(Self::Carrot)
+        } else if config.experimental_beetroot_harvest && block::beetroot_harvest::is_beetroot(state) {
+            Some(Self::Beetroot)
         } else {
             None
         }
     }
 
+    fn is_mature(self, state: BlockState) -> bool {
+        let age = match self {
+            Self::Wheat | Self::Carrot => "7",
+            Self::Beetroot => "3",
+        };
+        state.get("age") == Some(age)
+    }
+
     pub(super) fn required_ground_ids(self, state: BlockState) -> usize {
         match self {
-            Self::Wheat => 1 + usize::from(state.get("age") == Some("7")),
+            Self::Wheat | Self::Beetroot => 1 + usize::from(self.is_mature(state)),
             Self::Carrot => 1,
         }
     }
@@ -134,6 +151,7 @@ impl ManualHarvest {
                 Some([loot.wheat, Some(loot.seeds)])
             }
             Self::Carrot => Some([Some(block::carrot_harvest::drops(state, rolls)?), None]),
+            Self::Beetroot => block::beetroot_harvest::drops(state, rolls),
         }
     }
 }
@@ -435,7 +453,7 @@ impl Region {
         let mode = p.game_mode;
         let harvest = if mode == GameMode::Survival
             && action == PlayerActionKind::StartDestroyBlock
-            && (ctx.config.experimental_wheat_harvest || ctx.config.experimental_carrot_harvest)
+            && ManualHarvest::any_enabled(ctx.config)
         {
             self.chunks
                 .loaded_terrain_block(pos)
@@ -516,7 +534,7 @@ impl Region {
             return false;
         };
         use rand::Rng;
-        let rolls = if state.get("age") == Some("7") {
+        let rolls = if crop.is_mature(state) {
             let mut rng = rand::thread_rng();
             std::array::from_fn(|_| rng.gen_range(0..7))
         } else {

@@ -43,7 +43,7 @@ async function until (ready, message, fail = () => undefined, timeout = 15_000) 
   }
 }
 
-async function launch (label, wheatEnabled, carrotEnabled, carrotPlanting) {
+async function launch (label, wheatEnabled, carrotEnabled, carrotPlanting, beetEnabled) {
   const cwd = join(root, label)
   await mkdir(cwd)
   await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
@@ -54,11 +54,12 @@ async function launch (label, wheatEnabled, carrotEnabled, carrotPlanting) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-crop-soil = true\nexperimental-crop-fertilization = true\n' +
+  await writeFile(join(cwd, 'morecore.toml'), '[world]\nflat-layers = "bedrock,farmland,beetroots[age=3],grass_block"\nexperimental-crop-soil = true\nexperimental-crop-fertilization = true\n' +
     'experimental-ground-items = true\n' +
     (wheatEnabled ? 'experimental-wheat-harvest = true\nexperimental-survival-wheat-planting = true\n' : '') +
     (carrotEnabled ? 'experimental-carrot-harvest = true\n' : '') +
-    (carrotPlanting ? 'experimental-survival-carrot-planting = true\n' : ''))
+    (carrotPlanting ? 'experimental-survival-carrot-planting = true\n' : '') +
+    (beetEnabled ? 'experimental-beetroot-harvest = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -135,7 +136,7 @@ function positionPacket (state, at, onGround) {
 
 const equal = (a, b) => a?.length === b.length && b.every((value, i) => value === a[i])
 
-async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrotPlanting) {
+async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrotPlanting, beetEnabled) {
   const x = 15.5 + Number(actor.name.at(-1)) * 160
   const anchor = [x, 4, 5.5]
   const wait = (ready, message, timeout) => until(ready, actor.version + ': ' + message,
@@ -167,9 +168,15 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
     { soilAt: corner.offset(-1, 0, 0), item: 'carrot', crop: 'carrots' },
     { soilAt: corner.offset(-2, 0, 0), item: 'carrot', crop: 'carrots' },
     { soilAt: corner.offset(-3, 0, 0), item: 'potato', crop: 'potatoes' },
-    { soilAt: corner.offset(2, 0, -1), item: 'carrot', crop: 'carrots' }
+    { soilAt: corner.offset(2, 0, -1), item: 'carrot', crop: 'carrots' },
+    { soilAt: corner.offset(-1, 0, -3), item: 'beetroot_seeds', crop: 'beetroots' },
+    { soilAt: corner.offset(-2, 0, -3), item: 'beetroot_seeds', crop: 'beetroots' }
   ].map(plot => ({ ...plot, pos: plot.soilAt.offset(0, 1, 0) }))
-  const [mature, immature, occupied, creative, matureCarrot, immatureCarrot, potato, creativeCarrot] = plots
+  const [mature, immature, occupied, creative, matureCarrot, immatureCarrot, potato, creativeCarrot,
+    immatureBeet, creativeBeet] = plots
+  // A buried pre-grown crop supplied by flat terrain avoids adding a
+  // beetroot bonemeal or admin block-setting path to the server.
+  const matureBeet = { pos: new Vec3(Math.floor(x), 2, 5), soilAt: new Vec3(Math.floor(x), 1, 5) }
   const Item = prismarineItem(actor.bot.registry)
   const participants = [actor, viewer]
   const has = (pos, name) => participants.every(state => state.bot.blockAt(pos)?.name === name)
@@ -206,8 +213,8 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
     hand, location: support, direction, cursorX: 0.5, cursorY, cursorZ: 0.5,
     insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
   })
-  const dig = (location, status = 0, sequence = ++actor.sequence) => actor.bot._client.write('block_dig', {
-    status, location, face: 2, sequence
+  const dig = (location, status = 0, sequence = ++actor.sequence, face = 2) => actor.bot._client.write('block_dig', {
+    status, location, face, sequence
   })
   for (const { soilAt, item, crop, pos } of plots) {
     provision('farmland', 0)
@@ -219,17 +226,22 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
   }
   provision('bone_meal', 2)
   for (const plot of [mature, creative, matureCarrot, creativeCarrot]) {
-    for (let count = 0; count < 4 && !ageIs(plot.pos, 7); count++) {
+    const maxAge = 7
+    for (let count = 0; count < 4 && !ageIs(plot.pos, maxAge); count++) {
       const previous = age(actor, plot.pos)
       use(plot.pos, 0.5)
       await wait(() => age(actor, plot.pos) > previous && age(actor, plot.pos) === age(viewer, plot.pos),
         'bone meal did not finish setup')
     }
-    assert.ok(ageIs(plot.pos, 7), 'fixture crop never matured')
+    assert.ok(ageIs(plot.pos, maxAge), 'fixture crop never matured')
   }
   for (const slot of [0, 1, 2]) provision(null, slot)
   select(7)
-  for (const plot of [creative, creativeCarrot]) {
+  const cover = matureBeet.pos.offset(0, 1, 0)
+  assert.ok(has(matureBeet.soilAt, 'farmland') && has(matureBeet.pos, 'beetroots') && ageIs(matureBeet.pos, 3))
+  dig(cover)
+  await wait(() => has(cover, 'air'), 'could not expose fixture mature beetroot')
+  for (const plot of [creative, creativeCarrot, creativeBeet]) {
     dig(plot.pos)
     await wait(() => has(plot.pos, 'air'), 'ordinary Creative breaking stopped working')
     await sendFence()
@@ -256,6 +268,68 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
     actor.bot.chat('/gamemode survival')
     await wait(() => actor.bot.game.gameMode === 'survival', 'could not return to Survival')
     await sendFence()
+  }
+
+  const checkHarvest = async (plot, harvest, expectedHarvest, minSeeds, maxSeeds, face = 2) => {
+    const seed = harvest + '_seeds'
+    const expectedTypes = expectedHarvest + 1
+    const produceBefore = inventory(harvest)
+    const seedsBefore = inventory(seed)
+    // Restore the empty selected hand after inventory pickup.
+    select(7)
+    dig(plot.pos, 0, ++actor.sequence, face)
+    await wait(() => has(plot.pos, 'air') && participants.every(state => {
+      const stacks = items(state, plot.pos)
+      return stacks.length === expectedTypes && stacks.every(Boolean)
+    }), 'harvest did not replicate terrain removal and exact item entities')
+    assert.ok(has(plot.soilAt, 'farmland'), 'harvest affected its support block')
+    const mine = items(actor, plot.pos)
+    assert.deepEqual(items(viewer, plot.pos), mine, 'observer received different harvest stacks')
+    assert.ok(mine.every(([name]) => name === harvest || name === seed), 'unexpected harvest item')
+    const count = name => mine.reduce((sum, [type, value]) => type === name ? sum + value : sum, 0)
+    const produce = count(harvest)
+    const seeds = count(seed)
+    assert.equal(produce, expectedHarvest)
+    assert.ok(seeds >= minSeeds && seeds <= maxSeeds, `seed count out of range: ${seeds}`)
+
+    const ids = at(actor, plot.pos).map(p => p.entityId)
+    assert.deepEqual(at(viewer, plot.pos).map(p => p.entityId), ids, 'observer used different item identities')
+    dig(plot.pos, 0, ++actor.sequence, face)
+    dig(plot.pos, 2, ++actor.sequence, face)
+    await sendFence()
+    assert.ok(participants.every(state => at(state, plot.pos).length === ids.length),
+      'replayed breaking created duplicate harvest items')
+    assert.equal(inventory(harvest), produceBefore, 'produce appeared in inventory before pickup')
+    assert.equal(inventory(seed), seedsBefore, 'seeds appeared in inventory before pickup')
+    positionPacket(actor, [plot.pos.x + 0.5, plot.pos.y, plot.pos.z + 0.5], true)
+    await wait(() => inventory(harvest) === produceBefore + produce && inventory(seed) === seedsBefore + seeds &&
+      participants.every(state => ids.every(id => seen.get(state).removed.includes(id))),
+    'pickup did not issue exact stacks and remove both clients’ ground entities')
+    positionPacket(actor, anchor, true)
+    await sendFence()
+    return seeds
+  }
+  if (beetEnabled) {
+    const matureSeeds = await checkHarvest(matureBeet, 'beetroot', 1, 1, 4, 1)
+    const beet = actor.bot.inventory.items().find(item => item.name === 'beetroot')
+    assert.ok(beet && beet.slot >= 36 && beet.slot < 45)
+    select(beet.slot - 36)
+    dig(immatureBeet.pos, 0, ++actor.sequence, 3)
+    await sendFence()
+    assert.ok(has(immatureBeet.pos, 'beetroots') && ageIs(immatureBeet.pos, 0) &&
+      participants.every(state => at(state, immatureBeet.pos).length === 0))
+    await checkHarvest(immatureBeet, 'beetroot', 0, 1, 1, 3)
+    assert.equal(inventory('beetroot'), 1)
+    assert.equal(inventory('beetroot_seeds'), matureSeeds + 1)
+    console.log(`PASS ${actor.version}: mature beetroot + ${matureSeeds} seeds; immature one seed; exact staged entities and pickup, held-item rejection.`)
+  } else {
+    dig(matureBeet.pos, 0, ++actor.sequence, 1)
+    dig(immatureBeet.pos, 0, ++actor.sequence, 3)
+    await sendFence()
+    assert.ok(has(matureBeet.pos, 'beetroots') && ageIs(matureBeet.pos, 3) &&
+      has(immatureBeet.pos, 'beetroots') && ageIs(immatureBeet.pos, 0), 'beetroot harvest was not opt-in')
+    assert.ok(participants.every(state =>
+      at(state, matureBeet.pos).length === 0 && at(state, immatureBeet.pos).length === 0))
   }
 
   if (carrotEnabled) {
@@ -360,44 +434,7 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
     return
   }
 
-  const checkHarvest = async (plot, expectedTypes, expectedWheat, minSeeds, maxSeeds) => {
-    const wheatBefore = inventory('wheat')
-    const seedsBefore = inventory('wheat_seeds')
-    // Restore the empty selected hand after inventory pickup.
-    select(7)
-    dig(plot.pos)
-    await wait(() => has(plot.pos, 'air') && participants.every(state => {
-      const stacks = items(state, plot.pos)
-      return stacks.length === expectedTypes && stacks.every(Boolean)
-    }), 'harvest did not replicate terrain removal and exact item entities')
-    assert.ok(has(plot.soilAt, 'farmland'), 'harvest affected its support block')
-    const mine = items(actor, plot.pos)
-    assert.deepEqual(items(viewer, plot.pos), mine, 'observer received different harvest stacks')
-    assert.ok(mine.every(([name]) => name === 'wheat' || name === 'wheat_seeds'), 'unexpected harvest item')
-    const count = name => mine.reduce((sum, [type, value]) => type === name ? sum + value : sum, 0)
-    const wheat = count('wheat')
-    const seeds = count('wheat_seeds')
-    assert.equal(wheat, expectedWheat)
-    assert.ok(seeds >= minSeeds && seeds <= maxSeeds, `seed count out of range: ${seeds}`)
-
-    const ids = at(actor, plot.pos).map(p => p.entityId)
-    assert.deepEqual(at(viewer, plot.pos).map(p => p.entityId), ids, 'observer used different item identities')
-    dig(plot.pos)
-    dig(plot.pos, 2)
-    await sendFence()
-    assert.ok(participants.every(state => at(state, plot.pos).length === ids.length),
-      'replayed breaking created duplicate harvest items')
-    assert.equal(inventory('wheat'), wheatBefore, 'wheat appeared in inventory before pickup')
-    assert.equal(inventory('wheat_seeds'), seedsBefore, 'seeds appeared in inventory before pickup')
-    positionPacket(actor, [plot.pos.x + 0.5, plot.pos.y, plot.pos.z + 0.5], true)
-    await wait(() => inventory('wheat') === wheatBefore + wheat && inventory('wheat_seeds') === seedsBefore + seeds &&
-      participants.every(state => ids.every(id => seen.get(state).removed.includes(id))),
-    'pickup did not issue exact stacks and remove both clients’ ground entities')
-    positionPacket(actor, anchor, true)
-    await sendFence()
-    return seeds
-  }
-  const matureSeeds = await checkHarvest(mature, 2, 1, 1, 4)
+  const matureSeeds = await checkHarvest(mature, 'wheat', 1, 1, 4)
   const wheatHand = actor.bot.inventory.items().find(item => item.name === 'wheat')
   assert.ok(wheatHand && wheatHand.slot >= 36 && wheatHand.slot < 45,
     'picked-up wheat was not selectable in the hotbar')
@@ -407,7 +444,7 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
   assert.ok(has(immature.pos, 'wheat') && ageIs(immature.pos, 0) &&
     participants.every(state => at(state, immature.pos).length === 0),
   'the empty-main-hand harvest path accepted a held item')
-  const immatureSeeds = await checkHarvest(immature, 1, 0, 1, 1)
+  const immatureSeeds = await checkHarvest(immature, 'wheat', 0, 1, 1)
   assert.equal(inventory('wheat'), 1)
   assert.equal(inventory('wheat_seeds'), matureSeeds + immatureSeeds)
   assert.ok(has(occupied.pos, occupied.crop))
@@ -442,14 +479,14 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
 }
 
 try {
-  for (const [label, wheat, carrot, carrotPlanting] of [
-    ['default-off', false, false, false], ['wheat-only', true, false, false],
-    ['carrot-harvest-only', false, true, false], ['carrot-planting-only', false, false, true],
-    ['all-enabled', true, true, true]
+  for (const [label, wheat, carrot, carrotPlanting, beet] of [
+    ['default-off', false, false, false, false], ['wheat-only', true, false, false, false],
+    ['carrot-harvest-only', false, true, false, false], ['carrot-planting-only', false, false, true, false],
+    ['beetroot-only', false, false, false, true], ['all-enabled', true, true, true, true]
   ]) {
-    const server = await launch(label, wheat, carrot, carrotPlanting)
+    const server = await launch(label, wheat, carrot, carrotPlanting, beet)
     await Promise.all(versions.map((_, i) => check(server,
-      enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), wheat, carrot, carrotPlanting)))
+      enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), wheat, carrot, carrotPlanting, beet)))
     await stop(server, true)
   }
 } catch (error) {

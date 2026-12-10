@@ -6,6 +6,7 @@
 //! corners, double chests, redstone), the exact survival rules of every block (they need collision
 //! shapes), block interactions (doors opening, containers), sounds.
 
+pub(super) mod beetroot_harvest;
 pub(super) mod carrot_harvest;
 pub(super) mod chest_pair;
 pub(super) mod comparator_state;

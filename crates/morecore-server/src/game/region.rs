@@ -692,7 +692,7 @@ impl Region {
                 action: Action::StartDestroyBlock,
                 pos,
                 ..
-            }) if (config.experimental_wheat_harvest || config.experimental_carrot_harvest)
+            }) if super::interact::ManualHarvest::any_enabled(config)
                 && p.game_mode == GameMode::Survival
                 && p.inventory.main_hand().is_none() =>
             {
