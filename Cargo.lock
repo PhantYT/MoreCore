@@ -774,6 +774,7 @@ dependencies = [
  "bytes",
  "crossbeam-channel",
  "hmac",
+ "libdeflater",
  "md-5",
  "morecore-data",
  "morecore-nbt",

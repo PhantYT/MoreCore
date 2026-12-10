@@ -1,0 +1,487 @@
+//! Blocking disk primitives for an explicitly opened world directory (M2).
+//!
+//! This is an opt-in storage boundary, not the live world's loader. The caller must put this
+//! object on an I/O worker and serialize access to one world; another process (including a
+//! running vanilla server) must not be writing this world at the same time. Missing records
+//! return `None`; corrupt or unsupported records are errors and are never treated as new terrain.
+
+use std::{
+    fs::{self, File},
+    io::{self, Read},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use libdeflater::{CompressionLvl, Compressor, DecompressionError, Decompressor};
+use morecore_types::ChunkPos;
+use morecore_world::{
+    Chunk,
+    anvil::{ChunkPayload, Compression, MAX_INLINE_BYTES, RegionFile, RegionPos},
+    chunk_nbt::{ChunkNbt, ChunkNbtError},
+};
+use sha2::{Digest, Sha256};
+
+use super::{
+    level_data::{LevelData, LevelDataError},
+    playerdata::{Error as PlayerDataError, PlayerData},
+};
+
+const MAX_COMPRESSED: usize = 8 * 1024 * 1024;
+const MAX_INFLATED: usize = 32 * 1024 * 1024;
+
+#[derive(Debug, thiserror::Error)]
+pub enum WorldDiskError {
+    #[error("world storage I/O: {0}")]
+    Io(#[from] io::Error),
+    #[error("level data: {0}")]
+    Level(#[from] LevelDataError),
+    #[error("player data: {0}")]
+    Player(#[from] PlayerDataError),
+    #[error("chunk data: {0}")]
+    Chunk(#[from] ChunkNbtError),
+    #[error("unsupported Anvil compression {0:?}")]
+    UnsupportedCompression(Compression),
+    #[error("corrupt {0:?} chunk stream")]
+    CorruptCompression(Compression),
+    #[error("could not compress the chunk")]
+    CompressionFailed,
+    #[error("compressed chunk exceeds {MAX_COMPRESSED} bytes")]
+    CompressedLimit,
+    #[error("inflated chunk exceeds {MAX_INFLATED} bytes")]
+    InflatedLimit,
+    #[error("chunk {0:?} needs an external .mcc sidecar; writing external chunks is not supported")]
+    ExternalWrite(ChunkPos),
+    #[error("chunk {0:?} changed on disk; reload it instead of overwriting")]
+    StaleChunk(ChunkPos),
+}
+
+/// Retains the NBT document and the revision from which edits were made. Generated chunks have no
+/// revision and can only be saved into an empty slot.
+#[derive(Clone, Debug)]
+pub struct StoredChunk {
+    document: ChunkNbt,
+    revision: Option<RecordRevision>,
+}
+
+impl StoredChunk {
+    pub fn new(chunk: Chunk) -> Self {
+        Self {
+            document: ChunkNbt::from_chunk(chunk),
+            revision: None,
+        }
+    }
+
+    pub fn chunk(&self) -> &Chunk {
+        self.document.chunk()
+    }
+
+    pub fn chunk_mut(&mut self) -> &mut Chunk {
+        self.document.chunk_mut()
+    }
+
+    /// Discards the preservation template and disk revision. Use this only for read-only
+    /// consumers; callers that want to save changes must keep the `StoredChunk`.
+    pub fn into_chunk(self) -> Chunk {
+        self.document.into_chunk()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RecordRevision {
+    compression: Compression,
+    timestamp: u32,
+    payload_digest: [u8; 32],
+    external: bool,
+}
+
+impl RecordRevision {
+    fn new(compression: Compression, timestamp: u32, payload: &[u8], external: bool) -> Self {
+        Self {
+            compression,
+            timestamp,
+            payload_digest: Sha256::digest(payload).into(),
+            external,
+        }
+    }
+}
+
+/// One world's Overworld region directory plus its level and player metadata. Nether, End,
+/// entities, POI, locking and automatic migration are not wired into this boundary.
+pub struct WorldDisk {
+    root: PathBuf,
+}
+
+impl WorldDisk {
+    /// Creates an empty root directory if needed. Does not read or change existing world files.
+    pub fn open(root: impl AsRef<Path>) -> Result<Self, WorldDiskError> {
+        fs::create_dir_all(root.as_ref())?;
+        Ok(Self {
+            root: root.as_ref().canonicalize()?,
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn load_level(&self) -> Result<Option<LevelData>, WorldDiskError> {
+        match LevelData::read(&self.root.join("level.dat")) {
+            Ok(level) => Ok(Some(level)),
+            Err(LevelDataError::Io(err)) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// Update a retained level document; refuse to overwrite corrupt existing metadata.
+    pub fn save_level(&self, level: &LevelData) -> Result<(), WorldDiskError> {
+        self.load_level()?;
+        level.write_atomic(&self.root.join("level.dat"))?;
+        Ok(())
+    }
+
+    pub fn load_player(&self, uuid: u128) -> Result<Option<PlayerData>, WorldDiskError> {
+        Ok(PlayerData::load(&self.root.join("playerdata"), uuid)?)
+    }
+
+    /// Update an existing retained player document, or save a new one if it did not exist.
+    pub fn save_player(&self, player: &PlayerData) -> Result<(), WorldDiskError> {
+        self.load_player(player.uuid())?;
+        player.save(&self.root.join("playerdata"))?;
+        Ok(())
+    }
+
+    pub fn load_chunk(
+        &mut self,
+        pos: ChunkPos,
+        min_y: i32,
+        height: u32,
+        default_biome: u16,
+    ) -> Result<Option<StoredChunk>, WorldDiskError> {
+        let region_dir = self.root.join("region");
+        let region_pos = RegionPos::from_chunk(pos);
+        let path = region_dir.join(region_pos.file_name());
+        if !region_file_exists(&path)? {
+            return Ok(None);
+        }
+        let mut region = RegionFile::open(path, region_pos)?;
+        let Some(record) = region.read_chunk(pos)? else {
+            return Ok(None);
+        };
+        let (encoded, external) = match record.payload {
+            ChunkPayload::Inline(data) => (data, false),
+            ChunkPayload::External { file_name } => (read_sidecar(&region_dir.join(file_name))?, true),
+        };
+        let revision = RecordRevision::new(record.compression, record.timestamp, &encoded, external);
+        let raw = inflate(record.compression, encoded)?;
+        let document = ChunkNbt::decode(&raw, pos, min_y, height, default_biome)?;
+        Ok(Some(StoredChunk {
+            document,
+            revision: Some(revision),
+        }))
+    }
+
+    pub fn save_chunk(&mut self, stored: &mut StoredChunk) -> Result<(), WorldDiskError> {
+        let pos = stored.chunk().pos();
+        let region_pos = RegionPos::from_chunk(pos);
+        let region_dir = self.root.join("region");
+        let path = region_dir.join(region_pos.file_name());
+        // Encode first, so an invalid new chunk cannot leave an empty .mca behind.
+        if stored.revision.is_some_and(|revision| revision.external) {
+            return Err(WorldDiskError::ExternalWrite(pos));
+        }
+        let encoded = deflate(pos, &stored.document.encode()?)?;
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |time| u32::try_from(time.as_secs()).unwrap_or(u32::MAX));
+        if !region_file_exists(&path)? && stored.revision.is_some() {
+            return Err(WorldDiskError::StaleChunk(pos));
+        }
+        fs::create_dir_all(&region_dir)?;
+        let mut region = RegionFile::open_or_create(path, region_pos)?;
+        let on_disk = match region.read_chunk(pos)? {
+            Some(record) => match record.payload {
+                ChunkPayload::Inline(data) => Some(RecordRevision::new(
+                    record.compression,
+                    record.timestamp,
+                    &data,
+                    false,
+                )),
+                ChunkPayload::External { .. } => return Err(WorldDiskError::ExternalWrite(pos)),
+            },
+            None => None,
+        };
+        if stored.revision != on_disk {
+            return Err(WorldDiskError::StaleChunk(pos));
+        }
+        region.write_chunk(pos, Compression::Zlib, timestamp, &encoded)?;
+        stored.revision = Some(RecordRevision::new(Compression::Zlib, timestamp, &encoded, false));
+        Ok(())
+    }
+}
+
+fn region_file_exists(path: &Path) -> Result<bool, WorldDiskError> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() && meta.len() >= 8192 => Ok(true),
+        Ok(_) => {
+            Err(io::Error::new(io::ErrorKind::InvalidData, "invalid Anvil file or missing header").into())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn read_sidecar(path: &Path) -> Result<Vec<u8>, WorldDiskError> {
+    if !path.symlink_metadata()?.file_type().is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Anvil sidecar is not a regular file").into());
+    }
+    let file = File::open(path)?;
+    if file.metadata()?.len() > MAX_COMPRESSED as u64 {
+        return Err(WorldDiskError::CompressedLimit);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_COMPRESSED as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_COMPRESSED {
+        return Err(WorldDiskError::CompressedLimit);
+    }
+    Ok(bytes)
+}
+
+fn inflate(format: Compression, encoded: Vec<u8>) -> Result<Vec<u8>, WorldDiskError> {
+    if encoded.len() > MAX_COMPRESSED {
+        return Err(WorldDiskError::CompressedLimit);
+    }
+    let decode = match format {
+        Compression::Zlib => Decompressor::zlib_decompress,
+        Compression::Gzip => Decompressor::gzip_decompress,
+        Compression::Uncompressed => return Ok(encoded),
+        other => return Err(WorldDiskError::UnsupportedCompression(other)),
+    };
+    let mut decompressor = Decompressor::new();
+    let mut bytes = vec![0; (encoded.len() * 2).clamp(4096, MAX_INFLATED)];
+    loop {
+        match decode(&mut decompressor, &encoded, &mut bytes) {
+            Ok(size) => {
+                bytes.truncate(size);
+                return Ok(bytes);
+            }
+            Err(DecompressionError::BadData) => return Err(WorldDiskError::CorruptCompression(format)),
+            Err(DecompressionError::InsufficientSpace) if bytes.len() < MAX_INFLATED => {
+                bytes.resize((bytes.len() * 2).min(MAX_INFLATED), 0);
+            }
+            Err(DecompressionError::InsufficientSpace) => return Err(WorldDiskError::InflatedLimit),
+        }
+    }
+}
+
+fn deflate(pos: ChunkPos, raw: &[u8]) -> Result<Vec<u8>, WorldDiskError> {
+    if raw.len() > MAX_INFLATED {
+        return Err(WorldDiskError::InflatedLimit);
+    }
+    let mut compressor = Compressor::new(CompressionLvl::default());
+    let bound = compressor.zlib_compress_bound(raw.len());
+    let mut bytes = vec![0; bound.min(MAX_INLINE_BYTES)];
+    let size = compressor.zlib_compress(raw, &mut bytes).map_err(|_| {
+        if bound > MAX_INLINE_BYTES {
+            WorldDiskError::ExternalWrite(pos)
+        } else {
+            WorldDiskError::CompressionFailed
+        }
+    })?;
+    bytes.truncate(size);
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Seek, SeekFrom, Write};
+
+    use morecore_data::{BlockState, biome_by_name};
+    use morecore_nbt::Compound;
+    use morecore_types::GameMode;
+
+    use super::*;
+    use crate::game::level_data::DATA_VERSION_1_21_11;
+
+    const MIN_Y: i32 = -64;
+    const HEIGHT: u32 = 384;
+    const POS: ChunkPos = ChunkPos { x: -33, z: 7 };
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let path =
+                std::env::temp_dir().join(format!("morecore-worlddisk-{:016x}", rand::random::<u64>()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn open(&self) -> WorldDisk {
+            WorldDisk::open(&self.0).unwrap()
+        }
+
+        fn region(&self, pos: ChunkPos) -> (RegionPos, PathBuf) {
+            let dir = self.0.join("region");
+            fs::create_dir_all(&dir).unwrap();
+            let region = RegionPos::from_chunk(pos);
+            (region, dir.join(region.file_name()))
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn biome() -> u16 {
+        biome_by_name("plains").unwrap()
+    }
+
+    fn stone() -> BlockState {
+        BlockState::default_of("stone").unwrap()
+    }
+
+    fn fresh() -> StoredChunk {
+        StoredChunk::new(Chunk::new(POS, MIN_Y, HEIGHT, biome()))
+    }
+
+    fn load(disk: &mut WorldDisk) -> Result<Option<StoredChunk>, WorldDiskError> {
+        disk.load_chunk(POS, MIN_Y, HEIGHT, biome())
+    }
+
+    #[test]
+    fn reopens_negative_region_and_refuses_to_overwrite_stale_document() {
+        let f = Fixture::new();
+        let mut disk = f.open();
+        assert!(load(&mut disk).unwrap().is_none());
+        let mut fresh = fresh();
+        fresh.chunk_mut().set_block(0, -63, 1, stone());
+        disk.save_chunk(&mut fresh).unwrap();
+        let mut disk = f.open();
+        let mut stale = load(&mut disk).unwrap().unwrap();
+        assert_eq!(stale.chunk().block(0, -63, 1), stone());
+        assert_eq!(stale.chunk().pos(), POS);
+
+        fresh.chunk_mut().set_block(0, -63, 1, BlockState::AIR);
+        disk.save_chunk(&mut fresh).unwrap();
+        assert!(matches!(
+            disk.save_chunk(&mut stale),
+            Err(WorldDiskError::StaleChunk(POS))
+        ));
+        assert_eq!(
+            load(&mut disk).unwrap().unwrap().chunk().block(0, -63, 1),
+            BlockState::AIR
+        );
+    }
+
+    #[test]
+    fn corrupt_and_unsupported_existing_records_are_not_missing() {
+        let f = Fixture::new();
+        let (region, path) = f.region(POS);
+        fs::write(&path, []).unwrap();
+        let mut disk = f.open();
+        assert!(
+            matches!(load(&mut disk), Err(WorldDiskError::Io(e)) if e.kind() == io::ErrorKind::InvalidData)
+        );
+        assert!(
+            matches!(disk.save_chunk(&mut fresh()), Err(WorldDiskError::Io(e)) if e.kind() == io::ErrorKind::InvalidData)
+        );
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+
+        let mut region = RegionFile::open_or_create(&path, region).unwrap();
+        region.write_chunk(POS, Compression::Zlib, 0, &[0, 1, 2]).unwrap();
+        assert!(matches!(
+            load(&mut disk),
+            Err(WorldDiskError::CorruptCompression(Compression::Zlib))
+        ));
+        assert!(matches!(
+            disk.save_chunk(&mut fresh()),
+            Err(WorldDiskError::StaleChunk(POS))
+        ));
+        region.write_chunk(POS, Compression::Lz4, 0, &[0, 1, 2]).unwrap();
+        assert!(matches!(
+            load(&mut disk),
+            Err(WorldDiskError::UnsupportedCompression(Compression::Lz4))
+        ));
+        region
+            .write_chunk(POS, Compression::Uncompressed, 0, &[0, 1, 2])
+            .unwrap();
+        assert!(matches!(load(&mut disk), Err(WorldDiskError::Chunk(_))));
+    }
+
+    #[test]
+    fn reads_external_gzip_sidecar_but_will_not_replace_its_location() {
+        let f = Fixture::new();
+        let (region, path) = f.region(POS);
+        let mut handle = RegionFile::open_or_create(&path, region).unwrap();
+        handle.write_chunk(POS, Compression::Gzip, 123, &[]).unwrap();
+        drop(handle);
+
+        let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::Start(8192 + 4)).unwrap();
+        file.write_all(&[0x80 | Compression::Gzip as u8]).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+
+        let mut disk = f.open();
+        assert!(matches!(load(&mut disk), Err(WorldDiskError::Io(e)) if e.kind() == io::ErrorKind::NotFound));
+        let raw = fresh().document.encode().unwrap();
+        let mut compressor = Compressor::new(CompressionLvl::default());
+        let mut encoded = vec![0; compressor.gzip_compress_bound(raw.len())];
+        let size = compressor.gzip_compress(&raw, &mut encoded).unwrap();
+        let sidecar = path.with_file_name(format!("c.{}.{}.mcc", POS.x, POS.z));
+        fs::write(&sidecar, &encoded[..size]).unwrap();
+        let mut stored = load(&mut disk).unwrap().unwrap();
+        assert_eq!(stored.chunk().pos(), POS);
+        assert!(matches!(
+            disk.save_chunk(&mut stored),
+            Err(WorldDiskError::ExternalWrite(POS))
+        ));
+        assert_eq!(fs::read(sidecar).unwrap(), &encoded[..size]);
+    }
+
+    #[test]
+    fn zlib_expansion_is_bounded() {
+        let raw = vec![0; MAX_INFLATED + 1];
+        let mut compressor = Compressor::new(CompressionLvl::default());
+        let mut encoded = vec![0; compressor.zlib_compress_bound(raw.len())];
+        let size = compressor.zlib_compress(&raw, &mut encoded).unwrap();
+        encoded.truncate(size);
+        assert!(matches!(
+            inflate(Compression::Zlib, encoded),
+            Err(WorldDiskError::InflatedLimit)
+        ));
+    }
+
+    #[test]
+    fn level_and_player_helpers_distinguish_missing_and_corrupt_files() {
+        let f = Fixture::new();
+        let disk = f.open();
+        let uuid = 0x1100_2077_ca5f_4180_bc70_3f1e_7000_0001;
+        assert!(disk.load_level().unwrap().is_none());
+        assert!(disk.load_player(uuid).unwrap().is_none());
+
+        let data = Compound::new()
+            .with("DataVersion", DATA_VERSION_1_21_11)
+            .with("Time", 123i64);
+        let level = LevelData::from_root(String::new(), Compound::new().with("Data", data)).unwrap();
+        let player = PlayerData::new(
+            uuid,
+            [1.0, 64.0, -2.0],
+            [1.0, -2.0],
+            GameMode::Creative,
+            "minecraft:overworld",
+        );
+        disk.save_level(&level).unwrap();
+        disk.save_player(&player).unwrap();
+        assert_eq!(disk.load_level().unwrap().unwrap(), level);
+        assert_eq!(disk.load_player(uuid).unwrap().unwrap().position, player.position);
+        fs::write(disk.root().join("level.dat"), b"bad data").unwrap();
+        assert!(matches!(
+            disk.save_level(&level),
+            Err(WorldDiskError::Level(LevelDataError::InvalidGzip))
+        ));
+        assert_eq!(fs::read(disk.root().join("level.dat")).unwrap(), b"bad data");
+    }
+}

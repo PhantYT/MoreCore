@@ -7,13 +7,17 @@ pub mod commands;
 mod interact;
 pub mod inventory;
 mod join;
+pub mod level_data;
 pub mod ops;
 pub mod player;
+pub mod playerdata;
 mod region;
 mod regions;
+pub mod storage_io;
 mod tracker;
 pub mod view;
 pub mod world;
+pub mod world_disk;
 
 use std::collections::VecDeque;
 use std::net::IpAddr;

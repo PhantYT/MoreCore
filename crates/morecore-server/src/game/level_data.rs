@@ -1,0 +1,477 @@
+//! Bounded gzip/NBT codec for Java Edition's `level.dat`.
+//!
+//! The named root and unrelated tags are kept, including world generation settings,
+//! datapack configuration and version metadata. This is not a data fixer or a
+//! world generator: neither opening nor writing a snapshot upgrades its version.
+
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::Path,
+};
+
+use libdeflater::{CompressionLvl, Compressor, DecompressionError, Decompressor};
+use morecore_nbt::{Compound, List, NbtError, ReadLimits, Tag, read_named, write_named};
+use morecore_types::{BlockPos, GameMode, Identifier, ProtocolVersion};
+
+/// Vanilla 1.21.11's world version (from its bundled version.json).
+pub const DATA_VERSION_1_21_11: i32 = ProtocolVersion::V1_21_11.data_version();
+/// Vanilla 1.21.4's world version; its level spawn still uses separate coordinates.
+pub const DATA_VERSION_1_21_4: i32 = ProtocolVersion::V1_21_4.data_version();
+/// Vanilla 1.16.5's world version; its level spawn uses separate coordinates.
+pub const DATA_VERSION_1_16_5: i32 = ProtocolVersion::V1_16_5.data_version();
+
+const MAX_COMPRESSED: usize = 8 * 1024 * 1024;
+const MAX_NBT: usize = 32 * 1024 * 1024;
+
+#[derive(Debug, thiserror::Error)]
+pub enum LevelDataError {
+    #[error("level.dat contains no Data compound")]
+    MissingData,
+    #[error("invalid level.dat gzip stream")]
+    InvalidGzip,
+    #[error("could not compress level.dat")]
+    Compression,
+    #[error("compressed level.dat exceeds {MAX_COMPRESSED} bytes")]
+    CompressedLimit,
+    #[error("uncompressed level.dat exceeds {MAX_NBT} bytes")]
+    DecompressedLimit,
+    #[error("unexpected bytes after the level.dat NBT root")]
+    TrailingNbt,
+    #[error("invalid level.dat field {0}")]
+    Field(&'static str),
+    #[error("cannot write spawn in an unrecognized level.dat format: DataVersion {0:?}")]
+    UnsupportedSpawnVersion(Option<i32>),
+    #[error("legacy level.dat cannot store the spawn dimension or pitch")]
+    UnrepresentableLegacySpawn,
+    #[error("invalid level.dat NBT: {0}")]
+    Nbt(#[from] NbtError),
+    #[error("level.dat I/O: {0}")]
+    Io(#[from] io::Error),
+}
+
+/// World spawn in the 1.21.11 representation. Legacy yaw maps from SpawnAngle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LevelSpawn {
+    pub dimension: Identifier,
+    pub position: BlockPos,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+/// Lossless for known and unknown tags which can be represented by the NBT library.
+/// The writer uses standard gzip with one member; it does not preserve compression bytes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LevelData {
+    name: String,
+    root: Compound,
+}
+
+impl LevelData {
+    pub fn from_root(name: String, root: Compound) -> Result<Self, LevelDataError> {
+        root.get_compound("Data").ok_or(LevelDataError::MissingData)?;
+        Ok(Self { name, root })
+    }
+
+    /// Reads the exact file path. No directory lookup, upgrade or fallback to level.dat_old.
+    pub fn read(path: &Path) -> Result<Self, LevelDataError> {
+        let file = File::open(path)?;
+        if file.metadata()?.len() > MAX_COMPRESSED as u64 {
+            return Err(LevelDataError::CompressedLimit);
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_COMPRESSED as u64 + 1).read_to_end(&mut bytes)?;
+        Self::decode_gzip(&bytes)
+    }
+
+    pub fn decode_gzip(bytes: &[u8]) -> Result<Self, LevelDataError> {
+        if bytes.len() > MAX_COMPRESSED {
+            return Err(LevelDataError::CompressedLimit);
+        }
+        let mut inflater = Decompressor::new();
+        let mut decoded = vec![0; (bytes.len() * 2).clamp(4096, MAX_NBT)];
+        let size = loop {
+            match inflater.gzip_decompress(bytes, &mut decoded) {
+                Ok(size) => break size,
+                Err(DecompressionError::BadData) => return Err(LevelDataError::InvalidGzip),
+                Err(DecompressionError::InsufficientSpace) if decoded.len() < MAX_NBT => {
+                    decoded.resize((decoded.len() * 2).min(MAX_NBT), 0);
+                }
+                Err(DecompressionError::InsufficientSpace) => return Err(LevelDataError::DecompressedLimit),
+            }
+        };
+        let mut nbt = &decoded[..size];
+        let (name, root) = read_named(
+            &mut nbt,
+            ReadLimits {
+                max_depth: 512,
+                max_bytes: MAX_NBT,
+            },
+        )?;
+        if !nbt.is_empty() {
+            return Err(LevelDataError::TrailingNbt);
+        }
+        Self::from_root(name, root)
+    }
+
+    pub fn encode_gzip(&self) -> Result<Vec<u8>, LevelDataError> {
+        let mut nbt = Vec::new();
+        write_named(&mut nbt, &self.name, &self.root)?;
+        if nbt.len() > MAX_NBT {
+            return Err(LevelDataError::DecompressedLimit);
+        }
+
+        let mut deflater = Compressor::new(CompressionLvl::default());
+        let bound = deflater.gzip_compress_bound(nbt.len());
+        let mut bytes = vec![0; bound.min(MAX_COMPRESSED)];
+        let size = deflater.gzip_compress(&nbt, &mut bytes).map_err(|_| {
+            if bound > MAX_COMPRESSED {
+                LevelDataError::CompressedLimit
+            } else {
+                LevelDataError::Compression
+            }
+        })?;
+        bytes.truncate(size);
+        Ok(bytes)
+    }
+
+    /// Replace the file only after the new gzip stream has been fully written and synced.
+    /// Must be called from a storage worker, not a game tick.
+    pub fn write_atomic(&self, path: &Path) -> Result<(), LevelDataError> {
+        let bytes = self.encode_gzip()?;
+        let temp = path.with_extension(format!("morecore-{:016x}.tmp", rand::random::<u64>()));
+        let mut options = OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut writer = options.open(&temp)?;
+        let result = (|| {
+            writer.write_all(&bytes)?;
+            writer.sync_all()
+        })();
+        drop(writer);
+        if let Err(error) = result.and_then(|()| fs::rename(&temp, path)) {
+            let _ = fs::remove_file(&temp);
+            return Err(error.into());
+        }
+        #[cfg(unix)]
+        if let Some(parent) = path.parent() {
+            // The replacement is already committed, so a failed directory sync is a durability
+            // warning: returning a hard error would falsely indicate no replacement occurred.
+            let dir = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            if let Err(error) = File::open(dir).and_then(|d| d.sync_all()) {
+                tracing::warn!(%error, "cannot sync level.dat directory");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn root_name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn root(&self) -> &Compound {
+        &self.root
+    }
+
+    pub fn data(&self) -> &Compound {
+        self.root
+            .get_compound("Data")
+            .expect("checked on construction, root not publicly mutable")
+    }
+
+    fn data_mut(&mut self) -> &mut Compound {
+        match self.root.get_mut("Data") {
+            Some(Tag::Compound(data)) => data,
+            _ => unreachable!("checked on construction, root not publicly mutable"),
+        }
+    }
+
+    pub fn data_version(&self) -> Option<i32> {
+        int(self.data(), "DataVersion")
+    }
+
+    pub fn time(&self) -> Option<i64> {
+        integer(self.data(), "Time")
+    }
+
+    /// Vanilla uses Time as the fallback when the separate day clock is absent.
+    pub fn day_time(&self) -> Option<i64> {
+        integer(self.data(), "DayTime").or_else(|| self.time())
+    }
+
+    pub fn game_mode(&self) -> Option<GameMode> {
+        GameMode::from_id(int(self.data(), "GameType")?)
+    }
+
+    pub fn level_name(&self) -> Option<&str> {
+        self.data().get_str("LevelName")
+    }
+
+    pub fn set_time(&mut self, time: i64, day_time: i64) {
+        let data = self.data_mut();
+        data.insert("Time", time);
+        data.insert("DayTime", day_time);
+    }
+
+    pub fn set_game_mode(&mut self, mode: GameMode) {
+        self.data_mut().insert("GameType", i32::from(mode.id()));
+    }
+
+    pub fn set_level_name(&mut self, name: String) {
+        self.data_mut().insert("LevelName", name);
+    }
+
+    /// Decode both the modern spawn compound and the prior Java Edition fields.
+    pub fn spawn(&self) -> Option<LevelSpawn> {
+        let data = self.data();
+        if let Some(spawn) = data.get("spawn") {
+            let spawn = spawn.as_compound()?;
+            let dim = Identifier::parse(spawn.get_str("dimension")?).ok()?;
+            let coords = match spawn.get("pos")? {
+                Tag::IntArray(coords) | Tag::List(List::Int(coords)) => coords,
+                _ => return None,
+            };
+            let &[x, y, z] = coords.as_slice() else {
+                return None;
+            };
+            LevelSpawn {
+                position: BlockPos::new(x, y, z),
+                dimension: dim,
+                yaw: angle(spawn, "yaw")?,
+                pitch: angle(spawn, "pitch")?,
+            }
+            .validated()
+        } else {
+            LevelSpawn {
+                position: BlockPos::new(int(data, "SpawnX")?, int(data, "SpawnY")?, int(data, "SpawnZ")?),
+                dimension: Identifier::vanilla("overworld"),
+                yaw: angle(data, "SpawnAngle").unwrap_or(0.0),
+                pitch: 0.0,
+            }
+            .validated()
+        }
+    }
+
+    /// Replace only spawn fields; keep other data and the source version.
+    /// Old versions cannot represent dimension-specific or pitched world spawn.
+    pub fn set_spawn(&mut self, spawn: LevelSpawn) -> Result<(), LevelDataError> {
+        let spawn = spawn
+            .validated()
+            .ok_or(LevelDataError::Field("spawn angle or dimension"))?;
+        let BlockPos { x, y, z } = spawn.position;
+        match self.data_version() {
+            Some(DATA_VERSION_1_21_11) => {
+                let data = self.data_mut();
+                let mut stored = data.get_compound("spawn").cloned().unwrap_or_default();
+                stored.insert("dimension", spawn.dimension.as_str());
+                stored.insert("pos", Tag::IntArray(vec![x, y, z]));
+                stored.insert("yaw", spawn.yaw);
+                stored.insert("pitch", spawn.pitch);
+                data.insert("spawn", stored);
+                Ok(())
+            }
+            Some(DATA_VERSION_1_21_4 | DATA_VERSION_1_16_5) => {
+                if spawn.dimension.as_str() != "minecraft:overworld" || spawn.pitch != 0.0 {
+                    return Err(LevelDataError::UnrepresentableLegacySpawn);
+                }
+                let data = self.data_mut();
+                data.insert("SpawnX", x);
+                data.insert("SpawnY", y);
+                data.insert("SpawnZ", z);
+                data.insert("SpawnAngle", spawn.yaw);
+                Ok(())
+            }
+            version => Err(LevelDataError::UnsupportedSpawnVersion(version)),
+        }
+    }
+}
+
+impl LevelSpawn {
+    fn validated(self) -> Option<Self> {
+        (!self.dimension.path().is_empty()
+            && (-180.0..=180.0).contains(&self.yaw)
+            && (-90.0..=90.0).contains(&self.pitch))
+        .then_some(self)
+    }
+}
+
+fn integer(data: &Compound, name: &str) -> Option<i64> {
+    Some(match data.get(name)? {
+        Tag::Byte(n) => i64::from(*n),
+        Tag::Short(n) => i64::from(*n),
+        Tag::Int(n) => i64::from(*n),
+        Tag::Long(n) => *n,
+        _ => return None,
+    })
+}
+
+fn int(data: &Compound, name: &str) -> Option<i32> {
+    integer(data, name)?.try_into().ok()
+}
+
+fn angle(data: &Compound, name: &str) -> Option<f32> {
+    let n = data.get(name)?.as_f64()? as f32;
+    n.is_finite().then_some(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn modern() -> LevelData {
+        let spawn = Compound::new()
+            .with("dimension", "minecraft:the_nether")
+            .with("pos", Tag::List(List::Int(vec![-20, 64, -137])))
+            .with("yaw", 45.0f32)
+            .with("pitch", -15.0f32)
+            .with("CustomSpawn", 91i32);
+        let data = Compound::new()
+            .with(
+                "Version",
+                Compound::new()
+                    .with("Id", DATA_VERSION_1_21_11)
+                    .with("Name", "1.21.11"),
+            )
+            .with("DataVersion", DATA_VERSION_1_21_11)
+            .with("WorldGenSettings", Compound::new().with("seed", 758_129i64))
+            .with("LevelName", "Мир 🌍")
+            .with("Time", 456i64)
+            .with("GameType", 0i32)
+            .with("spawn", spawn);
+        LevelData::from_root(
+            String::new(),
+            Compound::new()
+                .with("Data", data)
+                .with("UnknownRoot", Tag::IntArray(vec![3, -17])),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn modern_updates_roundtrip_and_preserve_unrelated_values() {
+        let before = modern();
+        let mut level = LevelData::decode_gzip(&before.encode_gzip().unwrap()).unwrap();
+        assert_eq!(level, before);
+        assert_eq!(level.day_time(), Some(456));
+        assert_eq!(level.level_name(), Some("Мир 🌍"));
+        let mut spawn = level.spawn().unwrap();
+        assert_eq!(spawn.position, BlockPos::new(-20, 64, -137));
+        assert_eq!(spawn.dimension.as_str(), "minecraft:the_nether");
+        spawn.position = BlockPos::new(-8, -14, 123);
+        level.set_spawn(spawn.clone()).unwrap();
+        level.set_time(25_003, 5);
+        level.set_game_mode(GameMode::Creative);
+        let level = LevelData::decode_gzip(&level.encode_gzip().unwrap()).unwrap();
+        assert_eq!(level.time(), Some(25_003));
+        assert_eq!(level.day_time(), Some(5));
+        assert_eq!(level.game_mode(), Some(GameMode::Creative));
+        assert_eq!(level.spawn(), Some(spawn));
+        assert_eq!(level.data_version(), Some(DATA_VERSION_1_21_11));
+        assert_eq!(level.root().get("UnknownRoot"), before.root().get("UnknownRoot"));
+        assert_eq!(level.data().get("Version"), before.data().get("Version"));
+        assert_eq!(
+            level.data().get("WorldGenSettings"),
+            before.data().get("WorldGenSettings")
+        );
+        assert_eq!(
+            level.data().get_compound("spawn").unwrap().get_i64("CustomSpawn"),
+            Some(91)
+        );
+    }
+
+    #[test]
+    fn legacy_stays_legacy_and_reports_unrepresentable_spawn() {
+        let data = Compound::new()
+            .with("DataVersion", DATA_VERSION_1_16_5)
+            .with("SpawnX", 123i32)
+            .with("SpawnY", 69i32)
+            .with("SpawnZ", -475i32);
+        let mut level =
+            LevelData::from_root(String::from("legacy"), Compound::new().with("Data", data)).unwrap();
+        let mut spawn = level.spawn().unwrap();
+        assert_eq!(spawn.yaw, 0.0);
+        spawn.position.x = -73;
+        spawn.yaw = 123.0;
+        level.set_spawn(spawn.clone()).unwrap();
+        assert_eq!(level.spawn(), Some(spawn.clone()));
+        assert!(level.data().get("spawn").is_none());
+        assert_eq!(level.data_version(), Some(DATA_VERSION_1_16_5));
+        spawn.pitch = 2.0;
+        assert!(matches!(
+            level.set_spawn(spawn),
+            Err(LevelDataError::UnrepresentableLegacySpawn)
+        ));
+        assert_eq!(
+            LevelData::decode_gzip(&level.encode_gzip().unwrap())
+                .unwrap()
+                .root_name(),
+            "legacy"
+        );
+    }
+
+    #[test]
+    fn bad_gzip_and_trailing_nbt_are_rejected() {
+        let mut bytes = modern().encode_gzip().unwrap();
+        bytes.truncate(bytes.len() - 3);
+        assert!(matches!(
+            LevelData::decode_gzip(&bytes),
+            Err(LevelDataError::InvalidGzip)
+        ));
+        let mut raw = Vec::new();
+        write_named(&mut raw, "", modern().root()).unwrap();
+        raw.push(42);
+        let mut deflater = Compressor::new(CompressionLvl::default());
+        let mut bytes = vec![0; deflater.gzip_compress_bound(raw.len())];
+        let size = deflater.gzip_compress(&raw, &mut bytes).unwrap();
+        assert!(matches!(
+            LevelData::decode_gzip(&bytes[..size]),
+            Err(LevelDataError::TrailingNbt)
+        ));
+    }
+
+    #[test]
+    fn gzip_expansion_is_bounded() {
+        let raw = vec![0; MAX_NBT + 1];
+        let mut deflater = Compressor::new(CompressionLvl::default());
+        let mut bytes = vec![0; deflater.gzip_compress_bound(raw.len())];
+        let size = deflater.gzip_compress(&raw, &mut bytes).unwrap();
+        assert!(matches!(
+            LevelData::decode_gzip(&bytes[..size]),
+            Err(LevelDataError::DecompressedLimit)
+        ));
+        assert!(matches!(
+            LevelData::decode_gzip(&vec![0; MAX_COMPRESSED + 1]),
+            Err(LevelDataError::CompressedLimit)
+        ));
+    }
+
+    #[test]
+    fn atomic_replace_preserves_previously_saved_file_on_encoding_failure() {
+        let dir = std::env::temp_dir().join(format!("morecore-leveldat-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("level.dat");
+        let mut level = modern();
+        level.write_atomic(&path).unwrap();
+        assert_eq!(LevelData::read(&path).unwrap(), level);
+        level.set_level_name("Second".into());
+        level.write_atomic(&path).unwrap();
+        assert_eq!(LevelData::read(&path).unwrap(), level);
+        let mut too_big = level.clone();
+        too_big.set_level_name("x".repeat(66_000));
+        assert!(matches!(
+            too_big.write_atomic(&path),
+            Err(LevelDataError::Nbt(NbtError::StringTooLong))
+        ));
+        assert_eq!(LevelData::read(&path).unwrap(), level);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

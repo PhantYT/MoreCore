@@ -3,6 +3,7 @@
 //!
 //! All block states and biomes are canonical (1.21.11) ids; [`net`] remaps them for each client.
 
+pub mod anvil;
 pub mod chunk;
 pub mod flat;
 pub mod light;
@@ -11,6 +12,7 @@ pub mod palette;
 pub mod section;
 pub mod state;
 
+pub use chunk::nbt as chunk_nbt;
 pub use chunk::{Chunk, HeightmapKind};
 pub use flat::{FlatGenerator, FlatLayer, FlatSettings};
 pub use light::LightLayer;

@@ -1,0 +1,240 @@
+use super::*;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir();
+        loop {
+            let time = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = root.join(format!("morecore-anvil-{}-{id}-{time}", std::process::id()));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("create test directory: {e}"),
+            }
+        }
+    }
+
+    fn file(&self, pos: RegionPos) -> PathBuf {
+        self.0.join(pos.file_name())
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const A: ChunkPos = ChunkPos::new(-1, -32);
+const B: ChunkPos = ChunkPos::new(-32, -1);
+const REGION: RegionPos = RegionPos::from_chunk(A);
+
+#[test]
+fn negative_coordinates_and_occupied_slots_follow_vanilla() {
+    assert_eq!(REGION, RegionPos { x: -1, z: -1 });
+    assert_eq!(REGION.file_name(), "r.-1.-1.mca");
+    assert_eq!(REGION.slot(A).unwrap(), 31);
+    assert_eq!(REGION.slot(B).unwrap(), 992);
+    assert_eq!(
+        RegionPos::from_chunk(ChunkPos::new(-33, 32)),
+        RegionPos { x: -2, z: 1 }
+    );
+    assert_eq!(
+        REGION.slot(ChunkPos::new(0, -32)).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+}
+
+#[test]
+fn save_reopen_and_reuse_previous_extents_without_touching_neighbors() {
+    let dir = Temp::new();
+    let file = dir.file(REGION);
+    let mut r = RegionFile::open_or_create(&file, REGION).unwrap();
+    assert_eq!(r.read_chunk(A).unwrap(), None);
+    let first = vec![0x11; 5000];
+    r.write_chunk(A, Compression::Zlib, 0x0102_0304, &first).unwrap();
+    r.write_chunk(B, Compression::Uncompressed, 42, b"other").unwrap();
+    let rlen = std::fs::metadata(&file).unwrap().len();
+    // Alternate copy-on-write updates across available and just-freed disk extents.
+    r.write_chunk(A, Compression::Lz4, 17, b"update one").unwrap();
+    r.write_chunk(A, Compression::Gzip, 18, b"update two").unwrap();
+    assert_eq!(std::fs::metadata(&file).unwrap().len(), rlen + SECTOR as u64);
+    drop(r);
+    let mut r = RegionFile::open(file, REGION).unwrap();
+    assert_eq!(
+        r.read_chunk(A).unwrap(),
+        Some(ChunkRecord {
+            compression: Compression::Gzip,
+            timestamp: 18,
+            payload: ChunkPayload::Inline(b"update two".to_vec())
+        })
+    );
+    assert_eq!(
+        r.read_chunk(B).unwrap(),
+        Some(ChunkRecord {
+            compression: Compression::Uncompressed,
+            timestamp: 42,
+            payload: ChunkPayload::Inline(b"other".to_vec())
+        })
+    );
+    assert_eq!(
+        r.write_chunk(A, Compression::Gzip, 19, b"no").unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+}
+
+#[test]
+fn wire_bytes_match_header_and_record_layout() {
+    let dir = Temp::new();
+    let file = dir.file(REGION);
+    let mut r = RegionFile::open_or_create(&file, REGION).unwrap();
+    r.write_chunk(A, Compression::Zlib, 0x0102_0304, b"abc").unwrap();
+    let bytes = std::fs::read(file).unwrap();
+    let entry = REGION.slot(A).unwrap() * 4;
+    assert_eq!(&bytes[entry..entry + 4], &[0, 0, 2, 1]);
+    assert_eq!(&bytes[SECTOR + entry..SECTOR + entry + 4], &[1, 2, 3, 4]);
+    assert_eq!(&bytes[HEADER..HEADER + 8], b"\x00\x00\x00\x04\x02abc");
+    assert_eq!(bytes.len(), HEADER + SECTOR);
+    assert!(bytes[HEADER + 8..].iter().all(|&b| b == 0));
+}
+
+fn fixture(path: &Path, entries: &[(ChunkPos, u32)], record: &[u8]) {
+    let mut bytes = vec![0; HEADER];
+    for &(pos, packed) in entries {
+        let offset = REGION.slot(pos).unwrap() * 4;
+        bytes[offset..offset + 4].copy_from_slice(&packed.to_be_bytes());
+    }
+    bytes.extend_from_slice(record);
+    std::fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn refuses_overlapping_out_of_bounds_and_header_sector_references() {
+    let dir = Temp::new();
+    let file = dir.file(REGION);
+    for locations in [
+        vec![(A, 0x201), (B, 0x201)],
+        vec![(A, 0x101)],
+        vec![(A, 0x203)],
+        vec![(A, 0x200)],
+    ] {
+        fixture(&file, &locations, &[0; SECTOR]);
+        let error = RegionFile::open(&file, REGION).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+    std::fs::write(&file, b"not a complete header").unwrap();
+    assert_eq!(
+        RegionFile::open(&file, REGION).err().unwrap().kind(),
+        io::ErrorKind::InvalidData
+    );
+}
+
+#[test]
+fn validates_lengths_and_external_markers_before_reading_payload() {
+    let dir = Temp::new();
+    let file = dir.file(REGION);
+    let location = [(A, 0x201)];
+    for record in [
+        b"\x00\x00\x00".as_slice(),
+        b"\xff\xff\xff\xff\x02",
+        b"\x00\x00\x00\x03\x02X",
+        b"\x00\x00\x00\x01\x05",
+        b"\x00\x00\x00\x02\x82X",
+        b"\x00\x00\x00\x00\x02",
+    ] {
+        fixture(&file, &location, record);
+        let mut r = RegionFile::open(&file, REGION).unwrap();
+        assert_eq!(r.read_chunk(A).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+    // A briefly open vanilla region may have a short final sector, as long as the data exists.
+    fixture(&file, &location, b"\x00\x00\x00\x02\x03X");
+    let mut r = RegionFile::open(&file, REGION).unwrap();
+    assert_eq!(
+        r.read_chunk(A).unwrap().unwrap().payload,
+        ChunkPayload::Inline(b"X".to_vec())
+    );
+    fixture(&file, &location, b"\x00\x00\x00\x01\x82");
+    let mut r = RegionFile::open(&file, REGION).unwrap();
+    assert_eq!(
+        r.read_chunk(A).unwrap().unwrap(),
+        ChunkRecord {
+            compression: Compression::Zlib,
+            timestamp: 0,
+            payload: ChunkPayload::External {
+                file_name: "c.-1.-32.mcc".to_owned()
+            }
+        }
+    );
+}
+
+#[test]
+fn maximum_inline_record_is_bounded_and_larger_one_never_publishes() {
+    let dir = Temp::new();
+    let file = dir.file(REGION);
+    let mut r = RegionFile::open_or_create(&file, REGION).unwrap();
+    let payload = vec![1; MAX_INLINE_BYTES + 1];
+    let oversized = r
+        .write_chunk(A, Compression::Uncompressed, 1, &payload)
+        .unwrap_err();
+    assert_eq!(oversized.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(r.read_chunk(A).unwrap(), None);
+    assert_eq!(std::fs::metadata(&file).unwrap().len(), HEADER as u64);
+    r.write_chunk(A, Compression::Uncompressed, 2, &payload[..MAX_INLINE_BYTES])
+        .unwrap();
+    assert_eq!(
+        r.read_chunk(A).unwrap().unwrap().payload,
+        ChunkPayload::Inline(payload[..MAX_INLINE_BYTES].to_vec())
+    );
+}
+
+/// Optional cross-check against the official RegionFile API. Set MORECORE_VANILLA_CP to a
+/// Mojang-mapped 1.21.11 JAR and runtime dependencies; use MORECORE_JAVA to override the JDK.
+#[test]
+#[ignore = "requires the local Mojang-mapped 1.21.11 classpath"]
+fn vanilla_regionfile_reads_and_writes_our_container() {
+    let dir = Temp::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/RegionFileInterop.java");
+    let cp = std::env::var_os("MORECORE_VANILLA_CP").expect("set MORECORE_VANILLA_CP");
+    let java = std::env::var_os("MORECORE_JAVA").unwrap_or_else(|| "java".into());
+    let run = |operation: &str, file: &Path| {
+        let out = std::process::Command::new(&java)
+            .arg("--class-path")
+            .arg(&cp)
+            .arg(&fixture)
+            .arg(operation)
+            .arg(file)
+            .output()
+            .expect("launch fixture JDK");
+        assert!(
+            out.status.success(),
+            "vanilla {operation} failed:\n{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let path = dir.file(REGION);
+    run("write", &path);
+    // DEFLATE of the same four-byte NBT from a separate zlib implementation.
+    let encoded = b"\x78\x9c\xe3\x62\x60\x60\x00\x00\x00\x2c\x00\x0b";
+    let mut reader = RegionFile::open(&path, REGION).unwrap();
+    let record = reader.read_chunk(A).unwrap().unwrap();
+    assert_eq!(record.compression, Compression::Zlib);
+    assert_eq!(record.payload, ChunkPayload::Inline(encoded.to_vec()));
+    assert_eq!(reader.read_chunk(B).unwrap(), None);
+
+    let other = dir.0.join("rust").join(REGION.file_name());
+    std::fs::create_dir(other.parent().unwrap()).unwrap();
+    let mut writer = RegionFile::open_or_create(&other, REGION).unwrap();
+    writer.write_chunk(A, Compression::Zlib, 0, encoded).unwrap();
+    drop(writer);
+    run("verify", &other);
+}

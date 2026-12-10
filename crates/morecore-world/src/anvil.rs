@@ -1,0 +1,341 @@
+//! Anvil .mca sector container (Java Edition 1.21.11).
+//!
+//! A region covers 32×32 chunk columns. The first sector is the location table, the second is
+//! the timestamp table. A location packs its 24-bit sector index and 8-bit sector count. The
+//! record is a big-endian length (including its 1-byte compression marker), then the payload.
+//! See Mojang's `RegionFile` and `RegionFileVersion`. This module does not interpret chunk NBT.
+
+use std::{
+    fs::{File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::Path,
+};
+
+use morecore_types::ChunkPos;
+
+const WIDTH: i32 = 32;
+const SLOTS: usize = WIDTH as usize * WIDTH as usize;
+const SECTOR: usize = 4096;
+const HEADER: usize = SECTOR * 2;
+const RECORD_HEADER: usize = 5;
+const MAX_OFFSET: u32 = 0xff_ffff;
+const MAX_SECTORS: u32 = u8::MAX as u32;
+const EXTERNAL: u8 = 0x80;
+
+/// The maximum encoded payload length for an inline record. Larger chunks use .mcc sidecars.
+pub const MAX_INLINE_BYTES: usize = MAX_SECTORS as usize * SECTOR - RECORD_HEADER;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RegionPos {
+    pub x: i32,
+    pub z: i32,
+}
+
+impl RegionPos {
+    pub const fn from_chunk(chunk: ChunkPos) -> Self {
+        Self {
+            x: chunk.x.div_euclid(WIDTH),
+            z: chunk.z.div_euclid(WIDTH),
+        }
+    }
+
+    pub fn file_name(self) -> String {
+        format!("r.{}.{}.mca", self.x, self.z)
+    }
+
+    fn slot(self, chunk: ChunkPos) -> io::Result<usize> {
+        if Self::from_chunk(chunk) != self {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "chunk belongs to another region",
+            ));
+        }
+        let x = chunk.x.rem_euclid(WIDTH) as usize;
+        let z = chunk.z.rem_euclid(WIDTH) as usize;
+        Ok(x + z * WIDTH as usize)
+    }
+}
+
+/// Compression identifiers, not compression implementations. `Custom` carries a vendor
+/// compression identifier before the vendor-specific stream.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Compression {
+    Gzip = 1,
+    Zlib = 2,
+    Uncompressed = 3,
+    Lz4 = 4,
+    Custom = 127,
+}
+
+impl Compression {
+    fn from_marker(marker: u8) -> io::Result<Self> {
+        match marker & !EXTERNAL {
+            1 => Ok(Self::Gzip),
+            2 => Ok(Self::Zlib),
+            3 => Ok(Self::Uncompressed),
+            4 => Ok(Self::Lz4),
+            127 => Ok(Self::Custom),
+            _ => Err(invalid("unknown Anvil compression marker")),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ChunkPayload {
+    /// Still encoded according to `ChunkRecord::compression`.
+    Inline(Vec<u8>),
+    /// The encoded stream lives next to the region file; opening it is a separate operation.
+    External { file_name: String },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChunkRecord {
+    pub compression: Compression,
+    /// Unix time in seconds, as represented in the Anvil header.
+    pub timestamp: u32,
+    pub payload: ChunkPayload,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Location {
+    sector: u32,
+    count: u32,
+    timestamp: u32,
+}
+
+impl Location {
+    fn range(self) -> std::ops::Range<u32> {
+        self.sector..self.sector + self.count
+    }
+
+    fn offset(self) -> u64 {
+        u64::from(self.sector) * SECTOR as u64
+    }
+
+    fn packed(self) -> u32 {
+        (self.sector << 8) | self.count
+    }
+}
+
+/// A region file handle for a single owner. Do not write to the same file concurrently from
+/// another process or handle. It covers only the .mca container, not neighboring files.
+pub struct RegionFile {
+    file: File,
+    pos: RegionPos,
+    slots: Box<[Location; SLOTS]>,
+    writable: bool,
+    publication_failed: bool,
+}
+
+impl RegionFile {
+    /// Read an existing region without modifying it.
+    pub fn open(path: impl AsRef<Path>, pos: RegionPos) -> io::Result<Self> {
+        Self::load(File::open(path)?, pos, false)
+    }
+
+    /// Open a writable region or initialize its empty header. The parent directory must exist.
+    pub fn open_or_create(path: impl AsRef<Path>, pos: RegionPos) -> io::Result<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        Self::load(file, pos, true)
+    }
+
+    fn load(mut file: File, pos: RegionPos, writable: bool) -> io::Result<Self> {
+        let mut header = [0; HEADER];
+        let len = file.metadata()?.len();
+        if len == 0 {
+            if writable {
+                file.write_all(&header)?;
+                file.sync_data()?;
+            }
+        } else {
+            if len < HEADER as u64 {
+                return Err(invalid("truncated Anvil header"));
+            }
+            file.read_exact(&mut header)?;
+        }
+        let sectors = len.div_ceil(SECTOR as u64);
+        let mut slots = Box::new([Location::default(); SLOTS]);
+        for (i, location) in slots.iter_mut().enumerate() {
+            let at = i * 4;
+            let packed = u32::from_be_bytes(header[at..at + 4].try_into().expect("fixed location entry"));
+            let timestamp = u32::from_be_bytes(
+                header[SECTOR + at..SECTOR + at + 4]
+                    .try_into()
+                    .expect("fixed timestamp entry"),
+            );
+            if packed == 0 {
+                continue;
+            }
+            let sector = packed >> 8;
+            let count = packed & 0xff;
+            if sector < 2 || count == 0 || u64::from(sector + count) > sectors {
+                return Err(invalid("Anvil location references invalid sectors"));
+            }
+            *location = Location {
+                sector,
+                count,
+                timestamp,
+            };
+        }
+        let ranges = used_ranges(slots.as_ref());
+        if ranges.windows(2).any(|p| p[0].end > p[1].start) {
+            return Err(invalid("overlapping Anvil sector locations"));
+        }
+        Ok(Self {
+            file,
+            pos,
+            slots,
+            writable,
+            publication_failed: false,
+        })
+    }
+
+    /// Read the encoded bytes, or the .mcc sidecar reference for an external chunk. Validates
+    /// the size against both the allocation and the actual file length before allocating memory.
+    pub fn read_chunk(&mut self, pos: ChunkPos) -> io::Result<Option<ChunkRecord>> {
+        self.check_handle()?;
+        let location = self.slots[self.pos.slot(pos)?];
+        if location.count == 0 {
+            return Ok(None);
+        }
+
+        let offset = location.offset();
+        let actual = self.file.metadata()?.len().saturating_sub(offset);
+        if actual < RECORD_HEADER as u64 {
+            return Err(invalid("truncated Anvil chunk record header"));
+        }
+        self.file.seek(SeekFrom::Start(offset))?;
+        let mut header = [0; RECORD_HEADER];
+        self.file.read_exact(&mut header)?;
+        let length = u32::from_be_bytes(header[..4].try_into().expect("fixed record length"));
+        let allocated = u64::from(location.count) * SECTOR as u64;
+        if length == 0 || u64::from(length) + 4 > allocated.min(actual) {
+            return Err(invalid(
+                "Anvil chunk record length exceeds its sector allocation or file",
+            ));
+        }
+        let marker = header[4];
+        let compression = Compression::from_marker(marker)?;
+        let data_len = length as usize - 1;
+        let payload = if marker & EXTERNAL != 0 {
+            if data_len != 0 {
+                return Err(invalid("Anvil external chunk has an unexpected inline payload"));
+            }
+            ChunkPayload::External {
+                file_name: format!("c.{}.{}.mcc", pos.x, pos.z),
+            }
+        } else {
+            let mut data = vec![0; data_len];
+            self.file.read_exact(&mut data)?;
+            ChunkPayload::Inline(data)
+        };
+        Ok(Some(ChunkRecord {
+            compression,
+            timestamp: location.timestamp,
+            payload,
+        }))
+    }
+
+    /// Save a pre-encoded inline payload. Allocate a distinct extent and flush it before making
+    /// the location visible. After publication the previous extent becomes reusable. The file
+    /// is not compacted; interrupted writes can leave free sectors. An I/O error while updating
+    /// the header invalidates this handle; reopen to validate the on-disk header before retrying.
+    pub fn write_chunk(
+        &mut self,
+        pos: ChunkPos,
+        compression: Compression,
+        timestamp: u32,
+        encoded: &[u8],
+    ) -> io::Result<()> {
+        self.check_handle()?;
+        if !self.writable {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Anvil region is read-only",
+            ));
+        }
+        let slot = self.pos.slot(pos)?;
+        if encoded.len() > MAX_INLINE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Anvil payload needs an external .mcc sidecar",
+            ));
+        }
+
+        let bytes = encoded.len() + RECORD_HEADER;
+        let count = bytes.div_ceil(SECTOR) as u32;
+        let sector = allocate(self.slots.as_ref(), count)?;
+        let location = Location {
+            sector,
+            count,
+            timestamp,
+        };
+
+        self.file.seek(SeekFrom::Start(location.offset()))?;
+        self.file.write_all(&((encoded.len() + 1) as u32).to_be_bytes())?;
+        self.file.write_all(&[compression as u8])?;
+        self.file.write_all(encoded)?;
+        let padding = count as usize * SECTOR - bytes;
+        self.file.write_all(&[0; SECTOR][..padding])?;
+        self.file.sync_data()?;
+
+        self.publication_failed = true;
+        self.file.seek(SeekFrom::Start((SECTOR + slot * 4) as u64))?;
+        self.file.write_all(&timestamp.to_be_bytes())?;
+        self.file.seek(SeekFrom::Start((slot * 4) as u64))?;
+        self.file.write_all(&location.packed().to_be_bytes())?;
+        self.file.sync_data()?;
+        self.slots[slot] = location;
+        self.publication_failed = false;
+        Ok(())
+    }
+
+    fn check_handle(&self) -> io::Result<()> {
+        if self.publication_failed {
+            Err(io::Error::other(
+                "Anvil header publication failed; reopen the region",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn used_ranges(slots: &[Location; SLOTS]) -> Vec<std::ops::Range<u32>> {
+    let mut ranges: Vec<_> = slots
+        .iter()
+        .filter(|loc| loc.count > 0)
+        .map(|loc| loc.range())
+        .collect();
+    ranges.sort_unstable_by_key(|r| r.start);
+    ranges
+}
+
+fn allocate(slots: &[Location; SLOTS], count: u32) -> io::Result<u32> {
+    let mut candidate = 2;
+    for range in used_ranges(slots) {
+        if candidate + count <= range.start {
+            break;
+        }
+        candidate = range.end;
+    }
+    if candidate > MAX_OFFSET {
+        return Err(io::Error::other(
+            "Anvil region has exhausted representable sector offsets",
+        ));
+    }
+    Ok(candidate)
+}
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+mod tests;

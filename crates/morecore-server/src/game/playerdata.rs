@@ -1,0 +1,601 @@
+//! Standalone codec for 1.21.11's `playerdata/<uuid>.dat` files.
+//!
+//! The on-disk object is named NBT in a gzip member, not the nameless network NBT form.
+//! File operations are blocking; call them only from an I/O worker, not a game tick.
+
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::Path,
+};
+
+use libdeflater::{CompressionLvl, Compressor, Decompressor};
+use morecore_data::{AIR_ITEM, ITEMS, item_by_name};
+use morecore_nbt::{Compound, List, ReadLimits, Tag, read_named, write_named};
+use morecore_protocol::packets::play::ItemStack;
+use morecore_types::{GameMode, Identifier, ProtocolVersion};
+
+use super::inventory::{Inventory, OFFHAND, SLOTS, window_slot};
+use crate::profile::uuid_string;
+
+const DATA_VERSION: i32 = ProtocolVersion::CANONICAL.data_version();
+const MAX_NBT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_FILE_BYTES: usize = MAX_NBT_BYTES + 1024 * 1024;
+const EQUIPMENT: [(&str, usize); 5] = [
+    ("head", 5),
+    ("chest", 6),
+    ("legs", 7),
+    ("feet", 8),
+    ("offhand", OFFHAND),
+];
+const NBT_LIMITS: ReadLimits = ReadLimits {
+    max_depth: 128,
+    max_bytes: MAX_NBT_BYTES * 4,
+};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("I/O: {0}")]
+    Io(#[from] io::Error),
+    #[error("NBT: {0}")]
+    Nbt(#[from] morecore_nbt::NbtError),
+    #[error("invalid playerdata field: {0}")]
+    Invalid(&'static str),
+    #[error("playerdata uses DataVersion {0}; expected {DATA_VERSION} (1.21.11)")]
+    UnsupportedVersion(i64),
+    #[error("playerdata is too large")]
+    TooLarge,
+    #[error("invalid gzip playerdata")]
+    Gzip,
+    #[error("playerdata UUID does not match the requested player")]
+    WrongPlayer,
+    #[error("inventory has unknown or component-bearing items and cannot be changed safely")]
+    UnsupportedInventory,
+}
+
+/// A named NBT document and the portion of it MoreCore can interpret.
+///
+/// Unknown top-level fields (e.g. advancements-related data, attributes and EnderItems) are
+/// carried through unmodified. Inventory stacks with components cannot be represented faithfully
+/// by the live inventory today: consumers must check `inventory_supported()` before applying an
+/// inventory. Encoding can still update player state while preserving such an untouched inventory.
+#[derive(Clone, Debug)]
+pub struct PlayerData {
+    uuid: u128,
+    pub position: [f64; 3],
+    pub rotation: [f32; 2],
+    pub game_mode: GameMode,
+    pub dimension: String,
+    pub inventory: Inventory,
+    name: String,
+    original: Compound,
+    slots_on_load: [Option<ItemStack>; SLOTS],
+    opaque_inventory: bool,
+}
+
+impl PlayerData {
+    pub fn new(
+        uuid: u128,
+        position: [f64; 3],
+        rotation: [f32; 2],
+        game_mode: GameMode,
+        dimension: impl Into<String>,
+    ) -> Self {
+        Self {
+            uuid,
+            position,
+            rotation,
+            game_mode,
+            dimension: dimension.into(),
+            inventory: Inventory::default(),
+            name: String::new(),
+            original: Compound::new(),
+            slots_on_load: [None; SLOTS],
+            opaque_inventory: false,
+        }
+    }
+
+    pub fn uuid(&self) -> u128 {
+        self.uuid
+    }
+
+    pub fn inventory_supported(&self) -> bool {
+        !self.opaque_inventory
+    }
+
+    /// Decode the uncompressed, named NBT form.
+    pub fn decode(mut bytes: &[u8]) -> Result<Self, Error> {
+        if bytes.len() > MAX_NBT_BYTES {
+            return Err(Error::TooLarge);
+        }
+        let (name, original) = read_named(&mut bytes, NBT_LIMITS)?;
+        if !bytes.is_empty() {
+            return Err(Error::Invalid("trailing bytes after NBT"));
+        }
+        let Some(Tag::Int(data_version)) = original.get("DataVersion") else {
+            return Err(Error::Invalid("DataVersion"));
+        };
+        if *data_version != DATA_VERSION {
+            return Err(Error::UnsupportedVersion(i64::from(*data_version)));
+        }
+        let uuid = match original.get("UUID") {
+            Some(Tag::IntArray(words)) if words.len() == 4 => words
+                .iter()
+                .fold(0u128, |id, &word| (id << 32) | u128::from(word as u32)),
+            _ => return Err(Error::Invalid("UUID")),
+        };
+        let position = match original.get("Pos") {
+            Some(Tag::List(List::Double(pos))) => {
+                pos.as_slice().try_into().map_err(|_| Error::Invalid("Pos"))?
+            }
+            _ => return Err(Error::Invalid("Pos")),
+        };
+        let rotation = match original.get("Rotation") {
+            Some(Tag::List(List::Float(rot))) => rot
+                .as_slice()
+                .try_into()
+                .map_err(|_| Error::Invalid("Rotation"))?,
+            _ => return Err(Error::Invalid("Rotation")),
+        };
+        let game_mode = match original.get("playerGameType") {
+            Some(Tag::Int(id)) => GameMode::from_id(*id).ok_or(Error::Invalid("playerGameType"))?,
+            None => GameMode::Survival,
+            _ => return Err(Error::Invalid("playerGameType")),
+        };
+        let dimension = original
+            .get_str("Dimension")
+            .ok_or(Error::Invalid("Dimension"))?
+            .to_owned();
+        validate(&position, &rotation, &dimension)?;
+        let (inventory, opaque_inventory) = read_inventory(&original)?;
+        let slots_on_load = slots(&inventory);
+        Ok(Self {
+            uuid,
+            position,
+            rotation,
+            game_mode,
+            dimension,
+            inventory,
+            name,
+            original,
+            slots_on_load,
+            opaque_inventory,
+        })
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        validate(&self.position, &self.rotation, &self.dimension)?;
+        let mut root = self.original.clone();
+        let uuid = (0..4)
+            .rev()
+            .map(|word| (self.uuid >> (word * 32)) as i32)
+            .collect();
+        root.insert("DataVersion", DATA_VERSION);
+        root.insert("UUID", Tag::IntArray(uuid));
+        root.insert("Pos", List::Double(self.position.to_vec()));
+        root.insert("Rotation", List::Float(self.rotation.to_vec()));
+        root.insert("playerGameType", i32::from(self.game_mode.id()));
+        root.insert("Dimension", self.dimension.as_str());
+        root.insert("SelectedItemSlot", i32::from(self.inventory.selected()));
+        let current = slots(&self.inventory);
+        if current != self.slots_on_load || self.original.is_empty() {
+            if self.opaque_inventory {
+                return Err(Error::UnsupportedInventory);
+            }
+            write_inventory(&mut root, &self.inventory)?;
+        }
+        let mut out = Vec::new();
+        write_named(&mut out, &self.name, &root)?;
+        if out.len() > MAX_NBT_BYTES {
+            return Err(Error::TooLarge);
+        }
+        Ok(out)
+    }
+
+    pub fn decode_gzip(bytes: &[u8]) -> Result<Self, Error> {
+        if bytes.len() > MAX_FILE_BYTES {
+            return Err(Error::TooLarge);
+        }
+        if bytes.len() < 18 || !bytes.starts_with(&[0x1f, 0x8b, 8]) {
+            return Err(Error::Gzip);
+        }
+        let mut footer = [0; 4];
+        footer.copy_from_slice(&bytes[bytes.len() - 4..]);
+        let size = u32::from_le_bytes(footer) as usize;
+        if size > MAX_NBT_BYTES {
+            return Err(Error::TooLarge);
+        }
+        if size == 0 {
+            return Err(Error::Gzip);
+        }
+        let mut raw = vec![0; size];
+        let written = Decompressor::new()
+            .gzip_decompress(bytes, &mut raw)
+            .map_err(|_| Error::Gzip)?;
+        if written != size {
+            return Err(Error::Gzip);
+        }
+        Self::decode(&raw)
+    }
+
+    pub fn encode_gzip(&self) -> Result<Vec<u8>, Error> {
+        let nbt = self.encode()?;
+        let mut compressor = Compressor::new(CompressionLvl::default());
+        let mut out = vec![0; compressor.gzip_compress_bound(nbt.len())];
+        let written = compressor
+            .gzip_compress(&nbt, &mut out)
+            .map_err(|_| Error::Gzip)?;
+        out.truncate(written);
+        Ok(out)
+    }
+
+    pub fn load(playerdata_dir: &Path, uuid: u128) -> Result<Option<Self>, Error> {
+        let file = match File::open(playerdata_dir.join(format!("{}.dat", uuid_string(uuid)))) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let mut bytes = Vec::new();
+        file.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        let data = Self::decode_gzip(&bytes)?;
+        if data.uuid != uuid {
+            return Err(Error::WrongPlayer);
+        }
+        Ok(Some(data))
+    }
+
+    /// Save using a same-directory replacement. A write failure before rename leaves the old
+    /// file intact. The caller must serialize saves for a single UUID and respect load errors;
+    /// never create a fresh object to overwrite a file that failed to load.
+    pub fn save(&self, playerdata_dir: &Path) -> Result<(), Error> {
+        let bytes = self.encode_gzip()?;
+        fs::create_dir_all(playerdata_dir)?;
+        let name = uuid_string(self.uuid);
+        let path = playerdata_dir.join(format!("{name}.dat"));
+        let temp = playerdata_dir.join(format!(".{name}.{:016x}.tmp", rand::random::<u64>()));
+        let mut options = OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp)?;
+        let result = (|| -> io::Result<()> {
+            let written = file.write_all(&bytes).and_then(|()| file.sync_all());
+            drop(file);
+            written?;
+            fs::rename(&temp, &path)?;
+            #[cfg(unix)]
+            if let Err(error) = File::open(playerdata_dir).and_then(|dir| dir.sync_all()) {
+                tracing::warn!(path = %playerdata_dir.display(), %error, "playerdata moved but directory could not be flushed");
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        result.map_err(Into::into)
+    }
+}
+
+fn validate(position: &[f64; 3], rotation: &[f32; 2], dimension: &str) -> Result<(), Error> {
+    if !position.iter().all(|x| x.is_finite())
+        || position[0].abs() >= 3.0e7
+        || position[1].abs() >= 2.0e7
+        || position[2].abs() >= 3.0e7
+    {
+        return Err(Error::Invalid("Pos"));
+    }
+    if !rotation.iter().all(|x| x.is_finite()) {
+        return Err(Error::Invalid("Rotation"));
+    }
+    if !Identifier::parse(dimension).is_ok_and(|id| id.as_str() == dimension && !id.path().is_empty()) {
+        return Err(Error::Invalid("Dimension"));
+    }
+    Ok(())
+}
+
+fn slots(inv: &Inventory) -> [Option<ItemStack>; SLOTS] {
+    std::array::from_fn(|i| inv.get(i))
+}
+
+fn read_inventory(root: &Compound) -> Result<(Inventory, bool), Error> {
+    let list: &[Compound] = match root.get("Inventory") {
+        Some(Tag::List(List::Compound(items))) => items,
+        Some(Tag::List(l)) if l.is_empty() => &[],
+        None => &[],
+        _ => return Err(Error::Invalid("Inventory")),
+    };
+    let mut inv = Inventory::default();
+    let mut seen = [false; SLOTS];
+    let mut opaque = false;
+    let mut read_slot = |slot: usize, item: &Compound| -> Result<bool, Error> {
+        if std::mem::replace(&mut seen[slot], true) {
+            return Err(Error::Invalid("duplicate inventory slot"));
+        }
+        let stack = read_stack(item);
+        inv.set_known(slot, stack);
+        Ok(stack.is_none())
+    };
+    for entry in list {
+        let Some(Tag::Byte(n)) = entry.get("Slot") else {
+            opaque = true;
+            continue;
+        };
+        let window = match *n {
+            0..=35 => window_slot(*n as usize),
+            // 1.21.5+ can still read equipment in the old numbered slots.
+            100..=103 => Some(8 - (*n as usize - 100)),
+            -106 => Some(OFFHAND),
+            _ => None,
+        };
+        if let Some(window) = window {
+            opaque |= read_slot(window, entry)?;
+        } else {
+            opaque = true;
+        }
+    }
+    if let Some(equipment) = root.get("equipment") {
+        let Some(equipment) = equipment.as_compound() else {
+            return Err(Error::Invalid("equipment"));
+        };
+        for (key, value) in equipment.iter() {
+            if let Some((_, window)) = EQUIPMENT.iter().find(|(slot, _)| *slot == key) {
+                opaque |= read_slot(
+                    *window,
+                    value.as_compound().ok_or(Error::Invalid("equipment slot"))?,
+                )?;
+            } else {
+                opaque = true;
+            }
+        }
+    }
+    if let Some(tag) = root.get("SelectedItemSlot") {
+        match tag {
+            Tag::Int(n) if (0..9).contains(n) => inv.select(*n as u8),
+            _ => return Err(Error::Invalid("SelectedItemSlot")),
+        }
+    }
+    Ok((inv, opaque))
+}
+
+fn read_stack(item: &Compound) -> Option<ItemStack> {
+    if item.iter().any(|(key, value)| match key {
+        "id" | "Slot" | "count" => false,
+        "components" => !value.as_compound().is_some_and(Compound::is_empty),
+        _ => true,
+    }) {
+        return None;
+    }
+    let id = item_by_name(item.get_str("id")?)?;
+    let count = match item.get("count") {
+        Some(Tag::Int(n)) if *n > 0 => *n,
+        None => 1,
+        _ => return None,
+    };
+    (id != AIR_ITEM).then_some(ItemStack::new(id, count))
+}
+
+fn write_inventory(root: &mut Compound, inv: &Inventory) -> Result<(), Error> {
+    // Crafting result and input slots (0–4) are not part of playerdata.
+    if (0..5).any(|window| inv.get(window).is_some()) {
+        return Err(Error::Invalid("crafting slots are not persisted"));
+    }
+    let mut list = Vec::new();
+    for index in 0..36 {
+        let Some(window) = window_slot(index) else {
+            continue;
+        };
+        if let Some(item) = inv.get(window) {
+            let mut item = write_stack(item)?;
+            item.insert("Slot", index as i8);
+            list.push(item);
+        }
+    }
+    root.insert("Inventory", List::Compound(list));
+    let mut equipment = Compound::new();
+    for (name, window) in EQUIPMENT {
+        if let Some(item) = inv.get(window) {
+            equipment.insert(name, write_stack(item)?);
+        }
+    }
+    if equipment.is_empty() {
+        root.remove("equipment");
+    } else {
+        root.insert("equipment", equipment);
+    }
+    Ok(())
+}
+
+fn write_stack(item: ItemStack) -> Result<Compound, Error> {
+    let data = ITEMS
+        .get(usize::from(item.item))
+        .filter(|_| item.item != AIR_ITEM && item.count > 0)
+        .ok_or(Error::Invalid("item stack"))?;
+    Ok(Compound::new()
+        .with("id", format!("minecraft:{}", data.name))
+        .with("count", item.count))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::parse_uuid;
+
+    const PLAYER: u128 = 0x2654_e3c3_150d_3857_a426_0b14_1796_a4e0;
+
+    fn sample() -> PlayerData {
+        PlayerData::new(
+            PLAYER,
+            [1.5, -60.0, -31.25],
+            [30.0, 10.0],
+            GameMode::Creative,
+            "minecraft:overworld",
+        )
+    }
+
+    fn item(name: &str, count: i32) -> ItemStack {
+        ItemStack::new(item_by_name(name).unwrap(), count)
+    }
+
+    fn nbt(player: &PlayerData) -> Compound {
+        read_named(&mut player.encode().unwrap().as_slice(), NBT_LIMITS)
+            .unwrap()
+            .1
+    }
+
+    fn read_nbt(root: &Compound) -> Result<PlayerData, Error> {
+        let mut bytes = Vec::new();
+        write_named(&mut bytes, "", root).unwrap();
+        PlayerData::decode(&bytes)
+    }
+
+    #[test]
+    fn canonical_named_nbt_and_gzip_round_trip() {
+        let mut player = sample();
+        player.inventory.select(8);
+        player.inventory.set_known(44, Some(item("stone", 27)));
+        player.inventory.set_known(9, Some(item("spruce_log", 12)));
+        player.inventory.set_known(5, Some(item("iron_helmet", 1)));
+        player.inventory.set_known(OFFHAND, Some(item("shield", 1)));
+
+        let bytes = player.encode_gzip().unwrap();
+        assert_eq!(&bytes[..3], &[0x1f, 0x8b, 8]);
+        let back = PlayerData::decode_gzip(&bytes).unwrap();
+        assert_eq!(back.uuid(), PLAYER);
+        assert_eq!(back.position, player.position);
+        assert_eq!(back.rotation, player.rotation);
+        assert_eq!(back.game_mode, GameMode::Creative);
+        assert_eq!(back.dimension, "minecraft:overworld");
+        assert_eq!(slots(&back.inventory), slots(&player.inventory));
+        assert_eq!(back.inventory.selected(), 8);
+        assert!(back.inventory_supported());
+
+        let root = nbt(&player);
+        assert_eq!(root.get("DataVersion"), Some(&Tag::Int(4671)));
+        assert_eq!(
+            root.get("UUID"),
+            Some(&Tag::IntArray(vec![643097539, 353187927, -1541010668, 395748576]))
+        );
+        assert_eq!(root.get("SelectedItemSlot"), Some(&Tag::Int(8)));
+        let Some(Tag::List(List::Compound(inventory))) = root.get("Inventory") else {
+            panic!("expected Inventory list");
+        };
+        assert_eq!(inventory.len(), 2);
+        assert_eq!(inventory[0].get("Slot"), Some(&Tag::Byte(8)));
+        assert_eq!(inventory[0].get_str("id"), Some("minecraft:stone"));
+        assert_eq!(inventory[0].get("count"), Some(&Tag::Int(27)));
+        assert_eq!(inventory[1].get("Slot"), Some(&Tag::Byte(9)));
+        let equipment = root.get_compound("equipment").unwrap();
+        assert_eq!(
+            equipment.get_compound("offhand").unwrap().get_str("id"),
+            Some("minecraft:shield")
+        );
+        assert_eq!(
+            equipment.get_compound("head").unwrap().get_str("id"),
+            Some("minecraft:iron_helmet")
+        );
+    }
+
+    #[test]
+    fn keeps_unknown_metadata_and_never_replaces_unmodeled_stacks() {
+        let mut root = nbt(&sample());
+        let inventory_nbt = List::Compound(vec![
+            Compound::new()
+                .with("Slot", 0i8)
+                .with("id", "minecraft:shield")
+                .with("count", 1i32)
+                .with("components", Compound::new().with("minecraft:damage", 37i32)),
+        ]);
+        root.insert("Inventory", inventory_nbt.clone());
+        root.insert(
+            "EnderItems",
+            List::Compound(vec![Compound::new().with("arbitrary", 79i32)]),
+        );
+        root.insert("MoreCoreFixtureExtra", "keep 🪣");
+        let mut player = read_nbt(&root).unwrap();
+        assert!(!player.inventory_supported());
+        player.position[0] = 100.0;
+        player.inventory.select(5);
+        let back = nbt(&player);
+        assert_eq!(back.get("Inventory"), Some(&Tag::List(inventory_nbt)));
+        assert_eq!(back.get("EnderItems"), root.get("EnderItems"));
+        assert_eq!(back.get("MoreCoreFixtureExtra"), root.get("MoreCoreFixtureExtra"));
+        assert_eq!(back.get("SelectedItemSlot"), Some(&Tag::Int(5)));
+        player.inventory.set_known(36, Some(item("stone", 1)));
+        assert!(matches!(player.encode(), Err(Error::UnsupportedInventory)));
+    }
+
+    #[test]
+    fn reads_canonical_files_with_legacy_equipment_slot_numbers() {
+        let mut root = nbt(&sample());
+        root.insert(
+            "Inventory",
+            List::Compound(vec![
+                Compound::new()
+                    .with("Slot", 100i8)
+                    .with("id", "minecraft:iron_boots"),
+                Compound::new()
+                    .with("Slot", 103i8)
+                    .with("id", "minecraft:iron_helmet"),
+                Compound::new()
+                    .with("Slot", -106i8)
+                    .with("id", "minecraft:shield"),
+            ]),
+        );
+        let player = read_nbt(&root).unwrap();
+        assert!(player.inventory_supported());
+        assert_eq!(player.inventory.get(8), Some(item("iron_boots", 1)));
+        assert_eq!(player.inventory.get(5), Some(item("iron_helmet", 1)));
+        assert_eq!(player.inventory.get(OFFHAND), Some(item("shield", 1)));
+    }
+
+    #[test]
+    fn rejects_version_malformed_nbt_gzip_and_oversize_footer() {
+        let mut root = nbt(&sample());
+        root.insert("DataVersion", ProtocolVersion::V1_21_4.data_version());
+        assert!(matches!(read_nbt(&root), Err(Error::UnsupportedVersion(4189))));
+        let mut invalid = sample();
+        invalid.position[2] = f64::NAN;
+        assert!(matches!(invalid.encode(), Err(Error::Invalid("Pos"))));
+        let mut bytes = sample().encode().unwrap();
+        bytes.push(0);
+        assert!(matches!(
+            PlayerData::decode(&bytes),
+            Err(Error::Invalid("trailing bytes after NBT"))
+        ));
+        assert!(matches!(PlayerData::decode_gzip(&[]), Err(Error::Gzip)));
+        let mut bytes = sample().encode_gzip().unwrap();
+        let size_start = bytes.len() - 4;
+        bytes[size_start..].copy_from_slice(&((MAX_NBT_BYTES + 1) as u32).to_le_bytes());
+        assert!(matches!(PlayerData::decode_gzip(&bytes), Err(Error::TooLarge)));
+    }
+
+    #[test]
+    fn atomically_persists_by_uuid_and_rejects_mismatched_files() {
+        let dir = std::env::temp_dir().join(format!("morecore-playerdata-{:016x}", rand::random::<u64>()));
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        assert!(PlayerData::load(&dir, PLAYER).unwrap().is_none());
+        let path = dir.join("2654e3c3-150d-3857-a426-0b141796a4e0.dat");
+        let mut player = sample();
+        player.save(&dir).unwrap();
+        assert!(path.is_file());
+        player.position[2] = 999.0;
+        player.save(&dir).unwrap();
+        let back = PlayerData::load(&dir, PLAYER).unwrap().unwrap();
+        assert_eq!(back.position, player.position);
+        let other_uuid = parse_uuid("00000000-0000-0000-0000-000000000001").unwrap();
+        fs::copy(path, dir.join(format!("{}.dat", uuid_string(other_uuid)))).unwrap();
+        assert!(matches!(
+            PlayerData::load(&dir, other_uuid),
+            Err(Error::WrongPlayer)
+        ));
+    }
+}

@@ -12,7 +12,6 @@ morecore-types.workspace = true
 morecore-data.workspace = true
 morecore-protocol.workspace = true
 
-[dev-dependencies]
 morecore-nbt.workspace = true
 
 [lints]

@@ -1,0 +1,345 @@
+//! Single-owner disk worker for the first M2 persistence pipeline. Game and region threads submit
+//! bounded work with no filesystem I/O; owned snapshots and read results return through a mailbox.
+//! Do not enable the pipeline for live worlds until the game applies all resulting records safely.
+
+use std::{io, path::PathBuf, thread::JoinHandle};
+
+use crossbeam_channel::{Receiver, Sender, TryRecvError, TrySendError};
+use morecore_types::ChunkPos;
+
+use super::{
+    level_data::LevelData,
+    playerdata::PlayerData,
+    world_disk::{StoredChunk, WorldDisk, WorldDiskError},
+};
+
+pub enum DiskWork {
+    LoadChunk {
+        pos: ChunkPos,
+        min_y: i32,
+        height: u32,
+        default_biome: u16,
+    },
+    SaveChunk(Box<StoredChunk>),
+    LoadLevel,
+    SaveLevel(Box<LevelData>),
+    LoadPlayer(u128),
+    SavePlayer(Box<PlayerData>),
+}
+
+pub enum DiskReply {
+    Chunk(Option<Box<StoredChunk>>),
+    /// The updated disk revision is part of the returned snapshot.
+    ChunkSaved(Box<StoredChunk>),
+    Level(Option<Box<LevelData>>),
+    Player(Option<Box<PlayerData>>),
+    Saved,
+}
+
+pub type Ticket = u64;
+
+pub struct Completion {
+    pub ticket: Ticket,
+    pub result: Result<DiskReply, DiskFailure>,
+}
+
+pub struct DiskFailure {
+    pub error: WorldDiskError,
+    /// Keeps the submitted snapshot available for a policy decision or retry after an IO error.
+    pub work: DiskWork,
+}
+
+type Job = (Ticket, DiskWork);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SubmitFailure {
+    Busy,
+    Closed,
+}
+
+pub struct Rejected {
+    pub why: SubmitFailure,
+    pub work: DiskWork,
+}
+
+pub struct StorageIo {
+    tx: Option<Sender<Job>>,
+    done: Receiver<Completion>,
+    join: Option<JoinHandle<()>>,
+    next: Ticket,
+    pending: usize,
+    capacity: usize,
+}
+
+impl StorageIo {
+    /// Start and open the save root. This startup handshake can block; call before the tick loop.
+    pub fn start(root: PathBuf, capacity: usize) -> io::Result<Self> {
+        if capacity == 0 || capacity > 4096 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid world IO capacity",
+            ));
+        }
+        let (tx, rx) = crossbeam_channel::bounded::<Job>(capacity);
+        // submit() bounds the number outstanding, including completed but unconsumed results.
+        // Unbounded here avoids a shutdown deadlock between completing writes and joining.
+        let (events, done) = crossbeam_channel::unbounded();
+        let (open, ready) = crossbeam_channel::bounded(1);
+        let join = std::thread::Builder::new()
+            .name("morecore-world-io".into())
+            .spawn(move || {
+                let world = WorldDisk::open(root);
+                match world {
+                    Ok(mut world) => {
+                        if open.send(Ok(())).is_err() {
+                            return;
+                        }
+                        while let Ok((ticket, work)) = rx.recv() {
+                            let result = perform(&mut world, work);
+                            if events.send(Completion { ticket, result }).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let _ = open.send(Err(io::Error::other(error)));
+                    }
+                }
+            })?;
+        match ready.recv() {
+            Ok(Ok(())) => Ok(Self {
+                tx: Some(tx),
+                done,
+                join: Some(join),
+                next: 0,
+                pending: 0,
+                capacity,
+            }),
+            Ok(Err(error)) => {
+                let _ = join.join();
+                Err(error)
+            }
+            Err(_) => {
+                let _ = join.join();
+                Err(io::Error::other("world IO startup did not complete"))
+            }
+        }
+    }
+
+    /// Queue a job without blocking. An error retains ownership of the original request.
+    pub fn submit(&mut self, work: DiskWork) -> Result<Ticket, Rejected> {
+        let Some(tx) = &self.tx else {
+            return Err(Rejected {
+                why: SubmitFailure::Closed,
+                work,
+            });
+        };
+        if self.pending == self.capacity {
+            return Err(Rejected {
+                why: SubmitFailure::Busy,
+                work,
+            });
+        }
+        let ticket = self.next;
+        match tx.try_send((ticket, work)) {
+            Ok(()) => {
+                self.pending += 1;
+                self.next = self.next.wrapping_add(1);
+                Ok(ticket)
+            }
+            Err(TrySendError::Full((_, work))) => Err(Rejected {
+                why: SubmitFailure::Busy,
+                work,
+            }),
+            Err(TrySendError::Disconnected((_, work))) => Err(Rejected {
+                why: SubmitFailure::Closed,
+                work,
+            }),
+        }
+    }
+
+    pub fn poll(&mut self) -> Result<Completion, TryRecvError> {
+        let done = self.done.try_recv()?;
+        self.pending -= 1;
+        Ok(done)
+    }
+
+    /// Flush accepted jobs at shutdown (not from a normal tick). The caller can inspect each error.
+    pub fn finish(mut self) -> io::Result<Vec<Completion>> {
+        self.close()?;
+        Ok(self.done.try_iter().collect())
+    }
+
+    fn close(&mut self) -> io::Result<()> {
+        self.tx.take();
+        if let Some(join) = self.join.take() {
+            join.join()
+                .map_err(|_| io::Error::other("world IO worker panicked"))?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for StorageIo {
+    fn drop(&mut self) {
+        if let Err(e) = self.close() {
+            tracing::error!("{e}");
+        }
+    }
+}
+
+fn perform(world: &mut WorldDisk, work: DiskWork) -> Result<DiskReply, DiskFailure> {
+    match work {
+        DiskWork::LoadChunk {
+            pos,
+            min_y,
+            height,
+            default_biome,
+        } => world
+            .load_chunk(pos, min_y, height, default_biome)
+            .map(|r| DiskReply::Chunk(r.map(Box::new)))
+            .map_err(|error| DiskFailure {
+                error,
+                work: DiskWork::LoadChunk {
+                    pos,
+                    min_y,
+                    height,
+                    default_biome,
+                },
+            }),
+        DiskWork::SaveChunk(mut chunk) => match world.save_chunk(&mut chunk) {
+            Ok(()) => Ok(DiskReply::ChunkSaved(chunk)),
+            Err(error) => Err(DiskFailure {
+                error,
+                work: DiskWork::SaveChunk(chunk),
+            }),
+        },
+        DiskWork::LoadLevel => world
+            .load_level()
+            .map(|r| DiskReply::Level(r.map(Box::new)))
+            .map_err(|error| DiskFailure {
+                error,
+                work: DiskWork::LoadLevel,
+            }),
+        DiskWork::SaveLevel(level) => world
+            .save_level(&level)
+            .map(|()| DiskReply::Saved)
+            .map_err(|error| DiskFailure {
+                error,
+                work: DiskWork::SaveLevel(level),
+            }),
+        DiskWork::LoadPlayer(uuid) => world
+            .load_player(uuid)
+            .map(|r| DiskReply::Player(r.map(Box::new)))
+            .map_err(|error| DiskFailure {
+                error,
+                work: DiskWork::LoadPlayer(uuid),
+            }),
+        DiskWork::SavePlayer(player) => {
+            world
+                .save_player(&player)
+                .map(|()| DiskReply::Saved)
+                .map_err(|error| DiskFailure {
+                    error,
+                    work: DiskWork::SavePlayer(player),
+                })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        time::{Duration, Instant},
+    };
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            Self(std::env::temp_dir().join(format!("morecore-world-io-{:016x}", rand::random::<u64>())))
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn write_failure_returns_the_original_save_request() {
+        let f = Fixture::new();
+        let mut io = StorageIo::start(f.0.clone(), 2).unwrap();
+        fs::write(f.0.join("playerdata"), b"not a directory").unwrap();
+        let player = PlayerData::new(
+            54,
+            [3.0, 4.0, 5.0],
+            [1.0, 2.0],
+            morecore_types::GameMode::Creative,
+            "minecraft:overworld",
+        );
+        let ticket = io
+            .submit(DiskWork::SavePlayer(Box::new(player)))
+            .map_err(|e| e.why)
+            .unwrap();
+        let replies = io.finish().unwrap();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].ticket, ticket);
+        match &replies[0].result {
+            Err(DiskFailure {
+                work: DiskWork::SavePlayer(original),
+                ..
+            }) => {
+                assert_eq!(original.uuid(), 54);
+                assert_eq!(original.position, [3.0, 4.0, 5.0]);
+            }
+            _ => panic!("write failure did not return the original snapshot"),
+        }
+    }
+
+    #[test]
+    fn pending_budget_includes_completed_results_and_shutdown_drains_writes() {
+        let f = Fixture::new();
+        let mut io = StorageIo::start(f.0.clone(), 1).unwrap();
+        let put = |io: &mut StorageIo| io.submit(DiskWork::LoadPlayer(123)).map_err(|e| e.why);
+        let first = put(&mut io).unwrap();
+        assert_eq!(put(&mut io), Err(SubmitFailure::Busy));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match io.poll() {
+                Ok(out) => {
+                    assert_eq!(out.ticket, first);
+                    assert!(matches!(out.result, Ok(DiskReply::Player(None))));
+                    break;
+                }
+                Err(TryRecvError::Empty) if Instant::now() < deadline => std::thread::yield_now(),
+                Err(e) => panic!("worker did not complete: {e}"),
+            }
+        }
+        let player = PlayerData::new(
+            123,
+            [2.0, 4.0, 6.0],
+            [45.0, 3.0],
+            morecore_types::GameMode::Creative,
+            "minecraft:overworld",
+        );
+        let ticket = io
+            .submit(DiskWork::SavePlayer(Box::new(player)))
+            .map_err(|e| e.why)
+            .unwrap();
+        let replies = io.finish().unwrap();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].ticket, ticket);
+        assert!(matches!(replies[0].result, Ok(DiskReply::Saved)));
+        assert_eq!(
+            WorldDisk::open(&f.0)
+                .unwrap()
+                .load_player(123)
+                .unwrap()
+                .unwrap()
+                .position,
+            [2.0, 4.0, 6.0]
+        );
+    }
+}

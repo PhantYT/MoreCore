@@ -1,6 +1,9 @@
 //! A chunk column: sections from the dimension's bottom to its top, light layers (one extra below
 //! and above, as on the wire) and heightmaps.
 
+#[path = "chunk_nbt.rs"]
+pub mod nbt;
+
 use morecore_data::BlockState;
 use morecore_types::ChunkPos;
 
