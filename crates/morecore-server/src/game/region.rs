@@ -35,6 +35,12 @@ const UNLOAD_INTERVAL_TICKS: u64 = 200;
 /// Work for the global phase, which runs after all regions finished their tick.
 #[derive(Debug)]
 pub enum GlobalTask {
+    Portal {
+        player: PlayerId,
+        source: morecore_types::Dimension,
+        position: [f64; 3],
+        kind: super::portal::PortalKind,
+    },
     /// A chat message for everyone.
     Chat { player: PlayerId, message: String },
     /// The player's next packet is a command: it and the packets after it run in the global phase,
@@ -227,6 +233,7 @@ impl Region {
     pub fn tick(&mut self, ctx: &Shared<'_>) {
         let started = Instant::now();
         self.process_inboxes(ctx);
+        self.probe_portals(ctx);
         self.kick_idle(ctx, started);
         self.resend_teleports(ctx);
         self.send_chunks(ctx);
@@ -239,6 +246,38 @@ impl Region {
         self.send_player_updates();
         self.kick_overloaded();
         self.last_tick = started.elapsed();
+    }
+
+    fn probe_portals(&mut self, ctx: &Shared<'_>) {
+        if !ctx.config.multiworld {
+            return;
+        }
+        for player in &mut self.players {
+            // Fixed, staggered budget per player. Never load a chunk to look for contact.
+            if player.removed
+                || player.awaiting_teleport.is_some()
+                || (ctx.tick.wrapping_add(player.id) & 3) != 0
+            {
+                continue;
+            }
+            // In persistent worlds the join position's chunk may not be ready yet. Missing
+            // data must not count as stepping out of a portal saved at the player's feet.
+            if !player.view.sent.contains(&player.chunk()) {
+                continue;
+            }
+            let source = ctx.world.dimension;
+            let position = player.pos;
+            let contact = super::portal::detect(position, |pos| self.chunks.block(pos))
+                .filter(|portal| portal.destination(source).is_some());
+            if let Some(kind) = player.portal_timer.observe(contact, player.game_mode, ctx.tick) {
+                self.tasks.push(GlobalTask::Portal {
+                    player: player.id,
+                    source,
+                    position,
+                    kind,
+                });
+            }
+        }
     }
 
     /// Players' packets in the order they came. A command stops a player's packets here: the

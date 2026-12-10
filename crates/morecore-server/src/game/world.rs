@@ -5,13 +5,13 @@
 //! threads, which encode and compress it once per protocol version; a later change copies the chunk only if a send is still in flight.
 
 use std::sync::{
-    Arc,
+    Arc, LazyLock,
     atomic::{AtomicU64, Ordering},
 };
 
 use morecore_data::BlockState;
 use morecore_types::{BlockPos, ChunkPos, Dimension};
-use morecore_world::{Chunk, FlatGenerator, FlatSettings, StateInfo, block_light};
+use morecore_world::{Chunk, FlatGenerator, FlatSettings, StateInfo, block_light, palette::View};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::world_disk::StoredChunk;
@@ -113,8 +113,69 @@ fn next_stamp() -> u64 {
     }
 }
 
+// The portal's X/Z axis variants are consecutive in the canonical block-state table.
+static NETHER_PORTAL_STATES: LazyLock<std::ops::Range<u16>> = LazyLock::new(|| {
+    let block = BlockState::default_of("nether_portal")
+        .expect("canonical portal state")
+        .block();
+    block.first_state..block.first_state + block.state_count()
+});
+
+fn index_nether_portals(chunk: &Chunk) -> FxHashSet<BlockPos> {
+    let mut portals = FxHashSet::default();
+    let pos = chunk.pos();
+    let (Some(base_x), Some(base_z)) = (pos.x.checked_mul(16), pos.z.checked_mul(16)) else {
+        return portals;
+    };
+    for (i, section) in chunk.sections().iter().enumerate() {
+        let may_contain_portal = match section.blocks().view() {
+            View::Single(state) => NETHER_PORTAL_STATES.contains(&state),
+            View::Packed { palette, .. } => palette.iter().any(|s| NETHER_PORTAL_STATES.contains(s)),
+            View::Direct(states) => states.iter().any(|s| NETHER_PORTAL_STATES.contains(s)),
+        };
+        if !may_contain_portal {
+            continue;
+        }
+        let base_y = chunk.min_y() + i as i32 * 16;
+        for y in 0..16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    if NETHER_PORTAL_STATES.contains(&section.block(x, y, z)) {
+                        portals.insert(BlockPos::new(
+                            base_x + x as i32,
+                            base_y + y as i32,
+                            base_z + z as i32,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    portals
+}
+
+fn has_safe_portal_exit(chunk: &Chunk, pos: BlockPos) -> bool {
+    if pos.y <= chunk.min_y() || pos.y >= chunk.min_y() + chunk.height() as i32 - 1 {
+        return false;
+    }
+    let (x, z) = (pos.x & 15, pos.z & 15);
+    let head = chunk.block(x, pos.y + 1, z);
+    if !head.is_air() && !NETHER_PORTAL_STATES.contains(&head.0) {
+        return false;
+    }
+    let support = chunk.block(x, pos.y - 1, z);
+    let info = StateInfo::of(support.0);
+    // Conservative full-cube approximation: ordinary obsidian and stone work, but not
+    // partial blocks, fluidlogged blocks, or a hot magma floor.
+    info.blocks_motion()
+        && !info.has_fluid()
+        && info.light_filter() == 15
+        && support.block().name != "magma_block"
+}
+
 struct ChunkHolder {
     stored: StoredChunk,
+    nether_portals: FxHashSet<BlockPos>,
     frames: Option<Arc<ChunkFrames>>,
     viewers: u32,
     unused_since: u64,
@@ -193,8 +254,10 @@ impl Chunks {
         };
         let may_emit = block_light::may_emit(stored.chunk());
         let has_block_light = stored.chunk().block_light().iter().any(|layer| !layer.is_dark());
+        let nether_portals = index_nether_portals(stored.chunk());
         slot.insert(ChunkHolder {
             stored,
+            nether_portals,
             frames: None,
             viewers: 0,
             unused_since: tick,
@@ -327,6 +390,49 @@ impl Chunks {
         Some(h.stored.chunk().block(pos.x & 15, pos.y, pos.z & 15))
     }
 
+    /// Finds the nearest safe portal cell in loaded chunks only. The horizontal search is
+    /// capped to 16 blocks and examines at most a 3×3 chunk window, never loading terrain.
+    pub(super) fn nether_portal_exit_near(&self, center: BlockPos, radius: i32) -> Option<BlockPos> {
+        const BORDER: i32 = 29_999_984;
+        if radius < 0 {
+            return None;
+        }
+        let radius = radius.min(16);
+        let x_min = center.x.saturating_sub(radius).max(-BORDER + 1);
+        let x_max = center.x.saturating_add(radius).min(BORDER - 1);
+        let z_min = center.z.saturating_sub(radius).max(-BORDER + 1);
+        let z_max = center.z.saturating_add(radius).min(BORDER - 1);
+        if x_min > x_max || z_min > z_max {
+            return None;
+        }
+
+        let r2 = (radius as u64).pow(2);
+        let mut nearest = None;
+        for cz in (z_min >> 4)..=(z_max >> 4) {
+            for cx in (x_min >> 4)..=(x_max >> 4) {
+                let Some(holder) = self.map.get(&ChunkPos::new(cx, cz)) else {
+                    continue;
+                };
+                for &p in &holder.nether_portals {
+                    if !(x_min..=x_max).contains(&p.x) || !(z_min..=z_max).contains(&p.z) {
+                        continue;
+                    }
+                    let h2 =
+                        u64::from(p.x.abs_diff(center.x)).pow(2) + u64::from(p.z.abs_diff(center.z)).pow(2);
+                    if h2 > r2 || !has_safe_portal_exit(holder.stored.chunk(), p) {
+                        continue;
+                    }
+                    let distance = h2 + u64::from(p.y.abs_diff(center.y)).pow(2);
+                    let key = (distance, p.x, p.y, p.z);
+                    if nearest.is_none_or(|(best, _)| key < best) {
+                        nearest = Some((key, p));
+                    }
+                }
+            }
+        }
+        nearest.map(|(_, p)| p)
+    }
+
     /// Sets a block; returns the previous state, or `None` if the chunk is not loaded or `pos` is
     /// outside the world's height.
     pub fn set_block(&mut self, pos: BlockPos, state: BlockState) -> Option<BlockState> {
@@ -341,6 +447,11 @@ impl Chunks {
             h.stored
                 .chunk_mut()
                 .set_block_deferred_light(x, pos.y, z, state)?;
+            if NETHER_PORTAL_STATES.contains(&state.0) {
+                h.nether_portals.insert(pos);
+            } else if NETHER_PORTAL_STATES.contains(&old.0) {
+                h.nether_portals.remove(&pos);
+            }
             h.frames = None;
             h.revision = h
                 .revision
@@ -459,6 +570,68 @@ mod tests {
 
     fn world() -> WorldInfo {
         WorldInfo::flat_overworld(FlatSettings::default())
+    }
+
+    #[test]
+    fn nearby_portals_are_indexed_and_revalidated_after_edits() {
+        let w = world();
+        let mut chunks = Chunks::default();
+        let center = BlockPos::new(-16, 4, -1);
+        let west = center.offset(-1, 0, 0);
+        let east = center.offset(1, 0, 0);
+        let portal_x = BlockState::parse("nether_portal[axis=x]").unwrap();
+        let portal_z = BlockState::parse("nether_portal[axis=z]").unwrap();
+        let obsidian = BlockState::default_of("obsidian").unwrap();
+        let stone = BlockState::default_of("stone").unwrap();
+        assert_eq!(chunks.nether_portal_exit_near(center, 16), None);
+        for p in [west, east] {
+            assert!(chunks.load(p.chunk(), 0, &w));
+            assert!(chunks.map[&p.chunk()].nether_portals.is_empty());
+            chunks.set_block(p.offset(0, -1, 0), obsidian).unwrap();
+            chunks.set_block(p, portal_x).unwrap();
+            chunks.set_block(p.offset(0, 1, 0), portal_z).unwrap();
+        }
+        assert_eq!(chunks.nether_portal_exit_near(center, 1), Some(west));
+        chunks.set_block(west.offset(0, 1, 0), stone).unwrap();
+        assert_eq!(chunks.nether_portal_exit_near(center, 1), Some(east));
+        chunks.set_block(east.offset(0, -1, 0), BlockState::AIR).unwrap();
+        assert_eq!(chunks.nether_portal_exit_near(center, 16), None);
+        chunks.set_block(west.offset(0, 1, 0), BlockState::AIR).unwrap();
+        assert_eq!(chunks.nether_portal_exit_near(center, 1), Some(west));
+        chunks.set_block(west, BlockState::AIR).unwrap();
+        assert!(!chunks.map[&west.chunk()].nether_portals.contains(&west));
+        assert_eq!(chunks.nether_portal_exit_near(center, 16), None);
+        assert_eq!(chunks.nether_portal_exit_near(center, -1), None);
+        assert_eq!(
+            chunks.nether_portal_exit_near(BlockPos::new(i32::MIN, 4, 0), 16),
+            None
+        );
+    }
+
+    #[test]
+    fn portal_index_covers_loaded_snapshots_and_configured_flat_scenery() {
+        let p = BlockPos::new(-35, 4, -2);
+        let portal = BlockState::default_of("nether_portal").unwrap();
+        let mut flat = FlatSettings::default();
+        flat.layers.push(morecore_world::flat::FlatLayer {
+            block: portal,
+            height: 1,
+        });
+        let w = WorldInfo::flat_overworld(flat);
+        let mut generated = Chunks::default();
+        assert!(generated.load(p.chunk(), 0, &w));
+        assert_eq!(generated.nether_portal_exit_near(p, 0), Some(p));
+        assert_eq!(generated.unload_unused(UNLOAD_DELAY_TICKS), vec![p.chunk()]);
+        assert_eq!(generated.nether_portal_exit_near(p, i32::MAX), None);
+
+        let mut chunk = world().generator.generate(p.chunk());
+        chunk.set_block(p.x & 15, p.y, p.z & 15, portal).unwrap();
+        chunk.compact();
+        let mut restored = Chunks::default();
+        assert!(restored.insert_stored(StoredChunk::new(chunk), 0));
+        assert_eq!(restored.nether_portal_exit_near(p, 0), Some(p));
+        let distant = p.offset(17, 0, 0);
+        assert_eq!(restored.nether_portal_exit_near(distant, i32::MAX), None);
     }
 
     #[test]

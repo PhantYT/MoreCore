@@ -226,6 +226,7 @@ mod tests {
             awaiting_teleport: None,
             next_teleport_id: 0,
             dimension_switch_pending: false,
+            portal_timer: Default::default(),
             view: ChunkView::new(center, 2),
             viewers: Default::default(),
             sent: Default::default(),

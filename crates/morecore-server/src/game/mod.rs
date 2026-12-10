@@ -18,6 +18,7 @@ pub mod persistent_player;
 pub mod player;
 mod player_io;
 pub mod playerdata;
+mod portal;
 mod pregen;
 mod region;
 mod regions;
@@ -41,7 +42,7 @@ use morecore_protocol::packets::play::{
 };
 use morecore_protocol::packets::{Clientbound, encode};
 use morecore_text::{NamedColor, Text};
-use morecore_types::{Dimension, ProtocolVersion};
+use morecore_types::{BlockPos, ChunkPos, Dimension, ProtocolVersion};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use tokio::sync::watch;
@@ -229,6 +230,38 @@ impl WorldRuntime {
             spawn: self.info.spawn,
             game_mode,
         }
+    }
+
+    /// Only consider existing, usable portal interiors near the scaled coordinates in loaded
+    /// chunks. Unloaded terrain is never generated or synchronously read to satisfy a portal.
+    fn nether_exit(&self, center: BlockPos, version: ProtocolVersion) -> Option<BlockPos> {
+        const RADIUS: i32 = 16;
+        let chunk = center.chunk();
+        let mut owners = [None; 9];
+        let mut count = 0;
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let pos = ChunkPos::new(chunk.x + dx, chunk.z + dz);
+                if let Some(owner) = self.regions.owner_of(SectionPos::of(pos)) {
+                    if !owners[..count].contains(&Some(owner)) {
+                        owners[count] = Some(owner);
+                        count += 1;
+                    }
+                }
+            }
+        }
+        owners[..count]
+            .iter()
+            .flatten()
+            .filter_map(|&id| self.regions.get(id))
+            .filter_map(|r| r.chunks.nether_portal_exit_near(center, RADIUS))
+            .filter(|pos| version != ProtocolVersion::V1_16_5 || (0..=254).contains(&pos.y))
+            .min_by_key(|pos| {
+                let dx = i64::from(pos.x) - i64::from(center.x);
+                let dy = i64::from(pos.y) - i64::from(center.y);
+                let dz = i64::from(pos.z) - i64::from(center.z);
+                (dx * dx + dy * dy + dz * dz, pos.x, pos.y, pos.z)
+            })
     }
 
     fn add_player(&mut self, player: Player) -> RegionId {
@@ -760,8 +793,67 @@ impl Game {
         Ok(())
     }
 
+    fn portal_travel(
+        &mut self,
+        id: PlayerId,
+        source: Dimension,
+        observed: [f64; 3],
+        kind: portal::PortalKind,
+    ) {
+        let Some(&(dimension, region)) = self.index.get(&id) else {
+            return;
+        };
+        if dimension != source || !self.config.multiworld {
+            return;
+        }
+        let Some(target) = kind.destination(source) else {
+            return;
+        };
+        let Some(destination) = self.worlds[target as usize].as_ref() else {
+            return;
+        };
+        let p = self.player(id);
+        if p.removed || p.awaiting_teleport.is_some() || p.pos != observed {
+            return;
+        }
+        let source_region = self.worlds[source as usize]
+            .as_ref()
+            .and_then(|w| w.regions.get(region))
+            .expect("indexed region exists");
+        // A preceding command can have moved the player or edited the portal after its region's
+        // tick. Don't send them away based on obsolete source terrain.
+        if portal::detect(observed, |pos| source_region.chunks.block(pos)) != Some(kind) {
+            return;
+        }
+        let [x, y, z] = portal::scaled_target(source, target, observed);
+        let center = BlockPos::new(x.floor() as i32, y.floor() as i32, z.floor() as i32);
+        let land = if kind == portal::PortalKind::Nether {
+            destination.nether_exit(center, p.version)
+        } else {
+            None
+        };
+        let land = land.unwrap_or(destination.info.spawn);
+        let pos = [
+            f64::from(land.x) + 0.5,
+            f64::from(land.y),
+            f64::from(land.z) + 0.5,
+        ];
+        let (yaw, pitch) = (p.yaw, p.pitch);
+        if let Err(error) = self.teleport_in_dimension(id, target, pos, yaw, pitch) {
+            self.send_message(id, Text::literal(error));
+        }
+    }
+
     fn handle_global(&mut self, task: GlobalTask, tasks: &mut VecDeque<GlobalTask>) {
         match task {
+            GlobalTask::Portal {
+                player,
+                source,
+                position,
+                kind,
+            } => {
+                self.portal_travel(player, source, position, kind);
+            }
             GlobalTask::Chat { player, message } => {
                 let message = message.trim();
                 if self.index.contains_key(&player) && !message.is_empty() {
@@ -935,6 +1027,7 @@ impl Game {
             sprinting: false,
             awaiting_teleport: None,
             dimension_switch_pending: false,
+            portal_timer: portal::PortalTimer::default(),
             next_teleport_id: 0,
             view: ChunkView::new(morecore_types::ChunkPos::from_block_coords(pos[0], pos[2]), 2),
             viewers: Default::default(),
@@ -952,6 +1045,9 @@ impl Game {
             removed: false,
         };
         if self.player_io.is_some() {
+            if saved.is_some() {
+                player.portal_timer.guard_restored_position();
+            }
             let record = match saved {
                 Some(saved) => PersistentPlayer::from_loaded(*saved, player.profile.uuid, initial.key()),
                 None => PersistentPlayer::from_live(&player, initial.key()),
@@ -1269,6 +1365,7 @@ impl Game {
         p.next_teleport_id = p.next_teleport_id.wrapping_add(1);
         p.awaiting_teleport = Some((p.next_teleport_id, self.tick));
         p.dimension_switch_pending = true;
+        p.portal_timer.reset_at(self.tick);
         let radius = p.view_radius(self.config.view_distance);
         p.view = ChunkView::new(p.chunk(), radius);
         p.claim = claim_of(p.chunk(), radius);

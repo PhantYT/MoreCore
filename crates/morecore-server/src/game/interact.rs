@@ -10,7 +10,7 @@ use morecore_protocol::packets::play::{
     SystemChat,
 };
 use morecore_text::{NamedColor, Text};
-use morecore_types::{BlockPos, Direction, GameMode, ProtocolVersion};
+use morecore_types::{BlockPos, Dimension, Direction, GameMode, ProtocolVersion};
 
 use super::block::{self, BlockGetter, PlaceContext};
 use super::broadcast::Frames;
@@ -226,6 +226,31 @@ impl Region {
             self.resend_block(ctx, i, pos);
             return false;
         }
+        if ctx.config.multiworld
+            && ctx.world.dimension != Dimension::End
+            && matches!(state.block().name, "obsidian" | "nether_portal")
+        {
+            let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
+            let Some(interior) = block::nether_frame::collapse(pos, state, |test| {
+                if !(ctx.world.min_y()..=ctx.world.max_y()).contains(&test.y) {
+                    return Some(BlockState::AIR);
+                }
+                if !self.may_use(test.chunk()) {
+                    return None;
+                }
+                self.chunks.block(test)
+            }) else {
+                self.resend_block(ctx, i, pos);
+                return false;
+            };
+            for test in interior {
+                if !(min_y..=max_y).contains(&test.y) || !self.may_build_at(ctx, i, test) {
+                    self.resend_block(ctx, i, pos);
+                    return false;
+                }
+                changes.push((test, BlockState::AIR));
+            }
+        }
         let actor = self.players[i].id;
         self.change_blocks(ctx, &changes, Some(actor));
         true
@@ -365,6 +390,29 @@ impl Region {
         let Some(stack) = inv.get(inv.hand_slot(hand)) else {
             return false;
         };
+        if morecore_data::ITEMS[usize::from(stack.item)].name == "flint_and_steel" {
+            if !ctx.config.multiworld
+                || ctx.world.dimension == Dimension::End
+                || clicked.block().name != "obsidian"
+            {
+                return false;
+            }
+            let (min_y, max_y) = self.build_limits(ctx, p);
+            let Some(changes) = block::nether_frame::ignition(pos.relative(face), |test| {
+                if !(min_y..=max_y).contains(&test.y)
+                    || !self.may_build_at(ctx, i, test)
+                    || !self.chunks.is_loaded(test.chunk())
+                {
+                    return None;
+                }
+                self.chunks.block(test)
+            }) else {
+                return false;
+            };
+            self.change_blocks(ctx, &changes, None);
+            // Item durability/components are not implemented; do not consume the whole tool.
+            return true;
+        }
         let Some(item_block) = block::item_block(stack.item) else {
             return false;
         };
