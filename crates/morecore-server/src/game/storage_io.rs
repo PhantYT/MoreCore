@@ -164,6 +164,16 @@ impl StorageIo {
         Ok(done)
     }
 
+    /// Block for progress when draining the server on shutdown, never during a game tick.
+    pub(super) fn wait(&mut self) -> io::Result<Completion> {
+        if self.pending == 0 {
+            return Err(io::Error::other("no pending world IO"));
+        }
+        let done = self.done.recv().map_err(io::Error::other)?;
+        self.pending -= 1;
+        Ok(done)
+    }
+
     /// Flush accepted jobs at shutdown (not from a normal tick). The caller can inspect each error.
     pub fn finish(mut self) -> io::Result<Vec<Completion>> {
         self.close()?;

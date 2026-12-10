@@ -4,18 +4,23 @@
 //! Chunks are kept as `Arc<Chunk>` snapshots: sending a chunk hands the snapshot to network
 //! threads, which encode and compress it once per protocol version; a later change copies the chunk only if a send is still in flight.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 use morecore_data::BlockState;
 use morecore_types::{BlockPos, ChunkPos};
 use morecore_world::{FlatGenerator, FlatSettings};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use super::world_disk::StoredChunk;
 
 use crate::net::outbound::ChunkFrames;
 
 pub const OVERWORLD_MIN_Y: i32 = -64;
 pub const OVERWORLD_HEIGHT: u32 = 384;
-/// Chunks nobody sees are dropped after this many ticks (they are regenerated on demand).
+/// Clean chunks nobody sees are dropped after this many ticks; their next load starts at disk.
 const UNLOAD_DELAY_TICKS: u64 = 20 * 30;
 
 /// What the whole server shares about a world. Regions read it during their tick; only the global
@@ -54,13 +59,49 @@ impl WorldInfo {
     }
 }
 
+/// A queued write is valid only for this holder incarnation and this particular attempt.
+/// A later edit to that holder has a greater revision but can still incorporate this write's
+/// new on-disk baseline.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ChunkSaveToken {
+    pub pos: ChunkPos,
+    holder: u64,
+    revision: u64,
+    attempt: u64,
+}
+
+pub struct ChunkSave {
+    pub token: ChunkSaveToken,
+    pub stored: StoredChunk,
+}
+
+fn next_stamp() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let mut stamp = NEXT.load(Ordering::Relaxed);
+    loop {
+        let next = stamp.checked_add(1).expect("chunk save stamps never wrap");
+        match NEXT.compare_exchange_weak(stamp, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return stamp,
+            Err(actual) => stamp = actual,
+        }
+    }
+}
+
 struct ChunkHolder {
-    chunk: Arc<morecore_world::Chunk>,
+    stored: StoredChunk,
     frames: Option<Arc<ChunkFrames>>,
     viewers: u32,
     unused_since: u64,
-    /// Changed since it was generated: kept loaded, as nothing saves it yet (M2, ADR-016).
-    changed: bool,
+    incarnation: u64,
+    revision: u64,
+    saved_revision: u64,
+    pending: Option<ChunkSaveToken>,
+}
+
+impl ChunkHolder {
+    fn is_dirty(&self) -> bool {
+        self.revision != self.saved_revision
+    }
 }
 
 /// Loaded chunks of one region. A chunk that is not loaded reads as `None`: loading is explicit,
@@ -68,6 +109,9 @@ struct ChunkHolder {
 #[derive(Default)]
 pub struct Chunks {
     map: FxHashMap<ChunkPos, ChunkHolder>,
+    /// Only dirty holders that have no write in flight. Saving need not scan clean chunks.
+    ready: FxHashSet<ChunkPos>,
+    pending: usize,
 }
 
 impl Chunks {
@@ -75,29 +119,92 @@ impl Chunks {
         self.map.contains_key(&pos)
     }
 
-    /// Loads (generates) the chunk; returns false if it was loaded already.
+    /// Generates only after the caller has confirmed the slot is absent (or has disabled disk).
+    /// Returns false if already loaded.
     pub fn load(&mut self, pos: ChunkPos, tick: u64, world: &WorldInfo) -> bool {
-        if self.map.contains_key(&pos) {
+        if self.is_loaded(pos) {
             return false;
         }
-        self.map.insert(
-            pos,
-            ChunkHolder {
-                chunk: Arc::new(world.generator.generate(pos)),
-                frames: None,
-                viewers: 0,
-                unused_since: tick,
-                changed: false,
-            },
-        );
+        self.insert_stored(StoredChunk::new(world.generator.generate(pos)), tick)
+    }
+
+    /// Installs a successfully loaded snapshot, including its original NBT and disk revision.
+    /// A late result must not overwrite an existing holder.
+    pub fn insert_stored(&mut self, stored: StoredChunk, tick: u64) -> bool {
+        let pos = stored.chunk().pos();
+        let std::collections::hash_map::Entry::Vacant(slot) = self.map.entry(pos) else {
+            return false;
+        };
+        slot.insert(ChunkHolder {
+            stored,
+            frames: None,
+            viewers: 0,
+            unused_since: tick,
+            incarnation: next_stamp(),
+            revision: 0,
+            saved_revision: 0,
+            pending: None,
+        });
         true
+    }
+
+    /// Captures at most `limit` dirty snapshots to send to the I/O owner. At most one write
+    /// per chunk may be in flight, since each write must use its predecessor's disk baseline.
+    pub fn prepare_saves(&mut self, limit: usize) -> Vec<ChunkSave> {
+        let positions: Vec<_> = self.ready.iter().take(limit).copied().collect();
+        let mut saves = Vec::with_capacity(positions.len());
+        for pos in positions {
+            self.ready.remove(&pos);
+            let h = self.map.get_mut(&pos).expect("dirty holder exists");
+            debug_assert!(h.is_dirty() && h.pending.is_none());
+            let token = ChunkSaveToken {
+                pos,
+                holder: h.incarnation,
+                revision: h.revision,
+                attempt: next_stamp(),
+            };
+            h.pending = Some(token);
+            self.pending += 1;
+            saves.push(ChunkSave {
+                token,
+                stored: h.stored.clone(),
+            });
+        }
+        saves
+    }
+
+    /// Reconciles a result on the region owning the holder now. `None` means the worker failed
+    /// or the write could not be dispatched: the dirty holder remains retryable. Returns false
+    /// for stale results (such as a duplicate completion after a later attempt).
+    pub fn apply_save(&mut self, token: ChunkSaveToken, saved: Option<StoredChunk>) -> bool {
+        let Some(h) = self.map.get_mut(&token.pos) else {
+            return false;
+        };
+        if h.pending != Some(token) {
+            return false;
+        }
+        h.pending = None;
+        self.pending -= 1;
+        if let Some(saved) = saved.filter(|s| s.chunk().pos() == token.pos) {
+            // Preserve any edits since the snapshot. Only the disk conflict baseline advances.
+            h.stored.adopt_saved_revision(&saved);
+            h.saved_revision = token.revision;
+        }
+        if h.is_dirty() {
+            self.ready.insert(token.pos);
+        }
+        true
+    }
+
+    pub fn has_unsaved(&self) -> bool {
+        self.pending > 0 || !self.ready.is_empty()
     }
 
     /// The chunk's snapshot with its frame cache.
     pub fn frames(&mut self, pos: ChunkPos) -> Option<Arc<ChunkFrames>> {
         let h = self.map.get_mut(&pos)?;
         Some(Arc::clone(h.frames.get_or_insert_with(|| {
-            Arc::new(ChunkFrames::new(Arc::clone(&h.chunk)))
+            Arc::new(ChunkFrames::new(h.stored.snapshot()))
         })))
     }
 
@@ -118,26 +225,41 @@ impl Chunks {
 
     pub fn block(&self, pos: BlockPos) -> Option<BlockState> {
         let h = self.map.get(&pos.chunk())?;
-        Some(h.chunk.block(pos.x & 15, pos.y, pos.z & 15))
+        Some(h.stored.chunk().block(pos.x & 15, pos.y, pos.z & 15))
     }
 
     /// Sets a block; returns the previous state, or `None` if the chunk is not loaded or `pos` is
     /// outside the world's height.
     pub fn set_block(&mut self, pos: BlockPos, state: BlockState) -> Option<BlockState> {
         let h = self.map.get_mut(&pos.chunk())?;
-        let old = Arc::make_mut(&mut h.chunk).set_block(pos.x & 15, pos.y, pos.z & 15, state)?;
+        let chunk = h.stored.chunk();
+        if !(chunk.min_y()..chunk.min_y() + chunk.height() as i32).contains(&pos.y) {
+            return None;
+        }
+        let (x, z) = (pos.x & 15, pos.z & 15);
+        let old = chunk.block(x, pos.y, z);
         if old != state {
+            h.stored.chunk_mut().set_block(x, pos.y, z, state)?;
             h.frames = None;
-            h.changed = true;
+            h.revision = h
+                .revision
+                .checked_add(1)
+                .expect("chunk edit revision never wraps");
+            if h.pending.is_none() {
+                self.ready.insert(pos.chunk());
+            }
         }
         Some(old)
     }
 
-    /// Drops unchanged chunks nobody has seen for a while; returns them.
+    /// Drops clean chunks nobody has seen for a while; queued and unsaved writes pin their holders.
     pub fn unload_unused(&mut self, tick: u64) -> Vec<ChunkPos> {
         let mut gone = Vec::new();
         self.map.retain(|pos, h| {
-            let keep = h.changed || h.viewers > 0 || tick.saturating_sub(h.unused_since) < UNLOAD_DELAY_TICKS;
+            let keep = h.is_dirty()
+                || h.pending.is_some()
+                || h.viewers > 0
+                || tick.saturating_sub(h.unused_since) < UNLOAD_DELAY_TICKS;
             if !keep {
                 gone.push(*pos);
             }
@@ -156,7 +278,7 @@ impl Chunks {
 
     /// Approximate heap memory of the chunks.
     pub fn memory(&self) -> usize {
-        self.map.values().map(|h| h.chunk.heap_size()).sum()
+        self.map.values().map(|h| h.stored.chunk().heap_size()).sum()
     }
 
     pub fn positions(&self) -> impl Iterator<Item = ChunkPos> + '_ {
@@ -165,25 +287,56 @@ impl Chunks {
 
     /// Takes all chunks of `other`.
     pub fn absorb(&mut self, other: Chunks) {
+        assert!(
+            other.map.keys().all(|pos| !self.map.contains_key(pos)),
+            "regions share a loaded chunk"
+        );
         self.map.extend(other.map);
+        self.ready.extend(other.ready);
+        self.pending += other.pending;
     }
 
     /// Moves the chunks for which `take` holds into a new store.
     pub fn split_off(&mut self, take: impl Fn(ChunkPos) -> bool) -> Chunks {
         let positions: Vec<ChunkPos> = self.map.keys().copied().filter(|p| take(*p)).collect();
-        let mut moved = FxHashMap::default();
+        let mut moved = Chunks::default();
         for pos in positions {
             if let Some(h) = self.map.remove(&pos) {
-                moved.insert(pos, h);
+                if self.ready.remove(&pos) {
+                    moved.ready.insert(pos);
+                }
+                if h.pending.is_some() {
+                    self.pending -= 1;
+                    moved.pending += 1;
+                }
+                moved.map.insert(pos, h);
             }
         }
-        Chunks { map: moved }
+        moved
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct TestDir(std::path::PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            Self(std::env::temp_dir().join(format!(
+                "mc-chunk-holder-test-{}-{}",
+                std::process::id(),
+                next_stamp()
+            )))
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     fn world() -> WorldInfo {
         WorldInfo::flat_overworld(FlatSettings::default())
@@ -227,6 +380,81 @@ mod tests {
         c.remove_viewer(a, 100);
         assert_eq!(c.unload_unused(100 + UNLOAD_DELAY_TICKS), vec![a]);
         assert_eq!(c.block(BlockPos::new(80, 10, 80)), Some(stone));
+    }
+
+    #[test]
+    fn failed_and_duplicate_results_do_not_clear_dirty_state_after_a_region_move() {
+        let w = world();
+        let mut a = Chunks::default();
+        let one = BlockPos::new(0, 10, 0);
+        let two = BlockPos::new(16, 10, 0);
+        let stone = BlockState::default_of("stone").unwrap();
+        assert!(a.load(one.chunk(), 0, &w));
+        assert!(a.load(two.chunk(), 0, &w));
+        assert_eq!(a.set_block(one, stone), Some(BlockState::AIR));
+        let first = a.prepare_saves(1).pop().unwrap();
+        assert!(a.prepare_saves(1).is_empty());
+        assert_eq!(a.set_block(two, stone), Some(BlockState::AIR));
+
+        let mut b = a.split_off(|pos| pos == one.chunk());
+        assert!(a.has_unsaved() && b.has_unsaved());
+        assert!(!a.apply_save(first.token, None));
+        assert!(b.unload_unused(UNLOAD_DELAY_TICKS).is_empty());
+        assert!(b.apply_save(first.token, None));
+        let mut retry = b.prepare_saves(1).pop().unwrap();
+        assert_ne!(retry.token, first.token);
+        assert!(!b.apply_save(first.token, Some(first.stored)));
+
+        a.absorb(b);
+        let temp = TestDir::new();
+        let mut disk = super::super::world_disk::WorldDisk::open(&temp.0).unwrap();
+        disk.save_chunk(&mut retry.stored).unwrap();
+        assert!(a.apply_save(retry.token, Some(retry.stored)));
+        assert_eq!(a.unload_unused(UNLOAD_DELAY_TICKS), vec![one.chunk()]);
+        assert_eq!(a.prepare_saves(1).pop().unwrap().token.pos, two.chunk());
+    }
+
+    #[test]
+    fn older_write_advances_disk_baseline_without_overwriting_live_edits() {
+        let temp = TestDir::new();
+        let mut disk = super::super::world_disk::WorldDisk::open(&temp.0).unwrap();
+        let w = world();
+        let block = BlockPos::new(-1, 10, -1);
+        let pos = block.chunk();
+        let biome = FlatSettings::default().biome;
+        let mut initial = StoredChunk::new(w.generator.generate(pos));
+        disk.save_chunk(&mut initial).unwrap();
+        let loaded = disk
+            .load_chunk(pos, OVERWORLD_MIN_Y, OVERWORLD_HEIGHT, biome)
+            .unwrap()
+            .unwrap();
+        let mut c = Chunks::default();
+        assert!(c.insert_stored(loaded.clone(), 0));
+        assert!(Arc::ptr_eq(&loaded.snapshot(), &c.map[&pos].stored.snapshot()));
+        let stone = BlockState::default_of("stone").unwrap();
+        let dirt = BlockState::default_of("dirt").unwrap();
+        assert_eq!(c.set_block(block, stone), Some(BlockState::AIR));
+        assert!(!c.insert_stored(loaded, 0), "late load cannot replace live edits");
+        let mut older = c.prepare_saves(4).pop().unwrap();
+        assert_eq!(older.stored.chunk().block(15, 10, 15), stone);
+        assert_eq!(c.set_block(block, dirt), Some(stone));
+        disk.save_chunk(&mut older.stored).unwrap();
+        assert!(c.apply_save(older.token, Some(older.stored)));
+        assert_eq!(c.block(block), Some(dirt));
+        assert!(c.has_unsaved());
+        let mut latest = c.prepare_saves(4).pop().unwrap();
+        disk.save_chunk(&mut latest.stored).unwrap();
+        assert!(c.apply_save(latest.token, Some(latest.stored)));
+        assert!(!c.has_unsaved());
+        assert_eq!(c.unload_unused(UNLOAD_DELAY_TICKS), vec![pos]);
+        assert_eq!(
+            disk.load_chunk(pos, OVERWORLD_MIN_Y, OVERWORLD_HEIGHT, biome)
+                .unwrap()
+                .unwrap()
+                .chunk()
+                .block(15, 10, 15),
+            dirt
+        );
     }
 
     #[test]

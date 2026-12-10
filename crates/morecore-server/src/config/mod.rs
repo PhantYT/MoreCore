@@ -73,6 +73,7 @@ pub struct ServerConfig {
     pub connection_throttle: Option<Duration>,
     pub legacy_chunk_sends_per_tick: u32,
     pub flat: FlatSettings,
+    pub persistent_world: bool,
     pub single_region: bool,
     pub tick_threads: usize,
 }
@@ -264,6 +265,7 @@ impl ServerConfig {
             connection_throttle,
             legacy_chunk_sends_per_tick: core.chunks.legacy_sends_per_tick.clamp(1, 1024),
             flat: parse_flat(&core.world)?,
+            persistent_world: core.world.persistent,
             single_region,
             tick_threads,
         })

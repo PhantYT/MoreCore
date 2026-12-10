@@ -42,6 +42,8 @@ tick-threads = 0
 legacy-sends-per-tick = 16
 
 [world]
+# Experimental disk saves in the dedicated morecore-world folder (new MoreCore worlds only).
+persistent = false
 # Y of the first flat layer. Vanilla 1.18+ starts at the bottom of the world (-64); 0 keeps the
 # ground inside the 0..255 range that 1.16.5 clients can see.
 flat-base-y = 0
@@ -121,6 +123,7 @@ impl Default for ChunksSection {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct WorldSection {
+    pub persistent: bool,
     pub flat_base_y: i32,
     pub flat_layers: String,
     pub flat_biome: String,
@@ -129,6 +132,7 @@ pub struct WorldSection {
 impl Default for WorldSection {
     fn default() -> Self {
         Self {
+            persistent: false,
             flat_base_y: 0,
             flat_layers: "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block".into(),
             flat_biome: "minecraft:plains".into(),

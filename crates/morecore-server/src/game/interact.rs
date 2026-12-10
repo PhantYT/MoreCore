@@ -115,8 +115,14 @@ impl Region {
 
     /// The player's view of a block is put back to the server's.
     fn resend_block(&mut self, ctx: &Shared<'_>, i: usize, pos: BlockPos) {
-        let state = self.block(pos, ctx).unwrap_or(BlockState::AIR);
-        self.players[i].conn.send(&BlockUpdate { pos, state: state.0 });
+        if let Some(state) = self.block(pos, ctx) {
+            self.players[i].conn.send(&BlockUpdate { pos, state: state.0 });
+        } else if !ctx.config.persistent_world {
+            self.players[i].conn.send(&BlockUpdate {
+                pos,
+                state: BlockState::AIR.0,
+            });
+        }
     }
 
     pub(super) fn handle_player_action(
@@ -157,6 +163,9 @@ impl Region {
         let legacy = p.version == ProtocolVersion::V1_16_5;
         let (min_y, max_y) = self.build_limits(ctx, p);
         let creative = p.game_mode == GameMode::Creative;
+        if ctx.config.persistent_world && !self.chunks.is_loaded(pos.chunk()) {
+            return;
+        }
         let ok = if !can_reach(p, pos) {
             false
         } else if pos.y > max_y || pos.y < min_y {
@@ -212,6 +221,10 @@ impl Region {
         let mut blocks = self.blocks(ctx);
         if let Some(other) = block::other_part(&mut blocks, pos, state) {
             changes.push((other, block::remains_of(blocks.block(other))));
+        }
+        if blocks.missing {
+            self.resend_block(ctx, i, pos);
+            return false;
         }
         let actor = self.players[i].id;
         self.change_blocks(ctx, &changes, Some(actor));
@@ -332,6 +345,9 @@ impl Region {
         face: Direction,
         cursor: [f32; 3],
     ) -> bool {
+        if ctx.config.persistent_world && !self.chunks.is_loaded(pos.chunk()) {
+            return false;
+        }
         let clicked = self.block(pos, ctx).unwrap_or(BlockState::AIR);
         let p = &self.players[i];
         if p.game_mode == GameMode::Spectator {
@@ -369,7 +385,12 @@ impl Region {
         let Some(placement) = block::place(&mut blocks, item_block, &placement_ctx) else {
             return false;
         };
-        if placement.parts.iter().any(|(pos, _)| !self.may_use(pos.chunk())) {
+        if blocks.missing
+            || placement.parts.iter().any(|(pos, _)| {
+                !self.may_use(pos.chunk())
+                    || (ctx.config.persistent_world && !self.chunks.is_loaded(pos.chunk()))
+            })
+        {
             return false;
         }
         let (main_pos, main_state) = placement.parts[0];

@@ -71,6 +71,9 @@ fn load(chunks: &mut Chunks, sections: &mut Sections, pos: ChunkPos, ctx: &Share
     if !sections.owns(s) {
         return false;
     }
+    if ctx.config.persistent_world {
+        return chunks.is_loaded(pos);
+    }
     if chunks.load(pos, ctx.tick, ctx.world) {
         sections.add_ref(s);
     }
@@ -217,6 +220,7 @@ impl Region {
             chunks: &mut self.chunks,
             sections: &mut self.sections,
             ctx,
+            missing: false,
         }
     }
 
@@ -542,7 +546,9 @@ impl Region {
                 continue;
             }
             // Chunks in sections the region does not own yet wait for the next tick.
-            let owned = |pos: ChunkPos| sections.owns(SectionPos::of(pos));
+            let owned = |pos: ChunkPos| {
+                sections.owns(SectionPos::of(pos)) && (!ctx.config.persistent_world || chunks.is_loaded(pos))
+            };
             let batching = p.version.has_configuration_state();
             let positions = if batching {
                 p.view.next_batch(owned)
@@ -616,6 +622,7 @@ pub struct Blocks<'a> {
     chunks: &'a mut Chunks,
     sections: &'a mut Sections,
     ctx: &'a Shared<'a>,
+    pub(super) missing: bool,
 }
 
 impl super::block::BlockGetter for Blocks<'_> {
@@ -623,6 +630,7 @@ impl super::block::BlockGetter for Blocks<'_> {
         if load(self.chunks, self.sections, pos.chunk(), self.ctx) {
             self.chunks.block(pos).unwrap_or(BlockState::AIR)
         } else {
+            self.missing = self.ctx.config.persistent_world;
             BlockState::AIR
         }
     }

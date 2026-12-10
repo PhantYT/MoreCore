@@ -1,0 +1,286 @@
+//! Adapt playerdata to live player state without any filesystem work.
+//!
+//! The persistent NBT envelope stays with the player. A save patches the state modeled by the
+//! game while retaining original fields that MoreCore does not understand yet.
+
+use super::{
+    inventory::{Inventory, SLOTS},
+    player::Player,
+    playerdata::PlayerData,
+};
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum Error {
+    #[error("saved player UUID does not match the joining player")]
+    WrongPlayer,
+    #[error("saved player is in an unavailable dimension ({0})")]
+    WrongDimension(String),
+    #[error("saved player has items with unsupported components or slots")]
+    UnsupportedInventory,
+    #[error("cannot safely save a player with items in transient crafting slots")]
+    NonEmptyCraftingSlots,
+}
+
+#[derive(Clone, Debug)]
+pub struct PersistentPlayer {
+    data: PlayerData,
+}
+
+impl PersistentPlayer {
+    /// Accept a decoded, on-disk player record only when it can be restored without loss.
+    ///
+    /// An unavailable dimension is an error instead of sending the player to the overworld and
+    /// risking overwriting their real saved location. Unsupported saves must not be overwritten.
+    pub fn from_loaded(data: PlayerData, uuid: u128, dimension: &str) -> Result<Self, Error> {
+        Self::verify(&data, uuid, dimension)?;
+        Ok(Self { data })
+    }
+
+    /// Build a new envelope for a player known to have no existing disk record.
+    pub fn from_live(player: &Player, dimension: &str) -> Result<Self, Error> {
+        player_has_no_crafting_items(player)?;
+        let data = PlayerData::new(
+            player.profile.uuid,
+            player.pos,
+            [player.yaw, player.pitch],
+            player.game_mode,
+            dimension,
+        );
+        Self::from_loaded(data, player.profile.uuid, dimension).map(|mut state| {
+            // The caller should only use this for a fresh player. Keeping their persistent slots
+            // also makes the envelope usable when persistence is enabled after initialization.
+            state.data.inventory = copy_inventory(&player.inventory);
+            state
+        })
+    }
+
+    /// Apply to a just-constructed player before calculating their initial view, section claim,
+    /// entity tracker baseline, or join packets. Runtime-only metadata is left unchanged.
+    pub fn restore(&self, player: &mut Player) -> Result<(), Error> {
+        if self.data.uuid() != player.profile.uuid {
+            return Err(Error::WrongPlayer);
+        }
+        player.pos = self.data.position;
+        [player.yaw, player.pitch] = self.data.rotation;
+        player.game_mode = self.data.game_mode;
+        player.inventory = copy_inventory(&self.data.inventory);
+        Ok(())
+    }
+
+    /// Capture a snapshot for an I/O worker without mutating the envelope kept by the live player.
+    pub fn snapshot(&self, player: &Player, dimension: &str) -> Result<PlayerData, Error> {
+        self.clone().into_snapshot(player, dimension)
+    }
+
+    /// Transfer the envelope instead of cloning it on disconnect.
+    pub fn into_snapshot(mut self, player: &Player, dimension: &str) -> Result<PlayerData, Error> {
+        Self::verify(&self.data, player.profile.uuid, dimension)?;
+        player_has_no_crafting_items(player)?;
+        self.data.position = player.pos;
+        self.data.rotation = [player.yaw, player.pitch];
+        self.data.game_mode = player.game_mode;
+        self.data.inventory = copy_inventory(&player.inventory);
+        Ok(self.data)
+    }
+
+    fn verify(data: &PlayerData, uuid: u128, dimension: &str) -> Result<(), Error> {
+        if data.uuid() != uuid {
+            return Err(Error::WrongPlayer);
+        }
+        if data.dimension != dimension {
+            return Err(Error::WrongDimension(data.dimension.clone()));
+        }
+        if !data.inventory_supported() {
+            return Err(Error::UnsupportedInventory);
+        }
+        Ok(())
+    }
+}
+
+fn player_has_no_crafting_items(player: &Player) -> Result<(), Error> {
+    if (0..5).any(|slot| player.inventory.get(slot).is_some()) {
+        Err(Error::NonEmptyCraftingSlots)
+    } else {
+        Ok(())
+    }
+}
+
+fn copy_inventory(inv: &Inventory) -> Inventory {
+    let mut copy = Inventory::default();
+    for slot in 5..SLOTS {
+        copy.set_known(slot, inv.get(slot));
+    }
+    copy.select(inv.selected());
+    copy
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::VecDeque, net::Ipv4Addr, sync::Arc, time::Instant};
+
+    use morecore_data::item_by_name;
+    use morecore_nbt::{Compound, List, ReadLimits, Tag, read_named, write_named};
+    use morecore_protocol::packets::{ClientInformation, play::ItemStack};
+    use morecore_types::{ChunkPos, GameMode, ProtocolVersion};
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::{
+        game::{region::claim_of, view::ChunkView},
+        net::outbound::{ConnState, PlayerConn},
+        profile::GameProfile,
+    };
+
+    const OVERWORLD: &str = "minecraft:overworld";
+
+    fn player(name: &str) -> Player {
+        let (tx, _) = mpsc::unbounded_channel();
+        let version = ProtocolVersion::CANONICAL;
+        let pos = [0.5, 65.0, 0.5];
+        let center = ChunkPos::from_block_coords(pos[0], pos[2]);
+        Player {
+            id: 1,
+            entity_id: 1,
+            profile: GameProfile::offline(name),
+            version,
+            conn: PlayerConn::new(tx, Arc::new(ConnState::new()), version, 1 << 20),
+            address: Ipv4Addr::LOCALHOST.into(),
+            info: ClientInformation {
+                locale: "en_us".into(),
+                view_distance: 2,
+                chat_mode: 0,
+                chat_colors: true,
+                skin_parts: 0x7f,
+                main_hand: 1,
+                text_filtering: false,
+                allow_server_listing: true,
+                particle_status: 0,
+            },
+            brand: None,
+            game_mode: GameMode::Survival,
+            op_level: 0,
+            pos,
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: true,
+            sneaking: false,
+            sprinting: false,
+            awaiting_teleport: None,
+            next_teleport_id: 0,
+            view: ChunkView::new(center, 2),
+            viewers: Default::default(),
+            sent: Default::default(),
+            metadata_dirty: false,
+            swings: Vec::new(),
+            inventory: Inventory::default(),
+            equipment_sent: Default::default(),
+            block_ack: None,
+            joined_tick: 0,
+            last_activity: Instant::now(),
+            visibility_moved: false,
+            claim: claim_of(center, 2),
+            inbox: VecDeque::new(),
+            removed: false,
+        }
+    }
+
+    fn compound(data: &PlayerData) -> Compound {
+        read_named(&mut data.encode().unwrap().as_slice(), ReadLimits::default())
+            .unwrap()
+            .1
+    }
+
+    fn with_tag(data: &PlayerData, name: &str, tag: impl Into<Tag>) -> PlayerData {
+        let mut root = compound(data);
+        root.insert(name, tag);
+        let mut bytes = Vec::new();
+        write_named(&mut bytes, "", &root).unwrap();
+        PlayerData::decode(&bytes).unwrap()
+    }
+
+    fn stone(n: i32) -> ItemStack {
+        ItemStack::new(item_by_name("stone").unwrap(), n)
+    }
+
+    #[test]
+    fn offline_player_restores_and_saves_without_losing_vanilla_fields() {
+        let mut p = player("PlayerFixture");
+        let uuid = p.profile.uuid;
+        let ender = List::Compound(vec![
+            Compound::new()
+                .with("Slot", 0i8)
+                .with("id", "minecraft:diamond")
+                .with("count", 1i32),
+        ]);
+        let data = PlayerData::new(
+            uuid,
+            [-16.5, 83.0, 9.25],
+            [61.0, -13.0],
+            GameMode::Creative,
+            OVERWORLD,
+        );
+        let mut data = with_tag(&data, "EnderItems", ender.clone());
+        data.inventory.select(3);
+        data.inventory.set(39, Some(stone(12)));
+        let record = PersistentPlayer::from_loaded(data, uuid, OVERWORLD).unwrap();
+        record.restore(&mut p).unwrap();
+        assert_eq!(p.pos, [-16.5, 83.0, 9.25]);
+        assert_eq!([p.yaw, p.pitch], [61.0, -13.0]);
+        assert_eq!(p.game_mode, GameMode::Creative);
+        assert_eq!(p.inventory.selected(), 3);
+        assert_eq!(p.inventory.main_hand(), Some(stone(12)));
+        assert!(p.inventory.take_changes().is_none());
+
+        p.pos[2] += 4.0;
+        p.inventory.set(39, Some(stone(24)));
+        let saved = record.snapshot(&p, OVERWORLD).unwrap();
+        let decoded = PlayerData::decode_gzip(&saved.encode_gzip().unwrap()).unwrap();
+        assert_eq!(decoded.position, [-16.5, 83.0, 13.25]);
+        assert_eq!(decoded.inventory.main_hand(), Some(stone(24)));
+        assert_eq!(compound(&decoded).get("EnderItems"), Some(&Tag::List(ender)));
+        assert_eq!(record.data.inventory.main_hand(), Some(stone(12)));
+    }
+
+    #[test]
+    fn refuses_unsupported_player_before_applying_any_state() {
+        let mut p = player("PlayerFixture");
+        let other_uuid = player("SomeoneElse").profile.uuid;
+        let realm = PlayerData::new(
+            p.profile.uuid,
+            p.pos,
+            [0.0; 2],
+            p.game_mode,
+            "minecraft:the_nether",
+        );
+        assert!(matches!(
+            PersistentPlayer::from_loaded(realm, p.profile.uuid, OVERWORLD),
+            Err(Error::WrongDimension(_))
+        ));
+        let fresh = PersistentPlayer::from_live(&p, OVERWORLD).unwrap();
+        assert!(matches!(
+            PersistentPlayer::from_loaded(fresh.data.clone(), other_uuid, OVERWORLD),
+            Err(Error::WrongPlayer)
+        ));
+        let mut different_player = player("SomeoneElse");
+        assert_eq!(fresh.restore(&mut different_player), Err(Error::WrongPlayer));
+
+        let stack = Compound::new()
+            .with("Slot", 0i8)
+            .with("id", "minecraft:stone")
+            .with("count", 1i32)
+            .with(
+                "components",
+                Compound::new().with("minecraft:custom_data", Compound::new().with("test", 1i32)),
+            );
+        let opaque = with_tag(&fresh.data, "Inventory", List::Compound(vec![stack]));
+        assert!(matches!(
+            PersistentPlayer::from_loaded(opaque, p.profile.uuid, OVERWORLD),
+            Err(Error::UnsupportedInventory)
+        ));
+        p.inventory.set_known(1, Some(stone(1)));
+        assert!(matches!(
+            fresh.into_snapshot(&p, OVERWORLD),
+            Err(Error::NonEmptyCraftingSlots)
+        ));
+    }
+}

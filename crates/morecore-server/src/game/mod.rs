@@ -9,6 +9,9 @@ pub mod inventory;
 mod join;
 pub mod level_data;
 pub mod ops;
+mod persistent_chunks;
+mod persistent_level;
+pub mod persistent_player;
 pub mod player;
 pub mod playerdata;
 mod region;
@@ -21,6 +24,7 @@ pub mod world_disk;
 
 use std::collections::VecDeque;
 use std::net::IpAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -39,6 +43,8 @@ use tokio::sync::watch;
 
 use self::broadcast::Frames;
 use self::ops::Ops;
+use self::persistent_chunks::PersistentChunks;
+use self::persistent_level::PersistentLevel;
 use self::player::Player;
 use self::region::{GlobalTask, Region, claim_of};
 use self::regions::{RegionId, Regionizer, SectionPos};
@@ -160,6 +166,8 @@ pub struct Game {
     shutdown: watch::Sender<bool>,
     pub encoder: FrameEncoder,
     pub world: WorldInfo,
+    storage: Option<(PersistentChunks, PersistentLevel)>,
+    storage_error: Option<std::io::Error>,
     regions: Regionizer<Region>,
     pool: Option<rayon::ThreadPool>,
     index: FxHashMap<PlayerId, RegionId>,
@@ -178,8 +186,25 @@ impl Game {
         events: crossbeam_channel::Receiver<GameEvent>,
         shutdown: watch::Sender<bool>,
         ops: Ops,
-    ) -> Self {
-        let world = WorldInfo::flat_overworld(config.flat.clone());
+        server_dir: &Path,
+    ) -> Result<Self, String> {
+        let storage = if config.persistent_world {
+            let level = PersistentLevel::open(server_dir, &config.flat, "MoreCore", config.game_mode)
+                .map_err(|e| format!("cannot open the managed MoreCore world: {e}"))?;
+            let chunks = PersistentChunks::start(level.world_root())
+                .map_err(|e| format!("cannot start world storage: {e}"))?;
+            tracing::info!("Experimental terrain persistence enabled (player data not restored)");
+            Some((chunks, level))
+        } else {
+            None
+        };
+        let mut world = WorldInfo::flat_overworld(config.flat.clone());
+        if let Some((_, level)) = &storage {
+            let metadata = level.metadata();
+            world.age = metadata.age;
+            world.day_time = metadata.day_time;
+            world.spawn = metadata.spawn;
+        }
         let pool = if config.single_region || config.tick_threads == 1 {
             None
         } else {
@@ -196,13 +221,15 @@ impl Game {
             }
         };
         let single = config.single_region;
-        Self {
+        Ok(Self {
             encoder: crate::net::play_encoder(&config),
             config,
             net,
             events,
             shutdown,
             world,
+            storage,
+            storage_error: None,
             regions: Regionizer::new(single),
             pool,
             index: FxHashMap::default(),
@@ -212,11 +239,11 @@ impl Game {
             stats: TickStats::new(),
             stopping: false,
             status_dirty: true,
-        }
+        })
     }
 
     /// Runs ticks until the server stops.
-    pub fn run(mut self) {
+    pub fn run(mut self) -> std::io::Result<()> {
         let mut next = Instant::now();
         while !self.stopping {
             let start = Instant::now();
@@ -237,6 +264,15 @@ impl Game {
             }
         }
         self.stop();
+        if let Some((chunks, mut level)) = self.storage.take() {
+            chunks.finish(&mut self.regions, &self.world, self.tick)?;
+            let mut metadata = level.metadata();
+            metadata.age = self.world.age;
+            metadata.day_time = self.world.day_time;
+            metadata.spawn = self.world.spawn;
+            level.save(metadata).map_err(std::io::Error::other)?;
+        }
+        self.storage_error.map_or(Ok(()), Err)
     }
 
     pub fn players(&self) -> impl Iterator<Item = &Player> {
@@ -329,6 +365,16 @@ impl Game {
             });
         }
         self.resolve_regions();
+        if let Some((chunks, _)) = &mut self.storage {
+            if let Err(error) =
+                chunks.before_tick(&mut self.regions, &self.world, self.config.flat.biome, self.tick)
+            {
+                tracing::error!(%error, "world storage failed; stopping without replacing unreadable terrain");
+                self.storage_error = Some(error);
+                self.stopping = true;
+                return;
+            }
+        }
         {
             let ctx = Shared {
                 config: &self.config,

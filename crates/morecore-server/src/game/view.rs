@@ -103,6 +103,11 @@ impl ChunkView {
         !self.pending.is_empty()
     }
 
+    /// Read-ahead in exactly the order chunks will be sent, without committing any to the client.
+    pub(super) fn next_pending(&self, n: usize) -> impl Iterator<Item = ChunkPos> + '_ {
+        self.pending.iter().rev().take(n).copied()
+    }
+
     /// Next chunks for a 1.21.x client, or nothing while the client is behind.
     pub fn next_batch(&mut self, owned: impl Fn(ChunkPos) -> bool) -> Vec<ChunkPos> {
         if self.unacked >= self.max_unacked || self.pending.is_empty() {

@@ -4,7 +4,7 @@
 //! vanilla's cached light; block-entity and scheduled-tick chunks cannot be rewritten after editing
 //! until the game can keep those records in sync. Older DataVersions require a separate converter.
 
-use std::{collections::BTreeMap, fmt};
+use std::{collections::BTreeMap, fmt, sync::Arc};
 
 use morecore_data::{BIOMES, BlockState, biome_by_name};
 use morecore_nbt::{Compound, List, NbtError, ReadLimits, Tag, read_named, write_named};
@@ -276,8 +276,8 @@ fn write_section(tag: &mut Compound, section: &Section) -> Result<()> {
 
 #[derive(Clone, Debug)]
 pub struct ChunkNbt {
-    chunk: Chunk,
-    original: Compound,
+    chunk: Arc<Chunk>,
+    original: Arc<Compound>,
     name: String,
     dirty: bool,
 }
@@ -285,8 +285,8 @@ pub struct ChunkNbt {
 impl ChunkNbt {
     pub fn from_chunk(chunk: Chunk) -> Self {
         Self {
-            chunk,
-            original: Compound::new(),
+            chunk: Arc::new(chunk),
+            original: Arc::new(Compound::new()),
             name: String::new(),
             dirty: true,
         }
@@ -296,15 +296,20 @@ impl ChunkNbt {
         &self.chunk
     }
 
+    /// Shares the current immutable world state without copying chunk sections.
+    pub fn snapshot(&self) -> Arc<Chunk> {
+        Arc::clone(&self.chunk)
+    }
+
     /// Taking a mutable reference marks the saved light and heightmap caches as potentially stale.
     pub fn chunk_mut(&mut self) -> &mut Chunk {
         self.dirty = true;
-        &mut self.chunk
+        Arc::make_mut(&mut self.chunk)
     }
 
     /// Discards the original NBT template. Callers saving imported chunks should retain it instead.
     pub fn into_chunk(self) -> Chunk {
-        self.chunk
+        Arc::unwrap_or_clone(self.chunk)
     }
 
     pub fn decode(
@@ -366,8 +371,8 @@ impl ChunkNbt {
         // Runtime light uses the core's current approximations, not foreign cached light.
         chunk.recalculate_light();
         Ok(Self {
-            chunk,
-            original,
+            chunk: Arc::new(chunk),
+            original: Arc::new(original),
             name,
             dirty: false,
         })
@@ -390,7 +395,7 @@ impl ChunkNbt {
     fn updated_root(&self) -> Result<Compound> {
         let chunk = &self.chunk;
         let (bottom, top) = section_bounds(chunk.min_y(), chunk.height())?;
-        let mut root = self.original.clone();
+        let mut root = self.original.as_ref().clone();
         for key in ["block_entities", "entities", "block_ticks", "fluid_ticks"] {
             if root
                 .get(key)

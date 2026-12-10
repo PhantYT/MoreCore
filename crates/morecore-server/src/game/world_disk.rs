@@ -9,6 +9,7 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -73,6 +74,26 @@ impl StoredChunk {
 
     pub fn chunk(&self) -> &Chunk {
         self.document.chunk()
+    }
+
+    /// Shares current terrain with encoders/savers without a deep copy.
+    pub fn snapshot(&self) -> Arc<Chunk> {
+        self.document.snapshot()
+    }
+
+    /// Transfers the disk revision from a successfully saved snapshot of this chunk, without
+    /// replacing any live edits made after that snapshot was captured.
+    pub fn adopt_saved_revision(&mut self, saved: &Self) {
+        assert_eq!(
+            self.chunk().pos(),
+            saved.chunk().pos(),
+            "saved revision is from a different chunk"
+        );
+        self.revision = Some(
+            saved
+                .revision
+                .expect("save must complete before adopting its revision"),
+        );
     }
 
     pub fn chunk_mut(&mut self) -> &mut Chunk {
@@ -348,6 +369,32 @@ mod tests {
 
     fn load(disk: &mut WorldDisk) -> Result<Option<StoredChunk>, WorldDiskError> {
         disk.load_chunk(POS, MIN_Y, HEIGHT, biome())
+    }
+
+    #[test]
+    fn snapshots_share_terrain_until_edit_and_adopt_the_saved_revision() {
+        let f = Fixture::new();
+        let mut disk = f.open();
+        let mut live = fresh();
+        let before = live.snapshot();
+        let mut pending = live.clone();
+        assert!(Arc::ptr_eq(&before, &live.snapshot()));
+        assert!(Arc::ptr_eq(&before, &pending.snapshot()));
+
+        live.chunk_mut().set_block(0, -63, 1, stone());
+        assert!(!Arc::ptr_eq(&before, &live.snapshot()));
+        assert_eq!(before.block(0, -63, 1), BlockState::AIR);
+        assert_eq!(pending.chunk().block(0, -63, 1), BlockState::AIR);
+        assert_eq!(live.chunk().block(0, -63, 1), stone());
+
+        disk.save_chunk(&mut pending).unwrap();
+        live.adopt_saved_revision(&pending);
+        assert_eq!(live.chunk().block(0, -63, 1), stone());
+        disk.save_chunk(&mut live).unwrap();
+        assert_eq!(
+            load(&mut disk).unwrap().unwrap().chunk().block(0, -63, 1),
+            stone()
+        );
     }
 
     #[test]

@@ -86,6 +86,15 @@ fn run(dir: &Path, config: Arc<ServerConfig>, started: Instant) -> Result<(), St
     )?);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
+    // Open the managed world and validate all startup state before accepting any connection.
+    let game = Game::new(
+        Arc::clone(&config),
+        Arc::clone(&shared),
+        events_rx,
+        shutdown_tx,
+        ops,
+        dir,
+    )?;
     let listener = runtime
         .block_on(tokio::net::TcpListener::bind(config.bind))
         .map_err(|e| format!("**** FAILED TO BIND TO PORT! {}: {e}", config.bind))?;
@@ -95,17 +104,18 @@ fn run(dir: &Path, config: Arc<ServerConfig>, started: Instant) -> Result<(), St
     runtime.spawn(stop_on_signal(events_tx.clone()));
     spawn_console(events_tx);
 
-    let game = Game::new(Arc::clone(&config), shared, events_rx, shutdown_tx, ops);
     tracing::info!(
         "Done ({:.3}s)! For help, type \"help\"",
         started.elapsed().as_secs_f64()
     );
-    game.run();
+    let result = game
+        .run()
+        .map_err(|e| format!("world storage could not finish: {e}"));
 
     // Give the writers a moment to deliver the disconnect messages.
     runtime.shutdown_timeout(Duration::from_secs(3));
     tracing::info!("Stopped");
-    Ok(())
+    result
 }
 
 fn warn_about_settings(config: &ServerConfig) {
