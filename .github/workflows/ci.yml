@@ -52,3 +52,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.85
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace
+
+  bots:
+    name: bots (1.16.5, 1.21.4, 1.21.11)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tools/bots/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: tools/bots
+      # Stays 35 s at the end so keep-alive rounds are checked too.
+      - run: tools/bots/run.sh
+        env:
+          MC_STAY: "35"

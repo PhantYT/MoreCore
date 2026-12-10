@@ -1,0 +1,12 @@
+{
+  "name": "morecore-bots",
+  "private": true,
+  "description": "Integration checks for MoreCore with mineflayer bots on 1.16.5, 1.21.4 and 1.21.11",
+  "type": "module",
+  "scripts": {
+    "check": "node check.mjs"
+  },
+  "dependencies": {
+    "mineflayer": "4.39.0"
+  }
+}

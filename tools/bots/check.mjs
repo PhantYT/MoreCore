@@ -1,0 +1,272 @@
+// Integration check: one bot per client version joins a running MoreCore server at the same time,
+// and the bots check what players need: status ping, login, chunks, seeing each other, movement,
+// rotation, sneaking, arm swings, chat, commands and leaving.
+//
+//   node check.mjs                      # server on 127.0.0.1:25565
+//   MC_PORT=25599 MC_STAY=40 node check.mjs
+//
+// Environment: MC_HOST, MC_PORT, MC_VERSIONS (comma-separated), MC_STAY (seconds to stay connected
+// at the end; above 30 it also checks keep-alive), MC_BOTS_PER_VERSION (default 1).
+// Exit code 0 when every check passed.
+
+import mineflayer from 'mineflayer'
+import mc from 'minecraft-protocol'
+import minecraftData from 'minecraft-data'
+import { setTimeout as sleep } from 'node:timers/promises'
+
+const env = process.env
+const HOST = env.MC_HOST ?? '127.0.0.1'
+const PORT = Number(env.MC_PORT ?? 25565)
+const VERSIONS = (env.MC_VERSIONS ?? '1.16.5,1.21.4,1.21.11').split(',').map((s) => s.trim()).filter(Boolean)
+const STAY_SECONDS = Number(env.MC_STAY ?? 3)
+const PER_VERSION = Math.max(1, Number(env.MC_BOTS_PER_VERSION ?? 1))
+
+let failures = 0
+let passes = 0
+
+function report (ok, name, detail = '') {
+  if (ok) passes++
+  else failures++
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `: ${detail}` : ''}`)
+}
+
+async function waitFor (pred, ms, step = 25) {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    if (pred()) return true
+    await sleep(step)
+  }
+  return Boolean(pred())
+}
+
+const fmt = (p) => (p ? `${p.x.toFixed(2)} ${p.y.toFixed(2)} ${p.z.toFixed(2)}` : 'none')
+
+function angleDiff (a, b) {
+  const d = Math.abs(a - b) % (2 * Math.PI)
+  return Math.min(d, 2 * Math.PI - d)
+}
+
+function botName (version, n) {
+  return `bot${version.replaceAll('.', '')}${PER_VERSION > 1 ? `_${n}` : ''}`.slice(0, 16)
+}
+
+function join (version, n) {
+  const username = botName(version, n)
+  const bot = mineflayer.createBot({
+    host: HOST,
+    port: PORT,
+    username,
+    version,
+    auth: 'offline',
+    logErrors: false,
+    hideErrors: true,
+    checkTimeoutInterval: 60_000
+  })
+  bot.messages = []
+  bot.swingsSeen = new Map()
+  bot.on('messagestr', (m) => bot.messages.push(m))
+  bot.on('entitySwingArm', (e) => {
+    if (e?.username) bot.swingsSeen.set(e.username, (bot.swingsSeen.get(e.username) ?? 0) + 1)
+  })
+  bot.on('kicked', (reason) => { bot.kickReason = typeof reason === 'string' ? reason : JSON.stringify(reason) })
+  bot.on('end', (reason) => { bot.endReason = reason ?? 'ended' })
+  bot.on('error', (e) => { bot.lastError = e })
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${username}: no spawn within 30 s`)), 30_000)
+    bot.once('spawn', () => { clearTimeout(timer); resolve(bot) })
+    bot.once('kicked', (reason) => { clearTimeout(timer); reject(new Error(`${username} kicked: ${JSON.stringify(reason)}`)) })
+    bot.once('error', (e) => { clearTimeout(timer); reject(new Error(`${username}: ${e.message}`)) })
+    bot.once('end', (reason) => { clearTimeout(timer); reject(new Error(`${username} disconnected: ${reason}`)) })
+  })
+}
+
+async function checkStatus () {
+  for (const version of VERSIONS) {
+    try {
+      const res = await mc.ping({ host: HOST, port: PORT, version })
+      const protocol = minecraftData(version).version.version
+      report(res.version.protocol === protocol, `status ${version}`,
+        `"${res.version.name}" protocol ${res.version.protocol}, ${res.players.online}/${res.players.max} online`)
+    } catch (e) {
+      report(false, `status ${version}`, e.message)
+    }
+  }
+}
+
+async function checkWorld (bots) {
+  for (const bot of bots) {
+    const loaded = await Promise.race([bot.waitForChunksToLoad().then(() => true), sleep(15_000).then(() => false)])
+    const pos = bot.entity.position
+    const below = bot.blockAt(pos.offset(0, -1, 0))
+    const columns = bot.world.getColumns().length
+    report(loaded && below?.name === 'grass_block', `${bot.username} world`,
+      `at ${fmt(pos)} on ${below?.name ?? 'nothing'}, ${columns} chunks loaded`)
+  }
+}
+
+async function checkVisibility (bots) {
+  for (const bot of bots) {
+    for (const other of bots) {
+      if (bot === other) continue
+      const seen = await waitFor(() => bot.players[other.username]?.entity, 5000)
+      const e = bot.players[other.username]?.entity
+      const d = e ? e.position.distanceTo(other.entity.position) : NaN
+      report(seen && d < 0.1, `${bot.username} sees ${other.username}`, seen ? `${d.toFixed(3)} blocks off` : 'not spawned')
+    }
+  }
+}
+
+async function checkMovement (bots) {
+  for (const mover of bots) {
+    const start = mover.entity.position.clone()
+    await mover.look(Math.random() * 2 * Math.PI, 0, true)
+    mover.setControlState('forward', true)
+    await sleep(800)
+    mover.setControlState('forward', false)
+    await sleep(600)
+    const end = mover.entity.position
+    report(end.distanceTo(start) > 1, `${mover.username} walks`, `${fmt(start)} -> ${fmt(end)}`)
+    for (const other of bots) {
+      if (other === mover) continue
+      const close = () => {
+        const e = other.players[mover.username]?.entity
+        return e && e.position.distanceTo(end) < 0.05
+      }
+      const ok = await waitFor(close, 2000)
+      const e = other.players[mover.username]?.entity
+      report(ok, `${other.username} sees ${mover.username} move`, `at ${fmt(e?.position)}, expected ${fmt(end)}`)
+    }
+  }
+}
+
+async function checkRotation (bots) {
+  for (const mover of bots) {
+    const yaw = Math.random() * 2 * Math.PI
+    const pitch = (Math.random() - 0.5) * 2
+    await mover.look(yaw, pitch, true)
+    await sleep(100)
+    for (const other of bots) {
+      if (other === mover) continue
+      const ok = await waitFor(() => {
+        const e = other.players[mover.username]?.entity
+        return e && angleDiff(e.yaw, mover.entity.yaw) < 0.05 && Math.abs(e.pitch - mover.entity.pitch) < 0.05
+      }, 2000)
+      const e = other.players[mover.username]?.entity
+      report(ok, `${other.username} sees ${mover.username} turn`,
+        `yaw ${e?.yaw.toFixed(2)} / ${mover.entity.yaw.toFixed(2)}, pitch ${e?.pitch.toFixed(2)} / ${mover.entity.pitch.toFixed(2)}`)
+    }
+  }
+}
+
+function sneakingAsSeen (viewer, target) {
+  const e = viewer.players[target.username]?.entity
+  const flags = e?.metadata?.[0]
+  return typeof flags === 'number' ? (flags & 0x02) !== 0 : undefined
+}
+
+async function checkSneak (bots) {
+  for (const mover of bots) {
+    for (const state of [true, false]) {
+      mover.setControlState('sneak', state)
+      await sleep(150)
+      for (const other of bots) {
+        if (other === mover) continue
+        const ok = await waitFor(() => sneakingAsSeen(other, mover) === state, 2000)
+        report(ok, `${other.username} sees ${mover.username} ${state ? 'sneak' : 'stand up'}`,
+          `flag ${sneakingAsSeen(other, mover)}`)
+      }
+    }
+  }
+}
+
+async function checkSwing (bots) {
+  for (const mover of bots) {
+    mover.swingArm('right')
+    for (const other of bots) {
+      if (other === mover) continue
+      const ok = await waitFor(() => (other.swingsSeen.get(mover.username) ?? 0) > 0, 2000)
+      report(ok, `${other.username} sees ${mover.username} swing`)
+    }
+  }
+}
+
+async function checkChat (bots) {
+  for (const sender of bots) {
+    const text = `hello from ${sender.username} ${Math.floor(Math.random() * 1e6)}`
+    sender.chat(text)
+    for (const other of bots) {
+      const ok = await waitFor(() => other.messages.some((m) => m.includes(text)), 3000)
+      report(ok, `${other.username} gets chat from ${sender.username}`, ok ? '' : `last: ${other.messages.at(-1)}`)
+    }
+  }
+}
+
+async function checkCommands (bots) {
+  for (const bot of bots) {
+    const before = bot.messages.length
+    bot.chat('/list')
+    const ok = await waitFor(() => bot.messages.slice(before).some((m) => m.includes(`There are ${bots.length} of a max`)), 3000)
+    report(ok, `${bot.username} /list`, bot.messages.slice(before).join(' | '))
+    const before2 = bot.messages.length
+    bot.chat('/tps')
+    const ok2 = await waitFor(() => bot.messages.slice(before2).some((m) => m.startsWith('TPS:')), 3000)
+    report(ok2, `${bot.username} /tps`, bot.messages.slice(before2).join(' | '))
+  }
+}
+
+async function checkLeave (bots) {
+  const leaver = bots.at(-1)
+  const rest = bots.slice(0, -1)
+  leaver.quit()
+  for (const other of rest) {
+    const ok = await waitFor(() => !other.players[leaver.username], 3000)
+    const left = await waitFor(() => other.messages.some((m) => m.includes(`${leaver.username} left the game`)), 3000)
+    report(ok && left, `${other.username} sees ${leaver.username} leave`)
+  }
+  return rest
+}
+
+async function main () {
+  console.log(`MoreCore bot check: ${HOST}:${PORT}, versions ${VERSIONS.join(', ')}`)
+  await checkStatus()
+
+  const wanted = VERSIONS.flatMap((v) => Array.from({ length: PER_VERSION }, (_, n) => [v, n]))
+  const results = await Promise.allSettled(wanted.map(([v, n]) => join(v, n)))
+  const bots = []
+  for (const [i, r] of results.entries()) {
+    const name = botName(...wanted[i])
+    if (r.status === 'fulfilled') bots.push(r.value)
+    report(r.status === 'fulfilled', `${name} joins`, r.status === 'rejected' ? r.reason.message : `entity ${r.value.entity.id}`)
+  }
+  if (bots.length === 0) return
+
+  await checkWorld(bots)
+  if (bots.length > 1) {
+    await checkVisibility(bots)
+    await checkMovement(bots)
+    await checkRotation(bots)
+    await checkSneak(bots)
+    await checkSwing(bots)
+  }
+  await checkChat(bots)
+  await checkCommands(bots)
+
+  if (STAY_SECONDS > 0) {
+    await sleep(STAY_SECONDS * 1000)
+    for (const bot of bots) {
+      report(!bot.endReason, `${bot.username} still connected after ${STAY_SECONDS} s`,
+        bot.endReason ? `${bot.endReason} ${bot.kickReason ?? ''}` : '')
+    }
+  }
+  const remaining = bots.length > 1 ? await checkLeave(bots) : bots
+  for (const bot of remaining) bot.quit()
+}
+
+try {
+  await main()
+} catch (e) {
+  report(false, 'check crashed', e.stack)
+}
+console.log(`\n${passes} passed, ${failures} failed`)
+await sleep(300)
+process.exit(failures === 0 ? 0 : 1)
