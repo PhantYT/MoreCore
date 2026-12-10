@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, fmt, sync::Arc};
 
 use morecore_data::{BIOMES, BlockState, biome_by_name};
 use morecore_nbt::{Compound, List, NbtError, ReadLimits, Tag, read_named, write_named};
-use morecore_types::{ChunkPos, Dimension};
+use morecore_types::{BlockPos, ChunkPos, Dimension};
 
 use super::{Chunk, HeightmapKind};
 use crate::{
@@ -274,10 +274,73 @@ fn write_section(tag: &mut Compound, section: &Section) -> Result<()> {
     Ok(())
 }
 
+type GatewayExits = BTreeMap<(i32, i32, i32), Option<BlockPos>>;
+
+/// Index trusted links once as the retained document is loaded. A live block check at lookup
+/// still prevents an obsolete entity from being used after in-memory terrain changes.
+fn exact_gateway_exits(chunk: &Chunk, document: &Compound) -> Option<Arc<GatewayExits>> {
+    const BORDER: u32 = 29_999_984;
+    if chunk.dimension() != Dimension::End {
+        return None;
+    }
+    let Tag::List(List::Compound(records)) = document.get("block_entities")? else {
+        return None;
+    };
+    if records.len() > chunk.height() as usize * 16 * 16 {
+        return None;
+    }
+    let mut exits = GatewayExits::new();
+    let min_y = chunk.min_y();
+    let top = min_y + chunk.height() as i32;
+    for record in records {
+        let (Some(Tag::Int(x)), Some(Tag::Int(y)), Some(Tag::Int(z))) =
+            (record.get("x"), record.get("y"), record.get("z"))
+        else {
+            continue;
+        };
+        let source = BlockPos::new(*x, *y, *z);
+        if source.chunk() != chunk.pos()
+            || source.x.unsigned_abs() >= BORDER
+            || source.z.unsigned_abs() >= BORDER
+            || chunk.block(source.x & 15, source.y, source.z & 15).block().name != "end_gateway"
+        {
+            continue;
+        }
+        let exit = || {
+            if record.get_str("id") != Some("minecraft:end_gateway")
+                || record.get("ExactTeleport") != Some(&Tag::Byte(1))
+            {
+                return None;
+            }
+            // Native Java 1.21.11 stores an exact link as three integers in exit_portal.
+            let Tag::IntArray(coords) = record.get("exit_portal")? else {
+                return None;
+            };
+            let &[x, y, z] = coords.as_slice() else {
+                return None;
+            };
+            let target = BlockPos::new(x, y, z);
+            (target != source
+                && x.unsigned_abs() < BORDER
+                && z.unsigned_abs() < BORDER
+                && y > min_y
+                && y < top - 1)
+                .then_some(target)
+        };
+        // Any second record with the exact source position makes that link ambiguous.
+        exits
+            .entry((*x, *y, *z))
+            .and_modify(|previous| *previous = None)
+            .or_insert_with(exit);
+    }
+    (!exits.is_empty()).then(|| Arc::new(exits))
+}
+
 #[derive(Clone, Debug)]
 pub struct ChunkNbt {
     chunk: Arc<Chunk>,
     original: Arc<Compound>,
+    gateway_exits: Option<Arc<GatewayExits>>,
     name: String,
     dirty: bool,
 }
@@ -287,6 +350,7 @@ impl ChunkNbt {
         Self {
             chunk: Arc::new(chunk),
             original: Arc::new(Compound::new()),
+            gateway_exits: None,
             name: String::new(),
             dirty: true,
         }
@@ -294,6 +358,17 @@ impl ChunkNbt {
 
     pub fn chunk(&self) -> &Chunk {
         &self.chunk
+    }
+
+    /// Looks up a retained, exact vanilla 1.21.11 End gateway link without modifying its NBT.
+    /// The caller still has to verify that the loaded destination is safe to stand in.
+    pub fn end_gateway_exit(&self, source: BlockPos) -> Option<BlockPos> {
+        let target = (*self
+            .gateway_exits
+            .as_ref()?
+            .get(&(source.x, source.y, source.z))?)?;
+        let chunk = self.chunk();
+        (chunk.block(source.x & 15, source.y, source.z & 15).block().name == "end_gateway").then_some(target)
     }
 
     /// Shares the current immutable world state without copying chunk sections.
@@ -398,9 +473,11 @@ impl ChunkNbt {
         chunk.recalculate_heightmaps();
         // Runtime light uses the core's current approximations, not foreign cached light.
         chunk.recalculate_light();
+        let gateway_exits = exact_gateway_exits(&chunk, &original);
         Ok(Self {
             chunk: Arc::new(chunk),
             original: Arc::new(original),
+            gateway_exits,
             name,
             dirty: false,
         })
@@ -481,6 +558,90 @@ mod tests {
 
     fn flat() -> Chunk {
         FlatGenerator::new(FlatSettings::default(), -64, 384).generate(ChunkPos { x: -33, z: 31 })
+    }
+
+    #[test]
+    fn exact_end_gateway_uses_only_valid_retained_nbt_for_its_live_cell() {
+        let dimension = Dimension::End;
+        let source = BlockPos::new(-527, 60, 502);
+        let target = BlockPos::new(1_200, 80, -1_000);
+        let biome = biome_by_name("the_end").unwrap();
+        let mut chunk = Chunk::new_in_dimension(
+            source.chunk(),
+            dimension.min_y(),
+            dimension.height(),
+            biome,
+            dimension,
+        );
+        chunk.set_block(
+            source.x & 15,
+            source.y,
+            source.z & 15,
+            BlockState::parse("end_gateway").unwrap(),
+        );
+        let root = parsed(&ChunkNbt::from_chunk(chunk).encode().unwrap());
+        let valid = Compound::new()
+            .with("id", "minecraft:end_gateway")
+            .with("x", source.x)
+            .with("y", source.y)
+            .with("z", source.z)
+            .with("ExactTeleport", 1_i8)
+            .with("exit_portal", Tag::IntArray(vec![target.x, target.y, target.z]))
+            .with("unrelated_future_field", "unmodified");
+        let fixture = |records: Vec<Compound>| {
+            let bytes = serialized(&root.clone().with("block_entities", List::Compound(records)));
+            let doc = ChunkNbt::decode_in_dimension(
+                &bytes,
+                source.chunk(),
+                dimension.min_y(),
+                dimension.height(),
+                biome,
+                dimension,
+            )
+            .unwrap();
+            assert_eq!(doc.encode().unwrap(), bytes);
+            doc
+        };
+        let mut doc = fixture(vec![valid.clone()]);
+        assert_eq!(doc.end_gateway_exit(source), Some(target));
+        assert_eq!(
+            doc.end_gateway_exit(source.relative(morecore_types::Direction::East)),
+            None
+        );
+        doc.chunk_mut()
+            .set_block(source.x & 15, source.y, source.z & 15, BlockState::AIR);
+        assert_eq!(doc.end_gateway_exit(source), None);
+        assert!(matches!(
+            doc.encode(),
+            Err(ChunkNbtError::UnsafeEdit("block_entities"))
+        ));
+
+        let invalid = [
+            valid.clone().with("id", "minecraft:end_portal"),
+            valid.clone().with("x", source.x + 16),
+            valid.clone().with("y", i64::from(source.y)),
+            valid.clone().with("ExactTeleport", 0_i8),
+            valid.clone().with("ExactTeleport", 2_i8),
+            valid.clone().with("ExactTeleport", 1_i32),
+            valid
+                .clone()
+                .with("exit_portal", List::Int(vec![target.x, target.y, target.z])),
+            valid
+                .clone()
+                .with("exit_portal", Tag::IntArray(vec![target.x, target.y])),
+            valid
+                .clone()
+                .with("exit_portal", Tag::IntArray(vec![i32::MIN, 80, 0])),
+            valid.clone().with("exit_portal", Tag::IntArray(vec![0, 0, 0])),
+            valid.clone().with("exit_portal", Tag::IntArray(vec![0, 255, 0])),
+            valid
+                .clone()
+                .with("exit_portal", Tag::IntArray(vec![source.x, source.y, source.z])),
+        ];
+        for entry in invalid {
+            assert_eq!(fixture(vec![entry]).end_gateway_exit(source), None);
+        }
+        assert_eq!(fixture(vec![valid.clone(), valid]).end_gateway_exit(source), None);
     }
 
     #[test]

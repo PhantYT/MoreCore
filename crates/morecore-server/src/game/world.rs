@@ -419,6 +419,11 @@ impl Chunks {
         Some(h.stored.chunk().block(pos.x & 15, pos.y, pos.z & 15))
     }
 
+    /// Read an exact retained End gateway link, using only the already-loaded source chunk.
+    pub(super) fn end_gateway_exit(&self, pos: BlockPos) -> Option<BlockPos> {
+        self.map.get(&pos.chunk())?.stored.end_gateway_exit(pos)
+    }
+
     /// Finds the nearest safe portal cell in loaded chunks only. The horizontal search is
     /// capped to 16 blocks and examines at most a 3×3 chunk window, never loading terrain.
     pub(super) fn nether_portal_exit_near(&self, center: BlockPos, radius: i32) -> Option<BlockPos> {

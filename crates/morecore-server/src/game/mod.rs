@@ -5,6 +5,7 @@ mod autosave;
 pub mod block;
 pub mod broadcast;
 pub mod commands;
+mod end_gateway;
 mod interact;
 pub mod inventory;
 mod join;
@@ -454,6 +455,7 @@ pub struct Game {
     status_dirty: bool,
     portal_build_available: bool,
     portal_tickets: FxHashMap<PlayerId, PortalTicket>,
+    end_gateway_passages: FxHashMap<PlayerId, end_gateway::Passage>,
 }
 
 impl Game {
@@ -534,6 +536,7 @@ impl Game {
             status_dirty: true,
             portal_build_available: true,
             portal_tickets: FxHashMap::default(),
+            end_gateway_passages: FxHashMap::default(),
         })
     }
 
@@ -875,6 +878,7 @@ impl Game {
         }
         self.resolve_regions();
         self.advance_portal_tickets();
+        self.advance_end_gateways();
         for world in self.worlds.iter_mut().flatten() {
             world.lighting.step(&mut world.regions, self.encoder);
         }
@@ -960,6 +964,64 @@ impl Game {
             }
         }
         Ok(())
+    }
+
+    /// Handle exact saved End gateways only. Never load a target as a side effect of transit.
+    fn advance_end_gateways(&mut self) {
+        const TRANSIT_BUDGET: usize = 8;
+        let Some(world) = self.worlds[Dimension::End as usize]
+            .as_ref()
+            .filter(|w| w.storage.is_some())
+        else {
+            return;
+        };
+        let mut moves = Vec::new();
+        let mut resolved = FxHashMap::default();
+        'scan: for (_, region) in world.regions.iter() {
+            for p in &region.players {
+                if p.removed
+                    || p.awaiting_teleport.is_some()
+                    || p.dimension_switch_pending
+                    || !p.view.sent.contains(&p.chunk())
+                    || p.game_mode == morecore_types::GameMode::Spectator
+                    || self.tick.wrapping_add(p.id) & 3 != 0
+                {
+                    continue;
+                }
+                let contact = end_gateway::contact(p.pos, |pos| region.chunks.block(pos));
+                if let Some(passage) = self.end_gateway_passages.get_mut(&p.id) {
+                    if !passage.allows(contact.is_some(), self.tick) {
+                        continue;
+                    }
+                    if contact.is_none() {
+                        self.end_gateway_passages.remove(&p.id);
+                    }
+                }
+                let Some(source) = contact else { continue };
+                let landing = *resolved.entry(source).or_insert_with(|| {
+                    region.chunks.end_gateway_exit(source).and_then(|target| {
+                        end_gateway::exact_landing(source, target, |pos| {
+                            let owner = world.regions.owner_of(SectionPos::of(pos.chunk()))?;
+                            world.regions.get(owner)?.chunks.block(pos)
+                        })
+                    })
+                });
+                let Some(landing) = landing else {
+                    self.end_gateway_passages
+                        .insert(p.id, end_gateway::Passage::retry_after(self.tick));
+                    continue;
+                };
+                moves.push((p.id, landing, p.yaw, p.pitch));
+                if moves.len() == TRANSIT_BUDGET {
+                    break 'scan;
+                }
+            }
+        }
+        for (id, landing, yaw, pitch) in moves {
+            self.end_gateway_passages
+                .insert(id, end_gateway::Passage::start(self.tick));
+            self.teleport(id, landing, yaw, pitch);
+        }
     }
 
     fn portal_contact_is_current(&self, id: PlayerId, source: Dimension, kind: portal::PortalKind) -> bool {
@@ -1371,7 +1433,8 @@ impl Game {
             removed: false,
         };
         if self.player_io.is_some() {
-            if saved.is_some() {
+            let restored_position = saved.is_some();
+            if restored_position {
                 player.portal_timer.guard_restored_position();
             }
             let record = match saved {
@@ -1384,6 +1447,10 @@ impl Game {
             });
             match restored {
                 Ok(record) => {
+                    if restored_position && initial == Dimension::End {
+                        self.end_gateway_passages
+                            .insert(player.id, end_gateway::Passage::start(self.tick));
+                    }
                     let interval = self.config.autosave_interval_ticks;
                     let checkpoint_at = self.tick.saturating_add(interval);
                     if interval > 0 {
@@ -1452,6 +1519,7 @@ impl Game {
 
     /// Removes a player; with `kick` the client gets that message first.
     pub fn remove_player(&mut self, id: PlayerId, reason: &str, kick: Option<Text>) {
+        self.end_gateway_passages.remove(&id);
         let Some((dim, region)) = self.index.remove(&id) else {
             if let Some(io) = &mut self.player_io {
                 io.cancel_join(id);

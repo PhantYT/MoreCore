@@ -14,7 +14,7 @@ use std::{
 };
 
 use libdeflater::{CompressionLvl, Compressor, DecompressionError, Decompressor};
-use morecore_types::{ChunkPos, Dimension};
+use morecore_types::{BlockPos, ChunkPos, Dimension};
 use morecore_world::{
     Chunk,
     anvil::{ChunkPayload, Compression, MAX_INLINE_BYTES, RegionFile, RegionPos},
@@ -76,6 +76,10 @@ impl StoredChunk {
 
     pub fn chunk(&self) -> &Chunk {
         self.document.chunk()
+    }
+
+    pub(super) fn end_gateway_exit(&self, source: BlockPos) -> Option<BlockPos> {
+        self.document.end_gateway_exit(source)
     }
 
     /// Shares current terrain with encoders/savers without a deep copy.
@@ -357,7 +361,7 @@ pub(super) fn inflate(format: Compression, encoded: Vec<u8>) -> Result<Vec<u8>, 
     }
 }
 
-fn deflate(pos: ChunkPos, raw: &[u8]) -> Result<Vec<u8>, WorldDiskError> {
+pub(super) fn deflate(pos: ChunkPos, raw: &[u8]) -> Result<Vec<u8>, WorldDiskError> {
     if raw.len() > MAX_INFLATED {
         return Err(WorldDiskError::InflatedLimit);
     }
@@ -485,6 +489,51 @@ mod tests {
         for path in ["region", "DIM-1/region", "DIM1/region"] {
             assert!(f.0.join(path).join(&name).is_file());
         }
+    }
+
+    #[test]
+    fn exact_end_gateway_metadata_survives_anvil_disk_roundtrip() {
+        use morecore_nbt::{List, ReadLimits, Tag, read_named, write_named};
+
+        let fixture = Fixture::new();
+        let dim = Dimension::End;
+        let mut disk = WorldDisk::open_in_dimension(&fixture.0, dim).unwrap();
+        let mut initial = Chunk::new_in_dimension(POS, dim.min_y(), dim.height(), biome(), dim);
+        initial.set_block(1, 64, 2, BlockState::parse("end_gateway").unwrap());
+        let source = BlockPos::new(POS.x * 16 + 1, 64, POS.z * 16 + 2);
+        let target = BlockPos::new(1234, 75, -750);
+        let bytes = ChunkNbt::from_chunk(initial).encode().unwrap();
+        let (name, mut root) = read_named(&mut bytes.as_slice(), ReadLimits::default()).unwrap();
+        root.insert(
+            "block_entities",
+            List::Compound(vec![
+                Compound::new()
+                    .with("id", "minecraft:end_gateway")
+                    .with("x", source.x)
+                    .with("y", source.y)
+                    .with("z", source.z)
+                    .with("ExactTeleport", 1_i8)
+                    .with("exit_portal", Tag::IntArray(vec![target.x, target.y, target.z]))
+                    .with("Age", 420_i64),
+            ]),
+        );
+        let mut original = Vec::new();
+        write_named(&mut original, &name, &root).unwrap();
+        let document =
+            ChunkNbt::decode_in_dimension(&original, POS, dim.min_y(), dim.height(), biome(), dim).unwrap();
+        let mut stored = StoredChunk {
+            document,
+            revision: None,
+        };
+        disk.save_chunk(&mut stored).unwrap();
+        drop(disk);
+        let loaded = WorldDisk::open_in_dimension(&fixture.0, dim)
+            .unwrap()
+            .load_chunk(POS, dim.min_y(), dim.height(), biome())
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.end_gateway_exit(source), Some(target));
+        assert_eq!(loaded.document.encode().unwrap(), original);
     }
 
     #[cfg(unix)]

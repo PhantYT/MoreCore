@@ -1,0 +1,166 @@
+//! Runtime for exact End gateway links in imported terrain. Neither detection nor landing checks
+//! request a chunk, search outer islands, or create missing blocks.
+
+use morecore_data::BlockState;
+use morecore_types::BlockPos;
+use morecore_world::state::StateInfo;
+
+const BORDER: i32 = 29_999_984;
+const COOLDOWN_TICKS: u64 = 40;
+
+pub(super) fn contact(
+    [x, y, z]: [f64; 3],
+    mut block: impl FnMut(BlockPos) -> Option<BlockState>,
+) -> Option<BlockPos> {
+    if !x.is_finite()
+        || !y.is_finite()
+        || !z.is_finite()
+        || x.abs() >= f64::from(BORDER)
+        || z.abs() >= f64::from(BORDER)
+        || !(0.0..256.0).contains(&y)
+    {
+        return None;
+    }
+    let feet = y.floor() as i32;
+    let torso = (y + 0.9).floor() as i32;
+    let pos = |py| BlockPos::new(x.floor() as i32, py, z.floor() as i32);
+    [Some(feet), (torso != feet && torso < 256).then_some(torso)]
+        .into_iter()
+        .flatten()
+        .map(pos)
+        .find(|&p| block(p).is_some_and(|s| s.block().name == "end_gateway"))
+}
+
+pub(super) fn exact_landing(
+    source: BlockPos,
+    target: BlockPos,
+    mut block: impl FnMut(BlockPos) -> Option<BlockState>,
+) -> Option<[f64; 3]> {
+    if source == target
+        || target.x.unsigned_abs() >= BORDER as u32
+        || target.z.unsigned_abs() >= BORDER as u32
+        || !(1..255).contains(&target.y)
+    {
+        return None;
+    }
+    let clear = |s: BlockState| s.is_air() || s.block().name == "end_gateway";
+    if !clear(block(target)?) || !block(BlockPos::new(target.x, target.y + 1, target.z))?.is_air() {
+        return None;
+    }
+    let floor = block(BlockPos::new(target.x, target.y - 1, target.z))?;
+    let info = StateInfo::of(floor.0);
+    if !info.blocks_motion()
+        || info.has_fluid()
+        || info.light_filter() != 15
+        || floor.block().name == "magma_block"
+    {
+        return None;
+    }
+    Some([
+        f64::from(target.x) + 0.5,
+        f64::from(target.y),
+        f64::from(target.z) + 0.5,
+    ])
+}
+
+/// A player arriving inside a reciprocal gateway must leave it and wait out the cooldown
+/// before it can fire again.
+pub(super) struct Passage {
+    unlock: u64,
+    needs_exit: bool,
+}
+
+impl Passage {
+    pub fn start(tick: u64) -> Self {
+        Self {
+            unlock: tick.saturating_add(COOLDOWN_TICKS),
+            needs_exit: true,
+        }
+    }
+
+    pub fn retry_after(tick: u64) -> Self {
+        Self {
+            unlock: tick.saturating_add(COOLDOWN_TICKS),
+            needs_exit: false,
+        }
+    }
+
+    pub fn allows(&mut self, touching: bool, tick: u64) -> bool {
+        if !touching {
+            self.needs_exit = false;
+        }
+        !self.needs_exit && tick >= self.unlock
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(name: &str) -> BlockState {
+        BlockState::parse(name).unwrap()
+    }
+
+    #[test]
+    fn loaded_exact_arrival_rejects_bad_records_obstacles_and_missing_chunks() {
+        let a = BlockPos::new(0, 64, 0);
+        let b = BlockPos::new(-128, 83, 64);
+        let blocks = |p: BlockPos| {
+            Some(if p.y == b.y - 1 {
+                state("end_stone")
+            } else {
+                BlockState::AIR
+            })
+        };
+        assert_eq!(exact_landing(a, b, blocks), Some([-127.5, 83.0, 64.5]));
+        assert!(exact_landing(a, a, blocks).is_none());
+        assert!(exact_landing(a, BlockPos::new(i32::MIN, 83, 64), blocks).is_none());
+        assert!(exact_landing(a, b, |_| None).is_none());
+        assert!(
+            exact_landing(a, b, |p| if p.y == b.y + 1 {
+                Some(state("stone"))
+            } else {
+                blocks(p)
+            })
+            .is_none()
+        );
+        assert!(
+            exact_landing(a, b, |p| if p.y == b.y - 1 {
+                Some(state("magma_block"))
+            } else {
+                blocks(p)
+            })
+            .is_none()
+        );
+        assert!(
+            exact_landing(a, b, |p| if p == b {
+                Some(state("end_gateway"))
+            } else {
+                blocks(p)
+            })
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn contact_is_exact_and_reciprocal_gateway_requires_exit_and_cooldown() {
+        let gateway = |p: BlockPos| (p == BlockPos::new(2, 65, 1)).then(|| state("end_gateway"));
+        assert_eq!(contact([2.4, 64.8, 1.1], gateway), Some(BlockPos::new(2, 65, 1)));
+        assert!(contact([1.9, 64.8, 1.1], gateway).is_none());
+        assert!(contact([f64::NAN, 64.8, 1.1], gateway).is_none());
+        let mut passage = Passage::start(10);
+        assert!(!passage.allows(true, 50));
+        assert!(passage.allows(false, 50));
+        assert!(passage.allows(true, 51));
+        let mut passage = Passage::start(60);
+        assert!(!passage.allows(false, 88));
+        assert!(!passage.allows(true, 99));
+        assert!(passage.allows(true, 100));
+        let mut retry = Passage::retry_after(110);
+        assert!(!retry.allows(true, 149));
+        assert!(
+            retry.allows(true, 150),
+            "an unavailable exit may become usable without leaving"
+        );
+    }
+}
