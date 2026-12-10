@@ -39,11 +39,12 @@ pub struct WorldInfo {
 impl WorldInfo {
     pub fn flat_overworld(settings: FlatSettings) -> Self {
         let spawn = BlockPos::new(0, settings.surface_y(), 0);
-        // Equal flat profiles with no partial attenuation are already exact without diffusion.
-        let flat_sky_exact = settings
-            .layers
-            .iter()
-            .all(|l| matches!(StateInfo::of(l.block.0).light_filter(), 0 | 15));
+        // The default flat template stays on the cheap path. Partial filters or faces can
+        // need diffusion, especially next to a later terrain edit.
+        let flat_sky_exact = settings.layers.iter().all(|l| {
+            let info = StateInfo::of(l.block.0);
+            info.light_filter() == 15 || (info.light_filter() == 0 && info.light_shape() == 0)
+        });
         Self {
             name: "minecraft:overworld",
             dimension_type: "minecraft:overworld",
@@ -332,9 +333,9 @@ impl Chunks {
             if old_info.emission() != new_info.emission() {
                 h.may_emit = block_light::may_emit(h.stored.chunk());
             }
-            let opacity_changed = old_info.light_filter() != new_info.light_filter();
-            h.sky_nonflat |= opacity_changed;
-            if old_info.emission() != new_info.emission() || opacity_changed {
+            let blocking_changed = new_info.light_blocking_changed(old_info);
+            h.sky_nonflat |= blocking_changed;
+            if old_info.emission() != new_info.emission() || blocking_changed {
                 self.mark_light(pos.chunk(), true);
             }
         }
@@ -468,7 +469,7 @@ mod tests {
         let dry = BlockState::parse("oak_slab[type=bottom,waterlogged=false]").unwrap();
         let wet = BlockState::parse("oak_slab[type=bottom,waterlogged=true]").unwrap();
         assert_eq!(chunks.set_block(pos, dry), Some(BlockState::AIR));
-        assert!(chunks.take_light_changes().all(|(_, relight)| !relight));
+        chunks.take_light_changes().for_each(drop);
 
         assert_eq!(chunks.set_block(pos, wet), Some(dry));
         assert_eq!(
@@ -477,6 +478,27 @@ mod tests {
         );
 
         assert_eq!(chunks.set_block(pos, dry), Some(wet));
+        assert_eq!(
+            chunks.take_light_changes().collect::<Vec<_>>(),
+            [(pos.chunk(), true)]
+        );
+    }
+
+    #[test]
+    fn changing_only_the_shape_enqueues_relight() {
+        let mut chunks = Chunks::default();
+        let pos = BlockPos::new(1, 16, 1);
+        assert!(chunks.load(pos.chunk(), 0, &world()));
+        let slab = |half| BlockState::parse(&format!("oak_slab[type={half},waterlogged=false]")).unwrap();
+        let bottom = slab("bottom");
+        let top = slab("top");
+        assert_eq!(
+            StateInfo::of(bottom.0).light_filter(),
+            StateInfo::of(top.0).light_filter()
+        );
+        assert_eq!(chunks.set_block(pos, bottom), Some(BlockState::AIR));
+        chunks.take_light_changes().for_each(drop);
+        assert_eq!(chunks.set_block(pos, top), Some(bottom));
         assert_eq!(
             chunks.take_light_changes().collect::<Vec<_>>(),
             [(pos.chunk(), true)]

@@ -7,7 +7,7 @@ pub mod block;
 pub mod registry;
 pub mod remap;
 
-pub use block::BlockState;
+pub use block::{BlockState, light_faces_occlude};
 
 /// A block property definition (values in vanilla order).
 #[derive(Debug)]

@@ -4,7 +4,8 @@
 
 use std::sync::Arc;
 
-use morecore_types::ChunkPos;
+use morecore_data::BlockState;
+use morecore_types::{ChunkPos, Direction};
 
 use crate::{Chunk, LightLayer, Section, palette::View, section::SECTION_BLOCKS, state::StateInfo};
 
@@ -21,29 +22,70 @@ fn position_for(center: ChunkPos, slot: usize) -> Option<ChunkPos> {
 }
 
 // First directly attenuated cell plus one. Zero means the column is sunlit all the way through
-// the bottom pad. Sections with all-transparent palettes cannot contain the attenuation boundary.
-fn opacity(state: u16) -> u8 {
-    StateInfo::of(state).light_filter()
+// the bottom pad. A shape-only state can stop the ray on entry, or on exit one cell further down.
+fn relevant(state: u16) -> bool {
+    let state = StateInfo::of(state);
+    state.light_filter() != 0 || state.light_shape() != 0
 }
 
 fn possibly_filtered(section: &Section) -> bool {
     match section.blocks().view() {
-        View::Single(state) => opacity(state) != 0,
-        View::Packed { palette, .. } => palette.iter().copied().any(|s| opacity(s) != 0),
+        View::Single(state) => relevant(state),
+        View::Packed { palette, .. } => palette.iter().copied().any(relevant),
         View::Direct(_) => true,
     }
 }
 
+fn direct_step(above: StateInfo, here: StateInfo) -> Option<u8> {
+    if here.light_filter() == MAX_LEVEL || above.occludes_toward(here, Direction::Down) {
+        Some(0)
+    } else {
+        let filter = here.light_filter();
+        (filter != 0).then_some(MAX_LEVEL - filter)
+    }
+}
+
 fn sun_floor(sections: &[(usize, &Section)], x: usize, z: usize) -> (usize, u8) {
+    let air = StateInfo::of(BlockState::AIR.0);
+    let mut above = air;
+    // One past the first cell just below the prior visited section, including the bottom pad.
+    let mut exit = None;
     for &(i, section) in sections {
-        if let Some(state) = section.blocks().single() {
-            return ((i + 2) * CHUNK_SIDE, MAX_LEVEL - opacity(state));
-        }
-        for y in (0..CHUNK_SIDE).rev() {
-            let filter = opacity(section.block(x as u32, y as u32, z as u32));
-            if filter > 0 {
-                return ((i + 1) * CHUNK_SIDE + y + 1, MAX_LEVEL - filter);
+        let base = (i + 1) * CHUNK_SIDE;
+        let ceiling = base + CHUNK_SIDE;
+        if let Some(exit) = exit.filter(|&y| y != ceiling) {
+            // At least one skipped section: its cells have no filter or light shape, but the
+            // source on the preceding section's bottom face can still block entry to the gap.
+            if let Some(level) = direct_step(above, air) {
+                return (exit, level);
             }
+            above = air;
+        }
+        if let Some(state) = section.blocks().single() {
+            let here = StateInfo::of(state);
+            if let Some(level) = direct_step(above, here) {
+                return (ceiling, level);
+            }
+            if here.light_shape() != 0 {
+                if let Some(level) = direct_step(here, here) {
+                    return (ceiling - 1, level);
+                }
+            }
+            above = here;
+        } else {
+            for y in (0..CHUNK_SIDE).rev() {
+                let here = StateInfo::of(section.block(x as u32, y as u32, z as u32));
+                if let Some(level) = direct_step(above, here) {
+                    return (base + y + 1, level);
+                }
+                above = here;
+            }
+        }
+        exit = Some(base);
+    }
+    if let Some(exit) = exit {
+        if let Some(level) = direct_step(above, air) {
+            return (exit, level);
         }
     }
     (0, 0)
@@ -65,25 +107,34 @@ impl Grid<'_> {
         }
     }
 
-    fn visit(&mut self, index: usize, level: u8) {
-        if self.levels[index] >= level - 1 {
-            return;
-        }
+    fn state_at(&self, index: usize) -> Option<StateInfo> {
         let x = index % SIDE;
         let y = index / PLANE;
         let z = index % PLANE / SIDE;
-        let Some(chunk) = self.chunks[z / CHUNK_SIDE * 3 + x / CHUNK_SIDE] else {
-            return;
-        };
-        let opacity = (y / CHUNK_SIDE)
+        let chunk = self.chunks[z / CHUNK_SIDE * 3 + x / CHUNK_SIDE]?;
+        let state = (y / CHUNK_SIDE)
             .checked_sub(1)
             .and_then(|section| chunk.sections().get(section))
-            .map_or(1, |section| {
-                StateInfo::of(section.block(x as u32, y as u32, z as u32))
-                    .light_filter()
-                    .max(1)
+            .map_or(BlockState::AIR.0, |section| {
+                section.block(x as u32, y as u32, z as u32)
             });
-        self.seed(index, level.saturating_sub(opacity));
+        Some(StateInfo::of(state))
+    }
+
+    fn visit(&mut self, source: usize, target: usize, direction: Direction, level: u8) {
+        if self.levels[target] >= level - 1 {
+            return;
+        }
+        let Some(here) = self.state_at(target) else { return };
+        let next = level.saturating_sub(here.light_filter().max(1));
+        if next <= self.levels[target] {
+            return;
+        }
+        if let Some(from) = self.state_at(source) {
+            if !from.occludes_toward(here, direction) {
+                self.seed(target, next);
+            }
+        }
     }
 
     fn spread(&mut self) {
@@ -95,22 +146,22 @@ impl Grid<'_> {
                 let x = index % SIDE;
                 let z = index % PLANE / SIDE;
                 if x > 0 {
-                    self.visit(index - 1, level);
+                    self.visit(index, index - 1, Direction::West, level);
                 }
                 if x + 1 < SIDE {
-                    self.visit(index + 1, level);
+                    self.visit(index, index + 1, Direction::East, level);
                 }
                 if z > 0 {
-                    self.visit(index - SIDE, level);
+                    self.visit(index, index - SIDE, Direction::North, level);
                 }
                 if z + 1 < SIDE {
-                    self.visit(index + SIDE, level);
+                    self.visit(index, index + SIDE, Direction::South, level);
                 }
                 if index >= PLANE {
-                    self.visit(index - PLANE, level);
+                    self.visit(index, index - PLANE, Direction::Down, level);
                 }
                 if index + PLANE < self.levels.len() {
-                    self.visit(index + PLANE, level);
+                    self.visit(index, index + PLANE, Direction::Up, level);
                 }
             }
         }
@@ -212,16 +263,16 @@ pub fn calculate(center: &Chunk, neighbors: &[Option<Arc<Chunk>>; 9]) -> Vec<Lig
         let x = col % SIDE;
         let z = col / SIDE;
         let horizontal = [
-            (x > 0).then(|| col - 1),
-            (x + 1 < SIDE).then(|| col + 1),
-            (z > 0).then(|| col - SIDE),
-            (z + 1 < SIDE).then(|| col + SIDE),
+            (x > 0).then(|| (col - 1, Direction::West)),
+            (x + 1 < SIDE).then(|| (col + 1, Direction::East)),
+            (z > 0).then(|| (col - SIDE, Direction::North)),
+            (z + 1 < SIDE).then(|| (col + SIDE, Direction::South)),
         ];
-        for other in horizontal.into_iter().flatten() {
+        for (other, direction) in horizontal.into_iter().flatten() {
             let other_floor = floors[other].0;
             if other_floor != height {
                 for y in floor..other_floor {
-                    grid.visit(y * PLANE + other, MAX_LEVEL);
+                    grid.visit(y * PLANE + col, y * PLANE + other, direction, MAX_LEVEL);
                 }
             }
         }
@@ -292,8 +343,9 @@ mod tests {
         let chunks = std::array::from_fn(|_| None);
         let mut center = empty(0, 0);
         for (kind, expected) in [
-            ("type=bottom,waterlogged=false", [15, 15, 15]),
-            ("type=bottom,waterlogged=true", [14, 13, 12]),
+            ("type=bottom,waterlogged=false", [15, 0, 0]),
+            ("type=bottom,waterlogged=true", [14, 0, 0]),
+            ("type=top,waterlogged=false", [0, 0, 0]),
             ("type=double,waterlogged=false", [0, 0, 0]),
         ] {
             let state = BlockState::parse(&format!("oak_slab[{kind}]")).unwrap();
@@ -305,6 +357,69 @@ mod tests {
             let layers = calculate(&center, &chunks);
             assert_eq!(light(&layers, 8, 1, 8), 15);
             assert_eq!([0, -1, -2].map(|y| light(&layers, 8, y, 8)), expected, "{kind}");
+        }
+    }
+
+    #[test]
+    fn shape_only_block_stops_direct_sun_at_section_boundaries_and_bottom_pad() {
+        let chunks = std::array::from_fn(|_| None);
+        let bottom = BlockState::parse("oak_slab[type=bottom,waterlogged=false]").unwrap();
+        assert_eq!(StateInfo::of(bottom.0).light_filter(), 0);
+        for y in [-16, 0] {
+            let mut center = empty(0, 0);
+            for z in 0..16 {
+                for x in 0..16 {
+                    center.set_block_deferred_light(x, y, z, bottom);
+                }
+            }
+            let layers = calculate(&center, &chunks);
+            assert_eq!(light(&layers, 8, y + 1, 8), 15);
+            assert_eq!(light(&layers, 8, y, 8), 15);
+            assert_eq!(light(&layers, 8, y - 1, 8), 0);
+        }
+    }
+
+    #[test]
+    fn horizontal_light_passes_matching_slab_halves_but_not_opposite_halves() {
+        let bottom = BlockState::parse("oak_slab[type=bottom,waterlogged=false]").unwrap();
+        let top = BlockState::parse("oak_slab[type=top,waterlogged=false]").unwrap();
+        for (next, expected) in [(bottom, 14), (top, 0)] {
+            let mut center = empty(0, 0);
+            center.set_block_deferred_light(7, 0, 8, bottom);
+            center.set_block_deferred_light(8, 0, 8, next);
+            // Isolate this edge rather than allowing light to diffuse around it through air.
+            let source = 32 * PLANE + (16 + 8) * SIDE + 16 + 7;
+            let mut chunks = [None; 9];
+            chunks[4] = Some(&center);
+            let mut grid = Grid {
+                levels: vec![0; PLANE * 64],
+                chunks,
+                buckets: std::array::from_fn(|_| Vec::new()),
+            };
+            for level in [15, 11] {
+                grid.levels[source] = level;
+                grid.levels[source + 1] = 0;
+                grid.visit(source, source + 1, Direction::East, level);
+                assert_eq!(grid.levels[source + 1], if expected > 0 { level - 1 } else { 0 });
+            }
+        }
+    }
+
+    #[test]
+    fn directly_sunlit_frontier_respects_the_shared_face() {
+        let bottom = BlockState::parse("oak_slab[type=bottom,waterlogged=false]").unwrap();
+        let top = BlockState::parse("oak_slab[type=top,waterlogged=false]").unwrap();
+        for (next, expected) in [(bottom, 14), (top, 0)] {
+            let mut center = empty(0, 0);
+            center.set_block_deferred_light(7, 0, 8, bottom);
+            center.set_block_deferred_light(8, 0, 8, next);
+            // Roof and walls leave only the west shared face as an incoming edge.
+            for (x, y, z) in [(8, 1, 8), (8, -1, 8), (9, 0, 8), (8, 0, 7), (8, 0, 9)] {
+                center.set_block_deferred_light(x, y, z, stone());
+            }
+            let layers = calculate(&center, &std::array::from_fn(|_| None));
+            assert_eq!(light(&layers, 7, 0, 8), 15);
+            assert_eq!(light(&layers, 8, 0, 8), expected);
         }
     }
 

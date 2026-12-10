@@ -3,11 +3,11 @@
 //! The strongest source emits 15 and every crossed block costs at least one, so a target
 //! column cannot depend on terrain outside its loaded 3×3 chunk neighborhood. Descending
 //! brightness buckets settle the maximum light first and handle removals without keeping stale
-//! edge values. This pass does not model shape-dependent face occlusion or recompute sky light.
+//! edge values. This pass uses terrain face occlusion but does not recompute sky light.
 
 use std::sync::Arc;
 
-use morecore_types::ChunkPos;
+use morecore_types::{ChunkPos, Direction};
 
 use crate::{Chunk, LightLayer, Section, palette::View, section::SECTION_BLOCKS, state::StateInfo};
 
@@ -35,14 +35,16 @@ pub fn may_emit(chunk: &Chunk) -> bool {
     chunk.sections().iter().any(section_may_emit)
 }
 
-struct Grid {
+struct Grid<'a> {
+    chunks: [Option<&'a Chunk>; 9],
     levels: Vec<u8>,
     buckets: [Vec<usize>; 16],
 }
 
-impl Grid {
-    fn new(height: usize) -> Self {
+impl<'a> Grid<'a> {
+    fn new(height: usize, chunks: [Option<&'a Chunk>; 9]) -> Self {
         Self {
+            chunks,
             levels: vec![0; PLANE * height],
             buckets: std::array::from_fn(|_| Vec::new()),
         }
@@ -55,29 +57,32 @@ impl Grid {
         }
     }
 
-    fn visit(&mut self, index: usize, x: usize, y: usize, z: usize, level: u8, chunks: &[Option<&Chunk>; 9]) {
+    fn state(&self, x: usize, y: usize, z: usize) -> Option<StateInfo> {
+        let chunk = self.chunks[z / CHUNK_SIDE * 3 + x / CHUNK_SIDE]?;
+        let state = (y / CHUNK_SIDE)
+            .checked_sub(1)
+            .and_then(|section| chunk.sections().get(section))
+            .map_or(morecore_data::BlockState::AIR.0, |section| {
+                section.block(x as u32, y as u32, z as u32)
+            });
+        Some(StateInfo::of(state))
+    }
+
+    fn visit(&mut self, index: usize, level: u8, source: StateInfo, direction: Direction) {
         if self.levels[index] >= level - 1 {
             return;
         }
-        let Some(chunk) = chunks[(z / CHUNK_SIDE) * 3 + x / CHUNK_SIDE] else {
+        let Some(destination) = self.state(index % SIDE, index / PLANE, index % PLANE / SIDE) else {
             // No terrain was provided here. Do not invent a light tunnel through unknown blocks.
             return;
         };
-        let opacity = (y / CHUNK_SIDE)
-            .checked_sub(1)
-            .and_then(|section| chunk.sections().get(section))
-            .map_or(1, |section| {
-                StateInfo::of(section.block(x as u32, y as u32, z as u32))
-                    .light_filter()
-                    .max(1)
-            });
-        let next = level.saturating_sub(opacity);
-        if next > self.levels[index] {
+        let next = level.saturating_sub(destination.light_filter().max(1));
+        if next > self.levels[index] && !source.occludes_toward(destination, direction) {
             self.set(index, next);
         }
     }
 
-    fn spread(&mut self, height: usize, chunks: &[Option<&Chunk>; 9]) {
+    fn spread(&mut self, height: usize) {
         for level in (2..=MAX_LEVEL).rev() {
             while let Some(index) = self.buckets[usize::from(level)].pop() {
                 if self.levels[index] != level {
@@ -86,23 +91,26 @@ impl Grid {
                 let x = index % SIDE;
                 let y = index / PLANE;
                 let z = index % PLANE / SIDE;
+                let Some(source) = self.state(x, y, z) else {
+                    continue;
+                };
                 if x > 0 {
-                    self.visit(index - 1, x - 1, y, z, level, chunks);
+                    self.visit(index - 1, level, source, Direction::West);
                 }
                 if x + 1 < SIDE {
-                    self.visit(index + 1, x + 1, y, z, level, chunks);
+                    self.visit(index + 1, level, source, Direction::East);
                 }
                 if z > 0 {
-                    self.visit(index - SIDE, x, y, z - 1, level, chunks);
+                    self.visit(index - SIDE, level, source, Direction::North);
                 }
                 if z + 1 < SIDE {
-                    self.visit(index + SIDE, x, y, z + 1, level, chunks);
+                    self.visit(index + SIDE, level, source, Direction::South);
                 }
                 if y > 0 {
-                    self.visit(index - PLANE, x, y - 1, z, level, chunks);
+                    self.visit(index - PLANE, level, source, Direction::Down);
                 }
                 if y + 1 < height {
-                    self.visit(index + PLANE, x, y + 1, z, level, chunks);
+                    self.visit(index + PLANE, level, source, Direction::Up);
                 }
             }
         }
@@ -182,13 +190,13 @@ pub fn calculate(center: &Chunk, neighbors: &[Option<Arc<Chunk>>; 9]) -> Vec<Lig
                     continue;
                 }
                 let y = y_base + (local >> 8);
-                grid.get_or_insert_with(|| Grid::new(height))
+                grid.get_or_insert_with(|| Grid::new(height, chunks))
                     .set(y * PLANE + z * SIDE + x, level);
             }
         }
     }
     if let Some(mut grid) = grid {
-        grid.spread(height, &chunks);
+        grid.spread(height);
         grid.center_layers(layers)
     } else {
         vec![LightLayer::Uniform(0); layers]
@@ -291,5 +299,29 @@ mod tests {
         assert_eq!(light(&layers, 1, 0, 8), 13);
         assert_eq!(light(&layers, 2, 0, 8), 14);
         assert_eq!(light(&layers, 3, 0, 8), 13);
+    }
+    #[test]
+    fn complementary_slab_faces_stop_block_light_but_matching_faces_are_open() {
+        let mut center = empty(0, 0);
+        let chunks = std::array::from_fn(|_| None);
+        let bottom = state("minecraft:stone_slab[type=bottom]");
+        let top = state("minecraft:stone_slab[type=top]");
+        center.set_block(4, 0, 8, state("minecraft:torch"));
+        center.set_block(5, 0, 8, bottom);
+        center.set_block(6, 0, 8, top);
+        let levels = calculate(&center, &chunks);
+        assert_eq!(light(&levels, 5, 0, 8), 13);
+        assert_eq!(
+            light(&levels, 6, 0, 8),
+            10,
+            "light must take the four-step detour"
+        );
+        center.set_block(6, 0, 8, bottom);
+        let levels = calculate(&center, &chunks);
+        assert_eq!(
+            light(&levels, 6, 0, 8),
+            12,
+            "matching slab halves leave a direct path"
+        );
     }
 }

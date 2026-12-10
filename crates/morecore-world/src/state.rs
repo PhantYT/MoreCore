@@ -4,9 +4,12 @@
 use std::sync::LazyLock;
 
 use morecore_data::{BLOCKS, BlockState, STATE_COUNT};
+use morecore_types::Direction;
 
 #[path = "state_emission.rs"]
 mod emission;
+
+const SHAPE_SHIFT: u32 = 12;
 
 const AIR: u8 = 1;
 const MOTION_BLOCKING: u8 = 2;
@@ -24,9 +27,9 @@ const ALWAYS_WATER: &[&str] = &[
     "tall_seagrass",
 ];
 
-/// Low nibble: flags; second nibble: light filter; third nibble: light emission.
-static STATE_INFO: LazyLock<Box<[u16]>> = LazyLock::new(|| {
-    let mut table = vec![0u16; STATE_COUNT];
+/// Low nibble: flags; then light filter, light emission and the face shape class.
+static STATE_INFO: LazyLock<Box<[u32]>> = LazyLock::new(|| {
+    let mut table = vec![0u32; STATE_COUNT];
     for block in BLOCKS.iter() {
         let mut flags = 0;
         if matches!(block.name, "air" | "cave_air" | "void_air") {
@@ -50,12 +53,13 @@ static STATE_INFO: LazyLock<Box<[u16]>> = LazyLock::new(|| {
             if state.get("waterlogged") == Some("true") {
                 f |= FLUID;
             }
-            *slot = u16::from(f | (state.light_filter() << 4));
+            *slot =
+                u32::from(f | (state.light_filter() << 4)) | (u32::from(state.light_shape()) << SHAPE_SHIFT);
         }
     }
     for &(first, last, level) in emission::RANGES {
         for entry in &mut table[first..=last] {
-            *entry |= u16::from(level) << 8;
+            *entry |= u32::from(level) << 8;
         }
     }
     table.into_boxed_slice()
@@ -63,7 +67,7 @@ static STATE_INFO: LazyLock<Box<[u16]>> = LazyLock::new(|| {
 
 /// Cached properties of a canonical block state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StateInfo(u16);
+pub struct StateInfo(u32);
 
 impl StateInfo {
     #[inline]
@@ -74,24 +78,24 @@ impl StateInfo {
     /// Air, cave air or void air.
     #[inline]
     pub fn is_air(self) -> bool {
-        self.0 & u16::from(AIR) != 0
+        self.0 & u32::from(AIR) != 0
     }
 
     /// Blocks movement (approximation of vanilla `blocksMotion`).
     #[inline]
     pub fn blocks_motion(self) -> bool {
-        self.0 & u16::from(MOTION_BLOCKING) != 0
+        self.0 & u32::from(MOTION_BLOCKING) != 0
     }
 
     /// Contains a fluid (water, lava, waterlogged blocks).
     #[inline]
     pub fn has_fluid(self) -> bool {
-        self.0 & u16::from(FLUID) != 0
+        self.0 & u32::from(FLUID) != 0
     }
 
     #[inline]
     pub fn is_leaves(self) -> bool {
-        self.0 & u16::from(LEAVES) != 0
+        self.0 & u32::from(LEAVES) != 0
     }
 
     /// How much sky or block light the state absorbs (15 = opaque).
@@ -100,10 +104,29 @@ impl StateInfo {
         ((self.0 >> 4) & 15) as u8
     }
 
+    /// Canonical light-occlusion shape class; zero has no closed faces.
+    #[inline]
+    pub fn light_shape(self) -> u8 {
+        (self.0 >> SHAPE_SHIFT) as u8
+    }
+
+    /// The outgoing face and the adjacent state's incoming face together close this edge.
+    #[inline]
+    pub fn occludes_toward(self, destination: Self, direction: Direction) -> bool {
+        let source = self.light_shape();
+        let target = destination.light_shape();
+        (source | target) != 0 && morecore_data::light_faces_occlude(source, target, direction.id() as usize)
+    }
+
+    #[inline]
+    pub fn light_blocking_changed(self, previous: Self) -> bool {
+        self.light_filter() != previous.light_filter() || self.light_shape() != previous.light_shape()
+    }
+
     /// Light emitted by this state (0–15), independently of opacity.
     #[inline]
     pub fn emission(self) -> u8 {
-        (self.0 >> 8) as u8
+        ((self.0 >> 8) & 15) as u8
     }
 }
 
@@ -174,6 +197,21 @@ mod tests {
         ] {
             assert_eq!(info(name).light_filter(), level, "{name}");
         }
+    }
+
+    #[test]
+    fn stair_occlusion_rotates_with_position_and_half() {
+        let air = info("air");
+        let north = info("oak_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]");
+        let south = info("oak_stairs[facing=south,half=bottom,shape=straight,waterlogged=false]");
+        let upside_down = info("oak_stairs[facing=north,half=top,shape=straight,waterlogged=false]");
+        assert_eq!(north.light_filter(), south.light_filter());
+        assert_eq!(north.light_filter(), upside_down.light_filter());
+        assert!(north.occludes_toward(air, Direction::North));
+        assert!(!south.occludes_toward(air, Direction::North));
+        assert!(north.occludes_toward(air, Direction::Down));
+        assert!(!upside_down.occludes_toward(air, Direction::Down));
+        assert!(air.occludes_toward(upside_down, Direction::Down));
     }
 
     #[test]

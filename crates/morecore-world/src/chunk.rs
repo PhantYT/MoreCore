@@ -5,11 +5,21 @@
 pub mod nbt;
 
 use morecore_data::BlockState;
-use morecore_types::ChunkPos;
+use morecore_types::{ChunkPos, Direction};
 
 use crate::light::LightLayer;
 use crate::section::{Section, block_index};
 use crate::state::StateInfo;
+
+/// Quick vertical estimate for newly loaded terrain; the background engine adds diffusion.
+#[inline]
+fn light_below(level: u8, above: StateInfo, here: StateInfo) -> u8 {
+    if level == 0 || above.occludes_toward(here, Direction::Down) {
+        0
+    } else {
+        level.saturating_sub(here.light_filter())
+    }
+}
 
 /// Heightmaps kept for every chunk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,8 +189,9 @@ impl Chunk {
         let old = self.sections[i].set_block(x as u32, y as u32, z as u32, state.0);
         if old != state.0 {
             let (x, z) = ((x & 15) as usize, (z & 15) as usize);
-            self.update_heightmaps(x, (y - self.min_y) as usize, z, StateInfo::of(state.0));
-            if update_sky && StateInfo::of(old).light_filter() != StateInfo::of(state.0).light_filter() {
+            let new = StateInfo::of(state.0);
+            self.update_heightmaps(x, (y - self.min_y) as usize, z, new);
+            if update_sky && new.light_blocking_changed(StateInfo::of(old)) {
                 self.recalculate_sky_column(x, z);
             }
         }
@@ -299,21 +310,23 @@ impl Chunk {
         }
     }
 
-    /// Recomputes sky light top-down per column (straight down, reduced by each block's light filter)
+    /// Recomputes sky light top-down per column, using opacity and occluding vertical faces,
     /// and resets block light. Horizontal propagation and block light sources are handled by the
     /// light engine (milestone M2); flat and empty worlds are exact with this.
     pub fn recalculate_light(&mut self) {
         let mut levels = [15u8; 256];
+        let air = StateInfo::of(BlockState::AIR.0);
+        let mut above = [air; 256];
         let layers = self.sky_light.len();
         let mut buf = [0u8; 4096];
         for li in (0..layers).rev() {
             let section = li.checked_sub(1).and_then(|i| self.sections.get(i));
-            let uniform_state = section.and_then(|s| s.blocks().single());
-            let pass_through = match (section, uniform_state) {
-                (None, _) => true,
-                (Some(_), Some(state)) => StateInfo::of(state).light_filter() == 0,
-                _ => false,
+            let uniform = match section {
+                None => Some(air),
+                Some(s) => s.blocks().single().map(StateInfo::of),
             };
+            let pass_through = uniform.is_some_and(|s| s.light_filter() == 0 && s.light_shape() == 0)
+                && above.iter().all(|s| s.light_shape() == 0);
             if pass_through {
                 let first = levels[0];
                 if levels.iter().all(|&l| l == first) {
@@ -323,13 +336,20 @@ impl Chunk {
                 for y in 0..16 {
                     buf[y << 8..(y + 1) << 8].copy_from_slice(&levels);
                 }
-            } else if let Some(s) = section {
+            } else {
                 for y in (0..16u32).rev() {
                     for col in 0..256u32 {
-                        let filter = StateInfo::of(s.block(col & 15, y, col >> 4)).light_filter();
-                        let l = &mut levels[col as usize];
-                        *l = l.saturating_sub(filter);
-                        buf[((y << 8) | col) as usize] = *l;
+                        let here = uniform.unwrap_or_else(|| {
+                            StateInfo::of(section.expect("padding is uniform air").block(
+                                col & 15,
+                                y,
+                                col >> 4,
+                            ))
+                        });
+                        let i = col as usize;
+                        levels[i] = light_below(levels[i], above[i], here);
+                        above[i] = here;
+                        buf[((y << 8) | col) as usize] = levels[i];
                     }
                 }
             }
@@ -343,13 +363,14 @@ impl Chunk {
     /// Recomputes the sky light of one column (after a block change).
     fn recalculate_sky_column(&mut self, x: usize, z: usize) {
         let mut level = 15u8;
+        let air = StateInfo::of(BlockState::AIR.0);
+        let mut above = air;
         for li in (0..self.sky_light.len()).rev() {
             let section = li.checked_sub(1).and_then(|i| self.sections.get(i));
             for y in (0..16u32).rev() {
-                if let Some(s) = section {
-                    level =
-                        level.saturating_sub(StateInfo::of(s.block(x as u32, y, z as u32)).light_filter());
-                }
+                let here = section.map_or(air, |s| StateInfo::of(s.block(x as u32, y, z as u32)));
+                level = light_below(level, above, here);
+                above = here;
                 self.sky_light[li].set(block_index(x as u32, y, z as u32), level);
             }
             self.sky_light[li].compact();
@@ -385,6 +406,31 @@ mod tests {
 
     fn state(s: &str) -> BlockState {
         BlockState::parse(s).unwrap()
+    }
+
+    #[test]
+    fn vertical_faces_are_checked_across_light_sections() {
+        let mut chunk = Chunk::new(ChunkPos::new(0, 0), 0, 32, 0);
+        let top = BlockState::parse("oak_slab[type=top,waterlogged=false]").unwrap();
+        let bottom = BlockState::parse("oak_slab[type=bottom,waterlogged=false]").unwrap();
+
+        chunk.set_block(5, 16, 5, bottom);
+        assert_eq!(chunk.sky_light_at(5, 16, 5), 15);
+        assert_eq!(chunk.sky_light_at(5, 15, 5), 0);
+        chunk.recalculate_light();
+        assert_eq!(chunk.sky_light_at(5, 16, 5), 15);
+        assert_eq!(chunk.sky_light_at(5, 15, 5), 0);
+
+        chunk.set_block(5, 16, 5, top);
+        assert_eq!(chunk.sky_light_at(5, 17, 5), 15);
+        assert_eq!(chunk.sky_light_at(5, 16, 5), 0);
+        assert_eq!(chunk.sky_light_at(5, 15, 5), 0);
+        chunk.recalculate_light();
+        assert_eq!(chunk.sky_light_at(5, 16, 5), 0);
+        assert_eq!(chunk.sky_light_at(5, 15, 5), 0);
+
+        chunk.set_block(5, 16, 5, BlockState::AIR);
+        assert_eq!(chunk.sky_light_at(5, 15, 5), 15);
     }
 
     #[test]

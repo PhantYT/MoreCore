@@ -34,6 +34,29 @@ pub fn block_by_name(name: &str) -> Option<u16> {
         .copied()
 }
 
+// Generated from vanilla by tools/DumpLightFaces.java and tools/pack_light_faces.py.
+const LIGHT_FACES: &[u8] = include_bytes!("block_light_faces.bin");
+const LIGHT_FACE_CLASSES: usize = LIGHT_FACES[0] as usize;
+const LIGHT_FACE_PAIR_START: usize = 1 + (STATE_COUNT * 6).div_ceil(8);
+const _: () = {
+    assert!(LIGHT_FACE_CLASSES > 0 && LIGHT_FACE_CLASSES <= 64);
+    assert!(LIGHT_FACES.len() == LIGHT_FACE_PAIR_START + (6 * LIGHT_FACE_CLASSES.pow(2)).div_ceil(8));
+};
+
+/// Whether the two vanilla light-face classes jointly occlude their shared face.
+/// Direction goes from source to destination: down, up, north, south, west, east.
+/// This is separate from the destination state's scalar [`BlockState::light_filter`].
+/// Invalid class IDs or directions return false.
+#[inline]
+pub fn light_faces_occlude(source: u8, destination: u8, direction: usize) -> bool {
+    let (a, b) = (usize::from(source), usize::from(destination));
+    if direction >= 6 || a >= LIGHT_FACE_CLASSES || b >= LIGHT_FACE_CLASSES {
+        return false;
+    }
+    let bit = (direction * LIGHT_FACE_CLASSES + a) * LIGHT_FACE_CLASSES + b;
+    LIGHT_FACES[LIGHT_FACE_PAIR_START + bit / 8] >> (bit % 8) & 1 != 0
+}
+
 impl BlockState {
     pub const AIR: BlockState = BlockState(0);
 
@@ -58,6 +81,23 @@ impl BlockState {
         let id = self.0 as usize;
         let byte = PACKED.get(id / 4).copied().unwrap_or(0);
         LEVELS[usize::from((byte >> (2 * (id % 4))) & 3)]
+    }
+
+    /// Class of the six effective vanilla faces used for light occlusion.
+    /// Class zero is all-empty. Invalid state IDs return zero.
+    #[inline]
+    pub fn light_shape(self) -> u8 {
+        if !self.is_valid() {
+            return 0;
+        }
+        let bit = usize::from(self.0) * 6;
+        let byte = 1 + bit / 8;
+        let shift = bit % 8;
+        let mut class = LIGHT_FACES[byte] >> shift;
+        if shift > 2 {
+            class |= LIGHT_FACES[byte + 1] << (8 - shift);
+        }
+        class & 63
     }
 
     pub fn block_id(self) -> u16 {
@@ -201,6 +241,48 @@ mod tests {
         }
         assert_eq!((totals[0], totals[1], totals[15]), (16_240, 10_872, 2_559));
         assert_eq!(totals[2..15], [0; 13]);
+    }
+
+    #[test]
+    fn exact_directional_light_faces() {
+        let class = |name| BlockState::parse(name).unwrap().light_shape();
+        let top = class("oak_slab[type=top]");
+        let bottom = class("oak_slab[type=bottom]");
+        assert_ne!(top, 0);
+        assert_ne!(bottom, 0);
+        assert_eq!(class("air"), 0);
+        assert_eq!(class("stone"), 0); // Full via scalar opacity, not effective faces.
+        assert_eq!(class("oak_door[open=false]"), 0);
+        assert_eq!(class("oak_slab[type=top,waterlogged=true]"), top);
+        // North shares lateral slab faces: complementary halves close an edge together.
+        assert!(light_faces_occlude(top, bottom, 2));
+        assert!(!light_faces_occlude(top, top, 2));
+        assert!(!light_faces_occlude(0, bottom, 2));
+        // Light traveling down enters the up face of the receiver.
+        assert!(light_faces_occlude(0, top, 0));
+        assert!(!light_faces_occlude(0, bottom, 0));
+        assert!(light_faces_occlude(bottom, 0, 0));
+        assert!(!light_faces_occlude(top, 0, 0));
+        assert!(!light_faces_occlude(u8::MAX, top, 0));
+        assert!(!light_faces_occlude(top, 0, 6));
+        assert_eq!(BlockState(u16::MAX).light_shape(), 0);
+    }
+
+    #[test]
+    fn exact_face_classes_cover_the_registry_and_pairs_are_reciprocal() {
+        let mut counts = [0; LIGHT_FACE_CLASSES];
+        for id in 0..STATE_COUNT {
+            counts[usize::from(BlockState(id as u16).light_shape())] += 1;
+        }
+        assert_eq!(STATE_COUNT - counts[0], 6_258);
+        assert!(counts.into_iter().all(|count| count > 0));
+        for dir in 0..6 {
+            for a in 0..LIGHT_FACE_CLASSES as u8 {
+                for b in 0..LIGHT_FACE_CLASSES as u8 {
+                    assert_eq!(light_faces_occlude(a, b, dir), light_faces_occlude(b, a, dir ^ 1));
+                }
+            }
+        }
     }
 
     #[test]
