@@ -111,6 +111,9 @@ pub fn legacy_dimension_type(name: &str) -> Option<&'static [u8]> {
         .map(|&(_, s, e)| &REGISTRY_NBT[s..e])
 }
 
+/// Canonical id of the air item: a stack of it is an empty slot.
+pub const AIR_ITEM: u16 = 0;
+
 /// Canonical item id by name (`stone` or `minecraft:stone`).
 pub fn item_by_name(name: &str) -> Option<u16> {
     use std::collections::HashMap;
@@ -143,11 +146,48 @@ pub fn biome_by_name(name: &str) -> Option<u16> {
         .map(|i| i as u16)
 }
 
+/// Canonical block ids in the block tag `tag` (`replaceable` or `minecraft:replaceable`).
+pub fn block_tag(tag: &str) -> Option<&'static [u16]> {
+    let tag = tag.strip_prefix("minecraft:").unwrap_or(tag);
+    BLOCK_TAGS
+        .binary_search_by(|(name, _)| (*name).cmp(tag))
+        .ok()
+        .map(|i| BLOCK_TAGS[i].1)
+}
+
+/// Whether the canonical block `block` is in the block tag `tag`.
+pub fn block_has_tag(block: u16, tag: &str) -> bool {
+    block_tag(tag).is_some_and(|ids| ids.binary_search(&block).is_ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use morecore_types::ProtocolVersion;
     use packets::*;
+
+    #[test]
+    fn block_tags() {
+        let air = block::block_by_name("air").unwrap();
+        let water = block::block_by_name("water").unwrap();
+        let stone = block::block_by_name("stone").unwrap();
+        assert!(block_has_tag(air, "replaceable"));
+        assert!(block_has_tag(water, "minecraft:replaceable"));
+        assert!(!block_has_tag(stone, "replaceable"));
+        assert!(block_has_tag(stone, "mineable/pickaxe"));
+        assert!(!block_has_tag(stone, "no_such_tag"));
+        assert!(BLOCK_TAGS.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    #[test]
+    fn air_item() {
+        assert_eq!(item_by_name("air"), Some(AIR_ITEM));
+        for v in ProtocolVersion::ALL {
+            // Air is id 0 in every version, so empty stacks remap to empty stacks.
+            assert_eq!(remap::item(v, AIR_ITEM), 0);
+            assert_eq!(remap::item_from(v, 0), Some(AIR_ITEM));
+        }
+    }
 
     #[test]
     fn packet_ids_match_known_values() {

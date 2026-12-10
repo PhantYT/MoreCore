@@ -5,7 +5,7 @@ mod pos;
 mod version;
 
 pub use ident::{Identifier, IdentifierError};
-pub use pos::{BlockPos, ChunkPos, Vec3};
+pub use pos::{BlockPos, ChunkPos, Direction, Vec3};
 pub use version::ProtocolVersion;
 
 /// Game mode as encoded on the wire (unsigned byte, -1 for "none" in previous game mode fields).

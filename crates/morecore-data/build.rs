@@ -53,6 +53,7 @@ fn main() {
     gen_registries(&mut code, &versions);
     gen_synced_registries(&mut code, &versions, &mappings, &out_dir);
     gen_tags(&mut code, &versions, &out_dir);
+    gen_block_tags(&mut code, &versions);
     fs::write(out_dir.join("generated.rs"), code).unwrap();
     fs::write(out_dir.join("remap_report.txt"), report).unwrap();
 }
@@ -1087,4 +1088,39 @@ fn gen_tags(code: &mut String, versions: &[VersionData], out_dir: &Path) {
         refs.push(format!("include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{file}\"))"));
     }
     writeln!(code, "/// Pre-encoded tags packet bodies per version (1.16.5 `Tags`, 1.21.x `Update Tags`).\npub static TAGS_PACKET_BODY: [&[u8]; 3] = [{}];", refs.join(", ")).unwrap();
+}
+
+/// Canonical block tags for game logic: `(tag, sorted canonical block ids)`, sorted by tag name.
+fn gen_block_tags(code: &mut String, versions: &[VersionData]) {
+    let ids: HashMap<&str, usize> = versions[CANON]
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.name.as_str(), i))
+        .collect();
+    let tags = versions[CANON].tags["block"].as_object().unwrap();
+    let mut names: Vec<&String> = tags.keys().collect();
+    names.sort();
+    writeln!(
+        code,
+        "/// Canonical block tags, sorted by name; each lists sorted canonical block ids.\npub static BLOCK_TAGS: [(&str, &[u16]); {}] = [",
+        names.len()
+    )
+    .unwrap();
+    for name in names {
+        let mut list: Vec<usize> = tags[name.as_str()]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                let e = e.as_str().unwrap();
+                *ids.get(e)
+                    .unwrap_or_else(|| panic!("block tag {name} names unknown block {e}"))
+            })
+            .collect();
+        list.sort_unstable();
+        list.dedup();
+        writeln!(code, "    ({name:?}, &{list:?}),").unwrap();
+    }
+    code.push_str("];\n");
 }

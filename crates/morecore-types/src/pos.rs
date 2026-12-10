@@ -37,6 +37,101 @@ impl BlockPos {
             z: self.z + dz,
         }
     }
+
+    /// The neighbouring position in `dir`.
+    pub fn relative(self, dir: Direction) -> Self {
+        let [dx, dy, dz] = dir.normal();
+        self.offset(dx, dy, dz)
+    }
+}
+
+/// A block face direction, in the order of its wire id (0 down … 5 east).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Direction {
+    Down = 0,
+    Up = 1,
+    North = 2,
+    South = 3,
+    West = 4,
+    East = 5,
+}
+
+impl Direction {
+    pub const ALL: [Direction; 6] = [
+        Self::Down,
+        Self::Up,
+        Self::North,
+        Self::South,
+        Self::West,
+        Self::East,
+    ];
+
+    pub fn from_id(id: i32) -> Option<Self> {
+        usize::try_from(id).ok().and_then(|i| Self::ALL.get(i)).copied()
+    }
+
+    pub const fn id(self) -> i32 {
+        self as i32
+    }
+
+    /// Unit vector `[x, y, z]`; north is −z, west is −x.
+    pub const fn normal(self) -> [i32; 3] {
+        match self {
+            Self::Down => [0, -1, 0],
+            Self::Up => [0, 1, 0],
+            Self::North => [0, 0, -1],
+            Self::South => [0, 0, 1],
+            Self::West => [-1, 0, 0],
+            Self::East => [1, 0, 0],
+        }
+    }
+
+    pub const fn opposite(self) -> Self {
+        match self {
+            Self::Down => Self::Up,
+            Self::Up => Self::Down,
+            Self::North => Self::South,
+            Self::South => Self::North,
+            Self::West => Self::East,
+            Self::East => Self::West,
+        }
+    }
+
+    /// Lower-case name, as in block state properties (`north`).
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Down => "down",
+            Self::Up => "up",
+            Self::North => "north",
+            Self::South => "south",
+            Self::West => "west",
+            Self::East => "east",
+        }
+    }
+
+    /// Axis name, as in block state properties (`x`, `y` or `z`).
+    pub const fn axis(self) -> &'static str {
+        match self {
+            Self::Down | Self::Up => "y",
+            Self::North | Self::South => "z",
+            Self::West | Self::East => "x",
+        }
+    }
+
+    pub const fn is_horizontal(self) -> bool {
+        !matches!(self, Self::Down | Self::Up)
+    }
+
+    /// The horizontal direction 90° clockwise seen from above (north → east); vertical ones stay.
+    pub const fn clockwise(self) -> Self {
+        match self {
+            Self::North => Self::East,
+            Self::East => Self::South,
+            Self::South => Self::West,
+            Self::West => Self::North,
+            other => other,
+        }
+    }
 }
 
 /// Chunk column position.
@@ -124,5 +219,37 @@ mod tests {
             assert_eq!(BlockPos::unpack(pos.pack()), pos);
         }
         assert_eq!(BlockPos::new(-17, 5, 31).chunk(), ChunkPos::new(-2, 1));
+    }
+
+    #[test]
+    fn directions() {
+        for (i, d) in Direction::ALL.into_iter().enumerate() {
+            assert_eq!(Direction::from_id(i as i32), Some(d));
+            assert_eq!(d.opposite().opposite(), d);
+            let [x, y, z] = d.normal();
+            assert_eq!(d.opposite().normal(), [-x, -y, -z]);
+        }
+        assert_eq!(Direction::from_id(6), None);
+        assert_eq!(Direction::from_id(-1), None);
+        assert_eq!(
+            BlockPos::new(1, 2, 3).relative(Direction::North),
+            BlockPos::new(1, 2, 2)
+        );
+        let mut d = Direction::North;
+        for _ in 0..4 {
+            assert!(d.is_horizontal());
+            d = d.clockwise();
+        }
+        assert_eq!(d, Direction::North);
+        assert_eq!(Direction::West.clockwise(), Direction::North);
+        assert_eq!(
+            (
+                Direction::Up.axis(),
+                Direction::East.axis(),
+                Direction::South.axis()
+            ),
+            ("y", "x", "z")
+        );
+        assert_eq!(Direction::Down.name(), "down");
     }
 }
