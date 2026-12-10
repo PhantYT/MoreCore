@@ -1,0 +1,226 @@
+//! Budgeted block-light work. Terrain snapshots are taken between region ticks; propagation,
+//! snapshot construction and light packet encoding run on a small dedicated pool.
+
+use std::{collections::VecDeque, sync::Arc};
+
+use crossbeam_channel::{Receiver, Sender};
+use morecore_protocol::{Write, frame::FrameEncoder};
+use morecore_types::{ChunkPos, ProtocolVersion};
+use morecore_world::{Chunk, block_light, net::light_update};
+use rustc_hash::FxHashSet;
+
+use super::{
+    region::Region,
+    regions::{Regionizer, SectionPos},
+    world::{Chunks, TerrainStamp},
+};
+
+const MAX_WORK: usize = 16;
+const JOBS_PER_TICK: usize = 4;
+const PICKS_PER_TICK: usize = 48;
+type Stamps = [Option<TerrainStamp>; 9];
+type FrameSet = [Option<Arc<[u8]>>; ProtocolVersion::COUNT];
+
+struct Applied {
+    chunk: Arc<Chunk>,
+    frames: FrameSet,
+}
+
+struct Result {
+    pos: ChunkPos,
+    stamps: Stamps,
+    update: Option<Applied>,
+}
+
+pub(super) struct LightEngine {
+    pool: rayon::ThreadPool,
+    tx: Sender<Result>,
+    rx: Receiver<Result>,
+    ready: VecDeque<ChunkPos>,
+    queued: FxHashSet<ChunkPos>,
+    in_flight: FxHashSet<ChunkPos>,
+}
+
+impl LightEngine {
+    pub fn new() -> std::result::Result<Self, rayon::ThreadPoolBuildError> {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .thread_name(|i| format!("light-{i}"))
+            .build()?;
+        Ok(Self {
+            pool,
+            tx,
+            rx,
+            ready: VecDeque::new(),
+            queued: FxHashSet::default(),
+            in_flight: FxHashSet::default(),
+        })
+    }
+
+    fn enqueue(&mut self, pos: ChunkPos) {
+        if self.queued.insert(pos) {
+            self.ready.push_back(pos);
+        }
+    }
+
+    pub fn step(&mut self, regions: &mut Regionizer<Region>, encoder: FrameEncoder) {
+        for _ in 0..JOBS_PER_TICK {
+            let Ok(result) = self.rx.try_recv() else {
+                break;
+            };
+            self.in_flight.remove(&result.pos);
+            let current = neighborhood(result.pos)
+                .map(|pos| chunks_at(regions, pos).and_then(|c| c.light_status(pos).map(|status| status.0)));
+            if current != result.stamps {
+                if current[4].is_some() {
+                    self.enqueue(result.pos);
+                }
+                continue;
+            }
+            if let Some(update) = result.update {
+                let Some(region) = regions
+                    .owner_of(SectionPos::of(result.pos))
+                    .and_then(|id| regions.get_mut(id))
+                else {
+                    continue;
+                };
+                if region.chunks.apply_light(update.chunk) {
+                    for player in &mut region.players {
+                        if !player.removed && player.view.sent.contains(&result.pos) {
+                            if let Some(frame) = &update.frames[player.version.index()] {
+                                player.conn.send_frame(frame);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Invalidations are unique per source position in a tick. Loading an empty column in
+        // a region with no emitters cannot change existing block light.
+        let changes: Vec<_> = regions
+            .iter_mut()
+            .flat_map(|(_, region)| region.chunks.take_light_changes())
+            .collect();
+        for (pos, changed) in changes {
+            let neighbors = neighborhood(pos);
+            if !changed
+                && !neighbors.iter().any(|&p| {
+                    chunks_at(regions, p)
+                        .and_then(|c| c.light_status(p))
+                        .is_some_and(|(_, emits, _)| emits)
+                })
+            {
+                continue;
+            }
+            for target in neighbors {
+                if chunks_at(regions, target).is_some_and(|c| c.is_loaded(target)) {
+                    self.enqueue(target);
+                }
+            }
+        }
+
+        let mut budget = JOBS_PER_TICK.min(MAX_WORK.saturating_sub(self.in_flight.len()));
+        // Rotate a still-running target without repeatedly looking at it in the same tick.
+        for _ in 0..PICKS_PER_TICK.min(self.ready.len()) {
+            if budget == 0 {
+                break;
+            }
+            let pos = self.ready.pop_front().expect("bounded queue length");
+            if self.in_flight.contains(&pos) {
+                self.ready.push_back(pos);
+                continue;
+            }
+            self.queued.remove(&pos);
+            let cells = neighborhood(pos);
+            let status = cells.map(|p| chunks_at(regions, p).and_then(|c| c.light_status(p)));
+            if !status[4].is_some_and(|(_, _, lit)| lit)
+                && !status.iter().flatten().any(|(_, emits, _)| *emits)
+            {
+                continue;
+            }
+            let samples = cells.map(|p| chunks_at(regions, p).and_then(|c| c.light_snapshot(p)));
+            if samples[4].is_none() {
+                continue;
+            }
+            let stamps = status.map(|value| value.map(|s| s.0));
+            let out = self.tx.clone();
+            self.in_flight.insert(pos);
+            budget -= 1;
+            self.pool.spawn(move || {
+                let center = samples[4].as_ref().expect("target validated on dispatch");
+                let layers = block_light::calculate(center, &samples);
+                let update = (layers != center.block_light()).then(|| {
+                    let mut chunk = (**center).clone();
+                    chunk.replace_block_light(layers);
+                    let frames = ProtocolVersion::ALL.map(|version| {
+                        let (kind, body) = light_update(&chunk, version);
+                        let mut packet = Vec::with_capacity(body.len() + 3);
+                        packet.write_varint(kind.id(version)?);
+                        packet.extend_from_slice(&body);
+                        let mut frame = Vec::new();
+                        encoder.frame(&packet, &mut frame);
+                        Some(Arc::from(frame))
+                    });
+                    Applied {
+                        chunk: Arc::new(chunk),
+                        frames,
+                    }
+                });
+                let _ = out.send(Result { pos, stamps, update });
+            });
+        }
+    }
+}
+
+fn neighborhood(pos: ChunkPos) -> [ChunkPos; 9] {
+    std::array::from_fn(|i| ChunkPos::new(pos.x + i as i32 % 3 - 1, pos.z + i as i32 / 3 - 1))
+}
+
+fn chunks_at(regions: &Regionizer<Region>, pos: ChunkPos) -> Option<&Chunks> {
+    let owner = regions.owner_of(SectionPos::of(pos))?;
+    regions.get(owner).map(|r| &r.chunks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use morecore_data::BlockState;
+    use morecore_types::BlockPos;
+
+    #[test]
+    fn in_flight_old_light_cannot_replace_newer_terrain() {
+        let mut regions = Regionizer::<Region>::new(false);
+        let id = regions.create();
+        let pos = ChunkPos::new(0, 0);
+        let world = super::super::world::WorldInfo::flat_overworld(Default::default());
+        let r = regions.get_mut(id).unwrap();
+        r.sections.add_ref(SectionPos::of(pos));
+        r.chunks.load(pos, 0, &world);
+        let lamp = BlockPos::new(3, 5, 3);
+        r.chunks
+            .set_block(lamp, BlockState::default_of("glowstone").unwrap());
+        regions.resolve(1);
+        let mut engine = LightEngine::new().unwrap();
+        let encoder = FrameEncoder::new(None, 4);
+        engine.step(&mut regions, encoder);
+        let r = regions
+            .get_mut(regions.owner_of(SectionPos::of(pos)).unwrap())
+            .unwrap();
+        r.chunks.set_block(lamp, BlockState::AIR);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            engine.step(&mut regions, encoder);
+            let chunks = chunks_at(&regions, pos).unwrap();
+            let snapshot = chunks.light_snapshot(pos).unwrap();
+            assert_eq!(snapshot.block(3, 5, 3), BlockState::AIR);
+            assert_eq!(snapshot.block_light_at(4, 5, 3), 0);
+            if engine.in_flight.is_empty() && engine.ready.is_empty() {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+}

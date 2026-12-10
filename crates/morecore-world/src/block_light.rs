@@ -1,0 +1,279 @@
+//! Rebuild block light from emitting states, never from possibly stale saved light arrays.
+//!
+//! The strongest source emits 15 and every crossed block costs at least one, so a target
+//! column cannot depend on terrain outside its loaded 3×3 chunk neighborhood. Descending
+//! brightness buckets settle the maximum light first and handle removals without keeping stale
+//! edge values. This pass does not model shape-dependent face occlusion or recompute sky light.
+
+use std::sync::Arc;
+
+use morecore_types::ChunkPos;
+
+use crate::{Chunk, LightLayer, Section, palette::View, section::SECTION_BLOCKS, state::StateInfo};
+
+const SIDE: usize = 48;
+const PLANE: usize = SIDE * SIDE;
+const CHUNK_SIDE: usize = 16;
+const MAX_LEVEL: u8 = 15;
+
+fn section_may_emit(section: &Section) -> bool {
+    if section.is_empty() {
+        return false;
+    }
+    let emits = |state| StateInfo::of(state).emission() > 0;
+    match section.blocks().view() {
+        View::Single(state) => emits(state),
+        View::Packed { palette, .. } => palette.iter().copied().any(emits),
+        // No palette: avoid a full block scan just for a preliminary query.
+        View::Direct(_) => true,
+    }
+}
+
+/// Cheap conservative prefilter. A positive result can include unused palette entries or a
+/// section without a palette; a negative result guarantees the chunk has no emitting state.
+pub fn may_emit(chunk: &Chunk) -> bool {
+    chunk.sections().iter().any(section_may_emit)
+}
+
+struct Grid {
+    levels: Vec<u8>,
+    buckets: [Vec<usize>; 16],
+}
+
+impl Grid {
+    fn new(height: usize) -> Self {
+        Self {
+            levels: vec![0; PLANE * height],
+            buckets: std::array::from_fn(|_| Vec::new()),
+        }
+    }
+
+    fn set(&mut self, index: usize, level: u8) {
+        self.levels[index] = level;
+        if level > 1 {
+            self.buckets[usize::from(level)].push(index);
+        }
+    }
+
+    fn visit(&mut self, index: usize, x: usize, y: usize, z: usize, level: u8, chunks: &[Option<&Chunk>; 9]) {
+        if self.levels[index] >= level - 1 {
+            return;
+        }
+        let Some(chunk) = chunks[(z / CHUNK_SIDE) * 3 + x / CHUNK_SIDE] else {
+            // No terrain was provided here. Do not invent a light tunnel through unknown blocks.
+            return;
+        };
+        let opacity = (y / CHUNK_SIDE)
+            .checked_sub(1)
+            .and_then(|section| chunk.sections().get(section))
+            .map_or(1, |section| {
+                StateInfo::of(section.block(x as u32, y as u32, z as u32))
+                    .light_filter()
+                    .max(1)
+            });
+        let next = level.saturating_sub(opacity);
+        if next > self.levels[index] {
+            self.set(index, next);
+        }
+    }
+
+    fn spread(&mut self, height: usize, chunks: &[Option<&Chunk>; 9]) {
+        for level in (2..=MAX_LEVEL).rev() {
+            while let Some(index) = self.buckets[usize::from(level)].pop() {
+                if self.levels[index] != level {
+                    continue;
+                }
+                let x = index % SIDE;
+                let y = index / PLANE;
+                let z = index % PLANE / SIDE;
+                if x > 0 {
+                    self.visit(index - 1, x - 1, y, z, level, chunks);
+                }
+                if x + 1 < SIDE {
+                    self.visit(index + 1, x + 1, y, z, level, chunks);
+                }
+                if z > 0 {
+                    self.visit(index - SIDE, x, y, z - 1, level, chunks);
+                }
+                if z + 1 < SIDE {
+                    self.visit(index + SIDE, x, y, z + 1, level, chunks);
+                }
+                if y > 0 {
+                    self.visit(index - PLANE, x, y - 1, z, level, chunks);
+                }
+                if y + 1 < height {
+                    self.visit(index + PLANE, x, y + 1, z, level, chunks);
+                }
+            }
+        }
+    }
+
+    fn center_layers(&self, layers: usize) -> Vec<LightLayer> {
+        (0..layers)
+            .map(|section| {
+                let mut values = [0; SECTION_BLOCKS];
+                for y in 0..CHUNK_SIDE {
+                    for z in 0..CHUNK_SIDE {
+                        let at = (section * CHUNK_SIDE + y) * PLANE + (CHUNK_SIDE + z) * SIDE + CHUNK_SIDE;
+                        let out = (y * CHUNK_SIDE + z) * CHUNK_SIDE;
+                        values[out..out + CHUNK_SIDE].copy_from_slice(&self.levels[at..at + CHUNK_SIDE]);
+                    }
+                }
+                LightLayer::from_levels(&values)
+            })
+            .collect()
+    }
+}
+
+fn position_for(center: ChunkPos, slot: usize) -> Option<ChunkPos> {
+    Some(ChunkPos::new(
+        center.x.checked_add(slot as i32 % 3 - 1)?,
+        center.z.checked_add(slot as i32 / 3 - 1)?,
+    ))
+}
+
+fn distance_from_center(axis: usize) -> usize {
+    if axis < CHUNK_SIDE {
+        CHUNK_SIDE - axis
+    } else {
+        axis.saturating_sub(CHUNK_SIDE * 2 - 1)
+    }
+}
+
+/// Recompute the target's block-light layers, including the two vertical padding sections.
+/// Slots are row-major (northwest, north, northeast, west, center, east, southwest, south,
+/// southeast). Slot 4 is always replaced by `center`. Missing or mismatched neighbors provide
+/// no illumination and are never generated or loaded by this function.
+pub fn calculate(center: &Chunk, neighbors: &[Option<Arc<Chunk>>; 9]) -> Vec<LightLayer> {
+    let chunks = std::array::from_fn(|slot| {
+        if slot == 4 {
+            Some(center)
+        } else {
+            neighbors[slot].as_deref().filter(|chunk| {
+                Some(chunk.pos()) == position_for(center.pos(), slot)
+                    && chunk.min_y() == center.min_y()
+                    && chunk.sections().len() == center.sections().len()
+            })
+        }
+    });
+    let layers = center.sections().len() + 2;
+    let height = layers * CHUNK_SIDE;
+    let mut grid = None;
+    for (slot, chunk) in chunks.iter().enumerate() {
+        let Some(chunk) = chunk else { continue };
+        let x_base = slot % 3 * CHUNK_SIDE;
+        let z_base = slot / 3 * CHUNK_SIDE;
+        for (section, blocks) in chunk.sections().iter().enumerate() {
+            if !section_may_emit(blocks) {
+                continue;
+            }
+            let y_base = (section + 1) * CHUNK_SIDE;
+            for local in 0..SECTION_BLOCKS {
+                let level = StateInfo::of(blocks.blocks().get(local))
+                    .emission()
+                    .min(MAX_LEVEL);
+                if level == 0 {
+                    continue;
+                }
+                let x = x_base + (local & 15);
+                let z = z_base + (local >> 4 & 15);
+                if distance_from_center(x) + distance_from_center(z) >= usize::from(level) {
+                    // This source cannot reach the requested column even with an all-air path.
+                    continue;
+                }
+                let y = y_base + (local >> 8);
+                grid.get_or_insert_with(|| Grid::new(height))
+                    .set(y * PLANE + z * SIDE + x, level);
+            }
+        }
+    }
+    if let Some(mut grid) = grid {
+        grid.spread(height, &chunks);
+        grid.center_layers(layers)
+    } else {
+        vec![LightLayer::Uniform(0); layers]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use morecore_data::BlockState;
+
+    fn empty(x: i32, z: i32) -> Chunk {
+        Chunk::new(ChunkPos::new(x, z), -16, 32, 0)
+    }
+
+    fn state(name: &str) -> BlockState {
+        BlockState::parse(name).unwrap()
+    }
+
+    fn light(layers: &[LightLayer], x: i32, y: i32, z: i32) -> u8 {
+        layers[(((y + 16) >> 4) + 1) as usize].get(crate::section::block_index(x as u32, y as u32, z as u32))
+    }
+
+    #[test]
+    fn rechecks_live_emission_instead_of_trusting_prior_light() {
+        let mut center = empty(0, 0);
+        let neighbors = std::array::from_fn(|_| None);
+        let on = state("minecraft:redstone_lamp[lit=true]");
+        let off = state("minecraft:redstone_lamp[lit=false]");
+        assert!(!may_emit(&center));
+        assert_eq!(calculate(&center, &neighbors), vec![LightLayer::Uniform(0); 4]);
+        center.set_block(0, 0, 0, on);
+        assert!(may_emit(&center));
+        let lit = calculate(&center, &neighbors);
+        assert_eq!(light(&lit, 0, 0, 0), 15);
+        assert_eq!(light(&lit, 14, 0, 0), 1);
+        assert_eq!(light(&lit, 15, 0, 0), 0);
+        center.set_block(0, 0, 0, off);
+        assert_eq!(calculate(&center, &neighbors), vec![LightLayer::Uniform(0); 4]);
+    }
+
+    #[test]
+    fn opacity_routes_around_a_wall_and_padding_has_block_light_but_unchanged_sky() {
+        let mut center = empty(0, 0);
+        let wall = state("minecraft:stone");
+        center.set_block(8, -16, 8, state("minecraft:glowstone"));
+        center.set_block(9, -16, 8, wall);
+        let prior_sky = center.sky_light().to_vec();
+        let layers = calculate(&center, &std::array::from_fn(|_| None));
+        assert_eq!(light(&layers, 8, -16, 8), 15);
+        assert_eq!(light(&layers, 9, -16, 8), 0);
+        assert_eq!(light(&layers, 10, -16, 8), 11);
+        assert_eq!(light(&layers, 8, -17, 8), 14);
+        assert_eq!(light(&layers, 8, -30, 8), 1);
+        assert_eq!(light(&layers, 8, -31, 8), 0);
+        assert_eq!(center.sky_light(), prior_sky);
+    }
+
+    #[test]
+    fn diagonals_cross_two_loaded_faces_and_wrong_snapshots_are_ignored() {
+        let center = empty(-2, -3);
+        let mut northwest = empty(-3, -4);
+        northwest.set_block(15, 0, 15, state("minecraft:glowstone"));
+        let mut chunks = std::array::from_fn(|_| None);
+        chunks[0] = Some(Arc::new(northwest));
+        assert_eq!(light(&calculate(&center, &chunks), 0, 0, 0), 0);
+        chunks[1] = Some(Arc::new(empty(-2, -4)));
+        assert_eq!(light(&calculate(&center, &chunks), 0, 0, 0), 13);
+        assert_eq!(light(&calculate(&center, &chunks), 1, 0, 0), 12);
+        chunks[1] = Some(Arc::new(empty(-1, -3))); // wrong slot, not a way from NW to center
+        assert_eq!(light(&calculate(&center, &chunks), 0, 0, 0), 0);
+    }
+
+    #[test]
+    fn stronger_light_wins_across_a_negative_coordinate_seam() {
+        let mut center = empty(-2, -3);
+        center.set_block(2, 0, 8, state("minecraft:torch"));
+        let mut west = empty(-3, -3);
+        west.set_block(15, 0, 8, state("minecraft:glowstone"));
+        let mut chunks = std::array::from_fn(|_| None);
+        chunks[3] = Some(Arc::new(west));
+        let layers = calculate(&center, &chunks);
+        assert_eq!(light(&layers, 0, 0, 8), 14);
+        assert_eq!(light(&layers, 1, 0, 8), 13);
+        assert_eq!(light(&layers, 2, 0, 8), 14);
+        assert_eq!(light(&layers, 3, 0, 8), 13);
+    }
+}

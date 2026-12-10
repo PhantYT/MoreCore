@@ -5,6 +5,9 @@ use std::sync::LazyLock;
 
 use morecore_data::{BLOCKS, BlockState, STATE_COUNT};
 
+#[path = "state_emission.rs"]
+mod emission;
+
 const AIR: u8 = 1;
 const MOTION_BLOCKING: u8 = 2;
 const FLUID: u8 = 4;
@@ -21,9 +24,9 @@ const ALWAYS_WATER: &[&str] = &[
     "tall_seagrass",
 ];
 
-/// Low nibble: flags; high nibble: light filter (0–15).
-static STATE_INFO: LazyLock<Box<[u8]>> = LazyLock::new(|| {
-    let mut table = vec![0u8; STATE_COUNT];
+/// Low nibble: flags; second nibble: light filter; third nibble: light emission.
+static STATE_INFO: LazyLock<Box<[u16]>> = LazyLock::new(|| {
+    let mut table = vec![0u16; STATE_COUNT];
     for block in BLOCKS.iter() {
         let mut flags = 0;
         if matches!(block.name, "air" | "cave_air" | "void_air") {
@@ -47,7 +50,12 @@ static STATE_INFO: LazyLock<Box<[u8]>> = LazyLock::new(|| {
             if BlockState(s as u16).get("waterlogged") == Some("true") {
                 f |= FLUID;
             }
-            *slot = f | filter;
+            *slot = u16::from(f | filter);
+        }
+    }
+    for &(first, last, level) in emission::RANGES {
+        for entry in &mut table[first..=last] {
+            *entry |= u16::from(level) << 8;
         }
     }
     table.into_boxed_slice()
@@ -55,7 +63,7 @@ static STATE_INFO: LazyLock<Box<[u8]>> = LazyLock::new(|| {
 
 /// Cached properties of a canonical block state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StateInfo(u8);
+pub struct StateInfo(u16);
 
 impl StateInfo {
     #[inline]
@@ -66,30 +74,36 @@ impl StateInfo {
     /// Air, cave air or void air.
     #[inline]
     pub fn is_air(self) -> bool {
-        self.0 & AIR != 0
+        self.0 & u16::from(AIR) != 0
     }
 
     /// Blocks movement (approximation of vanilla `blocksMotion`).
     #[inline]
     pub fn blocks_motion(self) -> bool {
-        self.0 & MOTION_BLOCKING != 0
+        self.0 & u16::from(MOTION_BLOCKING) != 0
     }
 
     /// Contains a fluid (water, lava, waterlogged blocks).
     #[inline]
     pub fn has_fluid(self) -> bool {
-        self.0 & FLUID != 0
+        self.0 & u16::from(FLUID) != 0
     }
 
     #[inline]
     pub fn is_leaves(self) -> bool {
-        self.0 & LEAVES != 0
+        self.0 & u16::from(LEAVES) != 0
     }
 
     /// How much sky or block light the state absorbs (15 = opaque).
     #[inline]
     pub fn light_filter(self) -> u8 {
-        self.0 >> 4
+        ((self.0 >> 4) & 15) as u8
+    }
+
+    /// Light emitted by this state (0–15), independently of opacity.
+    #[inline]
+    pub fn emission(self) -> u8 {
+        (self.0 >> 8) as u8
     }
 }
 
@@ -99,6 +113,49 @@ mod tests {
 
     fn info(name: &str) -> StateInfo {
         StateInfo::of(BlockState::parse(name).unwrap().0)
+    }
+
+    #[test]
+    fn exact_vanilla_state_emissions() {
+        for (state, level) in [
+            ("air", 0),
+            ("torch", 14),
+            ("lava[level=15]", 15),
+            ("furnace[lit=false]", 0),
+            ("furnace[lit=true]", 13),
+            ("redstone_torch[lit=false]", 0),
+            ("redstone_torch[lit=true]", 7),
+            ("candle[candles=1,lit=true,waterlogged=false]", 3),
+            ("candle[candles=4,lit=true,waterlogged=false]", 12),
+            ("candle[candles=4,lit=false,waterlogged=false]", 0),
+            ("sea_pickle[pickles=4,waterlogged=false]", 0),
+            ("sea_pickle[pickles=4,waterlogged=true]", 15),
+            ("light[level=8,waterlogged=true]", 8),
+            ("light[level=0,waterlogged=false]", 0),
+            ("respawn_anchor[charges=0]", 0),
+            ("respawn_anchor[charges=2]", 7),
+            ("respawn_anchor[charges=4]", 15),
+            ("oxidized_copper_bulb[lit=true,powered=false]", 4),
+            ("oxidized_copper_bulb[lit=false,powered=true]", 0),
+            ("firefly_bush", 2),
+        ] {
+            assert_eq!(info(state).emission(), level, "{state}");
+        }
+        assert_eq!(
+            info("furnace[lit=true]").light_filter(),
+            info("furnace").light_filter()
+        );
+        assert_eq!(StateInfo::of(u16::MAX).emission(), 0);
+    }
+
+    #[test]
+    fn emission_ranges_are_valid_and_disjoint() {
+        let mut end = 0;
+        for &(first, last, level) in emission::RANGES {
+            assert!(end < first && first <= last && last < STATE_COUNT);
+            assert!((1..=15).contains(&level));
+            end = last;
+        }
     }
 
     #[test]

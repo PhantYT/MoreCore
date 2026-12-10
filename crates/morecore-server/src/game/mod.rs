@@ -10,6 +10,7 @@ pub mod inventory;
 mod join;
 pub mod level_data;
 mod level_io;
+mod light_engine;
 pub mod ops;
 mod persistent_chunks;
 mod persistent_level;
@@ -46,6 +47,7 @@ use tokio::sync::watch;
 
 use self::broadcast::Frames;
 use self::level_io::LevelIo;
+use self::light_engine::LightEngine;
 use self::ops::Ops;
 use self::persistent_chunks::PersistentChunks;
 use self::persistent_level::{PersistentLevel, WorldMetadata};
@@ -184,6 +186,7 @@ pub struct Game {
     storage_error: Option<std::io::Error>,
     player_records: FxHashMap<PlayerId, OnlineRecord>,
     autosave: autosave::Autosave,
+    lighting: LightEngine,
     regions: Regionizer<Region>,
     pool: Option<rayon::ThreadPool>,
     index: FxHashMap<PlayerId, RegionId>,
@@ -258,6 +261,7 @@ impl Game {
             player_io,
             player_records: FxHashMap::default(),
             autosave: autosave::Autosave::default(),
+            lighting: LightEngine::new().map_err(|error| format!("cannot start light workers: {error}"))?,
             regions: Regionizer::new(single),
             pool,
             index: FxHashMap::default(),
@@ -466,6 +470,7 @@ impl Game {
             }
         }
         self.resolve_regions();
+        self.lighting.step(&mut self.regions, self.encoder);
 
         if let Err(error) = self.checkpoint() {
             tracing::error!(%error, "world autosave failed; stopping safely");

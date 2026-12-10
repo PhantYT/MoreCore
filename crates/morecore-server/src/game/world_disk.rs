@@ -77,6 +77,10 @@ impl StoredChunk {
     }
 
     /// Shares current terrain with encoders/savers without a deep copy.
+    pub(super) fn apply_light_snapshot(&mut self, chunk: Arc<Chunk>) {
+        self.document.apply_light_snapshot(chunk);
+    }
+
     pub fn snapshot(&self) -> Arc<Chunk> {
         self.document.snapshot()
     }

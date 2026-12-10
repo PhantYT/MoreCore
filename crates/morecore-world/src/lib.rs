@@ -4,6 +4,7 @@
 //! All block states and biomes are canonical (1.21.11) ids; [`net`] remaps them for each client.
 
 pub mod anvil;
+pub mod block_light;
 pub mod chunk;
 pub mod flat;
 pub mod light;

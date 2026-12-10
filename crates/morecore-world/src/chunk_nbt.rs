@@ -301,6 +301,13 @@ impl ChunkNbt {
         Arc::clone(&self.chunk)
     }
 
+    /// A derived-light snapshot of the same terrain. The caller must validate the terrain
+    /// revision before replacing it; derived light does not change the stored Anvil document.
+    pub fn apply_light_snapshot(&mut self, chunk: Arc<Chunk>) {
+        assert_eq!(self.chunk.pos(), chunk.pos());
+        self.chunk = chunk;
+    }
+
     /// Taking a mutable reference marks the saved light and heightmap caches as potentially stale.
     pub fn chunk_mut(&mut self) -> &mut Chunk {
         self.dirty = true;

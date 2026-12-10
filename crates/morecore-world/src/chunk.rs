@@ -202,6 +202,12 @@ impl Chunk {
         &self.block_light
     }
 
+    /// Install calculated block light, including the two padding layers; sky is independent.
+    pub fn replace_block_light(&mut self, layers: Vec<LightLayer>) {
+        assert_eq!(layers.len(), self.block_light.len(), "wrong block light height");
+        self.block_light = layers.into_boxed_slice();
+    }
+
     /// Sky light at local `x`, `z` and world `y` (15 above the chunk).
     pub fn sky_light_at(&self, x: i32, y: i32, z: i32) -> u8 {
         self.light_at(&self.sky_light, x, y, z, 15)

@@ -11,7 +11,7 @@ use std::sync::{
 
 use morecore_data::BlockState;
 use morecore_types::{BlockPos, ChunkPos};
-use morecore_world::{FlatGenerator, FlatSettings};
+use morecore_world::{Chunk, FlatGenerator, FlatSettings, StateInfo, block_light};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::world_disk::StoredChunk;
@@ -96,6 +96,8 @@ struct ChunkHolder {
     revision: u64,
     saved_revision: u64,
     pending: Option<ChunkSaveToken>,
+    may_emit: bool,
+    has_block_light: bool,
 }
 
 impl ChunkHolder {
@@ -103,6 +105,9 @@ impl ChunkHolder {
         self.revision != self.saved_revision
     }
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct TerrainStamp(u64, u64);
 
 /// Loaded chunks of one region. A chunk that is not loaded reads as `None`: loading is explicit,
 /// so the region can account for what it holds.
@@ -112,6 +117,8 @@ pub struct Chunks {
     /// Only dirty holders that have no write in flight. Saving need not scan clean chunks.
     ready: FxHashSet<ChunkPos>,
     pending: usize,
+    // true = also invalidate adjacent loaded columns, false = inspect just the new chunk.
+    light_changes: FxHashMap<ChunkPos, bool>,
 }
 
 impl Chunks {
@@ -135,6 +142,8 @@ impl Chunks {
         let std::collections::hash_map::Entry::Vacant(slot) = self.map.entry(pos) else {
             return false;
         };
+        let may_emit = block_light::may_emit(stored.chunk());
+        let has_block_light = stored.chunk().block_light().iter().any(|layer| !layer.is_dark());
         slot.insert(ChunkHolder {
             stored,
             frames: None,
@@ -144,7 +153,41 @@ impl Chunks {
             revision: 0,
             saved_revision: 0,
             pending: None,
+            may_emit,
+            has_block_light,
         });
+        self.mark_light(pos, may_emit || has_block_light);
+        true
+    }
+
+    fn mark_light(&mut self, pos: ChunkPos, adjacent: bool) {
+        *self.light_changes.entry(pos).or_default() |= adjacent;
+    }
+
+    pub(super) fn take_light_changes(&mut self) -> impl Iterator<Item = (ChunkPos, bool)> + '_ {
+        self.light_changes.drain()
+    }
+
+    pub(super) fn light_status(&self, pos: ChunkPos) -> Option<(TerrainStamp, bool, bool)> {
+        let h = self.map.get(&pos)?;
+        Some((
+            TerrainStamp(h.incarnation, h.revision),
+            h.may_emit,
+            h.has_block_light,
+        ))
+    }
+
+    pub(super) fn light_snapshot(&self, pos: ChunkPos) -> Option<Arc<Chunk>> {
+        self.map.get(&pos).map(|h| h.stored.snapshot())
+    }
+
+    pub(super) fn apply_light(&mut self, chunk: Arc<Chunk>) -> bool {
+        let Some(h) = self.map.get_mut(&chunk.pos()) else {
+            return false;
+        };
+        h.has_block_light = chunk.block_light().iter().any(|layer| !layer.is_dark());
+        h.stored.apply_light_snapshot(chunk);
+        h.frames = None;
         true
     }
 
@@ -248,6 +291,16 @@ impl Chunks {
             if h.pending.is_none() {
                 self.ready.insert(pos.chunk());
             }
+            let old_info = StateInfo::of(old.0);
+            let new_info = StateInfo::of(state.0);
+            if old_info.emission() != new_info.emission() {
+                h.may_emit = block_light::may_emit(h.stored.chunk());
+            }
+            if old_info.emission() != new_info.emission()
+                || old_info.light_filter() != new_info.light_filter()
+            {
+                self.mark_light(pos.chunk(), true);
+            }
         }
         Some(old)
     }
@@ -262,6 +315,11 @@ impl Chunks {
                 || tick.saturating_sub(h.unused_since) < UNLOAD_DELAY_TICKS;
             if !keep {
                 gone.push(*pos);
+                if h.may_emit || h.has_block_light {
+                    self.light_changes.insert(*pos, true);
+                } else {
+                    self.light_changes.remove(pos);
+                }
             }
             keep
         });
@@ -293,6 +351,9 @@ impl Chunks {
         );
         self.map.extend(other.map);
         self.ready.extend(other.ready);
+        for (pos, adjacent) in other.light_changes {
+            self.mark_light(pos, adjacent);
+        }
         self.pending += other.pending;
     }
 
