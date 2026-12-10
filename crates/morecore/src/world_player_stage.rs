@@ -231,12 +231,14 @@ fn outside_live_world(path: &Path, source: &Path) -> bool {
 }
 
 fn new_directory(path: &Path) -> io::Result<()> {
-    let mut dir = DirBuilder::new();
+    let dir = DirBuilder::new();
     #[cfg(unix)]
-    {
+    let dir = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut dir = dir;
         dir.mode(0o700);
-    }
+        dir
+    };
     dir.create(path)
 }
 

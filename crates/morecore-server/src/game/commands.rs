@@ -83,7 +83,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["time"],
         level: 2,
-        usage: "/time set <day|noon|night|midnight|ticks> | /time add <ticks>",
+        usage: "/time set <day|noon|night|midnight|ticks> | /time add <ticks> | /time query <day|daytime|gametime>",
     },
     Command {
         names: &["kick"],
@@ -184,6 +184,10 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let n = t.literal(0, name, false);
                     let set = t.literal(n, "set", false);
                     t.server_argument(set, "time", word, true);
+                    let query = t.literal(n, "query", false);
+                    for value in TIME_QUERIES {
+                        t.literal(query, value, true);
+                    }
                     let add = t.literal(n, "add", false);
                     t.argument(
                         add,
@@ -335,7 +339,8 @@ fn options<'a>(
     };
     let candidates: &[&str] = match (cmd.names[0], args) {
         ("gamemode", []) => &["survival", "creative", "adventure", "spectator"],
-        ("time", []) => &["set", "add"],
+        ("time", []) => &["set", "add", "query"],
+        ("time", ["query"]) => &TIME_QUERIES,
         ("time", ["set"]) => &["day", "noon", "night", "midnight"],
         ("whitelist", []) => &["on", "off", "list", "reload", "add", "remove"],
         ("morecore", []) => &[
@@ -623,6 +628,20 @@ fn access_command(
     }))
 }
 
+const TIME_QUERIES: [&str; 3] = ["day", "daytime", "gametime"];
+
+fn query_time(kind: &str, day_time: i64, age: i64) -> Option<i64> {
+    const DAY: i64 = 24_000;
+    const WRAP: i64 = i32::MAX as i64;
+    // Java uses truncating division and signed remainder, also for negative saved DayTime.
+    match kind {
+        "day" => Some((day_time / DAY) % WRAP),
+        "daytime" => Some(day_time % DAY),
+        "gametime" => Some(age % WRAP),
+        _ => None,
+    }
+}
+
 fn tr(key: &str, args: Vec<Text>) -> Text {
     Text::translatable(key, args)
 }
@@ -776,6 +795,22 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
             }
         }
         "time" if args.len() == 2 => {
+            let dimension = match src {
+                Source::Console => g.config.dimension,
+                Source::Player(player) => g.dimension_of(player),
+            };
+            if args[0] == "query" {
+                let world = g.world_for(dimension);
+                match query_time(args[1], world.day_time, world.age) {
+                    Some(value) => reply(
+                        g,
+                        src,
+                        tr("commands.time.query", vec![Text::literal(value.to_string())]),
+                    ),
+                    None => error(g, src, Text::literal(cmd.usage)),
+                }
+                return;
+            }
             let is_add = match args[0] {
                 "set" => false,
                 "add" => true,
@@ -794,10 +829,6 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
             let Some(value) = value else {
                 error(g, src, Text::literal(cmd.usage));
                 return;
-            };
-            let dimension = match src {
-                Source::Console => g.config.dimension,
-                Source::Player(player) => g.dimension_of(player),
             };
             let shown = g.set_time(dimension, is_add, value).rem_euclid(24000);
             reply(
@@ -1200,6 +1231,23 @@ mod tests {
         let opts = |level| options(level, &["morecore", "test-item"], Vec::new, |_| Vec::new());
         assert!(opts(2).is_empty());
         assert_eq!(opts(3), TEST_ITEM_NAMES);
+    }
+
+    #[test]
+    fn time_queries_follow_vanilla_clock_domains_and_wrapping() {
+        let wrap = i64::from(i32::MAX);
+        assert_eq!(query_time("day", 47_999, 123), Some(1));
+        assert_eq!(query_time("day", 48_000, 123), Some(2));
+        assert_eq!(query_time("day", -23_999, 123), Some(0));
+        assert_eq!(query_time("day", -24_001, 123), Some(-1));
+        assert_eq!(query_time("daytime", -24_001, 123), Some(-1));
+        assert_eq!(query_time("day", -24_000 * (wrap + 1), 123), Some(-1));
+        assert_eq!(query_time("daytime", 48_006, 123), Some(6));
+        assert_eq!(query_time("gametime", 48_006, wrap + 8), Some(8));
+        // With a static daylight clock, server age can still advance independently.
+        assert_eq!(query_time("daytime", 48_006, wrap + 9), Some(6));
+        assert_eq!(query_time("gametime", 48_006, wrap + 9), Some(9));
+        assert_eq!(query_time("invalid", 0, 0), None);
     }
 
     #[test]

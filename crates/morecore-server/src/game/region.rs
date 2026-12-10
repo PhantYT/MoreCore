@@ -7,6 +7,7 @@
 //! entity tracker, unloading unused chunks, block change acknowledgements and inventory slots, and
 //! slow connections.
 
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::button_queue::{ButtonQueue, ButtonRelease, ReleaseKind};
 use super::chest_storage::ChestStorage;
 use super::comparator_runtime::ComparatorRuntime;
+use super::falling_block::FallingBlock;
 use super::ground_item::GroundItem;
 use super::player::Player;
 use super::regions::{PlayerSplitPlans, RegionData, SectionPos, SectionRect, Sections, SplitPayloadTiming};
@@ -77,6 +79,7 @@ pub struct Region {
     pub chunks: Chunks,
     pub players: Vec<Player>,
     pub(super) ground_items: Vec<GroundItem>,
+    pub(super) falling_blocks: Vec<FallingBlock>,
     pub(super) buttons: ButtonQueue,
     pub(super) comparators: ComparatorRuntime,
     pub(super) chests: FxHashMap<BlockPos, ChestStorage>,
@@ -119,6 +122,7 @@ impl RegionData for Region {
     fn absorb(&mut self, mut other: Self) {
         self.chunks.absorb(other.chunks);
         self.ground_items.extend(other.ground_items);
+        self.falling_blocks.append(&mut other.falling_blocks);
         self.buttons.absorb(other.buttons);
         self.comparators.absorb(other.comparators);
         for (pos, storage) in other.chests {
@@ -145,17 +149,8 @@ impl RegionData for Region {
             watch.timing.moved_chunks += chunks.len();
             watch.record(|t| &mut t.chunks);
         }
-        let moved = if let Some(watch) = &mut watch {
-            split_ordered_observed(
-                &mut self.players,
-                |p| in_part(p.chunk()),
-                |plan| {
-                    plan.record(&mut watch.timing.player_plans);
-                },
-            )
-        } else {
-            split_ordered(&mut self.players, |p| in_part(p.chunk()))
-        };
+        let plans = watch.as_mut().map(|watch| &mut watch.timing.player_plans);
+        let moved = split_region_players(&mut self.players, in_part, plans);
         if let Some(watch) = &mut watch {
             watch.timing.moved_players += moved.len();
             watch.timing.kept_players += self.players.len();
@@ -165,6 +160,7 @@ impl RegionData for Region {
             .into_iter()
             .partition(|item| in_part(item.chunk()));
         self.ground_items = kept_items;
+        let falling_blocks = split_ordered(&mut self.falling_blocks, |entity| in_part(entity.chunk()));
         let buttons = self.buttons.split_off(|pos| in_part(pos.chunk()));
         let comparators = self.comparators.split_off(|pos| in_part(pos.chunk()));
         let (chests, kept_chests) = std::mem::take(&mut self.chests)
@@ -178,6 +174,7 @@ impl RegionData for Region {
             chunks,
             players: moved,
             ground_items: moved_items,
+            falling_blocks,
             visibility_dirty: true,
             ..Region::default()
         };
@@ -207,6 +204,16 @@ impl RegionData for Region {
         }
         if let Some(watch) = &mut watch {
             watch.record(|t| &mut t.viewers);
+        }
+        for entity in &mut new.falling_blocks {
+            for player in &mut self.players {
+                entity.forget_viewer(player);
+            }
+        }
+        for entity in &mut self.falling_blocks {
+            for player in &mut new.players {
+                entity.forget_viewer(player);
+            }
         }
         for item in &mut new.ground_items {
             for p in &mut self.players {
@@ -242,10 +249,77 @@ impl SplitWatch<'_> {
     }
 }
 
+type HorizontalPosition = [f64; 2];
+
+/// A split often classifies long runs of players at exactly the same X/Z. Cache only
+/// after a uniform prefix in a large vector; stop after three consecutive misses.
+struct SplitMembershipMemo(Cell<Option<(HorizontalPosition, bool, u8)>>);
+
+impl SplitMembershipMemo {
+    fn for_prefix<T>(
+        values: &[T],
+        position: impl Fn(&T) -> HorizontalPosition,
+        classify: impl FnOnce(&T) -> bool,
+    ) -> Option<Self> {
+        if values.len() < 32 {
+            return None;
+        }
+        let first = position(&values[0]);
+        if values[1..4].iter().all(|value| position(value) == first) {
+            Some(Self(Cell::new(Some((first, classify(&values[0]), 0)))))
+        } else {
+            None
+        }
+    }
+
+    fn contains(&self, position: HorizontalPosition, classify: impl FnOnce() -> bool) -> bool {
+        let Some((previous, allowed, misses)) = self.0.get() else {
+            return classify();
+        };
+        if previous == position {
+            if misses != 0 {
+                self.0.set(Some((previous, allowed, 0)));
+            }
+            return allowed;
+        }
+        let result = classify();
+        self.0.set((misses < 2).then_some((position, result, misses + 1)));
+        result
+    }
+}
+
+fn split_region_players(
+    players: &mut Vec<Player>,
+    in_part: impl Fn(ChunkPos) -> bool,
+    plans: Option<&mut PlayerSplitPlans>,
+) -> Vec<Player> {
+    fn split(
+        players: &mut Vec<Player>,
+        take: impl Fn(&Player) -> bool,
+        plans: Option<&mut PlayerSplitPlans>,
+    ) -> Vec<Player> {
+        if let Some(plans) = plans {
+            split_ordered_observed(players, take, |plan| plan.record(plans))
+        } else {
+            split_ordered(players, take)
+        }
+    }
+    let position = |player: &Player| [player.pos[0], player.pos[2]];
+    if let Some(memo) = SplitMembershipMemo::for_prefix(players, position, |p| in_part(p.chunk())) {
+        split(
+            players,
+            |p| memo.contains(position(p), || in_part(p.chunk())),
+            plans,
+        )
+    } else {
+        split(players, |p| in_part(p.chunk()), plans)
+    }
+}
+
 /// Takes matching elements, preserving order on both sides. A teleport after an absorb
 /// often selects a player in the old source plus an appended group: up to two runs can
 /// be drained without allocating a new kept vector or rebuilding both sides.
-/// The predicate is repeatable and has no side effects.
+/// The predicate must give the same answer when evaluated again.
 fn split_ordered<T>(values: &mut Vec<T>, take: impl Fn(&T) -> bool) -> Vec<T> {
     split_ordered_observed(values, take, |_| {})
 }
@@ -649,6 +723,9 @@ impl Region {
             self.index.insert(moved.id, i);
         }
         p.removed = true;
+        for entity in &mut self.falling_blocks {
+            entity.forget_viewer(&mut p);
+        }
         for item in &mut self.ground_items {
             if item.remove_viewer(p.id) {
                 tracker::forget_ground_item(&mut p, item.entity_id);
@@ -764,6 +841,9 @@ impl Region {
         }
         if !self.ground_items.is_empty() {
             tracker::tick_ground_items(self, ctx);
+        }
+        if !self.falling_blocks.is_empty() {
+            self.tick_falling_blocks(ctx);
         }
         tracker::tick(self, ctx);
         if ctx.tick % UNLOAD_INTERVAL_TICKS == 0 {
@@ -1604,6 +1684,42 @@ mod tests {
                 "both drains must keep the original allocation"
             );
         }
+    }
+
+    #[test]
+    fn clustered_split_membership_matches_direct_lookups_and_disables_on_misses() {
+        let parts: FxHashSet<_> = [SectionPos::new(0, 0), SectionPos::new(-1, 0)]
+            .into_iter()
+            .collect();
+        let direct =
+            |[x, z]: HorizontalPosition| parts.contains(&SectionPos::of(ChunkPos::from_block_coords(x, z)));
+        let calls = Cell::new(0);
+        let lookup = |position: HorizontalPosition| {
+            calls.set(calls.get() + 1);
+            direct(position)
+        };
+        let start = [-0.5, 0.5];
+        let other = [128.5, 0.5];
+        let memo = SplitMembershipMemo::for_prefix(&[start; 32], |p| *p, |&p| lookup(p)).unwrap();
+        for position in [start, start, other, other, other] {
+            assert_eq!(memo.contains(position, || lookup(position)), direct(position));
+        }
+        assert_eq!(calls.get(), 2, "one lookup per coordinate run");
+        for position in [[0.5, 0.5], [256.5, 0.5], [-256.5, 0.5]] {
+            assert_eq!(memo.contains(position, || lookup(position)), direct(position));
+        }
+        assert!(memo.0.get().is_none());
+        for _ in 0..3 {
+            assert_eq!(memo.contains(start, || lookup(start)), direct(start));
+        }
+        assert_eq!(
+            calls.get(),
+            8,
+            "three misses disable reuse for the rest of the split"
+        );
+        assert!(SplitMembershipMemo::for_prefix(&[start; 8], |p| *p, |&p| direct(p)).is_none());
+        let spread = std::array::from_fn::<_, 32, _>(|i| [i as f64, 0.5]);
+        assert!(SplitMembershipMemo::for_prefix(&spread, |p| *p, |&p| direct(p)).is_none());
     }
 
     #[test]

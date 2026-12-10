@@ -25,6 +25,7 @@ mod comparator_power;
 mod comparator_runtime;
 mod end_gateway;
 mod fall;
+mod falling_block;
 mod food;
 mod ground_item;
 mod interact;
@@ -878,6 +879,57 @@ impl Game {
         }
         self.next_entity_id = id.checked_add(1).unwrap_or(0);
         Some(id)
+    }
+
+    /// Coordinator-only endpoint for future validated gravity scheduling.
+    /// No commands, configuration keys or packet inputs expose it yet.
+    #[allow(
+        dead_code,
+        reason = "gravity scheduling is intentionally not wired until verified"
+    )]
+    fn begin_falling_block(
+        &mut self,
+        dimension: Dimension,
+        intent: morecore_world::gravity::GravityIntent,
+    ) -> bool {
+        if self.config.persistent_world || self.config.pregen_only {
+            return false;
+        }
+        let Some(region_id) = self.worlds[dimension as usize]
+            .as_ref()
+            .and_then(|world| world.regions.owner_of(SectionPos::of(intent.source.chunk())))
+        else {
+            return false;
+        };
+        if self
+            .worlds
+            .iter()
+            .flatten()
+            .flat_map(|w| w.regions.iter())
+            .map(|(_, region)| region.falling_blocks.len())
+            .sum::<usize>()
+            >= falling_block::FLIGHTS_PER_SERVER
+        {
+            return false;
+        }
+        let Some(id) = self.allocate_entity_id() else {
+            return false;
+        };
+        let world = self.worlds[dimension as usize]
+            .as_mut()
+            .expect("world checked above");
+        let ctx = Shared {
+            config: &self.config,
+            world: &world.info,
+            tick: self.tick,
+            encoder: self.encoder,
+            has_ops: self.net.access.has_operators(),
+            ground_drop_id: None,
+        };
+        world
+            .regions
+            .get_mut(region_id)
+            .is_some_and(|region| region.admit_falling_block(&ctx, intent, id, rand::random::<u128>().max(1)))
     }
 
     pub(super) fn change_test_vitals(
