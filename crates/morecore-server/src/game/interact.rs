@@ -103,6 +103,23 @@ fn clear_mining_ray(
     false
 }
 
+fn is_bone_meal(stack: ItemStack) -> bool {
+    morecore_data::ITEMS
+        .get(usize::from(stack.item))
+        .is_some_and(|item| item.name == "bone_meal")
+}
+
+/// Survival growth requires an attested ordinary selected stack; a visible
+/// client-provided ItemStack is not sufficient proof of its components.
+fn survival_fertilizer(inventory: &inventory::Inventory, hand: Hand) -> Option<inventory::PlainDropPlan> {
+    if hand != Hand::Main {
+        return None;
+    }
+    inventory
+        .plan_plain_drop(false)
+        .filter(|plan| is_bone_meal(plan.stack()))
+}
+
 /// Whether the player's box overlaps the block cube at `pos`.
 fn overlaps(p: &Player, pos: BlockPos) -> bool {
     let h = if p.sneaking {
@@ -2088,6 +2105,21 @@ impl Region {
             return;
         }
         let p = &self.players[i];
+        let slot = p.inventory.hand_slot(hand);
+        if ctx.config.experimental_crop_fertilization && p.inventory.get(slot).is_some_and(is_bone_meal) {
+            if !self.try_fertilize_crop(ctx, i, hand, pos) {
+                if self.players[i].game_mode == GameMode::Survival {
+                    self.players[i].inventory.sync_slot(slot);
+                }
+                // Restore a loaded target after a rejected prediction without
+                // generating chunks or fabricating an air update.
+                let loaded = self.may_use(pos.chunk()) && self.players[i].view.sent.contains(&pos.chunk());
+                if let Some(state) = loaded.then(|| self.chunks.block(pos)).flatten() {
+                    self.players[i].conn.send(&BlockUpdate { pos, state: state.0 });
+                }
+            }
+            return;
+        }
         let mut placed = false;
         if pos.y > max_y {
             self.build_too_high(i, max_y);
@@ -2122,6 +2154,73 @@ impl Region {
         // Whatever happened, the client gets both blocks as the server has them.
         self.resend_block(ctx, i, pos);
         self.resend_block(ctx, i, pos.relative(face));
+    }
+
+    fn try_fertilize_crop(&mut self, ctx: &Shared<'_>, player: usize, hand: Hand, pos: BlockPos) -> bool {
+        let p = &self.players[player];
+        let (min_y, max_y) = self.build_limits(ctx, p);
+        if p.removed
+            || p.awaiting_teleport.is_some()
+            || p.dimension_switch_pending
+            || p.open_chest.is_some()
+            || p.inventory.cursor().is_some()
+            || !(min_y..=max_y).contains(&pos.y)
+            || !p.view.sent.contains(&pos.chunk())
+            || !can_reach(p, pos)
+            || !self.may_build_at(ctx, player, pos)
+        {
+            return false;
+        }
+        let Some(stack) = p.inventory.get(p.inventory.hand_slot(hand)) else {
+            return false;
+        };
+        if !is_bone_meal(stack)
+            || stack.damage != 0
+            || !(1..=i32::from(morecore_data::ITEMS[usize::from(stack.item)].max_stack))
+                .contains(&stack.count)
+        {
+            return false;
+        }
+        let consume = match p.game_mode {
+            GameMode::Creative => None,
+            GameMode::Survival => {
+                let Some(plan) = survival_fertilizer(&p.inventory, hand) else {
+                    return false;
+                };
+                Some(plan)
+            }
+            _ => return false,
+        };
+        let Some(state) = self
+            .chunks
+            .block(pos)
+            .filter(|&state| block::crop_grow::can_fertilize(state))
+        else {
+            return false;
+        };
+        let Some(soil) = self.chunks.block(pos.relative(Direction::Down)) else {
+            return false;
+        };
+        if block::crop_soil::supports(state, soil) != Some(true) {
+            return false;
+        }
+        use rand::Rng;
+        let increase = rand::thread_rng().gen_range(2..=5);
+        let Some(grown) = block::crop_grow::fertilize(state, increase) else {
+            return false;
+        };
+        let change = [(pos, grown)];
+        if !self.change_blocks_raw(ctx, &change, None) {
+            return false;
+        }
+        if let Some(plan) = consume {
+            // The owned region runs this action synchronously. Between plan
+            // and commit raw block writes touch terrain/tracking, not inventory.
+            let consumed = self.players[player].inventory.commit_plain_drop(plan);
+            debug_assert!(consumed);
+        }
+        self.notify_block_changes(ctx, &change);
+        true
     }
 
     fn build_too_high(&mut self, i: usize, max_y: i32) {
@@ -2652,6 +2751,27 @@ impl Region {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fertilizer_consumption_requires_a_current_authoritative_main_hand_unit() {
+        let bone = ItemStack::new(morecore_data::item_by_name("bone_meal").unwrap(), 2);
+        let mut inventory = inventory::Inventory::default();
+        let slot = inventory.hand_slot(Hand::Main);
+        inventory.set_known(slot, Some(bone));
+        assert!(survival_fertilizer(&inventory, Hand::Main).is_none());
+        inventory.set(slot, None);
+        assert!(inventory.insert_plain(bone).is_none());
+        assert_eq!(inventory.main_hand(), Some(bone));
+        assert!(survival_fertilizer(&inventory, Hand::Off).is_none());
+        let first = survival_fertilizer(&inventory, Hand::Main).unwrap();
+        assert_eq!(first.stack().count, 1);
+        assert_eq!(inventory.main_hand(), Some(bone));
+        assert!(inventory.commit_plain_drop(first));
+        assert!(!inventory.commit_plain_drop(first));
+        let last = survival_fertilizer(&inventory, Hand::Main).unwrap();
+        assert!(inventory.commit_plain_drop(last));
+        assert!(inventory.main_hand().is_none());
+    }
 
     #[test]
     fn sloped_wire_opt_in_resolves_both_floors_after_support_and_cap_changes() {

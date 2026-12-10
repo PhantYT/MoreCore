@@ -1,0 +1,250 @@
+// Exercise opt-in bone meal growth on supported crops with real loopback clients.
+// Run: MC_PLAIN_BONE_MEAL_BINARY=/path/to/morecore node tools/bots/plain-bone-meal.mjs
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import mineflayer from 'mineflayer'
+import { Vec3 } from 'vec3'
+import prismarineItem from 'prismarine-item'
+import { versions } from './local-client.mjs'
+
+const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-bone-meal-'))
+const binary = process.env.MC_PLAIN_BONE_MEAL_BINARY
+  ? resolve(process.env.MC_PLAIN_BONE_MEAL_BINARY)
+  : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const servers = []
+const clients = new Set()
+const profiles = versions.flatMap((version, index) => [
+  { version, index, name: `MealActor${index}`, level: 3 },
+  { version, index, name: `MealViewer${index}`, level: 3 }
+])
+function uuid (name) {
+  const b = createHash('md5').update(`OfflinePlayer:${name}`).digest()
+  b[6] = (b[6] & 15) | 48
+  b[8] = (b[8] & 63) | 128
+  const h = b.toString('hex')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
+async function until (ready, message, fail = () => undefined, timeout = 15_000) {
+  const end = performance.now() + timeout
+  for (;;) {
+    const error = fail()
+    if (error) throw error
+    if (await ready()) return
+    if (performance.now() > end) throw new Error(message)
+    await sleep(20)
+  }
+}
+
+async function launch (label, experimental) {
+  const cwd = join(root, label)
+  await mkdir(cwd)
+  await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
+  await writeFile(join(cwd, 'server.properties'), [
+    'online-mode=false', 'server-ip=127.0.0.1', 'server-port=0', 'view-distance=2',
+    'gamemode=creative', 'spawn-protection=0', ''
+  ].join('\n'))
+  await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
+    name, uuid: uuid(name), level, bypassesPlayerLimit: false
+  }))))
+  await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-crop-soil = true\n' +
+    (experimental ? 'experimental-crop-fertilization = true\n' : ''))
+  const proc = spawn(binary, [], {
+    cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
+  })
+  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined }
+  servers.push(server)
+  server.closed = new Promise(resolve => {
+    proc.once('close', (code, signal) => {
+      server.done = true
+      resolve({ code, signal })
+    })
+  })
+  proc.once('error', error => { server.error = error })
+  proc.stdin.on('error', error => { server.error ??= error })
+  for (const stream of [proc.stdout, proc.stderr]) {
+    createInterface({ input: stream }).on('line', line => {
+      server.lines.push(line)
+      if (server.lines.length > 100) server.lines.shift()
+      const port = line.match(/127\.0\.0\.1:(\d+)/)
+      if (/server on|Listening on/i.test(line) && port) server.port = Number(port[1])
+      if (line.includes('Done (')) server.ready = true
+    })
+  }
+  await until(() => server.port && server.ready, `${label}: fixture did not bind`, () => problem(server))
+  return server
+}
+
+async function stop (server, graceful) {
+  if (!server.done && !server.error) {
+    if (graceful) server.proc.stdin.end('stop\n')
+    else server.proc.kill()
+  }
+  const timer = setTimeout(() => server.proc.kill('SIGKILL'), 10_000)
+  try {
+    const result = await server.closed
+    if (graceful) assert.deepEqual(result, { code: 0, signal: null })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function problem (server, state) {
+  return state?.error ?? server.error ?? (server.done ? new Error('Bone meal fixture unexpectedly stopped') : undefined)
+}
+
+function enter (server, profile) {
+  const { name, version } = profile
+  const state = { name, version, legacy: version === '1.16.5', positions: 0, messages: [], fence: 0, sequence: 0 }
+  const bot = state.bot = mineflayer.createBot({
+    host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
+    logErrors: false, hideErrors: true, physicsEnabled: false
+  })
+  clients.add(bot)
+  bot.once('end', reason => {
+    clients.delete(bot)
+    state.error ??= new Error(`${name} ${reason ?? 'disconnected'}`)
+  })
+  bot.on('error', error => { state.error = error })
+  bot.on('kicked', reason => { state.error = new Error(`Kicked ${name}: ${JSON.stringify(reason)}`) })
+  bot._client.on('position', p => {
+    state.positions++
+    state.position = [p.x, p.y, p.z]
+  })
+  bot.on('messagestr', text => state.messages.push(text))
+  return state
+}
+
+function positionPacket (state, at, onGround) {
+  const [x, y, z] = at
+  state.bot.entity.position.set(x, y, z)
+  state.bot.entity.onGround = onGround
+  const flags = state.legacy ? { onGround } : { flags: { onGround, hasHorizontalCollision: false } }
+  state.bot._client.write('position', { x, y, z, ...flags })
+}
+
+const equal = (a, b) => a?.length === b.length && b.every((value, i) => value === a[i])
+
+async function check (server, actor, viewer, enabled) {
+  const x = 15.5 + Number(actor.name.at(-1)) * 160
+  const anchor = [x, 4, 5.5]
+  const wait = (ready, message, timeout) => until(ready, actor.version + ': ' + message,
+    () => problem(server, actor) ?? problem(server, viewer), timeout)
+  const sendFence = async (state = actor) => {
+    const marker = `mcmeal_${state.name}_${++state.fence}`
+    state.bot.chat('/me ' + marker)
+    await wait(() => state.messages.some(m => m.includes(marker)), 'server never processed packet fence')
+    await sleep(120)
+  }
+  const teleport = async (state, at) => {
+    await wait(() => state.bot.entity && state.positions, 'client did not join')
+    const previous = state.positions
+    state.bot.chat('/tp ' + at.join(' '))
+    await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
+    const [x, y, z] = at
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === 'grass_block',
+      state.name + ': flat terrain not loaded')
+    positionPacket(state, at, true)
+    await sendFence(state)
+  }
+  await Promise.all([teleport(actor, anchor), teleport(viewer, [x + 5, 4, 9.5])])
+  const corner = new Vec3(Math.floor(x), 4, 7)
+  const plots = [
+    { soilAt: corner, soil: 'farmland', item: 'wheat_seeds', crop: 'wheat' },
+    { soilAt: corner.offset(1, 0, 0), soil: 'farmland', item: 'carrot', crop: 'carrots' },
+    { soilAt: corner.offset(2, 0, 0), soil: 'farmland', item: 'potato', crop: 'potatoes' },
+    { soilAt: corner.offset(3, 0, 0), soil: 'soul_sand', item: 'nether_wart', crop: 'nether_wart' }
+  ].map(plot => ({ ...plot, pos: plot.soilAt.offset(0, 1, 0) }))
+  const Item = prismarineItem(actor.bot.registry)
+  const clients = [actor, viewer]
+  const has = (pos, name) => clients.every(state => state.bot.blockAt(pos)?.name === name)
+  const age = (state, pos) => Number(state.bot.blockAt(pos)?.getProperties()?.age)
+  const ageIs = (pos, expected) => clients.every(state => age(state, pos) === expected)
+  const select = slotId => actor.bot._client.write('held_item_slot', { slotId })
+  const provision = (itemName, slot, count = 1) => {
+    const item = new Item(actor.bot.registry.itemsByName[itemName].id, count)
+    actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
+    select(slot)
+  }
+  const use = (support, cursorY = 1) => actor.bot._client.write('block_place', {
+    hand: 0, location: support, direction: 1, cursorX: 0.5, cursorY, cursorZ: 0.5,
+    insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
+  })
+  for (const { soilAt, soil, item, crop, pos } of plots) {
+    provision(soil, 0)
+    use(soilAt.offset(0, -1, 0))
+    await wait(() => has(soilAt, soil), `did not place ${soil}`)
+    provision(item, 1)
+    use(soilAt)
+    await wait(() => has(pos, crop) && ageIs(pos, 0), `expected newly planted ${crop} to start at age zero`)
+  }
+
+  // Reuse the same single Creative bone meal for every attempt. If used up
+  // accidentally, the later positive uses cannot pass.
+  provision('bone_meal', 2)
+  if (!enabled) {
+    for (const { pos } of plots) use(pos, 0.5)
+    await sendFence()
+    assert.ok(plots.every(({ pos }) => ageIs(pos, 0)), 'default-off bone meal grew a crop')
+    console.log(`PASS ${actor.version}: soil opt-in alone does not enable bone meal.`)
+    return
+  }
+
+  const grow = async (pos, before) => {
+    use(pos, 0.5)
+    await wait(() => {
+      const current = age(actor, pos)
+      return current > before && current === age(viewer, pos)
+    }, 'valid bone meal click did not grow on both clients')
+    const after = age(actor, pos)
+    assert.ok(after >= Math.min(7, before + 2) && after <= Math.min(7, before + 5),
+      `bonemeal age out of bounds: ${before}→${after}`)
+    return after
+  }
+  for (const { pos } of plots.slice(0, 3)) await grow(pos, 0)
+  const wheat = plots[0]
+  for (let attempts = 0; attempts < 3 && !ageIs(wheat.pos, 7); attempts++) {
+    await grow(wheat.pos, age(actor, wheat.pos))
+  }
+  assert.ok(ageIs(wheat.pos, 7), 'repeat bone meal did not reach mature wheat within four uses')
+  use(wheat.pos, 0.5)
+  use(plots[3].pos, 0.5)
+  await sendFence()
+  assert.ok(ageIs(wheat.pos, 7), 'beyond-max bone meal changed mature wheat')
+  assert.ok(ageIs(plots[3].pos, 0), 'bone meal changed nether wart age')
+  // The held stack was introduced by a Creative packet. Do not gain
+  // authoritative Survival provenance just by changing game mode.
+  const carrots = plots[1].pos
+  const retainedAge = age(actor, carrots)
+  assert.ok(retainedAge < 7)
+  actor.bot.chat('/gamemode survival')
+  await wait(() => actor.bot.game.gameMode === 'survival', 'could not enter Survival for refusal control')
+  await sendFence()
+  use(carrots, 0.5)
+  await sendFence()
+  assert.ok(ageIs(carrots, retainedAge), 'untrusted Creative-origin bone meal grew a crop in Survival')
+  console.log(`PASS ${actor.version}: reused one Creative bone meal on wheat/carrots/potatoes, bounded growth/cap 7, mature wheat/nether wart unchanged, untrusted Survival input denied; observer agrees.`)
+}
+
+try {
+  for (const experimental of [false, true]) {
+    const server = await launch(experimental ? 'opt-in' : 'default-off', experimental)
+    await Promise.all(versions.map((_, i) => check(server,
+      enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), experimental)))
+    await stop(server, true)
+  }
+} catch (error) {
+  for (const server of servers) console.error(server.lines.slice(-18).join('\n'))
+  throw error
+} finally {
+  for (const bot of clients) if (!bot._client.ended) bot.quit()
+  await Promise.all(servers.filter(server => !server.done).map(server => stop(server, false)))
+  await rm(root, { recursive: true, force: true })
+}

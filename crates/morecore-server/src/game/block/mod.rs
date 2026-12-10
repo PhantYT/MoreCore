@@ -8,6 +8,7 @@
 
 pub(super) mod chest_pair;
 pub(super) mod comparator_state;
+pub(super) mod crop_grow;
 pub(super) mod crop_soil;
 pub(super) mod door_use;
 pub(super) mod end_frame;

@@ -92,6 +92,7 @@ pub struct ServerConfig {
     pub experimental_flat_wire: bool,
     pub experimental_sloped_wire: bool,
     pub experimental_crop_soil: bool,
+    pub experimental_crop_fertilization: bool,
     pub experimental_repeaters: bool,
     pub experimental_comparators: bool,
     pub experimental_redstone_torches: bool,
@@ -351,6 +352,8 @@ impl ServerConfig {
                 && core.world.experimental_block_use
                 && !core.world.persistent,
             experimental_crop_soil: core.world.experimental_crop_soil && !core.world.persistent,
+            experimental_crop_fertilization: core.world.experimental_crop_fertilization
+                && !core.world.persistent,
             experimental_repeaters: core.world.experimental_repeaters
                 && core.world.experimental_flat_wire
                 && core.world.experimental_direct_redstone
@@ -782,6 +785,7 @@ mod tests {
             assert!(!config.experimental_flat_wire);
             assert!(!config.experimental_sloped_wire);
             assert!(!config.experimental_crop_soil);
+            assert!(!config.experimental_crop_fertilization);
             assert!(!config.experimental_repeaters);
             assert!(!config.experimental_chest_transfer);
         }
@@ -920,6 +924,20 @@ mod tests {
             core.world.persistent = flags & 2 != 0;
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
             assert_eq!(config.experimental_crop_soil, flags == 1);
+        }
+    }
+
+    #[test]
+    fn crop_fertilization_accepts_its_own_opt_in_only_in_volatile_worlds() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..8 {
+            core.world.experimental_crop_fertilization = flags & 1 != 0;
+            core.world.persistent = flags & 2 != 0;
+            core.world.experimental_crop_soil = flags & 4 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_crop_fertilization, flags & 3 == 1);
         }
     }
 
