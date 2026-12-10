@@ -223,7 +223,7 @@ try {
   if (running) console.error(running.lines.slice(-20).join('\n'))
   throw error
 } finally {
-  for (const client of clients) client.end()
+  for (const client of clients) if (!client.ended) client.end()
   if (running && !running.done) await stop(running, false)
   await rm(root, { recursive: true, force: true })
 }
