@@ -26,6 +26,7 @@ pub(super) mod stair_connections;
 pub(super) mod toggle_use;
 pub(super) mod torch_state;
 pub(super) mod wall_connections;
+pub(super) mod wheat_harvest;
 pub(super) mod wire_state;
 
 pub(super) use place::place_with_crop_soil;

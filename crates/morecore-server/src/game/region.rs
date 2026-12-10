@@ -680,22 +680,36 @@ impl Region {
         }
     }
 
-    pub(super) fn needs_ground_id(
+    pub(super) fn ground_ids_needed(
+        chunks: &Chunks,
         p: &Player,
         config: &crate::config::ServerConfig,
         packet: Option<&PlayPacket>,
-    ) -> bool {
+    ) -> usize {
         use morecore_protocol::packets::play::PlayerActionKind as Action;
         match packet {
             Some(PlayPacket::PlayerAction {
+                action: Action::StartDestroyBlock,
+                pos,
+                ..
+            }) if config.experimental_wheat_harvest
+                && p.game_mode == GameMode::Survival
+                && p.inventory.main_hand().is_none() =>
+            {
+                chunks
+                    .loaded_terrain_block(*pos)
+                    .filter(|&state| super::block::wheat_harvest::is_wheat(state))
+                    .map_or(0, |state| 1 + usize::from(state.get("age") == Some("7")))
+            }
+            Some(PlayPacket::PlayerAction {
                 action: Action::StopDestroyBlock,
                 ..
-            }) => config.experimental_pickaxe_mining && p.pickaxe_mining.target().is_some(),
+            }) => usize::from(config.experimental_pickaxe_mining && p.pickaxe_mining.target().is_some()),
             Some(PlayPacket::PlayerAction {
                 action: Action::DropItem | Action::DropAllItems,
                 ..
-            }) => config.experimental_ground_drops && p.game_mode != morecore_types::GameMode::Spectator,
-            _ => false,
+            }) => usize::from(config.experimental_ground_drops && p.game_mode != GameMode::Spectator),
+            _ => 0,
         }
     }
 
@@ -709,7 +723,7 @@ impl Region {
                     p.inbox.clear();
                     break;
                 }
-                if Self::needs_ground_id(p, ctx.config, p.inbox.front())
+                if Self::ground_ids_needed(&self.chunks, p, ctx.config, p.inbox.front()) != 0
                     || matches!(
                         p.inbox.front(),
                         Some(PlayPacket::Command { .. } | PlayPacket::TabComplete { .. })

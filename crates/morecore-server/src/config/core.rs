@@ -149,6 +149,7 @@ impl Default for ChunksSection {
 #[serde(default, rename_all = "kebab-case")]
 pub struct WorldSection {
     pub experimental_ground_items: bool,
+    pub experimental_wheat_harvest: bool,
     pub experimental_block_use: bool,
     pub experimental_placement_sound: bool,
     pub experimental_chests: bool,
@@ -199,6 +200,7 @@ impl Default for WorldSection {
         Self {
             experimental_survival_mining: false,
             experimental_ground_items: false,
+            experimental_wheat_harvest: false,
             experimental_block_use: false,
             experimental_placement_sound: false,
             experimental_chests: false,

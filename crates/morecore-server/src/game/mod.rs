@@ -188,6 +188,46 @@ impl TickStats {
     }
 }
 
+/// A coordinator-only positive contiguous entity-ID reservation for one packet.
+#[derive(Clone, Copy)]
+struct GroundDropIds {
+    first: i32,
+    count: usize,
+}
+
+impl GroundDropIds {
+    fn reserve(first: i32, count: usize, world_items: usize) -> Option<Self> {
+        if first <= 0 || !(1..=2).contains(&count) || world_items.checked_add(count)? > 128 {
+            return None;
+        }
+        first.checked_add((count - 1) as i32)?;
+        Some(Self { first, count })
+    }
+
+    fn at(self, index: usize) -> Option<i32> {
+        (index < self.count).then(|| self.first + index as i32)
+    }
+}
+
+#[cfg(test)]
+mod ground_id_tests {
+    use super::GroundDropIds;
+
+    #[test]
+    fn wheat_ground_reservation_checks_two_ids_and_never_partially_admits() {
+        let reservation = GroundDropIds::reserve(i32::MAX - 1, 2, 126).unwrap();
+        assert_eq!(reservation.at(0), Some(i32::MAX - 1));
+        assert_eq!(reservation.at(1), Some(i32::MAX));
+        assert!(reservation.at(2).is_none());
+        assert!(GroundDropIds::reserve(i32::MAX, 2, 0).is_none());
+        assert!(GroundDropIds::reserve(1, 2, 127).is_none());
+        assert!(GroundDropIds::reserve(1, 1, 127).is_some());
+        assert!(GroundDropIds::reserve(1, 1, 128).is_none());
+        assert!(GroundDropIds::reserve(0, 1, 0).is_none());
+        assert!(GroundDropIds::reserve(1, 3, 0).is_none());
+    }
+}
+
 /// Immutable snapshot borrowed for the regional phase; workers only mutate their assigned region.
 pub(super) struct Shared<'a> {
     config: &'a ServerConfig,
@@ -195,8 +235,8 @@ pub(super) struct Shared<'a> {
     tick: u64,
     encoder: FrameEncoder,
     has_ops: bool,
-    /// Candidate ID for this coordinator packet; consumed only if a drop was committed.
-    ground_drop_id: Option<i32>,
+    /// Candidate IDs for this coordinator packet; consumed only for committed drops.
+    ground_drop_id: Option<GroundDropIds>,
 }
 
 struct OnlineRecord {
@@ -1734,16 +1774,21 @@ impl Game {
                         let world = self.worlds[dim as usize].as_mut().expect("indexed world");
                         let runtime = world.regions.get(region).expect("indexed region exists");
                         let i = runtime.player_index(id).expect("indexed player exists");
-                        let wants_drop = Region::needs_ground_id(&runtime.players[i], &self.config, Some(&p));
-                        let ground_drop_id = (wants_drop
-                            && self.next_entity_id > 0
-                            && world
-                                .regions
-                                .iter()
-                                .map(|(_, r)| r.ground_items.len())
-                                .sum::<usize>()
-                                < 128)
-                            .then_some(self.next_entity_id);
+                        let needed = Region::ground_ids_needed(
+                            &runtime.chunks,
+                            &runtime.players[i],
+                            &self.config,
+                            Some(&p),
+                        );
+                        let ground_drop_id = (needed != 0)
+                            .then(|| {
+                                GroundDropIds::reserve(
+                                    self.next_entity_id,
+                                    needed,
+                                    world.regions.iter().map(|(_, r)| r.ground_items.len()).sum(),
+                                )
+                            })
+                            .flatten();
                         let ctx = Shared {
                             config: &self.config,
                             world: &world.info,
@@ -1754,14 +1799,20 @@ impl Game {
                         };
                         let region = world.regions.get_mut(region).expect("indexed region exists");
                         let i = region.player_index(id).expect("indexed player exists");
+                        let before = region.ground_items.len();
                         region.handle_packet(&ctx, i, p);
-                        if ground_drop_id.is_some_and(|assigned| {
-                            region
-                                .ground_items
-                                .last()
-                                .is_some_and(|item| item.entity_id == assigned)
-                        }) {
-                            self.next_entity_id = self.next_entity_id.checked_add(1).unwrap_or(0);
+                        let spawned = region
+                            .ground_items
+                            .get(before..)
+                            .and_then(|items| Some((items, items.last()?)));
+                        if let (Some(reserved), Some((new_items, last))) = (ground_drop_id, spawned) {
+                            debug_assert!(
+                                new_items
+                                    .iter()
+                                    .enumerate()
+                                    .all(|(index, item)| { reserved.at(index) == Some(item.entity_id) })
+                            );
+                            self.next_entity_id = last.entity_id.checked_add(1).unwrap_or(0);
                         }
                         // Preserve per-player packet order, including globally observable effects.
                         tasks.push_front(GlobalTask::Deferred(id));
@@ -1919,6 +1970,7 @@ impl Game {
             last_chest_window: 0,
             equipment_sent: Default::default(),
             block_ack: None,
+            last_wheat_harvest_sequence: None,
             joined_tick: self.tick,
             last_activity: Instant::now(),
             visibility_moved: false,
@@ -2294,6 +2346,7 @@ impl Game {
         p.inbox.clear();
         p.swings.clear();
         p.block_ack = None;
+        p.last_wheat_harvest_sequence = None;
         p.visibility_moved = true;
         p.metadata_dirty = true;
         p.sent = player::SentPosition {

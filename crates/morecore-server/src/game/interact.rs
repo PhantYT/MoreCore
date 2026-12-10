@@ -233,7 +233,7 @@ impl Region {
             PlayerActionKind::StartDestroyBlock
             | PlayerActionKind::AbortDestroyBlock
             | PlayerActionKind::StopDestroyBlock => {
-                self.block_break_action(ctx, i, action, pos, face);
+                self.block_break_action(ctx, i, action, (pos, face, sequence));
                 self.ack_block_changes(i, sequence);
             }
             PlayerActionKind::DropItem | PlayerActionKind::DropAllItems => {
@@ -274,7 +274,7 @@ impl Region {
         {
             return false;
         }
-        let Some(id) = ctx.ground_drop_id else {
+        let Some(id) = ctx.ground_drop_id.and_then(|ids| ids.at(0)) else {
             return false;
         };
         let Some(plan) = p.inventory.plan_plain_drop(all) else {
@@ -329,9 +329,9 @@ impl Region {
         ctx: &Shared<'_>,
         i: usize,
         action: PlayerActionKind,
-        pos: BlockPos,
-        face: Direction,
+        hit: (BlockPos, Direction, i32),
     ) {
+        let (pos, face, sequence) = hit;
         let p = &self.players[i];
         let legacy = p.version == ProtocolVersion::V1_16_5;
         let (min_y, max_y) = self.build_limits(ctx, p);
@@ -347,6 +347,16 @@ impl Region {
             self.players[i].cancel_mining();
             action != PlayerActionKind::StartDestroyBlock
                 || (self.may_build_at(ctx, i, pos) && self.destroy_block(ctx, i, pos))
+        } else if mode == GameMode::Survival
+            && ctx.config.experimental_wheat_harvest
+            && action == PlayerActionKind::StartDestroyBlock
+            && self
+                .chunks
+                .loaded_terrain_block(pos)
+                .is_some_and(block::wheat_harvest::is_wheat)
+        {
+            self.players[i].cancel_mining();
+            self.try_wheat_harvest(ctx, i, pos, face, sequence)
         } else if mode == GameMode::Survival && ctx.config.experimental_survival_mining {
             self.survival_break_action(ctx, i, action, pos, face)
         } else {
@@ -369,6 +379,102 @@ impl Region {
                 successful: ok,
             });
         }
+    }
+
+    fn try_wheat_harvest(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        pos: BlockPos,
+        face: Direction,
+        sequence: i32,
+    ) -> bool {
+        let p = &self.players[player];
+        let legacy = p.version == ProtocolVersion::V1_16_5;
+        let actor = p.id;
+        if p.game_mode != GameMode::Survival
+            || !p.vitals.is_alive()
+            || p.inventory.main_hand().is_some()
+            || (!legacy
+                && (sequence < 0 || p.last_wheat_harvest_sequence.is_some_and(|last| sequence <= last)))
+            || !self.vetted_terrain_item_target(ctx, player, pos)
+        {
+            return false;
+        }
+        let [x, y, z] = p.pos;
+        if !clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+            self.may_use(sample.chunk())
+                && self
+                    .chunks
+                    .loaded_terrain_block(sample)
+                    .is_some_and(BlockState::is_air)
+        }) {
+            return false;
+        }
+        let Some(state) = self
+            .chunks
+            .loaded_terrain_block(pos)
+            .filter(|&s| block::wheat_harvest::is_wheat(s))
+        else {
+            return false;
+        };
+        let Some(ids) = ctx.ground_drop_id else {
+            return false;
+        };
+        use rand::Rng;
+        let rolls = if state.get("age") == Some("7") {
+            let mut rng = rand::thread_rng();
+            std::array::from_fn(|_| rng.gen_range(0..7))
+        } else {
+            [0; 3]
+        };
+        let Some(loot) = block::wheat_harvest::drops(state, rolls) else {
+            return false;
+        };
+        let count = 1 + usize::from(loot.wheat.is_some());
+        if self.ground_items.len() + count > super::region::GROUND_ITEM_ADMISSION
+            || ids.at(count - 1).is_none()
+            || self.ground_items.try_reserve(count).is_err()
+        {
+            return false;
+        }
+        let [x, y, z] = [pos.x, pos.y, pos.z].map(f64::from);
+        let mut staged = [None, None];
+        for (index, stack) in loot.wheat.into_iter().chain([loot.seeds]).enumerate() {
+            let Some(id) = ids.at(index) else { return false };
+            let Some(item) = super::ground_item::GroundItem::new(
+                id,
+                rand::random::<u128>().max(1),
+                [x + 0.375 + 0.25 * index as f64, y + 0.125, z + 0.5],
+                stack,
+                ctx.tick,
+                ctx.world.min_y(),
+                ctx.world.max_y(),
+            ) else {
+                return false;
+            };
+            staged[index] = Some(item);
+        }
+
+        let change = [(pos, BlockState::AIR)];
+        if !self.can_change_blocks_raw(ctx, &change) {
+            return false;
+        }
+        let Some(old) = self.set_block(pos, BlockState::AIR, ctx) else {
+            return false;
+        };
+        debug_assert_eq!(old, state);
+        // The region is exclusively owned throughout: no observer or next packet
+        // can see the removal until all prevalidated drops have been committed.
+        for item in staged.into_iter().flatten() {
+            self.add_ground_item(item);
+        }
+        if !legacy {
+            self.players[player].last_wheat_harvest_sequence = Some(sequence);
+        }
+        self.publish_block_change(ctx, pos, old, BlockState::AIR, Some(actor));
+        self.notify_block_changes(ctx, &change);
+        true
     }
 
     fn survival_sample(
@@ -470,7 +576,7 @@ impl Region {
         p.cancel_mining();
         let actor = p.id;
         if let Some(plan) = tool_finished {
-            let Some(id) = ctx.ground_drop_id else {
+            let Some(id) = ctx.ground_drop_id.and_then(|ids| ids.at(0)) else {
                 return false;
             };
             if self.ground_items.len() >= super::region::GROUND_ITEM_ADMISSION || !self.may_use(pos.chunk()) {

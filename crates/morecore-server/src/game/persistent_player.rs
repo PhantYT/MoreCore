@@ -290,6 +290,7 @@ mod tests {
             last_chest_window: 0,
             equipment_sent: Default::default(),
             block_ack: None,
+            last_wheat_harvest_sequence: None,
             joined_tick: 0,
             last_activity: Instant::now(),
             visibility_moved: false,
