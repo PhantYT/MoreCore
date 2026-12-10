@@ -590,7 +590,67 @@ impl Region {
         if ctx.config.experimental_neighbor_connections {
             self.refresh_neighbor_connections(ctx, changes);
         }
+        if ctx.config.experimental_direct_redstone {
+            self.refresh_direct_lamps(ctx, changes);
+        }
         true
+    }
+
+    pub(super) fn lamp_action_at(
+        &self,
+        pos: BlockPos,
+        state: BlockState,
+    ) -> Option<block::lamp_power::LampAction> {
+        let neighbors = Direction::ALL.map(|face| {
+            let neighbor = pos.relative(face);
+            self.may_use(neighbor.chunk())
+                .then(|| self.chunks.block(neighbor))
+                .flatten()
+        });
+        block::lamp_power::lamp_power(state, neighbors)
+    }
+
+    fn refresh_direct_lamps(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
+        use block::lamp_power::LampAction;
+        if changed.is_empty() || changed.len() > 32 {
+            return;
+        }
+        let mut candidates = Vec::with_capacity(changed.len() * 7);
+        for &(pos, _) in changed {
+            candidates.push(pos);
+            candidates.extend(
+                Direction::ALL
+                    .into_iter()
+                    .map(|direction| pos.relative(direction)),
+            );
+        }
+        candidates.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
+        candidates.dedup();
+        for pos in candidates {
+            if !self.may_use(pos.chunk()) {
+                continue;
+            }
+            let Some(state) = self.chunks.block(pos) else {
+                continue;
+            };
+            if state.block().name != "redstone_lamp" {
+                continue;
+            }
+            match self.lamp_action_at(pos, state) {
+                Some(LampAction::Powered(on)) => {
+                    // A returning source cancels the existing off timer even though
+                    // the still-lit lamp need not be written again.
+                    self.cancel_button(pos);
+                    if on != state {
+                        self.change_blocks_raw(ctx, &[(pos, on)], None);
+                    }
+                }
+                Some(LampAction::Unpowered(off)) if off != state => {
+                    self.schedule_lamp_off(pos, state, off, ctx.tick);
+                }
+                _ => {}
+            }
+        }
     }
 
     fn refresh_neighbor_connections(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
@@ -752,6 +812,7 @@ impl Region {
                     expected: pressed,
                     released,
                     due,
+                    kind: super::button_queue::ReleaseKind::Button,
                 });
                 debug_assert!(scheduled);
                 true

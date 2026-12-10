@@ -9,6 +9,7 @@
 pub(super) mod door_use;
 pub(super) mod end_frame;
 pub(super) mod fence_connections;
+pub(super) mod lamp_power;
 pub(super) mod nether_frame;
 pub(super) mod pane_connections;
 mod place;

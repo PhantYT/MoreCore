@@ -1,4 +1,4 @@
-//! Per-region button timers. This queue owns deadlines only; the region owns section
+//! Per-region button and lamp timers. This queue owns deadlines only; the region owns section
 //! references and verifies the expected current state before applying a release.
 
 use std::collections::BTreeMap;
@@ -8,10 +8,18 @@ use morecore_types::BlockPos;
 use rustc_hash::FxHashMap;
 
 const ADMISSION_CAP: usize = 128;
+const LAMP_OFF_TICKS: u64 = 4;
 type OrderKey = (u64, i32, i32, i32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReleaseKind {
+    Button,
+    Lamp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ButtonRelease {
+    pub kind: ReleaseKind,
     pub pos: BlockPos,
     pub expected: BlockState,
     pub released: BlockState,
@@ -42,6 +50,27 @@ impl ButtonQueue {
         }
         self.insert(entry);
         true
+    }
+
+    /// Schedule the delayed switch-off of a currently lit lamp. The caller owns
+    /// exact-state validation and cancels this event when power returns.
+    pub(super) fn schedule_lamp_off(
+        &mut self,
+        pos: BlockPos,
+        expected: BlockState,
+        released: BlockState,
+        now: u64,
+    ) -> bool {
+        let Some(due) = now.checked_add(LAMP_OFF_TICKS) else {
+            return false;
+        };
+        self.schedule(ButtonRelease {
+            kind: ReleaseKind::Lamp,
+            pos,
+            expected,
+            released,
+            due,
+        })
     }
 
     fn insert(&mut self, entry: ButtonRelease) {
@@ -110,6 +139,7 @@ mod tests {
     fn release(x: i32, y: i32, z: i32, due: u64) -> ButtonRelease {
         let released = BlockState::default_of("oak_button").unwrap();
         ButtonRelease {
+            kind: ReleaseKind::Button,
             pos: BlockPos::new(x, y, z),
             expected: released.with("powered", "true").unwrap(),
             released,
@@ -147,6 +177,34 @@ mod tests {
         assert!(queue.schedule(repeat));
         assert!(queue.take_due(20).is_empty());
         assert_eq!(queue.take_due(30), vec![repeat]);
+    }
+
+    #[test]
+    fn lamps_wait_exactly_four_ticks_mix_with_buttons_and_never_extend() {
+        let released = BlockState::default_of("redstone_lamp").unwrap();
+        let expected = released.with("lit", "true").unwrap();
+        let pos = BlockPos::new(-1, 0, 0);
+        let mut queue = ButtonQueue::default();
+        assert!(!queue.schedule_lamp_off(pos, expected, released, u64::MAX - 3));
+        assert!(queue.schedule_lamp_off(pos, expected, released, 10));
+        assert!(!queue.schedule_lamp_off(pos, expected, released, 12));
+        let button = release(1, 0, 0, 14);
+        assert!(queue.schedule(button));
+        assert!(queue.take_due(13).is_empty());
+        let lamp = ButtonRelease {
+            kind: ReleaseKind::Lamp,
+            pos,
+            expected,
+            released,
+            due: 14,
+        };
+        let mut split = queue.split_off(|entry| entry == pos);
+        assert!(split.take_due(13).is_empty());
+        queue.absorb(split);
+        assert_eq!(queue.take_due(14), vec![lamp, button]);
+        assert!(queue.schedule_lamp_off(pos, expected, released, 15));
+        assert!(queue.cancel(pos));
+        assert!(queue.take_due(19).is_empty());
     }
 
     #[test]

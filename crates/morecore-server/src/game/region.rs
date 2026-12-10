@@ -19,7 +19,7 @@ use morecore_text::Text;
 use morecore_types::{BlockPos, ChunkPos};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::button_queue::{ButtonQueue, ButtonRelease};
+use super::button_queue::{ButtonQueue, ButtonRelease, ReleaseKind};
 use super::ground_item::GroundItem;
 use super::player::Player;
 use super::regions::{RegionData, SectionPos, SectionRect, Sections};
@@ -210,6 +210,18 @@ impl Region {
         true
     }
 
+    pub(super) fn schedule_lamp_off(
+        &mut self,
+        pos: BlockPos,
+        expected: BlockState,
+        released: BlockState,
+        now: u64,
+    ) {
+        if self.may_use(pos.chunk()) && self.buttons.schedule_lamp_off(pos, expected, released, now) {
+            self.sections.add_ref(SectionPos::of(pos.chunk()));
+        }
+    }
+
     pub(super) fn cancel_button(&mut self, pos: BlockPos) {
         if self.buttons.cancel(pos) {
             self.sections.remove_ref(SectionPos::of(pos.chunk()));
@@ -220,9 +232,19 @@ impl Region {
         for entry in self.buttons.take_due(ctx.tick) {
             self.sections.remove_ref(SectionPos::of(entry.pos.chunk()));
             // The release belongs only to the exact original powered state, never a new block.
-            if self.chunks.block(entry.pos) == Some(entry.expected) {
-                self.change_blocks(ctx, &[(entry.pos, entry.released)], None);
+            if self.chunks.block(entry.pos) != Some(entry.expected) {
+                continue;
             }
+            if entry.kind == ReleaseKind::Lamp
+                && (!ctx.config.experimental_direct_redstone
+                    || !matches!(
+                        self.lamp_action_at(entry.pos, entry.expected),
+                        Some(super::block::lamp_power::LampAction::Unpowered(state)) if state == entry.released
+                    ))
+            {
+                continue;
+            }
+            self.change_blocks(ctx, &[(entry.pos, entry.released)], None);
         }
     }
 
