@@ -8,6 +8,7 @@
 
 pub(super) mod chest_pair;
 pub(super) mod comparator_state;
+pub(super) mod crop_soil;
 pub(super) mod door_use;
 pub(super) mod end_frame;
 pub(super) mod fence_connections;
@@ -24,6 +25,7 @@ pub(super) mod torch_state;
 pub(super) mod wall_connections;
 pub(super) mod wire_state;
 
+pub(super) use place::place_with_crop_soil;
 pub use place::{PlaceContext, Placement, place};
 
 use std::sync::LazyLock;

@@ -102,6 +102,24 @@ pub struct Placement {
 
 /// Where and what `item` places for the click `ctx`, or `None` if it places nothing there.
 pub fn place(world: &mut impl BlockGetter, item: ItemBlock, ctx: &PlaceContext) -> Option<Placement> {
+    place_inner(world, item, ctx, false)
+}
+
+/// Scoped creative placement with the optional native soil checks.
+pub(in crate::game) fn place_with_crop_soil(
+    world: &mut impl BlockGetter,
+    item: ItemBlock,
+    ctx: &PlaceContext,
+) -> Option<Placement> {
+    place_inner(world, item, ctx, true)
+}
+
+fn place_inner(
+    world: &mut impl BlockGetter,
+    item: ItemBlock,
+    ctx: &PlaceContext,
+    crop_soil: bool,
+) -> Option<Placement> {
     let clicked_state = world.block(ctx.clicked);
     let replace_clicked = can_replace(clicked_state, item, ctx, ctx.clicked, true);
     let target = if replace_clicked {
@@ -117,7 +135,7 @@ pub fn place(world: &mut impl BlockGetter, item: ItemBlock, ctx: &PlaceContext) 
         return None;
     }
     let state = match item {
-        ItemBlock::Block(block) => block_state(world, block, ctx, target, existing, None)?,
+        ItemBlock::Block(block) => block_state(world, block, ctx, target, existing, None, crop_soil)?,
         ItemBlock::StandingOrWall { standing, wall } => {
             standing_or_wall(world, standing, wall, ctx, target, existing)?
         }
@@ -292,6 +310,7 @@ fn block_state(
     target: BlockPos,
     existing: BlockState,
     wall: Option<Direction>,
+    crop_soil: bool,
 ) -> Option<BlockState> {
     let info = &BLOCKS[usize::from(block)];
     let name = info.name;
@@ -503,6 +522,10 @@ fn block_state(
     let attached = wall.is_some()
         || prop_values(s, "face").contains(&"wall")
         || matches!(name, "ladder" | "tripwire_hook" | "cocoa");
+    if crop_soil && super::crop_soil::applies_to(s) {
+        let below = world.block(target.relative(Down));
+        return (super::crop_soil::supports(s, below) == Some(true)).then_some(s);
+    }
     if !attached && !supported(world, block, target) {
         return None;
     }
@@ -593,7 +616,7 @@ fn standing_or_wall(
     let name = BLOCKS[usize::from(standing)].name;
     if name.ends_with("_hanging_sign") {
         return match ctx.face {
-            Down => block_state(world, standing, ctx, target, existing, None),
+            Down => block_state(world, standing, ctx, target, existing, None, false),
             Up => None,
             side => {
                 // A wall hanging sign sticks out of the wall: its front is across the face,
@@ -609,26 +632,26 @@ fn standing_or_wall(
                 if !sturdy_at(world, target.relative(side.opposite())) {
                     return None;
                 }
-                block_state(world, wall, ctx, target, existing, Some(across))
+                block_state(world, wall, ctx, target, existing, Some(across), false)
             }
         };
     }
     // Heads need nothing to hold them.
     let free = name.ends_with("_skull") || name.ends_with("_head");
     match ctx.face {
-        Up => block_state(world, standing, ctx, target, existing, None),
+        Up => block_state(world, standing, ctx, target, existing, None, false),
         side if side.is_horizontal() => {
             if !free && !sturdy_at(world, target.relative(side.opposite())) {
                 return None;
             }
-            block_state(world, wall, ctx, target, existing, Some(side))
+            block_state(world, wall, ctx, target, existing, Some(side), false)
         }
         _ => {
             let look = ctx.horizontal_direction();
             if free || sturdy_at(world, target.relative(look)) {
-                block_state(world, wall, ctx, target, existing, Some(look.opposite()))
+                block_state(world, wall, ctx, target, existing, Some(look.opposite()), false)
             } else {
-                block_state(world, standing, ctx, target, existing, None)
+                block_state(world, standing, ctx, target, existing, None, false)
             }
         }
     }
@@ -712,4 +735,43 @@ fn second_part(
         other
     };
     SecondPart::At(pos, other)
+}
+
+#[cfg(test)]
+mod soil_tests {
+    use super::*;
+    use morecore_data::item_by_name;
+
+    #[test]
+    fn creative_soil_entry_respects_loaded_farmland_and_keeps_old_placement_separate() {
+        let clicked = BlockPos::new(8, 4, 8);
+        let target = clicked.relative(Up);
+        let ctx = PlaceContext {
+            clicked,
+            face: Up,
+            cursor: [0.5, 1.0, 0.5],
+            yaw: 0.0,
+            pitch: 45.0,
+            sneaking: false,
+            min_y: 0,
+            max_y: 255,
+        };
+        let mut world = rustc_hash::FxHashMap::default();
+        for (item, expected) in [
+            ("wheat_seeds", "wheat"),
+            ("carrot", "carrots"),
+            ("potato", "potatoes"),
+            ("beetroot_seeds", "beetroots"),
+        ] {
+            let item = super::super::item_block(item_by_name(item).unwrap()).unwrap();
+            world.insert(clicked, BlockState::parse("farmland[moisture=7]").unwrap());
+            let actual = place_with_crop_soil(&mut world, item, &ctx).unwrap();
+            assert_eq!(actual.parts.len(), 1);
+            assert_eq!(actual.parts[0].0, target);
+            assert_eq!(actual.parts[0].1.block().name, expected);
+            world.insert(clicked, BlockState::parse("stone").unwrap());
+            assert!(place_with_crop_soil(&mut world, item, &ctx).is_none());
+            assert!(place(&mut world, item, &ctx).is_some());
+        }
+    }
 }

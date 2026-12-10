@@ -91,6 +91,7 @@ pub struct ServerConfig {
     pub experimental_direct_redstone: bool,
     pub experimental_flat_wire: bool,
     pub experimental_sloped_wire: bool,
+    pub experimental_crop_soil: bool,
     pub experimental_repeaters: bool,
     pub experimental_comparators: bool,
     pub experimental_redstone_torches: bool,
@@ -349,6 +350,7 @@ impl ServerConfig {
                 && core.world.experimental_direct_redstone
                 && core.world.experimental_block_use
                 && !core.world.persistent,
+            experimental_crop_soil: core.world.experimental_crop_soil && !core.world.persistent,
             experimental_repeaters: core.world.experimental_repeaters
                 && core.world.experimental_flat_wire
                 && core.world.experimental_direct_redstone
@@ -779,6 +781,7 @@ mod tests {
             assert_eq!(config.experimental_comparators, flags == 7);
             assert!(!config.experimental_flat_wire);
             assert!(!config.experimental_sloped_wire);
+            assert!(!config.experimental_crop_soil);
             assert!(!config.experimental_repeaters);
             assert!(!config.experimental_chest_transfer);
         }
@@ -904,6 +907,19 @@ mod tests {
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
             assert_eq!(config.experimental_flat_wire, flags & 15 == 7);
             assert_eq!(config.experimental_sloped_wire, flags == 23);
+        }
+    }
+
+    #[test]
+    fn crop_soil_requires_opt_in_and_volatile_world() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..4 {
+            core.world.experimental_crop_soil = flags & 1 != 0;
+            core.world.persistent = flags & 2 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_crop_soil, flags == 1);
         }
     }
 

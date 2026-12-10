@@ -576,6 +576,7 @@ impl Region {
                 changes.push((test, BlockState::AIR));
             }
         }
+        self.append_creative_crop_removals(ctx, i, &mut changes);
         let actor = self.players[i].id;
         if !self.change_blocks(ctx, &changes, Some(actor)) {
             for &(test, _) in &changes {
@@ -584,6 +585,48 @@ impl Region {
             return false;
         }
         true
+    }
+
+    /// One-hop only, for authoritative creative edits to loaded, supported
+    /// plants. No survival item loss, growth, drops or generated neighbor loads.
+    fn append_creative_crop_removals(
+        &self,
+        ctx: &Shared<'_>,
+        player: usize,
+        changes: &mut Vec<(BlockPos, BlockState)>,
+    ) {
+        const MAX_DIRECT_EDITS: usize = 32;
+        let original_len = changes.len();
+        if !ctx.config.experimental_crop_soil
+            || self.players[player].game_mode != GameMode::Creative
+            || original_len > MAX_DIRECT_EDITS
+        {
+            return;
+        }
+        let (min_y, max_y) = self.build_limits(ctx, &self.players[player]);
+        for i in 0..original_len {
+            let (support, after) = changes[i];
+            if !self.may_use(support.chunk()) {
+                continue;
+            }
+            let Some(before) = self.chunks.block(support).filter(|old| *old != after) else {
+                continue;
+            };
+            let Some(y) = support.y.checked_add(1).filter(|y| (min_y..=max_y).contains(y)) else {
+                continue;
+            };
+            let above = BlockPos::new(support.x, y, support.z);
+            let Some(plant) = self.chunks.block(above) else {
+                continue;
+            };
+            if block::crop_soil::supports(plant, before) == Some(true)
+                && block::crop_soil::supports(plant, after) == Some(false)
+                && !changes.iter().any(|&(pos, _)| pos == above)
+                && self.may_build_at(ctx, player, above)
+            {
+                changes.push((above, BlockState::AIR));
+            }
+        }
     }
 
     /// Sets blocks and shows the changes to everyone who has the chunks; with `broken_by`, others
@@ -2205,7 +2248,12 @@ impl Region {
         let creative = p.game_mode == GameMode::Creative;
         let admin = creative && p.op_level >= 2;
         let mut blocks = self.blocks(ctx);
-        let Some(placement) = block::place(&mut blocks, item_block, &placement_ctx) else {
+        let placement = if creative && ctx.config.experimental_crop_soil {
+            block::place_with_crop_soil(&mut blocks, item_block, &placement_ctx)
+        } else {
+            block::place(&mut blocks, item_block, &placement_ctx)
+        };
+        let Some(mut placement) = placement else {
             return false;
         };
         if blocks.missing
@@ -2236,6 +2284,7 @@ impl Region {
             .experimental_placement_sound
             .then(|| self.chunks.block(main_pos))
             .flatten();
+        self.append_creative_crop_removals(ctx, i, &mut placement.parts);
         if !self.change_blocks(ctx, &placement.parts, None) {
             return false;
         }
