@@ -42,6 +42,8 @@ tick-threads = 0
 legacy-sends-per-tick = 16
 
 [world]
+# Operator test fixtures for static server-created ground items (no drops/physics).
+experimental-ground-items = false
 # Optional, stationary empty-hand mining on a limited whitelist (no loot or tools).
 experimental-survival-mining = false
 # Initial dimension: overworld, nether, or end.
@@ -138,6 +140,7 @@ impl Default for ChunksSection {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct WorldSection {
+    pub experimental_ground_items: bool,
     pub experimental_survival_mining: bool,
     pub dimension: String,
     pub generator: String,
@@ -154,6 +157,7 @@ impl Default for WorldSection {
     fn default() -> Self {
         Self {
             experimental_survival_mining: false,
+            experimental_ground_items: false,
             dimension: "overworld".into(),
             generator: "flat".into(),
             multiworld: false,

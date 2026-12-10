@@ -1,6 +1,7 @@
 //! The player's inventory, in the slot numbers of its window (window 0): 0 crafting result,
 //! 1–4 crafting grid, 5–8 armour (head to feet), 9–35 main inventory, 36–44 hotbar, 45 off hand.
 
+use morecore_data::{AIR_ITEM, ITEMS};
 use morecore_protocol::packets::play::{EquipmentSlot, Hand, ItemStack};
 
 pub const SLOTS: usize = 46;
@@ -39,6 +40,9 @@ pub struct Inventory {
     slots: [Option<ItemStack>; SLOTS],
     /// Selected hotbar slot, 0–8.
     selected: u8,
+    /// Slots known to contain only plain items (bit per slot). Generic writes and
+    /// restores do not attest components, because ItemStack does not retain them.
+    plain: u64,
     /// Slots whose content the client does not know yet (bit per slot).
     unsent: u64,
     state_id: i32,
@@ -49,6 +53,7 @@ impl Default for Inventory {
         Self {
             slots: [None; SLOTS],
             selected: 0,
+            plain: 0,
             unsent: 0,
             // The join sends the empty inventory with state 1.
             state_id: 1,
@@ -65,6 +70,7 @@ impl Inventory {
     pub fn set_known(&mut self, slot: usize, item: Option<ItemStack>) {
         if let Some(s) = self.slots.get_mut(slot) {
             *s = item.filter(|i| i.count > 0);
+            self.plain &= !(1 << slot);
         }
     }
 
@@ -72,11 +78,64 @@ impl Inventory {
     pub fn set(&mut self, slot: usize, item: Option<ItemStack>) {
         let item = item.filter(|i| i.count > 0);
         if let Some(s) = self.slots.get_mut(slot) {
+            self.plain &= !(1 << slot);
             if *s != item {
                 *s = item;
                 self.unsent |= 1 << slot;
             }
         }
+    }
+
+    /// Insert a stack independently known by the caller to have no custom components.
+    ///
+    /// First merge into matching known-plain stacks, then fill empty slots; both passes
+    /// search hotbar first and then main inventory in ascending order. Crafting, armour and
+    /// offhand are never pickup destinations. Generic writes (including restores) leave
+    /// a stack's original components unknown, so such stacks cannot be merged here.
+    ///
+    /// Returns any remainder for the caller to keep, or the unchanged input if invalid.
+    /// No inventory slot is changed except through the authoritative dirty-slot path.
+    pub fn insert_plain(&mut self, stack: ItemStack) -> Option<ItemStack> {
+        let item = stack.item;
+        let max = ITEMS
+            .get(usize::from(item))
+            .map_or(0, |info| i32::from(info.max_stack));
+        if item == AIR_ITEM || stack.count <= 0 || max <= 0 {
+            return Some(stack);
+        }
+
+        let mut remaining = stack.count;
+        for slot in search_order() {
+            if self.plain & (1 << slot) == 0 {
+                continue;
+            }
+            let Some(current) = self.get(slot).filter(|s| s.item == item && s.count < max) else {
+                continue;
+            };
+            let added = remaining.min(max - current.count);
+            self.set_plain(slot, ItemStack::new(item, current.count + added));
+            remaining -= added;
+            if remaining == 0 {
+                return None;
+            }
+        }
+        for slot in search_order() {
+            if self.get(slot).is_some() {
+                continue;
+            }
+            let added = remaining.min(max);
+            self.set_plain(slot, ItemStack::new(item, added));
+            remaining -= added;
+            if remaining == 0 {
+                return None;
+            }
+        }
+        Some(ItemStack::new(item, remaining))
+    }
+
+    fn set_plain(&mut self, slot: usize, stack: ItemStack) {
+        self.set(slot, Some(stack));
+        self.plain |= 1 << slot;
     }
 
     /// Reconcile a client-predicted use even when the authoritative stack did not change.
@@ -222,6 +281,98 @@ mod tests {
 
     fn stack(item: u16) -> Option<ItemStack> {
         Some(ItemStack::new(item, 1))
+    }
+
+    fn named(name: &str, count: i32) -> ItemStack {
+        ItemStack::new(morecore_data::item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn plain_pickup_merges_first_and_reports_only_changed_window_slots() {
+        let mut inv = Inventory::default();
+        inv.select(8);
+        assert_eq!(inv.insert_plain(named("stone", 63)), None);
+        inv.take_changes().unwrap();
+
+        // An unknown stack stays separate even when its visible id and count match.
+        inv.set_known(37, Some(named("stone", 63)));
+        assert_eq!(inv.insert_plain(named("stone", 3)), None);
+        assert_eq!(inv.get(37), Some(named("stone", 63)));
+        assert_eq!(inv.selected(), 8);
+        assert_eq!(
+            inv.take_changes().unwrap().slots,
+            vec![(36, Some(named("stone", 64))), (38, Some(named("stone", 2)))],
+        );
+        assert!(inv.take_changes().is_none());
+    }
+
+    #[test]
+    fn plain_pickup_keeps_the_exact_remainder_and_never_uses_special_slots() {
+        let mut inv = Inventory::default();
+        assert_eq!(inv.insert_plain(named("stone", 63)), None);
+        inv.take_changes().unwrap();
+        for slot in search_order().filter(|&s| s != 36 && s != 10) {
+            inv.set_known(slot, Some(named("dirt", 64)));
+        }
+        for slot in [2, HEAD, OFFHAND] {
+            inv.set_known(slot, Some(named("stone", 63)));
+        }
+        assert_eq!(inv.insert_plain(named("stone", 80)), Some(named("stone", 15)));
+        assert_eq!(
+            inv.take_changes().unwrap().slots,
+            vec![(10, Some(named("stone", 64))), (36, Some(named("stone", 64)))],
+        );
+        for special in (0..MAIN_START).chain([OFFHAND]) {
+            assert_eq!(
+                inv.get(special),
+                [2, HEAD, OFFHAND].contains(&special).then(|| named("stone", 63)),
+                "special slot {special} must not change"
+            );
+        }
+        assert_eq!(inv.insert_plain(named("stone", 15)), Some(named("stone", 15)));
+        assert!(inv.take_changes().is_none());
+    }
+
+    #[test]
+    fn plain_pickup_obeys_nonstandard_maxima_and_clears_provenance_on_generic_writes() {
+        let mut inv = Inventory::default();
+        assert_eq!(inv.insert_plain(named("ender_pearl", 17)), None);
+        assert_eq!(inv.get(36), Some(named("ender_pearl", 16)));
+        assert_eq!(inv.get(37), Some(named("ender_pearl", 1)));
+        assert_eq!(inv.insert_plain(named("wooden_pickaxe", 2)), None);
+        assert_eq!(inv.get(38), Some(named("wooden_pickaxe", 1)));
+        assert_eq!(inv.get(39), Some(named("wooden_pickaxe", 1)));
+        inv.take_changes().unwrap();
+
+        // Even a write with identical visible fields invalidates trust, without a slot packet.
+        inv.set(37, Some(named("ender_pearl", 1)));
+        assert!(inv.take_changes().is_none());
+        assert_eq!(inv.insert_plain(named("ender_pearl", 1)), None);
+        assert_eq!(inv.get(37), Some(named("ender_pearl", 1)));
+        assert_eq!(
+            inv.take_changes().unwrap().slots,
+            vec![(40, Some(named("ender_pearl", 1)))]
+        );
+    }
+
+    #[test]
+    fn plain_pickup_preserves_invalid_inputs_and_splits_large_stacks_without_overflow() {
+        let mut inv = Inventory::default();
+        for input in [
+            named("air", 8),
+            named("stone", 0),
+            named("stone", -1),
+            ItemStack::new(u16::MAX, 1),
+        ] {
+            assert_eq!(inv.insert_plain(input), Some(input));
+        }
+        assert!(inv.take_changes().is_none());
+        assert_eq!(
+            inv.insert_plain(named("stone", i32::MAX)),
+            Some(named("stone", i32::MAX - 36 * 64))
+        );
+        assert!(search_order().all(|slot| inv.get(slot) == Some(named("stone", 64))));
+        assert_eq!(inv.take_changes().unwrap().slots.len(), 36);
     }
 
     #[test]

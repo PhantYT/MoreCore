@@ -3,12 +3,13 @@
 
 use morecore_protocol::codec::angle_byte;
 use morecore_protocol::packets::play::{
-    EntityAnimation, EquipmentSlot, MoveEntity, RemoveEntities, RotateHead, SetEntityData, SetEquipment,
-    SpawnEntity, SpawnKind, TeleportEntity,
+    EntityAnimation, EquipmentSlot, ItemEntityAppearance, MoveEntity, RemoveEntities, RotateHead,
+    SetEntityData, SetEquipment, SpawnEntity, SpawnKind, TeleportEntity,
 };
-use morecore_types::ProtocolVersion;
+use morecore_types::{GameMode, ProtocolVersion};
 
 use super::broadcast::Frames;
+use super::ground_item::GroundItem;
 use super::player::{Player, SentPosition, quantize};
 use super::region::Region;
 use super::{PlayerId, Shared};
@@ -27,6 +28,90 @@ pub(super) fn tick(g: &mut Region, ctx: &Shared<'_>) {
     broadcast_metadata(g, ctx);
     broadcast_animations(g, ctx);
     broadcast_equipment(g, ctx);
+}
+
+fn reserve_ground_view(
+    item: &mut GroundItem,
+    appearance: ItemEntityAppearance,
+    viewer: PlayerId,
+    version: ProtocolVersion,
+) -> Option<(SpawnEntity, SetEntityData)> {
+    // Do not publish packets unless removal can be tracked for this exact viewer.
+    if item.has_viewer(viewer) {
+        return None;
+    }
+    let packets = appearance.packets(version).ok()?;
+    item.add_viewer(viewer).then_some(packets)
+}
+
+/// Ground fixtures are static and visible only after a same-region viewer received their chunk.
+pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
+    const PICKUP_RADIUS_SQUARED: f64 = 1.25 * 1.25;
+    let mut index = 0;
+    while index < region.ground_items.len() {
+        let item = &mut region.ground_items[index];
+        let Some(appearance) = item.appearance().filter(|_| !item.expired(ctx.tick)) else {
+            region.remove_ground_item(index);
+            continue;
+        };
+        let chunk = item.chunk();
+        for p in &mut region.players {
+            let visible = !p.removed
+                && !p.conn.is_closed()
+                && p.awaiting_teleport.is_none()
+                && !p.dimension_switch_pending
+                && p.view.sent.contains(&chunk);
+            if visible {
+                if let Some((spawn, metadata)) = reserve_ground_view(item, appearance, p.id, p.version) {
+                    p.conn.send(&spawn);
+                    p.conn.send(&metadata);
+                }
+            } else if item.remove_viewer(p.id) {
+                forget_ground_item(p, item.entity_id);
+            }
+        }
+
+        let mut changed = false;
+        if item.ready_for_pickup(ctx.tick) {
+            for p in &mut region.players {
+                if p.game_mode == GameMode::Spectator || p.conn.is_closed() || !item.has_viewer(p.id) {
+                    continue;
+                }
+                let distance2: f64 = p.pos.iter().zip(item.pos).map(|(a, b)| (a - b).powi(2)).sum();
+                if distance2 > PICKUP_RADIUS_SQUARED {
+                    continue;
+                }
+                let remaining = p.inventory.insert_plain(appearance.stack);
+                let accepted = appearance.stack.count - remaining.map_or(0, |stack| stack.count);
+                if accepted > 0 {
+                    // Ready, unexpired and single-owned here; checked inventory insertion is
+                    // followed immediately by deducting exactly that count once.
+                    let removed = item.take(ctx.tick, accepted);
+                    debug_assert_eq!(removed.map(|stack| stack.count), Some(accepted));
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if changed {
+            let Some(remainder) = item.appearance() else {
+                region.remove_ground_item(index);
+                continue;
+            };
+            for p in &mut region.players {
+                if item.has_viewer(p.id) {
+                    if let Ok(metadata) = remainder.stack_metadata(p.version) {
+                        p.conn.send(&metadata);
+                    }
+                }
+            }
+        }
+        index += 1;
+    }
+}
+
+pub(super) fn forget_ground_item(p: &mut Player, id: i32) {
+    p.conn.send(&RemoveEntities { ids: vec![id] });
 }
 
 fn range_blocks(viewer: &Player) -> f64 {
@@ -340,6 +425,27 @@ fn broadcast_animations(g: &mut Region, ctx: &Shared<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capped_or_duplicate_ground_viewers_do_not_get_spawn_packets() {
+        let stack = morecore_protocol::packets::play::ItemStack::new(
+            morecore_data::item_by_name("stone").unwrap(),
+            1,
+        );
+        let mut item = GroundItem::new(1, 2, [0.5, 65.0, 0.5], stack, 0, 0, 255).unwrap();
+        let appearance = item.appearance().unwrap();
+        let mut count = 0;
+        for id in 1..=2000 {
+            if reserve_ground_view(&mut item, appearance, id, ProtocolVersion::V1_21_11).is_some() {
+                count += 1;
+            }
+        }
+        assert!(count > 0 && count < 2000, "audience must be bounded");
+        assert_eq!(item.viewers().count(), count);
+        assert!(reserve_ground_view(&mut item, appearance, 1, ProtocolVersion::V1_21_11).is_none());
+        assert!(item.remove_viewer(1));
+        assert!(reserve_ground_view(&mut item, appearance, 2001, ProtocolVersion::V1_16_5).is_some());
+    }
 
     #[test]
     fn player_type_exists_in_every_version() {

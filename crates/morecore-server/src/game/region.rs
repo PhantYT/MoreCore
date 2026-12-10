@@ -19,6 +19,7 @@ use morecore_text::Text;
 use morecore_types::{BlockPos, ChunkPos};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::ground_item::GroundItem;
 use super::player::Player;
 use super::regions::{RegionData, SectionPos, SectionRect, Sections};
 use super::world::Chunks;
@@ -54,11 +55,14 @@ pub enum GlobalTask {
     },
 }
 
+pub(super) const GROUND_ITEM_ADMISSION: usize = 32;
+
 #[derive(Default)]
 pub struct Region {
     pub sections: Sections,
     pub chunks: Chunks,
     pub players: Vec<Player>,
+    pub(super) ground_items: Vec<GroundItem>,
     index: FxHashMap<PlayerId, usize>,
     pub tasks: Vec<GlobalTask>,
     pub visibility_dirty: bool,
@@ -97,6 +101,7 @@ impl RegionData for Region {
 
     fn absorb(&mut self, other: Self) {
         self.chunks.absorb(other.chunks);
+        self.ground_items.extend(other.ground_items);
         for p in other.players {
             self.index.insert(p.id, self.players.len());
             self.players.push(p);
@@ -111,9 +116,14 @@ impl RegionData for Region {
         let (moved, kept): (Vec<Player>, Vec<Player>) = std::mem::take(&mut self.players)
             .into_iter()
             .partition(|p| in_part(p.chunk()));
+        let (moved_items, kept_items): (Vec<_>, Vec<_>) = std::mem::take(&mut self.ground_items)
+            .into_iter()
+            .partition(|item| in_part(item.chunk()));
+        self.ground_items = kept_items;
         let mut new = Region {
             chunks,
             players: moved,
+            ground_items: moved_items,
             visibility_dirty: true,
             ..Region::default()
         };
@@ -125,6 +135,20 @@ impl RegionData for Region {
         let kept_ids: FxHashSet<PlayerId> = self.players.iter().map(|p| p.id).collect();
         forget_viewers(&mut self.players, &mut new.players, &moved_ids);
         forget_viewers(&mut new.players, &mut self.players, &kept_ids);
+        for item in &mut new.ground_items {
+            for p in &mut self.players {
+                if item.remove_viewer(p.id) {
+                    tracker::forget_ground_item(p, item.entity_id);
+                }
+            }
+        }
+        for item in &mut self.ground_items {
+            for p in &mut new.players {
+                if item.remove_viewer(p.id) {
+                    tracker::forget_ground_item(p, item.entity_id);
+                }
+            }
+        }
         self.reindex();
         new.reindex();
         new
@@ -170,6 +194,23 @@ impl Region {
         self.visibility_dirty = true;
     }
 
+    pub(super) fn add_ground_item(&mut self, item: GroundItem) {
+        debug_assert!(self.may_use(item.chunk()));
+        self.sections.add_ref(SectionPos::of(item.chunk()));
+        self.ground_items.push(item);
+    }
+
+    pub(super) fn remove_ground_item(&mut self, index: usize) {
+        let mut item = self.ground_items.swap_remove(index);
+        let id = item.entity_id;
+        self.sections.remove_ref(SectionPos::of(item.chunk()));
+        for viewer in item.drain_viewers() {
+            if let Some(&v) = self.index.get(&viewer) {
+                tracker::forget_ground_item(&mut self.players[v], id);
+            }
+        }
+    }
+
     /// Takes a player out: others stop seeing it, its chunks and sections are released.
     pub fn remove_player(&mut self, ctx: &Shared<'_>, id: PlayerId) -> Option<Player> {
         let i = self.index.remove(&id)?;
@@ -178,6 +219,11 @@ impl Region {
             self.index.insert(moved.id, i);
         }
         p.removed = true;
+        for item in &mut self.ground_items {
+            if item.remove_viewer(p.id) {
+                tracker::forget_ground_item(&mut p, item.entity_id);
+            }
+        }
         let remove = RemoveEntities {
             ids: vec![p.entity_id],
         };
@@ -249,6 +295,9 @@ impl Region {
         self.kick_idle(ctx, started);
         self.resend_teleports(ctx);
         self.send_chunks(ctx);
+        if !self.ground_items.is_empty() {
+            tracker::tick_ground_items(self, ctx);
+        }
         tracker::tick(self, ctx);
         if ctx.tick % UNLOAD_INTERVAL_TICKS == 0 {
             for pos in self.chunks.unload_unused(ctx.tick) {
@@ -710,5 +759,37 @@ impl super::block::BlockGetter for Blocks<'_> {
             self.missing = self.ctx.config.persistent_world;
             BlockState::AIR
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use morecore_protocol::packets::play::ItemStack;
+
+    #[test]
+    fn ground_items_move_with_their_sections_through_split_and_merge() {
+        let stack = ItemStack::new(morecore_data::item_by_name("stone").unwrap(), 1);
+        let mut region = Region {
+            ground_items: vec![
+                GroundItem::new(1, 1, [0.5, 4.125, 0.5], stack, 0, -64, 319).unwrap(),
+                GroundItem::new(2, 2, [256.5, 4.125, 0.5], stack, 0, -64, 319).unwrap(),
+            ],
+            ..Region::default()
+        };
+        let moved = region.split_off(&[SectionPos::of(ChunkPos::new(16, 0))].into_iter().collect());
+        assert_eq!(region.ground_items.len(), 1);
+        assert_eq!(region.ground_items[0].entity_id, 1);
+        assert_eq!(moved.ground_items.len(), 1);
+        assert_eq!(moved.ground_items[0].entity_id, 2);
+        region.absorb(moved);
+        assert_eq!(
+            region
+                .ground_items
+                .iter()
+                .map(|item| item.entity_id)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
     }
 }

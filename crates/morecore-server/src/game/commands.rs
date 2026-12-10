@@ -118,7 +118,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["morecore"],
         level: 3,
-        usage: "/morecore pregen <radius|status|cancel> (radius 1–64 chunks) | /morecore dimension <overworld|nether|end> [player] | /morecore storage",
+        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore storage",
     },
     Command {
         names: &["op"],
@@ -220,6 +220,17 @@ pub fn tree_for(level: u8) -> CommandTree {
                 "morecore" => {
                     let root = t.literal(0, name, false);
                     t.literal(root, "storage", true);
+                    let fixture = t.literal(root, "test-item", false);
+                    let name = t.server_argument(fixture, "block", word, true);
+                    t.argument(
+                        name,
+                        "count",
+                        Parser::Integer {
+                            min: Some(1),
+                            max: Some(64),
+                        },
+                        true,
+                    );
                     let dimension = t.literal(root, "dimension", false);
                     for name in DIMENSION_NAMES {
                         let target = t.literal(dimension, name, true);
@@ -249,6 +260,7 @@ pub fn tree_for(level: u8) -> CommandTree {
     t
 }
 
+pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite", "diorite", "andesite"];
 const MAX_SUGGESTIONS: usize = 100;
 const DIMENSION_NAMES: &[&str] = &["overworld", "nether", "end"];
 
@@ -285,7 +297,8 @@ fn options<'a>(level: u8, prefix: &[&str], player_names: impl FnOnce() -> Vec<&'
         ("time", []) => &["set", "add"],
         ("time", ["set"]) => &["day", "noon", "night", "midnight"],
         ("whitelist", []) => &["on", "off", "list", "reload", "add", "remove"],
-        ("morecore", []) => &["pregen", "dimension", "storage"],
+        ("morecore", []) => &["pregen", "dimension", "storage", "test-item"],
+        ("morecore", ["test-item"]) => TEST_ITEM_NAMES,
         ("morecore", ["dimension"]) => DIMENSION_NAMES,
         ("morecore", ["dimension", name]) if DIMENSION_NAMES.contains(name) => {
             return player_names().into_iter().map(str::to_owned).collect();
@@ -326,6 +339,16 @@ fn parse_pregen(args: &[&str]) -> Option<PregenRequest> {
         }
         _ => None,
     }
+}
+
+fn parse_test_item<'a>(args: &[&'a str]) -> Option<(&'a str, i32)> {
+    let (name, count) = match args {
+        ["test-item", name] => (*name, 1),
+        ["test-item", name, count] => (*name, count.parse().ok()?),
+        _ => return None,
+    };
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    (TEST_ITEM_NAMES.contains(&name) && (1..=64).contains(&count)).then_some((name, count))
 }
 
 fn parse_dimension<'a>(args: &[&'a str]) -> Option<(Dimension, Option<&'a str>)> {
@@ -693,6 +716,30 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
                 Err(message) => error(g, src, Text::literal(message)),
             }
         }
+        "morecore" if args.first() == Some(&"test-item") => {
+            let Source::Player(player) = src else {
+                error(
+                    g,
+                    src,
+                    Text::literal("The ground-item fixture requires an in-game operator location."),
+                );
+                return;
+            };
+            let Some((name, count)) = parse_test_item(&args) else {
+                error(
+                    g,
+                    src,
+                    Text::literal(
+                        "Usage: /morecore test-item <stone|cobblestone|granite|diorite|andesite> [count 1..64]",
+                    ),
+                );
+                return;
+            };
+            match g.spawn_test_item(player, name, count) {
+                Ok(message) => reply(g, src, Text::literal(message)),
+                Err(message) => error(g, src, Text::literal(message)),
+            }
+        }
         "morecore" if args.first() == Some(&"dimension") => {
             let Some((dimension, target)) = parse_dimension(&args) else {
                 error(
@@ -917,6 +964,27 @@ mod tests {
     }
 
     #[test]
+    fn test_item_fixture_is_operator_only_and_accepts_plain_stone_family() {
+        assert_eq!(parse_test_item(&["test-item", "stone"]), Some(("stone", 1)));
+        assert_eq!(
+            parse_test_item(&["test-item", "minecraft:andesite", "64"]),
+            Some(("andesite", 64))
+        );
+        for args in [
+            &["test-item", "stone", "0"][..],
+            &["test-item", "stone", "65"][..],
+            &["test-item", "diamond_sword"][..],
+            &["test-item", "stone{custom:1}"][..],
+            &["test-item", "stone", "1", "extra"][..],
+        ] {
+            assert!(parse_test_item(args).is_none());
+        }
+        let opts = |level| options(level, &["morecore", "test-item"], Vec::new);
+        assert!(opts(2).is_empty());
+        assert_eq!(opts(3), TEST_ITEM_NAMES);
+    }
+
+    #[test]
     fn pregen_is_only_advertised_to_level_three_and_up() {
         use morecore_protocol::packets::commands::NodeKind;
 
@@ -947,7 +1015,10 @@ mod tests {
                             suggestions: None,
                         } if name == "radius")
                 }));
-                assert_eq!(options_at(&["morecore"]), ["pregen", "dimension", "storage"]);
+                assert_eq!(
+                    options_at(&["morecore"]),
+                    ["pregen", "dimension", "storage", "test-item"]
+                );
                 assert!(literal(root, "storage").unwrap().1.executable);
                 assert_eq!(options_at(&["morecore", "dimension"]), DIMENSION_NAMES);
                 let (dimension, dim_node) = literal(root, "dimension").unwrap();

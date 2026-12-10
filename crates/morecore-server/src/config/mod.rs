@@ -79,6 +79,7 @@ pub struct ServerConfig {
     overworld_flat: Option<FlatSettings>,
     pub persistent_world: bool,
     pub experimental_survival_mining: bool,
+    pub experimental_ground_items: bool,
     pub pregen_only: bool,
     pub autosave_interval_ticks: u64,
     pub single_region: bool,
@@ -288,6 +289,7 @@ impl ServerConfig {
             overworld_flat,
             persistent_world: core.world.persistent,
             experimental_survival_mining: core.world.experimental_survival_mining,
+            experimental_ground_items: core.world.experimental_ground_items,
             pregen_only,
             autosave_interval_ticks: if core.world.persistent {
                 u64::from(core.world.autosave_interval_seconds) * 20
@@ -556,6 +558,24 @@ mod tests {
             assert!(ServerConfig::from_parts(Path::new("."), &props, &core).is_err());
             core.world.portal_preload = false;
         }
+    }
+
+    #[test]
+    fn ground_item_fixtures_are_explicitly_opt_in() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let core = CoreFile::default();
+        assert!(
+            !ServerConfig::from_parts(Path::new("."), &props, &core)
+                .unwrap()
+                .experimental_ground_items
+        );
+        let core: CoreFile = toml::from_str("[world]\nexperimental-ground-items = true\n").unwrap();
+        assert!(
+            ServerConfig::from_parts(Path::new("."), &props, &core)
+                .unwrap()
+                .experimental_ground_items
+        );
     }
 
     #[test]

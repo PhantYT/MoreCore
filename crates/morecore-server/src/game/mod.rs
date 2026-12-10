@@ -6,6 +6,7 @@ pub mod block;
 pub mod broadcast;
 pub mod commands;
 mod end_gateway;
+mod ground_item;
 mod interact;
 pub mod inventory;
 mod join;
@@ -651,6 +652,108 @@ impl Game {
             }
         }
         self.storage_error.map_or(Ok(()), Err)
+    }
+
+    fn allocate_entity_id(&mut self) -> Option<i32> {
+        let id = self.next_entity_id;
+        if id <= 0 {
+            return None;
+        }
+        self.next_entity_id = id.checked_add(1).unwrap_or(0);
+        Some(id)
+    }
+
+    pub(super) fn spawn_test_item(
+        &mut self,
+        player: PlayerId,
+        name: &str,
+        count: i32,
+    ) -> Result<String, String> {
+        use morecore_protocol::packets::play::ItemStack;
+        use morecore_world::state::StateInfo;
+
+        if !self.config.experimental_ground_items {
+            return Err("Experimental ground items are disabled.".to_owned());
+        }
+        if !commands::TEST_ITEM_NAMES.contains(&name) || !(1..=64).contains(&count) {
+            return Err("Only plain stone-family fixture stacks of 1–64 items are supported.".to_owned());
+        }
+        let item = morecore_data::item_by_name(name).ok_or("Unknown fixture item")?;
+        let &(dim, region) = self.index.get(&player).ok_or("Player is no longer online")?;
+        let p = self.player(player);
+        if p.removed || p.awaiting_teleport.is_some() || p.dimension_switch_pending {
+            return Err("Wait for the current teleport before spawning a fixture.".to_owned());
+        }
+        // Fixed offset from the issuer avoids instantaneous pickup and makes the fixture reproducible.
+        let x = p.pos[0].floor() as i32 + 2;
+        let y = p.pos[1].round() as i32;
+        let z = p.pos[2].floor() as i32;
+        let feet = BlockPos::new(x, y, z);
+        let chunk = feet.chunk();
+        let world = self.worlds[dim as usize].as_ref().expect("indexed world");
+        let target = world.regions.get(region).expect("indexed region");
+        if !p.view.sent.contains(&chunk) || !target.may_use(chunk) || !target.chunks.is_loaded(chunk) {
+            return Err(
+                "The fixture location two blocks east must already be loaded and visible.".to_owned(),
+            );
+        }
+        if target.ground_items.len() >= region::GROUND_ITEM_ADMISSION
+            || world
+                .regions
+                .iter()
+                .map(|(_, r)| r.ground_items.len())
+                .sum::<usize>()
+                >= 128
+        {
+            return Err(
+                "Ground-item limit reached; pick up existing fixtures or wait for expiry.".to_owned(),
+            );
+        }
+        if !(world.info.min_y() + 1..world.info.max_y()).contains(&y)
+            || (p.pos[1] - f64::from(y)).abs() > 0.001
+        {
+            return Err("The fixture needs an ordinary dry floor at the player's Y.".to_owned());
+        }
+        let Some(floor) = target
+            .chunks
+            .block(feet.relative(morecore_types::Direction::Down))
+        else {
+            return Err("The fixture floor is not loaded.".to_owned());
+        };
+        let support = StateInfo::of(floor.0);
+        if !support.blocks_motion()
+            || support.light_filter() != 15
+            || support.has_fluid()
+            || matches!(floor.block().name, "magma_block")
+            || !target
+                .chunks
+                .block(feet)
+                .is_some_and(morecore_data::BlockState::is_air)
+            || !target
+                .chunks
+                .block(feet.relative(morecore_types::Direction::Up))
+                .is_some_and(morecore_data::BlockState::is_air)
+        {
+            return Err("The fixture needs a safe solid floor with dry air above.".to_owned());
+        }
+
+        let (min, max) = (world.info.min_y(), world.info.max_y());
+        let id = self.allocate_entity_id().ok_or("Entity id space is exhausted")?;
+        let pos = [f64::from(x) + 0.5, f64::from(y) + 0.125, f64::from(z) + 0.5];
+        let stack = ItemStack::new(item, count);
+        let uuid = rand::random::<u128>().max(1);
+        let entity = ground_item::GroundItem::new(id, uuid, pos, stack, self.tick, min, max)
+            .ok_or("Cannot create the ground-item fixture at that location")?;
+        self.worlds[dim as usize]
+            .as_mut()
+            .expect("indexed world")
+            .regions
+            .get_mut(region)
+            .expect("indexed region")
+            .add_ground_item(entity);
+        Ok(format!(
+            "Spawned ground-item fixture {id}: {count} {name} at {x} {y} {z}."
+        ))
     }
 
     pub fn players(&self) -> impl Iterator<Item = &Player> {
@@ -1546,8 +1649,10 @@ impl Game {
             );
             return;
         }
-        let entity_id = self.next_entity_id;
-        self.next_entity_id = self.next_entity_id.wrapping_add(1).max(1);
+        let Some(entity_id) = self.allocate_entity_id() else {
+            reject_join(&mut req, Text::literal("Entity id space is exhausted."));
+            return;
+        };
         let initial = if self.config.multiworld {
             if let Some(saved) = &saved {
                 let restored = saved

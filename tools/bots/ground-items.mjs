@@ -1,0 +1,332 @@
+// Exercise opt-in static ground items on private loopback fixtures, never a live server.
+// Run: MC_GROUND_ITEMS_BINARY=/path/to/morecore node tools/bots/ground-items.mjs
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import mineflayer from 'mineflayer'
+import { Vec3 } from 'vec3'
+import { versions } from './local-client.mjs'
+
+const root = await mkdtemp(join(tmpdir(), 'mc-local-ground-items-'))
+const binary = process.env.MC_GROUND_ITEMS_BINARY
+  ? resolve(process.env.MC_GROUND_ITEMS_BINARY)
+  : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const servers = []
+const clients = new Set()
+const profiles = versions.map((version, index) => ({ version, index, name: `Ground${index}`, level: 3 }))
+const otherProfile = { version: '1.21.11', name: 'GroundOutOfView', level: 2 }
+const anchor = [5.5, 4, 5.5]
+const pickup = [7.5, 4, 5.5]
+const itemCoords = [7.5, 4.125, 5.5]
+const localChunk = '0,0'
+
+function uuid (name) {
+  const b = createHash('md5').update(`OfflinePlayer:${name}`).digest()
+  b[6] = (b[6] & 15) | 48
+  b[8] = (b[8] & 63) | 128
+  const h = b.toString('hex')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
+async function until (ready, message, fail = () => undefined, timeout = 15_000) {
+  const end = performance.now() + timeout
+  for (;;) {
+    const error = fail()
+    if (error) throw error
+    if (await ready()) return
+    if (performance.now() > end) throw new Error(message)
+    await sleep(20)
+  }
+}
+
+async function launch (label, experimental) {
+  const cwd = join(root, label)
+  await mkdir(cwd)
+  await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
+  await writeFile(join(cwd, 'server.properties'), [
+    'online-mode=false', 'server-ip=127.0.0.1', 'server-port=0', 'view-distance=2',
+    'gamemode=survival', 'spawn-protection=0', ''
+  ].join('\n'))
+  await writeFile(join(cwd, 'ops.json'), JSON.stringify([...profiles, otherProfile].map(({ name, level }) => ({
+    name, uuid: uuid(name), level, bypassesPlayerLimit: false
+  }))))
+  // No key at all in the default fixture: this verifies the actual default.
+  if (experimental) {
+    await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-ground-items = true\n')
+  }
+  const proc = spawn(binary, [], {
+    cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
+  })
+  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined }
+  servers.push(server)
+  server.closed = new Promise(resolve => {
+    proc.once('close', (code, signal) => {
+      server.done = true
+      resolve({ code, signal })
+    })
+  })
+  proc.once('error', error => { server.error = error })
+  proc.stdin.on('error', error => { server.error ??= error })
+  for (const stream of [proc.stdout, proc.stderr]) {
+    createInterface({ input: stream }).on('line', line => {
+      server.lines.push(line)
+      if (server.lines.length > 100) server.lines.shift()
+      const port = line.match(/127\.0\.0\.1:(\d+)/)
+      if (/server on|Listening on/i.test(line) && port) server.port = Number(port[1])
+      if (line.includes('Done (')) server.ready = true
+    })
+  }
+  await until(() => server.port && server.ready, `${label}: fixture did not bind`, () => problem(server))
+  return server
+}
+
+async function stop (server, graceful) {
+  if (!server.done && !server.error) {
+    if (graceful) server.proc.stdin.end('stop\n')
+    else server.proc.kill()
+  }
+  const timer = setTimeout(() => server.proc.kill('SIGKILL'), 10_000)
+  try {
+    const result = await server.closed
+    if (graceful) assert.deepEqual(result, { code: 0, signal: null })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function problem (server, state) {
+  return state?.error ?? server.error ?? (server.done ? new Error('Ground-item fixture unexpectedly stopped') : undefined)
+}
+
+function enter (server, profile) {
+  const { name, version } = profile
+  const state = { name, version, legacy: version === '1.16.5', positions: 0, drops: [], metadata: [], removals: [], slots: [], chunks: new Set(), messages: [] }
+  const bot = state.bot = mineflayer.createBot({
+    host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
+    logErrors: false, hideErrors: true, physicsEnabled: false
+  })
+  clients.add(bot)
+  bot.once('end', reason => {
+    clients.delete(bot)
+    state.error ??= new Error(`${name} ${reason ?? 'disconnected'}`)
+  })
+  bot.on('error', error => { state.error = error })
+  bot.on('kicked', reason => { state.error = new Error(`Kicked ${name}: ${JSON.stringify(reason)}`) })
+  bot.on('messagestr', text => state.messages.push(text))
+  bot._client.on('position', p => {
+    state.positions++
+    state.position = [p.x, p.y, p.z]
+  })
+  bot._client.on('map_chunk', p => state.chunks.add(`${p.x},${p.z}`))
+  bot._client.on('unload_chunk', p => state.chunks.delete(`${p.chunkX},${p.chunkZ}`))
+  bot._client.on('spawn_entity', p => {
+    if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
+  })
+  bot._client.on('entity_metadata', p => state.metadata.push(p))
+  bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
+  bot._client.on('set_slot', p => state.slots.push(p))
+  return state
+}
+
+function positionPacket (state, at) {
+  const [x, y, z] = at
+  state.bot.entity.position.set(x, y, z)
+  state.bot.entity.onGround = true
+  const flags = state.legacy ? { onGround: true } : {
+    flags: { onGround: true, hasHorizontalCollision: false }
+  }
+  state.bot._client.write('position', { x, y, z, ...flags })
+}
+
+async function teleport (server, state, at) {
+  const fail = () => problem(server, state)
+  const [x, y, z] = at
+  await until(() => state.bot.entity && state.positions, state.name + ': initial spawn not observed', fail)
+  const previous = state.positions
+  state.bot.chat('/tp ' + at.join(' '))
+  await until(() => state.positions > previous && at.every((n, i) => n === state.position[i]),
+    state.name + ': fixture teleport not observed', fail)
+  await until(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === 'grass_block',
+    state.name + ': fixture terrain not loaded', fail)
+  positionPacket(state, at)
+  await sleep(130)
+}
+
+async function mode (server, state, name, operator = state) {
+  operator.bot.chat(state === operator ? `/gamemode ${name}` : `/gamemode ${name} ${state.name}`)
+  await until(() => state.bot.game.gameMode === name, state.name + ': gamemode did not become ' + name,
+    () => problem(server, state))
+  await sleep(80)
+}
+
+function inventoryCount (state, material) {
+  return state.bot.inventory.items().filter(item => item.name === material)
+    .reduce((sum, item) => sum + item.count, 0)
+}
+
+function drops (state, id) {
+  return state.drops.filter(p => p.entityId === id)
+}
+
+function removalCount (state, id) {
+  return state.removals.filter(entityId => id === entityId).length
+}
+
+function stackEntries (state, id) {
+  return state.metadata.filter(p => p.entityId === id)
+    .flatMap(p => p.metadata.filter(entry => entry.key === (state.legacy ? 7 : 8)))
+}
+
+async function checkDefault () {
+  const server = await launch('default-off', false)
+  const states = profiles.map(profile => enter(server, profile))
+  await Promise.all(states.map(state => teleport(server, state, anchor)))
+  for (const state of states) {
+    state.bot.chat('/morecore test-item stone 5')
+    await until(() => state.messages.some(text => /ground items are disabled/i.test(text)),
+      state.version + ': default should reject test item', () => problem(server, state))
+  }
+  await sleep(350)
+  for (const state of states) {
+    assert.equal(state.drops.length, 0)
+    assert.equal(inventoryCount(state, 'stone'), 0)
+    console.log(`PASS ${state.version}: no ground-item entity or inventory item with default configuration.`)
+  }
+  await stop(server, true)
+}
+
+async function checkEnabled () {
+  const server = await launch('opt-in', true)
+  const states = profiles.map(profile => enter(server, profile))
+  const far = enter(server, otherProfile)
+  await Promise.all([...states.map(state => teleport(server, state, anchor)), teleport(server, far, [256.5, 4, 256.5])])
+  assert.ok(states.every(state => state.chunks.has(localChunk)), 'Near clients never received fixture chunk')
+  assert.ok(!far.chunks.has(localChunk), 'Far client unexpectedly has fixture chunk')
+  far.bot.chat('/morecore test-item stone 64')
+  await until(() => far.messages.some(text => /permission|unknown|operator|not allowed|level 3|access/i.test(text)),
+    'Level-2 operator did not receive authorization denial', () => problem(server, far))
+  assert.equal(far.drops.length, 0, 'Lower-level operator spawned a ground item')
+
+  async function spawnOnce (issuer, material, count) {
+    const initial = issuer.drops.length
+    const received = issuer.messages.length
+    issuer.bot.chat(`/morecore test-item ${material} ${count}`)
+    await until(() => issuer.drops.length > initial ||
+      issuer.messages.slice(received).some(text => /must|floor|usage|limit|denied/i.test(text)),
+    issuer.name + ': no item appearance', () => problem(server, issuer))
+    const spawn = issuer.drops[initial]
+    assert.ok(spawn, issuer.messages.slice(received).join(' | '))
+    assert.deepEqual([spawn.x, spawn.y, spawn.z], itemCoords)
+    const id = spawn.entityId
+    await Promise.all(states.map(state => until(() => drops(state, id).length && stackEntries(state, id).length,
+      state.name + ': a sent-chunk viewer missed spawn/stack', () => problem(server, state))))
+    for (const state of states) {
+      assert.equal(drops(state, id).length, 1, state.name + ': duplicate spawn')
+      assert.equal(stackEntries(state, id).length, 1, state.name + ': duplicate initial stack')
+      const [entry] = stackEntries(state, id)
+      assert.equal(entry.value.itemId, state.bot.registry.itemsByName[material].id)
+      assert.equal(entry.value.itemCount, count)
+      if (state.legacy) assert.equal(entry.value.present, true)
+    }
+    assert.equal(drops(far, id).length, 0, 'Far client received spawn')
+    assert.equal(stackEntries(far, id).length, 0, 'Far client received metadata')
+    return id
+  }
+
+  for (let i = 0; i < states.length; i++) {
+    const actor = states[i]
+    const spectator = states[(i + 1) % states.length]
+    const watcher = states[(i + 2) % states.length]
+    const material = ['stone', 'cobblestone', 'diorite'][i]
+    const count = 5 + i
+    const before = states.map(state => inventoryCount(state, material))
+    await mode(server, spectator, 'spectator')
+    const id = await spawnOnce(actor, material, count)
+
+    if (i === 0) {
+      // A spectator can see, but touching the item after the delay must not grant inventory.
+      positionPacket(spectator, pickup)
+      await sleep(650)
+      assert.equal(removalCount(actor, id), 0, 'Spectator collected the fixture')
+      assert.equal(inventoryCount(spectator, material), before[(i + 1) % states.length])
+      // A viewer leaves and returns while the item exists; require one remove and one respawn.
+      await teleport(server, watcher, [160.5, 4, 160.5])
+      await until(() => removalCount(watcher, id) === 1,
+        'Viewer leaving item chunk did not get removal', () => problem(server, watcher))
+      await teleport(server, watcher, anchor)
+      await until(() => drops(watcher, id).length === 2 && stackEntries(watcher, id).length === 2,
+        'Returning viewer did not receive one fresh spawn+stack', () => problem(server, watcher))
+    } else {
+      positionPacket(spectator, pickup)
+    }
+    positionPacket(actor, pickup)
+
+    if (i === 1) {
+      // At rest on loopback the item still exists in the first few ticks after touch.
+      await sleep(100)
+      assert.equal(removalCount(actor, id), 0, 'Item was available before its pickup delay')
+      assert.equal(inventoryCount(actor, material), before[i])
+    }
+    await Promise.all(states.map(state => until(() => removalCount(state, id) > (i === 0 && state === watcher ? 1 : 0),
+      state.name + ': picked-up item was not removed', () => problem(server, state))))
+    await until(() => inventoryCount(actor, material) === before[i] + count,
+      actor.name + ': stack not added to authoritative inventory', () => problem(server, actor))
+    assert.ok(actor.slots.some(p => p.item?.itemId === actor.bot.registry.itemsByName[material].id &&
+      p.item.itemCount === count), 'Missing authoritative slot packet')
+    await sleep(130)
+    for (const [j, state] of states.entries()) {
+      const expected = i === 0 && state === watcher ? 2 : 1
+      assert.equal(drops(state, id).length, expected, state.name + ': duplicate item respawn')
+      assert.equal(removalCount(state, id), expected, state.name + ': duplicate removal')
+      assert.equal(inventoryCount(state, material), before[j] + (state === actor ? count : 0),
+        state.name + ': fixture stack duplicated or went to an ineligible player')
+    }
+    assert.equal(drops(far, id).length, 0)
+    assert.equal(removalCount(far, id), 0)
+    assert.equal(stackEntries(far, id).length, 0)
+    positionPacket(actor, anchor)
+    positionPacket(spectator, anchor)
+    await mode(server, spectator, 'survival')
+    console.log(`PASS ${actor.version}: real spawn, remapped metadata, scoped visibility, single pickup and removal.`)
+  }
+
+  // Put two eligible players in range on the same tick; winner is intentionally unspecified.
+  const material = 'granite'
+  const before = states.map(state => inventoryCount(state, material))
+  const id = await spawnOnce(states[0], material, 11)
+  positionPacket(states[0], pickup)
+  positionPacket(states[1], pickup)
+  await until(() => states.every(state => removalCount(state, id) === 1),
+    'Contended item did not disappear once', () => problem(server))
+  await until(() => states.reduce((sum, state, i) => sum + inventoryCount(state, material) - before[i], 0) === 11,
+    'Contended item count did not arrive in inventory', () => problem(server))
+  await sleep(150)
+  assert.deepEqual(states.map((state, i) => inventoryCount(state, material) - before[i]).sort((a, b) => a - b),
+    [0, 0, 11], 'Simultaneous pickup duplicated or split the unlimited-capacity fixture')
+  for (const state of states) {
+    assert.equal(drops(state, id).length, 1)
+    assert.equal(removalCount(state, id), 1)
+  }
+  assert.equal(drops(far, id).length, 0)
+  assert.equal(removalCount(far, id), 0)
+  console.log('PASS competing players can consume exactly one stack; no duplicate or far-viewer leakage.')
+  await stop(server, true)
+}
+
+try {
+  await checkDefault()
+  await checkEnabled()
+} catch (error) {
+  for (const server of servers) console.error(server.lines.slice(-18).join('\n'))
+  throw error
+} finally {
+  for (const bot of clients) if (!bot._client.ended) bot.quit()
+  await Promise.all(servers.filter(server => !server.done).map(server => stop(server, false)))
+  await rm(root, { recursive: true, force: true })
+}
