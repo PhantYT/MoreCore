@@ -18,7 +18,10 @@ use super::{
 const CAPACITY: usize = 96;
 const READ_BUDGET: usize = 32;
 const WRITE_BUDGET: usize = 6;
-const READ_AHEAD: usize = 24;
+// Look past the head batch while it is queued, loaded but not sent, or waiting on its
+// client acknowledgement. This is a search window only: admission remains 32/tick and
+// 96 outstanding, shared fairly across players; never increase either from a client ACK.
+const READ_AHEAD: usize = 80;
 const COMPLETION_BUDGET: usize = 48;
 // Only admit background jobs after normal saves and player read-ahead, with a small bound
 // even when all other queues are empty. No filesystem call is performed by the game tick.
@@ -482,6 +485,27 @@ mod tests {
         .unwrap();
         assert_eq!(served, (33..=40).chain(1..=24).collect::<Vec<_>>());
         assert_eq!(cursor, Some(24));
+    }
+
+    #[test]
+    fn read_ahead_can_admit_after_two_ticks_of_inflight_work_without_skipping_nearby_chunks() {
+        let mut cursor = None;
+        let mut loading: FxHashSet<_> = (0..2 * READ_BUDGET as i32).map(|x| ChunkPos::new(x, 0)).collect();
+        let mut accepted = Vec::new();
+        let view = (0..200).map(|x| ChunkPos::new(x, 0)).take(READ_AHEAD);
+        admit_read_rounds(vec![(1, view)], &mut cursor, READ_BUDGET, |pos| {
+            let new = loading.insert(pos);
+            if new {
+                accepted.push(pos.x);
+            }
+            Ok(new)
+        })
+        .unwrap();
+        assert_eq!(
+            accepted,
+            (2 * READ_BUDGET as i32..READ_AHEAD as i32).collect::<Vec<_>>()
+        );
+        assert_eq!(loading.len(), READ_AHEAD);
     }
 
     #[test]
