@@ -109,25 +109,12 @@ fn is_bone_meal(stack: ItemStack) -> bool {
         .is_some_and(|item| item.name == "bone_meal")
 }
 
-/// Maximum ordinary tool wear from the canonical 1.21.11 item report.
-/// Copper has no mapping on older clients; normal item decoding decides
-/// which of these tools a given protocol can actually hold.
-fn hoe_max_damage(stack: ItemStack) -> Option<u16> {
-    let name = morecore_data::ITEMS.get(usize::from(stack.item))?.name;
-    match name {
-        "wooden_hoe" => Some(59),
-        "golden_hoe" => Some(32),
-        "stone_hoe" => Some(131),
-        "copper_hoe" => Some(190),
-        "iron_hoe" => Some(250),
-        "diamond_hoe" => Some(1561),
-        "netherite_hoe" => Some(2031),
-        _ => None,
-    }
+fn is_hoe(stack: ItemStack) -> bool {
+    block::farmland_till::hoe_max_damage(ItemStack::new(stack.item, 1)).is_some()
 }
 
 fn usable_creative_hoe(stack: ItemStack) -> bool {
-    stack.count == 1 && hoe_max_damage(stack).is_some_and(|max| stack.damage < max)
+    block::farmland_till::hoe_max_damage(stack).is_some_and(|max| stack.damage < max)
 }
 
 /// Survival growth requires an attested ordinary selected stack; a visible
@@ -1370,7 +1357,21 @@ impl Region {
         changes: &[(BlockPos, BlockState)],
         broken_by: Option<PlayerId>,
     ) -> bool {
-        if changes.iter().any(|(pos, new)| {
+        if !self.can_change_blocks_raw(ctx, changes) {
+            return false;
+        }
+        for &(pos, new) in changes {
+            let old = match self.set_block(pos, new, ctx) {
+                Some(old) if old != new => old,
+                _ => continue,
+            };
+            self.publish_block_change(ctx, pos, old, new, broken_by);
+        }
+        true
+    }
+
+    fn can_change_blocks_raw(&self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) -> bool {
+        !changes.iter().any(|(pos, new)| {
             let old = self.chunks.block(*pos);
             let protected_pair = ctx.config.experimental_double_chests
                 && old
@@ -1383,48 +1384,49 @@ impl Region {
                     });
             !self.can_change_block(*pos, ctx)
                 || ((self.chests.contains_key(pos) || protected_pair) && old != Some(*new))
-        }) {
-            return false;
-        }
-        for &(pos, new) in changes {
-            let old = match self.set_block(pos, new, ctx) {
-                Some(old) if old != new => old,
-                _ => continue,
-            };
-            self.cancel_button(pos);
-            let chunk = pos.chunk();
-            let center = [
-                f64::from(pos.x) + 0.5,
-                f64::from(pos.y) + 0.5,
-                f64::from(pos.z) + 0.5,
-            ];
-            let update = BlockUpdate { pos, state: new.0 };
-            let effect = BlockDestroyEffect { pos, state: old.0 };
-            let mut updates = Frames::new(&update, ctx.encoder);
-            let mut effects = Frames::new(&effect, ctx.encoder);
-            for p in &mut self.players {
-                if p.mining.target() == Some(pos) || p.pickaxe_mining.target() == Some(pos) {
-                    p.cancel_mining();
-                }
-                if !p.view.sent.contains(&chunk) {
-                    continue;
-                }
-                if p.version == ProtocolVersion::V1_16_5 && !(0..256).contains(&pos.y) {
-                    continue;
-                }
-                if let Some(f) = updates.get(p.version) {
+        })
+    }
+
+    fn publish_block_change(
+        &mut self,
+        ctx: &Shared<'_>,
+        pos: BlockPos,
+        old: BlockState,
+        new: BlockState,
+        broken_by: Option<PlayerId>,
+    ) {
+        self.cancel_button(pos);
+        let chunk = pos.chunk();
+        let center = [
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        ];
+        let update = BlockUpdate { pos, state: new.0 };
+        let effect = BlockDestroyEffect { pos, state: old.0 };
+        let mut updates = Frames::new(&update, ctx.encoder);
+        let mut effects = Frames::new(&effect, ctx.encoder);
+        for p in &mut self.players {
+            if p.mining.target() == Some(pos) || p.pickaxe_mining.target() == Some(pos) {
+                p.cancel_mining();
+            }
+            if !p.view.sent.contains(&chunk) {
+                continue;
+            }
+            if p.version == ProtocolVersion::V1_16_5 && !(0..256).contains(&pos.y) {
+                continue;
+            }
+            if let Some(f) = updates.get(p.version) {
+                p.conn.send_frame(f);
+            }
+            let near =
+                (0..3).map(|k| (p.pos[k] - center[k]).powi(2)).sum::<f64>() < EFFECT_RANGE * EFFECT_RANGE;
+            if broken_by.is_some_and(|id| id != p.id) && near {
+                if let Some(f) = effects.get(p.version) {
                     p.conn.send_frame(f);
-                }
-                let near =
-                    (0..3).map(|k| (p.pos[k] - center[k]).powi(2)).sum::<f64>() < EFFECT_RANGE * EFFECT_RANGE;
-                if broken_by.is_some_and(|id| id != p.id) && near {
-                    if let Some(f) = effects.get(p.version) {
-                        p.conn.send_frame(f);
-                    }
                 }
             }
         }
-        true
     }
 
     fn broadcast_placement_sound(
@@ -2129,7 +2131,7 @@ impl Region {
         let slot = p.inventory.hand_slot(hand);
         let held = p.inventory.get(slot);
         let fertilize = ctx.config.experimental_crop_fertilization && held.is_some_and(is_bone_meal);
-        let till = ctx.config.experimental_farmland_tilling && held.and_then(hoe_max_damage).is_some();
+        let till = ctx.config.experimental_farmland_tilling && held.is_some_and(is_hoe);
         if fertilize || till {
             let changed = if fertilize {
                 self.try_fertilize_crop(ctx, i, hand, pos)
@@ -2208,18 +2210,25 @@ impl Region {
         face: Direction,
     ) -> bool {
         let p = &self.players[player];
-        // Untrusted and restored hoe stacks cannot carry a repeatable exact
-        // durable wear identity today. Do not silently add free survival tilling.
-        if p.game_mode != GameMode::Creative
-            || !self.vetted_terrain_item_target(ctx, player, pos)
-            || !p
-                .inventory
-                .get(p.inventory.hand_slot(hand))
-                .is_some_and(usable_creative_hoe)
-            || pos.y >= ctx.world.max_y()
-        {
+        if !self.vetted_terrain_item_target(ctx, player, pos) || pos.y >= ctx.world.max_y() {
             return false;
         }
+        let wear = match p.game_mode {
+            GameMode::Creative
+                if p.inventory
+                    .get(p.inventory.hand_slot(hand))
+                    .is_some_and(usable_creative_hoe) =>
+            {
+                None
+            }
+            GameMode::Survival if ctx.config.experimental_survival_farmland_tilling && hand == Hand::Main => {
+                let Some(plan) = p.inventory.plan_hoe_wear() else {
+                    return false;
+                };
+                Some(plan)
+            }
+            _ => return false,
+        };
         let Some(state) = self.chunks.loaded_terrain_block(pos) else {
             return false;
         };
@@ -2227,9 +2236,24 @@ impl Region {
         let Some(new) = block::farmland_till::till(state, above, face) else {
             return false;
         };
-        // Same single committed write path as other edits, including the
-        // optional farmland moisture index and normal neighbor notifications.
-        self.change_blocks(ctx, &[(pos, new)], None)
+        // A planned wear token must not be used for a rejected block write.
+        // Set terrain and commit its matching tool wear before publishing
+        // either the changed block or its downstream notifications.
+        let change = [(pos, new)];
+        if !self.can_change_blocks_raw(ctx, &change) {
+            return false;
+        }
+        let Some(old) = self.set_block(pos, new, ctx).filter(|old| *old != new) else {
+            return false;
+        };
+        if let Some(plan) = wear {
+            // The owned terrain setter cannot mutate the actor's inventory.
+            let committed = self.players[player].inventory.commit_hoe_wear(plan);
+            debug_assert!(committed);
+        }
+        self.publish_block_change(ctx, pos, old, new, None);
+        self.notify_block_changes(ctx, &change);
+        true
     }
 
     fn try_fertilize_crop(&mut self, ctx: &Shared<'_>, player: usize, hand: Hand, pos: BlockPos) -> bool {
@@ -2831,13 +2855,13 @@ mod tests {
         ] {
             let id = morecore_data::item_by_name(name).unwrap();
             let stack = ItemStack::new(id, 1);
-            assert_eq!(hoe_max_damage(stack), Some(max));
+            assert_eq!(block::farmland_till::hoe_max_damage(stack), Some(max));
             assert!(usable_creative_hoe(stack.with_damage(max - 1)));
             assert!(!usable_creative_hoe(stack.with_damage(max)));
             assert!(!usable_creative_hoe(ItemStack::new(id, 2)));
         }
         let shovel = ItemStack::new(morecore_data::item_by_name("wooden_shovel").unwrap(), 1);
-        assert!(hoe_max_damage(shovel).is_none());
+        assert!(!is_hoe(shovel));
         assert!(!usable_creative_hoe(ItemStack::new(u16::MAX, 1)));
     }
 

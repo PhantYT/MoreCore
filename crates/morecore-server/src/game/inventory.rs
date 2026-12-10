@@ -89,6 +89,15 @@ impl PlainDropPlan {
     }
 }
 
+/// Exact one-use token for a server-issued ordinary singleton hoe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct HoeWearPlan {
+    stack: ItemStack,
+    updated: Option<ItemStack>,
+    selected: u8,
+    generation: u64,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PlainCursor {
     stack: ItemStack,
@@ -107,6 +116,8 @@ pub struct Inventory {
     plain: u64,
     /// Ordinary tools explicitly issued by the server, not client or save writes.
     trusted_pickaxes: u64,
+    /// Separate proof for server-issued ordinary hoes; generic writes revoke it.
+    trusted_hoes: u64,
     /// Session-only proof of an operator-issued sword or iron armor piece.
     trusted_combat: u64,
     /// Fresh process-wide identity for the selected plain stack or trusted tool, or zero.
@@ -124,6 +135,7 @@ impl Default for Inventory {
             selected: 0,
             plain: 0,
             trusted_pickaxes: 0,
+            trusted_hoes: 0,
             trusted_combat: 0,
             selected_generation: 0,
             unsent: 0,
@@ -141,6 +153,7 @@ impl Clone for Inventory {
             selected: self.selected,
             plain: self.plain,
             trusted_pickaxes: self.trusted_pickaxes,
+            trusted_hoes: self.trusted_hoes,
             trusted_combat: self.trusted_combat,
             selected_generation: 0,
             unsent: self.unsent,
@@ -206,6 +219,7 @@ impl Inventory {
         let bit = 1 << slot;
         self.plain &= !bit;
         self.trusted_pickaxes &= !bit;
+        self.trusted_hoes &= !bit;
         self.trusted_combat &= !bit;
         if slot == self.selected_slot() {
             self.selected_generation = 0;
@@ -213,12 +227,12 @@ impl Inventory {
     }
 
     fn refresh_selected_generation(&mut self) {
-        self.selected_generation = if (self.plain | self.trusted_pickaxes) & (1 << self.selected_slot()) == 0
-        {
-            0
-        } else {
-            next_selected_generation()
-        };
+        self.selected_generation =
+            if (self.plain | self.trusted_pickaxes | self.trusted_hoes) & (1 << self.selected_slot()) == 0 {
+                0
+            } else {
+                next_selected_generation()
+            };
     }
 
     fn set_trusted_pickaxe(&mut self, slot: usize, stack: ItemStack) {
@@ -269,6 +283,57 @@ impl Inventory {
             self.set(slot, None);
         } else {
             self.set_trusted_pickaxe(slot, stack.with_damage(damage));
+        }
+        true
+    }
+
+    fn set_trusted_hoe(&mut self, slot: usize, stack: ItemStack) {
+        debug_assert!(!self.slot_reserved(slot));
+        self.set(slot, Some(stack));
+        self.trusted_hoes |= 1 << slot;
+        if slot == self.selected_slot() {
+            self.refresh_selected_generation();
+        }
+    }
+
+    /// Issue only a pristine supported fixture into an empty hotbar slot.
+    pub(super) fn issue_hoe(&mut self, slot: usize, item: u16) -> bool {
+        let stack = ItemStack::new(item, 1);
+        if !is_hotbar(slot)
+            || self.slot_reserved(slot)
+            || self.get(slot).is_some()
+            || super::block::farmland_till::hoe_max_damage(stack).is_none()
+        {
+            return false;
+        }
+        self.set_trusted_hoe(slot, stack);
+        true
+    }
+
+    pub(super) fn plan_hoe_wear(&self) -> Option<HoeWearPlan> {
+        let slot = self.selected_slot();
+        if self.selected_generation == 0 || self.slot_reserved(slot) || self.trusted_hoes & (1 << slot) == 0 {
+            return None;
+        }
+        let stack = self.main_hand()?;
+        let updated = super::block::farmland_till::wear_hoe(stack, true)?;
+        Some(HoeWearPlan {
+            stack,
+            updated,
+            selected: self.selected,
+            generation: self.selected_generation,
+        })
+    }
+
+    pub(super) fn commit_hoe_wear(&mut self, expected: HoeWearPlan) -> bool {
+        if self.plan_hoe_wear() != Some(expected) {
+            return false;
+        }
+        let slot = self.selected_slot();
+        if let Some(stack) = expected.updated {
+            self.set_trusted_hoe(slot, stack);
+        } else {
+            self.set(slot, None);
         }
         true
     }
@@ -365,20 +430,27 @@ impl Inventory {
         }
     }
 
-    fn contents_for_move(&self, slot: usize) -> (Option<ItemStack>, bool, bool) {
+    fn contents_for_move(&self, slot: usize) -> (Option<ItemStack>, bool, bool, bool) {
         let bit = 1 << slot;
         (
             self.get(slot),
             self.plain & bit != 0,
             self.trusted_pickaxes & bit != 0,
+            self.trusted_hoes & bit != 0,
         )
     }
 
-    /// A server-authoritative move retains plain and mining provenance and wear.
+    /// A server-authoritative move retains plain and ordinary tool provenance and wear.
     /// It does not retain slot-bound combat authority.
-    fn set_moved(&mut self, slot: usize, (stack, plain, trusted): (Option<ItemStack>, bool, bool)) {
-        if let Some(stack) = stack.filter(|_| trusted) {
+    fn set_moved(
+        &mut self,
+        slot: usize,
+        (stack, plain, pickaxe, hoe): (Option<ItemStack>, bool, bool, bool),
+    ) {
+        if let Some(stack) = stack.filter(|_| pickaxe) {
             self.set_trusted_pickaxe(slot, stack);
+        } else if let Some(stack) = stack.filter(|_| hoe) {
+            self.set_trusted_hoe(slot, stack);
         } else if let Some(stack) = stack.filter(|_| plain) {
             self.set_plain(slot, stack);
         } else {
@@ -1029,6 +1101,51 @@ mod tests {
 
     fn named(name: &str, count: i32) -> ItemStack {
         ItemStack::new(morecore_data::item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn hoe_wear_requires_issued_provenance_and_an_exact_current_single_use_token() {
+        let tool = named("wooden_hoe", 1);
+        let mut inv = Inventory::default();
+        let slot = inv.selected_slot();
+        inv.set_known(slot, Some(tool));
+        assert!(inv.plan_hoe_wear().is_none());
+        assert!(!inv.issue_hoe(slot, tool.item));
+        inv.set(slot, None);
+        assert!(inv.insert_plain(tool).is_none());
+        assert!(inv.plan_hoe_wear().is_none());
+        inv.set(slot, None);
+        assert!(inv.issue_hoe(slot, tool.item));
+        let issued = inv.plan_hoe_wear().unwrap();
+        assert_eq!(inv.main_hand(), Some(tool));
+        assert!(!inv.clone().commit_hoe_wear(issued));
+        assert!(inv.commit_hoe_wear(issued));
+        assert!(!inv.commit_hoe_wear(issued));
+        assert_eq!(inv.main_hand(), Some(tool.with_damage(1)));
+
+        let stale = inv.plan_hoe_wear().unwrap();
+        inv.swap_slots(slot, OFFHAND);
+        assert!(inv.plan_hoe_wear().is_none());
+        inv.swap_slots(slot, OFFHAND);
+        assert!(!inv.commit_hoe_wear(stale));
+        let stale_again = inv.plan_hoe_wear().unwrap();
+        inv.select(1);
+        inv.select(0);
+        assert!(!inv.commit_hoe_wear(stale_again));
+        inv.set_known(slot, Some(tool.with_damage(1)));
+        assert!(inv.plan_hoe_wear().is_none());
+    }
+
+    #[test]
+    fn mature_hoe_wear_breaks_at_its_canonical_limit_and_cannot_replay() {
+        let tool = named("golden_hoe", 1).with_damage(31);
+        let mut inv = Inventory::default();
+        inv.set_trusted_hoe(inv.selected_slot(), tool);
+        let last = inv.plan_hoe_wear().unwrap();
+        assert!(inv.commit_hoe_wear(last));
+        assert_eq!(inv.main_hand(), None);
+        assert!(!inv.commit_hoe_wear(last));
+        assert!(inv.plan_hoe_wear().is_none());
     }
 
     #[test]

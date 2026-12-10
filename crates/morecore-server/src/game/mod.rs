@@ -763,6 +763,35 @@ impl Game {
         Ok(())
     }
 
+    pub(super) fn issue_test_hoe(&mut self, player: PlayerId, name: &str) -> Result<(), &'static str> {
+        if !self.config.experimental_survival_farmland_tilling {
+            return Err("Experimental survival farmland tilling is disabled.");
+        }
+        let item = morecore_data::item_by_name(name).ok_or("Unknown hoe.")?;
+        let p = self.player_mut(player);
+        if p.op_level < 3
+            || p.game_mode != morecore_types::GameMode::Survival
+            || p.removed
+            || !p.vitals.is_alive()
+            || p.awaiting_teleport.is_some()
+            || p.dimension_switch_pending
+            || p.open_chest.is_some()
+            || p.inventory.cursor().is_some()
+        {
+            return Err("The hoe fixture requires an active in-game Survival operator.");
+        }
+        if morecore_data::remap::item_substituted(p.version, item) {
+            return Err("Choose a hoe supported by your client version.");
+        }
+        let slot = p.inventory.selected_slot();
+        if !p.inventory.issue_hoe(slot, item) {
+            return Err("Select an empty hotbar slot and choose an ordinary hoe.");
+        }
+        p.cancel_mining();
+        p.eating.cancel();
+        Ok(())
+    }
+
     pub(super) fn spawn_test_item(
         &mut self,
         player: PlayerId,

@@ -118,7 +118,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["morecore"],
         level: 3,
-        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-pickaxe <item> | /morecore storage",
+        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage",
     },
     Command {
         names: &["op"],
@@ -229,6 +229,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                     t.server_argument(gear, "item", word, true);
                     let pickaxe = t.literal(root, "test-pickaxe", false);
                     t.server_argument(pickaxe, "pickaxe", word, true);
+                    let hoe = t.literal(root, "test-hoe", false);
+                    t.server_argument(hoe, "hoe", word, true);
                     let fixture = t.literal(root, "test-item", false);
                     let name = t.server_argument(fixture, "block", word, true);
                     t.argument(
@@ -271,6 +273,16 @@ pub fn tree_for(level: u8) -> CommandTree {
 
 pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &["apple", "bread", "carrot", "cooked_beef"];
 pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite", "diorite", "andesite"];
+const TEST_HOES: &[&str] = &[
+    "wooden_hoe",
+    "golden_hoe",
+    "stone_hoe",
+    "copper_hoe",
+    "iron_hoe",
+    "diamond_hoe",
+    "netherite_hoe",
+];
+
 const TEST_PICKAXES: &[&str] = &[
     "wooden_pickaxe",
     "stone_pickaxe",
@@ -315,8 +327,16 @@ fn options<'a>(level: u8, prefix: &[&str], player_names: impl FnOnce() -> Vec<&'
         ("time", []) => &["set", "add"],
         ("time", ["set"]) => &["day", "noon", "night", "midnight"],
         ("whitelist", []) => &["on", "off", "list", "reload", "add", "remove"],
-        ("morecore", []) => &["pregen", "dimension", "storage", "test-item", "test-pickaxe"],
+        ("morecore", []) => &[
+            "pregen",
+            "dimension",
+            "storage",
+            "test-item",
+            "test-pickaxe",
+            "test-hoe",
+        ],
         ("morecore", ["test-pickaxe"]) => TEST_PICKAXES,
+        ("morecore", ["test-hoe"]) => TEST_HOES,
         ("morecore", ["test-item"]) => TEST_ITEM_NAMES,
         ("morecore", ["dimension"]) => DIMENSION_NAMES,
         ("morecore", ["dimension", name]) if DIMENSION_NAMES.contains(name) => {
@@ -817,6 +837,32 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
                 Err(message) => error(g, src, Text::literal(message)),
             }
         }
+        "morecore" if args.first() == Some(&"test-hoe") => {
+            let Source::Player(player) = src else {
+                error(
+                    g,
+                    src,
+                    Text::literal("The hoe fixture requires an in-game operator."),
+                );
+                return;
+            };
+            let name = match args.as_slice() {
+                ["test-hoe", name] => name.strip_prefix("minecraft:").unwrap_or(name),
+                _ => "",
+            };
+            if !TEST_HOES.contains(&name) {
+                error(g, src, Text::literal("Usage: /morecore test-hoe <ordinary hoe>"));
+                return;
+            }
+            match g.issue_test_hoe(player, name) {
+                Ok(()) => reply(
+                    g,
+                    src,
+                    Text::literal("Issued a trusted test hoe into the selected slot."),
+                ),
+                Err(message) => error(g, src, Text::literal(message)),
+            }
+        }
         "morecore" if args.first() == Some(&"test-item") => {
             let Source::Player(player) = src else {
                 error(
@@ -1121,7 +1167,14 @@ mod tests {
                 }));
                 assert_eq!(
                     options_at(&["morecore"]),
-                    ["pregen", "dimension", "storage", "test-item", "test-pickaxe"]
+                    [
+                        "pregen",
+                        "dimension",
+                        "storage",
+                        "test-item",
+                        "test-pickaxe",
+                        "test-hoe"
+                    ]
                 );
                 assert!(literal(root, "storage").unwrap().1.executable);
                 assert_eq!(options_at(&["morecore", "dimension"]), DIMENSION_NAMES);

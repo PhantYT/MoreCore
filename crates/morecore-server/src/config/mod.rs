@@ -97,6 +97,7 @@ pub struct ServerConfig {
     pub natural_crop_growth_chance_denominator: u32,
     pub experimental_farmland_moisture: bool,
     pub experimental_farmland_tilling: bool,
+    pub experimental_survival_farmland_tilling: bool,
     pub farmland_moisture_interval_ticks: u64,
     pub experimental_repeaters: bool,
     pub experimental_comparators: bool,
@@ -368,6 +369,9 @@ impl ServerConfig {
             experimental_farmland_moisture: core.world.experimental_farmland_moisture
                 && !core.world.persistent,
             experimental_farmland_tilling: core.world.experimental_farmland_tilling && !core.world.persistent,
+            experimental_survival_farmland_tilling: core.world.experimental_survival_farmland_tilling
+                && core.world.experimental_farmland_tilling
+                && !core.world.persistent,
             farmland_moisture_interval_ticks: core.world.farmland_moisture_interval_ticks.clamp(1, 2400),
             experimental_repeaters: core.world.experimental_repeaters
                 && core.world.experimental_flat_wire
@@ -805,6 +809,7 @@ mod tests {
             assert_eq!(config.natural_crop_growth_chance_denominator, 1200);
             assert!(!config.experimental_farmland_moisture);
             assert!(!config.experimental_farmland_tilling);
+            assert!(!config.experimental_survival_farmland_tilling);
             assert_eq!(config.farmland_moisture_interval_ticks, 200);
             assert!(!config.experimental_repeaters);
             assert!(!config.experimental_chest_transfer);
@@ -1006,6 +1011,20 @@ mod tests {
             core.world.experimental_farmland_moisture = flags & 4 != 0;
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
             assert_eq!(config.experimental_farmland_tilling, flags & 3 == 1);
+        }
+    }
+
+    #[test]
+    fn survival_tilling_requires_both_flags_and_a_volatile_world() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..8 {
+            core.world.experimental_farmland_tilling = flags & 1 != 0;
+            core.world.persistent = flags & 2 != 0;
+            core.world.experimental_survival_farmland_tilling = flags & 4 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_survival_farmland_tilling, flags == 5);
         }
     }
 
