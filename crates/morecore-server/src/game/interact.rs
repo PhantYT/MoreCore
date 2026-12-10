@@ -627,6 +627,29 @@ impl Region {
         true
     }
 
+    fn try_toggle_block(&mut self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
+        let p = &self.players[i];
+        let (min, max) = self.build_limits(ctx, p);
+        let allowed = |target: BlockPos| {
+            (min..=max).contains(&target.y)
+                && p.view.sent.contains(&target.chunk())
+                && self.may_build_at(ctx, i, target)
+        };
+        if !allowed(pos) {
+            return false;
+        }
+        let Some(state) = self.chunks.block(pos) else {
+            return false;
+        };
+        if let Some(edits) = block::door_use::toggle_door(pos, state, |s| self.chunks.block(s)) {
+            return edits.iter().all(|(pos, _)| allowed(*pos)) && self.change_blocks(ctx, &edits, None);
+        }
+        if let Some(toggled) = block::toggle_use::toggle_single(state) {
+            return self.change_blocks(ctx, &[(pos, toggled)], None);
+        }
+        false
+    }
+
     pub(super) fn handle_use_item_on(
         &mut self,
         ctx: &Shared<'_>,
@@ -653,6 +676,21 @@ impl Region {
             return;
         }
         let (_, max_y) = self.build_limits(ctx, p);
+        let may_toggle = ctx.config.experimental_block_use
+            && p.game_mode != GameMode::Spectator
+            && p.awaiting_teleport.is_none()
+            && !p.dimension_switch_pending
+            && p.inventory.cursor().is_none()
+            && (!p.sneaking || (p.inventory.main_hand().is_none() && p.inventory.off_hand().is_none()));
+        if may_toggle && self.try_toggle_block(ctx, i, pos) {
+            let p = &mut self.players[i];
+            let slot = p.inventory.hand_slot(hand);
+            if p.game_mode == GameMode::Survival && p.inventory.get(slot).is_some() {
+                p.inventory.sync_slot(slot);
+            }
+            return;
+        }
+        let p = &self.players[i];
         let mut placed = false;
         if pos.y > max_y {
             self.build_too_high(i, max_y);

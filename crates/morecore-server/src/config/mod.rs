@@ -80,6 +80,7 @@ pub struct ServerConfig {
     pub persistent_world: bool,
     pub experimental_survival_mining: bool,
     pub experimental_ground_items: bool,
+    pub experimental_block_use: bool,
     pub experimental_ground_drops: bool,
     pub experimental_plain_inventory: bool,
     pub experimental_plain_crafting: bool,
@@ -300,6 +301,7 @@ impl ServerConfig {
             persistent_world: core.world.persistent,
             experimental_survival_mining: core.world.experimental_survival_mining,
             experimental_ground_items: core.world.experimental_ground_items,
+            experimental_block_use: core.world.experimental_block_use && !core.world.persistent,
             // The test cursor is session-only and is not included in playerdata.
             experimental_plain_inventory: core.world.experimental_plain_inventory && !core.world.persistent,
             experimental_vitals: core.world.experimental_vitals
@@ -638,6 +640,19 @@ mod tests {
                 .unwrap()
                 .experimental_survival_mining
         );
+    }
+
+    #[test]
+    fn block_interaction_is_opt_in_for_volatile_worlds() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..4 {
+            core.world.experimental_block_use = flags & 1 != 0;
+            core.world.persistent = flags & 2 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_block_use, flags == 1);
+        }
     }
 
     #[test]
