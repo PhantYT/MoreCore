@@ -39,7 +39,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["help", "?"],
         level: 0,
-        usage: "/help",
+        usage: "/help [command]",
     },
     Command {
         names: &["list"],
@@ -176,7 +176,11 @@ pub fn tree_for(level: u8) -> CommandTree {
     for cmd in COMMANDS.iter().filter(|c| c.level <= level) {
         for &name in cmd.names.iter().filter(|n| **n != "?") {
             match cmd.names[0] {
-                "help" | "list" | "tps" | "save-all" | "seed" | "difficulty" | "stop" => {
+                "help" => {
+                    let root = t.literal(0, name, true);
+                    t.server_argument(root, "command", greedy, true);
+                }
+                "list" | "tps" | "save-all" | "seed" | "difficulty" | "stop" => {
                     t.literal(0, name, true);
                 }
                 "me" | "say" => {
@@ -377,6 +381,14 @@ fn options<'a>(
         return Vec::new();
     };
     let candidates: &[&str] = match (cmd.names[0], args) {
+        ("help", []) => {
+            return COMMANDS
+                .iter()
+                .filter(|command| command.level <= level)
+                .flat_map(|command| command.names.iter().copied())
+                .map(str::to_owned)
+                .collect();
+        }
         ("gamemode", []) => &["survival", "creative", "adventure", "spectator"],
         ("worldborder", []) => &["get"],
         ("time", []) => &["set", "add", "query"],
@@ -817,6 +829,25 @@ pub(super) fn run_measured(
         return;
     }
     match cmd.names[0] {
+        "help" if !args.is_empty() => {
+            let [requested] = args.as_slice() else {
+                error(g, src, tr("commands.help.failed", Vec::new()));
+                return;
+            };
+            let requested = requested
+                .strip_prefix('/')
+                .unwrap_or(requested)
+                .to_ascii_lowercase();
+            let requested = requested.strip_prefix("minecraft:").unwrap_or(&requested);
+            let Some(details) = COMMANDS
+                .iter()
+                .find(|c| c.level <= level && c.names.contains(&requested))
+            else {
+                error(g, src, tr("commands.help.failed", Vec::new()));
+                return;
+            };
+            reply(g, src, Text::literal(details.usage));
+        }
         "help" => {
             let lines: Vec<&str> = COMMANDS
                 .iter()
@@ -1537,6 +1568,17 @@ mod tests {
                 panic!("no access data for border query")
             });
             assert_eq!(candidates, if level >= 2 { vec!["get"] } else { Vec::new() });
+        }
+    }
+
+    #[test]
+    fn help_command_suggestions_filter_permissions_and_include_aliases() {
+        for level in 0..=4 {
+            let actual = options(level, &["help"], Vec::new, |_| Vec::new());
+            assert!(actual.iter().any(|name| name == "tell"));
+            assert_eq!(actual.iter().any(|name| name == "seed"), level >= 2);
+            assert_eq!(actual.iter().any(|name| name == "op"), level >= 3);
+            assert_eq!(actual.iter().any(|name| name == "stop"), level >= 4);
         }
     }
 

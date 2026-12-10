@@ -2954,6 +2954,99 @@ mod tests {
     }
 
     #[test]
+    fn pending_gravity_deadline_uses_new_region_owner_after_merge() {
+        use crate::config::{core::CoreFile, properties::Properties};
+        use crate::net::{access::AccessControl, status::StatusStatic};
+        use morecore_data::BlockState;
+
+        let mut properties = Properties::default();
+        properties.fill_defaults();
+        let dir =
+            std::env::temp_dir().join(format!("morecore-gravity-merge-{:032x}", rand::random::<u128>()));
+        let mut config = ServerConfig::from_parts(&dir, &properties, &CoreFile::default()).unwrap();
+        config.online_mode = false;
+        config.gravity_integration = true;
+        config.single_region = false;
+        let config = Arc::new(config);
+        let (events_tx, events_rx) = crossbeam_channel::unbounded();
+        let access = AccessControl::start(&dir, false, events_tx.clone()).unwrap();
+        let net = NetShared::new(
+            config.clone(),
+            events_tx,
+            StatusStatic {
+                motd: Text::literal("test"),
+                max_players: 0,
+                hide_online_players: true,
+                favicon: None,
+            },
+            access,
+        )
+        .unwrap();
+        let (shutdown, _) = watch::channel(false);
+        let mut game = Game::new(config, Arc::new(net), events_rx, shutdown, &dir).unwrap();
+        let dimension = Dimension::Overworld as usize;
+        let source = BlockPos::new(8, 6, 8);
+        let section = SectionPos::of(source.chunk());
+        let sand = BlockState::parse("sand").unwrap();
+        let new_owner = {
+            let world = game.worlds[dimension].as_mut().unwrap();
+            let from = world.regions.create();
+            let into = world.regions.create();
+            world.regions.get_mut(from).unwrap().sections.add_ref(section);
+            for x in [2, 3] {
+                world
+                    .regions
+                    .get_mut(into)
+                    .unwrap()
+                    .sections
+                    .add_ref(SectionPos::new(x, 0));
+            }
+            world.regions.resolve(game.tick);
+            assert_eq!(world.regions.owner_of(section), Some(from));
+            let ctx = Shared {
+                config: &game.config,
+                world: &world.info,
+                tick: game.tick,
+                encoder: game.encoder,
+                has_ops: false,
+                ground_drop_id: None,
+            };
+            let region = world.regions.get_mut(from).unwrap();
+            assert!(region.set_block(source, sand, &ctx).is_some());
+            world.note_gravity_change(source, game.tick);
+            // Give the larger region the bridging section, ensuring the
+            // queue's pending job outlives removal of the old owner's slot.
+            world
+                .regions
+                .get_mut(into)
+                .unwrap()
+                .sections
+                .add_ref(SectionPos::new(1, 0));
+            world.regions.resolve(game.tick + 1);
+            assert_eq!(world.regions.owner_of(section), Some(into));
+            assert!(world.regions.get(from).is_none());
+            into
+        };
+        let snapshot = |game: &Game| {
+            let world = game.worlds[dimension].as_ref().unwrap();
+            let region = world.regions.get(new_owner).unwrap();
+            (
+                region.chunks.loaded_terrain_block(source),
+                region.falling_blocks.len(),
+            )
+        };
+        let now = game.tick;
+        game.tick = now + 1;
+        game.advance_gravity();
+        assert_eq!(snapshot(&game), (Some(sand), 0));
+        game.tick = now + 2;
+        game.advance_gravity();
+        assert_eq!(snapshot(&game), (Some(BlockState::AIR), 1));
+        game.advance_gravity();
+        assert_eq!(snapshot(&game), (Some(BlockState::AIR), 1));
+    }
+
+    #[test]
     fn manual_save_all_requires_every_worker_acknowledgement() {
         let mut checkpoint = ManualCheckpoint {
             requester: commands::Source::Console,
