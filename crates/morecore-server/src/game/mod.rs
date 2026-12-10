@@ -230,6 +230,13 @@ impl TickTiming {
             ownership_split_moved_players = ownership.resolver.payload.moved_players,
             ownership_split_kept_players = ownership.resolver.payload.kept_players,
             ownership_split_viewer_removals = ownership.resolver.payload.viewer_removals,
+            ownership_split_plan_empty = ownership.resolver.payload.player_plans.empty,
+            ownership_split_plan_all = ownership.resolver.payload.player_plans.all,
+            ownership_split_plan_one = ownership.resolver.payload.player_plans.one,
+            ownership_split_plan_two = ownership.resolver.payload.player_plans.two,
+            ownership_split_plan_fallback = ownership.resolver.payload.player_plans.fallback,
+            ownership_split_drain_tail_values = ownership.resolver.payload.player_plans.drain_tail_values,
+            ownership_split_fallback_inputs = ownership.resolver.payload.player_plans.fallback_inputs,
             ownership_index_us = Self::elapsed_us(ownership.index),
             global_tasks = self.global_tasks,
             "Slow tick timing"
@@ -466,6 +473,7 @@ impl WorldRuntime {
                     ));
                 }
             }
+            info.seed = level.seed();
             info.age = metadata.age;
             info.day_time = metadata.day_time;
             info.spawn = metadata.spawn;
@@ -1083,6 +1091,10 @@ impl Game {
             .as_ref()
             .expect("enabled world")
             .info
+    }
+
+    pub(super) fn world_seed(&self, dimension: Dimension) -> Option<i64> {
+        self.worlds[dimension as usize].as_ref()?.info.seed
     }
 
     pub(super) fn world_names(&self) -> Vec<&'static str> {

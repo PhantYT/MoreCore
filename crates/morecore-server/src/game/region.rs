@@ -24,7 +24,7 @@ use super::chest_storage::ChestStorage;
 use super::comparator_runtime::ComparatorRuntime;
 use super::ground_item::GroundItem;
 use super::player::Player;
-use super::regions::{RegionData, SectionPos, SectionRect, Sections, SplitPayloadTiming};
+use super::regions::{PlayerSplitPlans, RegionData, SectionPos, SectionRect, Sections, SplitPayloadTiming};
 use super::world::Chunks;
 use super::{PlayerId, Shared, tracker};
 use crate::net::outbound::{ChunkFrames, UnframedFanout};
@@ -145,7 +145,17 @@ impl RegionData for Region {
             watch.timing.moved_chunks += chunks.len();
             watch.record(|t| &mut t.chunks);
         }
-        let moved = split_ordered(&mut self.players, |p| in_part(p.chunk()));
+        let moved = if let Some(watch) = &mut watch {
+            split_ordered_observed(
+                &mut self.players,
+                |p| in_part(p.chunk()),
+                |plan| {
+                    plan.record(&mut watch.timing.player_plans);
+                },
+            )
+        } else {
+            split_ordered(&mut self.players, |p| in_part(p.chunk()))
+        };
         if let Some(watch) = &mut watch {
             watch.timing.moved_players += moved.len();
             watch.timing.kept_players += self.players.len();
@@ -237,24 +247,70 @@ impl SplitWatch<'_> {
 /// be drained without allocating a new kept vector or rebuilding both sides.
 /// The predicate is repeatable and has no side effects.
 fn split_ordered<T>(values: &mut Vec<T>, take: impl Fn(&T) -> bool) -> Vec<T> {
+    split_ordered_observed(values, take, |_| {})
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlayerSplitPlan {
+    Empty,
+    All,
+    One { shifted: usize },
+    Two { shifted: usize },
+    Fallback { inputs: usize },
+}
+
+impl PlayerSplitPlan {
+    fn record(self, counts: &mut PlayerSplitPlans) {
+        match self {
+            Self::Empty => counts.empty += 1,
+            Self::All => counts.all += 1,
+            Self::One { shifted } => {
+                counts.one += 1;
+                counts.drain_tail_values += shifted;
+            }
+            Self::Two { shifted } => {
+                counts.two += 1;
+                counts.drain_tail_values += shifted;
+            }
+            Self::Fallback { inputs } => {
+                counts.fallback += 1;
+                counts.fallback_inputs += inputs;
+            }
+        }
+    }
+}
+
+fn split_ordered_observed<T>(
+    values: &mut Vec<T>,
+    take: impl Fn(&T) -> bool,
+    observe: impl FnOnce(PlayerSplitPlan),
+) -> Vec<T> {
     let len = values.len();
     let mut matching = values.iter().map(&take).enumerate();
     let Some(first_start) = matching.find_map(|(i, selected)| selected.then_some(i)) else {
+        observe(PlayerSplitPlan::Empty);
         return Vec::new();
     };
     let first_end = matching
         .find_map(|(i, selected)| (!selected).then_some(i))
         .unwrap_or(len);
     if first_start == 0 && first_end == len {
+        observe(PlayerSplitPlan::All);
         return std::mem::take(values);
     }
     let Some(second_start) = matching.find_map(|(i, selected)| selected.then_some(i)) else {
+        observe(PlayerSplitPlan::One {
+            shifted: len - first_end,
+        });
         return values.drain(first_start..first_end).collect();
     };
     let second_end = matching
         .find_map(|(i, selected)| (!selected).then_some(i))
         .unwrap_or(len);
     if !matching.any(|(_, selected)| selected) {
+        observe(PlayerSplitPlan::Two {
+            shifted: (len - first_end) + (len - second_end),
+        });
         let extracted = first_end - first_start;
         let mut moved = Vec::with_capacity(extracted + (second_end - second_start));
         moved.extend(values.drain(first_start..first_end));
@@ -262,6 +318,7 @@ fn split_ordered<T>(values: &mut Vec<T>, take: impl Fn(&T) -> bool) -> Vec<T> {
         moved.extend(values.drain(second_start - extracted..second_end - extracted));
         return moved;
     }
+    observe(PlayerSplitPlan::Fallback { inputs: len });
     let (moved, kept) = std::mem::take(values).into_iter().partition(take);
     *values = kept;
     moved
@@ -1547,6 +1604,37 @@ mod tests {
                 "both drains must keep the original allocation"
             );
         }
+    }
+
+    #[test]
+    fn observed_player_split_counts_the_exact_plan_without_changing_order() {
+        let cases: &[(&[i32], PlayerSplitPlan)] = &[
+            (&[], PlayerSplitPlan::Empty),
+            (&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], PlayerSplitPlan::All),
+            (&[2, 3], PlayerSplitPlan::One { shifted: 6 }),
+            (&[2, 3, 6, 7, 8], PlayerSplitPlan::Two { shifted: 7 }),
+            (&[1, 3, 7], PlayerSplitPlan::Fallback { inputs: 10 }),
+        ];
+        let mut counts = PlayerSplitPlans::default();
+        for &(selected, plan) in cases {
+            let mut plain: Vec<_> = (0..10).collect();
+            let mut observed = plain.clone();
+            let take = |index: &i32| selected.contains(index);
+            let mut actual = None;
+            let moved = split_ordered_observed(&mut observed, take, |actual_plan| {
+                actual = Some(actual_plan);
+                actual_plan.record(&mut counts);
+            });
+            assert_eq!(actual, Some(plan));
+            assert_eq!(moved, split_ordered(&mut plain, take));
+            assert_eq!(observed, plain);
+        }
+        assert_eq!(
+            (counts.empty, counts.all, counts.one, counts.two, counts.fallback),
+            (1, 1, 1, 1, 1)
+        );
+        assert_eq!(counts.drain_tail_values, 13);
+        assert_eq!(counts.fallback_inputs, 10);
     }
 
     #[test]

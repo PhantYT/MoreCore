@@ -76,6 +76,11 @@ const COMMANDS: &[Command] = &[
         usage: "/say <message>",
     },
     Command {
+        names: &["seed"],
+        level: 2,
+        usage: "/seed",
+    },
+    Command {
         names: &["time"],
         level: 2,
         usage: "/time set <day|noon|night|midnight|ticks> | /time add <ticks>",
@@ -150,7 +155,7 @@ pub fn tree_for(level: u8) -> CommandTree {
     for cmd in COMMANDS.iter().filter(|c| c.level <= level) {
         for &name in cmd.names.iter().filter(|n| **n != "?") {
             match cmd.names[0] {
-                "help" | "list" | "tps" | "save-all" | "stop" => {
+                "help" | "list" | "tps" | "save-all" | "seed" | "stop" => {
                     t.literal(0, name, true);
                 }
                 "me" | "say" => {
@@ -755,6 +760,21 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
             }
         }
         "tp" => teleport_command(g, src, &args),
+        "seed" if args.is_empty() => {
+            let dimension = match src {
+                Source::Console => Dimension::Overworld,
+                Source::Player(player) => g.dimension_of(player),
+            };
+            if let Some(seed) = g.world_seed(dimension) {
+                reply(
+                    g,
+                    src,
+                    tr("commands.seed.success", vec![Text::literal(seed.to_string())]),
+                );
+            } else {
+                error(g, src, Text::literal("World seed is not available."));
+            }
+        }
         "time" if args.len() == 2 => {
             let is_add = match args[0] {
                 "set" => false,
@@ -1180,6 +1200,26 @@ mod tests {
         let opts = |level| options(level, &["morecore", "test-item"], Vec::new, |_| Vec::new());
         assert!(opts(2).is_empty());
         assert_eq!(opts(3), TEST_ITEM_NAMES);
+    }
+
+    #[test]
+    fn seed_declaration_and_root_suggestions_require_level_two() {
+        use morecore_protocol::packets::commands::NodeKind;
+
+        for level in 0..=4 {
+            let tree = tree_for(level);
+            let seed = tree.nodes[0]
+                .children
+                .iter()
+                .map(|&id| &tree.nodes[id as usize])
+                .find(|node| matches!(&node.kind, NodeKind::Literal(name) if name == "seed"));
+            assert_eq!(seed.is_some(), level >= 2);
+            if let Some(node) = seed {
+                assert!(node.executable && node.children.is_empty());
+            }
+            let candidates = options(level, &[], Vec::new, |_| panic!("no access data for roots"));
+            assert_eq!(candidates.iter().any(|name| name == "seed"), level >= 2);
+        }
     }
 
     #[test]

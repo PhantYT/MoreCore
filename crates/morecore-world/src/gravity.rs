@@ -1,5 +1,5 @@
 //! Deterministic foundation for ordinary falling blocks. This module owns only
-//! capped deadlines and read-only revalidation. It does not move blocks, start
+//! capped deadlines and read-only flight/landing plans. It does not move blocks, start
 //! entities, load terrain, or expose a live gameplay mode.
 
 use std::collections::BTreeMap;
@@ -70,6 +70,144 @@ impl GravityIntent {
             below,
             below_state,
         })
+    }
+}
+
+const FALL_ACCELERATION: f64 = 0.04;
+const FALL_DRAG: f64 = 0.98;
+// Vanilla EntityType.FALLING_BLOCK has height 0.98F.
+const FALL_HEIGHT: f64 = 0.98_f32 as f64;
+
+fn exact_full_support(state: BlockState) -> bool {
+    // Collision metadata is only a non-empty shape indication. Scope the
+    // planner to proven full cubes, not slabs, fences, or other partials.
+    matches!(
+        state.block().name,
+        "stone" | "cobblestone" | "dirt" | "grass_block" | "bedrock" | "sand" | "red_sand" | "gravel"
+    )
+}
+
+/// One ordinary block in flight; this value retains the block through every
+/// deferred step. Construction alone does not remove its source from terrain.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GravityFlight {
+    origin: BlockPos,
+    state: BlockState,
+    feet: f64,
+    velocity_y: f64,
+}
+
+/// Pure result. Committing movement/landing is a separate caller operation:
+/// revalidate reads and entity clearance under the same ownership as the write.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GravityStep {
+    /// Keep the previous flight unchanged. No discard or drop is implied.
+    Deferred,
+    Move {
+        next: GravityFlight,
+        /// Descending order, one entry per swept cell.
+        reads: Vec<(BlockPos, BlockState)>,
+    },
+    Land {
+        target: BlockPos,
+        state: BlockState,
+        /// Includes exact destination and support reads.
+        reads: Vec<(BlockPos, BlockState)>,
+    },
+}
+
+impl GravityFlight {
+    pub fn from_start(start: GravityStart) -> Option<Self> {
+        if !is_ordinary_gravity(start.source_state)
+            || start.source.y.checked_sub(1)? != start.below.y
+            || start.below.x != start.source.x
+            || start.below.z != start.source.z
+            || !start.below_state.is_valid()
+            || !start.below_state.is_air()
+        {
+            return None;
+        }
+        Some(Self {
+            origin: start.source,
+            state: start.source_state,
+            feet: f64::from(start.source.y),
+            velocity_y: 0.0,
+        })
+    }
+
+    pub fn position(self) -> [f64; 3] {
+        [
+            f64::from(self.origin.x) + 0.5,
+            self.feet,
+            f64::from(self.origin.z) + 0.5,
+        ]
+    }
+
+    pub fn velocity_y(self) -> f64 {
+        self.velocity_y
+    }
+
+    /// Plan one unobstructed vertical Java 1.21.11 step: add gravity, sweep,
+    /// then damp velocity. Loaded readers must return None for unowned cells;
+    /// clearance must account for players/entities, not just block states.
+    /// Outside supported terrain (including fluids/partial shapes), defer
+    /// rather than overwrite, discard, damage entities, or fabricate drops.
+    pub fn step(
+        self,
+        min_y: i32,
+        max_y: i32,
+        mut loaded_state: impl FnMut(BlockPos) -> Option<BlockState>,
+        mut known_entity_clear: impl FnMut(BlockPos) -> bool,
+    ) -> GravityStep {
+        let moving_y = self.velocity_y - FALL_ACCELERATION;
+        let next_feet = self.feet + moving_y;
+        let mut y = (self.feet + FALL_HEIGHT).ceil() as i64 - 1;
+        let bottom = next_feet.floor() as i64;
+        let mut reads = Vec::new();
+        // Private construction and drag bound speed to 2 blocks/tick. i64
+        // indices avoid saturating at i32 limits before the height check.
+        while y >= bottom {
+            if y < i64::from(min_y) || y > i64::from(max_y) {
+                return GravityStep::Deferred;
+            }
+            let pos = BlockPos::new(self.origin.x, y as i32, self.origin.z);
+            let Some(state) = loaded_state(pos).filter(|s| s.is_valid()) else {
+                return GravityStep::Deferred;
+            };
+            reads.push((pos, state));
+            if state.is_air() {
+                if !known_entity_clear(pos) {
+                    return GravityStep::Deferred;
+                }
+            } else {
+                let top = y as f64 + 1.0;
+                // Complete floor collision only if its top was crossed from
+                // above. Everything else is an unsupported or stale sweep.
+                if !exact_full_support(state) || top > self.feet || top <= next_feet {
+                    return GravityStep::Deferred;
+                }
+                let Some(&(target, target_state)) = reads.get(reads.len().saturating_sub(2)) else {
+                    return GravityStep::Deferred;
+                };
+                if i64::from(target.y) != y + 1 || !target_state.is_air() {
+                    return GravityStep::Deferred;
+                }
+                return GravityStep::Land {
+                    target,
+                    state: self.state,
+                    reads,
+                };
+            }
+            y -= 1;
+        }
+        GravityStep::Move {
+            next: Self {
+                feet: next_feet,
+                velocity_y: moving_y * FALL_DRAG,
+                ..self
+            },
+            reads,
+        }
     }
 }
 
@@ -180,6 +318,86 @@ mod tests {
 
     fn block(name: &str) -> BlockState {
         BlockState::parse(name).unwrap()
+    }
+
+    fn flight(y: i32) -> GravityFlight {
+        GravityFlight::from_start(GravityStart {
+            source: BlockPos::new(-3, y, 4),
+            source_state: block("red_sand"),
+            below: BlockPos::new(-3, y - 1, 4),
+            below_state: BlockState::AIR,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn flight_matches_java_acceleration_before_move_then_drag() {
+        let mut f = flight(8);
+        for (feet, speed) in [(7.96, -0.0392), (7.8808, -0.077616), (7.763184, -0.11526368)] {
+            let GravityStep::Move { next, reads } = f.step(0, 100, |_| Some(BlockState::AIR), |_| true)
+            else {
+                panic!("clear column must descend")
+            };
+            assert_eq!(next.position()[0], -2.5);
+            assert_eq!(next.position()[2], 4.5);
+            assert!((next.position()[1] - feet).abs() < 1e-12);
+            assert!((next.velocity_y() - speed).abs() < 1e-12);
+            assert!(reads.windows(2).all(|p| p[0].0.y == p[1].0.y + 1));
+            f = next;
+        }
+    }
+
+    #[test]
+    fn flight_sweeps_at_speed_without_tunneling_and_keeps_exact_landing_read_set() {
+        let f = GravityFlight {
+            feet: 8.3,
+            velocity_y: -1.5,
+            ..flight(10)
+        };
+        let terrain = |p: BlockPos| Some(if p.y == 7 { block("stone") } else { BlockState::AIR });
+        let GravityStep::Land { target, state, reads } = f.step(0, 100, terrain, |_| true) else {
+            panic!("solid floor must stop even a multi-cell step")
+        };
+        assert_eq!(target, BlockPos::new(-3, 8, 4));
+        assert_eq!(state, block("red_sand"));
+        assert_eq!(reads.iter().map(|(p, _)| p.y).collect::<Vec<_>>(), vec![9, 8, 7]);
+        assert_eq!(reads[1].1, BlockState::AIR);
+        assert_eq!(reads[2].1, block("stone"));
+        assert_eq!(f.step(0, 100, terrain, |p| p.y != 8), GravityStep::Deferred);
+        assert_eq!(f.step(0, 100, terrain, |p| p.y != 9), GravityStep::Deferred);
+    }
+
+    #[test]
+    fn flight_defers_unknown_nonair_or_out_of_bounds_without_losing_state() {
+        let f = GravityFlight {
+            feet: 8.3,
+            velocity_y: -1.5,
+            ..flight(10)
+        };
+        let available = |p: BlockPos| (p.y != 7).then_some(BlockState::AIR);
+        assert_eq!(f.step(0, 100, available, |_| true), GravityStep::Deferred);
+        for ambiguous in ["water", "stone_slab", "oak_fence", "short_grass", "torch"] {
+            let terrain = |p: BlockPos| {
+                Some(if p.y == 7 {
+                    block(ambiguous)
+                } else {
+                    BlockState::AIR
+                })
+            };
+            assert_eq!(
+                f.step(0, 100, terrain, |_| true),
+                GravityStep::Deferred,
+                "{ambiguous}"
+            );
+        }
+        assert_eq!(
+            f.step(7, 100, |_| Some(BlockState::AIR), |_| true),
+            GravityStep::Deferred
+        );
+        assert!(matches!(
+            f.step(0, 100, |_| Some(BlockState::AIR), |_| true),
+            GravityStep::Move { .. }
+        ));
     }
 
     #[test]

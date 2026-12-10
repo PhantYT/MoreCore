@@ -342,6 +342,14 @@ impl PersistentLevel {
         &self.root
     }
 
+    /// The signed seed of this world's persisted generation settings, never a config fallback.
+    pub fn seed(&self) -> Option<i64> {
+        match self.level.data().get_compound("WorldGenSettings")?.get("seed")? {
+            Tag::Long(seed) => Some(*seed),
+            _ => None,
+        }
+    }
+
     pub fn metadata(&self) -> WorldMetadata {
         self.metadata
     }
@@ -1864,6 +1872,7 @@ mod tests {
             let managed = PersistentLevel::open_pregen_in_dimension(&out, dim).unwrap();
             assert_eq!(managed.level.spawn().unwrap().dimension.as_str(), dim.key());
             assert_eq!(managed.metadata().spawn, BlockPos::new(3, 70, 3));
+            assert_eq!(managed.seed(), Some(-42));
             assert!(
                 dimension_terrain_root(managed.world_root(), dim)
                     .join("region/r.0.0.mca")

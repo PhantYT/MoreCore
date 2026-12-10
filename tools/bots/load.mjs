@@ -53,6 +53,9 @@ const resolverTimingFields = [
   'ownership_split_indexes_us', 'ownership_split_viewers_us', 'ownership_split_item_viewers_us',
   'ownership_split_moved_chunks', 'ownership_split_moved_players', 'ownership_split_kept_players',
   'ownership_split_viewer_removals',
+  'ownership_split_plan_empty', 'ownership_split_plan_all', 'ownership_split_plan_one',
+  'ownership_split_plan_two', 'ownership_split_plan_fallback',
+  'ownership_split_drain_tail_values', 'ownership_split_fallback_inputs',
   'ownership_index_us'
 ]
 const sleepUntil = async (test, timeout) => {

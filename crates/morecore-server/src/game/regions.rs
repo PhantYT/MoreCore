@@ -191,6 +191,19 @@ pub struct SplitPayloadTiming {
     pub moved_players: usize,
     pub kept_players: usize,
     pub viewer_removals: usize,
+    pub(super) player_plans: PlayerSplitPlans,
+}
+
+/// Exact plan counts and algorithmic work (entries, not bytes or new clock samples).
+#[derive(Default)]
+pub(super) struct PlayerSplitPlans {
+    pub empty: usize,
+    pub all: usize,
+    pub one: usize,
+    pub two: usize,
+    pub fallback: usize,
+    pub drain_tail_values: usize,
+    pub fallback_inputs: usize,
 }
 
 /// Nested resolver subtotals for the opt-in slow-tick report. None by default.

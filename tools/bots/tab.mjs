@@ -15,6 +15,27 @@ const clients = []
 let server, port, failure
 const logs = []
 let tx = 400
+const volatile = process.env.MC_TAB_VOLATILE === '1'
+
+async function expectCommand (state, line, pattern) {
+  const match = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      state.client.off('packet', onPacket)
+      reject(new Error(`${state.version} ${state.username}: no reply for ${line}`))
+    }, 3500)
+    function onPacket (data, meta) {
+      if (!['chat', 'system_chat'].includes(meta.name)) return
+      const body = JSON.stringify(data)
+      if (!pattern.test(body)) return
+      clearTimeout(timer)
+      state.client.off('packet', onPacket)
+      resolve(body)
+    }
+    state.client.on('packet', onPacket)
+  })
+  state.client.chat(line)
+  return match
+}
 
 function op (name) {
   const b = createHash('md5').update(`OfflinePlayer:${name}`).digest()
@@ -51,7 +72,8 @@ async function complete (state, text, start, length, matches) {
 
 try {
   await writeFile(join(dir, 'eula.txt'), 'eula=true\n')
-  await writeFile(join(dir, 'server.properties'), 'online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nview-distance=2\n')
+  await writeFile(join(dir, 'server.properties'), 'online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nview-distance=2\nlevel-seed=777\n')
+  await writeFile(join(dir, 'morecore.toml'), `[world]\npersistent = ${!volatile}\n`)
   await writeFile(join(dir, 'ops.json'), JSON.stringify(versions.map((_, i) => op(`Admin${i}`))))
   await writeFile(join(dir, 'whitelist.json'), JSON.stringify([{ name: 'AllowedOffline', uuid: op('AllowedOffline').uuid }]))
   await writeFile(join(dir, 'banned-players.json'), JSON.stringify([
@@ -79,9 +101,20 @@ try {
     clients.push(admin, guest)
   }
   await until(() => clients.every(c => c.tree && c.centerChunkReady), 'Clients did not receive tree and spawn chunks')
+  server.stdin.write('seed\n')
+  await until(() => logs.some(line => line.includes(volatile ? 'World seed is not available.' : 'commands.seed.success 0')), 'Console did not report the Overworld seed state')
   for (const [i, version] of versions.entries()) {
     const [admin, guest] = clients.slice(i * 2, i * 2 + 2)
     assert.match(JSON.stringify(admin.tree), /minecraft:ask_server/, `${version}: missing server suggestion flag`)
+    assert.match(JSON.stringify(admin.tree), /"seed"/)
+    assert.doesNotMatch(JSON.stringify(guest.tree), /"seed"/)
+    await complete(guest, '/seed', 1, 4, [])
+    await complete(admin, '/seed', 1, 4, ['seed'])
+    await complete(admin, '/seed ', 6, 0, [])
+    assert.doesNotMatch(await expectCommand(guest, '/seed', /command.unknown.command/), /commands.seed.success/)
+    const seedReply = await expectCommand(admin, '/seed', volatile ? /World seed is not available/ : /commands.seed.success/)
+    if (!volatile) assert.match(seedReply.replaceAll('\\', ''), /"0"/)
+    assert.doesNotMatch(seedReply, /777/, 'Unused level-seed property is not a generator seed')
     await complete(guest, '/ban', 1, 3, [])
     await complete(guest, '/ban A', 5, 1, [])
     for (const c of [admin, guest]) {
