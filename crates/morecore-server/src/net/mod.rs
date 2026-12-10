@@ -1,6 +1,7 @@
 //! Network layer on Tokio (`net-*` threads): accepting connections, status, login, the 1.21
 //! configuration state, and the play-state reader and writer tasks of every player.
 
+pub mod access;
 pub mod configuration;
 pub mod conn;
 pub mod login;
@@ -40,6 +41,8 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Everything connection tasks share.
 pub struct NetShared {
+    access: access::AccessLists,
+    operators: ArcSwap<rustc_hash::FxHashSet<u128>>,
     pub config: Arc<ServerConfig>,
     /// RSA key for online mode without a proxy.
     pub key: Option<ServerKey>,
@@ -58,6 +61,8 @@ impl NetShared {
         config: Arc<ServerConfig>,
         game: crossbeam_channel::Sender<GameEvent>,
         status_static: StatusStatic,
+        access: access::AccessLists,
+        operator_ids: impl Iterator<Item = u128>,
     ) -> Result<Self, String> {
         let direct_online = config.online_mode && config.proxy == ProxyMode::None;
         let key = if direct_online {
@@ -71,6 +76,8 @@ impl NetShared {
             None
         };
         Ok(Self {
+            access,
+            operators: ArcSwap::from_pointee(operator_ids.collect()),
             config,
             key,
             sessions,
@@ -81,6 +88,10 @@ impl NetShared {
             next_player: AtomicU64::new(1),
             throttle: Mutex::new(HashMap::new()),
         })
+    }
+
+    pub(crate) fn update_operator_ids(&self, ids: impl Iterator<Item = u128>) {
+        self.operators.store(Arc::new(ids.collect()));
     }
 
     /// Whether `ip` logged in too recently (connection throttle). Like CraftBukkit, connections from

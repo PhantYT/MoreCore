@@ -74,10 +74,14 @@ fn run(dir: &Path, config: Arc<ServerConfig>, started: Instant) -> Result<(), St
         hide_online_players: config.hide_online_players,
         favicon: load_favicon(dir),
     };
+    let ops = Ops::load(dir, config.op_permission_level);
+    let access = morecore_server::net::access::AccessLists::load(dir)?;
     let shared = Arc::new(NetShared::new(
         Arc::clone(&config),
         events_tx.clone(),
         status_static,
+        access,
+        ops.ids(),
     )?);
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
@@ -90,7 +94,6 @@ fn run(dir: &Path, config: Arc<ServerConfig>, started: Instant) -> Result<(), St
     runtime.spawn(stop_on_signal(events_tx.clone()));
     spawn_console(events_tx);
 
-    let ops = Ops::load(dir, config.op_permission_level);
     let game = Game::new(Arc::clone(&config), shared, events_rx, shutdown_tx, ops);
     tracing::info!(
         "Done ({:.3}s)! For help, type \"help\"",

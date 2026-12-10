@@ -13,6 +13,7 @@ const [mode, jarArg] = process.argv.slice(2)
 const transportProxy = ['haproxy-v1', 'haproxy-v2'].includes(mode)
 if (!transportProxy && !['modern', 'legacy', 'bungeeguard', 'bungeecord'].includes(mode) || !jarArg) throw new Error('Provide a proxy mode and an official local JAR or executable')
 const jar = resolve(jarArg)
+const testBan = process.env.MC_PROXY_TEST_BAN === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-proxy-'))
 const clients = []
 const processes = []
@@ -57,6 +58,11 @@ try {
   const backendMode = transportProxy ? 'none' : mode === 'modern' ? 'velocity' : 'bungeecord'
   await writeFile(join(backDir, 'morecore.toml'), `${transportProxy ? '[network]\nproxy-protocol = true\nproxy-protocol-trusted-ips = ["127.0.0.1"]\n' : ''}[proxy]\nmode = "${backendMode}"\n${mode === 'bungeeguard' ? `bungeeguard-tokens = ["${secret}"]\n` : ''}`)
   await writeFile(join(backDir, 'forwarding.secret'), secret + '\n', { mode: 0o600 })
+  if (testBan) {
+    await writeFile(join(backDir, 'banned-ips.json'), JSON.stringify([
+      { ip: '127.0.0.2', expires: 'forever', reason: 'forwarded IP fixture' }
+    ]))
+  }
   const backend = launch(bin, [], backDir)
   await wait(() => backend.log.includes('Done'), 10_000)
   const backendPort = Number(backend.log.match(/server on 127\.0\.0\.1:(\d+)/)?.[1])
@@ -127,6 +133,18 @@ listeners:
   }
   for (const [i, version] of versions.entries()) {
     const username = `ProxyTest${i}`
+    if (testBan) {
+      const banned = openClient(proxyPort, version, `ProxyBan${i}`, '127.0.0.2')
+      const allowed = openClient(proxyPort, version, username, '127.0.0.1')
+      clients.push(banned, allowed)
+      await wait(() => banned.ended && (allowed.chunks > 0 || allowed.ended), 20_000)
+      if (banned.chunks || !banned.error?.includes('forwarded IP fixture') || allowed.ended ||
+          !backend.log.includes(`${username} [${uuidOf(username)}] logged in from 127.0.0.1 with ${version}`)) {
+        throw new Error(`${version} did not distinguish the banned forwarded IP from the proxy: ${banned.error}`)
+      }
+      console.log(`PASS ${mode} ${version}: forwarded IP ban stopped only the banned address`)
+      continue
+    }
     const client = openClient(proxyPort, version, username, '127.0.0.2')
     clients.push(client)
     await wait(() => client.chunks > 0 || client.ended, 20_000)

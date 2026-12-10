@@ -18,6 +18,7 @@
 | Velocity modern forwarding, совместимые legacy/BungeeGuard и BungeeCord | есть | на локальном стенде проверены вход, UUID, исходный IP и чанки; профили Mojang со скинами не проверялись | `tools/bots/proxy.mjs`, unit `auth/` |
 | Транспортный PROXY v1/v2 | есть | включается отдельно, только для доверенных TCP-адресов | `tools/bots/proxy.mjs`, HAProxy |
 | Keep-alive, таймаут 30 с | есть | | боты (`MC_STAY` > 30) |
+| Белый список, баны игроков и IP при входе | частично | ванильные JSON загружаются при запуске; команды правки и `enforce-whitelist` пока отсутствуют | `tools/bots/access.mjs` |
 | Таймаут бездействия (`player-idle-timeout`) | частично | активность по реализованным игровым пакетам; ещё нет кликов контейнеров и взаимодействия с сущностями | `tools/bots/idle.mjs` |
 
 ## Мир и игроки

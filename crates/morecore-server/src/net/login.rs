@@ -66,6 +66,11 @@ pub async fn login(
 ) -> Result<LoggedIn, Rejected> {
     let config = &shared.config;
     // BungeeCord data arrives in the handshake, before Login Start.
+    if config.proxy == ProxyMode::None {
+        if let Some(reason) = shared.access.ip_denial(conn.addr.ip()) {
+            return Err(Rejected::new(reason));
+        }
+    }
     let bungee = match &config.proxy {
         ProxyMode::BungeeCord { tokens } => {
             let mut forwarded = bungee::parse(&handshake.address).map_err(|e| {
@@ -111,6 +116,14 @@ pub async fn login(
         ProxyMode::None if config.online_mode => online_login(conn, v, &start.name, shared).await?,
         ProxyMode::None => (GameProfile::offline(&start.name), conn.addr.ip()),
     };
+
+    let is_op = config.whitelist_enabled && shared.operators.load().contains(&profile.uuid);
+    if let Some(reason) = shared
+        .access
+        .player_denial(profile.uuid, address, config.whitelist_enabled, is_op)
+    {
+        return Err(Rejected::new(reason));
+    }
 
     let online = shared.status.load().online;
     if config.max_players > 0 && online >= config.max_players {

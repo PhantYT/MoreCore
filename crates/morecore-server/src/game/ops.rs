@@ -41,6 +41,13 @@ impl Ops {
         }
     }
 
+    pub fn ids(&self) -> impl Iterator<Item = u128> + '_ {
+        self.entries
+            .iter()
+            .filter(|e| e.level > 0)
+            .filter_map(|e| parse_uuid(&e.uuid))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

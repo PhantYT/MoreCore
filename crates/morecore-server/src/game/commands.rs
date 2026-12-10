@@ -364,6 +364,7 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
             let level = (cmd.names[0] == "op").then_some(g.ops.default_level);
             let (uuid, name) = (g.player(t).profile.uuid, g.player(t).profile.name.clone());
             g.ops.set(uuid, &name, level);
+            g.net.update_operator_ids(g.ops.ids());
             let p = g.player_mut(t);
             p.op_level = level.unwrap_or(0);
             p.conn.send(&join::op_level_event(p.entity_id, p.op_level));
