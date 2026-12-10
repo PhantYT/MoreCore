@@ -36,12 +36,12 @@ use std::time::{Duration, Instant};
 use morecore_protocol::frame::FrameEncoder;
 use morecore_protocol::packets::ClientInformation;
 use morecore_protocol::packets::play::{
-    PlayDisconnect, PlayPacket, PlayerInfoEntry, PlayerInfoRemove, PlayerInfoUpdate, SystemChat, UpdateTime,
-    player_info,
+    PlayDisconnect, PlayPacket, PlayerInfoEntry, PlayerInfoRemove, PlayerInfoUpdate, RemoveEntities,
+    SystemChat, UpdateTime, player_info,
 };
 use morecore_protocol::packets::{Clientbound, encode};
 use morecore_text::{NamedColor, Text};
-use morecore_types::ProtocolVersion;
+use morecore_types::{Dimension, ProtocolVersion};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use tokio::sync::watch;
@@ -174,23 +174,50 @@ struct OnlineRecord {
     checkpoint_at: u64,
 }
 
+struct WorldRuntime {
+    info: WorldInfo,
+    regions: Regionizer<Region>,
+    lighting: LightEngine,
+}
+
+impl WorldRuntime {
+    fn new(info: WorldInfo, single: bool) -> Result<Self, String> {
+        Ok(Self {
+            info,
+            regions: Regionizer::new(single),
+            lighting: LightEngine::new().map_err(|error| format!("cannot start light workers: {error}"))?,
+        })
+    }
+
+    fn add_player(&mut self, player: Player) -> RegionId {
+        let section = SectionPos::of(player.chunk());
+        let id = self
+            .regions
+            .owner_of(section)
+            .unwrap_or_else(|| self.regions.create());
+        self.regions
+            .get_mut(id)
+            .expect("player region exists")
+            .add_player(player);
+        id
+    }
+}
+
 pub struct Game {
     pub config: Arc<ServerConfig>,
     net: Arc<NetShared>,
     events: crossbeam_channel::Receiver<GameEvent>,
     shutdown: watch::Sender<bool>,
     pub encoder: FrameEncoder,
-    pub world: WorldInfo,
+    worlds: [Option<WorldRuntime>; 3],
     // Fields are dropped in declaration order: close player IO before releasing the world lock.
     player_io: Option<PlayerIo>,
     storage: Option<(PersistentChunks, LevelIo)>,
     storage_error: Option<std::io::Error>,
     player_records: FxHashMap<PlayerId, OnlineRecord>,
     autosave: autosave::Autosave,
-    lighting: LightEngine,
-    regions: Regionizer<Region>,
     pool: Option<rayon::ThreadPool>,
-    index: FxHashMap<PlayerId, RegionId>,
+    index: FxHashMap<PlayerId, (Dimension, RegionId)>,
     pub tick: u64,
     next_entity_id: i32,
     pub ops: Ops,
@@ -260,20 +287,27 @@ impl Game {
             }
         };
         let single = config.single_region;
+        let mut worlds = [None, None, None];
+        let initial = config.dimension;
+        worlds[initial as usize] = Some(WorldRuntime::new(world, single)?);
+        if config.multiworld {
+            for dim in Dimension::ALL.into_iter().filter(|dim| *dim != initial) {
+                let info = WorldInfo::flat(dim, config.flat_for(dim));
+                worlds[dim as usize] = Some(WorldRuntime::new(info, single)?);
+            }
+        }
         Ok(Self {
             encoder: crate::net::play_encoder(&config),
             config,
             net,
             events,
             shutdown,
-            world,
+            worlds,
             storage,
             storage_error: None,
             player_io,
             player_records: FxHashMap::default(),
             autosave: autosave::Autosave::default(),
-            lighting: LightEngine::new().map_err(|error| format!("cannot start light workers: {error}"))?,
-            regions: Regionizer::new(single),
             pool,
             index: FxHashMap::default(),
             tick: 0,
@@ -315,28 +349,62 @@ impl Game {
             }
         }
         if let Some((chunks, level)) = self.storage.take() {
-            chunks.finish(&mut self.regions, &self.world, self.tick)?;
-            level.finish(self.level_metadata())?;
+            let snapshot = self.level_metadata();
+            let world = self.worlds[self.config.dimension as usize]
+                .as_mut()
+                .expect("initial world");
+            chunks.finish(&mut world.regions, &world.info, self.tick)?;
+            level.finish(snapshot)?;
         }
         self.storage_error.map_or(Ok(()), Err)
     }
 
     pub fn players(&self) -> impl Iterator<Item = &Player> {
-        self.regions
+        self.worlds
             .iter()
+            .flatten()
+            .flat_map(|w| w.regions.iter())
             .flat_map(|(_, r)| r.players.iter())
             .filter(|p| !p.removed)
     }
 
+    pub fn dimension_of(&self, id: PlayerId) -> Dimension {
+        self.index[&id].0
+    }
+
+    pub fn world_for(&self, dimension: Dimension) -> &WorldInfo {
+        &self.worlds[dimension as usize]
+            .as_ref()
+            .expect("enabled world")
+            .info
+    }
+
+    pub(super) fn world_names(&self) -> Vec<&'static str> {
+        self.worlds
+            .iter()
+            .flatten()
+            .map(|world| world.info.name)
+            .collect()
+    }
+
     pub fn player(&self, id: PlayerId) -> &Player {
-        let r = self.regions.get(self.index[&id]).expect("indexed region exists");
+        let (dim, region) = self.index[&id];
+        let r = self.worlds[dim as usize]
+            .as_ref()
+            .expect("indexed world")
+            .regions
+            .get(region)
+            .expect("indexed region exists");
         &r.players[r.player_index(id).expect("indexed player exists")]
     }
 
     pub fn player_mut(&mut self, id: PlayerId) -> &mut Player {
-        let r = self
+        let (dim, region) = self.index[&id];
+        let r = self.worlds[dim as usize]
+            .as_mut()
+            .expect("indexed world")
             .regions
-            .get_mut(self.index[&id])
+            .get_mut(region)
             .expect("indexed region exists");
         let i = r.player_index(id).expect("indexed player exists");
         &mut r.players[i]
@@ -349,34 +417,70 @@ impl Game {
     }
 
     pub fn chunk_stats(&self) -> (usize, usize) {
-        self.regions
+        self.worlds
             .iter()
+            .flatten()
+            .flat_map(|w| w.regions.iter())
             .map(|(_, r)| r.chunk_stats())
             .fold((0, 0), |(n, m), (x, y)| (n + x, m + y))
     }
 
     pub fn region_stats(&self) -> (usize, usize, f64) {
+        let count = self.worlds.iter().flatten().map(|w| w.regions.len()).sum();
         let longest = self
-            .regions
+            .worlds
             .iter()
-            .map(|(_, r)| r.last_tick)
+            .flatten()
+            .flat_map(|w| w.regions.iter())
+            .map(|(_, region)| region.last_tick)
             .max()
             .unwrap_or_default();
         (
-            self.regions.len(),
+            count,
             self.pool.as_ref().map_or(1, |p| p.current_num_threads()),
             longest.as_secs_f64() * 1000.0,
         )
     }
 
-    /// Rebuild mappings only for regions changed by this boundary. Joins and disconnects
-    /// update their own entry; every moved player now appears in one changed region.
+    /// Rebuild mappings only for regions changed by this boundary. Region IDs are world-local.
     fn resolve_regions(&mut self) {
-        for id in self.regions.resolve(self.tick) {
-            if let Some(region) = self.regions.get(id) {
-                for p in &region.players {
-                    self.index.insert(p.id, id);
+        for world in self.worlds.iter_mut().flatten() {
+            for id in world.regions.resolve(self.tick) {
+                if let Some(region) = world.regions.get(id) {
+                    for p in &region.players {
+                        self.index.insert(p.id, (world.info.dimension, id));
+                    }
                 }
+            }
+        }
+    }
+
+    pub(super) fn set_time(&mut self, dimension: Dimension, is_add: bool, value: i64) -> i64 {
+        let world = self.worlds[dimension as usize].as_mut().expect("enabled world");
+        world.info.day_time = if is_add {
+            world.info.day_time.saturating_add(value)
+        } else {
+            value
+        };
+        Self::send_time(world, self.encoder);
+        world.info.day_time
+    }
+
+    fn send_time(world: &mut WorldRuntime, encoder: FrameEncoder) {
+        let packet = UpdateTime {
+            world_age: world.info.age,
+            time_of_day: world.info.day_time,
+            ticking: true,
+        };
+        let mut frames = Frames::new(&packet, encoder);
+        for p in world
+            .regions
+            .iter_mut()
+            .flat_map(|(_, r)| r.players.iter_mut())
+            .filter(|p| !p.removed)
+        {
+            if let Some(frame) = frames.get(p.version) {
+                p.conn.send_frame(frame);
             }
         }
     }
@@ -385,7 +489,10 @@ impl Game {
         let Some((chunks, _)) = &mut self.storage else {
             return Err("Pregen requires world.persistent = true.".to_owned());
         };
-        chunks.pregen.start(self.world.spawn.chunk(), radius)
+        let initial = self.worlds[self.config.dimension as usize]
+            .as_ref()
+            .expect("initial world");
+        chunks.pregen.start(initial.info.spawn.chunk(), radius)
     }
 
     pub(super) fn pregen_status(&self) -> String {
@@ -447,19 +554,20 @@ impl Game {
             }
         }
 
-        self.world.age = self.world.age.saturating_add(1);
-        self.world.day_time = self.world.day_time.saturating_add(1);
-        if self.tick % 20 == 0 {
-            self.broadcast(&UpdateTime {
-                world_age: self.world.age,
-                time_of_day: self.world.day_time,
-                ticking: true,
-            });
+        for world in self.worlds.iter_mut().flatten() {
+            world.info.age = world.info.age.saturating_add(1);
+            world.info.day_time = world.info.day_time.saturating_add(1);
+            if self.tick % 20 == 0 && world.regions.len() > 0 {
+                Self::send_time(world, self.encoder);
+            }
         }
         self.resolve_regions();
         if let Some((chunks, _)) = &mut self.storage {
+            let world = self.worlds[self.config.dimension as usize]
+                .as_mut()
+                .expect("initial world");
             if let Err(error) =
-                chunks.before_tick(&mut self.regions, &self.world, self.config.flat.biome, self.tick)
+                chunks.before_tick(&mut world.regions, &world.info, self.config.flat.biome, self.tick)
             {
                 tracing::error!(%error, "world storage failed; stopping without replacing unreadable terrain");
                 self.storage_error = Some(error);
@@ -467,32 +575,53 @@ impl Game {
                 return;
             }
         }
-        {
+        let (config, tick, encoder, has_ops) = (&self.config, self.tick, self.encoder, !self.ops.is_empty());
+        let tick_world = |world: &mut WorldRuntime, parallel| {
             let ctx = Shared {
-                config: &self.config,
-                world: &self.world,
-                tick: self.tick,
-                encoder: self.encoder,
-                has_ops: !self.ops.is_empty(),
+                config,
+                world: &world.info,
+                tick,
+                encoder,
+                has_ops,
             };
-            // The common case (one connected area) does not pay worker-dispatch overhead.
-            if let Some(pool) = self
-                .pool
-                .as_ref()
-                .filter(|_| self.regions.iter().nth(1).is_some())
-            {
-                let regions = self.regions.slots_mut();
-                pool.install(|| regions.par_iter_mut().flatten().for_each(|r| r.tick(&ctx)));
+            if parallel && world.regions.len() > 1 {
+                world
+                    .regions
+                    .slots_mut()
+                    .par_iter_mut()
+                    .flatten()
+                    .for_each(|r| r.tick(&ctx));
             } else {
-                for (_, r) in self.regions.iter_mut() {
+                for (_, r) in world.regions.iter_mut() {
                     r.tick(&ctx);
                 }
+            }
+        };
+        // One active region still bypasses Rayon. Multiple worlds share, not multiply, the tick pool.
+        let active_regions: usize = self
+            .worlds
+            .iter()
+            .flatten()
+            .map(|world| world.regions.len())
+            .sum();
+        if let Some(pool) = self.pool.as_ref().filter(|_| active_regions > 1) {
+            pool.install(|| {
+                self.worlds
+                    .par_iter_mut()
+                    .flatten()
+                    .for_each(|w| tick_world(w, true))
+            });
+        } else {
+            for world in self.worlds.iter_mut().flatten() {
+                tick_world(world, false);
             }
         }
 
         let mut tasks: VecDeque<_> = self
-            .regions
+            .worlds
             .iter_mut()
+            .flatten()
+            .flat_map(|w| w.regions.iter_mut())
             .flat_map(|(_, r)| r.tasks.drain(..))
             .collect();
         while let Some(task) = tasks.pop_front() {
@@ -502,7 +631,9 @@ impl Game {
             }
         }
         self.resolve_regions();
-        self.lighting.step(&mut self.regions, self.encoder);
+        for world in self.worlds.iter_mut().flatten() {
+            world.lighting.step(&mut world.regions, self.encoder);
+        }
 
         if let Err(error) = self.checkpoint() {
             tracing::error!(%error, "world autosave failed; stopping safely");
@@ -517,7 +648,12 @@ impl Game {
         if self.status_dirty {
             self.publish_status();
         }
-        for (_, region) in self.regions.iter_mut() {
+        for (_, region) in self
+            .worlds
+            .iter_mut()
+            .flatten()
+            .flat_map(|w| w.regions.iter_mut())
+        {
             for p in &mut region.players {
                 p.conn.flush();
             }
@@ -525,10 +661,11 @@ impl Game {
     }
 
     fn level_metadata(&self) -> WorldMetadata {
+        let world = self.world_for(self.config.dimension);
         WorldMetadata {
-            age: self.world.age,
-            day_time: self.world.day_time,
-            spawn: self.world.spawn,
+            age: world.age,
+            day_time: world.day_time,
+            spawn: world.spawn,
             game_mode: self.config.game_mode,
         }
     }
@@ -559,7 +696,7 @@ impl Game {
             let Some(player) = self
                 .index
                 .get(&id)
-                .and_then(|region| self.regions.get(*region))
+                .and_then(|(dim, region)| self.worlds[*dim as usize].as_ref()?.regions.get(*region))
                 .and_then(|region| region.player_index(id).map(|i| &region.players[i]))
             else {
                 continue;
@@ -568,7 +705,7 @@ impl Game {
             if io.can_checkpoint(uuid) {
                 if let Some(snapshot) = record
                     .data
-                    .checkpoint(player, self.world.name)
+                    .checkpoint(player, self.config.dimension.key())
                     .map_err(std::io::Error::other)?
                 {
                     io.queue_save(snapshot);
@@ -620,17 +757,16 @@ impl Game {
                         commands::run(self, commands::Source::Player(id), &command)
                     }
                     p => {
+                        let (dim, region) = self.index[&id];
+                        let world = self.worlds[dim as usize].as_mut().expect("indexed world");
                         let ctx = Shared {
                             config: &self.config,
-                            world: &self.world,
+                            world: &world.info,
                             tick: self.tick,
                             encoder: self.encoder,
                             has_ops: !self.ops.is_empty(),
                         };
-                        let region = self
-                            .regions
-                            .get_mut(self.index[&id])
-                            .expect("indexed region exists");
+                        let region = world.regions.get_mut(region).expect("indexed region exists");
                         let i = region.player_index(id).expect("indexed player exists");
                         region.handle_packet(&ctx, i, p);
                         // Preserve per-player packet order, including globally observable effects.
@@ -715,7 +851,8 @@ impl Game {
         }
         let entity_id = self.next_entity_id;
         self.next_entity_id = self.next_entity_id.wrapping_add(1).max(1);
-        let spawn = self.world.spawn;
+        let initial = self.config.dimension;
+        let spawn = self.world_for(initial).spawn;
         let pos = [
             f64::from(spawn.x) + 0.5,
             f64::from(spawn.y),
@@ -740,6 +877,7 @@ impl Game {
             sneaking: false,
             sprinting: false,
             awaiting_teleport: None,
+            dimension_switch_pending: false,
             next_teleport_id: 0,
             view: ChunkView::new(morecore_types::ChunkPos::from_block_coords(pos[0], pos[2]), 2),
             viewers: Default::default(),
@@ -758,8 +896,8 @@ impl Game {
         };
         if self.player_io.is_some() {
             let record = match saved {
-                Some(saved) => PersistentPlayer::from_loaded(*saved, player.profile.uuid, self.world.name),
-                None => PersistentPlayer::from_live(&player, self.world.name),
+                Some(saved) => PersistentPlayer::from_loaded(*saved, player.profile.uuid, initial.key()),
+                None => PersistentPlayer::from_live(&player, initial.key()),
             };
             let restored = record.and_then(|record| {
                 record.restore(&mut player)?;
@@ -816,16 +954,12 @@ impl Game {
         });
 
         let name = player.profile.name.clone();
-        let section = SectionPos::of(player.chunk());
-        let id = self
-            .regions
-            .owner_of(section)
-            .unwrap_or_else(|| self.regions.create());
-        self.index.insert(player.id, id);
-        self.regions
-            .get_mut(id)
-            .expect("join region exists")
+        let player_id = player.id;
+        let id = self.worlds[initial as usize]
+            .as_mut()
+            .expect("initial world")
             .add_player(player);
+        self.index.insert(player_id, (initial, id));
         let msg = Text::translatable("multiplayer.player.joined", vec![Text::literal(name.clone())])
             .color(NamedColor::Yellow);
         self.broadcast(&SystemChat {
@@ -839,20 +973,21 @@ impl Game {
 
     /// Removes a player; with `kick` the client gets that message first.
     pub fn remove_player(&mut self, id: PlayerId, reason: &str, kick: Option<Text>) {
-        let Some(region) = self.index.remove(&id) else {
+        let Some((dim, region)) = self.index.remove(&id) else {
             if let Some(io) = &mut self.player_io {
                 io.cancel_join(id);
             }
             return;
         };
+        let world = self.worlds[dim as usize].as_mut().expect("indexed world");
         let ctx = Shared {
             config: &self.config,
-            world: &self.world,
+            world: &world.info,
             tick: self.tick,
             encoder: self.encoder,
             has_ops: !self.ops.is_empty(),
         };
-        let Some(mut p) = self
+        let Some(mut p) = world
             .regions
             .get_mut(region)
             .and_then(|r| r.remove_player(&ctx, id))
@@ -861,7 +996,7 @@ impl Game {
         };
         if let Some(record) = self.player_records.remove(&id) {
             self.autosave.cancel(record.checkpoint_at, id);
-            match record.data.into_snapshot(&p, self.world.name) {
+            match record.data.into_snapshot(&p, dim.key()) {
                 Ok(data) => self
                     .player_io
                     .as_mut()
@@ -905,8 +1040,10 @@ impl Game {
     pub fn broadcast<P: Clientbound>(&mut self, packet: &P) {
         let mut frames = Frames::new(packet, self.encoder);
         for p in self
-            .regions
+            .worlds
             .iter_mut()
+            .flatten()
+            .flat_map(|w| w.regions.iter_mut())
             .flat_map(|(_, r)| r.players.iter_mut())
             .filter(|p| !p.removed)
         {
@@ -949,20 +1086,128 @@ impl Game {
     }
 
     pub fn teleport(&mut self, id: PlayerId, pos: [f64; 3], yaw: f32, pitch: f32) {
+        let (dim, rid) = self.index[&id];
+        let world = self.worlds[dim as usize].as_mut().expect("indexed world");
         let ctx = Shared {
             config: &self.config,
-            world: &self.world,
+            world: &world.info,
             tick: self.tick,
             encoder: self.encoder,
             has_ops: !self.ops.is_empty(),
         };
-        let region = self
-            .regions
-            .get_mut(self.index[&id])
-            .expect("indexed region exists");
+        let region = world.regions.get_mut(rid).expect("indexed region exists");
         let i = region.player_index(id).expect("indexed player exists");
         region.teleport(&ctx, i, pos, yaw, pitch);
         self.resolve_regions();
+    }
+
+    pub(super) fn change_dimension(&mut self, id: PlayerId, dimension: Dimension) -> Result<String, String> {
+        let target = self.worlds[dimension as usize].as_ref().ok_or_else(|| {
+            "This dimension is disabled. Start a temporary server with world.multiworld = true.".to_owned()
+        })?;
+        let source = self.dimension_of(id);
+        if source == dimension {
+            return Ok(format!(
+                "{} is already in {}.",
+                self.player(id).name(),
+                dimension.key()
+            ));
+        }
+        let spawn = target.info.spawn;
+        let pos = [
+            f64::from(spawn.x) + 0.5,
+            f64::from(spawn.y),
+            f64::from(spawn.z) + 0.5,
+        ];
+        self.teleport_in_dimension(id, dimension, pos, 0.0, 0.0)?;
+        Ok(format!(
+            "Moved {} to {}.",
+            self.player(id).name(),
+            dimension.key()
+        ))
+    }
+
+    pub(super) fn teleport_in_dimension(
+        &mut self,
+        id: PlayerId,
+        dimension: Dimension,
+        pos: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+    ) -> Result<(), String> {
+        let (source, region) = self.index[&id];
+        if source == dimension {
+            self.teleport(id, pos, yaw, pitch);
+            return Ok(());
+        }
+        if self.storage.is_some() || !self.config.multiworld || self.worlds[dimension as usize].is_none() {
+            return Err(
+                "This dimension is disabled. Start a temporary server with world.multiworld = true."
+                    .to_owned(),
+            );
+        }
+        if self.player(id).dimension_switch_pending {
+            return Err("The previous dimension change is not confirmed yet.".to_owned());
+        }
+        let previous = self.worlds[source as usize].as_mut().expect("indexed world");
+        let ctx = Shared {
+            config: &self.config,
+            world: &previous.info,
+            tick: self.tick,
+            encoder: self.encoder,
+            has_ops: !self.ops.is_empty(),
+        };
+        let region = previous
+            .regions
+            .get_mut(region)
+            .ok_or_else(|| "Player is no longer in the source region.".to_owned())?;
+        let source_entities: Vec<_> = region
+            .players
+            .iter()
+            .filter(|entity| entity.viewers.contains(&id))
+            .map(|entity| entity.entity_id)
+            .collect();
+        let mut p = region
+            .remove_player(&ctx, id)
+            .ok_or_else(|| "Player is no longer in the source region.".to_owned())?;
+        if !source_entities.is_empty() {
+            p.conn.send(&RemoveEntities { ids: source_entities });
+        }
+
+        // All world-specific state belongs to the source view. The connection, entity identity,
+        // inventory and tab-list entry survive, without simulating a logout or new login.
+        p.removed = false;
+        p.pos = pos;
+        p.yaw = yaw;
+        p.pitch = pitch;
+        p.on_ground = false;
+        p.sprinting = false;
+        p.sneaking = false;
+        p.viewers.clear();
+        p.inbox.clear();
+        p.swings.clear();
+        p.block_ack = None;
+        p.visibility_moved = true;
+        p.metadata_dirty = true;
+        p.sent = player::SentPosition {
+            pos: player::quantize(pos),
+            ..Default::default()
+        };
+        p.equipment_sent = Default::default();
+        p.next_teleport_id = p.next_teleport_id.wrapping_add(1);
+        p.awaiting_teleport = Some((p.next_teleport_id, self.tick));
+        p.dimension_switch_pending = true;
+        let radius = p.view_radius(self.config.view_distance);
+        p.view = ChunkView::new(p.chunk(), radius);
+        p.claim = claim_of(p.chunk(), radius);
+        let target = self.worlds[dimension as usize]
+            .as_mut()
+            .expect("checked destination");
+        join::send_dimension_change(&target.info, &mut p);
+        let region = target.add_player(p);
+        self.index.insert(id, (dimension, region));
+        self.resolve_regions();
+        Ok(())
     }
 
     pub fn send_message(&mut self, id: PlayerId, text: Text) {

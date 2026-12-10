@@ -203,6 +203,7 @@ mod tests {
             sprinting: false,
             awaiting_teleport: None,
             next_teleport_id: 0,
+            dimension_switch_pending: false,
             view: ChunkView::new(center, 2),
             viewers: Default::default(),
             sent: Default::default(),

@@ -73,7 +73,9 @@ pub struct ServerConfig {
     pub connection_throttle: Option<Duration>,
     pub legacy_chunk_sends_per_tick: u32,
     pub dimension: Dimension,
+    pub multiworld: bool,
     pub flat: FlatSettings,
+    overworld_flat: Option<FlatSettings>,
     pub persistent_world: bool,
     pub autosave_interval_ticks: u64,
     pub single_region: bool,
@@ -107,7 +109,7 @@ impl ServerConfig {
             file: "morecore.toml",
             message: e.to_string(),
         })?;
-        // Never bootstrap files for an invalid dimension.
+        // Never bootstrap files for an invalid world mode.
         parse_dimension(&core.world)?;
         if props.fill_defaults() {
             std::fs::write(&props_path, props.to_file_string()).map_err(io_err(&props_path))?;
@@ -127,10 +129,13 @@ impl ServerConfig {
             message,
         };
         let dimension = parse_dimension(&core.world)?;
-        let flat = match dimension {
-            Dimension::Overworld => parse_flat(&core.world)?,
-            Dimension::Nether => dimension_flat("nether_wastes", &[("bedrock", 1), ("netherrack", 3)]),
-            Dimension::End => dimension_flat("the_end", &[("end_stone", 4)]),
+        let overworld_flat = (core.world.multiworld && dimension != Dimension::Overworld)
+            .then(|| parse_flat(&core.world))
+            .transpose()?;
+        let flat = if dimension == Dimension::Overworld {
+            parse_flat(&core.world)?
+        } else {
+            dimension_preset(dimension)
         };
         let ip = props.string("server-ip");
         let ip: IpAddr = if ip.trim().is_empty() {
@@ -274,7 +279,9 @@ impl ServerConfig {
             connection_throttle,
             legacy_chunk_sends_per_tick: core.chunks.legacy_sends_per_tick.clamp(1, 1024),
             dimension,
+            multiworld: core.world.multiworld,
             flat,
+            overworld_flat,
             persistent_world: core.world.persistent,
             autosave_interval_ticks: if core.world.persistent {
                 u64::from(core.world.autosave_interval_seconds) * 20
@@ -284,6 +291,17 @@ impl ServerConfig {
             single_region,
             tick_threads,
         })
+    }
+
+    /// Terrain for the initial dimension or a secondary in-memory world.
+    pub fn flat_for(&self, dimension: Dimension) -> FlatSettings {
+        if dimension == self.dimension {
+            self.flat.clone()
+        } else if dimension == Dimension::Overworld {
+            self.overworld_flat.clone().unwrap_or_default()
+        } else {
+            dimension_preset(dimension)
+        }
     }
 }
 
@@ -312,13 +330,28 @@ fn check_eula(dir: &Path) -> Result<(), ConfigError> {
 }
 
 fn parse_dimension(world: &core::WorldSection) -> Result<Dimension, ConfigError> {
-    world.dimension.trim().parse().map_err(|_| ConfigError::Invalid {
+    let invalid = |message| ConfigError::Invalid {
         file: "morecore.toml",
-        message: format!(
+        message,
+    };
+    let dimension = world.dimension.trim().parse().map_err(|_| {
+        invalid(format!(
             "unknown world.dimension `{}`; expected overworld, nether, or end",
             world.dimension
-        ),
-    })
+        ))
+    })?;
+    if world.multiworld && world.persistent {
+        return Err(invalid("world.multiworld=true requires world.persistent=false; persistent storage supports one active dimension".into()));
+    }
+    Ok(dimension)
+}
+
+fn dimension_preset(dimension: Dimension) -> FlatSettings {
+    match dimension {
+        Dimension::Overworld => FlatSettings::default(),
+        Dimension::Nether => dimension_flat("nether_wastes", &[("bedrock", 1), ("netherrack", 3)]),
+        Dimension::End => dimension_flat("the_end", &[("end_stone", 4)]),
+    }
 }
 
 fn dimension_flat(biome: &str, layers: &[(&str, u32)]) -> FlatSettings {
@@ -386,6 +419,7 @@ mod tests {
         assert_eq!(c.compression_threshold, Some(256));
         assert_eq!(c.proxy, ProxyMode::None);
         assert_eq!(c.dimension, Dimension::Overworld);
+        assert!(!c.multiworld);
         assert_eq!(c.flat, FlatSettings::default());
         assert!(!c.enforce_secure_profile);
     }
@@ -421,7 +455,28 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_dimension_before_creating_files() {
+    fn multiworld_preserves_custom_overworld_when_starting_elsewhere() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let core: CoreFile = toml::from_str(
+            "[world]\ndimension = 'nether'\nmultiworld = true\nflat-base-y = 32\nflat-layers = '2*stone'\nflat-biome = 'desert'\n",
+        ).unwrap();
+        let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+        assert!(config.multiworld);
+        assert_eq!(config.dimension, Dimension::Nether);
+        assert_eq!(config.flat_for(Dimension::Nether), config.flat);
+        let overworld = config.flat_for(Dimension::Overworld);
+        assert_eq!(overworld.base_y, 32);
+        assert_eq!(overworld.biome, morecore_data::biome_by_name("desert").unwrap());
+        assert_eq!(overworld.layers.len(), 1);
+        assert_eq!(overworld.layers[0].block, BlockState::parse("stone").unwrap());
+        assert_eq!(overworld.layers[0].height, 2);
+        let end = config.flat_for(Dimension::End);
+        assert_eq!(end.layers[0].block, BlockState::parse("end_stone").unwrap());
+    }
+
+    #[test]
+    fn rejects_invalid_world_modes_before_creating_files() {
         struct TempDir(PathBuf);
         impl Drop for TempDir {
             fn drop(&mut self) {
@@ -438,6 +493,16 @@ mod tests {
         std::fs::write(dir.join("morecore.toml"), "[world]\ndimension = 'unknown'\n").unwrap();
         let err = ServerConfig::load(dir).unwrap_err().to_string();
         assert!(err.contains("unknown world.dimension"), "{err}");
+        std::fs::write(
+            dir.join("morecore.toml"),
+            "[world]\ndimension = 'end'\nmultiworld = true\npersistent = true\n",
+        )
+        .unwrap();
+        let err = ServerConfig::load(dir).unwrap_err().to_string();
+        assert!(
+            err.contains("world.multiworld=true requires world.persistent=false"),
+            "{err}"
+        );
         for name in ["morecore-world", "server.properties", "eula.txt"] {
             assert!(!dir.join(name).exists(), "unexpected {name}");
         }

@@ -176,6 +176,69 @@ impl Clientbound for JoinGame<'_> {
     }
 }
 
+/// Switch the player's world (or reconstruct the player after respawning).
+#[derive(Clone, Debug)]
+pub struct Respawn<'a> {
+    /// Dimension type registry key, distinct from the world key.
+    pub dimension_type: &'a str,
+    pub world_name: &'a str,
+    pub game_mode: GameMode,
+    pub previous_game_mode: Option<GameMode>,
+    pub hashed_seed: i64,
+    pub is_debug: bool,
+    pub is_flat: bool,
+    pub death_location: Option<(&'a str, BlockPos)>,
+    pub portal_cooldown: i32,
+    pub sea_level: i32,
+    /// Modern keep flags; in 1.16.5 any nonzero value becomes the copy-data boolean.
+    pub keep_data: u8,
+}
+
+impl Respawn<'_> {
+    pub const KEEP_ATTRIBUTE_MODIFIERS: u8 = 0x01;
+    pub const KEEP_ENTITY_DATA: u8 = 0x02;
+    pub const KEEP_ALL: u8 = Self::KEEP_ATTRIBUTE_MODIFIERS | Self::KEEP_ENTITY_DATA;
+}
+
+impl Clientbound for Respawn<'_> {
+    const NAME: &'static str = "respawn";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::Respawn.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if v == V1_16_5 {
+            let dim = legacy_dimension_type(self.dimension_type)
+                .ok_or(EncodeError::Unrepresentable("dimension type", v.name()))?;
+            write_stored_nbt(out, dim, v);
+        } else {
+            let dim = synced_registry_id(v, "minecraft:dimension_type", self.dimension_type)
+                .ok_or(EncodeError::Unrepresentable("dimension type", v.name()))?;
+            out.write_varint(dim);
+        }
+        out.write_string_checked(self.world_name, MAX_STRING)?;
+        out.write_i64(self.hashed_seed);
+        out.write_u8(self.game_mode.id());
+        out.write_u8(prev_mode(self.previous_game_mode));
+        out.write_bool(self.is_debug);
+        out.write_bool(self.is_flat);
+        if v == V1_16_5 {
+            out.write_bool(self.keep_data != 0);
+        } else {
+            out.write_bool(self.death_location.is_some());
+            if let Some((dim, pos)) = self.death_location {
+                out.write_string_checked(dim, MAX_STRING)?;
+                out.write_position(pos);
+            }
+            out.write_varint(self.portal_cooldown);
+            out.write_varint(self.sea_level);
+            out.write_u8(self.keep_data);
+        }
+        Ok(())
+    }
+}
+
 /// Player Abilities. Flags: 1 invulnerable, 2 flying, 4 may fly, 8 instant build.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayerAbilities {

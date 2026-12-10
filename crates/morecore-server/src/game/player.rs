@@ -58,6 +58,7 @@ pub struct Player {
     /// it is confirmed, like vanilla.
     pub awaiting_teleport: Option<(i32, u64)>,
     pub next_teleport_id: i32,
+    pub(super) dimension_switch_pending: bool,
 
     pub view: ChunkView,
     /// Players that currently see this player.

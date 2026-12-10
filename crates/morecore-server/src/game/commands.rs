@@ -5,10 +5,10 @@
 
 use morecore_protocol::packets::commands::{CommandTree, Parser, StringKind};
 use morecore_protocol::packets::play::{
-    CommandSuggestions, GameEvent, PlayerAbilities, PlayerInfoUpdate, UpdateTime, game_event, player_info,
+    CommandSuggestions, GameEvent, PlayerAbilities, PlayerInfoUpdate, game_event, player_info,
 };
 use morecore_text::{NamedColor, Text};
-use morecore_types::GameMode;
+use morecore_types::{Dimension, GameMode};
 
 use super::{Game, PlayerId, info_entry, join};
 use crate::{
@@ -118,7 +118,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["morecore"],
         level: 3,
-        usage: "/morecore pregen <radius|status|cancel> (radius 1–64 chunks)",
+        usage: "/morecore pregen <radius|status|cancel> (radius 1–64 chunks) | /morecore dimension <overworld|nether|end> [player]",
     },
     Command {
         names: &["op"],
@@ -214,6 +214,11 @@ pub fn tree_for(level: u8) -> CommandTree {
                 }
                 "morecore" => {
                     let root = t.literal(0, name, false);
+                    let dimension = t.literal(root, "dimension", false);
+                    for name in DIMENSION_NAMES {
+                        let target = t.literal(dimension, name, true);
+                        t.server_argument(target, "player", word, true);
+                    }
                     let pregen = t.literal(root, "pregen", false);
                     t.literal(pregen, "status", true);
                     t.literal(pregen, "cancel", true);
@@ -239,6 +244,7 @@ pub fn tree_for(level: u8) -> CommandTree {
 }
 
 const MAX_SUGGESTIONS: usize = 100;
+const DIMENSION_NAMES: &[&str] = &["overworld", "nether", "end"];
 
 fn replacement_range(text: &str) -> (usize, i32, i32) {
     // Command text sent by Minecraft may include the slash. Keep the replacement after it.
@@ -273,7 +279,11 @@ fn options<'a>(level: u8, prefix: &[&str], player_names: impl FnOnce() -> Vec<&'
         ("time", []) => &["set", "add"],
         ("time", ["set"]) => &["day", "noon", "night", "midnight"],
         ("whitelist", []) => &["on", "off", "list", "reload", "add", "remove"],
-        ("morecore", []) => &["pregen"],
+        ("morecore", []) => &["pregen", "dimension"],
+        ("morecore", ["dimension"]) => DIMENSION_NAMES,
+        ("morecore", ["dimension", name]) if DIMENSION_NAMES.contains(name) => {
+            return player_names().into_iter().map(str::to_owned).collect();
+        }
         ("morecore", ["pregen"]) => &["status", "cancel"],
         ("banlist", []) => &["players", "ips"],
         ("gamemode", [mode]) if ["survival", "creative", "adventure", "spectator"].contains(mode) => {
@@ -310,6 +320,16 @@ fn parse_pregen(args: &[&str]) -> Option<PregenRequest> {
         }
         _ => None,
     }
+}
+
+fn parse_dimension<'a>(args: &[&'a str]) -> Option<(Dimension, Option<&'a str>)> {
+    let (name, target) = match args {
+        ["dimension", name] => (*name, None),
+        ["dimension", name, target] => (*name, Some(*target)),
+        _ => return None,
+    };
+    DIMENSION_NAMES.contains(&name).then_some(())?;
+    Some((name.parse().ok()?, target))
 }
 
 pub(super) fn suggest(g: &Game, player: PlayerId, transaction_id: i32, text: &str) -> CommandSuggestions {
@@ -608,6 +628,14 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
         }
         "tp" => teleport_command(g, src, &args),
         "time" if args.len() == 2 => {
+            let is_add = match args[0] {
+                "set" => false,
+                "add" => true,
+                _ => {
+                    error(g, src, Text::literal(cmd.usage));
+                    return;
+                }
+            };
             let value = match args[1] {
                 "day" => Some(1000),
                 "noon" => Some(6000),
@@ -619,21 +647,11 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
                 error(g, src, Text::literal(cmd.usage));
                 return;
             };
-            match args[0] {
-                "set" => g.world.day_time = value,
-                "add" => g.world.day_time = g.world.day_time.saturating_add(value),
-                _ => {
-                    error(g, src, Text::literal(cmd.usage));
-                    return;
-                }
-            }
-            let packet = UpdateTime {
-                world_age: g.world.age,
-                time_of_day: g.world.day_time,
-                ticking: true,
+            let dimension = match src {
+                Source::Console => g.config.dimension,
+                Source::Player(player) => g.dimension_of(player),
             };
-            g.broadcast(&packet);
-            let shown = g.world.day_time.rem_euclid(24000);
+            let shown = g.set_time(dimension, is_add, value).rem_euclid(24000);
             reply(
                 g,
                 src,
@@ -666,6 +684,40 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
                     }
                 }
                 Ok(None) => error(g, src, Text::literal(format!("Usage: {}", cmd.usage))),
+                Err(message) => error(g, src, Text::literal(message)),
+            }
+        }
+        "morecore" if args.first() == Some(&"dimension") => {
+            let Some((dimension, target)) = parse_dimension(&args) else {
+                error(
+                    g,
+                    src,
+                    Text::literal("Usage: /morecore dimension <overworld|nether|end> [player]"),
+                );
+                return;
+            };
+            let target = match (target, src) {
+                (Some(name), _) => {
+                    let Some(player) = g.find_player(name) else {
+                        error(g, src, tr("argument.entity.notfound.player", Vec::new()));
+                        return;
+                    };
+                    player
+                }
+                (None, Source::Player(player)) => player,
+                (None, Source::Console) => {
+                    error(
+                        g,
+                        src,
+                        Text::literal(
+                            "Console must specify a player: /morecore dimension <overworld|nether|end> <player>",
+                        ),
+                    );
+                    return;
+                }
+            };
+            match g.change_dimension(target, dimension) {
+                Ok(message) => reply(g, src, Text::literal(message)),
                 Err(message) => error(g, src, Text::literal(message)),
             }
         }
@@ -794,7 +846,11 @@ fn teleport_command(g: &mut Game, src: Source, args: &[&str]) {
                 return;
             };
             let (pos, yaw, pitch) = (g.player(to).pos, g.player(to).yaw, g.player(to).pitch);
-            g.teleport(who, pos, yaw, pitch);
+            let dimension = g.dimension_of(to);
+            if let Err(message) = g.teleport_in_dimension(who, dimension, pos, yaw, pitch) {
+                error(g, src, Text::literal(message));
+                return;
+            }
             let a = Text::literal(g.player(who).profile.name.clone());
             let b = Text::literal(g.player(to).profile.name.clone());
             reply(g, src, tr("commands.teleport.success.entity.single", vec![a, b]));
@@ -855,13 +911,44 @@ mod tests {
                             suggestions: None,
                         } if name == "radius")
                 }));
-                assert_eq!(options_at(&["morecore"]), ["pregen"]);
+                assert_eq!(options_at(&["morecore"]), ["pregen", "dimension"]);
+                assert_eq!(options_at(&["morecore", "dimension"]), DIMENSION_NAMES);
+                let (dimension, dim_node) = literal(root, "dimension").unwrap();
+                assert!(!dim_node.executable);
+                for name in DIMENSION_NAMES {
+                    let (_, node) = literal(dimension, name).unwrap();
+                    assert!(node.executable);
+                    assert!(node.children.iter().any(|&i| matches!(
+                        &t.nodes[i as usize].kind,
+                        NodeKind::Argument { name, suggestions: Some(provider), .. }
+                            if name == "player" && *provider == "minecraft:ask_server"
+                    ) && t.nodes[i as usize].executable));
+                }
+                assert_eq!(
+                    options(level, &["morecore", "dimension", "nether"], || vec!["Steve"]),
+                    ["Steve"]
+                );
                 assert_eq!(options_at(&["morecore", "pregen"]), ["status", "cancel"]);
             } else {
                 assert!(options_at(&["morecore"]).is_empty());
                 assert!(options_at(&["morecore", "pregen"]).is_empty());
+                assert!(options_at(&["morecore", "dimension"]).is_empty());
             }
         }
+    }
+
+    #[test]
+    fn dimension_parses_default_self_and_one_optional_explicit_player() {
+        for (name, dimension) in DIMENSION_NAMES.iter().zip(Dimension::ALL) {
+            assert_eq!(parse_dimension(&["dimension", name]), Some((dimension, None)));
+            assert_eq!(
+                parse_dimension(&["dimension", name, "Alex"]),
+                Some((dimension, Some("Alex")))
+            );
+        }
+        assert_eq!(parse_dimension(&["dimension"]), None);
+        assert_eq!(parse_dimension(&["dimension", "moon"]), None);
+        assert_eq!(parse_dimension(&["dimension", "nether", "Alex", "Steve"]), None);
     }
 
     #[test]

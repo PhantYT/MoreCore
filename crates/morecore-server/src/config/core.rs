@@ -42,14 +42,15 @@ tick-threads = 0
 legacy-sends-per-tick = 16
 
 [world]
-# One active dimension per server: overworld, nether, or end. No portals between worlds yet.
-# Flat settings below only apply to the overworld.
+# Initial dimension: overworld, nether, or end.
 dimension = "overworld"
-# Opt-in disk saves in morecore-world, morecore-world-nether or morecore-world-end.
-# Only managed MoreCore worlds are opened, not arbitrary pre-existing Minecraft saves.
+# Run all three flat worlds in memory on the same server. Requires persistent = false.
+multiworld = false
+# Experimental disk saves for a single active dimension, using its own managed directory.
 persistent = false
 # Interval for online player and level checkpoints in persistent mode; 0 disables periodic saves.
 autosave-interval-seconds = 60
+# Overworld terrain settings (also used if multiworld starts in Nether or End).
 # Y of the first flat layer. Vanilla 1.18+ starts at the bottom of the world (-64); 0 keeps the
 # ground inside the 0..255 range that 1.16.5 clients can see.
 flat-base-y = 0
@@ -130,6 +131,7 @@ impl Default for ChunksSection {
 #[serde(default, rename_all = "kebab-case")]
 pub struct WorldSection {
     pub dimension: String,
+    pub multiworld: bool,
     pub persistent: bool,
     pub autosave_interval_seconds: u32,
     pub flat_base_y: i32,
@@ -141,6 +143,7 @@ impl Default for WorldSection {
     fn default() -> Self {
         Self {
             dimension: "overworld".into(),
+            multiworld: false,
             persistent: false,
             autosave_interval_seconds: 60,
             flat_base_y: 0,

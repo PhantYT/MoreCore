@@ -291,11 +291,27 @@ impl Region {
         ) {
             self.players[i].last_activity = Instant::now();
         }
+        // A late world-action packet from before Respawn must never edit the new dimension.
+        // TCP orders that old input before the teleport confirmation from the new dimension.
+        if self.players[i].dimension_switch_pending
+            && matches!(
+                packet,
+                PlayPacket::PlayerAction { .. }
+                    | PlayPacket::UseItemOn { .. }
+                    | PlayPacket::UseItem { .. }
+                    | PlayPacket::PickItemFromBlock { .. }
+                    | PlayPacket::Swing { .. }
+                    | PlayPacket::ChunkBatchReceived { .. }
+            )
+        {
+            return;
+        }
         match packet {
             PlayPacket::ConfirmTeleport { id } => {
                 let p = &mut self.players[i];
                 if p.awaiting_teleport.is_some_and(|(want, _)| want == id) {
                     p.awaiting_teleport = None;
+                    p.dimension_switch_pending = false;
                 }
             }
             PlayPacket::Move(m) => self.handle_move(ctx, i, m),

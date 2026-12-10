@@ -179,6 +179,84 @@ fn join_game_unknown_dimension_is_an_error() {
     }
 }
 
+fn respawn() -> Respawn<'static> {
+    Respawn {
+        dimension_type: "minecraft:the_nether",
+        world_name: "morecore:nether",
+        game_mode: GameMode::Creative,
+        previous_game_mode: None,
+        hashed_seed: 42,
+        is_debug: false,
+        is_flat: true,
+        death_location: Some(("minecraft:overworld", BlockPos::new(-8, 64, 9))),
+        portal_cooldown: 300,
+        sea_level: 32,
+        keep_data: Respawn::KEEP_ALL,
+    }
+}
+
+#[test]
+fn respawn_legacy_contains_dimension_nbt_and_copy_boolean() {
+    let mut packet = respawn();
+    assert_eq!(packet.id(V1_16_5), Some(0x39));
+    let bytes = body(&packet, V1_16_5);
+    let mut r = Reader::new(&bytes);
+    let dim = r.nbt(V1_16_5).unwrap().unwrap();
+    assert_eq!(dim.get_str("effects"), Some("minecraft:the_nether"));
+    assert_eq!(r.string(MAX_STRING).unwrap(), "morecore:nether");
+    assert_eq!(r.i64().unwrap(), 42);
+    assert_eq!(r.u8().unwrap(), 1);
+    assert_eq!(r.u8().unwrap(), 0xFF);
+    assert!(!r.bool().unwrap());
+    assert!(r.bool().unwrap());
+    assert!(r.bool().unwrap());
+    r.finish().unwrap();
+    packet.keep_data = 0;
+    assert_eq!(body(&packet, V1_16_5).last(), Some(&0));
+}
+
+#[test]
+fn respawn_modern_contains_registry_id_spawn_info_and_keep_flags() {
+    let mut packet = respawn();
+    assert_eq!(packet.id(V1_21_4), Some(0x4C));
+    assert_eq!(packet.id(V1_21_11), Some(0x50));
+    for v in [V1_21_4, V1_21_11] {
+        let bytes = body(&packet, v);
+        let mut r = Reader::new(&bytes);
+        assert_eq!(r.varint().unwrap(), 3); // minecraft:the_nether registry index
+        assert_eq!(r.string(MAX_STRING).unwrap(), "morecore:nether");
+        assert_eq!(r.i64().unwrap(), 42);
+        assert_eq!(r.u8().unwrap(), 1);
+        assert_eq!(r.u8().unwrap(), 0xFF);
+        assert!(!r.bool().unwrap());
+        assert!(r.bool().unwrap());
+        assert!(r.bool().unwrap());
+        assert_eq!(r.string(MAX_STRING).unwrap(), "minecraft:overworld");
+        assert_eq!(r.position().unwrap(), BlockPos::new(-8, 64, 9));
+        assert_eq!(r.varint().unwrap(), 300);
+        assert_eq!(r.varint().unwrap(), 32);
+        assert_eq!(r.u8().unwrap(), 3);
+        r.finish().unwrap();
+    }
+    packet.death_location = None;
+    packet.keep_data = Respawn::KEEP_ENTITY_DATA;
+    for v in [V1_21_4, V1_21_11] {
+        let bytes = body(&packet, v);
+        assert_eq!(&bytes[bytes.len() - 5..], &[0, 0xAC, 0x02, 32, 2]);
+    }
+}
+
+#[test]
+fn respawn_rejects_unknown_dimension_type() {
+    let mut packet = respawn();
+    packet.dimension_type = "minecraft:unknown_dimension";
+    for v in ProtocolVersion::ALL {
+        let mut out = Vec::new();
+        assert!(packet.encode_body(&mut out, v).is_err());
+        assert!(out.is_empty());
+    }
+}
+
 #[test]
 fn difficulty_and_held_item_width() {
     let d = ChangeDifficulty {
