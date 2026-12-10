@@ -29,6 +29,84 @@ struct AccessLists {
     ips: FxHashMap<IpAddr, Ban>,
     ops: Arc<Ops>,
     admin_profiles: Arc<AdminProfiles>,
+    whitelist_hints: Arc<AccessHints>,
+    banned_hints: Arc<AccessHints>,
+}
+
+/// Only operator-target commands consult these snapshots. No IPs, reasons or usercache entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AccessTargetHints {
+    Whitelist,
+    BannedPlayers,
+}
+
+const MAX_ACCESS_HINT_SCAN: usize = 256;
+
+#[derive(Default)]
+struct AccessHints(Vec<AccessHint>);
+
+struct AccessHint {
+    key: String,
+    value: String,
+    expires: Option<i64>,
+}
+
+impl AccessHints {
+    /// Build on startup or the access worker; no full ACL traversal or sorting runs on the tick.
+    fn build<'a>(entries: impl Iterator<Item = (u128, &'a str, Option<i64>)>) -> Self {
+        let eligible_name = |name: &str| {
+            (1..=16).contains(&name.len()) && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        };
+        let entries: Vec<_> = entries.collect();
+        let mut counts = FxHashMap::<String, usize>::default();
+        for &(_, name, _) in &entries {
+            if eligible_name(name) {
+                *counts.entry(name.to_ascii_lowercase()).or_default() += 1;
+            }
+        }
+        let mut hints = Vec::with_capacity(entries.len());
+        for (uuid, name, expires) in entries {
+            let key = name.to_ascii_lowercase();
+            // The edit resolves an exact case-insensitive name against all records, even expired
+            // ones. Never suggest ambiguous text or an unsafe token; a UUID still selects one row.
+            if counts.get(&key) == Some(&1) {
+                hints.push(AccessHint {
+                    key,
+                    value: name.to_owned(),
+                    expires,
+                });
+            } else {
+                let value = uuid_string(uuid);
+                hints.push(AccessHint {
+                    key: value.clone(),
+                    value,
+                    expires,
+                });
+            }
+        }
+        hints.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+        Self(hints)
+    }
+
+    fn matching(&self, prefix: &str, time: i64, limit: usize) -> Vec<String> {
+        if prefix.len() > 36
+            || !prefix
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        {
+            return Vec::new();
+        }
+        let lower = prefix.to_ascii_lowercase();
+        let begin = self.0.partition_point(|entry| entry.key < lower);
+        self.0[begin..]
+            .iter()
+            .take(MAX_ACCESS_HINT_SCAN)
+            .take_while(|entry| entry.key.starts_with(&lower))
+            .filter(|entry| entry.expires.is_none_or(|expires| expires > time))
+            .take(limit)
+            .map(|entry| entry.value.clone())
+            .collect()
+    }
 }
 
 const USER_CACHE_LIMIT: u64 = 1024 * 1024;
@@ -336,7 +414,25 @@ impl AccessLists {
                 Ban::try_from(entry.ban).map_err(|e| format!("banned-ips.json: {e}"))?,
             );
         }
+        out.refresh_whitelist_hints();
+        out.refresh_banned_hints();
         Ok(out)
+    }
+
+    fn refresh_whitelist_hints(&mut self) {
+        self.whitelist_hints = Arc::new(AccessHints::build(
+            self.whitelist
+                .iter()
+                .map(|(&uuid, name)| (uuid, name.as_str(), None)),
+        ));
+    }
+
+    fn refresh_banned_hints(&mut self) {
+        self.banned_hints = Arc::new(AccessHints::build(
+            self.players
+                .iter()
+                .map(|(&uuid, (name, ban))| (uuid, name.as_str(), ban.expires)),
+        ));
     }
 
     fn ip_denial(&self, address: IpAddr) -> Option<Text> {
@@ -437,6 +533,7 @@ impl AccessLists {
             AddWhitelist { uuid, name } => {
                 self.whitelist.insert(uuid, name.clone());
                 self.save_whitelist(dir)?;
+                self.refresh_whitelist_hints();
                 Ok(format!("Added {name} to the whitelist."))
             }
             RemoveWhitelist { target, fallback } => {
@@ -447,6 +544,7 @@ impl AccessLists {
                 )?;
                 let name = self.whitelist.remove(&uuid).unwrap_or_default();
                 self.save_whitelist(dir)?;
+                self.refresh_whitelist_hints();
                 Ok(format!("Removed {name} from the whitelist."))
             }
             BanPlayer {
@@ -458,6 +556,7 @@ impl AccessLists {
                 self.players
                     .insert(uuid, (name.clone(), Ban::permanent(reason, by)));
                 self.save_players(dir)?;
+                self.refresh_banned_hints();
                 Ok(format!("Banned {name}."))
             }
             PardonPlayer { target, fallback } => {
@@ -468,6 +567,7 @@ impl AccessLists {
                 )?;
                 let (name, _) = self.players.remove(&uuid).expect("matched ban entry");
                 self.save_players(dir)?;
+                self.refresh_banned_hints();
                 Ok(format!("Pardoned {name}."))
             }
             BanIp { ip, reason, by } => {
@@ -698,6 +798,20 @@ impl AccessControl {
         self.state.load().admin_profiles.find(name, now())
     }
 
+    pub(crate) fn operator_target_hints(
+        &self,
+        target: AccessTargetHints,
+        prefix: &str,
+        limit: usize,
+    ) -> Vec<String> {
+        let state = self.state.load();
+        let hints = match target {
+            AccessTargetHints::Whitelist => &state.whitelist_hints,
+            AccessTargetHints::BannedPlayers => &state.banned_hints,
+        };
+        hints.matching(prefix, now(), limit)
+    }
+
     pub(crate) fn operator_level(&self, uuid: u128) -> u8 {
         self.state.load().ops.level(uuid)
     }
@@ -860,6 +974,95 @@ mod tests {
         let persisted = Ops::load(&dir.0);
         assert_eq!(persisted.level(9), 0);
         assert_eq!(persisted.level(10), 4);
+    }
+
+    #[test]
+    fn operator_hints_are_safe_prefix_tokens_and_filter_expiration() {
+        let hints = AccessHints::build(
+            [
+                (1, "BannedCase", None),
+                (2, "BannedSoon", Some(100)),
+                (3, "BanDuplicate", None),
+                (4, "BANDUPLICATE", Some(1)),
+                (5, "invalid target", None),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(hints.matching("BAN", 99, 100), ["BannedCase", "BannedSoon"]);
+        assert_eq!(hints.matching("ban", 100, 100), ["BannedCase"]);
+        assert_eq!(hints.matching("ba", 99, 1), ["BannedCase"]);
+        assert!(hints.matching("bad target", 2, 100).is_empty());
+        assert_eq!(hints.matching("000", 100, 100), [uuid_string(3), uuid_string(5)],);
+    }
+
+    #[test]
+    fn operator_hint_query_scans_at_most_the_bounded_prefix_window() {
+        let entries: Vec<_> = (0..=MAX_ACCESS_HINT_SCAN)
+            .map(|index| {
+                (
+                    format!("x{index:04}"),
+                    (index < MAX_ACCESS_HINT_SCAN).then_some(1),
+                )
+            })
+            .collect();
+        let hints = AccessHints::build(
+            entries
+                .iter()
+                .enumerate()
+                .map(|(i, (name, expires))| (i as u128 + 1, name.as_str(), *expires)),
+        );
+        assert!(hints.matching("x", 1, 100).is_empty());
+        assert_eq!(
+            hints.matching(&entries[MAX_ACCESS_HINT_SCAN].0, 1, 100),
+            [entries[MAX_ACCESS_HINT_SCAN].0.as_str()]
+        );
+    }
+
+    #[test]
+    fn operator_hints_follow_committed_access_writer_snapshots() {
+        let dir = TempDir::new();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let access = AccessControl::start(&dir.0, false, tx).unwrap();
+        let queue = |command| {
+            access.queue(Source::Console, command).unwrap();
+            assert!(done(&rx).result.is_ok());
+        };
+        queue(AccessCommand::AddWhitelist {
+            uuid: 8,
+            name: "AllowedOffline".into(),
+        });
+        assert_eq!(
+            access.operator_target_hints(AccessTargetHints::Whitelist, "allowed", 100),
+            ["AllowedOffline"]
+        );
+        queue(AccessCommand::BanPlayer {
+            uuid: 9,
+            name: "BannedOffline".into(),
+            reason: "secret reason".into(),
+            by: "operator".into(),
+        });
+        assert_eq!(
+            access.operator_target_hints(AccessTargetHints::BannedPlayers, "banned", 100),
+            ["BannedOffline"]
+        );
+        queue(AccessCommand::PardonPlayer {
+            target: "BannedOffline".into(),
+            fallback: None,
+        });
+        queue(AccessCommand::RemoveWhitelist {
+            target: "AllowedOffline".into(),
+            fallback: None,
+        });
+        assert!(
+            access
+                .operator_target_hints(AccessTargetHints::Whitelist, "", 100)
+                .is_empty()
+        );
+        assert!(
+            access
+                .operator_target_hints(AccessTargetHints::BannedPlayers, "", 100)
+                .is_empty()
+        );
     }
 
     #[test]

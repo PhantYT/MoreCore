@@ -906,6 +906,58 @@ impl Clientbound for SpawnEntity {
     }
 }
 
+/// Spawn appearance of a falling block, independent of server-side entity
+/// creation or tracking. The object data is the target client's block-state id.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FallingBlockAppearance {
+    pub entity_id: i32,
+    pub uuid: u128,
+    pub pos: [f64; 3],
+    pub velocity: [f64; 3],
+    pub state: u16,
+}
+
+impl FallingBlockAppearance {
+    pub fn packet(self, v: ProtocolVersion) -> Result<SpawnEntity, EncodeError> {
+        if self.entity_id <= 0
+            || self.uuid == 0
+            || self
+                .pos
+                .iter()
+                .chain(&self.velocity)
+                .any(|value| !value.is_finite())
+        {
+            return Err(EncodeError::Unrepresentable(
+                "falling block identity or coordinates",
+                v.name(),
+            ));
+        }
+        let block = morecore_data::BlockState(self.state);
+        if !block.is_valid() || block.is_air() {
+            return Err(EncodeError::Unrepresentable("falling block state", v.name()));
+        }
+        let entity_type = morecore_data::registry::id(v, "entity_type", "falling_block").ok_or(
+            EncodeError::Unrepresentable("falling block entity type", v.name()),
+        )?;
+        let data = i32::from(morecore_data::remap::block_state(v, self.state));
+        if data == 0 {
+            return Err(EncodeError::Unrepresentable("falling block state", v.name()));
+        }
+        Ok(SpawnEntity {
+            entity_id: self.entity_id,
+            uuid: self.uuid,
+            entity_type,
+            kind: SpawnKind::Object,
+            pos: self.pos,
+            pitch: 0.0,
+            yaw: 0.0,
+            head_yaw: 0.0,
+            data,
+            velocity: self.velocity,
+        })
+    }
+}
+
 /// Wire appearance of an item entity. Does not create, track or collect an entity on its own.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ItemEntityAppearance {

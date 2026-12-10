@@ -53,6 +53,12 @@ try {
   await writeFile(join(dir, 'eula.txt'), 'eula=true\n')
   await writeFile(join(dir, 'server.properties'), 'online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nview-distance=2\n')
   await writeFile(join(dir, 'ops.json'), JSON.stringify(versions.map((_, i) => op(`Admin${i}`))))
+  await writeFile(join(dir, 'whitelist.json'), JSON.stringify([{ name: 'AllowedOffline', uuid: op('AllowedOffline').uuid }]))
+  await writeFile(join(dir, 'banned-players.json'), JSON.stringify([
+    { name: 'DeniedOffline', uuid: op('DeniedOffline').uuid, expires: 'forever', reason: 'private fixture reason' },
+    { name: 'ExpiredOffline', uuid: op('ExpiredOffline').uuid, expires: '2000-01-01 00:00:00 +0000' }
+  ]))
+  await writeFile(join(dir, 'banned-ips.json'), JSON.stringify([{ ip: '198.51.100.20', expires: 'forever' }]))
   server = spawn(resolve(process.env.MC_TAB_BINARY ?? '../../target/debug/morecore'), [], {
     cwd: dir, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -78,6 +84,20 @@ try {
     assert.match(JSON.stringify(admin.tree), /minecraft:ask_server/, `${version}: missing server suggestion flag`)
     await complete(guest, '/ban', 1, 3, [])
     await complete(guest, '/ban A', 5, 1, [])
+    for (const c of [admin, guest]) {
+      assert.doesNotMatch(JSON.stringify(c.tree), /AllowedOffline|DeniedOffline|ExpiredOffline|private fixture reason|198\.51\.100\.20/)
+    }
+    assert.doesNotMatch(JSON.stringify(guest.tree), /"(whitelist|ban|banlist|pardon|pardon-ip)"/)
+    await complete(guest, '/whitelist remove a', 18, 1, [])
+    await complete(guest, '/pardon D', 8, 1, [])
+    await complete(guest, '/banlist ', 9, 0, [])
+    await complete(admin, '/whitelist r', 11, 1, ['reload', 'remove'])
+    await complete(admin, '/whitelist remove a', 18, 1, ['AllowedOffline'])
+    await complete(admin, '/whitelist add G', 15, 1, ['Guest0', 'Guest1', 'Guest2'])
+    await complete(admin, '/pardon D', 8, 1, ['DeniedOffline'])
+    await complete(admin, '/pardon E', 8, 1, [])
+    await complete(admin, '/pardon-ip 198', 11, 3, [])
+    await complete(admin, '/banlist ', 9, 0, ['ips', 'players'])
     await complete(admin, '/BAN', 1, 3, ['ban', 'ban-ip', 'banlist'])
     await complete(admin, 'minecraft:ban', 0, 13, ['minecraft:ban', 'minecraft:ban-ip', 'minecraft:banlist'])
     await complete(admin, '/gamemode cR', 10, 2, ['creative'])
@@ -86,7 +106,11 @@ try {
     await complete(admin, '/time set n', 10, 1, ['night', 'noon'])
     await complete(admin, '/tp 12 ', 7, 0, [])
     await complete(admin, '/wrong a', 7, 1, [])
-    console.log(`PASS ${version}: command tree, permissions, names, UTF-16 ranges, and empty replies.`)
+    server.stdin.write(`deop ${admin.username}\n`)
+    await until(() => !/"(whitelist|ban|banlist|pardon|pardon-ip)"/.test(JSON.stringify(admin.tree)), 'Removed operator still sees ACL commands')
+    await complete(admin, '/pardon D', 8, 1, [])
+    await complete(admin, '/whitelist remove a', 18, 1, [])
+    console.log(`PASS ${version}: ACL literals, operator-only offline targets, expiry, privilege revocation, online names, UTF-16 ranges, and empty replies.`)
   }
 } finally {
   for (const c of clients) if (!c.ended) c.client.end('tab test finished')

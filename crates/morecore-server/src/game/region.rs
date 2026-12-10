@@ -232,20 +232,35 @@ impl SplitWatch<'_> {
     }
 }
 
-/// Takes matching elements, preserving order on both sides. A one-player split or a
-/// contiguous run needn't allocate a new kept vector and move every inline player twice.
+/// Takes matching elements, preserving order on both sides. A teleport after an absorb
+/// often selects a player in the old source plus an appended group: up to two runs can
+/// be drained without allocating a new kept vector or rebuilding both sides.
 /// The predicate is repeatable and has no side effects.
 fn split_ordered<T>(values: &mut Vec<T>, take: impl Fn(&T) -> bool) -> Vec<T> {
-    let mut matching = values.iter().map(&take);
-    let Some(start) = matching.position(|selected| selected) else {
+    let len = values.len();
+    let mut matching = values.iter().map(&take).enumerate();
+    let Some(first_start) = matching.find_map(|(i, selected)| selected.then_some(i)) else {
         return Vec::new();
     };
-    let end = start + 1 + matching.by_ref().take_while(|&selected| selected).count();
-    if end == values.len() && start == 0 {
+    let first_end = matching
+        .find_map(|(i, selected)| (!selected).then_some(i))
+        .unwrap_or(len);
+    if first_start == 0 && first_end == len {
         return std::mem::take(values);
     }
-    if !matching.any(|selected| selected) {
-        return values.drain(start..end).collect();
+    let Some(second_start) = matching.find_map(|(i, selected)| selected.then_some(i)) else {
+        return values.drain(first_start..first_end).collect();
+    };
+    let second_end = matching
+        .find_map(|(i, selected)| (!selected).then_some(i))
+        .unwrap_or(len);
+    if !matching.any(|(_, selected)| selected) {
+        let extracted = first_end - first_start;
+        let mut moved = Vec::with_capacity(extracted + (second_end - second_start));
+        moved.extend(values.drain(first_start..first_end));
+        // The second run's original positions have shifted left by the first run's length.
+        moved.extend(values.drain(second_start - extracted..second_end - extracted));
+        return moved;
     }
     let (moved, kept) = std::mem::take(values).into_iter().partition(take);
     *values = kept;
@@ -1515,6 +1530,23 @@ mod tests {
         let base = input.as_ptr();
         assert_eq!(split_ordered(&mut input, |&i| i == 271), vec![271]);
         assert_eq!(base, input.as_ptr(), "the kept player allocation stays in place");
+    }
+
+    #[test]
+    fn two_run_split_reuses_kept_storage_and_preserves_shifted_boundaries() {
+        for (first, second) in [(0..1, 438..500), (123..124, 438..500), (0..199, 200..438)] {
+            let mut input: Vec<_> = (0..500).collect();
+            let base = input.as_ptr();
+            let take = |index: &i32| first.contains(index) || second.contains(index);
+            let (moved, kept): (Vec<_>, Vec<_>) = input.iter().copied().partition(take);
+            assert_eq!(split_ordered(&mut input, take), moved);
+            assert_eq!(input, kept);
+            assert_eq!(
+                base,
+                input.as_ptr(),
+                "both drains must keep the original allocation"
+            );
+        }
     }
 
     #[test]

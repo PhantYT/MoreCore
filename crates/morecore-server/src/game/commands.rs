@@ -13,7 +13,7 @@ use morecore_types::{Dimension, GameMode};
 use super::{Game, PlayerId, info_entry, join};
 use crate::{
     config::ProxyMode,
-    net::access::{AccessCommand, AccessResult},
+    net::access::{AccessCommand, AccessResult, AccessTargetHints},
     profile::{GameProfile, is_valid_name, parse_uuid, uuid_string},
 };
 
@@ -305,7 +305,12 @@ fn replacement_range(text: &str) -> (usize, i32, i32) {
     (last, utf16(&text[..last]), utf16(&text[last..]))
 }
 
-fn options<'a>(level: u8, prefix: &[&str], player_names: impl FnOnce() -> Vec<&'a str>) -> Vec<String> {
+fn options<'a>(
+    level: u8,
+    prefix: &[&str],
+    player_names: impl FnOnce() -> Vec<&'a str>,
+    operator_targets: impl FnOnce(AccessTargetHints) -> Vec<String>,
+) -> Vec<String> {
     let Some((command, args)) = prefix.split_first() else {
         return COMMANDS
             .iter()
@@ -351,8 +356,9 @@ fn options<'a>(level: u8, prefix: &[&str], player_names: impl FnOnce() -> Vec<&'
         ("tp", [who]) if !who.starts_with(['~', '^']) && who.parse::<f64>().is_err() => {
             return player_names().into_iter().map(str::to_owned).collect();
         }
-        ("msg" | "tp" | "op" | "deop" | "kick" | "ban" | "ban-ip" | "pardon", [])
-        | ("whitelist", ["add" | "remove"]) => {
+        ("pardon", []) => return operator_targets(AccessTargetHints::BannedPlayers),
+        ("whitelist", ["remove"]) => return operator_targets(AccessTargetHints::Whitelist),
+        ("msg" | "tp" | "op" | "deop" | "kick" | "ban" | "ban-ip", []) | ("whitelist", ["add"]) => {
             return player_names().into_iter().map(str::to_owned).collect();
         }
         _ => &[],
@@ -421,9 +427,16 @@ pub(super) fn suggest(g: &Game, player: PlayerId, transaction_id: i32, text: &st
     let mut matches: Vec<_> = if denied_text {
         Vec::new()
     } else {
-        options(g.player(player).op_level, &tokens, || {
-            g.players().map(|p| p.name()).collect()
-        })
+        options(
+            g.player(player).op_level,
+            &tokens,
+            || g.players().map(|p| p.name()).collect(),
+            |target| {
+                g.net
+                    .access
+                    .operator_target_hints(target, &lower, MAX_SUGGESTIONS)
+            },
+        )
         .into_iter()
         .map(|option| {
             if namespaced {
@@ -1164,9 +1177,61 @@ mod tests {
         ] {
             assert!(parse_test_item(args).is_none());
         }
-        let opts = |level| options(level, &["morecore", "test-item"], Vec::new);
+        let opts = |level| options(level, &["morecore", "test-item"], Vec::new, |_| Vec::new());
         assert!(opts(2).is_empty());
         assert_eq!(opts(3), TEST_ITEM_NAMES);
+    }
+
+    #[test]
+    fn access_suggestion_provider_only_runs_for_operator_target_commands() {
+        use morecore_protocol::packets::commands::NodeKind;
+
+        for level in 0..=4 {
+            let tree = tree_for(level);
+            let root_names: Vec<_> = tree.nodes[0]
+                .children
+                .iter()
+                .filter_map(|&node| match &tree.nodes[node as usize].kind {
+                    NodeKind::Literal(name) => Some(name.as_str()),
+                    _ => None,
+                })
+                .collect();
+            for name in ["whitelist", "banlist", "ban", "pardon", "pardon-ip"] {
+                assert_eq!(root_names.contains(&name), level >= 3, "{level}: {name}");
+            }
+            for (tokens, wanted) in [
+                (&["whitelist", "remove"][..], AccessTargetHints::Whitelist),
+                (&["minecraft:pardon"][..], AccessTargetHints::BannedPlayers),
+            ] {
+                let found = options(
+                    level,
+                    tokens,
+                    || panic!("no online names for ACL removals"),
+                    |list| {
+                        assert!(level >= 3, "permission boundary crossed");
+                        assert_eq!(list, wanted);
+                        vec!["MatchedOffline".into()]
+                    },
+                );
+                assert_eq!(
+                    found,
+                    if level >= 3 {
+                        vec!["MatchedOffline".to_owned()]
+                    } else {
+                        Vec::new()
+                    }
+                );
+            }
+        }
+
+        let no_records = |_| panic!("ban, whitelist add and pardon-ip must not expose ACL records");
+        assert_eq!(options(3, &["ban"], || vec!["Online"], no_records), ["Online"]);
+        assert_eq!(
+            options(3, &["whitelist", "add"], || vec!["Online"], no_records),
+            ["Online"]
+        );
+        assert!(options(3, &["pardon-ip"], Vec::new, no_records).is_empty());
+        assert_eq!(options(3, &["banlist"], Vec::new, no_records), ["players", "ips"]);
     }
 
     #[test]
@@ -1174,7 +1239,14 @@ mod tests {
         use morecore_protocol::packets::commands::NodeKind;
 
         for level in 0..=4 {
-            let options_at = |prefix| options(level, prefix, || panic!("not player-name arguments"));
+            let options_at = |prefix| {
+                options(
+                    level,
+                    prefix,
+                    || panic!("not player-name arguments"),
+                    |_| panic!("not access target arguments"),
+                )
+            };
             let t = tree_for(level);
             let literal = |node: usize, name: &str| {
                 t.nodes.iter().enumerate().find(|(i, n)| {
@@ -1225,7 +1297,12 @@ mod tests {
                     ) && t.nodes[i as usize].executable));
                 }
                 assert_eq!(
-                    options(level, &["morecore", "dimension", "nether"], || vec!["Steve"]),
+                    options(
+                        level,
+                        &["morecore", "dimension", "nether"],
+                        || vec!["Steve"],
+                        |_| Vec::new()
+                    ),
                     ["Steve"]
                 );
                 assert_eq!(options_at(&["morecore", "pregen"]), ["status", "cancel"]);

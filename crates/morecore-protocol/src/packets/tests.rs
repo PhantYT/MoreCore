@@ -860,6 +860,95 @@ fn dropped_item_appearance_tracks_versioned_object_and_slot_layouts() {
 }
 
 #[test]
+fn falling_block_uses_version_local_state_data_in_all_three_spawn_formats() {
+    for v in ProtocolVersion::ALL {
+        let entity_type = morecore_data::registry::id(v, "entity_type", "falling_block").unwrap();
+        for name in ["sand", "red_sand", "gravel"] {
+            let state = morecore_data::BlockState::parse(name).unwrap();
+            let appearance = FallingBlockAppearance {
+                entity_id: 17,
+                uuid: 1024,
+                pos: [1.5, 48.0, -2.5],
+                velocity: [0.0; 3],
+                state: state.0,
+            };
+            let spawn = appearance.packet(v).unwrap();
+            assert_eq!(spawn.id(v), PlayS2C::SpawnEntity.id(v));
+            let bytes = body(&spawn, v);
+            let mut reader = Reader::new(&bytes);
+            assert_eq!(reader.varint().unwrap(), appearance.entity_id);
+            assert_eq!(reader.uuid().unwrap(), appearance.uuid);
+            assert_eq!(reader.varint().unwrap(), entity_type);
+            for coordinate in appearance.pos {
+                assert_eq!(reader.f64().unwrap(), coordinate);
+            }
+            if v == V1_21_11 {
+                assert_eq!(reader.u8().unwrap(), 0, "zero lpVec3 first");
+            }
+            assert_eq!(reader.u8().unwrap(), 0, "pitch");
+            assert_eq!(reader.u8().unwrap(), 0, "yaw");
+            if v != V1_16_5 {
+                assert_eq!(reader.u8().unwrap(), 0, "head yaw");
+            }
+            let data = if v == V1_16_5 {
+                reader.i32().unwrap()
+            } else {
+                reader.varint().unwrap()
+            };
+            assert_eq!(
+                data,
+                i32::from(morecore_data::remap::block_state(v, state.0)),
+                "{name}: {v}"
+            );
+            if v != V1_21_11 {
+                for _ in 0..3 {
+                    assert_eq!(reader.i16().unwrap(), 0, "legacy velocity component");
+                }
+            }
+            assert_eq!(reader.remaining(), 0);
+        }
+    }
+}
+
+#[test]
+fn falling_block_appearance_refuses_unrepresentable_state_and_identity() {
+    let fixture = FallingBlockAppearance {
+        entity_id: 42,
+        uuid: 1,
+        pos: [2.5, 5.0, 3.5],
+        velocity: [0.0; 3],
+        state: morecore_data::BlockState::parse("sand").unwrap().0,
+    };
+    for v in ProtocolVersion::ALL {
+        for invalid in [
+            FallingBlockAppearance {
+                state: morecore_data::BlockState::AIR.0,
+                ..fixture
+            },
+            FallingBlockAppearance {
+                state: u16::MAX,
+                ..fixture
+            },
+            FallingBlockAppearance {
+                entity_id: 0,
+                ..fixture
+            },
+            FallingBlockAppearance { uuid: 0, ..fixture },
+            FallingBlockAppearance {
+                pos: [f64::INFINITY, 0.0, 0.0],
+                ..fixture
+            },
+            FallingBlockAppearance {
+                velocity: [0.0, f64::NAN, 0.0],
+                ..fixture
+            },
+        ] {
+            assert!(invalid.packet(v).is_err());
+        }
+    }
+}
+
+#[test]
 fn item_entity_appearance_rejects_bad_coordinates_and_invisible_stacks() {
     let gold = morecore_data::item_by_name("gold_ingot").unwrap();
     let fixture = ItemEntityAppearance {
