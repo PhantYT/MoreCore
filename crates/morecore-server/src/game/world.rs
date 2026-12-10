@@ -28,7 +28,7 @@ const UNLOAD_DELAY_TICKS: u64 = 20 * 30;
 pub struct WorldInfo {
     pub name: &'static str,
     pub dimension_type: &'static str,
-    generator: FlatGenerator,
+    generator: Arc<FlatGenerator>,
     flat_sky_exact: bool,
     /// Ticks since the world was created.
     pub age: i64,
@@ -48,12 +48,16 @@ impl WorldInfo {
         Self {
             name: "minecraft:overworld",
             dimension_type: "minecraft:overworld",
-            generator: FlatGenerator::new(settings, OVERWORLD_MIN_Y, OVERWORLD_HEIGHT),
+            generator: Arc::new(FlatGenerator::new(settings, OVERWORLD_MIN_Y, OVERWORLD_HEIGHT)),
             flat_sky_exact,
             age: 0,
             day_time: 6000,
             spawn,
         }
+    }
+
+    pub(super) fn flat_generator(&self) -> Arc<FlatGenerator> {
+        Arc::clone(&self.generator)
     }
 
     /// The lowest block y of the world.

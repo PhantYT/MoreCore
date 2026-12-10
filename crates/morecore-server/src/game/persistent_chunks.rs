@@ -7,6 +7,7 @@ use morecore_types::ChunkPos;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
+    pregen::Pregen,
     region::Region,
     regions::{Regionizer, SectionPos},
     storage_io::{Completion, DiskReply, DiskWork, StorageIo, Ticket},
@@ -18,16 +19,23 @@ const READ_BUDGET: usize = 32;
 const WRITE_BUDGET: usize = 6;
 const READ_AHEAD: usize = 24;
 const COMPLETION_BUDGET: usize = 48;
+// Only admit background jobs after normal saves and player read-ahead, with a small bound
+// even when all other queues are empty. No filesystem call is performed by the game tick.
+const PREGEN_ADMIT: usize = 2;
+const PREGEN_OUTSTANDING: usize = 4;
+const PREGEN_SCAN: usize = 8;
 
 enum Pending {
     Load(ChunkPos),
     Save(ChunkSaveToken),
+    Pregen(ChunkPos),
 }
 
 pub(super) struct PersistentChunks {
     io: StorageIo,
     pending: FxHashMap<Ticket, Pending>,
     loading: FxHashSet<ChunkPos>,
+    pub(super) pregen: Pregen,
 }
 
 impl PersistentChunks {
@@ -36,6 +44,7 @@ impl PersistentChunks {
             io: StorageIo::start(root.to_owned(), CAPACITY)?,
             pending: FxHashMap::default(),
             loading: FxHashSet::default(),
+            pregen: Pregen::default(),
         })
     }
 
@@ -89,6 +98,49 @@ impl PersistentChunks {
                     break;
                 }
             }
+        }
+        self.queue_pregen(regions, world)?;
+        if let Some(message) = self.pregen.take_notice() {
+            tracing::info!("{message}");
+        }
+        Ok(())
+    }
+
+    fn queue_pregen(&mut self, regions: &Regionizer<Region>, world: &WorldInfo) -> io::Result<()> {
+        let mut budget = PREGEN_ADMIT
+            .min(PREGEN_OUTSTANDING.saturating_sub(self.pregen.pending()))
+            .min(CAPACITY - self.pending.len());
+        for _ in 0..PREGEN_SCAN {
+            if budget == 0 {
+                break;
+            }
+            let Some(pos) = self.pregen.peek() else { break };
+            if self.loading.contains(&pos)
+                || regions
+                    .owner_of(SectionPos::of(pos))
+                    .and_then(|id| regions.get(id))
+                    .is_some_and(|region| region.chunks.is_loaded(pos))
+            {
+                // In-memory chunks may have no disk revision yet. Let normal saves own them;
+                // writing behind their back would cause a stale-revision failure on live edits.
+                self.pregen.skip();
+                continue;
+            }
+
+            // The same disk worker handles pregen and regular loads. A subsequent player load
+            // of this position is queued after its pregen and receives the correct disk revision.
+            let ticket = self
+                .io
+                .submit(DiskWork::PregenChunk {
+                    pos,
+                    generator: world.flat_generator(),
+                })
+                .map_err(|e| {
+                    io::Error::other(format!("could not queue pregen chunk {pos:?}: {:?}", e.why))
+                })?;
+            self.pending.insert(ticket, Pending::Pregen(pos));
+            self.pregen.submit();
+            budget -= 1;
         }
         Ok(())
     }
@@ -165,6 +217,16 @@ impl PersistentChunks {
                     if added {
                         region.sections.add_ref(section);
                     }
+                }
+            }
+            Pending::Pregen(pos) => {
+                let result = match work.result {
+                    Ok(DiskReply::Pregen { created }) => Ok(created),
+                    Err(fail) => Err(format!("chunk ({}, {}): {}", pos.x, pos.z, fail.error)),
+                    _ => return Err(io::Error::other("wrong disk response for pregen")),
+                };
+                if let Some(message) = self.pregen.complete(result) {
+                    tracing::info!("{message}");
                 }
             }
             Pending::Save(token) => {

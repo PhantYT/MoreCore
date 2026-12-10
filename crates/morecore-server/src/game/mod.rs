@@ -18,6 +18,7 @@ pub mod persistent_player;
 pub mod player;
 mod player_io;
 pub mod playerdata;
+mod pregen;
 mod region;
 mod regions;
 pub mod storage_io;
@@ -368,6 +369,27 @@ impl Game {
                 }
             }
         }
+    }
+
+    pub(super) fn pregen_start(&mut self, radius: u32) -> Result<String, String> {
+        let Some((chunks, _)) = &mut self.storage else {
+            return Err("Pregen requires world.persistent = true.".to_owned());
+        };
+        chunks.pregen.start(self.world.spawn.chunk(), radius)
+    }
+
+    pub(super) fn pregen_status(&self) -> String {
+        self.storage.as_ref().map_or_else(
+            || "Pregen requires world.persistent = true.".to_owned(),
+            |(chunks, _)| chunks.pregen.status(),
+        )
+    }
+
+    pub(super) fn pregen_cancel(&mut self) -> String {
+        self.storage.as_mut().map_or_else(
+            || "Pregen requires world.persistent = true.".to_owned(),
+            |(chunks, _)| chunks.pregen.cancel(),
+        )
     }
 
     fn tick_once(&mut self) {

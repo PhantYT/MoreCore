@@ -31,6 +31,9 @@ struct Command {
     usage: &'static str,
 }
 
+const PREGEN_MIN_RADIUS: u32 = 1;
+const PREGEN_MAX_RADIUS: u32 = 64;
+
 const COMMANDS: &[Command] = &[
     Command {
         names: &["help", "?"],
@@ -111,6 +114,11 @@ const COMMANDS: &[Command] = &[
         names: &["banlist"],
         level: 3,
         usage: "/banlist [players|ips]",
+    },
+    Command {
+        names: &["morecore"],
+        level: 3,
+        usage: "/morecore pregen <radius|status|cancel> (radius 1–64 chunks)",
     },
     Command {
         names: &["op"],
@@ -204,6 +212,21 @@ pub fn tree_for(level: u8) -> CommandTree {
                     t.literal(n, "players", true);
                     t.literal(n, "ips", true);
                 }
+                "morecore" => {
+                    let root = t.literal(0, name, false);
+                    let pregen = t.literal(root, "pregen", false);
+                    t.literal(pregen, "status", true);
+                    t.literal(pregen, "cancel", true);
+                    t.argument(
+                        pregen,
+                        "radius",
+                        Parser::Integer {
+                            min: Some(PREGEN_MIN_RADIUS as i32),
+                            max: Some(PREGEN_MAX_RADIUS as i32),
+                        },
+                        true,
+                    );
+                }
                 "op" | "deop" | "pardon" => {
                     let n = t.literal(0, name, false);
                     t.server_argument(n, "targets", word, true);
@@ -250,6 +273,8 @@ fn options<'a>(level: u8, prefix: &[&str], player_names: impl FnOnce() -> Vec<&'
         ("time", []) => &["set", "add"],
         ("time", ["set"]) => &["day", "noon", "night", "midnight"],
         ("whitelist", []) => &["on", "off", "list", "reload", "add", "remove"],
+        ("morecore", []) => &["pregen"],
+        ("morecore", ["pregen"]) => &["status", "cancel"],
         ("banlist", []) => &["players", "ips"],
         ("gamemode", [mode]) if ["survival", "creative", "adventure", "spectator"].contains(mode) => {
             return player_names().into_iter().map(str::to_owned).collect();
@@ -264,6 +289,27 @@ fn options<'a>(level: u8, prefix: &[&str], player_names: impl FnOnce() -> Vec<&'
         _ => &[],
     };
     candidates.iter().map(|name| (*name).to_owned()).collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PregenRequest {
+    Start(u32),
+    Status,
+    Cancel,
+}
+
+fn parse_pregen(args: &[&str]) -> Option<PregenRequest> {
+    match args {
+        ["pregen", "status"] => Some(PregenRequest::Status),
+        ["pregen", "cancel"] => Some(PregenRequest::Cancel),
+        ["pregen", radius] if radius.bytes().all(|b| b.is_ascii_digit()) => {
+            let radius = radius.parse::<u32>().ok()?;
+            (PREGEN_MIN_RADIUS..=PREGEN_MAX_RADIUS)
+                .contains(&radius)
+                .then_some(PregenRequest::Start(radius))
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn suggest(g: &Game, player: PlayerId, transaction_id: i32, text: &str) -> CommandSuggestions {
@@ -623,6 +669,21 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
                 Err(message) => error(g, src, Text::literal(message)),
             }
         }
+        "morecore" => match parse_pregen(&args) {
+            Some(PregenRequest::Start(radius)) => match g.pregen_start(radius) {
+                Ok(message) => reply(g, src, Text::literal(message)),
+                Err(message) => error(g, src, Text::literal(message)),
+            },
+            Some(PregenRequest::Status) => {
+                let message = g.pregen_status();
+                reply(g, src, Text::literal(message));
+            }
+            Some(PregenRequest::Cancel) => {
+                let message = g.pregen_cancel();
+                reply(g, src, Text::literal(message));
+            }
+            None => error(g, src, Text::literal(format!("Usage: {}", cmd.usage))),
+        },
         "op" | "deop" if args.len() == 1 => {
             let Some(t) = g.find_player(args[0]) else {
                 error(g, src, tr("argument.player.unknown", Vec::new()));
@@ -761,6 +822,68 @@ mod tests {
             }
         }
         assert!(tree_for(4).nodes.len() > tree_for(0).nodes.len());
+    }
+
+    #[test]
+    fn pregen_is_only_advertised_to_level_three_and_up() {
+        use morecore_protocol::packets::commands::NodeKind;
+
+        for level in 0..=4 {
+            let options_at = |prefix| options(level, prefix, || panic!("not player-name arguments"));
+            let t = tree_for(level);
+            let literal = |node: usize, name: &str| {
+                t.nodes.iter().enumerate().find(|(i, n)| {
+                    t.nodes[node].children.contains(&(*i as u32))
+                        && matches!(&n.kind, NodeKind::Literal(s) if s == name)
+                })
+            };
+            assert_eq!(options_at(&[]).contains(&"morecore".to_owned()), level >= 3);
+            let root = literal(0usize, "morecore");
+            assert_eq!(root.is_some(), level >= 3);
+            if let Some((root, n)) = root {
+                assert!(!n.executable);
+                let (pregen, n) = literal(root, "pregen").unwrap();
+                assert!(!n.executable);
+                assert!(literal(pregen, "status").unwrap().1.executable);
+                assert!(literal(pregen, "cancel").unwrap().1.executable);
+                assert!(n.children.iter().any(|&i| {
+                    let child = &t.nodes[i as usize];
+                    child.executable
+                        && matches!(&child.kind, NodeKind::Argument {
+                            name,
+                            parser: Parser::Integer { min: Some(1), max: Some(64) },
+                            suggestions: None,
+                        } if name == "radius")
+                }));
+                assert_eq!(options_at(&["morecore"]), ["pregen"]);
+                assert_eq!(options_at(&["morecore", "pregen"]), ["status", "cancel"]);
+            } else {
+                assert!(options_at(&["morecore"]).is_empty());
+                assert!(options_at(&["morecore", "pregen"]).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn pregen_parses_only_the_requested_forms() {
+        use PregenRequest::*;
+
+        assert_eq!(parse_pregen(&["pregen", "status"]), Some(Status));
+        assert_eq!(parse_pregen(&["pregen", "cancel"]), Some(Cancel));
+        assert_eq!(parse_pregen(&["pregen", "1"]), Some(Start(1)));
+        assert_eq!(parse_pregen(&["pregen", "64"]), Some(Start(64)));
+        assert_eq!(parse_pregen(&["pregen", "14"]), Some(Start(14)));
+        for bad in ["0", "65", "-1", "+1", "1.5", "2147483648", "statusx", ""] {
+            assert_eq!(parse_pregen(&["pregen", bad]), None, "{bad}");
+        }
+        for args in [
+            &[][..],
+            &["pregen"][..],
+            &["pregen", "cancel", "now"][..],
+            &["other", "0"][..],
+        ] {
+            assert_eq!(parse_pregen(args), None);
+        }
     }
 
     #[test]

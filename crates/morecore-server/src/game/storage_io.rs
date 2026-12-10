@@ -2,14 +2,16 @@
 //! bounded work with no filesystem I/O; owned snapshots and read results return through a mailbox.
 //! Do not enable the pipeline for live worlds until the game applies all resulting records safely.
 
-use std::{io, path::PathBuf, thread::JoinHandle};
+use std::{io, path::PathBuf, sync::Arc, thread::JoinHandle};
 
 use crossbeam_channel::{Receiver, Sender, TryRecvError, TrySendError};
 use morecore_types::ChunkPos;
+use morecore_world::FlatGenerator;
 
 use super::{
     level_data::LevelData,
     playerdata::PlayerData,
+    world::{OVERWORLD_HEIGHT, OVERWORLD_MIN_Y},
     world_disk::{StoredChunk, WorldDisk, WorldDiskError},
 };
 
@@ -21,6 +23,10 @@ pub enum DiskWork {
         default_biome: u16,
     },
     SaveChunk(Box<StoredChunk>),
+    PregenChunk {
+        pos: ChunkPos,
+        generator: Arc<FlatGenerator>,
+    },
     LoadLevel,
     SaveLevel(Box<LevelData>),
     LoadPlayer(u128),
@@ -31,6 +37,9 @@ pub enum DiskReply {
     Chunk(Option<Box<StoredChunk>>),
     /// The updated disk revision is part of the returned snapshot.
     ChunkSaved(Box<StoredChunk>),
+    Pregen {
+        created: bool,
+    },
     Level(Option<Box<LevelData>>),
     Player(Option<Box<PlayerData>>),
     Saved,
@@ -224,6 +233,12 @@ fn perform(world: &mut WorldDisk, work: DiskWork) -> Result<DiskReply, DiskFailu
                 work: DiskWork::SaveChunk(chunk),
             }),
         },
+        DiskWork::PregenChunk { pos, generator } => pregen_chunk(world, pos, &generator)
+            .map(|created| DiskReply::Pregen { created })
+            .map_err(|error| DiskFailure {
+                error,
+                work: DiskWork::PregenChunk { pos, generator },
+            }),
         DiskWork::LoadLevel => world
             .load_level()
             .map(|r| DiskReply::Level(r.map(Box::new)))
@@ -257,6 +272,24 @@ fn perform(world: &mut WorldDisk, work: DiskWork) -> Result<DiskReply, DiskFailu
     }
 }
 
+/// The check and optional write run without interleaving other jobs on this world's worker.
+/// A fresh StoredChunk has no disk revision, so the RegionFile write path also refuses to
+/// replace a slot that appeared after the absence check.
+fn pregen_chunk(
+    world: &mut WorldDisk,
+    pos: ChunkPos,
+    generator: &FlatGenerator,
+) -> Result<bool, WorldDiskError> {
+    if world
+        .load_chunk(pos, OVERWORLD_MIN_Y, OVERWORLD_HEIGHT, generator.settings().biome)?
+        .is_some()
+    {
+        return Ok(false);
+    }
+    world.save_chunk(&mut StoredChunk::new(generator.generate(pos)))?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,6 +308,92 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn generator() -> Arc<FlatGenerator> {
+        Arc::new(FlatGenerator::new(
+            morecore_world::FlatSettings::default(),
+            OVERWORLD_MIN_Y,
+            OVERWORLD_HEIGHT,
+        ))
+    }
+
+    #[test]
+    fn pregen_creates_only_missing_slot_and_leaves_existing_region_bytes_intact() {
+        let f = Fixture::new();
+        let pos = ChunkPos::new(-1, 0);
+        let generator = generator();
+        let submit = |io: &mut StorageIo| {
+            io.submit(DiskWork::PregenChunk {
+                pos,
+                generator: Arc::clone(&generator),
+            })
+            .map_err(|e| e.why)
+            .unwrap()
+        };
+        let mut io = StorageIo::start(f.0.clone(), 2).unwrap();
+        let ticket = submit(&mut io);
+        let reply = io.wait().unwrap();
+        assert_eq!(reply.ticket, ticket);
+        assert!(matches!(reply.result, Ok(DiskReply::Pregen { created: true })));
+        assert!(io.finish().unwrap().is_empty());
+        let mut world = WorldDisk::open(&f.0).unwrap();
+        let mut chunk = world
+            .load_chunk(pos, OVERWORLD_MIN_Y, OVERWORLD_HEIGHT, generator.settings().biome)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            chunk.chunk().block(0, 3, 0),
+            generator.generate(pos).block(0, 3, 0)
+        );
+        let stone = morecore_data::BlockState::parse("minecraft:stone").unwrap();
+        chunk.chunk_mut().set_block(0, 3, 0, stone);
+        world.save_chunk(&mut chunk).unwrap();
+        let path = f.0.join("region/r.-1.0.mca");
+        let before = fs::read(&path).unwrap();
+
+        // A fresh worker sees this persisted, edited world and does not regenerate the slot.
+        drop(world);
+        let mut io = StorageIo::start(f.0.clone(), 2).unwrap();
+        let ticket = submit(&mut io);
+        let reply = io.wait().unwrap();
+        assert_eq!(reply.ticket, ticket);
+        assert!(matches!(reply.result, Ok(DiskReply::Pregen { created: false })));
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
+
+    #[test]
+    fn pregen_reports_corruption_and_returns_original_work() {
+        let f = Fixture::new();
+        let mut io = StorageIo::start(f.0.clone(), 2).unwrap();
+        let pos = ChunkPos::new(0, 0);
+        fs::create_dir(f.0.join("region")).unwrap();
+        let broken = f.0.join("region/r.0.0.mca");
+        fs::write(&broken, b"broken header").unwrap();
+        let generator = generator();
+        io.submit(DiskWork::PregenChunk {
+            pos,
+            generator: Arc::clone(&generator),
+        })
+        .map_err(|e| e.why)
+        .unwrap();
+        let reply = io.wait().unwrap();
+        match reply.result {
+            Err(DiskFailure {
+                error: WorldDiskError::Io(error),
+                work:
+                    DiskWork::PregenChunk {
+                        pos: returned_pos,
+                        generator: returned_generator,
+                    },
+            }) => {
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                assert_eq!(returned_pos, pos);
+                assert!(Arc::ptr_eq(&returned_generator, &generator));
+            }
+            _ => panic!("a corrupt region is not a missing chunk"),
+        }
+        assert_eq!(fs::read(broken).unwrap(), b"broken header");
     }
 
     #[test]
