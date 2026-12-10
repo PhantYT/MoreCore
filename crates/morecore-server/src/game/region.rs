@@ -27,7 +27,7 @@ use super::player::Player;
 use super::regions::{RegionData, SectionPos, SectionRect, Sections};
 use super::world::Chunks;
 use super::{PlayerId, Shared, tracker};
-use crate::net::outbound::ChunkFrames;
+use crate::net::outbound::{ChunkFrames, UnframedFanout};
 
 /// 1.16.5 clients get chunks only while their outbound queue is below this.
 const LEGACY_QUEUE_LIMIT: usize = 512 * 1024;
@@ -209,11 +209,27 @@ fn split_ordered<T>(values: &mut Vec<T>, take: impl Fn(&T) -> bool) -> Vec<T> {
 /// The order in which different connections receive a packet for the same target is immaterial.
 fn forget_viewers(targets: &mut [Player], others: &mut [Player], other_index: &FxHashMap<PlayerId, usize>) {
     for target in targets {
+        let packet = || RemoveEntities {
+            ids: vec![target.entity_id],
+        };
+        let mut first: Option<usize> = None;
+        let mut fanout: Option<UnframedFanout<_>> = None;
         remove_cross_region_viewers(&mut target.viewers, other_index, |viewer| {
-            others[viewer].conn.send(&RemoveEntities {
-                ids: vec![target.entity_id],
-            });
+            if let Some(bodies) = &mut fanout {
+                bodies.send(&mut others[viewer].conn);
+            } else if let Some(first) = first.take() {
+                let mut bodies = UnframedFanout::new(packet());
+                bodies.send(&mut others[first].conn);
+                bodies.send(&mut others[viewer].conn);
+                fanout = Some(bodies);
+            } else {
+                first = Some(viewer);
+            }
         });
+        if let Some(viewer) = first {
+            // Only pay for the shared encoding path when at least two viewers need it.
+            others[viewer].conn.send(&packet());
+        }
     }
 }
 

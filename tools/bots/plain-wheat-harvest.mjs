@@ -43,7 +43,7 @@ async function until (ready, message, fail = () => undefined, timeout = 15_000) 
   }
 }
 
-async function launch (label, wheatEnabled, carrotEnabled, carrotPlanting, beetEnabled, beetPlanting, potatoEnabled, potatoPlanting, wartEnabled) {
+async function launch (label, wheatEnabled, carrotEnabled, carrotPlanting, beetEnabled, beetPlanting, potatoEnabled, potatoPlanting, wartEnabled, wartPlanting) {
   const cwd = join(root, label)
   await mkdir(cwd)
   await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
@@ -63,7 +63,8 @@ async function launch (label, wheatEnabled, carrotEnabled, carrotPlanting, beetE
     (beetPlanting ? 'experimental-survival-beetroot-planting = true\n' : '') +
     (potatoEnabled ? 'experimental-potato-harvest = true\n' : '') +
     (potatoPlanting ? 'experimental-survival-potato-planting = true\n' : '') +
-    (wartEnabled ? 'experimental-nether-wart-harvest = true\n' : ''))
+    (wartEnabled ? 'experimental-nether-wart-harvest = true\n' : '') +
+    (wartPlanting ? 'experimental-survival-nether-wart-planting = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -140,7 +141,7 @@ function positionPacket (state, at, onGround) {
 
 const equal = (a, b) => a?.length === b.length && b.every((value, i) => value === a[i])
 
-async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrotPlanting, beetEnabled, beetPlanting, potatoEnabled, potatoPlanting, wartEnabled) {
+async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrotPlanting, beetEnabled, beetPlanting, potatoEnabled, potatoPlanting, wartEnabled, wartPlanting) {
   const x = 15.5 + Number(actor.name.at(-1)) * 160
   const anchor = [x, 6, 5.5]
   const wait = (ready, message, timeout) => until(ready, actor.version + ': ' + message,
@@ -188,6 +189,7 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
   const wartX = Math.floor(x) + 1
   const matureWart = { pos: new Vec3(wartX, 2, 5), soilAt: new Vec3(wartX, 1, 5), soil: 'soul_sand' }
   const wartAnchor = [wartX + 0.5, 5, 5.5]
+  const soulSoil = corner.offset(1, 0, 1)
   const Item = prismarineItem(actor.bot.registry)
   const participants = [actor, viewer]
   const has = (pos, name) => participants.every(state => state.bot.blockAt(pos)?.name === name)
@@ -246,6 +248,9 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
     use(soilAt)
     await wait(() => has(pos, crop) && ageIs(pos, 0), `did not plant fresh ${crop}`)
   }
+  provision('soul_soil', 0)
+  use(soulSoil.offset(0, -1, 0))
+  await wait(() => has(soulSoil, 'soul_soil'), 'fixture soul soil did not replicate')
   provision('bone_meal', 2)
   for (const plot of [mature, creative, matureCarrot, creativeCarrot, maturePotato]) {
     const maxAge = 7
@@ -455,6 +460,23 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
       participants.every(state => at(state, immatureWart.pos).length === 0))
     await takeRootCrop(immatureWart, 'nether_wart', 1, 1, 3)
     assert.equal(inventory('nether_wart'), count + 1)
+    if (wartPlanting) {
+      select(wart.slot - 36)
+      const before = inventory('nether_wart')
+      use(immatureWart.soilAt, 0.5, 3) // wrong face
+      use(creativeCarrot.soilAt) // farmland must not support wart
+      use(soulSoil) // distinct from soul sand
+      await sendFence()
+      assert.equal(inventory('nether_wart'), before)
+      assert.ok(has(immatureWart.pos, 'air') && has(creativeCarrot.pos, 'air') && has(soulSoil.offset(0, 1, 0), 'air'))
+      use(immatureWart.soilAt)
+      await wait(() => has(immatureWart.pos, 'nether_wart') && ageIs(immatureWart.pos, 0) &&
+        inventory('nether_wart') === before - 1, 'trusted wart did not plant age zero and consume one')
+      use(immatureWart.soilAt)
+      await sendFence()
+      assert.equal(inventory('nether_wart'), before - 1, 'repeated planting consumed a second wart')
+      assert.ok(has(immatureWart.soilAt, 'soul_sand'))
+    }
     console.log(`PASS ${actor.version}: mature Nether wart ${count}, immature 1; soul sand preserved, single exact trusted pickup.`)
   } else {
     dig(matureWart.pos, 0, ++actor.sequence, 1)
@@ -467,6 +489,22 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
     assert.ok(participants.every(state =>
       at(state, matureWart.pos).length === 0 && at(state, immatureWart.pos).length === 0))
   }
+
+  await prepareUntrusted('nether_wart')
+  use(creativeWart.soilAt)
+  await sendFence()
+  if (wartPlanting) {
+    await wait(() => actor.bot.inventory.slots[44]?.name === 'nether_wart' &&
+      actor.bot.inventory.slots[44].count === 1, 'rejected wart was consumed or not resynchronized')
+    assert.ok(has(creativeWart.pos, 'air'), 'client-provided wart entered trusted planting')
+    console.log(`PASS ${actor.version}: strict wart planting rejects untrusted stacks${wartEnabled
+      ? ' and spends one trusted wart on soul sand only' : ' even with wart harvest off'}.`)
+  } else {
+    await wait(() => has(creativeWart.pos, 'nether_wart') && ageIs(creativeWart.pos, 0),
+      'default generic Survival wart placement unexpectedly changed')
+  }
+  select(7)
+  await sendFence()
 
   if (potatoEnabled) {
     const { sequence, count, poisoned } = await takeRootCrop(maturePotato, 'potato', 2, 5, 3, true)
@@ -650,22 +688,24 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
 }
 
 try {
-  for (const [label, wheat, carrot, carrotPlanting, beet, beetPlanting, potato, potatoPlanting, wart] of [
-    ['default-off', false, false, false, false, false, false, false, false],
-    ['wheat-only', true, false, false, false, false, false, false, false],
-    ['carrot-harvest-only', false, true, false, false, false, false, false, false],
-    ['carrot-planting-only', false, false, true, false, false, false, false, false],
-    ['beetroot-harvest-only', false, false, false, true, false, false, false, false],
-    ['beetroot-planting-only', false, false, false, false, true, false, false, false],
-    ['potato-harvest-only', false, false, false, false, false, true, false, false],
-    ['potato-planting-only', false, false, false, false, false, false, true, false],
-    ['nether-wart-harvest-only', false, false, false, false, false, false, false, true],
-    ['all-enabled', true, true, true, true, true, true, true, true]
+  for (const [label, wheat, carrot, carrotPlanting, beet, beetPlanting, potato, potatoPlanting, wart, wartPlanting] of [
+    ['default-off', false, false, false, false, false, false, false, false, false],
+    ['wheat-only', true, false, false, false, false, false, false, false, false],
+    ['carrot-harvest-only', false, true, false, false, false, false, false, false, false],
+    ['carrot-planting-only', false, false, true, false, false, false, false, false, false],
+    ['beetroot-harvest-only', false, false, false, true, false, false, false, false, false],
+    ['beetroot-planting-only', false, false, false, false, true, false, false, false, false],
+    ['potato-harvest-only', false, false, false, false, false, true, false, false, false],
+    ['potato-planting-only', false, false, false, false, false, false, true, false, false],
+    ['nether-wart-harvest-only', false, false, false, false, false, false, false, true, false],
+    ['nether-wart-planting-only', false, false, false, false, false, false, false, false, true],
+    ['all-enabled', true, true, true, true, true, true, true, true, true]
   ]) {
-    const server = await launch(label, wheat, carrot, carrotPlanting, beet, beetPlanting, potato, potatoPlanting, wart)
+    const server = await launch(label, wheat, carrot, carrotPlanting, beet, beetPlanting, potato, potatoPlanting, wart,
+      wartPlanting)
     await Promise.all(versions.map((_, i) => check(server,
       enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), wheat, carrot, carrotPlanting, beet,
-      beetPlanting, potato, potatoPlanting, wart)))
+      beetPlanting, potato, potatoPlanting, wart, wartPlanting)))
     await stop(server, true)
   }
 } catch (error) {

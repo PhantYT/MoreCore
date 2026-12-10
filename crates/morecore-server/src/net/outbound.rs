@@ -19,6 +19,8 @@ pub const CHUNK_CHARGE: usize = 8 * 1024;
 pub enum Outbound {
     /// Unframed packet (VarInt id + body) for this connection's version; framed by the writer.
     Packet(Vec<u8>),
+    /// Same unframed bytes shared with other connections using this protocol version.
+    SharedPacket(Arc<[u8]>),
     /// Complete frame shared with other connections of the same version.
     Frame(Arc<[u8]>),
     /// Chunk column; encoded and compressed on a network thread, once per version.
@@ -34,10 +36,44 @@ impl Outbound {
     pub fn charge(&self) -> usize {
         match self {
             Self::Packet(p) | Self::Disconnect(p) => p.len(),
-            Self::Frame(f) => f.len(),
+            Self::SharedPacket(f) | Self::Frame(f) => f.len(),
             Self::Chunk(_) => CHUNK_CHARGE,
             Self::Flush => 0,
         }
+    }
+}
+
+/// Same packet body for several recipients. Each version is encoded lazily once; the writer
+/// still frames the bytes against each recipient's own compression and encryption settings.
+pub(crate) struct UnframedFanout<P> {
+    packet: P,
+    bytes: [Option<Arc<[u8]>>; ProtocolVersion::COUNT],
+}
+
+impl<P: Clientbound> UnframedFanout<P> {
+    pub(crate) fn new(packet: P) -> Self {
+        Self {
+            packet,
+            bytes: Default::default(),
+        }
+    }
+
+    pub(crate) fn send(&mut self, receiver: &mut PlayerConn) {
+        let version = receiver.version();
+        let slot = &mut self.bytes[version.index()];
+        let bytes = if let Some(bytes) = slot {
+            Arc::clone(bytes)
+        } else {
+            let mut raw = Vec::with_capacity(32);
+            if let Err(e) = encode_into(&self.packet, version, &mut raw) {
+                tracing::debug!("not sending {} to {}: {e}", P::NAME, version);
+                return;
+            }
+            let bytes = Arc::<[u8]>::from(raw);
+            *slot = Some(Arc::clone(&bytes));
+            bytes
+        };
+        receiver.push(Outbound::SharedPacket(bytes));
     }
 }
 
@@ -318,6 +354,62 @@ impl PlayerConn {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use morecore_protocol::packets::{encode, play::RemoveEntities};
+
+    #[test]
+    fn shared_unframed_fanout_preserves_version_bytes_order_and_queue_limits() {
+        let packet = RemoveEntities { ids: vec![91_773] };
+        let mut fanout = UnframedFanout::new(packet.clone());
+        assert!(fanout.bytes.iter().all(Option::is_none));
+        for version in ProtocolVersion::ALL {
+            let raw = encode(&packet, version).unwrap();
+            let (left_tx, mut left_rx) = mpsc::unbounded_channel();
+            let (right_tx, mut right_rx) = mpsc::unbounded_channel();
+            let left_state = Arc::new(ConnState::new());
+            let right_state = Arc::new(ConnState::new());
+            let mut left = PlayerConn::new(left_tx, Arc::clone(&left_state), version, raw.len());
+            let mut right = PlayerConn::new(right_tx, Arc::clone(&right_state), version, raw.len());
+            left.send_raw(vec![11]);
+            fanout.send(&mut left);
+            fanout.send(&mut right);
+            left.send_raw(vec![12]);
+            assert_eq!(left.queued(), raw.len() + 2);
+            assert_eq!(right.queued(), raw.len());
+            assert!(left.overloaded());
+            assert!(!right.overloaded());
+            left.flush();
+            left.flush();
+            right.flush();
+
+            let before = left_rx.try_recv().unwrap();
+            assert!(matches!(&before, Outbound::Packet(bytes) if bytes.as_slice() == [11]));
+            left_state.release(before.charge());
+            let Outbound::SharedPacket(left_body) = left_rx.try_recv().unwrap() else {
+                panic!("expected unframed bytes between raw packets");
+            };
+            let Outbound::SharedPacket(right_body) = right_rx.try_recv().unwrap() else {
+                panic!("expected shared unframed bytes");
+            };
+            assert_eq!(left_body.as_ref(), raw);
+            assert!(Arc::ptr_eq(&left_body, &right_body));
+            left_state.release(left_body.len());
+            right_state.release(right_body.len());
+            let after = left_rx.try_recv().unwrap();
+            assert!(matches!(&after, Outbound::Packet(bytes) if bytes.as_slice() == [12]));
+            left_state.release(after.charge());
+            assert!(matches!(left_rx.try_recv().unwrap(), Outbound::Flush));
+            assert!(matches!(right_rx.try_recv().unwrap(), Outbound::Flush));
+            assert!(left_rx.try_recv().is_err());
+            assert!(right_rx.try_recv().is_err());
+            assert_eq!(left.queued(), 0);
+            assert_eq!(right.queued(), 0);
+
+            drop(right_rx);
+            fanout.send(&mut right);
+            assert!(right.is_closed());
+            assert_eq!(right.queued(), 0, "send failure rolls back the byte charge");
+        }
+    }
 
     #[test]
     fn keepalive_rounds() {

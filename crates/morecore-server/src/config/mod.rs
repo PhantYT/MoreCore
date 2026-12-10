@@ -89,6 +89,7 @@ pub struct ServerConfig {
     pub experimental_survival_carrot_planting: bool,
     pub experimental_survival_beetroot_planting: bool,
     pub experimental_survival_potato_planting: bool,
+    pub experimental_survival_nether_wart_planting: bool,
     pub experimental_block_use: bool,
     pub experimental_placement_sound: bool,
     pub experimental_chests: bool,
@@ -353,6 +354,8 @@ impl ServerConfig {
             experimental_survival_beetroot_planting: core.world.experimental_survival_beetroot_planting
                 && !core.world.persistent,
             experimental_survival_potato_planting: core.world.experimental_survival_potato_planting
+                && !core.world.persistent,
+            experimental_survival_nether_wart_planting: core.world.experimental_survival_nether_wart_planting
                 && !core.world.persistent,
             experimental_ground_items: core.world.experimental_ground_items,
             experimental_block_use: core.world.experimental_block_use && !core.world.persistent,
@@ -1064,15 +1067,17 @@ mod tests {
     fn crop_planting_requires_its_own_volatile_opt_in() {
         let mut props = Properties::default();
         props.fill_defaults();
-        for flags in 0..32 {
+        for flags in 0..64 {
             let mut core = CoreFile::default();
             let (wheat, carrot, persistent) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
             let beetroot = flags & 8 != 0;
             let potato = flags & 16 != 0;
+            let wart = flags & 32 != 0;
             core.world.experimental_survival_wheat_planting = wheat;
             core.world.experimental_survival_carrot_planting = carrot;
             core.world.experimental_survival_beetroot_planting = beetroot;
             core.world.experimental_survival_potato_planting = potato;
+            core.world.experimental_survival_nether_wart_planting = wart;
             core.world.persistent = persistent;
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
             assert_eq!(config.experimental_survival_wheat_planting, wheat && !persistent);
@@ -1088,6 +1093,11 @@ mod tests {
                 config.experimental_survival_potato_planting,
                 potato && !persistent
             );
+            assert_eq!(
+                config.experimental_survival_nether_wart_planting,
+                wart && !persistent
+            );
+            assert!(!config.experimental_nether_wart_harvest);
             assert!(!config.experimental_potato_harvest);
             assert!(!config.experimental_carrot_harvest);
             assert!(!config.experimental_beetroot_harvest);

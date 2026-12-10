@@ -198,6 +198,7 @@ enum ManualPlant {
     Carrot,
     Beetroot,
     Potato,
+    NetherWart,
 }
 
 impl ManualPlant {
@@ -210,6 +211,8 @@ impl ManualPlant {
             Some(Self::Beetroot)
         } else if config.experimental_survival_potato_planting && Self::Potato.matches(stack) {
             Some(Self::Potato)
+        } else if config.experimental_survival_nether_wart_planting && Self::NetherWart.matches(stack) {
+            Some(Self::NetherWart)
         } else {
             None
         }
@@ -221,6 +224,7 @@ impl ManualPlant {
             Self::Carrot => "carrot",
             Self::Beetroot => "beetroot_seeds",
             Self::Potato => "potato",
+            Self::NetherWart => "nether_wart",
         }
     }
 
@@ -247,20 +251,17 @@ impl ManualPlant {
     ) -> Option<BlockState> {
         let soil = soil?;
         let above = above?;
-        if face != Direction::Up
-            || !soil.is_valid()
-            || !above.is_valid()
-            || soil.block().name != "farmland"
-            || !above.is_air()
-        {
+        if face != Direction::Up || !soil.is_valid() || !above.is_valid() || !above.is_air() {
             return None;
         }
-        BlockState::parse(match self {
+        let crop = BlockState::parse(match self {
             Self::Wheat => "wheat[age=0]",
             Self::Carrot => "carrots[age=0]",
             Self::Beetroot => "beetroots[age=0]",
             Self::Potato => "potatoes[age=0]",
-        })
+            Self::NetherWart => "nether_wart[age=0]",
+        })?;
+        (block::crop_soil::supports(crop, soil) == Some(true)).then_some(crop)
     }
 }
 
@@ -3188,7 +3189,7 @@ mod tests {
     }
 
     #[test]
-    fn crop_planting_requires_known_farmland_air_and_top_face() {
+    fn crop_planting_requires_its_known_substrate_air_and_top_face() {
         let state = |name| BlockState::parse(name);
         let air = Some(BlockState::AIR);
         for (plant, crop) in [
@@ -3196,9 +3197,14 @@ mod tests {
             (ManualPlant::Carrot, "carrots[age=0]"),
             (ManualPlant::Beetroot, "beetroots[age=0]"),
             (ManualPlant::Potato, "potatoes[age=0]"),
+            (ManualPlant::NetherWart, "nether_wart[age=0]"),
         ] {
-            for soil in ["farmland[moisture=0]", "farmland[moisture=7]"] {
-                assert_eq!(plant.state(state(soil), air, Direction::Up), state(crop));
+            for soil in ["farmland[moisture=0]", "farmland[moisture=7]", "soul_sand"] {
+                let allowed = (soil == "soul_sand") == matches!(plant, ManualPlant::NetherWart);
+                assert_eq!(
+                    plant.state(state(soil), air, Direction::Up),
+                    if allowed { state(crop) } else { None },
+                );
                 for above in [None, state("water"), state(crop), Some(BlockState(u16::MAX))] {
                     assert!(plant.state(state(soil), above, Direction::Up).is_none());
                 }
@@ -3208,6 +3214,7 @@ mod tests {
             }
             for soil in [
                 None,
+                state("soul_soil"),
                 state("dirt"),
                 state("grass_block"),
                 Some(BlockState(u16::MAX)),
@@ -3225,6 +3232,7 @@ mod tests {
             ManualPlant::Carrot,
             ManualPlant::Beetroot,
             ManualPlant::Potato,
+            ManualPlant::NetherWart,
         ] {
             let seed = named(plant.item_name());
             let mut inventory = inventory::Inventory::default();
@@ -3236,7 +3244,8 @@ mod tests {
                 ManualPlant::Wheat => ManualPlant::Carrot,
                 ManualPlant::Carrot => ManualPlant::Beetroot,
                 ManualPlant::Beetroot => ManualPlant::Potato,
-                ManualPlant::Potato => ManualPlant::Wheat,
+                ManualPlant::Potato => ManualPlant::NetherWart,
+                ManualPlant::NetherWart => ManualPlant::Wheat,
             };
             assert!(inventory.insert_plain(named(other.item_name())).is_none());
             assert!(plant.consume_plan(&inventory, Hand::Main).is_none());

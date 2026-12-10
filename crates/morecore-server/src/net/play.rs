@@ -155,6 +155,7 @@ impl Writer {
         self.charged += msg.charge();
         match msg {
             Outbound::Packet(p) => self.encoder.frame(&p, &mut self.buf),
+            Outbound::SharedPacket(p) => self.encoder.frame(&p, &mut self.buf),
             Outbound::Frame(f) => self.buf.extend_from_slice(&f),
             Outbound::Chunk(c) => self.buf.extend_from_slice(c.frames(self.version, self.encoder)),
             Outbound::Flush => return After::Write,
@@ -271,4 +272,40 @@ pub async fn write_loop(
     }
     state.release(w.charged);
     state.close();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use morecore_protocol::packets::play::RemoveEntities;
+
+    #[test]
+    fn shared_unframed_bytes_pass_through_each_writers_original_framing() {
+        for version in ProtocolVersion::ALL {
+            let raw = encode(&RemoveEntities { ids: vec![91_773] }, version).unwrap();
+            for threshold in [None, Some(0), Some(256)] {
+                let writer = || Writer {
+                    buf: Vec::new(),
+                    charged: 0,
+                    encoder: FrameEncoder::new(threshold, 4),
+                    version,
+                };
+                let mut ordinary = writer();
+                let mut shared = writer();
+                assert!(matches!(
+                    ordinary.append(Outbound::Packet(raw.clone())),
+                    After::Continue
+                ));
+                assert!(matches!(
+                    shared.append(Outbound::SharedPacket(Arc::from(raw.clone()))),
+                    After::Continue
+                ));
+                assert_eq!(ordinary.buf, shared.buf, "{version}, compression {threshold:?}");
+                assert_eq!(ordinary.charged, raw.len());
+                assert_eq!(shared.charged, raw.len());
+                assert!(matches!(ordinary.append(Outbound::Flush), After::Write));
+                assert!(matches!(shared.append(Outbound::Flush), After::Write));
+            }
+        }
+    }
 }
