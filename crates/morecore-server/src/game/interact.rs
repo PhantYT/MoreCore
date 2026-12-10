@@ -919,6 +919,81 @@ impl Region {
         p.conn.send(&SetHeldItem { slot: selected });
     }
 
+    pub(super) fn handle_empty_hand_attack(&mut self, ctx: &Shared<'_>, i: usize, entity_id: i32) {
+        use super::melee::{clear_hit, cooldown_ready};
+        use morecore_protocol::packets::play::EquipmentSlot;
+
+        let attacker = &mut self.players[i];
+        let relevant_mode = |mode| matches!(mode, GameMode::Survival | GameMode::Adventure);
+        if attacker.removed
+            || !attacker.vitals.is_alive()
+            || !relevant_mode(attacker.game_mode)
+            || attacker.awaiting_teleport.is_some()
+            || attacker.dimension_switch_pending
+            || attacker.inventory.main_hand().is_some()
+            || attacker.inventory.cursor().is_some()
+            || attacker.entity_id == entity_id
+            || attacker.last_melee_attempt == Some(ctx.tick)
+            || !cooldown_ready(attacker.last_attack, ctx.tick)
+        {
+            return;
+        }
+        // Ignore more than one candidate per tick, including invalid targets.
+        attacker.last_melee_attempt = Some(ctx.tick);
+        let attacker = &self.players[i];
+        let id = attacker.id;
+        let [x, y, z] = attacker.pos;
+        let eyes = [x, y + eye_height(attacker), z];
+        let (yaw, pitch) = (attacker.yaw, attacker.pitch);
+        let target_view = &attacker.view.sent;
+        let Some(j) = self.players.iter().position(|p| p.entity_id == entity_id) else {
+            return;
+        };
+        let target = &self.players[j];
+        if target.removed
+            || target.conn.is_closed()
+            || !target.vitals.is_alive()
+            || !relevant_mode(target.game_mode)
+            || target.awaiting_teleport.is_some()
+            || target.dimension_switch_pending
+            || !target_view.contains(&target.chunk())
+            || !target.viewers.contains(&id)
+            || !cooldown_ready(target.last_melee_hurt, ctx.tick)
+            || [
+                EquipmentSlot::Head,
+                EquipmentSlot::Chest,
+                EquipmentSlot::Legs,
+                EquipmentSlot::Feet,
+            ]
+            .into_iter()
+            .any(|slot| target.inventory.equipment(slot).is_some())
+            || target.inventory.off_hand().is_some()
+        {
+            return;
+        }
+        let clear = clear_hit(eyes, yaw, pitch, target.pos, target.sneaking, |pos| {
+            target_view.contains(&pos.chunk())
+                && self.may_use(pos.chunk())
+                && self.chunks.block(pos).is_some_and(BlockState::is_air)
+        });
+        if !clear {
+            return;
+        }
+        let target = &mut self.players[j];
+        if !target.apply_hurt(
+            1.0,
+            ctx.config.experimental_death,
+            "You were hit by another player.",
+        ) {
+            return;
+        }
+        target.last_melee_hurt = Some(ctx.tick);
+        let [tx, _, tz] = target.pos;
+        let hit_angle = ((tz - z).atan2(tx - x).to_degrees() as f32 - target.yaw - 90.0).rem_euclid(360.0);
+        self.players[i].last_attack = Some(ctx.tick);
+        super::tracker::broadcast_hurt(self, ctx, j, hit_angle);
+    }
+
     pub(super) fn start_food(&mut self, i: usize, tick: u64) {
         let p = &mut self.players[i];
         if p.removed

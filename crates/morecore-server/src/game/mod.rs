@@ -15,6 +15,7 @@ mod join;
 pub mod level_data;
 mod level_io;
 mod light_engine;
+mod melee;
 pub mod mining;
 pub mod ops;
 mod persistent_chunks;
@@ -1787,6 +1788,9 @@ impl Game {
             mining_face: None,
             vitals: Default::default(),
             persist_vitals: self.config.experimental_persistent_vitals,
+            last_melee_attempt: None,
+            last_attack: None,
+            last_melee_hurt: None,
             fall: Default::default(),
             eating: Default::default(),
             regen: Default::default(),

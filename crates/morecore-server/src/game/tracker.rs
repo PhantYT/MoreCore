@@ -301,6 +301,32 @@ fn viewer_indices(g: &Region, t: usize) -> Vec<usize> {
         .collect()
 }
 
+pub(super) fn broadcast_hurt(region: &mut Region, ctx: &Shared<'_>, victim: usize, yaw: f32) {
+    use morecore_protocol::packets::play::{EntityEvent, HurtAnimation};
+
+    let entity_id = region.players[victim].entity_id;
+    let hit = HurtAnimation { entity_id, yaw };
+    let legacy_hit = EntityEvent { entity_id, event: 2 };
+    let mut modern = Frames::new(&hit, ctx.encoder);
+    let mut legacy = Frames::new(&legacy_hit, ctx.encoder);
+    let mut viewers = viewer_indices(region, victim);
+    viewers.push(victim);
+    for viewer in viewers {
+        let p = &mut region.players[viewer];
+        if p.removed {
+            continue;
+        }
+        let frame = if p.version == ProtocolVersion::V1_16_5 {
+            legacy.get(p.version)
+        } else {
+            modern.get(p.version)
+        };
+        if let Some(frame) = frame {
+            p.conn.send_frame(frame);
+        }
+    }
+}
+
 fn send_to_viewers<P: morecore_protocol::packets::Clientbound>(
     g: &mut Region,
     ctx: &Shared<'_>,

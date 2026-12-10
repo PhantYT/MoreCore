@@ -1350,6 +1350,36 @@ impl Clientbound for EntityEvent {
     }
 }
 
+/// Modern hurt feedback. Legacy servers use Entity Event 2 instead.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HurtAnimation {
+    pub entity_id: i32,
+    pub yaw: f32,
+}
+
+impl Clientbound for HurtAnimation {
+    const NAME: &'static str = "hurt_animation";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::HurtAnimation.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if v == V1_16_5 {
+            return Err(EncodeError::UnsupportedPacket(Self::NAME, v.name()));
+        }
+        if !self.yaw.is_finite() {
+            return Err(EncodeError::Unrepresentable(
+                "non-finite hurt animation yaw",
+                v.name(),
+            ));
+        }
+        out.write_varint(self.entity_id);
+        out.write_f32(self.yaw);
+        Ok(())
+    }
+}
+
 /// Set Health: the player's health, food and saturation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SetHealth {
@@ -1964,6 +1994,9 @@ impl Clientbound for ContainerAck {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlayPacket {
     RequestRespawn,
+    AttackEntity {
+        target: i32,
+    },
     ConfirmTeleport {
         id: i32,
     },
@@ -2151,6 +2184,35 @@ impl PlayPacket {
                     sequence
                 };
                 Self::UseItem { hand, sequence }
+            }
+            PlayC2S::UseEntity => {
+                let target = r.varint()?;
+                if target <= 0 {
+                    return Err(DecodeError::InvalidValue("interaction entity id"));
+                }
+                let mode = r.varint()?;
+                match mode {
+                    0 => {
+                        Hand::read(r)?;
+                    }
+                    1 => {}
+                    2 => {
+                        // Ignore the claimed hit location after checking its float syntax.
+                        for _ in 0..3 {
+                            if !r.f32()?.is_finite() {
+                                return Err(DecodeError::InvalidValue("entity interaction location"));
+                            }
+                        }
+                        Hand::read(r)?;
+                    }
+                    _ => return Err(DecodeError::InvalidValue("entity interaction action")),
+                }
+                r.bool()?; // Client-predicted sneaking does not grant anything.
+                if mode == 1 {
+                    Self::AttackEntity { target }
+                } else {
+                    Self::Other(kind)
+                }
             }
             PlayC2S::ClientCommand => match r.varint()? {
                 0 => Self::RequestRespawn,

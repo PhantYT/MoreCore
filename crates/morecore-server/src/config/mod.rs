@@ -84,6 +84,7 @@ pub struct ServerConfig {
     pub experimental_plain_inventory: bool,
     pub experimental_plain_crafting: bool,
     pub experimental_vitals: bool,
+    pub experimental_melee: bool,
     pub experimental_persistent_vitals: bool,
     pub experimental_death: bool,
     pub experimental_food: bool,
@@ -302,6 +303,10 @@ impl ServerConfig {
             experimental_plain_inventory: core.world.experimental_plain_inventory && !core.world.persistent,
             experimental_vitals: core.world.experimental_vitals
                 && (!core.world.persistent || core.world.experimental_persistent_vitals),
+            experimental_melee: core.world.experimental_melee
+                && core.world.experimental_vitals
+                && !core.world.persistent
+                && props.bool("pvp"),
             experimental_persistent_vitals: core.world.experimental_persistent_vitals
                 && core.world.experimental_vitals
                 && core.world.persistent,
@@ -627,6 +632,21 @@ mod tests {
                 .unwrap()
                 .experimental_survival_mining
         );
+    }
+
+    #[test]
+    fn melee_requires_pvp_two_opt_ins_and_volatile_world() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..16 {
+            core.world.experimental_melee = flags & 1 != 0;
+            core.world.experimental_vitals = flags & 2 != 0;
+            core.world.persistent = flags & 4 != 0;
+            props.set("pvp", if flags & 8 == 0 { "true" } else { "false" });
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_melee, flags == 3);
+        }
     }
 
     #[test]

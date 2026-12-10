@@ -420,6 +420,7 @@ impl Region {
             packet,
             PlayPacket::Chat { .. }
                 | PlayPacket::Swing { .. }
+                | PlayPacket::AttackEntity { .. }
                 | PlayPacket::SetHeldItem { .. }
                 | PlayPacket::PlayerAction { .. }
                 | PlayPacket::UseItemOn { .. }
@@ -442,6 +443,7 @@ impl Region {
                     | PlayPacket::UseItem { .. }
                     | PlayPacket::PickItemFromBlock { .. }
                     | PlayPacket::Swing { .. }
+                    | PlayPacket::AttackEntity { .. }
                     | PlayPacket::ChunkBatchReceived { .. }
                     | PlayPacket::ContainerClick(_)
                     | PlayPacket::ContainerClose { .. }
@@ -499,6 +501,11 @@ impl Region {
             }
             PlayPacket::ChunkBatchReceived { chunks_per_tick } => {
                 self.players[i].view.batch_received(chunks_per_tick);
+            }
+            PlayPacket::AttackEntity { target } => {
+                if ctx.config.experimental_melee {
+                    self.handle_empty_hand_attack(ctx, i, target);
+                }
             }
             PlayPacket::Swing { offhand } => {
                 let p = &mut self.players[i];

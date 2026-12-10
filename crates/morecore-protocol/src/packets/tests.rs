@@ -1580,3 +1580,53 @@ fn death_message_and_respawn_command_match_independent_wire_fixtures() {
         );
     }
 }
+
+#[test]
+fn attack_entity_and_hurt_feedback_match_independent_wire_fixtures() {
+    // Produced and decoded by minecraft-protocol's play codec per version.
+    let attack = b"\xc1\x02\x01\x01";
+    let interact = b"\xc1\x02\x00\x01\x01";
+    let interact_at = b"\xc1\x02\x02\x3e\x80\x00\x00\x3f\x40\x00\x00\xbf\x00\x00\x00\x01\x01";
+    let modern = HurtAnimation {
+        entity_id: 321,
+        yaw: 45.5,
+    };
+    let legacy = EntityEvent {
+        entity_id: 321,
+        event: 2,
+    };
+    for (v, use_id, hurt_id) in [
+        (V1_16_5, 0x0e, None),
+        (V1_21_4, 0x18, Some(0x25)),
+        (V1_21_11, 0x19, Some(0x29)),
+    ] {
+        let decode = |bytes: &[u8]| PlayPacket::decode(v, use_id, &mut Reader::new(bytes));
+        assert_eq!(decode(attack), Ok(PlayPacket::AttackEntity { target: 321 }));
+        for packet in [interact.as_slice(), interact_at.as_slice()] {
+            assert_eq!(decode(packet), Ok(PlayPacket::Other(PlayC2S::UseEntity)));
+            assert_eq!(decode(&packet[..packet.len() - 1]), Err(DecodeError::Eof));
+        }
+        assert_eq!(decode(&attack[..3]), Err(DecodeError::Eof));
+        assert_eq!(
+            decode(b"\x00\x01\x00"),
+            Err(DecodeError::InvalidValue("interaction entity id"))
+        );
+        assert_eq!(
+            decode(b"\x01\x03\x00"),
+            Err(DecodeError::InvalidValue("entity interaction action"))
+        );
+        assert_eq!(
+            decode(b"\x01\x00\x02\x00"),
+            Err(DecodeError::InvalidValue("hand"))
+        );
+        assert_eq!(decode(b"\x01\x01\x00\x00"), Err(DecodeError::TrailingBytes(1)));
+        assert_eq!(modern.id(v), hurt_id);
+        if v == V1_16_5 {
+            assert!(modern.encode_body(&mut Vec::new(), v).is_err());
+            assert_eq!(legacy.id(v), Some(0x1a));
+            assert_eq!(body(&legacy, v), b"\x00\x00\x01\x41\x02");
+        } else {
+            assert_eq!(body(&modern, v), b"\xc1\x02\x42\x36\x00\x00");
+        }
+    }
+}
