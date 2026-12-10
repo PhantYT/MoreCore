@@ -343,13 +343,10 @@ impl Region {
             {
                 continue;
             }
-            if entry.kind == ReleaseKind::Repeater
-                && (!ctx.config.experimental_repeaters
-                    || self
-                        .repeater_target_at(ctx.config, entry.pos, entry.expected)
-                        .map(|(state, _)| state)
-                        != Some(entry.released))
-            {
+            if entry.kind == ReleaseKind::Repeater {
+                if ctx.config.experimental_repeaters {
+                    self.apply_repeater_due(ctx, entry.pos, entry.expected, entry.released);
+                }
                 continue;
             }
             if entry.kind == ReleaseKind::Torch

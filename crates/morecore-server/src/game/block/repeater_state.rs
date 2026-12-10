@@ -113,6 +113,29 @@ pub(in crate::game) fn transition(state: BlockState, input: bool) -> Option<(Blo
     Some((next, 2 * delay(state)?))
 }
 
+/// Decide whether an exact scheduled edge may fire when it becomes due.
+/// A rising edge is retained despite a short rear pulse. If rear is already
+/// low when it rises, the caller schedules the subsequent fall using the
+/// ordinary selected delay. A falling edge must still see low rear input.
+/// Native Java 1.21.11 delay 3: a rear pulse at ticks 0–1 produces output
+/// high at tick 6 and low at tick 12.
+pub(in crate::game) fn mature_transition(
+    state: BlockState,
+    scheduled: BlockState,
+    rear: bool,
+) -> Option<BlockState> {
+    if !repeater(scheduled) {
+        return None;
+    }
+    let power = match scheduled.get("powered")? {
+        "true" => true,
+        "false" => false,
+        _ => return None,
+    };
+    let (replacement, _) = transition(state, power)?;
+    (replacement == scheduled && (power || !rear)).then_some(replacement)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,5 +264,40 @@ mod tests {
             transition(set_locked(locked, false).unwrap(), false).unwrap().1,
             8
         );
+    }
+
+    #[test]
+    fn short_rise_survives_low_rear_and_fall_still_checks_current_input() {
+        for (delay, ticks) in [("1", 2), ("2", 4), ("3", 6), ("4", 8)] {
+            let off = block("repeater[facing=south,powered=false,locked=false]")
+                .with("delay", delay)
+                .unwrap();
+            let (on, rise_after) = transition(off, true).unwrap();
+            assert_eq!(rise_after, ticks);
+            assert_eq!(mature_transition(off, on, false), Some(on));
+            assert_eq!(mature_transition(off, on, true), Some(on));
+            let (fall, fall_after) = transition(on, false).unwrap();
+            assert_eq!((fall, fall_after), (off, ticks));
+            assert_eq!(mature_transition(on, fall, false), Some(off));
+            assert_eq!(mature_transition(on, fall, true), None);
+        }
+    }
+
+    #[test]
+    fn due_edge_never_overwrites_lock_rotation_delay_or_unrelated_blocks() {
+        let off = block("repeater[facing=south,powered=false,locked=false,delay=3]");
+        let (on, _) = transition(off, true).unwrap();
+        for changed in [
+            set_locked(off, true).unwrap(),
+            cycle_delay(off).unwrap(),
+            off.with("facing", "north").unwrap(),
+            on,
+            BlockState::AIR,
+            BlockState(u16::MAX),
+        ] {
+            assert_eq!(mature_transition(changed, on, false), None);
+        }
+        assert_eq!(mature_transition(off, cycle_delay(on).unwrap(), false), None);
+        assert_eq!(mature_transition(off, BlockState(u16::MAX), false), None);
     }
 }

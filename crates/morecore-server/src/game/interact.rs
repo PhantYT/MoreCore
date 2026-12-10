@@ -597,6 +597,11 @@ impl Region {
         if !self.change_blocks_raw(ctx, changes, broken_by) {
             return false;
         }
+        self.notify_block_changes(ctx, changes);
+        true
+    }
+
+    fn notify_block_changes(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
         if ctx.config.experimental_double_chests {
             self.refresh_chest_pairs(ctx, changes);
         }
@@ -629,7 +634,6 @@ impl Region {
                 self.refresh_direct_lamps(ctx, batch);
             }
         }
-        true
     }
 
     pub(super) fn lamp_action_at(
@@ -780,18 +784,54 @@ impl Region {
         )
     }
 
-    pub(super) fn repeater_target_at(
+    fn repeater_due_at(
         &self,
         config: &crate::config::ServerConfig,
         pos: BlockPos,
         state: BlockState,
-    ) -> Option<(BlockState, u64)> {
+        scheduled: BlockState,
+    ) -> Option<(BlockState, bool)> {
         // The scheduled power write may have become invalid even if the cached
         // lock flag is unchanged (for example after losing a border chunk).
         if self.repeater_lock_at(config, pos, state) != Some(false) {
             return None;
         }
-        block::repeater_state::transition(state, self.repeater_input(config, pos, state)?)
+        let rear = self.repeater_input(config, pos, state)?;
+        Some((
+            block::repeater_state::mature_transition(state, scheduled, rear)?,
+            rear,
+        ))
+    }
+
+    pub(super) fn apply_repeater_due(
+        &mut self,
+        ctx: &Shared<'_>,
+        pos: BlockPos,
+        expected: BlockState,
+        scheduled: BlockState,
+    ) {
+        let Some((next, rear)) = self.repeater_due_at(ctx.config, pos, expected, scheduled) else {
+            return;
+        };
+        let forced_fall = (!rear && next.get("powered") == Some("true"))
+            .then(|| block::repeater_state::transition(next, false))
+            .flatten();
+        if let Some((_, delay)) = forced_fall {
+            // Reserve capacity before the latched short-pulse rise. If the
+            // queue cannot guarantee the off edge, emit no pulse instead of
+            // leaving an unsupported permanently powered output.
+            if !self.buttons.can_schedule(pos) || ctx.tick.checked_add(delay).is_none() {
+                return;
+            }
+        }
+        let changes = [(pos, next)];
+        if !self.change_blocks_raw(ctx, &changes, None) {
+            return;
+        }
+        if let Some((released, delay)) = forced_fall {
+            self.schedule_repeater(pos, next, released, ctx.tick, delay);
+        }
+        self.notify_block_changes(ctx, &changes);
     }
 
     fn refresh_repeaters(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
@@ -829,25 +869,30 @@ impl Region {
             if adjusted != state && !self.change_blocks_raw(ctx, &[(pos, adjusted)], None) {
                 continue;
             }
-            // Locking only changes the visual property. Unlocking samples
-            // the rear now and starts the original selected delay anew.
-            let next = if locked {
-                None
-            } else {
-                self.repeater_input(ctx.config, pos, adjusted)
-                    .and_then(|input| block::repeater_state::transition(adjusted, input))
-            };
-            let state = adjusted;
-            let existing = self.buttons.peek(pos);
-            if let Some((replacement, delay)) = next {
-                // A notification about the same desired transition must not extend it.
-                if existing.is_some_and(|e| e.expected == state && e.released == replacement) {
-                    continue;
+            let existing = self
+                .buttons
+                .peek(pos)
+                .filter(|entry| entry.kind == super::button_queue::ReleaseKind::Repeater);
+            if locked {
+                if existing.is_some() {
+                    self.cancel_button(pos);
                 }
+                continue;
+            }
+            // An admitted delayed rise survives a short input pulse; a queued
+            // fall tests the rear only at maturity. Neither is extended by a
+            // rear change, but a lock or exact-state mutation clears the event.
+            if existing.is_some_and(|entry| entry.expected == adjusted) {
+                continue;
+            }
+            if existing.is_some() {
                 self.cancel_button(pos);
-                self.schedule_repeater(pos, state, replacement, ctx.tick, delay);
-            } else if existing.is_some_and(|e| e.kind == super::button_queue::ReleaseKind::Repeater) {
-                self.cancel_button(pos);
+            }
+            if let Some((replacement, delay)) = self
+                .repeater_input(ctx.config, pos, adjusted)
+                .and_then(|input| block::repeater_state::transition(adjusted, input))
+            {
+                self.schedule_repeater(pos, adjusted, replacement, ctx.tick, delay);
             }
         }
     }
@@ -2512,6 +2557,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn short_repeater_pulse_keeps_the_rise_and_gets_a_delayed_fall_in_the_region_tick() {
+        use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
+        use crate::game::{
+            regions::{Regionizer, SectionPos},
+            world::WorldInfo,
+        };
+        use morecore_protocol::frame::FrameEncoder;
+        use morecore_world::FlatSettings;
+        use std::path::Path;
+
+        let mut core = CoreFile::default();
+        core.world.experimental_block_use = true;
+        core.world.experimental_direct_redstone = true;
+        core.world.experimental_flat_wire = true;
+        core.world.experimental_repeaters = true;
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+        assert!(config.experimental_repeaters);
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        let tick = |tick| Shared {
+            config: &config,
+            world: &world,
+            tick,
+            encoder: FrameEncoder::new(None, 4),
+            has_ops: false,
+            ground_drop_id: None,
+        };
+        let pos = BlockPos::new(8, 4, 8);
+        let back = pos.relative(Direction::North);
+        let parse = |text| BlockState::parse(text).unwrap();
+        let off = parse("repeater[facing=north,delay=3,locked=false,powered=false]");
+        let on = off.with("powered", "true").unwrap();
+        let redstone = parse("redstone_block");
+        let mut regions = Regionizer::<Region>::new(false);
+        let id = regions.create();
+        regions
+            .get_mut(id)
+            .unwrap()
+            .sections
+            .add_ref(SectionPos::of(pos.chunk()));
+        regions.resolve(0);
+        let region = regions.get_mut(id).unwrap();
+        region.set_block(pos, off, &tick(0)).unwrap();
+        assert!(region.change_blocks(&tick(0), &[(back, redstone)], None));
+        assert_eq!(region.buttons.peek(pos).unwrap().due, 6);
+        assert!(region.change_blocks(&tick(1), &[(back, BlockState::AIR)], None));
+        assert_eq!(region.buttons.peek(pos).unwrap().due, 6);
+        region.tick(&tick(5));
+        assert_eq!(region.chunks.block(pos), Some(off));
+        region.tick(&tick(6));
+        assert_eq!(region.chunks.block(pos), Some(on));
+        assert_eq!(region.buttons.peek(pos).unwrap().due, 12);
+        region.tick(&tick(11));
+        assert_eq!(region.chunks.block(pos), Some(on));
+        region.tick(&tick(12));
+        assert_eq!(region.chunks.block(pos), Some(off));
+        assert!(region.buttons.peek(pos).is_none());
+    }
+
+    #[test]
     fn side_lock_cancels_pending_power_and_unlock_restarts_delay_for_both_polarities() {
         use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
         use crate::game::{
@@ -2572,7 +2678,10 @@ mod tests {
             region.set_block(side, lock, &tick(3)).unwrap();
             // The deadline gate also rejects new live lock inputs independently
             // of pending notifications and the cached lock property.
-            assert_eq!(region.repeater_target_at(&config, pos, start), None);
+            assert_eq!(
+                region.repeater_due_at(&config, pos, start, region.buttons.peek(pos).unwrap().released),
+                None
+            );
             region.refresh_repeaters(&tick(3), &[(side, lock)]);
             assert_eq!(region.chunks.block(pos), start.with("locked", "true"));
             assert!(region.buttons.peek(pos).is_none());
