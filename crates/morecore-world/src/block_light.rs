@@ -248,6 +248,22 @@ mod tests {
     }
 
     #[test]
+    fn double_slabs_block_light_while_single_slabs_only_attenuate() {
+        let mut center = empty(0, 0);
+        let neighbors = std::array::from_fn(|_| None);
+        center.set_block(8, 0, 8, state("glowstone"));
+        center.set_block(9, 0, 8, state("oak_slab[type=bottom,waterlogged=false]"));
+        let layers = calculate(&center, &neighbors);
+        assert_eq!(light(&layers, 9, 0, 8), 14);
+        assert_eq!(light(&layers, 10, 0, 8), 13);
+
+        center.set_block(9, 0, 8, state("oak_slab[type=double,waterlogged=false]"));
+        let layers = calculate(&center, &neighbors);
+        assert_eq!(light(&layers, 9, 0, 8), 0);
+        assert_eq!(light(&layers, 10, 0, 8), 11); // around, not through the slab
+    }
+
+    #[test]
     fn diagonals_cross_two_loaded_faces_and_wrong_snapshots_are_ignored() {
         let center = empty(-2, -3);
         let mut northwest = empty(-3, -4);

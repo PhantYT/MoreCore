@@ -46,6 +46,20 @@ impl BlockState {
         (self.0 as usize) < STATE_COUNT
     }
 
+    /// Scalar light blocked by this canonical state, as in vanilla 1.21.11.
+    ///
+    /// Does not account for occlusion by either state's face at a shared edge.
+    /// Invalid state IDs return zero.
+    #[inline]
+    pub fn light_filter(self) -> u8 {
+        // Generated and checked against the canonical registry by tools/pack_opacity.py.
+        const PACKED: &[u8; STATE_COUNT.div_ceil(4)] = include_bytes!("block_opacity.bin");
+        const LEVELS: [u8; 4] = [0, 1, 15, 0];
+        let id = self.0 as usize;
+        let byte = PACKED.get(id / 4).copied().unwrap_or(0);
+        LEVELS[usize::from((byte >> (2 * (id % 4))) & 3)]
+    }
+
     pub fn block_id(self) -> u16 {
         STATE_TO_BLOCK[self.0 as usize]
     }
@@ -148,6 +162,46 @@ impl fmt::Debug for BlockState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vanilla_opacity_is_state_specific() {
+        for (name, expected) in [
+            ("air", 0),
+            ("stone", 15),
+            ("glass", 0),
+            ("water[level=15]", 1),
+            ("oak_leaves[waterlogged=false]", 1),
+            ("oak_leaves[waterlogged=true]", 1),
+            ("oak_slab[type=top,waterlogged=false]", 0),
+            ("oak_slab[type=bottom,waterlogged=true]", 1),
+            ("oak_slab[type=double]", 15),
+            ("oak_stairs[waterlogged=true]", 1),
+            ("oak_door[open=false]", 0),
+            ("oak_trapdoor[open=false,waterlogged=true]", 1),
+            ("piston[extended=false]", 15),
+            ("piston[extended=true]", 0),
+            ("brain_coral[waterlogged=false]", 0),
+            ("brain_coral[waterlogged=true]", 1),
+        ] {
+            assert_eq!(
+                BlockState::parse(name).unwrap().light_filter(),
+                expected,
+                "{name}"
+            );
+        }
+        assert_eq!(BlockState(STATE_COUNT as u16).light_filter(), 0);
+        assert_eq!(BlockState(u16::MAX).light_filter(), 0);
+    }
+
+    #[test]
+    fn vanilla_opacity_registry_totals() {
+        let mut totals = [0; 16];
+        for id in 0..STATE_COUNT {
+            totals[usize::from(BlockState(id as u16).light_filter())] += 1;
+        }
+        assert_eq!((totals[0], totals[1], totals[15]), (16_240, 10_872, 2_559));
+        assert_eq!(totals[2..15], [0; 13]);
+    }
 
     #[test]
     fn parse_and_format() {

@@ -288,6 +288,27 @@ mod tests {
     }
 
     #[test]
+    fn a_waterlogged_slab_starts_diffusion_and_a_double_slab_stops_sun() {
+        let chunks = std::array::from_fn(|_| None);
+        let mut center = empty(0, 0);
+        for (kind, expected) in [
+            ("type=bottom,waterlogged=false", [15, 15, 15]),
+            ("type=bottom,waterlogged=true", [14, 13, 12]),
+            ("type=double,waterlogged=false", [0, 0, 0]),
+        ] {
+            let state = BlockState::parse(&format!("oak_slab[{kind}]")).unwrap();
+            for z in 0..16 {
+                for x in 0..16 {
+                    center.set_block_deferred_light(x, 0, z, state);
+                }
+            }
+            let layers = calculate(&center, &chunks);
+            assert_eq!(light(&layers, 8, 1, 8), 15);
+            assert_eq!([0, -1, -2].map(|y| light(&layers, 8, y, 8)), expected, "{kind}");
+        }
+    }
+
+    #[test]
     fn open_column_illuminates_under_a_roof_and_diffuses_around_wall() {
         let mut center = empty(0, 0);
         for z in 0..16 {

@@ -460,6 +460,30 @@ mod tests {
     }
 
     #[test]
+    fn opacity_change_without_block_type_change_enqueues_relight() {
+        let w = world();
+        let mut chunks = Chunks::default();
+        let pos = BlockPos::new(1, 6, 1);
+        assert!(chunks.load(pos.chunk(), 0, &w));
+        let dry = BlockState::parse("oak_slab[type=bottom,waterlogged=false]").unwrap();
+        let wet = BlockState::parse("oak_slab[type=bottom,waterlogged=true]").unwrap();
+        assert_eq!(chunks.set_block(pos, dry), Some(BlockState::AIR));
+        assert!(chunks.take_light_changes().all(|(_, relight)| !relight));
+
+        assert_eq!(chunks.set_block(pos, wet), Some(dry));
+        assert_eq!(
+            chunks.take_light_changes().collect::<Vec<_>>(),
+            [(pos.chunk(), true)]
+        );
+
+        assert_eq!(chunks.set_block(pos, dry), Some(wet));
+        assert_eq!(
+            chunks.take_light_changes().collect::<Vec<_>>(),
+            [(pos.chunk(), true)]
+        );
+    }
+
+    #[test]
     fn copy_on_write_keeps_sent_snapshots() {
         let w = world();
         let mut c = Chunks::default();

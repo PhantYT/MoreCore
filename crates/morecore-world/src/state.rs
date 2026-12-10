@@ -42,15 +42,15 @@ static STATE_INFO: LazyLock<Box<[u16]>> = LazyLock::new(|| {
         if block.name.ends_with("_leaves") {
             flags |= LEAVES;
         }
-        let filter = block.filter_light.min(15) << 4;
         let first = block.first_state as usize;
         let states = &mut table[first..first + block.state_count() as usize];
         for (s, slot) in (first..).zip(states.iter_mut()) {
             let mut f = flags;
-            if BlockState(s as u16).get("waterlogged") == Some("true") {
+            let state = BlockState(s as u16);
+            if state.get("waterlogged") == Some("true") {
                 f |= FLUID;
             }
-            *slot = u16::from(f | filter);
+            *slot = u16::from(f | (state.light_filter() << 4));
         }
     }
     for &(first, last, level) in emission::RANGES {
@@ -155,6 +155,24 @@ mod tests {
             assert!(end < first && first <= last && last < STATE_COUNT);
             assert!((1..=15).contains(&level));
             end = last;
+        }
+    }
+
+    #[test]
+    fn exact_opacity_distinguishes_states_of_the_same_block() {
+        for (name, level) in [
+            ("oak_slab[type=bottom,waterlogged=false]", 0),
+            ("oak_slab[type=bottom,waterlogged=true]", 1),
+            ("oak_slab[type=double,waterlogged=false]", 15),
+            ("water[level=0]", 1),
+            ("water[level=15]", 1),
+            ("ice", 1),
+            ("tube_coral_fan[waterlogged=false]", 0),
+            ("tube_coral_fan[waterlogged=true]", 1),
+            ("piston[extended=true,facing=up]", 0),
+            ("piston[extended=false,facing=up]", 15),
+        ] {
+            assert_eq!(info(name).light_filter(), level, "{name}");
         }
     }
 
