@@ -97,10 +97,16 @@ try {
   for (const [i, version] of versions.entries()) {
     const admin = openClient(port, version, `Admin${i}`)
     const guest = openClient(port, version, `Guest${i}`)
-    for (const c of [admin, guest]) c.client.on('declare_commands', data => { c.tree = data })
+    for (const c of [admin, guest]) {
+      c.client.on('declare_commands', data => { c.tree = data })
+      c.client.on('initialize_world_border', data => { c.diameter = data.newDiameter })
+      c.client.on('world_border', data => { if (data.action === 3) c.diameter = data.new_radius })
+    }
     clients.push(admin, guest)
   }
-  await until(() => clients.every(c => c.tree && c.centerChunkReady), 'Clients did not receive tree and spawn chunks')
+  await until(() => clients.every(c => c.tree && c.centerChunkReady && Number.isFinite(c.diameter)), 'Clients did not receive tree, border and spawn chunks')
+  server.stdin.write('worldborder get\n')
+  await until(() => logs.some(line => line.includes(`commands.worldborder.get ${clients[0].diameter}`)), 'Console did not report the active border diameter')
   server.stdin.write('seed\n')
   await until(() => logs.some(line => line.includes(volatile ? 'World seed is not available.' : 'commands.seed.success 0')), 'Console did not report the Overworld seed state')
   server.stdin.write('time set 60000\ntime query day\n')
@@ -117,6 +123,19 @@ try {
     const seedReply = await expectCommand(admin, '/seed', volatile ? /World seed is not available/ : /commands.seed.success/)
     if (!volatile) assert.match(seedReply.replaceAll('\\', ''), /"0"/)
     assert.doesNotMatch(seedReply, /777/, 'Unused level-seed property is not a generator seed')
+    assert.match(JSON.stringify(admin.tree), /"worldborder"/)
+    assert.doesNotMatch(JSON.stringify(guest.tree), /"worldborder"/)
+    assert.equal(admin.diameter, 59_999_968, 'Unexpected initialized diameter')
+    assert.equal(guest.diameter, admin.diameter)
+    await complete(guest, '/worldborder g', 13, 1, [])
+    await complete(admin, '/worldborder g', 13, 1, ['get'])
+    await complete(admin, '/worldborder s', 13, 1, [])
+    await expectCommand(guest, '/worldborder get', /command.unknown.command/)
+    const borderReply = await expectCommand(admin, '/worldborder get', /commands.worldborder.get/)
+    assert.match(borderReply.replaceAll('\\', ''), new RegExp(`"${admin.diameter}"`))
+    await expectCommand(admin, '/worldborder set 100', /Usage: \/worldborder get/)
+    const unchangedBorder = await expectCommand(admin, '/worldborder get', /commands.worldborder.get/)
+    assert.equal(unchangedBorder, borderReply, 'Unsupported set changed the border query')
     await complete(guest, '/ban', 1, 3, [])
     await complete(guest, '/ban A', 5, 1, [])
     for (const c of [admin, guest]) {
@@ -164,7 +183,8 @@ try {
     await until(() => !/"(whitelist|ban|banlist|pardon|pardon-ip)"/.test(JSON.stringify(admin.tree)), 'Removed operator still sees ACL commands')
     await complete(admin, '/pardon D', 8, 1, [])
     await complete(admin, '/whitelist remove a', 18, 1, [])
-    console.log(`PASS ${version}: ACL literals, operator-only offline targets, expiry, privilege revocation, online names, UTF-16 ranges, and empty replies.`)
+    await complete(admin, '/worldborder g', 13, 1, [])
+    console.log(`PASS ${version}: ACL literals, operator-only offline targets, expiry, privilege revocation, world border and time queries, online names, UTF-16 ranges, and empty replies.`)
   }
 } finally {
   for (const c of clients) if (!c.ended) c.client.end('tab test finished')

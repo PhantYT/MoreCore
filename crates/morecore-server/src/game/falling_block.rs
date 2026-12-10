@@ -1,4 +1,4 @@
-//! Dedicated ordinary falling entities. No live caller schedules admissions yet.
+//! Dedicated ordinary falling entities. Scheduling is internal/test-only.
 //! Only the coordinator may admit; subsequent steps are region-owned.
 
 use morecore_data::BlockState;
@@ -116,6 +116,25 @@ fn clearance_owned(region: &Region, pos: BlockPos) -> bool {
 }
 
 impl Region {
+    /// Apply a small cap to cross-thread notifications in this dormant mode.
+    /// Full budgets leave blocks untouched rather than evict deadlines or presume gravity.
+    pub(super) fn notify_gravity_changes(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
+        const EVENTS_PER_REGION_TICK: u8 = 32;
+        let (tick, used) = &mut self.gravity_notification_budget;
+        if *tick != ctx.tick {
+            (*tick, *used) = (ctx.tick, 0);
+        }
+        let count = usize::from(EVENTS_PER_REGION_TICK - *used).min(changes.len());
+        *used += count as u8;
+        self.tasks.extend(changes.iter().take(count).map(|&(pos, _)| {
+            super::region::GlobalTask::GravityChanged {
+                dimension: ctx.world.dimension,
+                pos,
+                tick: ctx.tick,
+            }
+        }));
+    }
+
     /// The caller reserves a unique protocol ID on the coordinator before
     /// entering. If validation or capacity fails, the source is unchanged.
     pub(super) fn admit_falling_block(

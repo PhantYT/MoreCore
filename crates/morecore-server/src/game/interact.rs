@@ -920,6 +920,9 @@ impl Region {
     }
 
     fn notify_block_changes(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
+        if ctx.config.gravity_integration && !ctx.config.persistent_world && !ctx.config.pregen_only {
+            self.notify_gravity_changes(ctx, changes);
+        }
         if ctx.config.experimental_double_chests {
             self.refresh_chest_pairs(ctx, changes);
         }

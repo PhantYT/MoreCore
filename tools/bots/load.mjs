@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { openClient, versions } from './local-client.mjs'
+import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves } from './load-report.mjs'
 
 const count = Number(process.env.MC_BENCH_PLAYERS ?? 500)
 const hold = Number(process.env.MC_BENCH_HOLD_SECONDS ?? 65)
@@ -15,6 +16,7 @@ const topology = process.env.MC_BENCH_TOPOLOGY ?? 'clustered'
 const mode = process.env.MC_BENCH_THREAD_MODE ?? 'regions'
 const tickWorkers = Number(process.env.MC_BENCH_THREADS ?? 4)
 const slowTiming = process.env.MC_BENCH_SLOW_TICKS === '1'
+const waveSize = spreadWaveSize(process.env.MC_BENCH_SPREAD_WAVE_SIZE)
 if (!Number.isInteger(count) || count < 1 || count > 500 ||
     !Number.isInteger(hold) || hold < 5 || hold > 180 ||
     !Number.isInteger(tickWorkers) || tickWorkers < 1 || tickWorkers > 16 ||
@@ -155,15 +157,19 @@ try {
       c.client.on('map_chunk', observe)
     }
     const spreadStart = performance.now()
-    for (const probe of probes) {
-      probe.sentAt = performance.now()
-      probe.c.client.chat(`/tp ${probe.x} 4 0.5`)
-    }
-    const dispatchedMs = Math.round((performance.now() - spreadStart) * 100) / 100
+    const waves = spreadWaves(probes, waveSize)
     const atDestination = (c, i) => c.x === destinationX(i) && c.centerChunkReady
+    let dispatchedMs = 0
+    // A single burst keeps the previous deadline. Sequential waves use one
+    // bounded overall deadline, not a fresh timeout for every wave.
+    const spreadDeadline = spreadStart + (waves.length > 1 ? 180_000 : 45_000)
     try {
+      dispatchedMs = await dispatchSpreadWaves(waves, probe => {
+        probe.sentAt = performance.now()
+        probe.c.client.chat(`/tp ${probe.x} 4 0.5`)
+      }, wave => sleepUntil(() => wave.every(p => Number.isFinite(p.readyAt)), spreadDeadline - performance.now()))
       await sleepUntil(() => clients.every(atDestination) &&
-        probes.every(p => Number.isFinite(p.readyAt)), 45_000)
+        probes.every(p => Number.isFinite(p.readyAt)), spreadDeadline - performance.now())
     } catch (e) {
       console.error(clients.filter((c, i) => !atDestination(c, i)).slice(0, 8).map(c => [c.username, c.x, c.chunks, c.centerChunkReady, c.error]))
       throw e
@@ -175,7 +181,9 @@ try {
     }
     redistribution = await samplePhase('redistribution', (performance.now() - spreadStart) / 1000, {
       movedClients: probes.length,
-      dispatchMs: dispatchedMs,
+      dispatchMs: Math.round(dispatchedMs * 100) / 100,
+      waveSizes: waves.map(wave => wave.length),
+      destinationGroupCounts: destinationGroupCounts(count),
       commandToPositionMs: latencyMs(probes.map(p => p.positionAt - p.sentAt)),
       positionToCenterChunkMs: latencyMs(probes.map(p => p.readyAt - p.positionAt)),
       commandToCenterChunkMs: latencyMs(probes.map(p => p.readyAt - p.sentAt))
@@ -195,7 +203,7 @@ try {
   if (result.regions !== expectedRegions || result.workers !== expectedWorkers) {
     throw new Error(`Expected ${expectedRegions} regions / ${expectedWorkers} workers, got ${result.regions} / ${result.workers}`)
   }
-  console.log(JSON.stringify({ result, arrivals, redistribution, topology, mode, count, hold, tickWorkers, targetMeanUnder5: result.meanMspt < 5, ...(slowTiming ? { slowTicks } : {}) }))
+  console.log(JSON.stringify({ result, arrivals, redistribution, topology, mode, count, hold, tickWorkers, spreadWaveSize: waveSize, targetMeanUnder5: result.meanMspt < 5, ...(slowTiming ? { slowTicks } : {}) }))
 } finally {
   for (const { client } of clients) client.end()
   if (server && !done) {

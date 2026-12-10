@@ -430,6 +430,7 @@ struct WorldRuntime {
     regions: Regionizer<Region>,
     lighting: LightEngine,
     storage: Option<(PersistentChunks, LevelIo)>,
+    gravity: Option<Box<morecore_world::gravity::GravityQueue>>,
 }
 
 impl WorldRuntime {
@@ -494,9 +495,24 @@ impl WorldRuntime {
                 lighting: LightEngine::new()
                     .map_err(|error| format!("cannot start light workers: {error}"))?,
                 storage,
+                gravity: (config.gravity_integration && !config.persistent_world && !config.pregen_only)
+                    .then(|| Box::new(morecore_world::gravity::GravityQueue::default())),
             },
             root,
         ))
+    }
+
+    fn note_gravity_change(&mut self, pos: BlockPos, at: u64) {
+        let Some(queue) = &mut self.gravity else { return };
+        let Some(owner) = self.regions.owner_of(SectionPos::of(pos.chunk())) else {
+            return;
+        };
+        let Some(region) = self.regions.get(owner) else {
+            return;
+        };
+        queue.note_change(pos, at, self.info.min_y(), self.info.max_y(), |p| {
+            region.chunks.loaded_terrain_block(p)
+        });
     }
 
     fn level_metadata(&self, game_mode: morecore_types::GameMode) -> WorldMetadata {
@@ -881,12 +897,7 @@ impl Game {
         Some(id)
     }
 
-    /// Coordinator-only endpoint for future validated gravity scheduling.
-    /// No commands, configuration keys or packet inputs expose it yet.
-    #[allow(
-        dead_code,
-        reason = "gravity scheduling is intentionally not wired until verified"
-    )]
+    /// Coordinator-only endpoint; public configuration cannot activate the integration harness.
     fn begin_falling_block(
         &mut self,
         dimension: Dimension,
@@ -930,6 +941,20 @@ impl Game {
             .regions
             .get_mut(region_id)
             .is_some_and(|region| region.admit_falling_block(&ctx, intent, id, rand::random::<u128>().max(1)))
+    }
+
+    fn advance_gravity(&mut self) {
+        for dimension in Dimension::ALL {
+            let Some(queue) = self.worlds[dimension as usize]
+                .as_mut()
+                .and_then(|world| world.gravity.as_deref_mut())
+            else {
+                continue;
+            };
+            for intent in queue.take_due(self.tick).into_iter().flatten() {
+                self.begin_falling_block(dimension, intent);
+            }
+        }
     }
 
     pub(super) fn change_test_vitals(
@@ -1468,6 +1493,9 @@ impl Game {
         }
         TickTiming::advance(&mut timing, TickPhase::OwnershipAfter);
         self.resolve_regions();
+        if self.config.gravity_integration {
+            self.advance_gravity();
+        }
         TickTiming::advance(&mut timing, TickPhase::PortalAndLighting);
         self.advance_portal_tickets();
         self.advance_end_gateways();
@@ -1969,6 +1997,11 @@ impl Game {
                 state_id,
                 pos,
             } => self.begin_live_chest(player, click, state_id, pos),
+            GlobalTask::GravityChanged { dimension, pos, tick } => {
+                if let Some(world) = &mut self.worlds[dimension as usize] {
+                    world.note_gravity_change(pos, tick);
+                }
+            }
             GlobalTask::Respawn(player) => self.respawn_player(player),
             GlobalTask::Portal {
                 player,
@@ -2668,6 +2701,130 @@ mod tests {
     use super::*;
 
     #[test]
+    fn internal_gravity_routes_committed_neighbor_changes_through_coordinator() {
+        use crate::config::{core::CoreFile, properties::Properties};
+        use crate::net::{access::AccessControl, status::StatusStatic};
+        use morecore_data::BlockState;
+
+        let mut properties = Properties::default();
+        properties.fill_defaults();
+        // These isolated servers have no level I/O and no listener.
+        for enabled in [false, true] {
+            let dir = std::env::temp_dir().join(format!("morecore-gravity-{:032x}", rand::random::<u128>()));
+            let mut config = ServerConfig::from_parts(&dir, &properties, &CoreFile::default()).unwrap();
+            assert!(!config.gravity_integration);
+            config.online_mode = false;
+            config.gravity_integration = enabled;
+            let config = Arc::new(config);
+            let (events_tx, events_rx) = crossbeam_channel::unbounded();
+            let access = AccessControl::start(&dir, false, events_tx.clone()).unwrap();
+            let net = NetShared::new(
+                config.clone(),
+                events_tx,
+                StatusStatic {
+                    motd: Text::literal("test"),
+                    max_players: 0,
+                    hide_online_players: true,
+                    favicon: None,
+                },
+                access,
+            )
+            .unwrap();
+            let (shutdown, _) = watch::channel(false);
+            let mut game = Game::new(config, Arc::new(net), events_rx, shutdown, &dir).unwrap();
+            let stone = BlockState::parse("stone").unwrap();
+            let sand = BlockState::parse("sand").unwrap();
+            let source = BlockPos::new(8, 67, 8);
+            let support = BlockPos::new(8, 66, 8);
+            let landing = BlockPos::new(8, 65, 8);
+            let floor = BlockPos::new(8, 64, 8);
+            let restored_source = BlockPos::new(10, 67, 8);
+            let restored_support = BlockPos::new(10, 66, 8);
+            let region_id = {
+                let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
+                assert_eq!(world.gravity.is_some(), enabled);
+                let region_id = world.regions.create();
+                world
+                    .regions
+                    .get_mut(region_id)
+                    .unwrap()
+                    .sections
+                    .add_ref(SectionPos::of(source.chunk()));
+                world.regions.resolve(0);
+                let ctx = Shared {
+                    config: &game.config,
+                    world: &world.info,
+                    tick: game.tick,
+                    encoder: game.encoder,
+                    has_ops: false,
+                    ground_drop_id: None,
+                };
+                let region = world.regions.get_mut(region_id).unwrap();
+                for (p, state) in [
+                    (source, sand),
+                    (support, stone),
+                    (landing, BlockState::AIR),
+                    (floor, stone),
+                    (restored_source, BlockState::AIR),
+                    (restored_support, BlockState::AIR),
+                ] {
+                    region.set_block(p, state, &ctx).unwrap();
+                }
+                // Remove support under pre-existing sand, and separately place floating sand.
+                assert!(region.change_blocks(
+                    &ctx,
+                    &[(support, BlockState::AIR), (restored_source, sand)],
+                    None
+                ));
+                assert_eq!(region.tasks.len(), if enabled { 2 } else { 0 });
+                region_id
+            };
+            let snapshot = |game: &Game, pos| {
+                let world = game.worlds[Dimension::Overworld as usize].as_ref().unwrap();
+                let region = world.regions.get(region_id).unwrap();
+                (
+                    region.chunks.loaded_terrain_block(pos),
+                    region.falling_blocks.len(),
+                )
+            };
+            game.tick_once(None);
+            assert_eq!(snapshot(&game, source), (Some(sand), 0)); // Not due at t=1.
+            {
+                let world = game.worlds[Dimension::Overworld as usize].as_mut().unwrap();
+                let ctx = Shared {
+                    config: &game.config,
+                    world: &world.info,
+                    tick: game.tick,
+                    encoder: game.encoder,
+                    has_ops: false,
+                    ground_drop_id: None,
+                };
+                let region = world.regions.get_mut(region_id).unwrap();
+                assert!(region.change_blocks(&ctx, &[(restored_support, stone)], None));
+            }
+            game.tick_once(None);
+            assert_eq!(
+                snapshot(&game, source),
+                if enabled {
+                    (Some(BlockState::AIR), 1)
+                } else {
+                    (Some(sand), 0)
+                }
+            );
+            assert_eq!(snapshot(&game, restored_source).0, Some(sand));
+            for _ in 0..20 {
+                game.tick_once(None);
+            }
+            assert_eq!(
+                snapshot(&game, landing),
+                (Some(if enabled { sand } else { BlockState::AIR }), 0)
+            );
+            assert_eq!(snapshot(&game, floor), (Some(stone), 0));
+            assert_eq!(snapshot(&game, restored_source), (Some(sand), 0));
+        }
+    }
+
+    #[test]
     fn manual_save_all_requires_every_worker_acknowledgement() {
         let mut checkpoint = ManualCheckpoint {
             requester: commands::Source::Console,
@@ -2703,6 +2860,7 @@ mod tests {
             regions: Regionizer::new(false),
             lighting: LightEngine::new().unwrap(),
             storage: None,
+            gravity: None,
         };
         // At a section boundary the 3x3 window claims four distinct sections.
         let center = ChunkPos::new(8, 8);

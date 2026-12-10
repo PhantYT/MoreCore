@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves, summarizePair } from './load-report.mjs'
+
+test('waves are bounded and preserve exact order, groups and the final remainder', () => {
+  assert.equal(spreadWaveSize(), 0)
+  assert.equal(spreadWaveSize('500'), 500)
+  for (const setting of ['', '-1', '+1', '00', ' 2', '1e2', '2.5', '501']) {
+    assert.throws(() => spreadWaveSize(setting), /wave_size/i)
+  }
+  assert.throws(() => spreadWaves([1], -1), RangeError)
+  assert.deepEqual(spreadWaves([1, 2, 3], 0), [[1, 2, 3]])
+  assert.deepEqual(spreadWaves([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]])
+  assert.deepEqual(spreadWaves([], 1), [])
+  assert.deepEqual(destinationGroupCounts(3), [1, 1, 1])
+  assert.deepEqual(destinationGroupCounts(500), [63, 63, 63, 63, 62, 62, 62, 62])
+})
+
+test('next wave is not dispatched until the previous ready gate resolves', async () => {
+  const dispatched = []
+  const gates = []
+  let release
+  let now = 0
+  const p = dispatchSpreadWaves([[1, 2], [3], [4]], item => {
+    dispatched.push(item)
+    now += 1
+  }, wave => new Promise(resolve => {
+    gates.push(wave)
+    release = () => {
+      now += 100
+      resolve()
+    }
+  }), () => now)
+  assert.deepEqual(dispatched, [1, 2])
+  release()
+  await Promise.resolve()
+  assert.deepEqual(dispatched, [1, 2, 3])
+  release()
+  assert.equal(await p, 4) // Does not include time waiting for the clients.
+  assert.deepEqual(dispatched, [1, 2, 3, 4])
+  assert.deepEqual(gates, [[1, 2], [3]])
+  const aborted = []
+  await assert.rejects(dispatchSpreadWaves([[1], [2]], i => aborted.push(i), () => Promise.reject(new Error('timeout'))), /timeout/)
+  assert.deepEqual(aborted, [1])
+})
+
+function leg (mode, slowTicks) {
+  return {
+    mode,
+    topology: 'spread',
+    count: 17,
+    hold: 5,
+    tickWorkers: 4,
+    spreadWaveSize: 5,
+    redistribution: { players: 17, movedClients: 14, destinationGroupCounts: [3, 2, 2, 2, 2, 2, 2, 2], waveSizes: [5, 5, 4] },
+    result: { players: 17, regions: mode === 'regions' ? 8 : 1, workers: mode === 'regions' ? 4 : 1 },
+    ...(slowTicks ? { slowTicks } : {})
+  }
+}
+
+test('paired comparison requires matching workload even when telemetry is off', () => {
+  const regions = leg('regions')
+  const single = leg('single')
+  assert.deepEqual(summarizePair(regions, single).workload.waveSizes, [5, 5, 4])
+  assert.equal(summarizePair(regions, single).slowTickSamples, undefined)
+  for (const makeMismatch of [
+    l => { l.spreadWaveSize = 3 },
+    l => { l.count = 18 },
+    l => { l.hold = 6 },
+    l => { l.tickWorkers = 3 },
+    l => { l.redistribution.waveSizes = [4, 5, 5] },
+    l => { l.redistribution.destinationGroupCounts = [2, 3, 2, 2, 2, 2, 2, 2] },
+    l => { l.redistribution.movedClients = 13 },
+    l => { l.result.regions = 8 },
+    l => { l.slowTicks = [] }
+  ]) {
+    const bad = structuredClone(single)
+    makeMismatch(bad)
+    assert.throws(() => summarizePair(regions, bad), /paired workload/)
+  }
+})
+
+test('captured sums and maxima stay separate, with explicit sample coverage and comparability', () => {
+  const regions = leg('regions', [
+    { observedPhase: 'arrivals', total_us: 300_000, global_tasks: 50 },
+    { observedPhase: 'redistribution', total_us: 90_000, global_tasks: 8, ownership_split_viewers_us: 20_000 },
+    { observedPhase: 'redistribution', total_us: 60_000, global_tasks: 3 } // missing field: older/partial telemetry
+  ])
+  const single = leg('single', [
+    { observedPhase: 'redistribution', total_us: 130_000, global_tasks: 11 },
+    ...Array.from({ length: 15 }, () => ({ observedPhase: 'hold', total_us: 65_000, global_tasks: 0 }))
+  ])
+  const report = summarizePair(regions, single).slowTickSamples
+  assert.equal(report.completePhaseTotals, false)
+  assert.equal(report.matchingObservedGlobalTaskBatches, false)
+  assert.equal(report.regions.observedRedistributionTicks, 2)
+  assert.equal(report.single.observedRedistributionTicks, 1)
+  assert.equal(report.single.captureCapReached, true)
+  assert.deepEqual(report.regions.metrics.total_us, { sampledSum: 150_000, sampledTickMax: 90_000 })
+  assert.deepEqual(report.single.metrics.total_us, { sampledSum: 130_000, sampledTickMax: 130_000 })
+  assert.deepEqual(report.regions.metrics.global_tasks, { sampledSum: 11, sampledTickMax: 8 })
+  assert.equal(report.regions.metrics.ownership_split_viewers_us, undefined)
+  assert.equal(summarizePair(regions, leg('single', [])).slowTickSamples.matchingObservedGlobalTaskBatches, null)
+  assert.deepEqual(summarizePair(regions, leg('single', [])).slowTickSamples.single.metrics, {})
+  assert.equal(summarizePair(regions, leg('single', regions.slowTicks)).slowTickSamples.matchingObservedGlobalTaskBatches, true)
+})

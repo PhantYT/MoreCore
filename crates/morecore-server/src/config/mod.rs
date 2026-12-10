@@ -78,6 +78,8 @@ pub struct ServerConfig {
     pub flat: FlatSettings,
     overworld_flat: Option<FlatSettings>,
     pub persistent_world: bool,
+    /// Internal integration harness only. Never read from server configuration.
+    pub(crate) gravity_integration: bool,
     pub experimental_survival_mining: bool,
     pub experimental_ground_items: bool,
     pub experimental_wheat_harvest: bool,
@@ -331,6 +333,7 @@ impl ServerConfig {
             flat,
             overworld_flat,
             persistent_world: core.world.persistent,
+            gravity_integration: false,
             experimental_survival_mining: core.world.experimental_survival_mining,
             experimental_wheat_harvest: core.world.experimental_wheat_harvest
                 && core.world.experimental_ground_items

@@ -50,6 +50,12 @@ pub enum GlobalTask {
         state_id: i32,
         pos: BlockPos,
     },
+    /// Accepted block mutation; the coordinator owns the world's gravity deadlines.
+    GravityChanged {
+        dimension: morecore_types::Dimension,
+        pos: BlockPos,
+        tick: u64,
+    },
     /// A dead player has requested respawn; rebuild the view on the coordinator.
     Respawn(PlayerId),
     Portal {
@@ -80,6 +86,7 @@ pub struct Region {
     pub players: Vec<Player>,
     pub(super) ground_items: Vec<GroundItem>,
     pub(super) falling_blocks: Vec<FallingBlock>,
+    pub(super) gravity_notification_budget: (u64, u8),
     pub(super) buttons: ButtonQueue,
     pub(super) comparators: ComparatorRuntime,
     pub(super) chests: FxHashMap<BlockPos, ChestStorage>,

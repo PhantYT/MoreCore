@@ -5,7 +5,8 @@
 
 use morecore_protocol::packets::commands::{CommandTree, Parser, StringKind};
 use morecore_protocol::packets::play::{
-    CommandSuggestions, GameEvent, PlayerAbilities, PlayerInfoUpdate, game_event, player_info,
+    CommandSuggestions, GameEvent, InitializeWorldBorder, PlayerAbilities, PlayerInfoUpdate, game_event,
+    player_info,
 };
 use morecore_text::{NamedColor, Text};
 use morecore_types::{Dimension, GameMode};
@@ -79,6 +80,11 @@ const COMMANDS: &[Command] = &[
         names: &["seed"],
         level: 2,
         usage: "/seed",
+    },
+    Command {
+        names: &["worldborder"],
+        level: 2,
+        usage: "/worldborder get",
     },
     Command {
         names: &["time"],
@@ -179,6 +185,10 @@ pub fn tree_for(level: u8) -> CommandTree {
                     t.argument(n, "location", Parser::Vec3, true);
                     let target = t.server_argument(n, "destination", word, true);
                     t.server_argument(target, "to", word, true);
+                }
+                "worldborder" => {
+                    let n = t.literal(0, name, false);
+                    t.literal(n, "get", true);
                 }
                 "time" => {
                     let n = t.literal(0, name, false);
@@ -339,6 +349,7 @@ fn options<'a>(
     };
     let candidates: &[&str] = match (cmd.names[0], args) {
         ("gamemode", []) => &["survival", "creative", "adventure", "spectator"],
+        ("worldborder", []) => &["get"],
         ("time", []) => &["set", "add", "query"],
         ("time", ["query"]) => &TIME_QUERIES,
         ("time", ["set"]) => &["day", "noon", "night", "midnight"],
@@ -794,6 +805,19 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
                 error(g, src, Text::literal("World seed is not available."));
             }
         }
+        "worldborder" if args.as_slice() == ["get"] => {
+            // Every dimension initializes the same static border at join and dimension changes.
+            // Report the diameter clients actually receive, not optional imported NBT metadata.
+            let diameter = InitializeWorldBorder::DEFAULT.new_diameter;
+            reply(
+                g,
+                src,
+                tr(
+                    "commands.worldborder.get",
+                    vec![Text::literal(format!("{diameter:.0}"))],
+                ),
+            );
+        }
         "time" if args.len() == 2 => {
             let dimension = match src {
                 Source::Console => g.config.dimension,
@@ -1248,6 +1272,34 @@ mod tests {
         assert_eq!(query_time("daytime", 48_006, wrap + 9), Some(6));
         assert_eq!(query_time("gametime", 48_006, wrap + 9), Some(9));
         assert_eq!(query_time("invalid", 0, 0), None);
+    }
+
+    #[test]
+    fn worldborder_exposes_only_the_read_only_leaf_at_level_two() {
+        use morecore_protocol::packets::commands::NodeKind;
+
+        for level in 0..=4 {
+            let tree = tree_for(level);
+            let border = tree.nodes[0]
+                .children
+                .iter()
+                .map(|&id| &tree.nodes[id as usize])
+                .find(|node| matches!(&node.kind, NodeKind::Literal(name) if name == "worldborder"));
+            assert_eq!(border.is_some(), level >= 2);
+            if let Some(node) = border {
+                assert!(!node.executable);
+                let [get] = node.children.as_slice() else {
+                    panic!("expected only get")
+                };
+                let leaf = &tree.nodes[*get as usize];
+                assert!(matches!(&leaf.kind, NodeKind::Literal(name) if name == "get"));
+                assert!(leaf.executable && leaf.children.is_empty());
+            }
+            let candidates = options(level, &["worldborder"], Vec::new, |_| {
+                panic!("no access data for border query")
+            });
+            assert_eq!(candidates, if level >= 2 { vec!["get"] } else { Vec::new() });
+        }
     }
 
     #[test]

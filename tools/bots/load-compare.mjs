@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
+import { summarizePair } from './load-report.mjs'
 
 const runner = fileURLToPath(new URL('./load.mjs', import.meta.url))
 const order = process.env.MC_BENCH_COMPARE_ORDER ?? 'regions,single'
@@ -45,4 +46,4 @@ for (const mode of order.split(',')) {
   })
 }
 await requireSameBinary()
-console.log(JSON.stringify({ comparison: results, binarySha256 }))
+console.log(JSON.stringify({ comparison: results, binarySha256, ...summarizePair(results.regions, results.single) }))
