@@ -509,6 +509,44 @@ async function check (server, actor, viewer, enabled) {
     'operator setblock did not become available after recovery')
   assert.ok(itemEvents(1))
   console.log(`PASS ${actor.version}: setblock refusal and atomic fill during a flight; both work after recovery.`)
+  // Start one block from ordinary side placement (without subsequent
+  // digging), and two more from a single operator fill that removes support.
+  const stackedAnchor = first.offset(-3, 0, 2)
+  const sideLanding = stackedAnchor.offset(1, 0, 0)
+  for (let dy = 0; dy <= 2; dy++) {
+    await place('stone', stackedAnchor.offset(0, dy - 1, 0), stackedAnchor.offset(0, dy, 0))
+  }
+  provision('sand')
+  actor.bot._client.write('block_place', {
+    hand: 0, location: stackedAnchor.offset(0, 2, 0), direction: 5, cursorX: 1,
+    cursorY: 0.5, cursorZ: 0.5, insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
+  })
+  await wait(() => has(sideLanding, 'sand') && has(sideLanding.offset(0, 2, 0), 'air'),
+    'unsupported block placed on a wall side never fell')
+  const filled = [first.offset(1, 0, -1), first.offset(2, 0, -1)]
+  for (const pos of filled) {
+    await place('stone', pos.offset(0, -1, 0), pos)
+    await place('gravel', pos, pos.offset(0, 1, 0))
+  }
+  actor.bot.chat(`/fill ${coordinates(filled[0])} ${coordinates(filled[1])} air`)
+  await wait(() => filled.every(pos => has(pos, 'gravel') && has(pos.offset(0, 1, 0), 'air')),
+    'operator fill did not trigger both newly unsupported gravel blocks')
+  for (const state of participants) {
+    for (const [pos, name, sourceY] of [
+      [sideLanding, 'sand', sideLanding.y + 2],
+      ...filled.map(pos => [pos, 'gravel', pos.y + 1])
+    ]) {
+      const flights = observed(state, 'flight', pos)
+      assert.equal(flights.length, 1)
+      const [spawn] = flights
+      assert.equal(state.bot.registry.blocksByStateId[spawn.packet.objectData]?.name, name)
+      checkMotion(state, spawn.packet, sourceY)
+      assert.equal(logs.get(state).filter(e => e.event === 'remove' && e.packet.entityId === spawn.packet.entityId).length, 1)
+      assert.equal(observed(state, 'item', pos).length, 0)
+    }
+  }
+  console.log(`PASS ${actor.version}: unsupported wall-side placement and operator support removal start exactly one flight each.`)
+
 
 
 

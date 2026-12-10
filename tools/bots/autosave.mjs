@@ -20,9 +20,12 @@ const binary = process.env.MC_AUTOSAVE_BINARY || process.env.MC_STORAGE_BINARY
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const setblock = process.env.MC_AUTOSAVE_SETBLOCK === '1'
 const fill = process.env.MC_AUTOSAVE_FILL === '1'
-const give = process.env.MC_AUTOSAVE_GIVE === '1'
+const clear = process.env.MC_AUTOSAVE_CLEAR === '1'
+const give = clear || process.env.MC_AUTOSAVE_GIVE === '1'
 const manual = setblock || fill || give || process.env.MC_AUTOSAVE_MANUAL === '1'
 const grantCounts = [1, 5, 64]
+const clearCounts = [1, 2, 63]
+const recoveredCounts = clear ? grantCounts.map((count, i) => count - clearCounts[i]) : grantCounts
 const blocksInInventory = bot => bot.inventory.items().filter(item => item.name === 'cobblestone').reduce((n, item) => n + item.count, 0)
 const world = join(cwd, 'morecore-world')
 const level = join(world, 'level.dat')
@@ -229,7 +232,35 @@ try {
     await reject('/give @s cobblestone 65', /Expected an item count from 1 to 64/)
     await reject('/give @s diamond_sword', /Expected a supported plain item/)
     await reject('/give @a cobblestone', /no player|not found|argument.entity.notfound.player/i)
-    if (!fill && !setblock) {
+    if (clear) {
+      await reject('/clear @s cobblestone 2', /Not enough matching items/)
+      await reject('/clear @s cobblestone', /Expected an online player/)
+      const expected = [...grantCounts]
+      for (const [i, f] of fixtures.entries()) {
+        const target = originalClients[i]
+        let reply
+        const seen = (data, meta) => {
+          if (!['chat', 'system_chat'].includes(meta.name)) return
+          const body = JSON.stringify(data)
+          if (body.includes('commands.clear.test.single')) reply = body.replaceAll('\\', '')
+        }
+        source._client.on('packet', seen)
+        try {
+          source.chat(`/clear ${f.name} cobblestone 0`)
+          await until(() => reply, `${f.version}: no clear count reply`, () => botError(source) ?? serverError(server))
+          assert.ok(reply.includes(`"${grantCounts[i]}"`), `${f.version}: wrong exact clear count`)
+          assert.deepEqual(originalClients.map(blocksInInventory), expected)
+        } finally {
+          source._client.off('packet', seen)
+        }
+        source.chat(`/clear ${f.name} cobblestone ${clearCounts[i]}`)
+        expected[i] -= clearCounts[i]
+        await until(() => blocksInInventory(target) === expected[i],
+          `${f.version}: clear did not remove the precise amount`, () => botError(target) ?? serverError(server))
+        assert.deepEqual(originalClients.map(blocksInInventory), expected)
+      }
+    }
+    if (!fill && !setblock && !clear) {
       server.proc.stdin.write(`deop ${fixtures[0].name}\n`)
       await until(() => server.lines.some(line => line.includes('commands.deop.success') && line.includes(fixtures[0].name)),
         'Could not verify that give operator privilege was revoked', () => serverError(server))
@@ -415,8 +446,8 @@ try {
       console.log(`PASS ${f.version}: bounded fill atomic rejection, keep/replace native change and checkpoint restore.`)
     }
     if (give) {
-      assert.equal(blocksInInventory(bot), grantCounts[fixtures.indexOf(f)])
-      console.log(`PASS ${f.version}: exact isolated give amount and checkpoint restore.`)
+      assert.equal(blocksInInventory(bot), recoveredCounts[fixtures.indexOf(f)])
+      console.log(`PASS ${f.version}: exact isolated ${clear ? 'clear/query and give' : 'give amount'} with checkpoint restore.`)
     }
     assert.ok(bot.time.time >= recoveredDay && bot.time.time < recoveredDay + 1_000,
       `${f.version}: expected restored world time >= ${recoveredDay}, got ${bot.time.time}`)

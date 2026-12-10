@@ -9,6 +9,7 @@ pub mod config;
 pub mod handshake;
 pub mod login;
 pub mod play;
+pub mod scoreboard;
 pub mod status;
 #[cfg(test)]
 mod tests;

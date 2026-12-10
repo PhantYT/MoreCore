@@ -470,6 +470,52 @@ impl Inventory {
         self.set_moved(b, old_a);
     }
 
+    /// Count all matching attested stacks, or clear exactly the requested number.
+    /// The matching window slots are preflighted before any write, even if an
+    /// earlier slot already holds enough. An ambiguous stack never lets a later
+    /// exact command partially succeed.
+    pub(super) fn clear_exact_or_count_plain(&mut self, item: u16, count: i32) -> Result<i32, &'static str> {
+        if self.plain_cursor.is_some() || !(0..=64).contains(&count) || item == AIR_ITEM {
+            return Err("The player inventory is temporarily unavailable.");
+        }
+        let mut matches = Vec::new();
+        let mut total = 0;
+        for slot in search_order()
+            .chain(CRAFT_START..CRAFT_END)
+            .chain(std::iter::once(OFFHAND))
+        {
+            let Some(stack) = self.get(slot).filter(|stack| stack.item == item) else {
+                continue;
+            };
+            if self.plain & (1 << slot) == 0 || Self::window_stack_limit(stack).is_none() {
+                return Err("Matching inventory stacks are not all known plain; nothing changed.");
+            }
+            total += stack.count;
+            matches.push((slot, stack));
+        }
+        if count == 0 {
+            return Ok(total);
+        }
+        if total < count {
+            return Err("Not enough matching items; nothing was cleared.");
+        }
+        let mut remaining = count;
+        for (slot, stack) in matches {
+            let removed = remaining.min(stack.count);
+            if removed == stack.count {
+                self.set(slot, None);
+            } else {
+                self.set_plain(slot, ItemStack::new(item, stack.count - removed));
+            }
+            remaining -= removed;
+            if remaining == 0 {
+                break;
+            }
+        }
+        debug_assert_eq!(remaining, 0);
+        Ok(count)
+    }
+
     /// Inserts the exact known-plain count, or leaves all slots untouched.
     pub(super) fn insert_plain_exact(&mut self, stack: ItemStack) -> bool {
         let item = stack.item;
@@ -1407,6 +1453,31 @@ mod tests {
             inv.take_changes().unwrap().slots,
             [(6, None), (7, Some(legs.with_damage(1)))]
         );
+    }
+
+    #[test]
+    fn clear_exact_plain_preflights_every_matching_stack_and_never_mutates_on_query() {
+        let mut inventory = Inventory::default();
+        let cobble = morecore_data::item_by_name("cobblestone").unwrap();
+        let stone = morecore_data::item_by_name("stone").unwrap();
+        inventory.set_plain(HOTBAR_START, ItemStack::new(cobble, 4));
+        inventory.set_plain(OFFHAND, ItemStack::new(cobble, 2));
+        inventory.set_plain(MAIN_START, ItemStack::new(stone, 10));
+        let _ = inventory.take_changes();
+        assert_eq!(inventory.clear_exact_or_count_plain(cobble, 0), Ok(6));
+        assert!(inventory.take_changes().is_none());
+        assert!(inventory.clear_exact_or_count_plain(cobble, 7).is_err());
+        assert!(inventory.take_changes().is_none());
+        inventory.set_known(OFFHAND, Some(ItemStack::new(cobble, 2)));
+        assert!(inventory.clear_exact_or_count_plain(cobble, 2).is_err());
+        assert_eq!(inventory.get(HOTBAR_START), Some(ItemStack::new(cobble, 4)));
+        assert!(inventory.take_changes().is_none());
+        inventory.set_plain(OFFHAND, ItemStack::new(cobble, 2));
+        let _ = inventory.take_changes();
+        assert_eq!(inventory.clear_exact_or_count_plain(cobble, 5), Ok(5));
+        assert_eq!(inventory.get(HOTBAR_START), None);
+        assert_eq!(inventory.get(OFFHAND), Some(ItemStack::new(cobble, 1)));
+        assert_eq!(inventory.get(MAIN_START), Some(ItemStack::new(stone, 10)));
     }
 
     #[test]

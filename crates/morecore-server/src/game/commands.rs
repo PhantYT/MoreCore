@@ -87,6 +87,11 @@ const COMMANDS: &[Command] = &[
         usage: "/title <player|@a|@s> <title|subtitle|actionbar|clear|reset|times> ...",
     },
     Command {
+        names: &["clear"],
+        level: 2,
+        usage: "/clear <online player|@s> <cobblestone|dirt|glass|oak_log|stick|stone|torch> <count 0..64>",
+    },
+    Command {
         names: &["give"],
         level: 2,
         usage: "/give <online player|@s> <cobblestone|dirt|glass|oak_log|stick|stone|torch> [count 1..64]",
@@ -222,15 +227,16 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let n = t.literal(0, name, false);
                     t.argument(n, "message", greedy, true);
                 }
-                "give" => {
+                "clear" | "give" => {
                     let root = t.literal(0, name, false);
                     let target = t.server_argument(root, "target", word, false);
-                    let item = t.server_argument(target, "item", Parser::ResourceLocation, true);
+                    let give = cmd.names[0] == "give";
+                    let item = t.server_argument(target, "item", Parser::ResourceLocation, give);
                     t.argument(
                         item,
                         "count",
                         Parser::Integer {
-                            min: Some(1),
+                            min: Some(i32::from(give)),
                             max: Some(64),
                         },
                         true,
@@ -606,14 +612,14 @@ fn options<'a>(
                 .collect();
         }
         ("title", [_]) => &["title", "subtitle", "actionbar", "clear", "reset", "times"],
-        ("give", []) => {
+        ("clear" | "give", []) => {
             return player_names()
                 .into_iter()
                 .chain(["@s"])
                 .map(str::to_owned)
                 .collect();
         }
-        ("give", [_]) => SAFE_COMMAND_ITEMS,
+        ("clear" | "give", [_]) => SAFE_COMMAND_ITEMS,
         ("setblock", [_, _, _]) | ("fill", [_, _, _, _, _, _]) => SAFE_COMMAND_BLOCKS,
         ("setblock", [_, _, _, _]) | ("fill", [_, _, _, _, _, _, _]) => &["replace", "keep"],
         ("particle", [_, _, _, _, _, _, _, _, _]) => &["normal"],
@@ -1341,6 +1347,79 @@ fn plain_command_item(name: &str) -> Option<u16> {
     .then_some(item)
 }
 
+fn inventory_command_available(player: &super::player::Player) -> bool {
+    !player.removed
+        && player.vitals.is_alive()
+        && player.awaiting_teleport.is_none()
+        && !player.dimension_switch_pending
+        && player.open_chest.is_none()
+        && player.inventory.cursor().is_none()
+        && player.rejected_inventory_action.is_none()
+}
+
+fn inventory_command_target(g: &Game, src: Source, name: &str) -> Option<PlayerId> {
+    match (name, src) {
+        ("@s", Source::Player(id)) => Some(id),
+        (name, _) if !name.starts_with('@') => g.find_player(name),
+        _ => None,
+    }
+}
+
+fn clear_command(g: &mut Game, src: Source, args: &[&str]) {
+    let [target, item, count] = args else {
+        error(
+            g,
+            src,
+            Text::literal("Expected an online player, a plain item and exact count 0..64."),
+        );
+        return;
+    };
+    let Some(count) = count
+        .bytes()
+        .all(|c| c.is_ascii_digit())
+        .then(|| count.parse::<i32>().ok())
+        .flatten()
+        .filter(|n| (0..=64).contains(n))
+    else {
+        error(g, src, Text::literal("Expected an item count from 0 to 64."));
+        return;
+    };
+    let Some(item) = plain_command_item(item) else {
+        error(g, src, Text::literal("Expected a supported plain item."));
+        return;
+    };
+    let Some(target) = inventory_command_target(g, src, target) else {
+        error(g, src, tr("argument.entity.notfound.player", Vec::new()));
+        return;
+    };
+    let player = g.player_mut(target);
+    let result = if inventory_command_available(player) {
+        player.inventory.clear_exact_or_count_plain(item, count)
+    } else {
+        Err("The player inventory is temporarily unavailable.")
+    };
+    match result {
+        Ok(actual) => {
+            if count > 0 {
+                player.cancel_mining();
+                player.eating.cancel();
+            }
+            let name = player.profile.name.clone();
+            let key = if count == 0 {
+                "commands.clear.test.single"
+            } else {
+                "commands.clear.success.single"
+            };
+            reply(
+                g,
+                src,
+                tr(key, vec![Text::literal(actual.to_string()), Text::literal(name)]),
+            );
+        }
+        Err(message) => error(g, src, Text::literal(message)),
+    }
+}
+
 fn give_plain_command_item(
     g: &mut Game,
     target: PlayerId,
@@ -1348,14 +1427,7 @@ fn give_plain_command_item(
     count: i32,
 ) -> Result<(), &'static str> {
     let player = g.player_mut(target);
-    if player.removed
-        || !player.vitals.is_alive()
-        || player.awaiting_teleport.is_some()
-        || player.dimension_switch_pending
-        || player.open_chest.is_some()
-        || player.inventory.cursor().is_some()
-        || player.rejected_inventory_action.is_some()
-    {
+    if !inventory_command_available(player) {
         return Err("The player inventory is temporarily unavailable.");
     }
     if !player
@@ -1399,12 +1471,7 @@ fn give_command(g: &mut Game, src: Source, args: &[&str]) {
         error(g, src, Text::literal("Expected a supported plain item."));
         return;
     };
-    let target = match (target, src) {
-        ("@s", Source::Player(id)) => Some(id),
-        (name, _) if !name.starts_with('@') => g.find_player(name),
-        _ => None,
-    };
-    let Some(target) = target else {
+    let Some(target) = inventory_command_target(g, src, target) else {
         error(g, src, tr("argument.entity.notfound.player", Vec::new()));
         return;
     };
@@ -2210,6 +2277,7 @@ pub(super) fn run_measured(
                 error(g, src, tr("argument.entity.notfound.player", Vec::new()));
             }
         }
+        "clear" => clear_command(g, src, &args),
         "give" => give_command(g, src, &args),
         "fill" => fill_command(g, src, &args),
         "setblock" => setblock_command(g, src, &args),
