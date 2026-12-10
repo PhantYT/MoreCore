@@ -82,6 +82,11 @@ const COMMANDS: &[Command] = &[
         usage: "/title <player|@a|@s> <title|subtitle|actionbar|clear|reset|times> ...",
     },
     Command {
+        names: &["stopsound"],
+        level: 2,
+        usage: "/stopsound <player|@a|@s> [source [sound] | * <sound>]",
+    },
+    Command {
         names: &["tellraw"],
         level: 2,
         usage: "/tellraw <player|@a|@s> <JSON text>",
@@ -186,6 +191,16 @@ pub fn tree_for(level: u8) -> CommandTree {
                 "me" | "say" => {
                     let n = t.literal(0, name, false);
                     t.argument(n, "message", greedy, true);
+                }
+                "stopsound" => {
+                    let root = t.literal(0, name, false);
+                    let target = t.server_argument(root, "targets", word, true);
+                    for (category, _) in SOUND_CATEGORIES {
+                        let source = t.literal(target, category, true);
+                        t.argument(source, "sound", greedy, true);
+                    }
+                    let any = t.literal(target, "*", false);
+                    t.argument(any, "sound", greedy, true);
                 }
                 "title" => {
                     let n = t.literal(0, name, false);
@@ -419,7 +434,15 @@ fn options<'a>(
             return player_names().into_iter().map(str::to_owned).collect();
         }
         ("title", [_]) => &["title", "subtitle", "actionbar", "clear", "reset", "times"],
-        ("title" | "tellraw", []) => {
+        ("stopsound", [_]) => {
+            return SOUND_CATEGORIES
+                .iter()
+                .map(|(name, _)| *name)
+                .chain(["*"])
+                .map(str::to_owned)
+                .collect();
+        }
+        ("title" | "tellraw" | "stopsound", []) => {
             return player_names()
                 .into_iter()
                 .chain(["@a", "@s"])
@@ -753,6 +776,40 @@ fn access_command(
     }))
 }
 
+use morecore_protocol::packets::play::SoundCategory;
+
+const SOUND_CATEGORIES: [(&str, SoundCategory); 10] = [
+    ("master", SoundCategory::Master),
+    ("music", SoundCategory::Music),
+    ("record", SoundCategory::Record),
+    ("weather", SoundCategory::Weather),
+    ("block", SoundCategory::Block),
+    ("hostile", SoundCategory::Hostile),
+    ("neutral", SoundCategory::Neutral),
+    ("player", SoundCategory::Player),
+    ("ambient", SoundCategory::Ambient),
+    ("voice", SoundCategory::Voice),
+];
+
+fn parse_stop_sound(args: &[&str]) -> Option<(Option<SoundCategory>, Option<morecore_types::Identifier>)> {
+    let source = |name: &str| SOUND_CATEGORIES.iter().find(|(n, _)| *n == name).map(|(_, c)| *c);
+    let sound = |id: &str| {
+        if id.len() > 256 {
+            return None;
+        }
+        morecore_types::Identifier::parse(id)
+            .ok()
+            .filter(|id| !id.path().is_empty())
+    };
+    Some(match args {
+        [] => (None, None),
+        ["*", id] => (None, Some(sound(id)?)),
+        [name] => (Some(source(name)?), None),
+        [name, id] => (Some(source(name)?), Some(sound(id)?)),
+        _ => return None,
+    })
+}
+
 /// Parse nonnegative ticks, seconds or days, capped to an hour per phase.
 fn title_time(value: &str) -> Option<i32> {
     let (number, factor) = match value.as_bytes().last() {
@@ -957,6 +1014,35 @@ pub(super) fn run_measured(
             };
             let packet = morecore_protocol::packets::play::ActionBar { content };
             let recipient = match (target, src) {
+                ("@a", _) => {
+                    g.broadcast(&packet);
+                    return;
+                }
+                ("@s", Source::Player(id)) => Some(id),
+                ("@s", Source::Console) => None,
+                (name, _) if !name.starts_with('@') => g.find_player(name),
+                _ => None,
+            };
+            if let Some(id) = recipient {
+                g.player_mut(id).conn.send(&packet);
+            } else {
+                error(g, src, tr("argument.entity.notfound.player", Vec::new()));
+            }
+        }
+        "stopsound" if !args.is_empty() => {
+            let Some((category, sound)) = parse_stop_sound(&args[1..]) else {
+                error(
+                    g,
+                    src,
+                    Text::literal("Expected a sound category or * with a sound identifier."),
+                );
+                return;
+            };
+            let packet = morecore_protocol::packets::play::StopSound {
+                category,
+                sound: sound.as_ref(),
+            };
+            let recipient = match (args[0], src) {
                 ("@a", _) => {
                     g.broadcast(&packet);
                     return;
@@ -1569,6 +1655,28 @@ mod tests {
             });
             assert_eq!(candidates, if level >= 2 { vec!["get"] } else { Vec::new() });
         }
+    }
+
+    #[test]
+    fn stop_sound_parses_optional_common_category_and_bounded_identifier() {
+        assert_eq!(parse_stop_sound(&[]), Some((None, None)));
+        assert_eq!(
+            parse_stop_sound(&["block"]),
+            Some((Some(SoundCategory::Block), None))
+        );
+        let (source, sound) = parse_stop_sound(&["*", "block.note_block.harp"]).unwrap();
+        assert_eq!(source, None);
+        assert_eq!(sound.unwrap().as_str(), "minecraft:block.note_block.harp");
+        for bad in [
+            &["*"][..],
+            &["ui"],
+            &["*", "bad:"],
+            &["*", "Bad"],
+            &["block", "good", "extra"],
+        ] {
+            assert!(parse_stop_sound(bad).is_none());
+        }
+        assert!(parse_stop_sound(&["*", &"a".repeat(257)]).is_none());
     }
 
     #[test]

@@ -1358,6 +1358,47 @@ impl Clientbound for BlockDestroyEffect {
     }
 }
 
+/// Stops selected native sound channels. Categories are intentionally common to all versions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SoundCategory {
+    Master,
+    Music,
+    Record,
+    Weather,
+    Block,
+    Hostile,
+    Neutral,
+    Player,
+    Ambient,
+    Voice,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StopSound<'a> {
+    pub category: Option<SoundCategory>,
+    pub sound: Option<&'a Identifier>,
+}
+
+impl Clientbound for StopSound<'_> {
+    const NAME: &'static str = "stop_sound";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::StopSound.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, _: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_u8(u8::from(self.category.is_some()) | (u8::from(self.sound.is_some()) << 1));
+        if let Some(category) = self.category {
+            out.write_varint(category as i32);
+        }
+        if let Some(sound) = self.sound {
+            out.write_string_checked(sound.as_str(), MAX_STRING)?;
+        }
+        Ok(())
+    }
+}
+
 /// A named sound in the blocks category, centered on a block coordinate.
 /// Modern inline holders avoid relying on registry ID remapping; legacy clients
 /// receive the equivalent named sound effect without a seed.

@@ -409,6 +409,31 @@ fn player_info_remove() {
 }
 
 #[test]
+fn stop_sound_flags_and_field_layouts_stay_compatible() {
+    let identifier = morecore_types::Identifier::vanilla("test");
+    for version in [V1_16_5, V1_21_4, V1_21_11] {
+        for category in [None, Some(SoundCategory::Player)] {
+            for sound in [None, Some(&identifier)] {
+                let packet = StopSound { category, sound };
+                let bytes = body(&packet, version);
+                let mut reader = Reader::new(&bytes);
+                assert_eq!(
+                    reader.u8().unwrap(),
+                    u8::from(category.is_some()) | (u8::from(sound.is_some()) << 1)
+                );
+                if category.is_some() {
+                    assert_eq!(reader.varint().unwrap(), 7);
+                }
+                if sound.is_some() {
+                    assert_eq!(reader.string(MAX_STRING).unwrap(), "minecraft:test");
+                }
+                reader.finish().unwrap();
+            }
+        }
+    }
+}
+
+#[test]
 fn title_family_uses_wire_actions_and_native_fields() {
     let title = TitleDisplay::Title(Text::literal("ok"));
     let sub = TitleDisplay::Subtitle(Text::literal("ok"));

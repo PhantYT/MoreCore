@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { openClient, versions } from './local-client.mjs'
-import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves, summarizeSpreadWaves, parseSelfTeleportTiming } from './load-report.mjs'
+import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves, summarizeSpreadWaves, parseSelfTeleportTiming, createDriverDelay } from './load-report.mjs'
 
 const count = Number(process.env.MC_BENCH_PLAYERS ?? 500)
 const hold = Number(process.env.MC_BENCH_HOLD_SECONDS ?? 65)
@@ -161,6 +161,8 @@ try {
       c.client.on('position', observe)
       c.client.on('map_chunk', observe)
     }
+    const driverMonitor = createDriverDelay(process.env.MC_BENCH_DRIVER_DELAY === '1')
+    let driverDelay
     const spreadStart = performance.now()
     const waves = spreadWaves(probes, waveSize)
     const atDestination = (c, i) => c.x === destinationX(i) && c.centerChunkReady
@@ -169,6 +171,7 @@ try {
     // bounded overall deadline, not a fresh timeout for every wave.
     const spreadDeadline = spreadStart + (waves.length > 1 ? 180_000 : 45_000)
     try {
+      driverMonitor?.start()
       dispatchedMs = await dispatchSpreadWaves(waves, probe => {
         probe.sentAt = performance.now()
         probe.c.client.chat(`/tp ${probe.x} 4 0.5`)
@@ -179,6 +182,7 @@ try {
       console.error(clients.filter((c, i) => !atDestination(c, i)).slice(0, 8).map(c => [c.username, c.x, c.chunks, c.centerChunkReady, c.error]))
       throw e
     } finally {
+      driverDelay = driverMonitor?.finish()
       for (const { c, observe } of probes) {
         c.client.off('position', observe)
         c.client.off('map_chunk', observe)
@@ -187,6 +191,7 @@ try {
     const elapsedSec = (performance.now() - spreadStart) / 1000
     redistribution = await samplePhase('redistribution', elapsedSec, {
       movedClients: probes.length,
+      ...(driverDelay ? { driverDelay } : {}),
       dispatchMs: Math.round(dispatchedMs * 100) / 100,
       waveSizes: waves.map(wave => wave.length),
       ...(waveSize > 0 ? { waveDiagnostics: summarizeSpreadWaves(waves, spreadStart) } : {}),

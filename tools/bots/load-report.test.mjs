@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves, summarizePair, summarizeSpreadWaves } from './load-report.mjs'
+import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves, summarizePair, summarizeSpreadWaves, createDriverDelay } from './load-report.mjs'
 
 test('waves are bounded and preserve exact order, groups and the final remainder', () => {
   assert.equal(spreadWaveSize(), 0)
@@ -152,4 +152,40 @@ test('self-teleport diagnostic contains complete reconciled histograms or no sam
     line.replace('total=[1, 5, 8]', 'total=[1, 5, 7]')]) {
     assert.equal(parseSelfTeleportTiming(malformed), null)
   }
+})
+
+test('driver delay stays absent when disabled and does not fabricate quantiles for empty observations', () => {
+  assert.equal(createDriverDelay(false, () => { throw new Error('disabled monitor allocated') }), null)
+  const calls = []
+  const hist = {
+    count: 0,
+    max: 20_000_000,
+    percentile: p => p === 50 ? 10_057_000 : 16_200_000,
+    reset: () => calls.push('reset'),
+    enable: () => calls.push('enable'),
+    disable: () => calls.push('disable')
+  }
+  const monitor = createDriverDelay(true, args => {
+    assert.deepEqual(args, { resolution: 10 })
+    return hist
+  })
+  monitor.start()
+  assert.deepEqual(monitor.finish(), { resolutionMs: 10, samples: 0, timerIntervalMs: null })
+  hist.count = 8
+  monitor.start()
+  assert.deepEqual(monitor.finish(), { resolutionMs: 10, samples: 8, timerIntervalMs: { p50: 10.06, p95: 16.2, max: 20 } })
+  assert.deepEqual(calls, ['reset', 'enable', 'disable', 'reset', 'enable', 'disable'])
+})
+
+test('paired driver readouts require comparable resolution and valid explicit sample coverage', () => {
+  const regions = leg('regions')
+  const single = leg('single')
+  regions.redistribution.driverDelay = { resolutionMs: 10, samples: 0, timerIntervalMs: null }
+  assert.throws(() => summarizePair(regions, single), /paired workload/)
+  single.redistribution.driverDelay = { resolutionMs: 20, samples: 0, timerIntervalMs: null }
+  assert.throws(() => summarizePair(regions, single), /paired workload/)
+  single.redistribution.driverDelay = { resolutionMs: 10, samples: 8, timerIntervalMs: null }
+  assert.throws(() => summarizePair(regions, single), /paired workload/)
+  single.redistribution.driverDelay.timerIntervalMs = { p50: 10, p95: 20, max: 30 }
+  assert.doesNotThrow(() => summarizePair(regions, single))
 })

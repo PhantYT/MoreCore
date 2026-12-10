@@ -106,6 +106,8 @@ try {
           c.title.push([meta.name, data])
         }
       })
+      c.stopsound = []
+      c.client.on('stop_sound', data => { c.stopsound.push(data) })
       c.actionbars = []
       c.client.on('packet', (data, meta) => {
         if (meta.name !== 'action_bar' && !(meta.name === 'title' && data.action === 2)) return
@@ -161,6 +163,26 @@ try {
     await complete(guest, '/tellraw ', 9, 0, [])
     await complete(admin, '/tellraw @', 9, 1, ['@a', '@s'])
     await complete(admin, '/tellraw Gu', 9, 2, ['Guest0', 'Guest1', 'Guest2'])
+    assert.match(JSON.stringify(admin.tree), /"stopsound"/)
+    assert.doesNotMatch(JSON.stringify(guest.tree), /"stopsound"/)
+    await complete(guest, '/stopsound @', 11, 1, [])
+    await complete(admin, '/stopsound @', 11, 1, ['@a', '@s'])
+    const preStops = new Map(clients.map(c => [c, c.stopsound.length]))
+    for (const suffix of ['', ' music', ' * block.note_block.harp', ' player minecraft:block.note_block.harp']) {
+      admin.client.chat(`/stopsound ${guest.username}${suffix}`)
+    }
+    await until(() => guest.stopsound.length === preStops.get(guest) + 4, 'StopSound fixture missing targeted packets')
+    const sent = guest.stopsound.slice(preStops.get(guest))
+    assert.deepEqual(sent.map(p => p.flags), [0, 1, 2, 3])
+    assert.equal(sent[1].source, 1)
+    assert.equal(sent[2].sound, 'minecraft:block.note_block.harp')
+    assert.equal(sent[3].source, 7)
+    assert.equal(sent[3].sound, 'minecraft:block.note_block.harp')
+    await expectCommand(guest, '/stopsound @a', /command.unknown.command/)
+    await expectCommand(admin, '/stopsound @a ui', /Expected a sound category/)
+    await expectCommand(admin, '/stopsound @a[limit=1]', /argument.entity.notfound.player/)
+    assert.ok(clients.filter(c => c !== guest).every(c => c.stopsound.length === preStops.get(c)))
+    assert.equal(guest.stopsound.length, preStops.get(guest) + 4)
     assert.match(JSON.stringify(admin.tree), /"title"/)
     assert.doesNotMatch(JSON.stringify(guest.tree), /"title"/)
     await complete(guest, '/title ', 7, 0, [])
@@ -275,6 +297,7 @@ try {
     await complete(admin, '/worldborder g', 13, 1, [])
     await complete(admin, '/help se', 6, 2, [])
     await expectCommand(admin, '/help seed', /commands.help.failed/)
+    await complete(admin, '/stopsound @', 11, 1, [])
     await complete(admin, '/title @', 7, 1, [])
     await complete(admin, '/tellraw @', 9, 1, [])
     await complete(admin, '/diffic', 1, 6, [])

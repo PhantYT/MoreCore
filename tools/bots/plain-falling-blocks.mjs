@@ -174,6 +174,9 @@ async function check (server, actor, viewer, enabled) {
       }
     })
     client.on('entity_metadata', packet => log.push({ event: 'metadata', packet }))
+    client.on(state.legacy ? 'entity_teleport' : 'sync_entity_position',
+      packet => log.push({ event: 'motion', packet }))
+
     client.on('entity_destroy', packet => {
       for (const id of packet.entityIds) log.push({ event: 'remove', packet: { entityId: id } })
     })
@@ -181,6 +184,38 @@ async function check (server, actor, viewer, enabled) {
   const inColumn = (entry, pos) =>
     entry.packet.x === pos.x + 0.5 && entry.packet.z === pos.z + 0.5
   const observed = (state, event, pos) => logs.get(state).filter(entry => entry.event === event && inColumn(entry, pos))
+  const fallingMotion = (state, id) => {
+    const log = logs.get(state)
+    const start = log.findIndex(e => e.event === 'flight' && e.packet.entityId === id)
+    assert.ok(start >= 0)
+    const end = log.findIndex((e, i) => i > start && e.event === 'remove' && e.packet.entityId === id)
+    return log.slice(start + 1, end < 0 ? undefined : end)
+      .filter(e => e.event === 'motion' && e.packet.entityId === id).map(e => e.packet)
+  }
+  const checkMotion = (state, spawn, sourceY, minimumSteps = 1) => {
+    assert.ok(Math.abs(spawn.y - (sourceY - 0.04)) < 1e-9, 'wrong falling position at first spawn')
+    const motions = fallingMotion(state, spawn.entityId)
+    assert.ok(motions.length >= minimumSteps, 'no falling position updates before despawn')
+    let py = spawn.y
+    let vy = -0.04 * 0.98
+    for (const p of motions) {
+      const falling = vy - 0.04
+      const nextY = py + falling
+      vy = falling * 0.98
+      assert.equal(p.x, spawn.x)
+      assert.equal(p.z, spawn.z)
+      assert.equal(p.onGround, false)
+      assert.ok(Math.abs(p.y - nextY) < 1e-9 && p.y < py, 'fall packet has incorrect vertical trajectory')
+      if (!state.legacy) {
+        assert.equal(p.dx, 0)
+        assert.equal(p.dz, 0)
+        assert.ok(Math.abs(p.dy - vy) < 1e-9, 'fall packet has incorrect vertical velocity')
+      }
+      py = p.y
+    }
+    return motions
+  }
+
   const has = (pos, name) => participants.every(state => state.bot.blockAt(pos)?.name === name)
   const Item = prismarineItem(actor.bot.registry)
   const provision = name => {
@@ -262,6 +297,7 @@ async function check (server, actor, viewer, enabled) {
         const stack = metadata.packet.metadata.find(m => m.key === (state.legacy ? 7 : 8) && m.value?.itemCount === 1).value
         assert.equal(state.bot.registry.items[stack.itemId]?.name, 'gravel')
       } else {
+        checkMotion(state, flights[0].packet, pos.y + 1)
         assert.equal(observed(state, 'item', pos).length, 0)
       }
     }
@@ -350,7 +386,17 @@ async function check (server, actor, viewer, enabled) {
   await place('red_sand', reshaped.offset(0, 1, 0), reshaped.offset(0, 2, 0))
   dig(reshaped.offset(0, 1, 0))
   await wait(() => participants.every(state => observed(state, 'flight', reshaped).length === 1), 'support-change fixture did not start')
-  await sleep(600)
+  await sleep(300)
+  const frozen = participants.map(state => {
+    const [active] = observed(state, 'flight', reshaped)
+    return fallingMotion(state, active.packet.entityId).length
+  })
+  await sleep(300)
+  for (const [i, state] of participants.entries()) {
+    const [active] = observed(state, 'flight', reshaped)
+    assert.equal(fallingMotion(state, active.packet.entityId).length, frozen[i],
+      'blocked flight still moving over slab')
+  }
   assert.ok(has(reshaped, 'stone_slab') && has(reshaped.offset(0, 1, 0), 'air') &&
     has(reshaped.offset(0, 2, 0), 'air'))
   for (const state of participants) {
@@ -366,10 +412,13 @@ async function check (server, actor, viewer, enabled) {
   for (const state of participants) {
     const flights = observed(state, 'flight', reshaped)
     assert.equal(flights.length, 1, 'replacing the floor triggered a second flight')
+    checkMotion(state, flights[0].packet, reshaped.y + 2)
     assert.equal(logs.get(state).filter(e => e.event === 'remove' && e.packet.entityId === flights[0].packet.entityId).length, 1)
     assert.equal(observed(state, 'item', reshaped).length, 0, 'resumed flight must not also recover as a drop')
   }
   console.log(`PASS ${actor.version}: active blocked flight resumes onto player-built full glass without a duplicate.`)
+  console.log(`PASS ${actor.version}: actor and observer receive accurate falling motion and no stale motion while blocked.`)
+
 
 
 

@@ -407,7 +407,15 @@ async function checkWithinChunkVisibility (bots) {
   const sees = (a, b) => Boolean(a.players[b.username]?.entity)
   const hidden = () => !sees(viewer, mover) && !sees(mover, viewer)
   const start = posReady && await waitFor(hidden, 2000)
-  report(start, 'stationary viewer and mover are hidden just outside tracking distance')
+  const detail = start ? '' : [
+    `phase=${posReady ? 'visibility' : 'teleport-or-chunks'}`,
+    `viewer=${fmt(viewer.entity?.position)}`,
+    `mover=${fmt(mover.entity?.position)}`,
+    `viewer floor at x16=${viewer.blockAt(new Vec3(16, Math.floor(y) - 1, 0))?.name ?? 'unloaded'}`,
+    `mover floor at x0=${mover.blockAt(new Vec3(0, Math.floor(y) - 1, 0))?.name ?? 'unloaded'}`,
+    `sees=${sees(viewer, mover)}/${sees(mover, viewer)}`
+  ].join(', ')
+  report(start, 'stationary viewer and mover are hidden just outside tracking distance', detail)
   if (!start) return
   const moveTo = x => {
     mover.entity.position.x = x

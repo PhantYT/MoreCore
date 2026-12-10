@@ -1,4 +1,31 @@
 // Scheduling and reporting helpers for the bounded loopback load fixture.
+import { monitorEventLoopDelay } from 'node:perf_hooks'
+
+// Timers measure scheduling in the benchmark driver, not time spent handling
+// any specific teleport or packet. Empty distributions stay null.
+export function createDriverDelay (enabled, make = monitorEventLoopDelay) {
+  if (!enabled) return null
+  const resolutionMs = 10
+  const histogram = make({ resolution: resolutionMs })
+  const ms = ns => Math.round(ns / 10_000) / 100
+  return {
+    start () {
+      histogram.reset()
+      histogram.enable()
+    },
+    finish () {
+      histogram.disable()
+      const samples = histogram.count
+      return {
+        resolutionMs, samples,
+        timerIntervalMs: samples
+          ? { p50: ms(histogram.percentile(50)), p95: ms(histogram.percentile(95)), max: ms(histogram.max) }
+          : null
+      }
+    }
+  }
+}
+
 export function spreadWaveSize (setting = '0') {
   if (!/^(?:0|[1-9]\d*)$/.test(setting) || Number(setting) > 500) {
     throw new Error('MC_BENCH_SPREAD_WAVE_SIZE must be an integer from 0 to 500')
@@ -60,6 +87,14 @@ function observedRedistribution (ticks) {
   }
 }
 
+function validDriverDelay (delay) {
+  if (!delay || !Number.isInteger(delay.resolutionMs) || delay.resolutionMs <= 0 ||
+      !Number.isSafeInteger(delay.samples) || delay.samples < 0) return false
+  if (delay.samples === 0) return delay.timerIntervalMs === null
+  const { p50, p95, max } = delay.timerIntervalMs ?? {}
+  return [p50, p95, max].every(Number.isFinite) && p50 >= 0 && p50 <= p95 && p95 <= max
+}
+
 export function summarizePair (regions, single) {
   const legs = { regions, single }
   const count = regions.count
@@ -71,6 +106,7 @@ export function summarizePair (regions, single) {
   const movedClients = count - groups[0]
   const expectedWaves = spreadWaves(Array(movedClients), waves).map(wave => wave.length)
   const expectedTelemetry = Array.isArray(regions.slowTicks)
+  const expectedDriverDelay = regions.redistribution?.driverDelay !== undefined
   for (const [mode, leg] of Object.entries(legs)) {
     const expectedWorkers = mode === 'regions' ? regions.tickWorkers : 1
     const expectedRegions = mode === 'regions' ? groups.length : 1
@@ -78,6 +114,9 @@ export function summarizePair (regions, single) {
     if (leg.mode !== mode || leg.topology !== 'spread' || leg.count !== count || leg.hold !== regions.hold ||
         leg.tickWorkers !== regions.tickWorkers || leg.spreadWaveSize !== waves ||
         Array.isArray(leg.slowTicks) !== expectedTelemetry ||
+        (redistribution?.driverDelay !== undefined) !== expectedDriverDelay ||
+        (expectedDriverDelay && (!validDriverDelay(redistribution?.driverDelay) ||
+          redistribution.driverDelay.resolutionMs !== regions.redistribution.driverDelay?.resolutionMs)) ||
         leg.result?.players !== count || leg.result.regions !== expectedRegions || leg.result.workers !== expectedWorkers ||
         redistribution?.players !== count || redistribution.movedClients !== movedClients ||
         JSON.stringify(redistribution.destinationGroupCounts) !== JSON.stringify(groups) ||
