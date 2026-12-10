@@ -76,9 +76,16 @@ pub struct StoredChunk {
 
 /// Proof that the exact durable checkpoint has a validated chest-only successor.
 pub struct PreparedChestAdoption {
+    pos: BlockPos,
     nbt: RetainedChestAdoption,
     before: RecordRevision,
     after: RecordRevision,
+}
+
+impl PreparedChestAdoption {
+    pub fn pos(&self) -> BlockPos {
+        self.pos
+    }
 }
 
 impl StoredChunk {
@@ -207,6 +214,39 @@ impl StoredChunk {
         true
     }
 
+    /// Only a retained clean inline record can be captured for a live chest fence.
+    pub fn retained_checkpoint_available(&self) -> bool {
+        self.revision.is_some_and(|revision| !revision.external) && self.document.is_clean_retained_template()
+    }
+
+    /// Background preflight against a fresh inline disk load. Require the exact clean
+    /// checkpoint and retained target slots; an unrelated NBT change is a mismatch too.
+    pub(super) fn matches_retained_chest_checkpoint(
+        &self,
+        durable: &Self,
+        pos: BlockPos,
+        expected: &[Option<ItemStack>; 27],
+    ) -> bool {
+        let checkpoint = self.chunk();
+        let other = durable.chunk();
+        self.revision
+            .is_some_and(|revision| !revision.external && durable.revision == Some(revision))
+            && checkpoint.pos() == pos.chunk()
+            && other.pos() == checkpoint.pos()
+            && other.dimension() == checkpoint.dimension()
+            && other.min_y() == checkpoint.min_y()
+            && other.height() == checkpoint.height()
+            && self
+                .document
+                .clone()
+                .replace_retained_plain_chest(pos, expected, expected)
+            && durable
+                .document
+                .clone()
+                .replace_retained_plain_chest(pos, expected, expected)
+            && matches!((self.document.encode(), durable.document.encode()), (Ok(a), Ok(b)) if a == b)
+    }
+
     /// Prepare a cheap adoption from the fenced checkpoint and exact reloaded durable record.
     /// Run this on the worker: it encodes and compares both clean after-images.
     pub fn prepare_retained_chest_adoption(
@@ -224,7 +264,12 @@ impl StoredChunk {
             checkpoint
                 .document
                 .prepare_retained_chest_adoption(&saved.document, pos, expected, updated)?;
-        Some(PreparedChestAdoption { nbt, before, after })
+        Some(PreparedChestAdoption {
+            pos,
+            nbt,
+            before,
+            after,
+        })
     }
 
     /// Apply in constant time without I/O, encoding, or deep cloning. The caller should

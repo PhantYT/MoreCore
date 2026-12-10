@@ -587,6 +587,11 @@ impl ChunkNbt {
         &self.chunk
     }
 
+    /// Whether the current terrain still has its unique retained disk template.
+    pub fn is_clean_retained_template(&self) -> bool {
+        self.dirty == TerrainDirty::Clean && !self.retained_duplicate_keys
+    }
+
     /// Whether the whole document allows unrestricted terrain rewrites.
     /// Use `can_edit_block` for coordinate-scoped edits in chunks with retained ticks.
     #[inline]

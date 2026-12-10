@@ -517,7 +517,7 @@ impl Inventory {
 
     /// Canonical capacity for a known plain cursor item. This first window slice excludes
     /// pickaxes and never accepts damaged stacks or unsupported item IDs.
-    fn window_stack_limit(stack: ItemStack) -> Option<i32> {
+    pub(super) fn window_stack_limit(stack: ItemStack) -> Option<i32> {
         let info = ITEMS.get(usize::from(stack.item))?;
         let limit = i32::from(info.max_stack);
         (stack.item != AIR_ITEM
@@ -995,6 +995,10 @@ impl Inventory {
         }
         self.select(hotbar);
         self.swap_slots(self.selected_slot(), slot);
+    }
+
+    pub(super) fn has_unsent_changes(&self) -> bool {
+        self.unsent != 0
     }
 
     /// Slots changed by the server since the last call, with the state id to send them with.

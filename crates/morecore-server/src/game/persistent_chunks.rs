@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
     PlayerId,
-    chest_fenced_job::{FencedChestOutcome, FencedChestRequest},
+    chest_fenced_job::{FencedChestOutcome, FencedChestRequest, LiveChestOutcome, LiveChestWork},
     pregen::Pregen,
     region::Region,
     regions::{Regionizer, SectionPos},
@@ -31,6 +31,12 @@ const PREGEN_OUTSTANDING: usize = 4;
 const PREGEN_SCAN: usize = 8;
 const PORTAL_OUTSTANDING: usize = 4;
 const PORTAL_FAILURES: usize = 128;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChestKind {
+    Audit,
+    Live,
+}
 
 enum Pending {
     Load(ChunkPos),
@@ -80,7 +86,7 @@ pub(super) struct PersistentChunks {
     io: StorageIo,
     pregen_only: bool,
     pending: FxHashMap<Ticket, Pending>,
-    chest_in_flight: Option<Ticket>,
+    chest_in_flight: Option<(Ticket, ChestKind)>,
     chest_completion: Option<Completion>,
     chest_adoption: Option<Ticket>,
     chest_recovery_required: bool,
@@ -118,7 +124,20 @@ impl PersistentChunks {
         &mut self,
         request: Box<FencedChestRequest>,
     ) -> Result<Ticket, Rejected> {
-        let work = DiskWork::TransferChest(request);
+        self.try_submit_chest(DiskWork::TransferChest(request), ChestKind::Audit)
+    }
+
+    /// The live form returns a worker-built adoption receipt on success.
+    /// It shares the same exclusive lane and acknowledgement fence as audit work.
+    #[allow(dead_code, reason = "reserved for the fenced chest coordinator")]
+    pub(super) fn try_submit_live_chest_transfer(
+        &mut self,
+        request: Box<LiveChestWork>,
+    ) -> Result<Ticket, Rejected> {
+        self.try_submit_chest(DiskWork::TransferChestLive(request), ChestKind::Live)
+    }
+
+    fn try_submit_chest(&mut self, work: DiskWork, kind: ChestKind) -> Result<Ticket, Rejected> {
         if self.chest_recovery_required {
             return Err(Rejected {
                 why: SubmitFailure::Closed,
@@ -132,7 +151,7 @@ impl PersistentChunks {
             });
         }
         let ticket = self.io.submit(work)?;
-        self.chest_in_flight = Some(ticket);
+        self.chest_in_flight = Some((ticket, kind));
         Ok(ticket)
     }
 
@@ -419,30 +438,42 @@ impl PersistentChunks {
         work: Completion,
         closing: bool,
     ) -> io::Result<()> {
-        let expected_chest = self.chest_in_flight == Some(work.ticket);
-        let looks_like_chest = match &work.result {
-            Ok(DiskReply::ChestTransfer(_)) => true,
-            Err(error) => matches!(error.work, DiskWork::TransferChest(_)),
-            _ => false,
+        let expected = self
+            .chest_in_flight
+            .filter(|&(ticket, _)| ticket == work.ticket)
+            .map(|(_, kind)| kind);
+        let (seen, valid_reply, applied, ambiguous) = match &work.result {
+            Ok(DiskReply::ChestTransfer(outcome)) => (
+                Some(ChestKind::Audit),
+                true,
+                matches!(outcome, FencedChestOutcome::Applied(_)),
+                matches!(outcome, FencedChestOutcome::NeedsRecovery(_)),
+            ),
+            Ok(DiskReply::ChestTransferLive(outcome)) => (
+                Some(ChestKind::Live),
+                true,
+                matches!(outcome, LiveChestOutcome::Applied(_)),
+                matches!(outcome, LiveChestOutcome::NeedsRecovery(_)),
+            ),
+            Err(error) => {
+                let kind = match error.work {
+                    DiskWork::TransferChest(_) => Some(ChestKind::Audit),
+                    DiskWork::TransferChestLive(_) => Some(ChestKind::Live),
+                    _ => None,
+                };
+                (kind, false, false, false)
+            }
+            _ => (None, false, false, false),
         };
-        if expected_chest || looks_like_chest {
+        if expected.is_some() || seen.is_some() {
             // Normal polling stops once this slot is set; neither ordinary
             // ticket routing nor a second submission can overwrite it.
-            if expected_chest {
+            if expected.is_some() {
                 self.chest_in_flight = None;
             }
-            let valid = expected_chest && matches!(&work.result, Ok(DiskReply::ChestTransfer(_)));
-            let ambiguous = matches!(
-                &work.result,
-                Ok(DiskReply::ChestTransfer(FencedChestOutcome::NeedsRecovery(_)))
-            );
+            let valid = valid_reply && expected == seen;
             self.chest_recovery_required |= !valid || ambiguous;
-            if valid
-                && matches!(
-                    &work.result,
-                    Ok(DiskReply::ChestTransfer(FencedChestOutcome::Applied(_)))
-                )
-            {
+            if valid && applied {
                 self.chest_adoption = Some(work.ticket);
             }
             self.chest_completion = Some(work);
@@ -653,6 +684,68 @@ mod tests {
         io.finish(&mut regions, &world, 2).unwrap();
     }
 
+    #[test]
+    fn live_chest_jobs_share_the_fence_and_return_only_live_completions() {
+        use crate::game::{chest_fenced_job::LiveChestRejection, world_disk::StoredChunk};
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let mut request = *missing_chest_request();
+        request.source = crate::game::chest_prepare::TransferSource::Player(0);
+        // Ensure the planner succeeds before the worker gets the missing disk chunk.
+        let stone = morecore_data::item_by_name("stone").unwrap();
+        request.expected_player[0] = Some(morecore_protocol::packets::play::ItemStack::new(stone, 1));
+        let work = Box::new(LiveChestWork {
+            checkpoint: StoredChunk::new(world.flat_generator().generate(request.pos.chunk())),
+            request,
+        });
+        let ticket = io
+            .try_submit_live_chest_transfer(work)
+            .map_err(|error| error.why)
+            .unwrap();
+        assert_eq!(
+            io.try_submit_chest_transfer(missing_chest_request())
+                .err()
+                .unwrap()
+                .why,
+            SubmitFailure::Busy
+        );
+        wait_for_poll(&mut io, &mut regions, &world);
+        let result = io.take_chest_completion().unwrap();
+        assert_eq!(result.ticket, ticket);
+        assert!(matches!(
+            result.result,
+            Ok(DiskReply::ChestTransferLive(LiveChestOutcome::RejectedNoJournal(
+                LiveChestRejection::CheckpointMismatch
+            )))
+        ));
+        assert!(!io.acknowledge_chest_adoption(ticket, true));
+        io.finish(&mut regions, &world, 2).unwrap();
+    }
+
+    #[test]
+    fn audit_reply_cannot_acknowledge_a_live_ticket_even_with_same_number() {
+        use crate::game::chest_replay::ReplayOutcome;
+
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let ticket = 5;
+        io.chest_in_flight = Some((ticket, ChestKind::Live));
+        let audit = Completion {
+            ticket,
+            result: Ok(DiskReply::ChestTransfer(FencedChestOutcome::Applied(
+                ReplayOutcome { synced_writes: 2 },
+            ))),
+        };
+        assert!(io.apply_result(&mut regions, &world, 1, audit, false).is_err());
+        assert_eq!(io.take_chest_completion().unwrap().ticket, ticket);
+        assert!(!io.acknowledge_chest_adoption(ticket, true));
+        assert!(io.finish(&mut regions, &world, 2).is_err());
+    }
+
     #[cfg(unix)]
     #[test]
     fn needs_recovery_keeps_disk_marker_and_refuses_shutdown_after_consumption() {
@@ -733,7 +826,7 @@ mod tests {
             let mut regions = Regionizer::<Region>::new(false);
             // Inject the successful envelope without constructing another native map.
             let ticket = 123;
-            io.chest_in_flight = Some(ticket);
+            io.chest_in_flight = Some((ticket, ChestKind::Audit));
             io.apply_result(
                 &mut regions,
                 &world,

@@ -1,8 +1,10 @@
 //! Per-player chest window state. Imported contents are a read-only snapshot.
 
-use morecore_protocol::packets::play::ItemStack;
-use morecore_types::BlockPos;
+use morecore_protocol::packets::play::{ContainerClick, ItemStack};
+use morecore_types::{BlockPos, ProtocolVersion};
 
+use super::chest_fenced_job::FencedChestRequest;
+use super::chest_prepare::TransferSource;
 use super::inventory::{Inventory, OFFHAND};
 
 pub(super) const CHEST_SLOTS: usize = 27;
@@ -12,6 +14,15 @@ const MAX_WINDOW_ID: u8 = 127;
 const STATE_ID_MASK: i32 = 0x7fff;
 
 pub(super) type ChestSnapshot = [Option<ItemStack>; CHEST_SLOTS];
+
+/// Exact window coordinates retained by the coordinator until durable completion.
+#[allow(dead_code)] // Not submitted by the live player path yet.
+pub(super) struct PreparedRetainedShift {
+    pub request: FencedChestRequest,
+    pub window_id: u8,
+    pub state_id: i32,
+    pub legacy_action: Option<i16>,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct ChestView {
@@ -34,6 +45,37 @@ impl ChestView {
             retained: None,
             rejected_legacy_action: None,
         })
+    }
+
+    /// Confirm only a pure, exact Shift request for this retained single window;
+    /// modern clients must present its state, legacy clients an action to ACK.
+    pub(super) fn retained_shift_source(
+        &self,
+        version: ProtocolVersion,
+        click: &ContainerClick,
+    ) -> Option<TransferSource> {
+        if self.retained.is_none()
+            || self.pair.is_some()
+            || self.rejected_legacy_action.is_some()
+            || click.window != i32::from(self.window_id)
+            || click.mode != 1
+            || !matches!(click.button, 0 | 1)
+        {
+            return None;
+        }
+        let exact_wire = if version == ProtocolVersion::V1_16_5 {
+            click.action.is_some() && click.state_id.is_none()
+        } else {
+            click.action.is_none() && click.state_id == Some(self.state_id)
+        };
+        if !exact_wire {
+            return None;
+        }
+        match usize::try_from(click.slot).ok()? {
+            slot if slot < CHEST_SLOTS => Some(TransferSource::Chest(slot)),
+            slot if slot < VIEW_SLOTS => Some(TransferSource::Player(slot - CHEST_SLOTS)),
+            _ => None,
+        }
     }
 
     /// The next authoritative resync for this view, independent of window zero.
@@ -130,6 +172,72 @@ mod tests {
         assert_eq!(inv.cursor(), Some(stack));
         assert_eq!(view_slots(&inv), [None; VIEW_SLOTS]);
         assert_eq!(inv.cursor(), Some(stack));
+    }
+
+    #[test]
+    fn retained_shift_requires_exact_modern_or_legacy_wire_shape() {
+        let mut view = ChestView::new(7, BlockPos::new(0, 70, 0)).unwrap();
+        let click = ContainerClick {
+            window: 7,
+            state_id: Some(view.state_id),
+            slot: 26,
+            button: 0,
+            mode: 1,
+            action: None,
+        };
+        let modern = ProtocolVersion::CANONICAL;
+        assert_eq!(view.retained_shift_source(modern, &click), None);
+        view.retained = Some(Box::new([None; CHEST_SLOTS]));
+        assert_eq!(
+            view.retained_shift_source(modern, &click),
+            Some(TransferSource::Chest(26))
+        );
+        for (slot, expected) in [
+            (27, Some(TransferSource::Player(0))),
+            (62, Some(TransferSource::Player(35))),
+            (63, None),
+            (-1, None),
+        ] {
+            assert_eq!(
+                view.retained_shift_source(modern, &ContainerClick { slot, ..click }),
+                expected
+            );
+        }
+        for click in [
+            ContainerClick { window: 8, ..click },
+            ContainerClick {
+                state_id: None,
+                ..click
+            },
+            ContainerClick {
+                state_id: Some(0),
+                ..click
+            },
+            ContainerClick {
+                action: Some(1),
+                ..click
+            },
+            ContainerClick { mode: 0, ..click },
+            ContainerClick { button: 2, ..click },
+        ] {
+            assert_eq!(view.retained_shift_source(modern, &click), None);
+        }
+        let legacy = ProtocolVersion::V1_16_5;
+        let old = ContainerClick {
+            state_id: None,
+            action: Some(i16::MIN),
+            ..click
+        };
+        assert_eq!(
+            view.retained_shift_source(legacy, &old),
+            Some(TransferSource::Chest(26))
+        );
+        assert_eq!(view.retained_shift_source(legacy, &click), None);
+        assert!(view.note_legacy_rejection(4));
+        assert_eq!(view.retained_shift_source(legacy, &old), None);
+        assert!(view.acknowledge_legacy(7, 4));
+        view.pair = Some([view.pos, BlockPos::new(1, 70, 0)]);
+        assert_eq!(view.retained_shift_source(modern, &click), None);
     }
 
     #[test]

@@ -14,7 +14,7 @@ use morecore_types::{BlockPos, ChunkPos, Dimension};
 use morecore_world::{Chunk, FlatGenerator, FlatSettings, StateInfo, block_light, palette::View};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::world_disk::StoredChunk;
+use super::world_disk::{PreparedChestAdoption, StoredChunk};
 
 use crate::net::outbound::ChunkFrames;
 
@@ -193,6 +193,14 @@ struct ChunkHolder {
 impl ChunkHolder {
     fn is_dirty(&self) -> bool {
         self.revision != self.saved_revision
+    }
+    // Only the retained inline template qualifies. A generated holder can look
+    // clean before its first persistent revision.
+    fn has_clean_chest_checkpoint(&self) -> bool {
+        !self.placeholder
+            && !self.is_dirty()
+            && self.pending.is_none()
+            && self.stored.retained_checkpoint_available()
     }
 }
 
@@ -452,6 +460,34 @@ impl Chunks {
     /// Read a validated single chest from an already loaded Anvil chunk.
     pub(super) fn retained_plain_chest(&self, pos: BlockPos) -> Option<super::chest_view::ChestSnapshot> {
         self.map.get(&pos.chunk())?.stored.retained_plain_chest(pos)
+    }
+
+    /// Snapshot a supported retained chest only from the loaded, unmodified
+    /// inline checkpoint. The disk worker verifies the checkpoint again.
+    #[allow(dead_code, reason = "reserved for the fenced chest coordinator")]
+    pub(super) fn retained_chest_checkpoint(&self, pos: BlockPos) -> Option<StoredChunk> {
+        let h = self.map.get(&pos.chunk())?;
+        if !h.has_clean_chest_checkpoint() {
+            return None;
+        }
+        h.stored.retained_plain_chest(pos)?;
+        Some(h.stored.clone())
+    }
+
+    /// Install a worker-validated chest-only successor. This changes neither
+    /// terrain/lighting nor holder stamps, viewers, saving state or frames.
+    #[allow(dead_code, reason = "reserved for the fenced chest coordinator")]
+    pub(super) fn apply_retained_chest_adoption(
+        &mut self,
+        pos: BlockPos,
+        adoption: &PreparedChestAdoption,
+    ) -> bool {
+        if pos != adoption.pos() {
+            return false;
+        }
+        self.map.get_mut(&pos.chunk()).is_some_and(|h| {
+            h.has_clean_chest_checkpoint() && h.stored.apply_retained_chest_adoption(adoption)
+        })
     }
 
     /// Read an exact retained End gateway link, using only the already-loaded source chunk.
@@ -876,6 +912,136 @@ mod tests {
                 .block(15, 10, 15),
             dirt
         );
+    }
+
+    #[test]
+    fn retained_chest_adoption_requires_same_clean_holder_and_keeps_live_state() {
+        use morecore_nbt::{List, ReadLimits, read_named, write_named};
+        use morecore_protocol::packets::play::ItemStack;
+        use morecore_world::{
+            anvil::{Compression, RegionFile, RegionPos},
+            chest_nbt::write_plain_chest,
+            chunk_nbt::ChunkNbt,
+        };
+        use sha2::{Digest, Sha256};
+
+        let temp = TestDir::new();
+        let dim = Dimension::Overworld;
+        let mut disk = super::super::world_disk::WorldDisk::open(&temp.0).unwrap();
+        let biome = FlatSettings::default().biome;
+        let pos = BlockPos::new(1, 0, 1);
+        let other = BlockPos::new(3, 0, 1);
+        let cp = pos.chunk();
+        let mut chunk = Chunk::new(cp, dim.min_y(), dim.height(), biome);
+        let block = BlockState::default_of("chest").unwrap();
+        chunk.set_block(pos.x, pos.y, pos.z, block).unwrap();
+        chunk.set_block(other.x, other.y, other.z, block).unwrap();
+        let empty = [None; 27];
+        let raw = ChunkNbt::from_chunk(chunk).encode().unwrap();
+        let (name, mut terrain) = read_named(&mut raw.as_slice(), ReadLimits::trusted()).unwrap();
+        terrain.insert(
+            "block_entities",
+            List::Compound(vec![
+                write_plain_chest(pos, &empty).unwrap(),
+                write_plain_chest(other, &empty).unwrap(),
+            ]),
+        );
+        let mut old = Vec::new();
+        write_named(&mut old, &name, &terrain).unwrap();
+        let dir = disk.root().join("region");
+        std::fs::create_dir(&dir).unwrap();
+        let region = RegionPos::from_chunk(cp);
+        RegionFile::open_or_create(dir.join(region.file_name()), region)
+            .unwrap()
+            .write_chunk(cp, Compression::Uncompressed, 10, &old)
+            .unwrap();
+        let load = |disk: &mut super::super::world_disk::WorldDisk| {
+            disk.load_chunk(cp, dim.min_y(), dim.height(), biome)
+                .unwrap()
+                .unwrap()
+        };
+        let mut chunks = Chunks::default();
+        assert!(chunks.retained_chest_checkpoint(pos).is_none());
+        assert!(chunks.insert_stored(load(&mut disk), 4));
+        chunks.take_light_changes().for_each(drop);
+        chunks.add_viewer(cp);
+        let before = chunks.retained_chest_checkpoint(pos).unwrap();
+        let same_bytes_different_checkpoint = load(&mut disk);
+        assert!(chunks.retained_chest_checkpoint(other).is_some());
+        assert!(
+            chunks
+                .retained_chest_checkpoint(pos.relative(morecore_types::Direction::Up))
+                .is_none()
+        );
+
+        let mut document = ChunkNbt::decode(&old, cp, dim.min_y(), dim.height(), biome).unwrap();
+        let mut next = empty;
+        next[3] = Some(ItemStack::new(morecore_data::item_by_name("stone").unwrap(), 1));
+        assert!(document.replace_retained_plain_chest(pos, &empty, &next));
+        disk.replace_retained_chest_image(
+            pos,
+            dim.min_y(),
+            dim.height(),
+            biome,
+            Sha256::digest(&old).into(),
+            &document.encode().unwrap(),
+        )
+        .unwrap();
+        let adoption =
+            StoredChunk::prepare_retained_chest_adoption(&before, &load(&mut disk), pos, &empty, &next)
+                .unwrap();
+
+        // A reloaded equal before holder is not the identical retained checkpoint,
+        // and a different block in the same holder must not consume this receipt.
+        let mut missing = Chunks::default();
+        assert!(!missing.apply_retained_chest_adoption(pos, &adoption));
+        assert!(missing.insert_stored(same_bytes_different_checkpoint, 0));
+        assert!(!missing.apply_retained_chest_adoption(pos, &adoption));
+        assert!(!chunks.apply_retained_chest_adoption(other, &adoption));
+        {
+            let h = chunks.map.get_mut(&cp).unwrap();
+            h.revision = 1;
+        }
+        assert!(chunks.retained_chest_checkpoint(pos).is_none());
+        assert!(!chunks.apply_retained_chest_adoption(pos, &adoption));
+        {
+            let h = chunks.map.get_mut(&cp).unwrap();
+            h.revision = 0;
+            h.pending = Some(ChunkSaveToken {
+                pos: cp,
+                holder: h.incarnation,
+                revision: 0,
+                attempt: 9,
+            });
+        }
+        assert!(chunks.retained_chest_checkpoint(pos).is_none());
+        assert!(!chunks.apply_retained_chest_adoption(pos, &adoption));
+        chunks.map.get_mut(&cp).unwrap().pending = None;
+
+        // A light refresh after queuing can change the terrain Arc. Adoption
+        // does not change it, the cached frames, trackers or light work stamps.
+        let mut relit = (*chunks.light_snapshot(cp).unwrap()).clone();
+        relit.replace_block_light(vec![
+            morecore_world::LightLayer::Uniform(3);
+            relit.block_light().len()
+        ]);
+        assert!(chunks.apply_light(Arc::new(relit)));
+        let terrain = chunks.light_snapshot(cp).unwrap();
+        let cached = chunks.frames(cp).unwrap();
+        let stamp = chunks.light_status(cp).unwrap().stamp;
+        let viewed = chunks.map[&cp].viewers;
+        let unused_since = chunks.map[&cp].unused_since;
+        assert!(chunks.apply_retained_chest_adoption(pos, &adoption));
+        assert!(!chunks.apply_retained_chest_adoption(pos, &adoption));
+        assert_eq!(chunks.retained_plain_chest(pos), Some(next));
+        assert_eq!(chunks.retained_plain_chest(other), Some(empty));
+        assert!(Arc::ptr_eq(&terrain, &chunks.light_snapshot(cp).unwrap()));
+        assert!(Arc::ptr_eq(&cached, &chunks.frames(cp).unwrap()));
+        assert_eq!(chunks.light_status(cp).unwrap().stamp, stamp);
+        assert_eq!(chunks.map[&cp].viewers, viewed);
+        assert_eq!(chunks.map[&cp].unused_since, unused_since);
+        assert_eq!(chunks.take_light_changes().count(), 0);
+        assert!(!chunks.has_unsaved());
     }
 
     #[test]

@@ -13,9 +13,9 @@ use super::{
     chest_disk_prepare::{OfflinePrepareError, prepare_disk_chest_transfer_checked},
     chest_disk_replay::{OfflineReplayError, replay_pending_chest_transfer},
     chest_journal_file::read_pending,
-    chest_prepare::TransferSource,
+    chest_prepare::{TransferSource, prepare_transfer},
     chest_replay::{ReplayError, ReplayOutcome},
-    world_disk::WorldDisk,
+    world_disk::{PreparedChestAdoption, StoredChunk, WorldDisk, WorldDiskError},
 };
 
 pub struct FencedChestRequest {
@@ -94,6 +94,104 @@ pub fn run_fenced_chest_job(world: &mut WorldDisk, request: FencedChestRequest) 
         Ok(outcome) => Applied(outcome),
         Err(error) => NeedsRecovery(FencedChestRecoveryReason::Replay(error)),
     }
+}
+
+/// A held live checkpoint cloned from the current holder, retaining its NBT template identity.
+pub struct LiveChestWork {
+    pub request: FencedChestRequest,
+    pub checkpoint: StoredChunk,
+}
+
+/// Worker-built reconciliation proof. The runtime still has to verify its ticket and both
+/// fenced live participants before updating any player, chunk, or viewers.
+pub struct LiveChestReceipt {
+    pub pos: BlockPos,
+    pub uuid: u128,
+    pub player_before: [Option<ItemStack>; 36],
+    pub player_after: [Option<ItemStack>; 36],
+    pub chest_after: [Option<ItemStack>; 27],
+    pub adoption: PreparedChestAdoption,
+}
+
+pub enum LiveChestOutcome {
+    Applied(Box<LiveChestReceipt>),
+    RejectedNoJournal(LiveChestRejection),
+    NeedsRecovery(LiveChestRecoveryReason),
+}
+
+#[derive(Debug)]
+pub enum LiveChestRejection {
+    NoTransfer,
+    CheckpointMismatch,
+    CheckpointRead(WorldDiskError),
+    Fenced(OfflinePrepareError),
+}
+
+#[derive(Debug)]
+pub enum LiveChestRecoveryReason {
+    Fenced(FencedChestRecoveryReason),
+    /// The transaction completed on disk; do not retry based on a missing receipt.
+    CommittedReload(WorldDiskError),
+    /// The transaction completed on disk but no safe adoption proof could be produced.
+    CommittedWithoutProof,
+}
+
+/// Run only under the caller's exclusive world lease and participant fence. The queue's ticket
+/// does not prove a live participant is still present or safe to update. This function does
+/// not release the runtime fence, publish inventory, or retry a transfer.
+pub fn run_live_fenced_chest_job(world: &mut WorldDisk, work: LiveChestWork) -> LiveChestOutcome {
+    use LiveChestOutcome::{Applied, NeedsRecovery, RejectedNoJournal};
+    let LiveChestWork { request, checkpoint } = work;
+    if let Err(reason) = no_pending(world) {
+        return NeedsRecovery(LiveChestRecoveryReason::Fenced(reason));
+    }
+    let Some(plan) = prepare_transfer(&request.expected_player, &request.expected_chest, request.source)
+    else {
+        return RejectedNoJournal(LiveChestRejection::NoTransfer);
+    };
+    let (pos, uuid, biome) = (request.pos, request.uuid, request.default_biome);
+    let dimension = world.dimension();
+    let load =
+        |world: &mut WorldDisk| world.load_chunk(pos.chunk(), dimension.min_y(), dimension.height(), biome);
+    match load(world) {
+        Ok(Some(durable))
+            if checkpoint.matches_retained_chest_checkpoint(&durable, pos, &plan.chest_before) => {}
+        Ok(_) => return RejectedNoJournal(LiveChestRejection::CheckpointMismatch),
+        Err(error) => return RejectedNoJournal(LiveChestRejection::CheckpointRead(error)),
+    }
+
+    match run_fenced_chest_job(world, request) {
+        FencedChestOutcome::Applied(_) => {}
+        FencedChestOutcome::RejectedNoJournal(error) => {
+            return RejectedNoJournal(LiveChestRejection::Fenced(error));
+        }
+        FencedChestOutcome::NeedsRecovery(error) => {
+            return NeedsRecovery(LiveChestRecoveryReason::Fenced(error));
+        }
+    }
+
+    let saved = match load(world) {
+        Ok(Some(saved)) => saved,
+        Ok(None) => return NeedsRecovery(LiveChestRecoveryReason::CommittedWithoutProof),
+        Err(error) => return NeedsRecovery(LiveChestRecoveryReason::CommittedReload(error)),
+    };
+    let Some(adoption) = StoredChunk::prepare_retained_chest_adoption(
+        &checkpoint,
+        &saved,
+        pos,
+        &plan.chest_before,
+        &plan.chest_after,
+    ) else {
+        return NeedsRecovery(LiveChestRecoveryReason::CommittedWithoutProof);
+    };
+    Applied(Box::new(LiveChestReceipt {
+        pos,
+        uuid,
+        player_before: plan.player_before,
+        player_after: plan.player_after,
+        chest_after: plan.chest_after,
+        adoption,
+    }))
 }
 
 #[cfg(all(test, unix))]
@@ -246,5 +344,77 @@ mod tests {
             read_pending(world.root()).unwrap().as_deref(),
             Some(&b"not a journal"[..])
         );
+    }
+    #[test]
+    fn live_worker_receipt_can_only_reconcile_the_fenced_checkpoint() {
+        use crate::game::storage_io::{DiskReply, DiskWork, StorageIo};
+
+        let (dir, mut world, request) = fixture();
+        let dim = world.dimension();
+        let biome = request.default_biome;
+        let checkpoint = world
+            .load_chunk(POS.chunk(), dim.min_y(), dim.height(), biome)
+            .unwrap()
+            .unwrap();
+        let independent = world
+            .load_chunk(POS.chunk(), dim.min_y(), dim.height(), biome)
+            .unwrap()
+            .unwrap();
+        let mut live = checkpoint.clone();
+        let terrain = live.snapshot();
+        drop(world);
+
+        let mut io = StorageIo::start(dir.0.clone(), 1).unwrap();
+        let ticket = io
+            .submit(DiskWork::TransferChestLive(Box::new(LiveChestWork {
+                request,
+                checkpoint,
+            })))
+            .map_err(|error| error.why)
+            .unwrap();
+        let mut results = io.finish().unwrap();
+        assert_eq!(results.len(), 1);
+        let done = results.pop().unwrap();
+        assert_eq!(done.ticket, ticket);
+        let Ok(DiskReply::ChestTransferLive(LiveChestOutcome::Applied(receipt))) = done.result else {
+            panic!("expected a verified live receipt");
+        };
+        assert_eq!(
+            (receipt.pos, receipt.uuid, receipt.adoption.pos()),
+            (POS, UUID, POS)
+        );
+        assert_eq!(receipt.player_before[35], stone(7));
+        assert!(receipt.player_after.iter().all(Option::is_none));
+        assert_eq!(receipt.chest_after[0], stone(5));
+        assert_eq!(receipt.chest_after[2], stone(64));
+        assert!(
+            !independent
+                .clone()
+                .apply_retained_chest_adoption(&receipt.adoption)
+        );
+        assert!(live.apply_retained_chest_adoption(&receipt.adoption));
+        assert!(std::sync::Arc::ptr_eq(&terrain, &live.snapshot()));
+        assert_eq!(live.retained_plain_chest(POS), Some(receipt.chest_after));
+        assert!(read_pending(&dir.0).unwrap().is_none());
+    }
+
+    #[test]
+    fn invalid_live_checkpoint_is_rejected_before_publication() {
+        let (_dir, mut world, request) = fixture();
+        let dim = world.dimension();
+        let biome = request.default_biome;
+        let mut checkpoint = world
+            .load_chunk(POS.chunk(), dim.min_y(), dim.height(), biome)
+            .unwrap()
+            .unwrap();
+        // Keep the correct revision and occupied chest contents, but mark terrain dirty.
+        let _ = checkpoint.chunk_mut();
+        let before = observed(&mut world, biome);
+        assert!(matches!(
+            run_live_fenced_chest_job(&mut world, LiveChestWork { request, checkpoint }),
+            LiveChestOutcome::RejectedNoJournal(LiveChestRejection::CheckpointMismatch)
+        ));
+        assert_eq!(observed(&mut world, biome), before);
+        assert!(read_pending(world.root()).unwrap().is_none());
     }
 }

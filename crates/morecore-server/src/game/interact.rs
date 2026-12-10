@@ -1286,16 +1286,132 @@ impl Region {
         }
     }
 
+    /// Build a verified request for the future coordinator without changing the
+    /// window, inventory, acknowledgement state, or any disk/terrain state.
+    #[allow(dead_code)] // Not submitted by the live player path yet.
+    pub(super) fn prepare_retained_shift_request(
+        &self,
+        ctx: &Shared<'_>,
+        i: usize,
+        click: &morecore_protocol::packets::play::ContainerClick,
+    ) -> Option<super::chest_view::PreparedRetainedShift> {
+        use super::chest_fenced_job::FencedChestRequest;
+        use super::chest_prepare::prepare_transfer;
+        use super::chest_view::PreparedRetainedShift;
+        use morecore_data::remap::item_substituted;
+
+        let p = self.players.get(i)?;
+        let view = p.open_chest.as_ref()?;
+        let source = view.retained_shift_source(p.version, click)?;
+        if !ctx.config.experimental_retained_chest_view
+            || !matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
+            || p.inventory.has_unsent_changes()
+            || !self.chest_accessible(p, view)
+            || !self.may_interact_at(ctx, i, view.pos)
+        {
+            return None;
+        }
+        let expected_player = p.inventory.prepared_chest_snapshot()?;
+        let expected_chest = self.chunks.retained_plain_chest(view.pos)?;
+        if view.retained.as_deref() != Some(&expected_chest) {
+            return None;
+        }
+        let prepared = prepare_transfer(&expected_player, &expected_chest, source)?;
+        // A durable job must not produce an item that live adoption cannot
+        // attest, or that cannot be represented exactly to its requester.
+        if prepared
+            .player_after
+            .iter()
+            .flatten()
+            .any(|&item| inventory::Inventory::window_stack_limit(item).is_none())
+            || expected_player
+                .iter()
+                .chain(&expected_chest)
+                .chain(&prepared.player_after)
+                .chain(&prepared.chest_after)
+                .flatten()
+                .any(|stack| item_substituted(p.version, stack.item))
+        {
+            return None;
+        }
+        Some(PreparedRetainedShift {
+            request: FencedChestRequest {
+                pos: view.pos,
+                uuid: p.profile.uuid,
+                source,
+                default_biome: ctx.world.default_biome(),
+                expected_player,
+                expected_chest,
+            },
+            window_id: view.window_id,
+            state_id: view.state_id,
+            legacy_action: click.action,
+        })
+    }
+
+    /// After adopting the durable holder, publish its validated new snapshot to
+    /// only the exact old matching local viewers. Close stale or unrepresentable
+    /// windows rather than silently showing a substituted item or older image.
+    #[allow(dead_code)] // Called only by the future durable completion path.
+    pub(super) fn refresh_retained_chest_views(
+        &mut self,
+        ctx: &Shared<'_>,
+        pos: BlockPos,
+        before: &super::chest_view::ChestSnapshot,
+        after: &super::chest_view::ChestSnapshot,
+    ) {
+        let adopted = self.chunks.retained_plain_chest(pos).as_ref() == Some(after);
+        for i in 0..self.players.len() {
+            let p = &self.players[i];
+            let Some(view) = p.open_chest.as_ref() else {
+                continue;
+            };
+            if view.pos != pos || view.retained.is_none() {
+                continue;
+            }
+            let valid = adopted
+                && view.pair.is_none()
+                && view.rejected_legacy_action.is_none()
+                && view.retained.as_deref() == Some(before)
+                && self.chest_accessible(p, view)
+                && self.may_interact_at(ctx, i, pos)
+                && after
+                    .iter()
+                    .flatten()
+                    .all(|stack| !morecore_data::remap::item_substituted(p.version, stack.item));
+            let p = &mut self.players[i];
+            if valid {
+                if let Some(snapshot) = p.open_chest.as_mut().and_then(|view| view.retained.as_mut()) {
+                    **snapshot = *after;
+                }
+                Self::send_chest_snapshot_inner(p, &self.chests, false);
+            } else {
+                p.close_chest(true);
+                Self::send_plain_inventory_snapshot(p);
+            }
+        }
+    }
+
     fn send_chest_snapshot(
         p: &mut Player,
         stores: &rustc_hash::FxHashMap<BlockPos, super::chest_storage::ChestStorage>,
+    ) {
+        Self::send_chest_snapshot_inner(p, stores, true);
+    }
+
+    fn send_chest_snapshot_inner(
+        p: &mut Player,
+        stores: &rustc_hash::FxHashMap<BlockPos, super::chest_storage::ChestStorage>,
+        consume_inventory_delta: bool,
     ) {
         use super::chest_storage::CHEST_SLOTS;
         use morecore_protocol::packets::play::{SetContainerContent, SetContainerSlot};
         let Some(view) = p.open_chest.as_mut() else { return };
         let window_id = view.window_id;
         let state_id = view.advance_state();
-        let _ = p.inventory.take_changes();
+        if consume_inventory_delta {
+            let _ = p.inventory.take_changes();
+        }
         let mut slots = [None; CHEST_SLOTS * 2 + 36];
         let player_slots = super::chest_view::view_slots(&p.inventory);
         let size = if let Some(halves) = view.pair {

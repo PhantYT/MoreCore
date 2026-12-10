@@ -9,7 +9,10 @@ use morecore_types::{ChunkPos, Dimension};
 use morecore_world::FlatGenerator;
 
 use super::{
-    chest_fenced_job::{FencedChestOutcome, FencedChestRequest, run_fenced_chest_job},
+    chest_fenced_job::{
+        FencedChestOutcome, FencedChestRequest, LiveChestOutcome, LiveChestWork, run_fenced_chest_job,
+        run_live_fenced_chest_job,
+    },
     level_data::LevelData,
     playerdata::PlayerData,
     world_disk::{StoredChunk, WorldDisk, WorldDiskError},
@@ -35,6 +38,9 @@ pub enum DiskWork {
     /// fence all other participant writes, including autosaves, before queueing.
     /// Worker serialization alone does not establish those conditions.
     TransferChest(Box<FencedChestRequest>),
+    /// Same exclusive lease and fence as TransferChest, with a retained checkpoint for
+    /// building a live adoption proof. This has a separate typed ticket callback.
+    TransferChestLive(Box<LiveChestWork>),
 }
 
 pub enum DiskReply {
@@ -48,6 +54,7 @@ pub enum DiskReply {
     Player(Option<Box<PlayerData>>),
     /// A completed job can require recovery; only Applied is a committed transfer.
     ChestTransfer(FencedChestOutcome),
+    ChestTransferLive(LiveChestOutcome),
     Saved,
 }
 
@@ -282,6 +289,9 @@ fn perform(world: &mut WorldDisk, work: DiskWork) -> Result<DiskReply, DiskFailu
                     work: DiskWork::SavePlayer(player),
                 })
         }
+        DiskWork::TransferChestLive(work) => Ok(DiskReply::ChestTransferLive(run_live_fenced_chest_job(
+            world, *work,
+        ))),
         DiskWork::TransferChest(request) => {
             // Complete the queue ticket for every domain outcome, keeping
             // NeedsRecovery distinct from both ordinary errors and applied writes.
