@@ -155,6 +155,12 @@ async function check (server, actor, viewer, enabled) {
     await fence(state)
   }
   await Promise.all([teleport(actor, [x, 4, 5.5]), teleport(viewer, [x + 3, 4, 8.5])])
+  const shapeData = actor.bot.registry.blockCollisionShapes
+  for (const name of ['bricks', 'glass', 'obsidian', 'oak_planks', 'stone_bricks']) {
+    const ids = [shapeData.blocks[name]].flat()
+    assert.ok(ids.length, `${actor.version}: missing ${name} collision data`)
+    for (const id of ids) assert.deepEqual(shapeData.shapes[id], [[0, 0, 0, 1, 1, 1]], `${actor.version}: ${name}`)
+  }
   const logs = new Map()
   for (const state of participants) {
     const log = []
@@ -336,6 +342,35 @@ async function check (server, actor, viewer, enabled) {
   assert.equal(removed(viewer).length, 2)
   assert.ok(participants.every(state => observed(state, 'item', ranged)[0].packet.entityId === id))
   console.log(`PASS ${actor.version}: leaving/re-entering view preserves the in-flight identity and one recovery.`)
+  // The supported shape changes *after* flight starts, while the origin is
+  // reserved. It is not a new block at origin, nor a newly triggered flight.
+  const reshaped = first.offset(-1, 0, -2)
+  await place('stone_slab', reshaped.offset(0, -1, 0), reshaped)
+  await place('stone', reshaped, reshaped.offset(0, 1, 0))
+  await place('red_sand', reshaped.offset(0, 1, 0), reshaped.offset(0, 2, 0))
+  dig(reshaped.offset(0, 1, 0))
+  await wait(() => participants.every(state => observed(state, 'flight', reshaped).length === 1), 'support-change fixture did not start')
+  await sleep(600)
+  assert.ok(has(reshaped, 'stone_slab') && has(reshaped.offset(0, 1, 0), 'air') &&
+    has(reshaped.offset(0, 2, 0), 'air'))
+  for (const state of participants) {
+    const [active] = observed(state, 'flight', reshaped)
+    assert.ok(!logs.get(state).some(e => e.event === 'remove' && e.packet.entityId === active.packet.entityId))
+  }
+  provision('glass')
+  dig(reshaped)
+  use(reshaped.offset(0, -1, 0))
+  await fence()
+  await wait(() => has(reshaped, 'glass') && has(reshaped.offset(0, 1, 0), 'red_sand') &&
+    has(reshaped.offset(0, 2, 0), 'air'), 'active flight did not resume and land on player-built support')
+  for (const state of participants) {
+    const flights = observed(state, 'flight', reshaped)
+    assert.equal(flights.length, 1, 'replacing the floor triggered a second flight')
+    assert.equal(logs.get(state).filter(e => e.event === 'remove' && e.packet.entityId === flights[0].packet.entityId).length, 1)
+    assert.equal(observed(state, 'item', reshaped).length, 0, 'resumed flight must not also recover as a drop')
+  }
+  console.log(`PASS ${actor.version}: active blocked flight resumes onto player-built full glass without a duplicate.`)
+
 
 
 }

@@ -79,7 +79,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["title"],
         level: 2,
-        usage: "/title <player|@a|@s> actionbar <JSON text>",
+        usage: "/title <player|@a|@s> <title|subtitle|actionbar|clear|reset|times> ...",
     },
     Command {
         names: &["tellraw"],
@@ -186,8 +186,16 @@ pub fn tree_for(level: u8) -> CommandTree {
                 "title" => {
                     let n = t.literal(0, name, false);
                     let target = t.server_argument(n, "targets", word, false);
-                    let actionbar = t.literal(target, "actionbar", false);
-                    t.argument(actionbar, "message", greedy, true);
+                    for action in ["title", "subtitle", "actionbar"] {
+                        let mode = t.literal(target, action, false);
+                        t.argument(mode, "message", greedy, true);
+                    }
+                    t.literal(target, "clear", true);
+                    t.literal(target, "reset", true);
+                    let times = t.literal(target, "times", false);
+                    let fade_in = t.server_argument(times, "fadeIn", word, false);
+                    let stay = t.server_argument(fade_in, "stay", word, false);
+                    t.server_argument(stay, "fadeOut", word, true);
                 }
                 "msg" | "tellraw" => {
                     let n = t.literal(0, name, false);
@@ -398,7 +406,7 @@ fn options<'a>(
         ("tp", [who]) if !who.starts_with(['~', '^']) && who.parse::<f64>().is_err() => {
             return player_names().into_iter().map(str::to_owned).collect();
         }
-        ("title", [_]) => &["actionbar"],
+        ("title", [_]) => &["title", "subtitle", "actionbar", "clear", "reset", "times"],
         ("title" | "tellraw", []) => {
             return player_names()
                 .into_iter()
@@ -733,6 +741,21 @@ fn access_command(
     }))
 }
 
+/// Parse nonnegative ticks, seconds or days, capped to an hour per phase.
+fn title_time(value: &str) -> Option<i32> {
+    let (number, factor) = match value.as_bytes().last() {
+        Some(b't') => (&value[..value.len() - 1], 1.0),
+        Some(b's') => (&value[..value.len() - 1], 20.0),
+        Some(b'd') => (&value[..value.len() - 1], 24_000.0),
+        _ => (value, 1.0),
+    };
+    if number.is_empty() || !number.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
+        return None;
+    }
+    let ticks = (number.parse::<f64>().ok()? * factor).round();
+    (0.0..=72_000.0).contains(&ticks).then_some(ticks as i32)
+}
+
 const TIME_QUERIES: [&str; 3] = ["day", "daytime", "gametime"];
 
 fn query_time(kind: &str, day_time: i64, age: i64) -> Option<i64> {
@@ -760,6 +783,15 @@ fn source_name(g: &Game, src: Source) -> String {
 
 /// Runs a command line (without the leading `/`).
 pub fn run(g: &mut Game, src: Source, line: &str) {
+    run_measured(g, src, line, &mut None);
+}
+
+pub(super) fn run_measured(
+    g: &mut Game,
+    src: Source,
+    line: &str,
+    stamp: &mut Option<super::command_timing::Stamp>,
+) {
     let line = line.trim().trim_start_matches('/');
     if line.is_empty() {
         return;
@@ -832,6 +864,58 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
                 vec![Text::literal(source_name(g, src)), Text::literal(rest)],
             );
             g.broadcast_message(text);
+        }
+        "title" if args.len() >= 2 && args[1] != "actionbar" => {
+            use morecore_protocol::packets::play::TitleDisplay;
+            let target = args[0];
+            let action = args[1];
+            let packet = match (action, &args[2..]) {
+                ("clear" | "reset", []) => Some(TitleDisplay::Clear {
+                    reset: action == "reset",
+                }),
+                ("times", [a, b, c]) => match (title_time(a), title_time(b), title_time(c)) {
+                    (Some(fade_in), Some(stay), Some(fade_out)) => Some(TitleDisplay::Times {
+                        fade_in,
+                        stay,
+                        fade_out,
+                    }),
+                    _ => None,
+                },
+                ("title" | "subtitle", [_, ..]) => {
+                    let message = rest[target.len()..].trim_start()[action.len()..].trim();
+                    parse_tellraw(message).map(if action == "title" {
+                        TitleDisplay::Title
+                    } else {
+                        TitleDisplay::Subtitle
+                    })
+                }
+                _ => None,
+            };
+            let Some(packet) = packet else {
+                error(
+                    g,
+                    src,
+                    Text::literal(
+                        "Expected title/subtitle JSON, clear, reset, or three durations of at most one hour.",
+                    ),
+                );
+                return;
+            };
+            let recipient = match (target, src) {
+                ("@a", _) => {
+                    g.broadcast(&packet);
+                    return;
+                }
+                ("@s", Source::Player(id)) => Some(id),
+                ("@s", Source::Console) => None,
+                (name, _) if !name.starts_with('@') => g.find_player(name),
+                _ => None,
+            };
+            if let Some(id) = recipient {
+                g.player_mut(id).conn.send(&packet);
+            } else {
+                error(g, src, tr("argument.entity.notfound.player", Vec::new()));
+            }
         }
         "title" if args.len() >= 3 && args[1] == "actionbar" => {
             let target = args[0];
@@ -933,7 +1017,7 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
                 );
             }
         }
-        "tp" => teleport_command(g, src, &args),
+        "tp" => teleport_command(g, src, &args, stamp),
         "seed" if args.is_empty() => {
             let dimension = match src {
                 Source::Console => Dimension::Overworld,
@@ -1305,7 +1389,12 @@ fn parse_coord(s: &str, current: f64) -> Option<f64> {
     value.is_finite().then_some(value)
 }
 
-fn teleport_command(g: &mut Game, src: Source, args: &[&str]) {
+fn teleport_command(
+    g: &mut Game,
+    src: Source,
+    args: &[&str],
+    stamp: &mut Option<super::command_timing::Stamp>,
+) {
     let not_found = |g: &mut Game| error(g, src, tr("argument.entity.notfound.player", Vec::new()));
     match args.len() {
         3 => {
@@ -1329,7 +1418,7 @@ fn teleport_command(g: &mut Game, src: Source, args: &[&str]) {
                 return;
             }
             let (yaw, pitch) = (g.player(i).yaw, g.player(i).pitch);
-            g.teleport(i, pos, yaw, pitch);
+            g.teleport_measured(i, pos, yaw, pitch, stamp.take());
             let name = Text::literal(g.player(i).profile.name.clone());
             let coords: Vec<Text> = pos.iter().map(|c| Text::literal(format!("{c:.2}"))).collect();
             let mut targs = vec![name];
@@ -1448,6 +1537,16 @@ mod tests {
                 panic!("no access data for border query")
             });
             assert_eq!(candidates, if level >= 2 { vec!["get"] } else { Vec::new() });
+        }
+    }
+
+    #[test]
+    fn title_times_parse_supported_units_and_reject_bad_inputs() {
+        for (input, expected) in [("0", 0), ("3t", 3), ("2s", 40), (".1s", 2), ("3d", 72_000)] {
+            assert_eq!(title_time(input), Some(expected), "{input}");
+        }
+        for invalid in ["", "-1", "3m", "1e2", "NaN", "4d", "72001", "1.2.3", "т"] {
+            assert_eq!(title_time(invalid), None, "{invalid}");
         }
     }
 

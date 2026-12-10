@@ -1075,20 +1075,23 @@ impl Region {
                     p.inbox.clear();
                     break;
                 }
-                if Self::ground_ids_needed(&self.chunks, p, ctx.config, p.inbox.front()) != 0
+                let first = p.inbox.front().map(super::command_timing::QueuedPacket::packet);
+                if Self::ground_ids_needed(&self.chunks, p, ctx.config, first) != 0
                     || matches!(
-                        p.inbox.front(),
+                        first,
                         Some(PlayPacket::Command { .. } | PlayPacket::TabComplete { .. })
                     )
                 {
                     // Commands use global state. Completion alone need not reset AFK.
-                    if matches!(p.inbox.front(), Some(PlayPacket::Command { .. })) {
+                    if matches!(first, Some(PlayPacket::Command { .. })) {
                         p.last_activity = Instant::now();
                     }
                     self.tasks.push(GlobalTask::Deferred(p.id));
                     break;
                 }
                 let Some(packet) = p.inbox.pop_front() else { break };
+                let (packet, stamp) = packet.unpack();
+                debug_assert!(stamp.is_none());
                 let before = self.players[i].claim;
                 let watch_chest = ctx.config.experimental_retained_chest_transfer
                     && matches!(packet, PlayPacket::ContainerClick(_));
@@ -1486,6 +1489,18 @@ impl Region {
 
     /// Moves a player (server-side teleport) and waits for the client to confirm it.
     pub fn teleport(&mut self, ctx: &Shared<'_>, i: usize, pos: [f64; 3], yaw: f32, pitch: f32) {
+        self.teleport_measured(ctx, i, pos, yaw, pitch, false);
+    }
+
+    pub(super) fn teleport_measured(
+        &mut self,
+        ctx: &Shared<'_>,
+        i: usize,
+        pos: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+        measured: bool,
+    ) -> Option<Instant> {
         let p = &mut self.players[i];
         p.next_teleport_id = p.next_teleport_id.wrapping_add(1);
         let id = p.next_teleport_id;
@@ -1506,8 +1521,10 @@ impl Region {
             pitch,
             relative: 0,
         });
+        let enqueue_attempt = measured.then(Instant::now);
         self.update_view(ctx, i);
         self.visibility_dirty = true;
+        enqueue_attempt
     }
 
     /// Re-centres a player's chunk view after a move or a view distance change; the sections the

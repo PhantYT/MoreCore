@@ -83,7 +83,19 @@ fn exact_full_support(state: BlockState) -> bool {
     // planner to proven full cubes, not slabs, fences, or other partials.
     matches!(
         state.block().name,
-        "stone" | "cobblestone" | "dirt" | "grass_block" | "bedrock" | "sand" | "red_sand" | "gravel"
+        "stone"
+            | "cobblestone"
+            | "dirt"
+            | "grass_block"
+            | "bedrock"
+            | "sand"
+            | "red_sand"
+            | "gravel"
+            | "bricks"
+            | "glass"
+            | "obsidian"
+            | "oak_planks"
+            | "stone_bricks"
     )
 }
 
@@ -369,6 +381,26 @@ mod tests {
         assert_eq!(reads[2].1, block("stone"));
         assert_eq!(f.step(0, 100, terrain, |p| p.y != 8), GravityStep::Deferred);
         assert_eq!(f.step(0, 100, terrain, |p| p.y != 9), GravityStep::Deferred);
+    }
+
+    #[test]
+    fn flight_lands_on_verified_full_built_blocks_independently_of_opacity() {
+        let flight = GravityFlight {
+            feet: 8.3,
+            velocity_y: -1.5,
+            ..flight(10)
+        };
+        for name in ["bricks", "glass", "obsidian", "oak_planks", "stone_bricks"] {
+            let terrain = |p: BlockPos| Some(if p.y == 7 { block(name) } else { BlockState::AIR });
+            assert!(
+                matches!(
+                    flight.step(0, 100, terrain, |_| true),
+                    GravityStep::Land { target, state, .. }
+                        if target == BlockPos::new(-3, 8, 4) && state == block("red_sand")
+                ),
+                "{name}"
+            );
+        }
     }
 
     #[test]

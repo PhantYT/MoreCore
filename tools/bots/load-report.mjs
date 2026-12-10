@@ -151,3 +151,28 @@ export function summarizeSpreadWaves (waves, startedAt) {
     return row
   })
 }
+// No null placeholders: a partial or non-reconciling shutdown record is not a sample.
+export function parseSelfTeleportTiming (line) {
+  const marker = 'opt-in self-teleport command timing '
+  const start = line.indexOf(marker)
+  if (start < 0) return null
+  const fields = line.slice(start + marker.length)
+  const counters = ['reserved', 'sampled', 'rejected', 'invalid', 'abandoned', 'skipped']
+  const histograms = ['decode_to_inbox', 'inbox_to_command', 'command_to_position_enqueue_attempt', 'total']
+  const scalar = key => Number(fields.match(new RegExp('(?:^| )' + key + '=(\\d+)(?: |$)'))?.[1])
+  const array = key => fields.match(new RegExp('(?:^| )' + key + '=\\[(\\d+(?:, *\\d+)*)\\](?: |$)'))?.[1].split(',').map(Number)
+  const result = Object.fromEntries(counters.map(key => [key, scalar(key)]))
+  const numeric = values => values.every(n => Number.isSafeInteger(n) && n >= 0)
+  if (!numeric(Object.values(result)) || result.reserved > 256 ||
+      result.sampled + result.rejected + result.invalid + result.abandoned !== result.reserved) return null
+  const bounds = array('bounds_us')
+  if (!bounds || !numeric(bounds) || bounds.some((n, i) => n <= (bounds[i - 1] ?? 0))) return null
+  result.bounds_us = bounds
+  for (const key of histograms) {
+    const counts = array(key)
+    if (!counts || counts.length !== bounds.length + 1 || !numeric(counts) ||
+        counts.reduce((total, count) => total + count, 0) !== result.sampled) return null
+    result[key] = counts
+  }
+  return result
+}

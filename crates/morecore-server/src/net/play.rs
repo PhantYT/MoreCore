@@ -17,7 +17,10 @@ use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
 
 use super::outbound::{ConnState, Outbound};
-use crate::game::{GameEvent, PlayerId};
+use crate::game::{
+    GameEvent, PlayerId,
+    command_timing::{Budget, QueuedPacket},
+};
 
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 /// A keep-alive unanswered this long ends the connection.
@@ -71,7 +74,7 @@ fn ended(reason: impl Into<String>, kicked: bool) -> ReadEnd {
 
 /// Reads and decodes play packets until the connection ends.
 #[allow(clippy::too_many_arguments)]
-pub async fn read_loop(
+pub(super) async fn read_loop(
     mut rd: OwnedReadHalf,
     mut decoder: FrameDecoder,
     version: ProtocolVersion,
@@ -80,6 +83,7 @@ pub async fn read_loop(
     state: &ConnState,
     tx: &mpsc::UnboundedSender<Outbound>,
     packet_limit: u32,
+    command_timing: Option<&Budget>,
 ) -> ReadEnd {
     let mut limit = RateLimit::new(packet_limit);
     let mut tab_limit = RateLimit::new(20).expect("positive tab refill");
@@ -116,6 +120,11 @@ pub async fn read_loop(
                 Ok(PlayPacket::Other(_)) => {}
                 Ok(PlayPacket::TabComplete { .. }) if !tab_limit.allow() => {}
                 Ok(p) => {
+                    let p = if let Some(budget) = command_timing {
+                        budget.wrap(p)
+                    } else {
+                        QueuedPacket::Ordinary(p)
+                    };
                     if game.send(GameEvent::Packet(id, p)).is_err() {
                         return ended("server stopping", false);
                     }

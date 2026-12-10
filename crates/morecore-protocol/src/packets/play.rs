@@ -759,6 +759,59 @@ impl Clientbound for ActionBar {
     }
 }
 
+/// Native title-command packets other than ActionBar. Legacy Title multiplexes these actions.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TitleDisplay {
+    Title(Text),
+    Subtitle(Text),
+    Times { fade_in: i32, stay: i32, fade_out: i32 },
+    Clear { reset: bool },
+}
+
+impl Clientbound for TitleDisplay {
+    const NAME: &'static str = "title_display";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        if v == V1_16_5 {
+            return PlayS2C::Title.id(v);
+        }
+        let packet = match self {
+            Self::Title(_) => PlayS2C::SetTitleText,
+            Self::Subtitle(_) => PlayS2C::SetTitleSubtitle,
+            Self::Times { .. } => PlayS2C::SetTitleTime,
+            Self::Clear { .. } => PlayS2C::ClearTitles,
+        };
+        packet.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if v == V1_16_5 {
+            out.write_varint(match self {
+                Self::Title(_) => 0,
+                Self::Subtitle(_) => 1,
+                Self::Times { .. } => 3,
+                Self::Clear { reset: false } => 4,
+                Self::Clear { reset: true } => 5,
+            });
+        }
+        match self {
+            Self::Title(t) | Self::Subtitle(t) => write_text(out, t, v)?,
+            Self::Times {
+                fade_in,
+                stay,
+                fade_out,
+            } => {
+                for ticks in [fade_in, stay, fade_out] {
+                    out.write_i32(*ticks);
+                }
+            }
+            Self::Clear { reset } if v != V1_16_5 => out.write_bool(*reset),
+            Self::Clear { .. } => {}
+        }
+        Ok(())
+    }
+}
+
 /// Notify the dead player; legacy clients receive the death action of Combat Event.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CombatDeath {

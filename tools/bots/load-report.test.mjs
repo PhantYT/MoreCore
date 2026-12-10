@@ -137,3 +137,19 @@ test('wave diagnostics isolate acknowledgement tail from independent intervals a
   assert.throws(() => summarizeSpreadWaves([[{ ...a, positionAt: 50 }]], 8), /timestamp/)
   assert.throws(() => summarizeSpreadWaves([[{ ...a, readyAt: undefined }]], 8), /timestamp/)
 })
+
+test('self-teleport diagnostic contains complete reconciled histograms or no sample', async () => {
+  const { parseSelfTeleportTiming } = await import('./load-report.mjs')
+  const marker = 'INFO opt-in self-teleport command timing '
+  const counters = 'reserved=14 sampled=14 rejected=0 invalid=0 abandoned=0 skipped=0'
+  const fields = ' bounds_us=[100, 250] decode_to_inbox=[2, 1, 11] inbox_to_command=[4, 8, 2]' +
+    ' command_to_position_enqueue_attempt=[10, 4, 0] total=[1, 5, 8]'
+  const line = marker + counters + fields
+  assert.deepEqual(parseSelfTeleportTiming(line)?.total, [1, 5, 8])
+  for (const malformed of [marker, counters + fields, line.replace('sampled=14', 'sampled=15'),
+    line.replace('reserved=14', 'reserved=257'), line.replace('bounds_us=[100, 250]', 'bounds_us=[250, 100]'),
+    line.replace('total=[1, 5, 8]', 'total=null'), line.replace('total=[1, 5, 8]', 'total=[1, 5]'),
+    line.replace('total=[1, 5, 8]', 'total=[1, 5, 7]')]) {
+    assert.equal(parseSelfTeleportTiming(malformed), null)
+  }
+})

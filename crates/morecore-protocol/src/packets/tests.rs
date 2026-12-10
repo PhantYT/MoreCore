@@ -409,6 +409,31 @@ fn player_info_remove() {
 }
 
 #[test]
+fn title_family_uses_wire_actions_and_native_fields() {
+    let title = TitleDisplay::Title(Text::literal("ok"));
+    let sub = TitleDisplay::Subtitle(Text::literal("ok"));
+    let times = TitleDisplay::Times {
+        fade_in: 3,
+        stay: 40,
+        fade_out: 2,
+    };
+    let clear = TitleDisplay::Clear { reset: false };
+    let reset = TitleDisplay::Clear { reset: true };
+    assert_eq!(body(&title, V1_16_5), b"\x00\x04\"ok\"");
+    assert_eq!(body(&sub, V1_16_5), b"\x01\x04\"ok\"");
+    assert_eq!(body(&times, V1_16_5), [3, 0, 0, 0, 3, 0, 0, 0, 40, 0, 0, 0, 2]);
+    assert_eq!(body(&clear, V1_16_5), [4]);
+    assert_eq!(body(&reset, V1_16_5), [5]);
+    for v in [V1_21_4, V1_21_11] {
+        assert_eq!(body(&title, v), [8, 0, 2, b'o', b'k']);
+        assert_eq!(body(&sub, v), [8, 0, 2, b'o', b'k']);
+        assert_eq!(body(&times, v), [0, 0, 0, 3, 0, 0, 0, 40, 0, 0, 0, 2]);
+        assert_eq!(body(&clear, v), [0]);
+        assert_eq!(body(&reset, v), [1]);
+    }
+}
+
+#[test]
 fn action_bar_uses_legacy_title_action_and_modern_component() {
     let packet = ActionBar {
         content: Text::literal("hi"),

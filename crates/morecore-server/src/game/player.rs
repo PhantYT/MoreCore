@@ -1,7 +1,6 @@
 //! A player's game state, owned by the game thread.
 
 use super::regions::SectionRect;
-use morecore_protocol::packets::play::PlayPacket;
 use std::collections::VecDeque;
 use std::net::IpAddr;
 use std::time::Instant;
@@ -35,7 +34,7 @@ pub fn quantize(pos: [f64; 3]) -> [i64; 3] {
 
 pub struct Player {
     pub(super) claim: SectionRect,
-    pub(super) inbox: VecDeque<PlayPacket>,
+    pub(super) inbox: VecDeque<super::command_timing::QueuedPacket>,
     pub id: PlayerId,
     pub entity_id: i32,
     pub profile: GameProfile,

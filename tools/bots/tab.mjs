@@ -100,6 +100,12 @@ try {
     const guest = openClient(port, version, `Guest${i}`)
     for (const c of [admin, guest]) {
       c.client.on('declare_commands', data => { c.tree = data })
+      c.title = []
+      c.client.on('packet', (data, meta) => {
+        if (['title', 'set_title_text', 'set_title_subtitle', 'set_title_time', 'clear_titles'].includes(meta.name)) {
+          c.title.push([meta.name, data])
+        }
+      })
       c.actionbars = []
       c.client.on('packet', (data, meta) => {
         if (meta.name !== 'action_bar' && !(meta.name === 'title' && data.action === 2)) return
@@ -160,6 +166,23 @@ try {
     await expectCommand(guest, '/title @a actionbar "actionbar-denied"', /command.unknown.command/)
     assert.ok(clients.filter(c => c !== guest).every(c => !c.actionbars.some(p => p.includes(barProbe))))
     assert.ok(clients.every(c => !c.actionbars.some(p => p.includes('actionbar-denied'))))
+    const tProbe = `title-probe-${i}`
+    admin.client.chat(`/title ${guest.username} times 3t 2s .1s`)
+    admin.client.chat(`/title ${guest.username} subtitle "sub-${tProbe}"`)
+    admin.client.chat(`/title ${guest.username} title "${tProbe}"`)
+    admin.client.chat(`/title ${guest.username} clear`)
+    admin.client.chat(`/title ${guest.username} reset`)
+    await until(() => guest.title.some(([name, data]) =>
+      (name === 'title' && data.action === 5) || (name === 'clear_titles' && data.reset === true)), 'Title reset missing')
+    const nativeTitle = (modern, action) => guest.title.find(([name, data]) =>
+      name === modern || (name === 'title' && data.action === action))?.[1]
+    assert.ok(JSON.stringify(nativeTitle('set_title_text', 0)).includes(tProbe))
+    assert.ok(JSON.stringify(nativeTitle('set_title_subtitle', 1)).includes(`sub-${tProbe}`))
+    const times = nativeTitle('set_title_time', 3)
+    assert.deepEqual([times.fadeIn, times.stay, times.fadeOut], [3, 40, 2])
+    assert.ok(guest.title.some(([name, data]) =>
+      (name === 'title' && data.action === 4) || (name === 'clear_titles' && data.reset === false)))
+    assert.ok(clients.filter(c => c !== guest).every(c => !JSON.stringify(c.title).includes(tProbe)))
     const namedProbe = `tellraw-probe-named-${i}`
     admin.client.chat(`/tellraw ${guest.username} {"text":"${namedProbe}","color":"gold","bold":true}`)
     await until(() => guest.tellraw.some(p => p.includes(namedProbe)), 'Named tellraw did not reach target')

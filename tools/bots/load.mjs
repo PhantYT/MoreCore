@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { openClient, versions } from './local-client.mjs'
-import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves, summarizeSpreadWaves } from './load-report.mjs'
+import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves, summarizeSpreadWaves, parseSelfTeleportTiming } from './load-report.mjs'
 
 const count = Number(process.env.MC_BENCH_PLAYERS ?? 500)
 const hold = Number(process.env.MC_BENCH_HOLD_SECONDS ?? 65)
@@ -16,6 +16,7 @@ const topology = process.env.MC_BENCH_TOPOLOGY ?? 'clustered'
 const mode = process.env.MC_BENCH_THREAD_MODE ?? 'regions'
 const tickWorkers = Number(process.env.MC_BENCH_THREADS ?? 4)
 const slowTiming = process.env.MC_BENCH_SLOW_TICKS === '1'
+const selfTpTiming = process.env.MORECORE_TIMING_SELF_TP === '1'
 const waveSize = spreadWaveSize(process.env.MC_BENCH_SPREAD_WAVE_SIZE)
 if (!Number.isInteger(count) || count < 1 || count > 500 ||
     !Number.isInteger(hold) || hold < 5 || hold > 180 ||
@@ -92,6 +93,10 @@ try {
     createInterface({ input: stream }).on('line', line => {
       lastLines.push(line)
       if (lastLines.length > 24) lastLines.shift()
+      if (selfTpTiming) {
+        const timing = parseSelfTeleportTiming(line)
+        if (timing) console.log(JSON.stringify({ serverSelfTeleportTiming: timing }))
+      }
       if (slowTiming && slowTicks.length < 16 && line.includes('Slow tick timing')) {
         const sample = Object.fromEntries([...line.matchAll(/([a-z_]+)=(\d+)/g)]
           .filter(([, key]) => slowTickFields.includes(key) || resolverTimingFields.includes(key))

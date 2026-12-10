@@ -47,6 +47,7 @@ pub struct NetShared {
     pub key: Option<ServerKey>,
     pub sessions: Option<SessionServer>,
     pub game: crossbeam_channel::Sender<GameEvent>,
+    pub(crate) command_timing: Option<crate::game::command_timing::Budget>,
     /// Player count and sample, published by the game.
     pub status: ArcSwap<StatusInfo>,
     pub status_static: StatusStatic,
@@ -79,6 +80,8 @@ impl NetShared {
             key,
             sessions,
             game,
+            command_timing: (std::env::var("MORECORE_TIMING_SELF_TP").as_deref() == Ok("1"))
+                .then(Default::default),
             status: ArcSwap::from_pointee(StatusInfo::default()),
             status_static,
             config_frames: ConfigFrames::default(),
@@ -348,6 +351,7 @@ async fn login_and_play(mut conn: Conn, handshake: Handshake, shared: Arc<NetSha
         &state,
         &tx,
         shared.config.packet_limit_per_second,
+        shared.command_timing.as_ref(),
     )
     .await;
     drop(tx);

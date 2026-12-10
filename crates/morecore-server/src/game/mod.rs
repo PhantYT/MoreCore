@@ -20,6 +20,8 @@ pub mod chest_replay;
 mod chest_storage;
 mod chest_view;
 mod combat_gear;
+#[doc(hidden)]
+pub mod command_timing;
 pub mod commands;
 mod comparator_power;
 mod comparator_runtime;
@@ -111,7 +113,7 @@ pub struct JoinRequest {
 /// Messages to the game thread.
 pub enum GameEvent {
     Join(Box<JoinRequest>),
-    Packet(PlayerId, PlayPacket),
+    Packet(PlayerId, command_timing::QueuedPacket),
     /// The connection ended (reason for the log).
     Left(PlayerId, String),
     /// A console command line.
@@ -730,6 +732,7 @@ pub struct Game {
     next_entity_id: i32,
     pub stats: TickStats,
     timing_ownership: Option<OwnershipTiming>,
+    command_timing: command_timing::Report,
     pub stopping: bool,
     status_dirty: bool,
     portal_build_available: bool,
@@ -818,6 +821,7 @@ impl Game {
             next_entity_id: 1,
             stats: TickStats::new(),
             timing_ownership: None,
+            command_timing: command_timing::Report::default(),
             stopping: false,
             status_dirty: true,
             portal_build_available: true,
@@ -858,6 +862,9 @@ impl Game {
             }
         }
         self.stop();
+        if let Some(budget) = &self.net.command_timing {
+            self.command_timing.log(budget);
+        }
         if self.live_chest.poisoned {
             // Drop drains only work already admitted before the fence; avoid final stale
             // level, terrain and player snapshots. Workers release before the world lock.
@@ -1379,8 +1386,9 @@ impl Game {
         while let Ok(ev) = self.events.try_recv() {
             match ev {
                 GameEvent::Join(req) => self.join(*req),
-                GameEvent::Packet(id, packet) => {
+                GameEvent::Packet(id, mut packet) => {
                     if self.index.contains_key(&id) {
+                        packet.mark_admitted();
                         self.player_mut(id).inbox.push_back(packet);
                     }
                 }
@@ -2055,6 +2063,7 @@ impl Game {
                 let Some(packet) = p.inbox.pop_front() else {
                     return;
                 };
+                let (packet, stamp) = packet.unpack();
                 match packet {
                     PlayPacket::TabComplete { transaction_id, text } => {
                         let suggestions = commands::suggest(self, id, transaction_id, &text);
@@ -2062,7 +2071,16 @@ impl Game {
                     }
                     PlayPacket::Command { command, .. } => {
                         p.last_activity = Instant::now();
-                        commands::run(self, commands::Source::Player(id), &command)
+                        if let Some(mut stamp) = stamp {
+                            stamp.entered(Instant::now());
+                            let mut stamp = Some(stamp);
+                            commands::run_measured(self, commands::Source::Player(id), &command, &mut stamp);
+                            if stamp.is_some() {
+                                self.command_timing.rejected();
+                            }
+                        } else {
+                            commands::run(self, commands::Source::Player(id), &command);
+                        }
                     }
                     p => {
                         let (dim, region) = self.index[&id];
@@ -2482,6 +2500,17 @@ impl Game {
     }
 
     pub fn teleport(&mut self, id: PlayerId, pos: [f64; 3], yaw: f32, pitch: f32) {
+        self.teleport_measured(id, pos, yaw, pitch, None);
+    }
+
+    fn teleport_measured(
+        &mut self,
+        id: PlayerId,
+        pos: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+        stamp: Option<command_timing::Stamp>,
+    ) {
         let (dim, rid) = self.index[&id];
         let world = self.worlds[dim as usize].as_mut().expect("indexed world");
         let ctx = Shared {
@@ -2494,7 +2523,10 @@ impl Game {
         };
         let region = world.regions.get_mut(rid).expect("indexed region exists");
         let i = region.player_index(id).expect("indexed player exists");
-        region.teleport(&ctx, i, pos, yaw, pitch);
+        let end = region.teleport_measured(&ctx, i, pos, yaw, pitch, stamp.is_some());
+        if let (Some(stamp), Some(end)) = (stamp, end) {
+            self.command_timing.record(stamp, end);
+        }
         self.resolve_regions();
     }
 
