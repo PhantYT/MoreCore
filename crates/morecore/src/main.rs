@@ -84,7 +84,8 @@ fn run(dir: &Path, config: Arc<ServerConfig>, started: Instant) -> Result<(), St
     let listener = runtime
         .block_on(tokio::net::TcpListener::bind(config.bind))
         .map_err(|e| format!("**** FAILED TO BIND TO PORT! {}: {e}", config.bind))?;
-    tracing::info!("Starting Minecraft server on {}", config.bind);
+    let actual_bind = listener.local_addr().unwrap_or(config.bind);
+    tracing::info!("Starting Minecraft server on {actual_bind}");
     runtime.spawn(listen(listener, Arc::clone(&shared), shutdown_rx.clone()));
     runtime.spawn(stop_on_signal(events_tx.clone()));
     spawn_console(events_tx);
