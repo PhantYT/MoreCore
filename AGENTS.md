@@ -61,6 +61,7 @@ cargo fmt --all
 | `docs/USER_REQUESTS.md` | запросы владельца дословно |
 | `docs/DECISIONS.md` | архитектурные решения |
 | `docs/PROTOCOL_NOTES.md` | заметки по различиям протоколов версий |
+| `docs/PARITY.md` | паритет механик с ванилью: механика → статус → проверка (обновлять вместе с кодом) |
 | `crates/morecore` | бинарник |
 | `crates/morecore-types` | версии протокола, Identifier, координаты |
 | `crates/morecore-nbt` | NBT |
