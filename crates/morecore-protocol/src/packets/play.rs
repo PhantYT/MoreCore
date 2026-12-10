@@ -1848,6 +1848,87 @@ fn read_trailing_item(r: &mut Reader<'_>, v: ProtocolVersion) -> Result<Option<I
     Ok((item != morecore_data::AIR_ITEM).then_some(ItemStack::new(item, count)))
 }
 
+/// Server-authoritative inputs of an inventory click. Predicted inventory bytes
+/// (client stacks, components and hashes) never enter this type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContainerClick {
+    pub window: i32,
+    pub state_id: Option<i32>,
+    pub slot: i16,
+    pub button: i8,
+    pub mode: i32,
+    pub action: Option<i16>,
+}
+
+fn read_container_id(r: &mut Reader<'_>, v: ProtocolVersion) -> Result<i32, DecodeError> {
+    if v == V1_16_5 {
+        Ok(i32::from(r.u8()?))
+    } else {
+        r.varint()
+    }
+}
+
+impl ContainerClick {
+    fn decode(r: &mut Reader<'_>, v: ProtocolVersion) -> Result<Self, DecodeError> {
+        let window = read_container_id(r, v)?;
+        let legacy = v == V1_16_5;
+        let state_id = if legacy { None } else { Some(r.varint()?) };
+        let slot = r.i16()?;
+        let button = r.i8()?;
+        let action = if legacy { Some(r.i16()?) } else { None };
+        let mode = if legacy { i32::from(r.i8()?) } else { r.varint()? };
+        let changed = if legacy { 0 } else { r.len_prefix(128)? };
+        // At minimum each change has a short index and one-byte optional/empty item;
+        // every version also carries one final item. Actual predictions are opaque to
+        // this server: no NBT allocation, component parsing, or client stack adoption.
+        if r.remaining() < changed * 3 + 1 {
+            return Err(DecodeError::Eof);
+        }
+        const MAX_PREDICTION_BYTES: usize = 2 * 1024 * 1024;
+        if r.remaining() > MAX_PREDICTION_BYTES {
+            return Err(DecodeError::TooLong {
+                len: r.remaining(),
+                max: MAX_PREDICTION_BYTES,
+            });
+        }
+        r.rest();
+        Ok(Self {
+            window,
+            state_id,
+            slot,
+            button,
+            mode,
+            action,
+        })
+    }
+}
+
+/// 1.16.5 confirm-transaction handshake; modern inventory uses state IDs instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContainerAck {
+    pub window: i8,
+    pub action: i16,
+    pub accepted: bool,
+}
+
+impl Clientbound for ContainerAck {
+    const NAME: &'static str = "transaction";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::Transaction.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if v != V1_16_5 {
+            return Err(EncodeError::UnsupportedPacket(Self::NAME, v.name()));
+        }
+        out.write_i8(self.window);
+        out.write_i16(self.action);
+        out.write_bool(self.accepted);
+        Ok(())
+    }
+}
+
 /// Serverbound play packets the server currently acts on; the rest decode as `Other` and are
 /// ignored by the caller (their bodies are skipped without parsing).
 #[derive(Clone, Debug, PartialEq)]
@@ -1926,6 +2007,11 @@ pub enum PlayPacket {
     PickInventorySlot {
         slot: i32,
     },
+    ContainerClick(ContainerClick),
+    ContainerClose {
+        window: i32,
+    },
+    ContainerAck(ContainerAck),
     Other(PlayC2S),
 }
 
@@ -2035,6 +2121,15 @@ impl PlayPacket {
                 };
                 Self::UseItem { hand, sequence }
             }
+            PlayC2S::WindowClick => Self::ContainerClick(ContainerClick::decode(r, v)?),
+            PlayC2S::CloseWindow => Self::ContainerClose {
+                window: read_container_id(r, v)?,
+            },
+            PlayC2S::Transaction => Self::ContainerAck(ContainerAck {
+                window: r.i8()?,
+                action: r.i16()?,
+                accepted: r.bool()?,
+            }),
             PlayC2S::SetCreativeSlot => {
                 let slot = r.i16()?;
                 let item = read_trailing_item(r, v)?;

@@ -201,9 +201,9 @@ pub(super) fn send_dimension_change(world: &WorldInfo, player: &mut Player) {
     let slots: [_; SLOTS] = std::array::from_fn(|slot| player.inventory.get(slot));
     player.conn.send(&SetContainerContent {
         window_id: 0,
-        state_id: 0,
+        state_id: player.inventory.state_id(),
         slots: &slots,
-        carried: None,
+        carried: player.inventory.cursor(),
     });
     player.conn.send(&SetHeldItem {
         slot: player.inventory.selected(),

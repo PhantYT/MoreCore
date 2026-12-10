@@ -1,0 +1,291 @@
+// Exercise opt-in plain inventory clicks with real protocol clients on private loopback fixtures.
+// Run: MC_PLAIN_INVENTORY_BINARY=/path/to/morecore node tools/bots/plain-inventory.mjs
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import mineflayer from 'mineflayer'
+import { Vec3 } from 'vec3'
+import { versions } from './local-client.mjs'
+
+const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-inventory-'))
+const binary = process.env.MC_PLAIN_INVENTORY_BINARY
+  ? resolve(process.env.MC_PLAIN_INVENTORY_BINARY)
+  : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const servers = []
+const clients = new Set()
+const profiles = versions.map((version, index) => ({ version, index, name: `PlainInv${index}`, level: 3 }))
+function uuid (name) {
+  const b = createHash('md5').update(`OfflinePlayer:${name}`).digest()
+  b[6] = (b[6] & 15) | 48
+  b[8] = (b[8] & 63) | 128
+  const h = b.toString('hex')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
+async function until (ready, message, fail = () => undefined, timeout = 15_000) {
+  const end = performance.now() + timeout
+  for (;;) {
+    const error = fail()
+    if (error) throw error
+    if (await ready()) return
+    if (performance.now() > end) throw new Error(message)
+    await sleep(20)
+  }
+}
+
+async function launch (label, experimental) {
+  const cwd = join(root, label)
+  await mkdir(cwd)
+  await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
+  await writeFile(join(cwd, 'server.properties'), [
+    'online-mode=false', 'server-ip=127.0.0.1', 'server-port=0', 'view-distance=2',
+    'gamemode=survival', 'spawn-protection=0', ''
+  ].join('\n'))
+  await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
+    name, uuid: uuid(name), level, bypassesPlayerLimit: false
+  }))))
+  // Keep the inventory key absent in the control fixture, but enable the test-item source.
+  await writeFile(join(cwd, 'morecore.toml'),
+    '[world]\nexperimental-ground-items = true\n' +
+    (experimental ? 'experimental-plain-inventory = true\n' : ''))
+  const proc = spawn(binary, [], {
+    cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
+  })
+  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined }
+  servers.push(server)
+  server.closed = new Promise(resolve => {
+    proc.once('close', (code, signal) => {
+      server.done = true
+      resolve({ code, signal })
+    })
+  })
+  proc.once('error', error => { server.error = error })
+  proc.stdin.on('error', error => { server.error ??= error })
+  for (const stream of [proc.stdout, proc.stderr]) {
+    createInterface({ input: stream }).on('line', line => {
+      server.lines.push(line)
+      if (server.lines.length > 100) server.lines.shift()
+      const port = line.match(/127\.0\.0\.1:(\d+)/)
+      if (/server on|Listening on/i.test(line) && port) server.port = Number(port[1])
+      if (line.includes('Done (')) server.ready = true
+    })
+  }
+  await until(() => server.port && server.ready, `${label}: fixture did not bind`, () => problem(server))
+  return server
+}
+
+async function stop (server, graceful) {
+  if (!server.done && !server.error) {
+    if (graceful) server.proc.stdin.end('stop\n')
+    else server.proc.kill()
+  }
+  const timer = setTimeout(() => server.proc.kill('SIGKILL'), 10_000)
+  try {
+    const result = await server.closed
+    if (graceful) assert.deepEqual(result, { code: 0, signal: null })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function problem (server, state) {
+  return state?.error ?? server.error ?? (server.done ? new Error('Plain-inventory fixture unexpectedly stopped') : undefined)
+}
+
+function enter (server, profile) {
+  const { name, version } = profile
+  const state = { name, version, legacy: version === '1.16.5', positions: 0, drops: [], removals: [], packets: [], action: 0 }
+  const bot = state.bot = mineflayer.createBot({
+    host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
+    logErrors: false, hideErrors: true, physicsEnabled: false
+  })
+  clients.add(bot)
+  bot.once('end', reason => {
+    clients.delete(bot)
+    state.error ??= new Error(`${name} ${reason ?? 'disconnected'}`)
+  })
+  bot.on('error', error => { state.error = error })
+  bot.on('kicked', reason => { state.error = new Error(`Kicked ${name}: ${JSON.stringify(reason)}`) })
+  bot._client.on('position', p => {
+    state.positions++
+    state.position = [p.x, p.y, p.z]
+  })
+  bot._client.on('spawn_entity', p => {
+    if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
+  })
+  bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
+  state.slots = Array(46).fill(null)
+  state.cursor = null
+  for (const name of ['set_slot', 'window_items', 'transaction', 'set_cursor_item']) {
+    const observe = p => {
+      if (p.windowId === 0 && p.stateId !== undefined) state.stateId = p.stateId
+      if (name === 'window_items' && p.windowId === 0) {
+        state.slots = [...p.items]
+        if (!state.legacy) state.cursor = p.carriedItem
+      } else if (name === 'set_slot') {
+        if (p.windowId === 0 || p.windowId === -2) state.slots[p.slot] = p.item
+        if (p.windowId === -1 && p.slot === -1) state.cursor = p.item
+      } else if (name === 'set_cursor_item') {
+        state.cursor = p.contents
+      }
+      state.packets.push({ name, ...p })
+    }
+    if (name === 'transaction') state.observeTransaction = observe
+    bot._client.on(name, observe)
+  }
+  return state
+}
+
+function positionPacket (state, at) {
+  const [x, y, z] = at
+  state.bot.entity.position.set(x, y, z)
+  state.bot.entity.onGround = true
+  const flags = state.legacy ? { onGround: true } : {
+    flags: { onGround: true, hasHorizontalCollision: false }
+  }
+  state.bot._client.write('position', { x, y, z, ...flags })
+}
+
+async function teleport (server, state, at) {
+  const fail = () => problem(server, state)
+  const [x, y, z] = at
+  await until(() => state.bot.entity && state.positions, state.name + ': initial spawn not observed', fail)
+  const previous = state.positions
+  state.bot.chat('/tp ' + at.join(' '))
+  await until(() => state.positions > previous && at.every((n, i) => n === state.position[i]),
+    state.name + ': fixture teleport not observed', fail)
+  await until(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === 'grass_block',
+    state.name + ': fixture terrain not loaded', fail)
+  positionPacket(state, at)
+  await sleep(130)
+}
+
+function count (item) { return item?.itemCount ?? 0 }
+
+function click (state, slot, { mouseButton = 0, mode = 0, stateId = state.stateId, forged = false } = {}) {
+  const { legacy, bot, version } = state
+  const stone = bot.registry.itemsByName.stone.id
+  const base = { windowId: 0, slot, mouseButton, mode }
+  const action = ++state.action
+  if (legacy) {
+    const item = forged ? { present: true, itemId: stone, itemCount: 63, nbtData: undefined } : { present: false }
+    bot._client.write('window_click', { ...base, action, item })
+  } else {
+    const cursorItem = version === '1.21.4'
+      ? (forged ? { itemId: stone, itemCount: 63, addedComponentCount: 0, removedComponentCount: 0, components: [], removeComponents: [] } : { itemCount: 0 })
+      : (forged ? { itemId: stone, itemCount: 63, components: [], removeComponents: [] } : undefined)
+    bot._client.write('window_click', {
+      ...base, stateId, changedSlots: forged ? [{ location: 44, item: cursorItem }] : [], cursorItem
+    })
+  }
+  return action
+}
+
+async function check (server, state, index, enabled) {
+  const x = 5.5 + index * 160
+  const fail = () => problem(server, state)
+  const wait = (ready, message) => until(ready, state.version + ': ' + message, fail)
+  await teleport(server, state, [x, 4, 5.5])
+  if (state.legacy) {
+    // Mineflayer attaches the auto-confirmation plugin on login. Disable it
+    // after joining because this fixture sends its own raw transaction ACKs.
+    state.bot._client.removeAllListeners('transaction')
+    state.bot._client.on('transaction', state.observeTransaction)
+  }
+  state.bot.chat('/morecore test-item stone 5')
+  await wait(() => state.drops.length === 1, 'source stack not spawned')
+  positionPacket(state, [x + 2, 4, 5.5])
+  await wait(() => count(state.slots[36]) === 5 && state.removals.includes(state.drops[0].entityId),
+    'cannot pick up trusted source stack')
+  const inventory = (source, destination, cursor, where) => {
+    assert.equal(count(state.slots[36]), source, where + ': source')
+    assert.equal(count(state.slots[9]), destination, where + ': destination')
+    assert.equal(count(state.cursor), cursor, where + ': cursor')
+    const contents = [...state.slots, state.cursor].filter(item => count(item) > 0)
+    assert.ok(contents.every(item => item.itemId === state.bot.registry.itemsByName.stone.id), where + ': item type')
+    assert.equal(contents.reduce((sum, item) => sum + count(item), 0), 5, where + ': total')
+  }
+  const perform = async (slot, options, accepted, expected, message, acknowledge = true) => {
+    const before = state.packets.length
+    const action = click(state, slot, options)
+    if (state.legacy) {
+      const ack = () => state.packets.slice(before).find(p => p.name === 'transaction' && p.action === action)
+      await wait(ack, 'missing legacy transaction ACK: ' + message)
+      assert.equal(ack().accepted, accepted, message)
+      if (!accepted && acknowledge) {
+        // Vanilla's serverbound acknowledgement for a rejected legacy transaction.
+        state.bot._client.write('transaction', { windowId: 0, action, accepted: true })
+      }
+    }
+    await wait(() => {
+      const packets = state.packets.slice(before)
+      const update = packets.some(p => ['window_items', 'set_slot', 'set_cursor_item'].includes(p.name))
+      return update && count(state.slots[36]) === expected[0] &&
+        count(state.slots[9]) === expected[1] && count(state.cursor) === expected[2]
+    }, 'no authoritative inventory reconciliation: ' + message)
+    inventory(...expected, message)
+    return action
+  }
+
+  if (!enabled) {
+    click(state, 36, { forged: true })
+    // A following command on the same connection proves the ignored click has
+    // had a chance to run; default vanilla compatibility sends no new ACK.
+    await teleport(server, state, [x, 4, 7.5])
+    inventory(5, 0, 0, 'feature off')
+    console.log(`PASS ${state.version}: no inventory movement without opt-in.`)
+    return
+  }
+
+  const prePickupState = state.stateId
+  await perform(36, { forged: true }, true, [0, 0, 5], 'pick up whole stack')
+  if (!state.legacy) {
+    assert.notEqual(state.stateId, prePickupState, 'accepted click did not advance stateId')
+    const before = state.packets.length
+    await perform(9, { stateId: prePickupState, forged: true }, false, [0, 0, 5], 'stale state')
+    assert.ok(state.packets.slice(before).some(p => p.name === 'window_items'), 'stale modern click did not send a full authoritative snapshot')
+  }
+  const rejected = await perform(5, {}, false, [0, 0, 5], 'armor slot', !state.legacy)
+  if (state.legacy) {
+    const before = state.packets.length
+    const blocked = click(state, 9)
+    await wait(() => state.packets.slice(before).some(p => p.name === 'window_items'),
+      'no authoritative inventory while a legacy rejection was pending')
+    assert.ok(!state.packets.slice(before).some(p => p.name === 'transaction' && p.action === blocked),
+      'unexpected second legacy transaction while rejection pending')
+    inventory(0, 0, 5, 'legacy click before matching ACK')
+    state.bot._client.write('transaction', { windowId: 0, action: rejected, accepted: true })
+  }
+  await perform(9, { mouseButton: 1 }, false, [0, 0, 5], 'right click')
+  await perform(9, { mode: 1 }, false, [0, 0, 5], 'shift click')
+  await perform(9, {}, true, [0, 5, 0], 'place in empty slot')
+  await perform(9, {}, true, [0, 0, 5], 'pick back up')
+  const before = state.packets.length
+  state.bot._client.write('close_window', { windowId: 0 })
+  await wait(() => state.packets.length > before && count(state.slots[9]) === 5 &&
+    count(state.cursor) === 0, 'close did not restore cursor to source')
+  inventory(0, 5, 0, 'after close')
+  assert.equal(state.drops.length, 1, 'inventory actions spawned a ghost ground stack')
+  console.log(`PASS ${state.version}: full pickup/place, invalid-click reconciliation, cursor return and no duplication.`)
+}
+
+try {
+  for (const enabled of [false, true]) {
+    const server = await launch(enabled ? 'opt-in' : 'default-off', enabled)
+    await Promise.all(profiles.map((profile, index) => check(server, enter(server, profile), index, enabled)))
+    await stop(server, true)
+  }
+} catch (error) {
+  for (const server of servers) console.error(server.lines.slice(-18).join('\n'))
+  throw error
+} finally {
+  for (const bot of clients) if (!bot._client.ended) bot.quit()
+  await Promise.all(servers.filter(server => !server.done).map(server => stop(server, false)))
+  await rm(root, { recursive: true, force: true })
+}

@@ -1456,3 +1456,99 @@ fn decode_pick_item() {
         PlayPacket::PickInventorySlot { slot: 12 }
     );
 }
+
+#[test]
+fn container_click_close_match_independent_wire_fixtures() {
+    // Produced by minecraft-protocol's play/serverbound serializer. The three
+    // tails contain legacy NBT slots, modern slots, and optional hashed slots.
+    let samples: [(ProtocolVersion, &[u8], &[u8]); 3] = [
+        (
+            V1_16_5,
+            &[9, 200, 252, 25, 255, 255, 133, 6, 1, 1, 12, 0],
+            &[10, 200],
+        ),
+        (
+            V1_21_4,
+            &[16, 172, 2, 41, 252, 25, 255, 6, 1, 0, 36, 12, 1, 0, 0, 0],
+            &[17, 172, 2],
+        ),
+        (
+            V1_21_11,
+            &[
+                17, 172, 2, 41, 252, 25, 255, 6, 1, 0, 36, 1, 1, 12, 1, 3, 255, 255, 255, 249, 0, 0,
+            ],
+            &[18, 172, 2],
+        ),
+    ];
+    for (v, click, close) in samples {
+        let legacy = v == V1_16_5;
+        let window = if legacy { 200 } else { 300 };
+        let decode = |packet: &[u8]| {
+            let mut reader = Reader::new(packet);
+            let id = reader.varint().unwrap();
+            PlayPacket::decode(v, id, &mut reader).unwrap()
+        };
+        assert_eq!(
+            decode(click),
+            PlayPacket::ContainerClick(ContainerClick {
+                window,
+                state_id: (!legacy).then_some(41),
+                slot: -999,
+                button: -1,
+                mode: 6,
+                action: legacy.then_some(-123),
+            })
+        );
+        assert_eq!(decode(close), PlayPacket::ContainerClose { window });
+    }
+}
+
+#[test]
+fn legacy_container_transaction_matches_both_generated_ids_and_signed_fields() {
+    let c2s = PlayC2S::Transaction.id(V1_16_5).unwrap();
+    let client = ContainerAck {
+        window: -5,
+        action: -123,
+        accepted: false,
+    };
+    assert_eq!(c2s, 7);
+    assert_eq!(
+        PlayPacket::decode(V1_16_5, c2s, &mut Reader::new(&[251, 255, 133, 0])),
+        Ok(PlayPacket::ContainerAck(client))
+    );
+
+    let server = ContainerAck {
+        accepted: true,
+        ..client
+    };
+    assert_eq!(server.id(V1_16_5), Some(17));
+    assert_eq!(body(&server, V1_16_5), [251, 255, 133, 1]);
+    for v in [V1_21_4, V1_21_11] {
+        assert_eq!(PlayC2S::Transaction.id(v), None);
+        assert_eq!(server.id(v), None);
+        assert!(server.encode_body(&mut Vec::new(), v).is_err());
+    }
+}
+
+#[test]
+fn container_header_rejects_missing_unbounded_or_impossible_prediction_tails() {
+    let decode =
+        |v, bytes: &[u8]| PlayPacket::decode(v, PlayC2S::WindowClick.id(v).unwrap(), &mut Reader::new(bytes));
+    assert_eq!(decode(V1_16_5, &[0, 0, 36, 0, 0, 1, 0]), Err(DecodeError::Eof));
+    for v in [V1_21_4, V1_21_11] {
+        assert_eq!(
+            decode(v, &[0, 0, 0, 36, 0, 0, 2, 0, 36, 0, 0]),
+            Err(DecodeError::Eof)
+        );
+        assert_eq!(
+            decode(v, &[0, 0, 0, 36, 0, 0, 129, 1, 0]),
+            Err(DecodeError::TooLong { len: 129, max: 128 })
+        );
+    }
+    let mut excessive = vec![0, 0, 36, 0, 0, 1, 0];
+    excessive.resize(excessive.len() + 2 * 1024 * 1024 + 1, 0);
+    assert!(matches!(
+        decode(V1_16_5, &excessive),
+        Err(DecodeError::TooLong { .. })
+    ));
+}

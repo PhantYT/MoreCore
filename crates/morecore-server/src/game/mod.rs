@@ -1750,6 +1750,7 @@ impl Game {
             metadata_dirty: false,
             swings: Vec::new(),
             inventory: Default::default(),
+            rejected_inventory_action: None,
             equipment_sent: Default::default(),
             block_ack: None,
             joined_tick: self.tick,
@@ -2097,6 +2098,10 @@ impl Game {
         let target = self.worlds[dimension as usize]
             .as_mut()
             .expect("checked destination");
+        if self.config.experimental_plain_inventory {
+            p.inventory.close_plain_cursor();
+            p.rejected_inventory_action = None;
+        }
         join::send_dimension_change(&target.info, &mut p);
         let region = target.add_player(p);
         self.index.insert(id, (dimension, region));

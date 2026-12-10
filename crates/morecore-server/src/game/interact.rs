@@ -901,6 +901,78 @@ impl Region {
         p.conn.send(&SetHeldItem { slot: selected });
     }
 
+    pub(super) fn handle_plain_inventory_click(
+        &mut self,
+        i: usize,
+        click: morecore_protocol::packets::play::ContainerClick,
+    ) {
+        use morecore_protocol::packets::play::ContainerAck;
+
+        if click.window != 0 {
+            return;
+        }
+        let p = &mut self.players[i];
+        if p.rejected_inventory_action.is_some() {
+            Self::send_plain_inventory_snapshot(p);
+            return;
+        }
+        // Never consult client-predicted slot/cursor values. If an authoritative edit
+        // has not yet been published this tick, its old state ID is already stale.
+        if click.state_id.is_some() {
+            let _ = p.inventory.take_changes();
+        }
+        let accepted = p.awaiting_teleport.is_none()
+            && matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
+            && click.state_id.is_none_or(|id| id == p.inventory.state_id())
+            && click.button == 0
+            && click.mode == 0
+            && p.inventory.click_plain_left(click.slot);
+        if accepted {
+            p.cancel_mining();
+        }
+        if let Some(action) = click.action {
+            if !accepted {
+                p.rejected_inventory_action = Some(action);
+            }
+            p.conn.send(&ContainerAck {
+                window: 0,
+                action,
+                accepted,
+            });
+        }
+        Self::send_plain_inventory_snapshot(p);
+    }
+
+    pub(super) fn handle_plain_inventory_close(&mut self, i: usize) {
+        let p = &mut self.players[i];
+        p.inventory.close_plain_cursor();
+        p.rejected_inventory_action = None;
+        Self::send_plain_inventory_snapshot(p);
+    }
+
+    fn send_plain_inventory_snapshot(p: &mut super::player::Player) {
+        use morecore_protocol::packets::play::{SetContainerContent, SetContainerSlot};
+        // The full snapshot subsumes every pending incremental slot update.
+        let _ = p.inventory.take_changes();
+        let state_id = p.inventory.state_id();
+        let carried = p.inventory.cursor();
+        let slots: [_; super::inventory::SLOTS] = std::array::from_fn(|slot| p.inventory.get(slot));
+        p.conn.send(&SetContainerContent {
+            window_id: 0,
+            state_id,
+            slots: &slots,
+            carried,
+        });
+        if p.version == ProtocolVersion::V1_16_5 {
+            p.conn.send(&SetContainerSlot {
+                window_id: -1,
+                state_id,
+                slot: -1,
+                item: carried,
+            });
+        }
+    }
+
     /// Block change acknowledgements and inventory slots for the end of the tick (after the
     /// block updates they settle).
     pub(super) fn send_player_updates(&mut self) {

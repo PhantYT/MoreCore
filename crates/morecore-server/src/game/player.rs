@@ -73,6 +73,8 @@ pub struct Player {
     /// Arm swings to show this tick (true = off hand).
     pub swings: Vec<bool>,
     pub inventory: Inventory,
+    /// Rejected 1.16.5 window-0 action awaiting the client's acceptance of resynchronization.
+    pub(super) rejected_inventory_action: Option<i16>,
     /// Held and worn items as last sent to viewers, in [`EquipmentSlot::ALL`] order.
     pub equipment_sent: [Option<ItemStack>; 6],
     /// Highest block change sequence to acknowledge at the end of the tick (1.19+ clients).

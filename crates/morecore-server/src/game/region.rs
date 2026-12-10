@@ -409,6 +409,8 @@ impl Region {
                 | PlayPacket::SetCreativeSlot { .. }
                 | PlayPacket::PickItemFromBlock { .. }
                 | PlayPacket::PickInventorySlot { .. }
+                | PlayPacket::ContainerClick(_)
+                | PlayPacket::ContainerClose { .. }
         ) {
             self.players[i].last_activity = Instant::now();
         }
@@ -423,6 +425,9 @@ impl Region {
                     | PlayPacket::PickItemFromBlock { .. }
                     | PlayPacket::Swing { .. }
                     | PlayPacket::ChunkBatchReceived { .. }
+                    | PlayPacket::ContainerClick(_)
+                    | PlayPacket::ContainerClose { .. }
+                    | PlayPacket::ContainerAck(_)
             )
         {
             return;
@@ -498,6 +503,26 @@ impl Region {
                     p.sneaking = sneaking;
                     p.metadata_dirty = true;
                     p.last_activity = Instant::now();
+                }
+            }
+            PlayPacket::ContainerClick(click) => {
+                if ctx.config.experimental_plain_inventory {
+                    self.handle_plain_inventory_click(i, click);
+                }
+            }
+            PlayPacket::ContainerClose { window } => {
+                if ctx.config.experimental_plain_inventory && window == 0 {
+                    self.handle_plain_inventory_close(i);
+                }
+            }
+            PlayPacket::ContainerAck(ack) => {
+                let p = &mut self.players[i];
+                if ctx.config.experimental_plain_inventory
+                    && ack.window == 0
+                    && ack.accepted
+                    && p.rejected_inventory_action == Some(ack.action)
+                {
+                    p.rejected_inventory_action = None;
                 }
             }
             PlayPacket::SetHeldItem { slot } => self.handle_set_held_item(i, slot),

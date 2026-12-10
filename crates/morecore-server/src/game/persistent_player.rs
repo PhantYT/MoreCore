@@ -236,6 +236,7 @@ mod tests {
             metadata_dirty: false,
             swings: Vec::new(),
             inventory: Inventory::default(),
+            rejected_inventory_action: None,
             equipment_sent: Default::default(),
             block_ack: None,
             joined_tick: 0,

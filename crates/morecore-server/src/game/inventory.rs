@@ -75,9 +75,17 @@ impl PlainDropPlan {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PlainCursor {
+    stack: ItemStack,
+    source: usize,
+}
+
 #[derive(Debug)]
 pub struct Inventory {
     slots: [Option<ItemStack>; SLOTS],
+    /// Session-only one-stack cursor, with its temporarily reserved return slot.
+    plain_cursor: Option<PlainCursor>,
     /// Selected hotbar slot, 0–8.
     selected: u8,
     /// Slots known to contain only plain items (bit per slot). Generic writes and
@@ -96,6 +104,7 @@ impl Default for Inventory {
     fn default() -> Self {
         Self {
             slots: [None; SLOTS],
+            plain_cursor: None,
             selected: 0,
             plain: 0,
             trusted_pickaxes: 0,
@@ -111,6 +120,7 @@ impl Clone for Inventory {
     fn clone(&self) -> Self {
         let mut copy = Self {
             slots: self.slots,
+            plain_cursor: self.plain_cursor,
             selected: self.selected,
             plain: self.plain,
             trusted_pickaxes: self.trusted_pickaxes,
@@ -130,6 +140,10 @@ impl Inventory {
 
     /// Sets a slot to what the client already shows (its creative inventory, predicted use).
     pub fn set_known(&mut self, slot: usize, item: Option<ItemStack>) {
+        if self.slot_reserved(slot) {
+            self.sync_slot(slot);
+            return;
+        }
         if let Some(s) = self.slots.get_mut(slot) {
             *s = item.filter(|i| i.count > 0);
             self.revoke_slot_provenance(slot);
@@ -139,6 +153,10 @@ impl Inventory {
     /// Sets a slot and queues it for the client. A generic write cannot attest components
     /// and revokes an outstanding selected-slot token even if visible fields match.
     pub fn set(&mut self, slot: usize, item: Option<ItemStack>) {
+        if self.slot_reserved(slot) {
+            self.sync_slot(slot);
+            return;
+        }
         let item = item.filter(|i| i.count > 0);
         if let Some(s) = self.slots.get_mut(slot) {
             if *s != item {
@@ -168,6 +186,7 @@ impl Inventory {
     }
 
     fn set_trusted_pickaxe(&mut self, slot: usize, stack: ItemStack) {
+        debug_assert!(!self.slot_reserved(slot));
         self.set(slot, Some(stack));
         self.trusted_pickaxes |= 1 << slot;
         if slot == self.selected_slot() {
@@ -180,6 +199,7 @@ impl Inventory {
     pub(super) fn issue_pickaxe(&mut self, slot: usize, item: u16) -> bool {
         let stack = ItemStack::new(item, 1);
         if !(MAIN_START..OFFHAND).contains(&slot)
+            || self.slot_reserved(slot)
             || self.get(slot).is_some()
             || pickaxe_max_damage(stack).is_none()
         {
@@ -238,6 +258,11 @@ impl Inventory {
     }
 
     fn swap_slots(&mut self, a: usize, b: usize) {
+        if self.slot_reserved(a) || self.slot_reserved(b) {
+            self.sync_slot(a);
+            self.sync_slot(b);
+            return;
+        }
         let old_a = self.contents_for_move(a);
         let old_b = self.contents_for_move(b);
         self.set_moved(a, old_b);
@@ -264,7 +289,7 @@ impl Inventory {
 
         let mut remaining = stack.count;
         for slot in search_order() {
-            if self.plain & (1 << slot) == 0 {
+            if self.slot_reserved(slot) || self.plain & (1 << slot) == 0 {
                 continue;
             }
             let Some(current) = self
@@ -281,7 +306,7 @@ impl Inventory {
             }
         }
         for slot in search_order() {
-            if self.get(slot).is_some() {
+            if self.slot_reserved(slot) || self.get(slot).is_some() {
                 continue;
             }
             let added = remaining.min(max);
@@ -295,6 +320,7 @@ impl Inventory {
     }
 
     fn set_plain(&mut self, slot: usize, stack: ItemStack) {
+        debug_assert!(!self.slot_reserved(slot));
         self.set(slot, Some(stack));
         self.plain |= 1 << slot;
         if slot == self.selected_slot() {
@@ -343,6 +369,77 @@ impl Inventory {
             );
         }
         true
+    }
+
+    pub(super) fn cursor(&self) -> Option<ItemStack> {
+        self.plain_cursor.map(|cursor| cursor.stack)
+    }
+
+    fn slot_reserved(&self, slot: usize) -> bool {
+        self.plain_cursor.is_some_and(|cursor| cursor.source == slot)
+    }
+
+    /// Session-only, authoritative window 0 left click on an ordinary inventory slot.
+    /// No client-provided slot diff, cursor payload, merge, or swap is used.
+    pub(super) fn click_plain_left(&mut self, slot: i16) -> bool {
+        let Ok(slot) = usize::try_from(slot) else {
+            return false;
+        };
+        if !(MAIN_START..OFFHAND).contains(&slot) {
+            return false;
+        }
+        if let Some(cursor) = self.plain_cursor {
+            if self.get(slot).is_some() {
+                return false;
+            }
+            self.plain_cursor = None;
+            self.set_plain(slot, cursor.stack);
+            return true;
+        }
+
+        let bit = 1 << slot;
+        let Some(stack) = self.get(slot) else {
+            return false;
+        };
+        let Some(info) = ITEMS.get(usize::from(stack.item)) else {
+            return false;
+        };
+        if self.plain & bit == 0
+            || self.trusted_pickaxes & bit != 0
+            || stack.item == AIR_ITEM
+            || stack.damage != 0
+            || !(1..=i32::from(info.max_stack)).contains(&stack.count)
+            || info.name.ends_with("_pickaxe")
+        {
+            return false;
+        }
+        self.set(slot, None);
+        self.plain_cursor = Some(PlainCursor { stack, source: slot });
+        true
+    }
+
+    /// Return the cursor intact to its reserved source. If that invariant was broken,
+    /// use a free ordinary slot instead; if there is none, leave the cursor untouched.
+    /// True means no item is held on the cursor on return.
+    pub(super) fn close_plain_cursor(&mut self) -> bool {
+        let Some(cursor) = self.plain_cursor else {
+            return true;
+        };
+        let slot = if self.get(cursor.source).is_none() {
+            cursor.source
+        } else if let Some(free) = search_order().find(|&slot| self.get(slot).is_none()) {
+            free
+        } else {
+            return false;
+        };
+        self.plain_cursor = None;
+        self.set_plain(slot, cursor.stack);
+        true
+    }
+
+    /// Last published window 0 state id; `take_changes` advances it when changes are queued.
+    pub(super) fn state_id(&self) -> i32 {
+        self.state_id
     }
 
     /// Reconcile a client-predicted use even when the authoritative stack did not change.
@@ -440,7 +537,10 @@ impl Inventory {
     fn suitable_hotbar_slot(&self) -> u8 {
         (0..9)
             .map(|i| (self.selected + i) % 9)
-            .find(|&h| self.get(HOTBAR_START + usize::from(h)).is_none())
+            .find(|&h| {
+                let slot = HOTBAR_START + usize::from(h);
+                !self.slot_reserved(slot) && self.get(slot).is_none()
+            })
             .unwrap_or(self.selected)
     }
 
@@ -453,9 +553,15 @@ impl Inventory {
             None if infinite => {
                 self.select(self.suitable_hotbar_slot());
                 let selected = self.selected_slot();
+                if self.slot_reserved(selected) {
+                    self.sync_slot(selected);
+                    return;
+                }
                 if self.get(selected).is_some() {
                     // The displaced stack moves to a free slot, if there is one.
-                    if let Some(free) = search_order().find(|&s| self.get(s).is_none()) {
+                    if let Some(free) =
+                        search_order().find(|&s| !self.slot_reserved(s) && self.get(s).is_none())
+                    {
                         self.set_moved(free, self.contents_for_move(selected));
                     }
                 }
@@ -467,10 +573,14 @@ impl Inventory {
 
     /// Swaps a main inventory slot with a suitable hotbar slot and selects it.
     pub fn pick_slot(&mut self, slot: usize) {
-        if !(MAIN_START..HOTBAR_START).contains(&slot) {
+        if !(MAIN_START..HOTBAR_START).contains(&slot) || self.slot_reserved(slot) {
             return;
         }
-        self.select(self.suitable_hotbar_slot());
+        let hotbar = self.suitable_hotbar_slot();
+        if self.slot_reserved(HOTBAR_START + usize::from(hotbar)) {
+            return;
+        }
+        self.select(hotbar);
         self.swap_slots(self.selected_slot(), slot);
     }
 
@@ -818,6 +928,138 @@ mod tests {
         assert!(inv.plan_plain_drop(false).is_some());
         // Shared generation is never, by itself, pickaxe trust.
         assert!(inv.selected_pickaxe().is_none());
+    }
+
+    #[test]
+    fn cursor_moves_one_intact_stack_and_invalidates_old_selected_drop_plan() {
+        let mut inv = Inventory::default();
+        let held = named("stone", 7);
+        assert!(inv.insert_plain(held).is_none());
+        let published = inv.take_changes().unwrap().state_id;
+        assert_eq!(inv.state_id(), published);
+        let old_drop = inv.plan_plain_drop(true).unwrap();
+
+        assert!(inv.click_plain_left(HOTBAR_START as i16));
+        assert_eq!(inv.cursor(), Some(held));
+        assert_eq!(inv.main_hand(), None);
+        assert_eq!(inv.state_id(), published, "only publishing advances the state id");
+        let taken = inv.take_changes().unwrap();
+        assert_eq!(taken.state_id, published + 1);
+        assert_eq!(taken.slots, vec![(HOTBAR_START as i16, None)]);
+        assert!(inv.click_plain_left(MAIN_START as i16));
+        assert_eq!(inv.cursor(), None);
+        assert_eq!(inv.get(MAIN_START), Some(held));
+        assert_eq!(
+            inv.take_changes().unwrap().slots,
+            vec![(MAIN_START as i16, Some(held))]
+        );
+
+        assert!(inv.click_plain_left(MAIN_START as i16));
+        assert!(inv.click_plain_left(HOTBAR_START as i16));
+        assert_eq!(inv.main_hand(), Some(held));
+        assert!(inv.plan_plain_drop(true).is_some());
+        assert!(!inv.commit_plain_drop(old_drop));
+        assert!(inv.close_plain_cursor());
+    }
+
+    #[test]
+    fn cursor_rejects_nonordinary_slots_unknown_items_pickaxes_and_merges() {
+        let mut inv = Inventory::default();
+        for bad in [i16::MIN, -1, 0, 1, 5, 8, 45, 46, i16::MAX] {
+            assert!(!inv.click_plain_left(bad), "bad slot {bad}");
+        }
+        assert!(!inv.click_plain_left(HOTBAR_START as i16));
+        inv.set_known(HOTBAR_START, Some(named("stone", 8)));
+        assert!(!inv.click_plain_left(HOTBAR_START as i16));
+        for (id, info) in ITEMS
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.name.ends_with("_pickaxe"))
+        {
+            inv.set_plain(HOTBAR_START, ItemStack::new(id as u16, 1));
+            assert!(!inv.click_plain_left(HOTBAR_START as i16), "{}", info.name);
+        }
+        inv.set_known(HOTBAR_START, None);
+        let worn = named("iron_pickaxe", 1).with_damage(2);
+        inv.set_known(HOTBAR_START, Some(worn));
+        assert!(!inv.click_plain_left(HOTBAR_START as i16));
+        assert_eq!(inv.main_hand(), Some(worn));
+        inv.set_plain(HOTBAR_START, named("stone", 8));
+        inv.set_plain(MAIN_START, named("stone", 16));
+        inv.take_changes();
+        assert!(inv.click_plain_left(HOTBAR_START as i16));
+        inv.take_changes();
+        assert!(!inv.click_plain_left(MAIN_START as i16));
+        assert!(!inv.click_plain_left(OFFHAND as i16));
+        assert_eq!(inv.cursor(), Some(named("stone", 8)));
+        assert_eq!(inv.get(MAIN_START), Some(named("stone", 16)));
+        assert!(inv.take_changes().is_none());
+    }
+
+    #[test]
+    fn full_inventory_reserves_cursor_source_even_from_generic_writes_and_moves() {
+        let mut inv = Inventory::default();
+        let held = named("stone", 8);
+        assert!(inv.insert_plain(held).is_none());
+        for slot in search_order().filter(|&s| s != HOTBAR_START) {
+            inv.set_known(slot, Some(named("dirt", 64)));
+        }
+        let offhand = named("apple", 3);
+        inv.set_known(OFFHAND, Some(offhand));
+        assert!(inv.click_plain_left(HOTBAR_START as i16));
+        inv.take_changes();
+
+        assert_eq!(inv.insert_plain(named("stone", 4)), Some(named("stone", 4)));
+        assert!(!inv.issue_pickaxe(HOTBAR_START, named("wooden_pickaxe", 1).item));
+        inv.set(HOTBAR_START, Some(named("stone", 1)));
+        inv.set_known(HOTBAR_START, Some(named("stone", 1)));
+        inv.swap_hands();
+        inv.pick_slot(MAIN_START);
+        inv.pick(named("diamond", 1).item, true);
+
+        assert_eq!(inv.cursor(), Some(held));
+        assert_eq!(inv.main_hand(), None);
+        assert_eq!(inv.off_hand(), Some(offhand));
+        assert_eq!(inv.get(MAIN_START), Some(named("dirt", 64)));
+        assert_eq!(
+            inv.take_changes().unwrap().slots,
+            vec![(HOTBAR_START as i16, None), (OFFHAND as i16, Some(offhand))],
+        );
+        assert!(inv.close_plain_cursor());
+        assert!(inv.close_plain_cursor());
+        assert_eq!(inv.cursor(), None);
+        assert_eq!(inv.main_hand(), Some(held));
+        assert_eq!(
+            inv.take_changes().unwrap().slots,
+            vec![(HOTBAR_START as i16, Some(held))]
+        );
+    }
+
+    #[test]
+    fn close_falls_back_to_free_ordinary_slot_or_retains_cursor_if_none_exists() {
+        let mut inv = Inventory::default();
+        let held = named("stone", 12);
+        assert!(inv.insert_plain(held).is_none());
+        assert!(inv.click_plain_left(HOTBAR_START as i16));
+        // Emulate an invariant violation by going behind the public reservation guards.
+        for slot in search_order() {
+            inv.slots[slot] = Some(named("dirt", 64));
+        }
+        inv.take_changes().unwrap();
+        assert!(!inv.close_plain_cursor());
+        assert_eq!(inv.cursor(), Some(held));
+        assert!(inv.take_changes().is_none());
+        assert_eq!(inv.get(OFFHAND), None);
+
+        inv.set_known(MAIN_START, None);
+        assert!(inv.close_plain_cursor());
+        assert_eq!(inv.cursor(), None);
+        assert_eq!(inv.get(HOTBAR_START), Some(named("dirt", 64)));
+        assert_eq!(inv.get(MAIN_START), Some(held));
+        assert_eq!(
+            inv.take_changes().unwrap().slots,
+            vec![(MAIN_START as i16, Some(held))]
+        );
     }
 
     #[test]
