@@ -258,7 +258,7 @@ impl Region {
 
     /// Sets blocks and shows the changes to everyone who has the chunks; with `broken_by`, others
     /// also see the old blocks break.
-    fn change_blocks(
+    pub(super) fn change_blocks(
         &mut self,
         ctx: &Shared<'_>,
         changes: &[(BlockPos, BlockState)],
@@ -390,7 +390,48 @@ impl Region {
         let Some(stack) = inv.get(inv.hand_slot(hand)) else {
             return false;
         };
-        if morecore_data::ITEMS[usize::from(stack.item)].name == "flint_and_steel" {
+        let item_name = morecore_data::ITEMS[usize::from(stack.item)].name;
+        if item_name == "ender_eye" {
+            let creative = p.game_mode == GameMode::Creative;
+            let slot = inv.hand_slot(hand);
+            let (min_y, max_y) = self.build_limits(ctx, p);
+            let changes = (ctx.config.multiworld && ctx.world.dimension == Dimension::Overworld)
+                .then(|| {
+                    block::end_frame::insert_eye(
+                        pos,
+                        clicked,
+                        |test| {
+                            if !(min_y..=max_y).contains(&test.y) || !self.may_use(test.chunk()) {
+                                return None;
+                            }
+                            self.chunks.block(test)
+                        },
+                        |test| {
+                            (min_y..=max_y).contains(&test.y)
+                                && self.may_build_at(ctx, i, test)
+                                && self.chunks.is_loaded(test.chunk())
+                        },
+                    )
+                })
+                .flatten();
+            let Some(changes) = changes else {
+                if !creative
+                    && clicked.block().name == "end_portal_frame"
+                    && clicked.get("eye") == Some("false")
+                {
+                    self.players[i].inventory.sync_slot(slot);
+                }
+                return false;
+            };
+            self.change_blocks(ctx, &changes, None);
+            if !creative {
+                self.players[i]
+                    .inventory
+                    .set(slot, Some(ItemStack::new(stack.item, stack.count - 1)));
+            }
+            return true;
+        }
+        if item_name == "flint_and_steel" {
             if !ctx.config.multiworld
                 || ctx.world.dimension == Dimension::End
                 || clicked.block().name != "obsidian"

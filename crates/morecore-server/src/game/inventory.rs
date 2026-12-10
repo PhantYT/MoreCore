@@ -79,6 +79,13 @@ impl Inventory {
         }
     }
 
+    /// Reconcile a client-predicted use even when the authoritative stack did not change.
+    pub(super) fn sync_slot(&mut self, slot: usize) {
+        if slot < SLOTS {
+            self.unsent |= 1 << slot;
+        }
+    }
+
     pub fn selected(&self) -> u8 {
         self.selected
     }

@@ -19,6 +19,7 @@ pub mod player;
 mod player_io;
 pub mod playerdata;
 mod portal;
+mod portal_exit;
 mod pregen;
 mod region;
 mod regions;
@@ -264,6 +265,60 @@ impl WorldRuntime {
             })
     }
 
+    fn plan_nether_exit(
+        &self,
+        center: BlockPos,
+        version: ProtocolVersion,
+        protected_radius: i32,
+    ) -> Option<portal_exit::ExitPlan> {
+        let region = self
+            .regions
+            .owner_of(SectionPos::of(center.chunk()))
+            .and_then(|id| self.regions.get(id))?;
+        let (min, max) = if version == ProtocolVersion::V1_16_5 {
+            (self.info.min_y().max(0), self.info.max_y().min(255))
+        } else {
+            (self.info.min_y(), self.info.max_y())
+        };
+        let spawn = self.info.spawn;
+        let search = |hint| {
+            portal_exit::plan(hint, min, max, |pos| {
+                if protected_radius > 0
+                    && pos.x.abs_diff(spawn.x).max(pos.z.abs_diff(spawn.z)) <= protected_radius as u32
+                {
+                    return None;
+                }
+                region.chunks.block(pos)
+            })
+        };
+        let plan = search(center).or_else(|| {
+            // Different flat presets need not share a surface Y. Don't change the target X/Z.
+            (center.y != spawn.y)
+                .then(|| search(BlockPos::new(center.x, spawn.y, center.z)))
+                .flatten()
+        })?;
+        // Never build a wall through a player, or create a portal in a bystander's place.
+        if plan.blocks.iter().any(|(pos, _)| {
+            region
+                .players
+                .iter()
+                .filter(|p| !p.removed && p.game_mode != morecore_types::GameMode::Spectator)
+                .any(|p| {
+                    let [x, y, z] = p.pos;
+                    let (px, py, pz) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
+                    x + 0.3 > px
+                        && x - 0.3 < px + 1.0
+                        && y + 1.8 > py
+                        && y < py + 1.0
+                        && z + 0.3 > pz
+                        && z - 0.3 < pz + 1.0
+                })
+        }) {
+            return None;
+        }
+        Some(plan)
+    }
+
     fn add_player(&mut self, player: Player) -> RegionId {
         let section = SectionPos::of(player.chunk());
         let id = self
@@ -298,6 +353,7 @@ pub struct Game {
     pub stats: TickStats,
     pub stopping: bool,
     status_dirty: bool,
+    portal_build_available: bool,
 }
 
 impl Game {
@@ -376,6 +432,7 @@ impl Game {
             stats: TickStats::new(),
             stopping: false,
             status_dirty: true,
+            portal_build_available: true,
         })
     }
 
@@ -584,6 +641,7 @@ impl Game {
 
     fn tick_once(&mut self) {
         self.tick += 1;
+        self.portal_build_available = true;
         while let Ok(ev) = self.events.try_recv() {
             match ev {
                 GameEvent::Join(req) => self.join(*req),
@@ -827,20 +885,74 @@ impl Game {
         }
         let [x, y, z] = portal::scaled_target(source, target, observed);
         let center = BlockPos::new(x.floor() as i32, y.floor() as i32, z.floor() as i32);
-        let land = if kind == portal::PortalKind::Nether {
-            destination.nether_exit(center, p.version)
+        let version = p.version;
+        let (yaw, pitch) = (p.yaw, p.pitch);
+        let is_nether = kind == portal::PortalKind::Nether;
+        let land = is_nether
+            .then(|| destination.nether_exit(center, version))
+            .flatten();
+        let construction = if is_nether && land.is_none() && self.portal_build_available {
+            // At most one bounded search per tick, independent of how many players enter.
+            self.portal_build_available = false;
+            let protection = if self.ops.is_empty() {
+                0
+            } else {
+                self.config.spawn_protection
+            };
+            destination.plan_nether_exit(center, version, protection)
         } else {
             None
         };
-        let land = land.unwrap_or(destination.info.spawn);
+        let land = land
+            .or_else(|| construction.as_ref().map(|plan| plan.arrival))
+            .unwrap_or(destination.info.spawn);
         let pos = [
             f64::from(land.x) + 0.5,
             f64::from(land.y),
             f64::from(land.z) + 0.5,
         ];
-        let (yaw, pitch) = (p.yaw, p.pitch);
         if let Err(error) = self.teleport_in_dimension(id, target, pos, yaw, pitch) {
             self.send_message(id, Text::literal(error));
+            return;
+        }
+        if let Some(plan) = construction {
+            // Publishing happens in the same global phase, before chunk send/flush. The
+            // destination region owns all loaded construction cells, and no blocks were changed
+            // while moving the player between worlds.
+            let (_, region) = self.index[&id];
+            let world = self.worlds[target as usize]
+                .as_mut()
+                .expect("destination stayed enabled");
+            let region = world
+                .regions
+                .get_mut(region)
+                .expect("player attached to destination");
+            let ctx = Shared {
+                config: &self.config,
+                world: &world.info,
+                tick: self.tick,
+                encoder: self.encoder,
+                has_ops: !self.ops.is_empty(),
+            };
+            if plan.blocks.iter().all(|(p, _)| {
+                region.may_use(p.chunk()) && region.chunks.block(*p).is_some_and(|b| b.is_air())
+            }) {
+                region.change_blocks(&ctx, &plan.blocks, None);
+            } else {
+                // Refuse to overwrite anything if the set is no longer wholly writable after
+                // the region topology changed. The new dimension stays, with normal spawn fallback.
+                let spawn = world.info.spawn;
+                self.teleport(
+                    id,
+                    [
+                        f64::from(spawn.x) + 0.5,
+                        f64::from(spawn.y),
+                        f64::from(spawn.z) + 0.5,
+                    ],
+                    yaw,
+                    pitch,
+                );
+            }
         }
     }
 

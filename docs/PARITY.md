@@ -30,7 +30,7 @@
 | Видимость и движение игроков, поворот головы, присед, взмах | есть | | боты |
 | Позы плавания/ползания/полёта на элитрах | нет | M3 | — |
 | Nether и End | частично | переходы по команде; отдельные чанки и общий профиль при сохранении | `tools/bots/dimension.mjs`, `tools/bots/dimension-storage.mjs`, `tools/bots/multiworld.mjs`, `tools/bots/multiworld-storage.mjs` |
-| Порталы | частично | огниво активирует рамки Nether, переходы по блокам Nether и End; выход ищется только среди загруженных в радиусе 16; нет автосоздания выхода и активации End | `tools/bots/portals.mjs`, unit `portal.rs`, `block/nether_frame.rs` |
+| Порталы | частично | огниво активирует Nether, глаза активируют End; поиск и безопасная постройка выхода только в загруженных чанках, нет шлюзов | `tools/bots/portals.mjs`, `tools/bots/end-portal.mjs`, `tools/bots/portal-exit.mjs` |
 | Таб-лист, вход/выход в чате | есть | | боты |
 | Чат и команды M1 (`help`, `list`, `tps`, `me`, `msg`, `say`, `gamemode`, `tp`, `time`, `kick`, `op`, `deop`, `stop`) | есть | остальные команды — M6 | unit `game/commands.rs`, боты |
 | Дополнение команд по Tab | частично | команды MoreCore, статические аргументы и ники подключённых игроков; селекторы и будущие команды ещё отсутствуют | `tools/bots/tab.mjs` |

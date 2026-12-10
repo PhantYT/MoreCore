@@ -13,10 +13,30 @@ use morecore_server::net::status::{StatusStatic, load_favicon};
 use morecore_server::net::{NetShared, listen};
 use tokio::sync::watch;
 
+mod world_inspect;
+
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == "world-inspect") {
+        let path = match (args.next(), args.next()) {
+            (Some(path), None) => path,
+            _ => {
+                eprintln!("Usage: morecore world-inspect <world-directory>");
+                std::process::exit(2);
+            }
+        };
+        match world_inspect::inspect(Path::new(&path)) {
+            Ok(report) => print!("{report}"),
+            Err(error) => {
+                eprintln!("World inspection failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     init_logging();
     let started = Instant::now();
     let dir = match std::env::current_dir() {
