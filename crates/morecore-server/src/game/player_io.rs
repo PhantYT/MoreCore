@@ -34,6 +34,8 @@ pub(super) struct PlayerIo {
     writes: VecDeque<Box<PlayerData>>,
     joining: FxHashSet<u128>,
     saving: FxHashSet<u128>,
+    // Final logout snapshot, replacing any older queued/in-flight checkpoint once it completes.
+    final_saves: FxHashMap<u128, Box<PlayerData>>,
 }
 
 impl PlayerIo {
@@ -45,6 +47,7 @@ impl PlayerIo {
             writes: VecDeque::new(),
             joining: FxHashSet::default(),
             saving: FxHashSet::default(),
+            final_saves: FxHashMap::default(),
         })
     }
 
@@ -65,9 +68,22 @@ impl PlayerIo {
         // In-flight reads are consumed normally. The connection is already closed and cannot join.
     }
 
+    pub fn can_checkpoint(&self, uuid: u128) -> bool {
+        self.saving.len() < CAPACITY / 2 && !self.saving.contains(&uuid)
+    }
+
+    pub fn checkpoint_backlogged(&self) -> bool {
+        self.saving.len() >= CAPACITY / 2
+    }
+
     pub fn queue_save(&mut self, player: PlayerData) {
-        assert!(self.saving.insert(player.uuid()), "one writer per player UUID");
-        self.writes.push_back(Box::new(player));
+        let uuid = player.uuid();
+        if self.saving.insert(uuid) {
+            self.writes.push_back(Box::new(player));
+        } else {
+            // The UUID remains in saving, preventing a concurrent login from loading old state.
+            self.final_saves.insert(uuid, Box::new(player));
+        }
     }
 
     pub fn advance(&mut self) -> io::Result<Vec<LoginReady>> {
@@ -144,10 +160,20 @@ impl PlayerIo {
             }
             Some(Pending::Save(uuid)) => match done.result {
                 Ok(DiskReply::Saved) => {
-                    self.saving.remove(&uuid);
+                    if let Some(final_save) = self.final_saves.remove(&uuid) {
+                        self.writes.push_back(final_save);
+                    } else {
+                        self.saving.remove(&uuid);
+                    }
                     Ok(None)
                 }
                 Err(fail) => {
+                    if let Some(final_save) = self.final_saves.remove(&uuid) {
+                        // A newer complete snapshot supersedes this work; still attempt it.
+                        tracing::warn!(error = %fail.error, "retrying player save with newer state");
+                        self.writes.push_back(final_save);
+                        return Ok(None);
+                    }
                     if retry_failed {
                         if let DiskWork::SavePlayer(data) = fail.work {
                             self.writes.push_front(data);
@@ -184,5 +210,49 @@ impl PlayerIo {
         }
         self.io.finish()?;
         first_error.map_or(Ok(()), Err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::world_disk::WorldDisk;
+    use morecore_types::GameMode;
+
+    #[test]
+    fn final_save_supersedes_an_inflight_checkpoint() {
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let fixture = Fixture(std::env::temp_dir().join(format!(
+            "morecore-player-checkpoint-{:016x}",
+            rand::random::<u64>()
+        )));
+        let mut io = PlayerIo::start(&fixture.0).unwrap();
+        let uuid = 42;
+        let snapshot = |x| {
+            PlayerData::new(
+                uuid,
+                [x, 4.0, 0.0],
+                [0.0; 2],
+                GameMode::Creative,
+                "minecraft:overworld",
+            )
+        };
+        io.queue_save(snapshot(2.0));
+        io.submit_writes(CAPACITY).unwrap();
+        assert!(!io.can_checkpoint(uuid));
+        io.queue_save(snapshot(9.0));
+        assert!(io.saving.contains(&uuid));
+        io.finish().unwrap();
+        let stored = WorldDisk::open(&fixture.0)
+            .unwrap()
+            .load_player(uuid)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.position, [9.0, 4.0, 0.0]);
     }
 }

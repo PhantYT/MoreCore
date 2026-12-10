@@ -1,0 +1,186 @@
+//! Single-stream writer for managed level metadata. The tick loop exchanges only snapshots and
+//! acknowledgements; disk validation, compression and atomic publication run on the worker.
+
+use std::{
+    io,
+    sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
+    thread::{self, JoinHandle},
+};
+
+use super::persistent_level::{PersistentLevel, WorldMetadata};
+
+pub struct LevelIo {
+    requests: Option<SyncSender<WorldMetadata>>,
+    results: Receiver<io::Result<()>>,
+    worker: Option<JoinHandle<()>>,
+    busy: bool,
+    pending: Option<WorldMetadata>,
+}
+
+fn disconnected() -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "managed level writer stopped")
+}
+
+impl LevelIo {
+    pub fn start(mut level: PersistentLevel) -> io::Result<Self> {
+        Self::spawn(move |metadata| level.save(metadata).map_err(io::Error::other))
+    }
+
+    fn spawn(mut save: impl FnMut(WorldMetadata) -> io::Result<()> + Send + 'static) -> io::Result<Self> {
+        // Only one request can be outstanding, including completed but unacknowledged writes.
+        // Another snapshot can be held by the caller, but it never grows a request backlog.
+        let (requests, jobs) = mpsc::sync_channel(1);
+        let (finished, results) = mpsc::sync_channel(1);
+        let worker = thread::Builder::new()
+            .name("morecore-level-io".into())
+            .spawn(move || {
+                while let Ok(metadata) = jobs.recv() {
+                    if finished.send(save(metadata)).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            requests: Some(requests),
+            results,
+            worker: Some(worker),
+            busy: false,
+            pending: None,
+        })
+    }
+
+    pub fn offer(&mut self, metadata: WorldMetadata) -> io::Result<()> {
+        self.pending = Some(metadata);
+        self.poll()
+    }
+
+    pub fn poll(&mut self) -> io::Result<()> {
+        let completed = if self.busy {
+            match self.results.try_recv() {
+                Ok(result) => {
+                    self.busy = false;
+                    result
+                }
+                Err(TryRecvError::Empty) => return Ok(()),
+                Err(TryRecvError::Disconnected) => return Err(disconnected()),
+            }
+        } else {
+            Ok(())
+        };
+        // Surface a previous failure, but still let fresher state try to save.
+        let submitted = if let Some(snapshot) = self.pending.take() {
+            self.requests
+                .as_ref()
+                .ok_or_else(disconnected)?
+                .try_send(snapshot)
+                .map_err(|error| io::Error::other(format!("managed level submission failed: {error}")))
+                .map(|()| self.busy = true)
+        } else {
+            Ok(())
+        };
+        completed.and(submitted)
+    }
+
+    /// Call after chunk/player workers drain. The latest shutdown snapshot supersedes pending
+    /// autosaves, but an already issued write completes before the final save starts.
+    pub fn finish(mut self, final_metadata: WorldMetadata) -> io::Result<()> {
+        let previous = if self.busy {
+            self.results.recv().map_err(|_| disconnected())?
+        } else {
+            Ok(())
+        };
+        self.requests
+            .as_ref()
+            .ok_or_else(disconnected)?
+            .send(final_metadata)
+            .map_err(|_| disconnected())?;
+        let saved = self.results.recv().map_err(|_| disconnected())?;
+        // A final failure is the more relevant diagnostic; don't silently drop an earlier error.
+        saved.and(previous).and(self.join())
+    }
+
+    fn join(&mut self) -> io::Result<()> {
+        self.requests.take();
+        self.worker.take().map_or(Ok(()), |worker| {
+            worker
+                .join()
+                .map_err(|_| io::Error::other("managed level writer panicked"))
+        })
+    }
+}
+
+impl Drop for LevelIo {
+    fn drop(&mut self) {
+        // On unwinding, drain the submitted write before releasing its world guard. The result
+        // slot holds one acknowledgment; the worker never blocks on a second one.
+        if let Err(error) = self.join() {
+            tracing::error!(%error, "managed level writer did not shut down cleanly");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::mpsc, time::Duration};
+
+    use morecore_types::{BlockPos, GameMode};
+
+    use super::*;
+
+    fn snapshot(age: i64) -> WorldMetadata {
+        WorldMetadata {
+            age,
+            day_time: age,
+            spawn: BlockPos { x: 0, y: 4, z: 0 },
+            game_mode: GameMode::Creative,
+        }
+    }
+
+    #[test]
+    fn coalesces_pending_snapshots_and_drains_final_snapshot() {
+        let (began, seen) = mpsc::channel();
+        let (unblock, wait) = mpsc::channel();
+        let mut writer = LevelIo::spawn(move |metadata| {
+            began.send(metadata.age).unwrap();
+            wait.recv_timeout(Duration::from_secs(3)).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        writer.offer(snapshot(1)).unwrap();
+        assert_eq!(seen.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+        writer.offer(snapshot(2)).unwrap();
+        writer.offer(snapshot(3)).unwrap();
+        assert_eq!(writer.pending, Some(snapshot(3)));
+        unblock.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while writer.pending.is_some() {
+            writer.poll().unwrap();
+            assert!(std::time::Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert_eq!(seen.recv_timeout(Duration::from_secs(2)).unwrap(), 3);
+        writer.offer(snapshot(4)).unwrap();
+        unblock.send(()).unwrap();
+        unblock.send(()).unwrap();
+        writer.finish(snapshot(5)).unwrap();
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), vec![5]);
+    }
+
+    #[test]
+    fn reports_write_failure_without_discarding_final_write() {
+        let (writes, written) = mpsc::channel();
+        let mut writer = LevelIo::spawn(move |metadata| {
+            if metadata.age == 1 {
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, "fixture"))
+            } else {
+                writes.send(metadata.age).unwrap();
+                Ok(())
+            }
+        })
+        .unwrap();
+        writer.offer(snapshot(1)).unwrap();
+        let error = writer.finish(snapshot(2)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(written.into_iter().collect::<Vec<_>>(), vec![2]);
+    }
+}

@@ -7,6 +7,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::Path,
+    sync::Arc,
 };
 
 use libdeflater::{CompressionLvl, Compressor, Decompressor};
@@ -68,7 +69,7 @@ pub struct PlayerData {
     pub dimension: String,
     pub inventory: Inventory,
     name: String,
-    original: Compound,
+    original: Arc<Compound>,
     slots_on_load: [Option<ItemStack>; SLOTS],
     opaque_inventory: bool,
 }
@@ -89,7 +90,7 @@ impl PlayerData {
             dimension: dimension.into(),
             inventory: Inventory::default(),
             name: String::new(),
-            original: Compound::new(),
+            original: Arc::new(Compound::new()),
             slots_on_load: [None; SLOTS],
             opaque_inventory: false,
         }
@@ -157,7 +158,7 @@ impl PlayerData {
             dimension,
             inventory,
             name,
-            original,
+            original: Arc::new(original),
             slots_on_load,
             opaque_inventory,
         })
@@ -165,7 +166,7 @@ impl PlayerData {
 
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
         validate(&self.position, &self.rotation, &self.dimension)?;
-        let mut root = self.original.clone();
+        let mut root = self.original.as_ref().clone();
         let uuid = (0..4)
             .rev()
             .map(|word| (self.uuid >> (word * 32)) as i32)
@@ -449,6 +450,19 @@ mod tests {
         let mut bytes = Vec::new();
         write_named(&mut bytes, "", root).unwrap();
         PlayerData::decode(&bytes)
+    }
+
+    #[test]
+    fn snapshot_clone_shares_the_immutable_nbt_template() {
+        let mut root = nbt(&sample());
+        root.insert("unmodeled", List::Byte(vec![7; 64 * 1024]));
+        let loaded = read_nbt(&root).unwrap();
+        let mut copy = loaded.clone();
+        assert!(Arc::ptr_eq(&loaded.original, &copy.original));
+        copy.position[0] += 12.0;
+        assert_ne!(copy.position, loaded.position);
+        assert!(Arc::ptr_eq(&loaded.original, &copy.original));
+        assert_eq!(nbt(&copy).get("unmodeled"), root.get("unmodeled"));
     }
 
     #[test]

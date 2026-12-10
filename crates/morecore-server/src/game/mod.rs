@@ -1,6 +1,7 @@
 //! The game coordinator owns global state and runs independent regions on a dedicated pool.
 //! Network tasks communicate via [`GameEvent`] and connections' outbound queues (TZ §6.7).
 
+mod autosave;
 pub mod block;
 pub mod broadcast;
 pub mod commands;
@@ -8,6 +9,7 @@ mod interact;
 pub mod inventory;
 mod join;
 pub mod level_data;
+mod level_io;
 pub mod ops;
 mod persistent_chunks;
 mod persistent_level;
@@ -43,9 +45,10 @@ use rustc_hash::FxHashMap;
 use tokio::sync::watch;
 
 use self::broadcast::Frames;
+use self::level_io::LevelIo;
 use self::ops::Ops;
 use self::persistent_chunks::PersistentChunks;
-use self::persistent_level::PersistentLevel;
+use self::persistent_level::{PersistentLevel, WorldMetadata};
 use self::persistent_player::PersistentPlayer;
 use self::player::Player;
 use self::player_io::PlayerIo;
@@ -163,6 +166,11 @@ pub(super) struct Shared<'a> {
     has_ops: bool,
 }
 
+struct OnlineRecord {
+    data: PersistentPlayer,
+    checkpoint_at: u64,
+}
+
 pub struct Game {
     pub config: Arc<ServerConfig>,
     net: Arc<NetShared>,
@@ -172,9 +180,10 @@ pub struct Game {
     pub world: WorldInfo,
     // Fields are dropped in declaration order: close player IO before releasing the world lock.
     player_io: Option<PlayerIo>,
-    storage: Option<(PersistentChunks, PersistentLevel)>,
+    storage: Option<(PersistentChunks, LevelIo)>,
     storage_error: Option<std::io::Error>,
-    player_records: FxHashMap<PlayerId, PersistentPlayer>,
+    player_records: FxHashMap<PlayerId, OnlineRecord>,
+    autosave: autosave::Autosave,
     regions: Regionizer<Region>,
     pool: Option<rayon::ThreadPool>,
     index: FxHashMap<PlayerId, RegionId>,
@@ -217,6 +226,10 @@ impl Game {
             world.day_time = metadata.day_time;
             world.spawn = metadata.spawn;
         }
+        let storage = storage
+            .map(|(chunks, level)| LevelIo::start(level).map(|writer| (chunks, writer)))
+            .transpose()
+            .map_err(|e| format!("cannot start level storage: {e}"))?;
         let pool = if config.single_region || config.tick_threads == 1 {
             None
         } else {
@@ -244,6 +257,7 @@ impl Game {
             storage_error: None,
             player_io,
             player_records: FxHashMap::default(),
+            autosave: autosave::Autosave::default(),
             regions: Regionizer::new(single),
             pool,
             index: FxHashMap::default(),
@@ -285,13 +299,9 @@ impl Game {
                 self.storage_error.get_or_insert(error);
             }
         }
-        if let Some((chunks, mut level)) = self.storage.take() {
+        if let Some((chunks, level)) = self.storage.take() {
             chunks.finish(&mut self.regions, &self.world, self.tick)?;
-            let mut metadata = level.metadata();
-            metadata.age = self.world.age;
-            metadata.day_time = self.world.day_time;
-            metadata.spawn = self.world.spawn;
-            level.save(metadata).map_err(std::io::Error::other)?;
+            level.finish(self.level_metadata())?;
         }
         self.storage_error.map_or(Ok(()), Err)
     }
@@ -457,6 +467,13 @@ impl Game {
         }
         self.resolve_regions();
 
+        if let Err(error) = self.checkpoint() {
+            tracing::error!(%error, "world autosave failed; stopping safely");
+            self.storage_error = Some(error);
+            self.stopping = true;
+            return;
+        }
+
         if self.tick % 600 == 0 {
             self.broadcast_latency();
         }
@@ -468,6 +485,68 @@ impl Game {
                 p.conn.flush();
             }
         }
+    }
+
+    fn level_metadata(&self) -> WorldMetadata {
+        WorldMetadata {
+            age: self.world.age,
+            day_time: self.world.day_time,
+            spawn: self.world.spawn,
+            game_mode: self.config.game_mode,
+        }
+    }
+
+    fn checkpoint(&mut self) -> std::io::Result<()> {
+        let interval = self.config.autosave_interval_ticks;
+        let level_snapshot = (interval > 0 && self.tick % interval == 0).then(|| self.level_metadata());
+        if let Some((_, level)) = &mut self.storage {
+            if let Some(snapshot) = level_snapshot {
+                level.offer(snapshot)?;
+            } else {
+                level.poll()?;
+            }
+        }
+        let Some(io) = &mut self.player_io else {
+            return Ok(());
+        };
+        if interval == 0 || io.checkpoint_backlogged() {
+            return Ok(());
+        }
+        for _ in 0..autosave::CHECKS_PER_TICK {
+            let Some(id) = self.autosave.take_due(self.tick) else {
+                break;
+            };
+            let Some(record) = self.player_records.get_mut(&id) else {
+                continue;
+            };
+            let Some(player) = self
+                .index
+                .get(&id)
+                .and_then(|region| self.regions.get(*region))
+                .and_then(|region| region.player_index(id).map(|i| &region.players[i]))
+            else {
+                continue;
+            };
+            let uuid = player.profile.uuid;
+            if io.can_checkpoint(uuid) {
+                if let Some(snapshot) = record
+                    .data
+                    .checkpoint(player, self.world.name)
+                    .map_err(std::io::Error::other)?
+                {
+                    io.queue_save(snapshot);
+                }
+                record.checkpoint_at = self.tick.saturating_add(interval);
+            } else {
+                // Older write still running. No clone is made until the UUID is writable.
+                record.checkpoint_at = self.tick.saturating_add(1);
+            }
+            self.autosave.schedule(record.checkpoint_at, id);
+            if io.checkpoint_backlogged() {
+                break;
+            }
+        }
+        Ok(())
     }
 
     fn handle_global(&mut self, task: GlobalTask, tasks: &mut VecDeque<GlobalTask>) {
@@ -651,7 +730,18 @@ impl Game {
             });
             match restored {
                 Ok(record) => {
-                    self.player_records.insert(player.id, record);
+                    let interval = self.config.autosave_interval_ticks;
+                    let checkpoint_at = self.tick.saturating_add(interval);
+                    if interval > 0 {
+                        self.autosave.schedule(checkpoint_at, player.id);
+                    }
+                    self.player_records.insert(
+                        player.id,
+                        OnlineRecord {
+                            data: record,
+                            checkpoint_at,
+                        },
+                    );
                 }
                 Err(error) => {
                     tracing::warn!(%error, "could not restore player {}", player.profile.name);
@@ -733,7 +823,8 @@ impl Game {
             return;
         };
         if let Some(record) = self.player_records.remove(&id) {
-            match record.into_snapshot(&p, self.world.name) {
+            self.autosave.cancel(record.checkpoint_at, id);
+            match record.data.into_snapshot(&p, self.world.name) {
                 Ok(data) => self
                     .player_io
                     .as_mut()

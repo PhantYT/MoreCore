@@ -24,6 +24,7 @@ pub enum Error {
 #[derive(Clone, Debug)]
 pub struct PersistentPlayer {
     data: PlayerData,
+    checkpoint_dirty: bool,
 }
 
 impl PersistentPlayer {
@@ -33,7 +34,10 @@ impl PersistentPlayer {
     /// risking overwriting their real saved location. Unsupported saves must not be overwritten.
     pub fn from_loaded(data: PlayerData, uuid: u128, dimension: &str) -> Result<Self, Error> {
         Self::verify(&data, uuid, dimension)?;
-        Ok(Self { data })
+        Ok(Self {
+            data,
+            checkpoint_dirty: false,
+        })
     }
 
     /// Build a new envelope for a player known to have no existing disk record.
@@ -49,6 +53,7 @@ impl PersistentPlayer {
         Self::from_loaded(data, player.profile.uuid, dimension).map(|mut state| {
             // The caller should only use this for a fresh player. Keeping their persistent slots
             // also makes the envelope usable when persistence is enabled after initialization.
+            state.checkpoint_dirty = true;
             state.data.inventory = copy_inventory(&player.inventory);
             state
         })
@@ -72,15 +77,46 @@ impl PersistentPlayer {
         self.clone().into_snapshot(player, dimension)
     }
 
+    /// Capture changed persistent state for the I/O worker. A newly joined player without a file
+    /// starts dirty, so it gets its first save even when it stays still. The original NBT template
+    /// is shared; comparing and capturing both do work bounded by the player's inventory size.
+    ///
+    /// The caller must mark the checkpoint dirty again if it cannot be queued or written.
+    pub fn checkpoint(&mut self, player: &Player, dimension: &str) -> Result<Option<PlayerData>, Error> {
+        Self::verify(&self.data, player.profile.uuid, dimension)?;
+        player_has_no_crafting_items(player)?;
+        if !self.checkpoint_dirty
+            && self.data.position == player.pos
+            && self.data.rotation == [player.yaw, player.pitch]
+            && self.data.game_mode == player.game_mode
+            && self.data.inventory.selected() == player.inventory.selected()
+            && (5..SLOTS).all(|slot| self.data.inventory.get(slot) == player.inventory.get(slot))
+        {
+            return Ok(None);
+        }
+        self.update(player);
+        self.checkpoint_dirty = false;
+        Ok(Some(self.data.clone()))
+    }
+
+    /// Require the next autosave to try again, even if the player remained unchanged.
+    pub fn mark_checkpoint_dirty(&mut self) {
+        self.checkpoint_dirty = true;
+    }
+
     /// Transfer the envelope instead of cloning it on disconnect.
     pub fn into_snapshot(mut self, player: &Player, dimension: &str) -> Result<PlayerData, Error> {
         Self::verify(&self.data, player.profile.uuid, dimension)?;
         player_has_no_crafting_items(player)?;
+        self.update(player);
+        Ok(self.data)
+    }
+
+    fn update(&mut self, player: &Player) {
         self.data.position = player.pos;
         self.data.rotation = [player.yaw, player.pitch];
         self.data.game_mode = player.game_mode;
         self.data.inventory = copy_inventory(&player.inventory);
-        Ok(self.data)
     }
 
     fn verify(data: &PlayerData, uuid: u128, dimension: &str) -> Result<(), Error> {
@@ -239,6 +275,64 @@ mod tests {
         assert_eq!(decoded.inventory.main_hand(), Some(stone(24)));
         assert_eq!(compound(&decoded).get("EnderItems"), Some(&Tag::List(ender)));
         assert_eq!(record.data.inventory.main_hand(), Some(stone(12)));
+    }
+
+    #[test]
+    fn loaded_afk_checkpoints_skip_and_edits_keep_independent_envelopes() {
+        let mut p = player("Checkpoint");
+        let uuid = p.profile.uuid;
+        let clean = PersistentPlayer::from_live(&p, OVERWORLD).unwrap().data;
+        let marker = List::Byte(vec![5; 64 * 1024]);
+        let loaded = with_tag(&clean, "UnknownUnchanged", marker.clone());
+        let mut state = PersistentPlayer::from_loaded(loaded, uuid, OVERWORLD).unwrap();
+        state.restore(&mut p).unwrap();
+        assert!(state.checkpoint(&p, OVERWORLD).unwrap().is_none());
+
+        // Runtime-only network flags are not persistent changes.
+        p.sprinting = true;
+        p.inventory.set(40, Some(stone(2)));
+        p.inventory.set(40, None);
+        assert!(state.checkpoint(&p, OVERWORLD).unwrap().is_none());
+
+        p.inventory.select(4);
+        let first = state.checkpoint(&p, OVERWORLD).unwrap().unwrap();
+        p.inventory.set(40, Some(stone(12)));
+        let second = state.checkpoint(&p, OVERWORLD).unwrap().unwrap();
+        p.pos[2] += 4.0;
+        p.yaw += 7.0;
+        p.game_mode = GameMode::Creative;
+        let third = state.checkpoint(&p, OVERWORLD).unwrap().unwrap();
+        assert!(state.checkpoint(&p, OVERWORLD).unwrap().is_none());
+
+        let first = PlayerData::decode_gzip(&first.encode_gzip().unwrap()).unwrap();
+        assert_eq!(first.inventory.selected(), 4);
+        assert_eq!(first.inventory.main_hand(), None);
+        assert_eq!(second.inventory.main_hand(), Some(stone(12)));
+        assert_ne!(third.position, first.position);
+        assert_ne!(third.rotation, first.rotation);
+        assert_ne!(third.game_mode, first.game_mode);
+        assert_eq!(
+            compound(&first).get("UnknownUnchanged"),
+            Some(&Tag::List(marker.clone()))
+        );
+        assert_eq!(compound(&third).get("UnknownUnchanged"), Some(&Tag::List(marker)));
+    }
+
+    #[test]
+    fn fresh_checkpoint_and_failed_enqueues_remain_dirty_until_retried() {
+        let mut p = player("RetryCheckpoint");
+        let mut state = PersistentPlayer::from_live(&p, OVERWORLD).unwrap();
+        assert!(state.checkpoint(&p, OVERWORLD).unwrap().is_some());
+        assert!(state.checkpoint(&p, OVERWORLD).unwrap().is_none());
+        state.mark_checkpoint_dirty();
+        p.inventory.set_known(1, Some(stone(1)));
+        assert!(matches!(
+            state.checkpoint(&p, OVERWORLD),
+            Err(Error::NonEmptyCraftingSlots)
+        ));
+        p.inventory.set_known(1, None);
+        assert!(state.checkpoint(&p, OVERWORLD).unwrap().is_some());
+        assert!(state.checkpoint(&p, OVERWORLD).unwrap().is_none());
     }
 
     #[test]

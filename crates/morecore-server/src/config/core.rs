@@ -44,6 +44,8 @@ legacy-sends-per-tick = 16
 [world]
 # Experimental disk saves in the dedicated morecore-world folder (new MoreCore worlds only).
 persistent = false
+# Interval for online player and level checkpoints in persistent mode; 0 disables periodic saves.
+autosave-interval-seconds = 60
 # Y of the first flat layer. Vanilla 1.18+ starts at the bottom of the world (-64); 0 keeps the
 # ground inside the 0..255 range that 1.16.5 clients can see.
 flat-base-y = 0
@@ -124,6 +126,7 @@ impl Default for ChunksSection {
 #[serde(default, rename_all = "kebab-case")]
 pub struct WorldSection {
     pub persistent: bool,
+    pub autosave_interval_seconds: u32,
     pub flat_base_y: i32,
     pub flat_layers: String,
     pub flat_biome: String,
@@ -133,6 +136,7 @@ impl Default for WorldSection {
     fn default() -> Self {
         Self {
             persistent: false,
+            autosave_interval_seconds: 60,
             flat_base_y: 0,
             flat_layers: "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block".into(),
             flat_biome: "minecraft:plains".into(),
