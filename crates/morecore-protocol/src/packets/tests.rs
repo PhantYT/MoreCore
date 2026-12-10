@@ -1680,3 +1680,30 @@ fn chest_open_and_container_close_match_independent_wire_fixtures() {
         }
     }
 }
+
+#[test]
+fn double_chest_open_matches_independent_wire_fixtures() {
+    // Official per-version reports agree on menu type 5; prismarine-windows
+    // resolved it to generic_9x6 with 54 chest slots. Wire bytes from minecraft-protocol.
+    let open = OpenDoubleChestScreen {
+        window_id: 127,
+        title: Text::translatable("container.chestDouble", Vec::new()),
+    };
+    let legacy = b"\x7f\x05\x25{\"translate\":\"container.chestDouble\"}";
+    let modern = b"\x7f\x05\x0a\x08\x00\x09translate\x00\x15container.chestDouble\x00";
+    for (v, id, expected) in [
+        (V1_16_5, 0x2d, legacy.as_slice()),
+        (V1_21_4, 0x35, modern.as_slice()),
+        (V1_21_11, 0x39, modern.as_slice()),
+    ] {
+        assert_eq!(open.id(v), Some(id));
+        assert_eq!(body(&open, v), expected);
+        let mut invalid = open.clone();
+        let mut bytes = vec![42];
+        for window_id in [0, 128, 255] {
+            invalid.window_id = window_id;
+            assert!(invalid.encode_body(&mut bytes, v).is_err());
+            assert_eq!(bytes, [42]);
+        }
+    }
+}

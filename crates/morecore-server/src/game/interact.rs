@@ -587,6 +587,9 @@ impl Region {
         if !self.change_blocks_raw(ctx, changes, broken_by) {
             return false;
         }
+        if ctx.config.experimental_double_chests {
+            self.refresh_chest_pairs(ctx, changes);
+        }
         if ctx.config.experimental_neighbor_connections {
             self.refresh_neighbor_connections(ctx, changes);
         }
@@ -1059,8 +1062,18 @@ impl Region {
         broken_by: Option<PlayerId>,
     ) -> bool {
         if changes.iter().any(|(pos, new)| {
+            let old = self.chunks.block(*pos);
+            let protected_pair = ctx.config.experimental_double_chests
+                && old
+                    .and_then(block::chest_pair::adjacent_half)
+                    .is_some_and(|side| {
+                        let partner = pos.relative(side);
+                        !self.may_use(partner.chunk())
+                            || self.chunks.block(partner).is_none()
+                            || self.chests.contains_key(&partner)
+                    });
             !self.can_change_block(*pos, ctx)
-                || (self.chests.contains_key(pos) && self.chunks.block(*pos) != Some(*new))
+                || ((self.chests.contains_key(pos) || protected_pair) && old != Some(*new))
         }) {
             return false;
         }
@@ -1105,46 +1118,141 @@ impl Region {
         true
     }
 
-    fn chest_accessible(&self, p: &Player, pos: BlockPos) -> bool {
-        !p.removed
-            && p.vitals.is_alive()
-            && p.game_mode != GameMode::Spectator
-            && p.awaiting_teleport.is_none()
-            && !p.dimension_switch_pending
-            && p.view.sent.contains(&pos.chunk())
-            && self.may_use(pos.chunk())
-            && can_reach(p, pos)
-            && self
-                .chunks
-                .block(pos)
-                .is_some_and(|s| s.block().name == "chest" && s.get("type") == Some("single"))
-            && self
+    fn chest_layout(&self, p: &Player, pos: BlockPos, allow_double: bool) -> Option<Option<[BlockPos; 2]>> {
+        use block::chest_pair::{adjacent_half, verify_pair};
+        if p.removed
+            || !p.vitals.is_alive()
+            || p.game_mode == GameMode::Spectator
+            || p.awaiting_teleport.is_some()
+            || p.dimension_switch_pending
+            || !p.view.sent.contains(&pos.chunk())
+            || !self.may_use(pos.chunk())
+            || !can_reach(p, pos)
+            || !self
                 .chunks
                 .block(pos.relative(Direction::Up))
                 .is_some_and(BlockState::is_air)
+        {
+            return None;
+        }
+        let state = self.chunks.block(pos)?;
+        if state.block().name != "chest" {
+            return None;
+        }
+        if state.get("type") == Some("single") {
+            return Some(None);
+        }
+        if !allow_double {
+            return None;
+        }
+        let other_pos = pos.relative(adjacent_half(state)?);
+        if !self.may_use(other_pos.chunk())
+            || !p.view.sent.contains(&other_pos.chunk())
+            || !self
+                .chunks
+                .block(other_pos.relative(Direction::Up))
+                .is_some_and(BlockState::is_air)
+        {
+            return None;
+        }
+        verify_pair(pos, state, other_pos, self.chunks.block(other_pos)?).map(Some)
+    }
+
+    fn chest_accessible(&self, p: &Player, view: &super::chest_view::ChestView) -> bool {
+        self.chest_layout(p, view.pos, view.pair.is_some()) == Some(view.pair)
+    }
+
+    fn refresh_chest_pairs(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
+        use block::chest_pair::{adjacent_half, pair, reset_single, verify_pair};
+        const SIDES: [Direction; 4] = [
+            Direction::North,
+            Direction::East,
+            Direction::South,
+            Direction::West,
+        ];
+        if changed.len() > 32 {
+            return;
+        }
+        for &(pos, _) in changed {
+            // Repair a known missing half after a successful edit (never when unloaded).
+            for side in SIDES {
+                let other = pos.relative(side);
+                if !self.may_use(other.chunk()) || self.chests.contains_key(&other) {
+                    continue;
+                }
+                let Some(state) = self.chunks.block(other) else {
+                    continue;
+                };
+                if adjacent_half(state) != Some(side.opposite()) {
+                    continue;
+                }
+                let Some(candidate) = self.chunks.block(pos) else {
+                    continue;
+                };
+                if verify_pair(other, state, pos, candidate).is_none() {
+                    if let Some(single) = reset_single(state) {
+                        self.change_blocks_raw(ctx, &[(other, single)], None);
+                    }
+                }
+            }
+
+            // Only join an actually changed single chest, and never guess between two neighbors.
+            let Some(state) = self.chunks.block(pos) else {
+                continue;
+            };
+            if state.block().name != "chest"
+                || state.get("type") != Some("single")
+                || self.chests.contains_key(&pos)
+            {
+                continue;
+            }
+            let mut candidates = SIDES.into_iter().filter_map(|side| {
+                let other = pos.relative(side);
+                if !self.may_use(other.chunk()) || self.chests.contains_key(&other) {
+                    return None;
+                }
+                pair(pos, state, other, self.chunks.block(other)?)
+            });
+            let one = candidates.next();
+            if let Some(edits) = one.filter(|_| candidates.next().is_none()) {
+                self.change_blocks_raw(ctx, &edits, None);
+            }
+        }
     }
 
     fn try_open_chest(&mut self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
         use super::chest_view::{ChestView, next_window_id};
-        use morecore_protocol::packets::play::OpenChestScreen;
-
+        use morecore_protocol::packets::play::{OpenChestScreen, OpenDoubleChestScreen};
         let p = &self.players[i];
-        if !self.chest_accessible(p, pos) || !self.may_interact_at(ctx, i, pos) {
+        let Some(pair) = self.chest_layout(p, pos, ctx.config.experimental_double_chests) else {
+            return false;
+        };
+        if !self.may_interact_at(ctx, i, pos)
+            || pair.is_some_and(|halves| halves.into_iter().any(|part| !self.may_interact_at(ctx, i, part)))
+        {
             return false;
         }
         let p = &mut self.players[i];
         let window_id = next_window_id(p.last_chest_window);
-        let Some(view) = ChestView::new(window_id, pos) else {
+        let Some(mut view) = ChestView::new(window_id, pos) else {
             return false;
         };
+        view.pair = pair;
         p.close_chest(true);
         p.last_chest_window = window_id;
         p.open_chest = Some(view);
-        p.conn.send(&OpenChestScreen {
-            window_id,
-            title: Text::translatable("container.chest", Vec::new()),
-        });
-        Self::send_chest_snapshot(p, self.chests.get(&pos));
+        if pair.is_some() {
+            p.conn.send(&OpenDoubleChestScreen {
+                window_id,
+                title: Text::translatable("container.chestDouble", Vec::new()),
+            });
+        } else {
+            p.conn.send(&OpenChestScreen {
+                window_id,
+                title: Text::translatable("container.chest", Vec::new()),
+            });
+        }
+        Self::send_chest_snapshot(p, &self.chests);
         true
     }
 
@@ -1152,7 +1260,7 @@ impl Region {
         for i in 0..self.players.len() {
             let p = &self.players[i];
             if let Some(view) = &p.open_chest {
-                if !self.chest_accessible(p, view.pos) {
+                if !self.chest_accessible(p, view) {
                     let p = &mut self.players[i];
                     p.close_chest(true);
                     Self::send_plain_inventory_snapshot(p);
@@ -1161,20 +1269,36 @@ impl Region {
         }
     }
 
-    fn send_chest_snapshot(p: &mut Player, storage: Option<&super::chest_storage::ChestStorage>) {
+    fn send_chest_snapshot(
+        p: &mut Player,
+        stores: &rustc_hash::FxHashMap<BlockPos, super::chest_storage::ChestStorage>,
+    ) {
+        use super::chest_storage::CHEST_SLOTS;
         use morecore_protocol::packets::play::{SetContainerContent, SetContainerSlot};
         let Some(view) = p.open_chest.as_mut() else { return };
         let window_id = view.window_id;
         let state_id = view.advance_state();
         let _ = p.inventory.take_changes();
-        let mut slots = super::chest_view::view_slots(&p.inventory);
-        if let Some(storage) = storage {
-            slots[..super::chest_storage::CHEST_SLOTS].copy_from_slice(storage.slots());
-        }
+        let mut slots = [None; CHEST_SLOTS * 2 + 36];
+        let player_slots = super::chest_view::view_slots(&p.inventory);
+        let size = if let Some(halves) = view.pair {
+            for (i, pos) in halves.into_iter().enumerate() {
+                if let Some(storage) = stores.get(&pos) {
+                    slots[i * CHEST_SLOTS..(i + 1) * CHEST_SLOTS].copy_from_slice(storage.slots());
+                }
+            }
+            CHEST_SLOTS * 2
+        } else {
+            if let Some(storage) = stores.get(&view.pos) {
+                slots[..CHEST_SLOTS].copy_from_slice(storage.slots());
+            }
+            CHEST_SLOTS
+        };
+        slots[size..size + 36].copy_from_slice(&player_slots[CHEST_SLOTS..]);
         p.conn.send(&SetContainerContent {
             window_id,
             state_id,
-            slots: &slots,
+            slots: &slots[..size + 36],
             carried: None,
         });
         if p.version == ProtocolVersion::V1_16_5 {
@@ -1196,11 +1320,11 @@ impl Region {
         use morecore_protocol::packets::play::ContainerAck;
         let p = &self.players[i];
         let Some(view) = &p.open_chest else { return };
-        let (window_id, pos, state_id) = (view.window_id, view.pos, view.state_id);
+        let (window_id, pos, state_id, pair) = (view.window_id, view.pos, view.state_id, view.pair);
         if click.window != i32::from(window_id) {
             return;
         }
-        if !self.chest_accessible(p, pos) {
+        if !self.chest_accessible(p, view) {
             self.players[i].close_chest(true);
             return;
         }
@@ -1218,7 +1342,7 @@ impl Region {
             )
             && usize::try_from(click.slot)
                 .ok()
-                .is_some_and(|slot| self.transfer_chest_stack(i, pos, slot));
+                .is_some_and(|slot| self.transfer_chest_stack(i, pos, pair, slot));
 
         let p = &mut self.players[i];
         if let Some(action) = click.action {
@@ -1233,7 +1357,7 @@ impl Region {
             }
         }
         if !accepted {
-            Self::send_chest_snapshot(p, self.chests.get(&pos));
+            Self::send_chest_snapshot(p, &self.chests);
             return;
         }
 
@@ -1243,55 +1367,89 @@ impl Region {
             .iter()
             .enumerate()
             .filter_map(|(j, p)| {
-                (p.open_chest.as_ref().is_some_and(|v| v.pos == pos) && self.chest_accessible(p, pos))
+                p.open_chest
+                    .as_ref()
+                    .is_some_and(|v| {
+                        let same = if pair.is_some() {
+                            v.pair == pair
+                        } else {
+                            v.pair.is_none() && v.pos == pos
+                        };
+                        same && self.chest_accessible(p, v)
+                    })
                     .then_some(j)
             })
             .collect();
         for j in viewers {
-            Self::send_chest_snapshot(&mut self.players[j], self.chests.get(&pos));
+            Self::send_chest_snapshot(&mut self.players[j], &self.chests);
         }
     }
 
-    fn transfer_chest_stack(&mut self, i: usize, pos: BlockPos, slot: usize) -> bool {
+    fn transfer_chest_stack(
+        &mut self,
+        i: usize,
+        pos: BlockPos,
+        pair: Option<[BlockPos; 2]>,
+        slot: usize,
+    ) -> bool {
         use super::chest_storage::CHEST_SLOTS;
         const MAX_REGION_CHESTS: usize = 64;
-        if slot >= super::chest_view::VIEW_SLOTS || self.players[i].inventory.cursor().is_some() {
+        let chest_slots = if pair.is_some() {
+            CHEST_SLOTS * 2
+        } else {
+            CHEST_SLOTS
+        };
+        if slot >= chest_slots + 36 || self.players[i].inventory.cursor().is_some() {
             return false;
         }
-        if slot < CHEST_SLOTS {
-            let Some(mut plan) = self.chests.get(&pos).cloned() else {
+        if slot < chest_slots {
+            let at = pair.map_or(pos, |halves| halves[slot / CHEST_SLOTS]);
+            let index = slot % CHEST_SLOTS;
+            let Some(mut plan) = self.chests.get(&at).cloned() else {
                 return false;
             };
-            let Some(stack) = plan.get(slot) else { return false };
+            let Some(stack) = plan.get(index) else {
+                return false;
+            };
             let remaining = self.players[i].inventory.insert_plain(stack);
             if remaining == Some(stack) {
                 return false;
             }
-            // The input was the exact unchanged valid slot; the same region owns both ends.
-            let removed = plan.replace_remainder(slot, stack, remaining);
+            let removed = plan.replace_remainder(index, stack, remaining);
             debug_assert!(removed);
-            self.commit_chest_storage(pos, plan);
+            self.commit_chest_storage(at, plan);
             return true;
         }
 
-        let inventory_slot = slot - CHEST_SLOTS + 9;
+        let inventory_slot = slot - chest_slots + 9;
         let Some(stack) = self.players[i].inventory.plain_chest_source(inventory_slot) else {
             return false;
         };
-        if !self.chests.contains_key(&pos) && self.chests.len() >= MAX_REGION_CHESTS {
-            return false;
+        let sides = pair.map_or([Some(pos), None], |p| p.map(Some));
+        let mut remaining = Some(stack);
+        let mut plans = Vec::new();
+        let mut new_records = 0;
+        for side in sides.into_iter().flatten() {
+            let Some(to_store) = remaining else { break };
+            let old = self.chests.get(&side);
+            let mut plan = old.cloned().unwrap_or_default();
+            remaining = plan.insert_plain(to_store);
+            if remaining != Some(to_store) {
+                new_records += usize::from(old.is_none());
+                plans.push((side, plan));
+            }
         }
-        let mut plan = self.chests.get(&pos).cloned().unwrap_or_default();
-        if plan.insert_plain(stack).is_some() {
-            return false; // The source is not touched until the whole stack fits.
-        }
-        if !self.players[i]
-            .inventory
-            .take_plain_chest_source(inventory_slot, stack)
+        if remaining.is_some()
+            || (new_records > 0 && self.chests.len().saturating_add(new_records) > MAX_REGION_CHESTS)
+            || !self.players[i]
+                .inventory
+                .take_plain_chest_source(inventory_slot, stack)
         {
             return false;
         }
-        self.commit_chest_storage(pos, plan);
+        for (side, plan) in plans {
+            self.commit_chest_storage(side, plan);
+        }
         true
     }
 
@@ -1931,9 +2089,8 @@ impl Region {
                     .send(&morecore_protocol::packets::play::BlockChangedAck { sequence });
             }
             if let Some(changes) = p.inventory.take_changes() {
-                if let Some(view) = &p.open_chest {
-                    let stored = self.chests.get(&view.pos);
-                    Self::send_chest_snapshot(p, stored);
+                if p.open_chest.is_some() {
+                    Self::send_chest_snapshot(p, &self.chests);
                     continue;
                 }
                 for (slot, item) in changes.slots {

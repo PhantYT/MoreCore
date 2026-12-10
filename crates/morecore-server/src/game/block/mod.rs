@@ -6,6 +6,7 @@
 //! corners, double chests, redstone), the exact survival rules of every block (they need collision
 //! shapes), block interactions (doors opening, containers), sounds.
 
+pub(super) mod chest_pair;
 pub(super) mod door_use;
 pub(super) mod end_frame;
 pub(super) mod fence_connections;

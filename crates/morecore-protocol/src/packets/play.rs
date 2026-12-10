@@ -1243,15 +1243,44 @@ impl Clientbound for OpenChestScreen {
     }
 
     fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
-        if !(1..=127).contains(&self.window_id) {
-            return Err(EncodeError::Unrepresentable("chest window id", v.name()));
-        }
-        let menu = morecore_data::registry::id(v, "menu", "generic_9x3")
-            .ok_or(EncodeError::Unrepresentable("generic_9x3 menu", v.name()))?;
-        out.write_varint(i32::from(self.window_id));
-        out.write_varint(menu);
-        write_text(out, &self.title, v)
+        write_chest_screen(out, v, self.window_id, &self.title, "generic_9x3")
     }
+}
+
+/// Open a standard 54-slot double-chest screen in a server-managed window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenDoubleChestScreen {
+    pub window_id: u8,
+    pub title: Text,
+}
+
+impl Clientbound for OpenDoubleChestScreen {
+    const NAME: &'static str = "open_window";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::OpenWindow.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        write_chest_screen(out, v, self.window_id, &self.title, "generic_9x6")
+    }
+}
+
+fn write_chest_screen(
+    out: &mut Vec<u8>,
+    v: ProtocolVersion,
+    window_id: u8,
+    title: &Text,
+    menu: &'static str,
+) -> Result<(), EncodeError> {
+    if !(1..=127).contains(&window_id) {
+        return Err(EncodeError::Unrepresentable("chest window id", v.name()));
+    }
+    let menu =
+        morecore_data::registry::id(v, "menu", menu).ok_or(EncodeError::Unrepresentable(menu, v.name()))?;
+    out.write_varint(i32::from(window_id));
+    out.write_varint(menu);
+    write_text(out, title, v)
 }
 
 /// Server-authoritative container close (the ID is an unsigned byte on legacy clients).

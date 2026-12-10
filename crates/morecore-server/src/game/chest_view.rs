@@ -15,6 +15,7 @@ const STATE_ID_MASK: i32 = 0x7fff;
 pub(super) struct ChestView {
     pub window_id: u8,
     pub pos: BlockPos,
+    pub pair: Option<[BlockPos; 2]>,
     pub state_id: i32,
     pub rejected_legacy_action: Option<i16>,
 }
@@ -25,6 +26,7 @@ impl ChestView {
         (1..=MAX_WINDOW_ID).contains(&window_id).then_some(Self {
             window_id,
             pos,
+            pair: None,
             state_id: 1,
             rejected_legacy_action: None,
         })
