@@ -262,18 +262,19 @@ impl<T: RegionData> Regionizer<T> {
             }
             if !self.single {
                 let mut near: Vec<RegionId> = Vec::new();
-                let mut has_neighbor = false;
+                let mut has_local_neighbor = false;
                 for n in s.near(MERGE_RADIUS) {
                     if let Some(&o) = self.owner.get(&n) {
-                        has_neighbor = true;
+                        has_local_neighbor |= o == id;
                         if o != id && !near.contains(&o) {
                             near.push(o);
                         }
                     }
                 }
                 // A long teleport can append a disconnected component even when every
-                // old section still has a loaded chunk and no reference went to zero.
-                if !has_neighbor {
+                // old section is live. A foreign neighbor alone still leaves the requesting
+                // region's old section group disconnected from the merged destination.
+                if !has_local_neighbor {
                     self.slot_mut(id).sections_mut().check_connectivity = true;
                 }
                 for o in near {
@@ -616,6 +617,23 @@ mod tests {
         assert_eq!(changed.len(), 2);
         assert_ne!(region_of(&r, 1), region_of(&r, 2));
         r.check();
+    }
+
+    #[test]
+    fn distant_claim_into_another_region_does_not_glue_two_live_groups() {
+        let mut r = Regionizer::<Things>::new(false);
+        add(&mut r, 1, s(0, 0));
+        add(&mut r, 2, s(10, 0));
+        r.resolve(1);
+        let source = region_of(&r, 1);
+        let old_region = r.get_mut(source).unwrap();
+        old_region.sections.add_ref(s(10, 0));
+        old_region.items.push((3, s(10, 0)));
+        r.resolve(2);
+        r.check();
+        assert_eq!(r.len(), 2);
+        assert_ne!(region_of(&r, 1), region_of(&r, 3));
+        assert_eq!(region_of(&r, 2), region_of(&r, 3));
     }
 
     #[test]
