@@ -223,7 +223,8 @@ impl Region {
                     p.inventory.swap_hands();
                 }
             }
-            PlayerActionKind::ReleaseUseItem | PlayerActionKind::Other(_) => {}
+            PlayerActionKind::ReleaseUseItem => self.players[i].eating.cancel(),
+            PlayerActionKind::Other(_) => {}
         }
     }
 
@@ -916,6 +917,62 @@ impl Region {
         p.inventory.pick_slot(window);
         let selected = p.inventory.selected();
         p.conn.send(&SetHeldItem { slot: selected });
+    }
+
+    pub(super) fn start_food(&mut self, i: usize, tick: u64) {
+        let p = &mut self.players[i];
+        if p.removed
+            || p.awaiting_teleport.is_some()
+            || p.dimension_switch_pending
+            || !matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
+            || p.inventory.cursor().is_some()
+            || !p.vitals.can_eat()
+        {
+            return;
+        }
+        if let Some(plan) = p.inventory.plan_plain_drop(false) {
+            if p.eating.start(plan, tick) {
+                p.cancel_mining();
+            }
+        }
+    }
+
+    pub(super) fn tick_food(&mut self, tick: u64) {
+        use morecore_protocol::packets::play::EntityEvent;
+        for p in &mut self.players {
+            if p.removed
+                || p.awaiting_teleport.is_some()
+                || p.dimension_switch_pending
+                || !matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
+            {
+                p.eating.cancel();
+                p.regen.reset();
+                continue;
+            }
+            let candidate = (p.eating.is_active() && p.inventory.cursor().is_none() && p.vitals.can_eat())
+                .then(|| p.inventory.plan_plain_drop(false))
+                .flatten();
+            let mut changed = false;
+            if let Some((plan, food)) = p.eating.observe(candidate, tick) {
+                // Compute stats first; neither hunger nor item count changes if the
+                // authoritative inventory token is invalid at commit.
+                let mut after = p.vitals;
+                if after.feed(i32::from(food.nutrition), food.saturation)
+                    && p.inventory.commit_plain_drop(plan)
+                {
+                    p.vitals = after;
+                    p.conn.send(&EntityEvent {
+                        entity_id: p.entity_id,
+                        event: 9,
+                    });
+                    changed = true;
+                }
+            }
+            changed |= p.regen.tick(tick, &mut p.vitals);
+            if changed {
+                p.send_vitals();
+            }
+        }
     }
 
     pub(super) fn handle_plain_inventory_click(

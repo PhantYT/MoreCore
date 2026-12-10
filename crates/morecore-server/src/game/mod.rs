@@ -7,6 +7,7 @@ pub mod broadcast;
 pub mod commands;
 mod end_gateway;
 mod fall;
+mod food;
 mod ground_item;
 mod interact;
 pub mod inventory;
@@ -725,10 +726,12 @@ impl Game {
             return Err("Experimental ground items are disabled.".to_owned());
         }
         let allowed = commands::TEST_ITEM_NAMES.contains(&name)
-            || (name == "oak_log" && self.config.experimental_plain_crafting);
+            || (name == "oak_log" && self.config.experimental_plain_crafting)
+            || (commands::FOOD_FIXTURE_NAMES.contains(&name) && self.config.experimental_food);
         if !allowed || !(1..=64).contains(&count) {
             return Err(
-                "Only stone-family fixtures, or oak logs with crafting enabled, are supported.".to_owned(),
+                "Fixture item unavailable; enable its specific experiment or choose a stone-family block."
+                    .to_owned(),
             );
         }
         let item = morecore_data::item_by_name(name).ok_or("Unknown fixture item")?;
@@ -1782,6 +1785,8 @@ impl Game {
             mining_face: None,
             vitals: Default::default(),
             fall: Default::default(),
+            eating: Default::default(),
+            regen: Default::default(),
             last_sprint_cost: None,
             next_teleport_id: 0,
             view: ChunkView::new(morecore_types::ChunkPos::from_block_coords(pos[0], pos[2]), 2),
@@ -2147,6 +2152,8 @@ impl Game {
             p.rejected_inventory_action = None;
         }
         p.fall.reset();
+        p.eating.cancel();
+        p.regen.reset();
         join::send_dimension_change(&target.info, &mut p);
         if self.config.experimental_vitals {
             p.send_vitals();

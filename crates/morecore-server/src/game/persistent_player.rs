@@ -232,6 +232,8 @@ mod tests {
             mining_face: None,
             vitals: Default::default(),
             fall: Default::default(),
+            eating: Default::default(),
+            regen: Default::default(),
             last_sprint_cost: None,
             view: ChunkView::new(center, 2),
             viewers: Default::default(),

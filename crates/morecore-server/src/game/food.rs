@@ -1,0 +1,186 @@
+//! A small subset of ordinary foods verified against vanilla 1.21.11 item reports.
+//! Inventory provenance, allowed game modes and hunger are checked by the caller;
+//! this timer never mutates inventory or hunger.
+
+use morecore_data::ITEMS;
+use morecore_protocol::packets::play::ItemStack;
+
+use super::inventory::PlainDropPlan;
+
+const EAT_TICKS: u64 = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Food {
+    pub nutrition: u8,
+    /// Absolute saturation added, not the pre-1.21 modifier.
+    pub saturation: f32,
+}
+
+pub(super) fn food(stack: ItemStack) -> Option<Food> {
+    let item = ITEMS.get(usize::from(stack.item))?;
+    if stack.damage != 0 || !(1..=i32::from(item.max_stack)).contains(&stack.count) {
+        return None;
+    }
+    let (nutrition, saturation) = match item.name {
+        "apple" => (4, 2.4),
+        "bread" => (5, 6.0),
+        "carrot" => (3, 3.600_000_1),
+        "cooked_beef" => (8, 12.8),
+        _ => return None,
+    };
+    Some(Food {
+        nutrition,
+        saturation,
+    })
+}
+
+struct Attempt {
+    plan: PlainDropPlan,
+    food: Food,
+    started: u64,
+    observed: u64,
+}
+
+#[derive(Default)]
+pub(super) struct EatState {
+    attempt: Option<Attempt>,
+}
+
+impl EatState {
+    pub(super) fn is_active(&self) -> bool {
+        self.attempt.is_some()
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.attempt = None;
+    }
+
+    /// The plan must remove precisely one item from an attested held stack. Repeated
+    /// start packets for the same held token do not extend the consumption time.
+    pub(super) fn start(&mut self, plan: PlainDropPlan, tick: u64) -> bool {
+        let stack = plan.stack();
+        let Some(food) = food(stack).filter(|_| stack.count == 1) else {
+            self.cancel();
+            return false;
+        };
+        if let Some(attempt) = &mut self.attempt {
+            if tick < attempt.observed {
+                self.cancel();
+                return false;
+            }
+            if attempt.plan == plan {
+                attempt.observed = tick;
+                return true;
+            }
+        }
+        self.attempt = Some(Attempt {
+            plan,
+            food,
+            started: tick,
+            observed: tick,
+        });
+        true
+    }
+
+    /// Sample the authoritative current plan (or None if use became invalid). Emits a
+    /// due attempt only once. The caller must commit the same token before applying food.
+    pub(super) fn observe(
+        &mut self,
+        current: Option<PlainDropPlan>,
+        tick: u64,
+    ) -> Option<(PlainDropPlan, Food)> {
+        let mut attempt = self.attempt.take()?;
+        if current != Some(attempt.plan) || tick < attempt.observed {
+            return None;
+        }
+        if tick - attempt.started >= EAT_TICKS {
+            return Some((attempt.plan, attempt.food));
+        }
+        attempt.observed = tick;
+        self.attempt = Some(attempt);
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::inventory::Inventory;
+    use morecore_data::item_by_name;
+
+    fn stack(name: &str, count: i32) -> ItemStack {
+        ItemStack::new(item_by_name(name).unwrap(), count)
+    }
+
+    fn apple_inventory() -> Inventory {
+        let mut inventory = Inventory::default();
+        assert_eq!(inventory.insert_plain(stack("apple", 3)), None);
+        inventory
+    }
+
+    #[test]
+    fn supported_vanilla_values_only() {
+        for (name, nutrition, saturation) in [
+            ("apple", 4, 2.4),
+            ("bread", 5, 6.0),
+            ("carrot", 3, 3.600_000_1),
+            ("cooked_beef", 8, 12.8),
+        ] {
+            assert_eq!(
+                food(stack(name, 64)),
+                Some(Food {
+                    nutrition,
+                    saturation
+                })
+            );
+        }
+        for item in [
+            stack("golden_apple", 1),
+            stack("beef", 1),
+            stack("apple", 65),
+            stack("apple", 0),
+            stack("apple", 1).with_damage(1),
+            ItemStack::new(u16::MAX, 1),
+        ] {
+            assert_eq!(food(item), None);
+        }
+    }
+
+    #[test]
+    fn exactly_32_ticks_consumed_only_once_and_duplicate_start_does_not_restart() {
+        let mut inventory = apple_inventory();
+        let token = inventory.plan_plain_drop(false).unwrap();
+        let mut eat = EatState::default();
+        assert!(!eat.is_active());
+        assert!(eat.start(token, 100));
+        assert!(eat.is_active());
+        assert_eq!(eat.observe(Some(token), 101), None);
+        assert!(eat.start(token, 124));
+        assert_eq!(eat.observe(Some(token), 131), None);
+        assert_eq!(inventory.main_hand(), Some(stack("apple", 3)));
+        let (due, _) = eat.observe(Some(token), 132).unwrap();
+        assert_eq!(due, token);
+        assert!(!eat.is_active());
+        assert_eq!(eat.observe(Some(token), 133), None);
+        assert!(inventory.commit_plain_drop(due));
+        assert_eq!(inventory.main_hand(), Some(stack("apple", 2)));
+    }
+
+    #[test]
+    fn different_generation_release_missing_current_and_backwards_time_cancel() {
+        let inventory = apple_inventory();
+        let token = inventory.plan_plain_drop(false).unwrap();
+        let other = inventory.clone().plan_plain_drop(false).unwrap();
+        let mut eat = EatState::default();
+        assert!(!eat.start(inventory.plan_plain_drop(true).unwrap(), 10));
+        for (candidate, at) in [(Some(other), 42), (None, 42), (Some(token), 9)] {
+            assert!(eat.start(token, 10));
+            assert_eq!(eat.observe(candidate, at), None);
+            assert_eq!(eat.observe(Some(token), 42), None);
+        }
+        assert!(eat.start(token, u64::MAX - 10));
+        assert_eq!(eat.observe(Some(token), u64::MAX), None);
+        eat.cancel();
+        assert_eq!(eat.observe(Some(token), u64::MAX), None);
+    }
+}

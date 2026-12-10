@@ -267,6 +267,7 @@ pub fn tree_for(level: u8) -> CommandTree {
     t
 }
 
+pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &["apple", "bread", "carrot", "cooked_beef"];
 pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite", "diorite", "andesite"];
 const TEST_PICKAXES: &[&str] = &[
     "wooden_pickaxe",
@@ -364,8 +365,9 @@ fn parse_test_item<'a>(args: &[&'a str]) -> Option<(&'a str, i32)> {
         _ => return None,
     };
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
-    ((TEST_ITEM_NAMES.contains(&name) || name == "oak_log") && (1..=64).contains(&count))
-        .then_some((name, count))
+    ((TEST_ITEM_NAMES.contains(&name) || name == "oak_log" || FOOD_FIXTURE_NAMES.contains(&name))
+        && (1..=64).contains(&count))
+    .then_some((name, count))
 }
 
 fn parse_dimension<'a>(args: &[&'a str]) -> Option<(Dimension, Option<&'a str>)> {
@@ -927,6 +929,8 @@ fn set_game_mode(g: &mut Game, t: PlayerId, mode: GameMode) {
     }
     p.cancel_mining();
     p.fall.reset();
+    p.eating.cancel();
+    p.regen.reset();
     p.game_mode = mode;
     p.conn.send(&GameEvent {
         event: game_event::CHANGE_GAME_MODE,

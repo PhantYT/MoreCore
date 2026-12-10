@@ -65,6 +65,8 @@ pub struct Player {
     pub(super) mining_face: Option<Direction>,
     pub(super) vitals: super::vitals::Vitals,
     pub(super) fall: super::fall::FallTracker,
+    pub(super) eating: super::food::EatState,
+    pub(super) regen: super::vitals::NaturalRegen,
     pub(super) last_sprint_cost: Option<u64>,
 
     pub view: ChunkView,

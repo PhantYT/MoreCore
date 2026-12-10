@@ -288,6 +288,9 @@ impl Region {
     pub fn tick(&mut self, ctx: &Shared<'_>) {
         let started = Instant::now();
         self.process_inboxes(ctx);
+        if ctx.config.experimental_food {
+            self.tick_food(ctx.tick);
+        }
         if ctx.config.experimental_survival_mining {
             self.validate_survival_mining(ctx);
         }
@@ -540,8 +543,10 @@ impl Region {
                 inside_block: _,
                 sequence,
             } => self.handle_use_item_on(ctx, i, hand, (pos, face, cursor), sequence),
-            PlayPacket::UseItem { hand: _, sequence } => {
-                // Using items in the air (food, bows…) comes with M3; the prediction is settled.
+            PlayPacket::UseItem { hand, sequence } => {
+                if ctx.config.experimental_food && hand == morecore_protocol::packets::play::Hand::Main {
+                    self.start_food(i, ctx.tick);
+                }
                 self.ack_block_changes(i, sequence);
             }
             PlayPacket::SetCreativeSlot { slot, item } => {
@@ -710,6 +715,8 @@ impl Region {
         p.awaiting_teleport = Some((id, ctx.tick));
         p.cancel_mining();
         p.fall.reset();
+        p.eating.cancel();
+        p.regen.reset();
         p.pos = pos;
         p.yaw = yaw;
         p.pitch = pitch;
