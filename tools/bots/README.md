@@ -317,3 +317,9 @@ MC_BENCH_TOPOLOGY=spread MC_BENCH_THREAD_MODE=single node load.mjs
 54 ячейки и переносят предметы. После ломания пустой половины старое
 окно закрывается, оставшийся сундук снова одиночный. Бинарник задаётся
 через `MC_PLAIN_DOUBLE_CHEST_BINARY`.
+
+`node retained-chest-view.mjs` проверяет игровой просмотр настоящего
+сохранения Java 1.21.11 на трёх протоколах. Исходный мир создаётся по
+командам из `crates/morecore-world/examples/read_plain_chest.rs`. Задайте
+`MC_RETAINED_CHEST_WORLD` (папка мира) и `MC_RETAINED_CHEST_BINARY`
+(бинарник MoreCore). Скрипт работает с локальными копиями.

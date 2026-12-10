@@ -12,7 +12,9 @@ use std::{
 };
 
 use morecore_data::{BIOMES, BlockState, biome_by_name, block::block_by_name};
-use morecore_nbt::{Compound, List, NbtError, ReadLimits, Tag, read_named, write_named};
+#[cfg(test)]
+use morecore_nbt::read_named;
+use morecore_nbt::{Compound, List, NbtError, ReadLimits, Tag, read_named_with_duplicates, write_named};
 use morecore_types::{BlockPos, ChunkPos, Dimension};
 
 use super::{Chunk, HeightmapKind};
@@ -547,6 +549,7 @@ pub struct ChunkNbt {
     chunk: Arc<Chunk>,
     original: Arc<Compound>,
     gateway_exits: Option<Arc<GatewayExits>>,
+    retained_duplicate_keys: bool,
     terrain_edit_blocker: Option<&'static str>,
     retained_block_ticks: RetainedTicks,
     retained_fluid_ticks: RetainedTicks,
@@ -560,6 +563,7 @@ impl ChunkNbt {
             chunk: Arc::new(chunk),
             original: Arc::new(Compound::new()),
             gateway_exits: None,
+            retained_duplicate_keys: false,
             terrain_edit_blocker: None,
             retained_block_ticks: RetainedTicks::Empty,
             retained_fluid_ticks: RetainedTicks::Empty,
@@ -649,7 +653,7 @@ impl ChunkNbt {
                 && p.z.unsigned_abs() < BORDER
                 && chunk.section_at(p.y).is_some()
         };
-        if !in_chunk(pos) {
+        if self.retained_duplicate_keys || !in_chunk(pos) {
             return None;
         }
         let state = chunk.block(pos.x, pos.y, pos.z);
@@ -740,7 +744,7 @@ impl ChunkNbt {
             return Err(ChunkNbtError::Invalid("payload size or default biome"));
         }
         let mut bytes = bytes;
-        let (name, original) = read_named(
+        let (name, original, retained_duplicate_keys) = read_named_with_duplicates(
             &mut bytes,
             ReadLimits {
                 max_depth: 64,
@@ -796,6 +800,7 @@ impl ChunkNbt {
             chunk: Arc::new(chunk),
             original: Arc::new(original),
             gateway_exits,
+            retained_duplicate_keys,
             terrain_edit_blocker,
             retained_block_ticks,
             retained_fluid_ticks,
@@ -943,6 +948,39 @@ mod tests {
         for list in rejected {
             assert_eq!(fixture(list).retained_plain_chest(pos), None);
         }
+    }
+
+    #[test]
+    fn retained_chest_rejects_duplicate_raw_item_compound_keys() {
+        use morecore_protocol::packets::play::ItemStack;
+
+        let pos = BlockPos::new(-527, 60, 502);
+        let mut chunk = flat();
+        let chest = BlockState::parse("chest[facing=west,type=single]").unwrap();
+        chunk.set_block(pos.x, pos.y, pos.z, chest);
+        let mut slots = [None; 27];
+        slots[26] = Some(ItemStack::new(morecore_data::item_by_name("stone").unwrap(), 9));
+        let record = crate::chest_nbt::write_plain_chest(pos, &slots).unwrap();
+        let root = parsed(&ChunkNbt::from_chunk(chunk).encode().unwrap())
+            .with("block_entities", List::Compound(vec![record]));
+        let clean = serialized(&root);
+        assert_eq!(decode(&clean).unwrap().retained_plain_chest(pos), Some(slots));
+
+        // Insert an additional raw Int count immediately before the existing one.
+        // Compound::insert would instead replace, so construct the wire fixture here.
+        let original = b"\x03\x00\x05count\x00\x00\x00\x09";
+        let duplicate = b"\x03\x00\x05count\x00\x00\x00\x01";
+        let at = clean
+            .windows(original.len())
+            .position(|bytes| bytes == original)
+            .unwrap();
+        let mut malformed = clean;
+        malformed.splice(at..at, duplicate.iter().copied());
+        assert_eq!(parsed(&malformed), root);
+        let retained = decode(&malformed).unwrap();
+        assert_eq!(retained.chunk().block(pos.x, pos.y, pos.z), chest);
+        assert_eq!(retained.retained_plain_chest(pos), None);
+        assert!(!retained.permits_terrain_edit());
     }
 
     #[test]

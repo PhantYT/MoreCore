@@ -1,4 +1,4 @@
-//! Session-only view for one empty, read-only chest. The view owns no items.
+//! Per-player chest window state. Imported contents are a read-only snapshot.
 
 use morecore_protocol::packets::play::ItemStack;
 use morecore_types::BlockPos;
@@ -11,12 +11,15 @@ pub(super) const VIEW_SLOTS: usize = CHEST_SLOTS + (OFFHAND - MAIN_START);
 const MAX_WINDOW_ID: u8 = 127;
 const STATE_ID_MASK: i32 = 0x7fff;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) type ChestSnapshot = [Option<ItemStack>; CHEST_SLOTS];
+
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct ChestView {
     pub window_id: u8,
     pub pos: BlockPos,
     pub pair: Option<[BlockPos; 2]>,
     pub state_id: i32,
+    pub retained: Option<Box<ChestSnapshot>>,
     pub rejected_legacy_action: Option<i16>,
 }
 
@@ -28,6 +31,7 @@ impl ChestView {
             pos,
             pair: None,
             state_id: 1,
+            retained: None,
             rejected_legacy_action: None,
         })
     }

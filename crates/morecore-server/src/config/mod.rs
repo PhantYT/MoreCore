@@ -82,6 +82,7 @@ pub struct ServerConfig {
     pub experimental_ground_items: bool,
     pub experimental_block_use: bool,
     pub experimental_chests: bool,
+    pub experimental_retained_chest_view: bool,
     pub experimental_double_chests: bool,
     pub experimental_chest_transfer: bool,
     pub experimental_pressure_plates: bool,
@@ -311,6 +312,8 @@ impl ServerConfig {
             experimental_survival_mining: core.world.experimental_survival_mining,
             experimental_ground_items: core.world.experimental_ground_items,
             experimental_block_use: core.world.experimental_block_use && !core.world.persistent,
+            experimental_retained_chest_view: core.world.experimental_retained_chest_view
+                && core.world.persistent,
             experimental_chests: core.world.experimental_chests
                 && core.world.experimental_block_use
                 && !core.world.persistent,
@@ -712,6 +715,27 @@ mod tests {
             core.world.persistent = flags & 8 != 0;
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
             assert_eq!(config.experimental_chest_transfer, flags == 7);
+        }
+    }
+
+    #[test]
+    fn retained_chest_view_is_opt_in_for_persistent_worlds_and_never_grants_transfer() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..32 {
+            core.world.experimental_retained_chest_view = flags & 1 != 0;
+            core.world.persistent = flags & 2 != 0;
+            core.world.experimental_chests = flags & 4 != 0;
+            core.world.experimental_block_use = flags & 8 != 0;
+            core.world.experimental_chest_transfer = flags & 16 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_retained_chest_view, flags & 3 == 3);
+            if config.experimental_retained_chest_view {
+                assert!(!config.experimental_chest_transfer);
+                assert!(!config.experimental_chests);
+                assert!(!config.experimental_double_chests);
+            }
         }
     }
 

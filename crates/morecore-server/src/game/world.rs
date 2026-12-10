@@ -449,6 +449,11 @@ impl Chunks {
         Some(h.stored.chunk().block(pos.x & 15, pos.y, pos.z & 15))
     }
 
+    /// Read a validated single chest from an already loaded Anvil chunk.
+    pub(super) fn retained_plain_chest(&self, pos: BlockPos) -> Option<super::chest_view::ChestSnapshot> {
+        self.map.get(&pos.chunk())?.stored.retained_plain_chest(pos)
+    }
+
     /// Read an exact retained End gateway link, using only the already-loaded source chunk.
     pub(super) fn end_gateway_exit(&self, pos: BlockPos) -> Option<BlockPos> {
         self.map.get(&pos.chunk())?.stored.end_gateway_exit(pos)

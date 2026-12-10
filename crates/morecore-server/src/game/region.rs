@@ -470,7 +470,7 @@ impl Region {
             self.release_due_buttons(ctx);
         }
         self.process_inboxes(ctx);
-        if ctx.config.experimental_chests {
+        if ctx.config.experimental_chests || ctx.config.experimental_retained_chest_view {
             self.validate_chest_views();
         }
         if ctx.config.experimental_food {

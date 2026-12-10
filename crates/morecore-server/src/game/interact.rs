@@ -1232,12 +1232,29 @@ impl Region {
         {
             return false;
         }
+        let retained = if ctx.config.experimental_retained_chest_view {
+            let Some(contents) = self.chunks.retained_plain_chest(pos) else {
+                return false;
+            };
+            // Do not display stand-ins as though they were actual contents to older clients.
+            if contents
+                .iter()
+                .flatten()
+                .any(|stack| morecore_data::remap::item_substituted(p.version, stack.item))
+            {
+                return false;
+            }
+            Some(Box::new(contents))
+        } else {
+            None
+        };
         let p = &mut self.players[i];
         let window_id = next_window_id(p.last_chest_window);
         let Some(mut view) = ChestView::new(window_id, pos) else {
             return false;
         };
         view.pair = pair;
+        view.retained = retained;
         p.close_chest(true);
         p.last_chest_window = window_id;
         p.open_chest = Some(view);
@@ -1289,7 +1306,9 @@ impl Region {
             }
             CHEST_SLOTS * 2
         } else {
-            if let Some(storage) = stores.get(&view.pos) {
+            if let Some(retained) = &view.retained {
+                slots[..CHEST_SLOTS].copy_from_slice(retained.as_ref());
+            } else if let Some(storage) = stores.get(&view.pos) {
                 slots[..CHEST_SLOTS].copy_from_slice(storage.slots());
             }
             CHEST_SLOTS
@@ -1329,8 +1348,10 @@ impl Region {
             return;
         }
         let pending = view.rejected_legacy_action.is_some();
+        let editable = view.retained.is_none();
         let unsent = self.players[i].inventory.take_changes().is_some();
         let accepted = ctx.config.experimental_chest_transfer
+            && editable
             && !pending
             && !unsent
             && click.state_id.is_none_or(|id| id == state_id)
@@ -1541,16 +1562,18 @@ impl Region {
             return;
         }
         let (_, max_y) = self.build_limits(ctx, p);
-        let may_toggle = ctx.config.experimental_block_use
-            && p.game_mode != GameMode::Spectator
+        let may_use_block = p.game_mode != GameMode::Spectator
             && p.awaiting_teleport.is_none()
             && !p.dimension_switch_pending
             && p.inventory.cursor().is_none()
             && (!p.sneaking || (p.inventory.main_hand().is_none() && p.inventory.off_hand().is_none()));
-        if may_toggle && ctx.config.experimental_chests && self.try_open_chest(ctx, i, pos) {
+        if may_use_block
+            && (ctx.config.experimental_chests || ctx.config.experimental_retained_chest_view)
+            && self.try_open_chest(ctx, i, pos)
+        {
             return;
         }
-        if may_toggle && self.try_toggle_block(ctx, i, pos) {
+        if may_use_block && ctx.config.experimental_block_use && self.try_toggle_block(ctx, i, pos) {
             let p = &mut self.players[i];
             let slot = p.inventory.hand_slot(hand);
             if p.game_mode == GameMode::Survival && p.inventory.get(slot).is_some() {

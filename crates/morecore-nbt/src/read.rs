@@ -32,6 +32,7 @@ struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
     used: usize,
+    had_duplicate_keys: bool,
     limits: ReadLimits,
 }
 
@@ -166,7 +167,7 @@ impl<'a> Reader<'a> {
             let key = self.string()?;
             self.charge(32)?;
             let value = self.payload(ty, depth + 1)?;
-            c.insert(key, value);
+            self.had_duplicate_keys |= c.insert(key, value).is_some();
         }
     }
 
@@ -233,10 +234,23 @@ impl<'a> Reader<'a> {
 
 /// Reads file-form NBT (root compound with a name). Advances `input` past the value.
 pub fn read_named(input: &mut &[u8], limits: ReadLimits) -> Result<(String, Compound), NbtError> {
+    let (name, root, _) = read_named_with_duplicates(input, limits)?;
+    Ok((name, root))
+}
+
+/// Reads file-form NBT and reports whether any compound repeated a key, including
+/// nested compounds and list entries. Last-wins values, read limits and input
+/// advancement are identical to [`read_named`]. Callers that may rewrite retained
+/// records can refuse a rewrite before losing the original duplicate values.
+pub fn read_named_with_duplicates(
+    input: &mut &[u8],
+    limits: ReadLimits,
+) -> Result<(String, Compound, bool), NbtError> {
     let mut r = Reader {
         data: input,
         pos: 0,
         used: 0,
+        had_duplicate_keys: false,
         limits,
     };
     let ty = r.u8()?;
@@ -246,7 +260,7 @@ pub fn read_named(input: &mut &[u8], limits: ReadLimits) -> Result<(String, Comp
     let name = r.string()?;
     let root = r.compound(0)?;
     *input = &input[r.pos..];
-    Ok((name, root))
+    Ok((name, root, r.had_duplicate_keys))
 }
 
 /// Reads network NBT. Returns `None` for an absent value (a single end tag).
@@ -260,6 +274,7 @@ pub fn read_network(
         data: input,
         pos: 0,
         used: 0,
+        had_duplicate_keys: false,
         limits,
     };
     let ty = r.u8()?;
@@ -284,6 +299,7 @@ pub fn read_network_tag(input: &mut &[u8], limits: ReadLimits) -> Result<Option<
         data: input,
         pos: 0,
         used: 0,
+        had_duplicate_keys: false,
         limits,
     };
     let ty = r.tag_type()?;
@@ -335,6 +351,91 @@ mod tests {
         assert_eq!(name, "root");
         assert_eq!(value, sample());
         assert!(input.is_empty());
+    }
+
+    #[test]
+    fn named_duplicate_report_preserves_last_wins_and_advancement() {
+        let wire = [
+            10, 0, 1, b'n', // Named root.
+            1, 0, 1, b'a', 3, // First a.
+            1, 0, 1, b'a', 7, // Last a.
+            0, 0xde, 0xad, // End and unrelated trailing bytes.
+        ];
+        let mut input = wire.as_slice();
+        let (name, root, duplicate) = read_named_with_duplicates(&mut input, ReadLimits::default()).unwrap();
+        assert_eq!(name, "n");
+        assert_eq!(root.get("a"), Some(&Tag::Byte(7)));
+        assert!(duplicate);
+        assert_eq!(input, &[0xde, 0xad]);
+        let mut compat = wire.as_slice();
+        assert_eq!(
+            read_named(&mut compat, ReadLimits::default()),
+            Ok((name, root.clone()))
+        );
+        assert_eq!(compat, input);
+        let mut legacy_network = wire.as_slice();
+        assert_eq!(
+            read_network(&mut legacy_network, false, ReadLimits::default()),
+            Ok(Some(root))
+        );
+        assert_eq!(legacy_network, input);
+    }
+
+    #[test]
+    fn duplicate_report_descends_nested_compounds_in_lists_only_per_compound() {
+        let wire = [
+            10, 0, 0, // Named root.
+            9, 0, 1, b'l', 10, 0, 0, 0, 2, // List of two Compounds.
+            10, 0, 1, b'n', // Nested child in first list entry.
+            1, 0, 1, b'a', 5, 1, 0, 1, b'a', 6, 0, 0, // End nested child and first entry.
+            1, 0, 1, b'a', 9, 0, // Second entry.
+            0, // End root.
+        ];
+        let (_, root, duplicate) =
+            read_named_with_duplicates(&mut wire.as_slice(), ReadLimits::default()).unwrap();
+        assert!(duplicate);
+        let Some(Tag::List(List::Compound(entries))) = root.get("l") else {
+            panic!("missing list")
+        };
+        assert_eq!(
+            entries[0].get_compound("n").unwrap().get("a"),
+            Some(&Tag::Byte(6))
+        );
+        assert_eq!(entries[1].get("a"), Some(&Tag::Byte(9)));
+
+        let mut bytes = Vec::new();
+        let root = Compound::new().with(
+            "l",
+            List::Compound(vec![
+                Compound::new().with("a", 1i8),
+                Compound::new().with("a", 2i8),
+            ]),
+        );
+        write_named(&mut bytes, "test", &root).unwrap();
+        let mut ordinary = bytes.as_slice();
+        assert_eq!(
+            read_named_with_duplicates(&mut ordinary, ReadLimits::default()),
+            Ok(("test".to_owned(), root, false))
+        );
+        assert!(ordinary.is_empty());
+    }
+
+    #[test]
+    fn duplicate_reporting_uses_the_same_limits_and_leaves_failed_input_untouched() {
+        let bytes = [10, 0, 0, 1, 0, 1, b'a', 1, 1, 0, 1, b'a', 2, 0];
+        let limits = ReadLimits {
+            max_depth: 512,
+            max_bytes: 125,
+        };
+        let mut ordinary = bytes.as_slice();
+        let mut checked = bytes.as_slice();
+        assert_eq!(read_named(&mut ordinary, limits), Err(NbtError::TooLarge(125)));
+        assert_eq!(
+            read_named_with_duplicates(&mut checked, limits),
+            Err(NbtError::TooLarge(125))
+        );
+        assert_eq!(ordinary, bytes);
+        assert_eq!(checked, bytes);
     }
 
     #[test]

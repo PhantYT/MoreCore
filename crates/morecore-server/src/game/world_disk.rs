@@ -81,6 +81,10 @@ impl StoredChunk {
         self.document.chunk()
     }
 
+    pub(super) fn retained_plain_chest(&self, pos: BlockPos) -> Option<super::chest_view::ChestSnapshot> {
+        self.document.retained_plain_chest(pos)
+    }
+
     pub(super) fn end_gateway_exit(&self, source: BlockPos) -> Option<BlockPos> {
         self.document.end_gateway_exit(source)
     }

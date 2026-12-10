@@ -12,7 +12,7 @@ mod write;
 #[cfg(feature = "json")]
 mod json;
 
-pub use read::{ReadLimits, read_named, read_network, read_network_tag};
+pub use read::{ReadLimits, read_named, read_named_with_duplicates, read_network, read_network_tag};
 pub use tag::{Compound, List, Tag, TagType};
 pub use write::{write_compound_payload, write_named, write_network, write_network_tag};
 
