@@ -595,6 +595,12 @@ impl Region {
         } else {
             Vec::new()
         };
+        if ctx.config.experimental_repeaters {
+            self.refresh_repeaters(ctx, changes);
+            for batch in wire_changes.chunks(32) {
+                self.refresh_repeaters(ctx, batch);
+            }
+        }
         if ctx.config.experimental_direct_redstone {
             self.refresh_direct_lamps(ctx, changes);
             for batch in wire_changes.chunks(32) {
@@ -609,6 +615,7 @@ impl Region {
         pos: BlockPos,
         state: BlockState,
         allow_wire: bool,
+        allow_repeaters: bool,
     ) -> Option<block::lamp_power::LampAction> {
         let neighbors = Direction::ALL.map(|face| {
             let neighbor = pos.relative(face);
@@ -616,13 +623,13 @@ impl Region {
                 .then(|| self.chunks.block(neighbor))
                 .flatten()
         });
-        if allow_wire
-            && state.block().name == "redstone_lamp"
+        if state.block().name == "redstone_lamp"
             && Direction::ALL.into_iter().zip(neighbors).any(|(face, neighbor)| {
                 face.is_horizontal()
-                    && neighbor
-                        .and_then(block::wire_state::wire_power)
-                        .is_some_and(|p| p > 0)
+                    && neighbor.is_some_and(|source| {
+                        (allow_wire && block::wire_state::wire_power(source).is_some_and(|p| p > 0))
+                            || (allow_repeaters && Self::repeater_emits(source, face.opposite()))
+                    })
             })
         {
             return state
@@ -658,7 +665,12 @@ impl Region {
             if state.block().name != "redstone_lamp" {
                 continue;
             }
-            match self.lamp_action_at(pos, state, ctx.config.experimental_flat_wire) {
+            match self.lamp_action_at(
+                pos,
+                state,
+                ctx.config.experimental_flat_wire,
+                ctx.config.experimental_repeaters,
+            ) {
                 Some(LampAction::Powered(on)) => {
                     // A returning source cancels the existing off timer even though
                     // the still-lit lamp need not be written again.
@@ -671,6 +683,76 @@ impl Region {
                     self.schedule_lamp_off(pos, state, off, ctx.tick);
                 }
                 _ => {}
+            }
+        }
+    }
+
+    fn repeater_emits(source: BlockState, toward: Direction) -> bool {
+        block::repeater_state::output_direction(source) == Some(toward)
+            && source.get("powered") == Some("true")
+    }
+
+    fn repeater_input(&self, pos: BlockPos, state: BlockState) -> Option<bool> {
+        let input = block::repeater_state::input_direction(state)?;
+        let behind = pos.relative(input);
+        if !self.may_use(behind.chunk()) {
+            return None;
+        }
+        let source = self.chunks.block(behind)?;
+        if !source.is_valid() {
+            return None;
+        }
+        Some(
+            block::wire_state::direct_source(source)
+                || block::wire_state::wire_power(source).is_some_and(|p| p > 0)
+                || Self::repeater_emits(source, input.opposite()),
+        )
+    }
+
+    pub(super) fn repeater_target_at(&self, pos: BlockPos, state: BlockState) -> Option<(BlockState, u64)> {
+        block::repeater_state::transition(state, self.repeater_input(pos, state)?)
+    }
+
+    fn refresh_repeaters(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
+        const SIDES: [Direction; 4] = [
+            Direction::North,
+            Direction::East,
+            Direction::South,
+            Direction::West,
+        ];
+        if changed.is_empty() || changed.len() > 32 {
+            return;
+        }
+        let mut candidates: Vec<_> = changed
+            .iter()
+            .flat_map(|&(pos, _)| std::iter::once(pos).chain(SIDES.into_iter().map(move |d| pos.relative(d))))
+            .collect();
+        candidates.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
+        candidates.dedup();
+        for pos in candidates {
+            if !self.may_use(pos.chunk()) {
+                continue;
+            }
+            let Some(state) = self.chunks.block(pos) else {
+                continue;
+            };
+            if state.block().name != "repeater" {
+                continue;
+            }
+            let Some(input) = self.repeater_input(pos, state) else {
+                continue;
+            };
+            let next = block::repeater_state::transition(state, input);
+            let existing = self.buttons.peek(pos);
+            if let Some((replacement, delay)) = next {
+                // A notification about the same desired transition must not extend it.
+                if existing.is_some_and(|e| e.expected == state && e.released == replacement) {
+                    continue;
+                }
+                self.cancel_button(pos);
+                self.schedule_repeater(pos, state, replacement, ctx.tick, delay);
+            } else if existing.is_some_and(|e| e.kind == super::button_queue::ReleaseKind::Repeater) {
+                self.cancel_button(pos);
             }
         }
     }
@@ -711,7 +793,9 @@ impl Region {
             {
                 continue;
             }
-            if let Some(edits) = self.solve_flat_wire(seed, &mut visited, &mut budget) {
+            if let Some(edits) =
+                self.solve_flat_wire(seed, &mut visited, &mut budget, ctx.config.experimental_repeaters)
+            {
                 if !edits.is_empty() && self.change_blocks_raw(ctx, &edits, None) {
                     all_changes.extend(edits);
                 }
@@ -725,9 +809,10 @@ impl Region {
         seed: BlockPos,
         visited: &mut rustc_hash::FxHashSet<BlockPos>,
         budget: &mut usize,
+        allow_repeaters: bool,
     ) -> Option<Vec<(BlockPos, BlockState)>> {
         use super::wire_signal::{MAX_NODES, WireNode, solve};
-        use block::wire_state::{direct_source, is_wire, shape_wire};
+        use block::wire_state::{direct_source, is_wire, shape_wire, shape_wire_with_repeaters};
         use rustc_hash::FxHashMap;
         const SIDES: [Direction; 4] = [
             Direction::North,
@@ -778,7 +863,10 @@ impl Region {
             }
             nodes.push(WireNode {
                 neighbours: edges,
-                direct: neighbors.into_iter().any(direct_source),
+                direct: SIDES.into_iter().zip(neighbors).any(|(side, source)| {
+                    direct_source(source)
+                        || (allow_repeaters && Self::repeater_emits(source, side.opposite()))
+                }),
             });
             adjacencies.push(neighbors);
             i += 1;
@@ -786,7 +874,11 @@ impl Region {
         let values = solve(&nodes)?;
         let mut edits = Vec::new();
         for (i, &pos) in positions.iter().enumerate() {
-            let state = shape_wire(old[i], adjacencies[i], values[i])?;
+            let state = if allow_repeaters {
+                shape_wire_with_repeaters(old[i], adjacencies[i], values[i], true)
+            } else {
+                shape_wire(old[i], adjacencies[i], values[i])
+            }?;
             if state != old[i] {
                 edits.push((pos, state));
             }
@@ -921,6 +1013,11 @@ impl Region {
         };
         if let Some(edits) = block::door_use::toggle_door(pos, state, |s| self.chunks.block(s)) {
             return edits.iter().all(|(pos, _)| allowed(*pos)) && self.change_blocks(ctx, &edits, None);
+        }
+        if ctx.config.experimental_repeaters {
+            if let Some(toggled) = block::repeater_state::cycle_delay(state) {
+                return self.change_blocks(ctx, &[(pos, toggled)], None);
+            }
         }
         if let Some(toggled) = block::toggle_use::toggle_single(state) {
             return self.change_blocks(ctx, &[(pos, toggled)], None);

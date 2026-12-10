@@ -83,6 +83,7 @@ pub struct ServerConfig {
     pub experimental_block_use: bool,
     pub experimental_direct_redstone: bool,
     pub experimental_flat_wire: bool,
+    pub experimental_repeaters: bool,
     pub experimental_neighbor_connections: bool,
     pub experimental_ground_drops: bool,
     pub experimental_plain_inventory: bool,
@@ -312,6 +313,11 @@ impl ServerConfig {
                 && !core.world.persistent,
             // The test cursor is session-only and is not included in playerdata.
             experimental_flat_wire: core.world.experimental_flat_wire
+                && core.world.experimental_direct_redstone
+                && core.world.experimental_block_use
+                && !core.world.persistent,
+            experimental_repeaters: core.world.experimental_repeaters
+                && core.world.experimental_flat_wire
                 && core.world.experimental_direct_redstone
                 && core.world.experimental_block_use
                 && !core.world.persistent,
@@ -652,6 +658,22 @@ mod tests {
                 .unwrap()
                 .experimental_survival_mining
         );
+    }
+
+    #[test]
+    fn repeaters_require_the_whole_volatile_redstone_chain() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..32 {
+            core.world.experimental_repeaters = flags & 1 != 0;
+            core.world.experimental_flat_wire = flags & 2 != 0;
+            core.world.experimental_direct_redstone = flags & 4 != 0;
+            core.world.experimental_block_use = flags & 8 != 0;
+            core.world.persistent = flags & 16 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_repeaters, flags == 15);
+        }
     }
 
     #[test]

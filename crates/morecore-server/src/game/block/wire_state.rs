@@ -1,7 +1,8 @@
 //! Pure state derivation for the bounded same-height redstone subset. No slopes,
-//! conducting solid blocks, repeaters or implicit terrain reads.
+//! conducting solid blocks or implicit terrain reads.
 
 use morecore_data::BlockState;
+use morecore_types::Direction;
 
 use super::toggle_use::{ButtonPress, press_button};
 
@@ -47,15 +48,35 @@ fn terminal(state: BlockState) -> bool {
 /// Compute N/E/S/W side arms and an externally calculated 0..15 power. All
 /// four inputs must be valid observed states; no unknown is converted into air.
 pub(in crate::game) fn shape_wire(
+    state: BlockState,
+    neighbors: [BlockState; 4],
+    power: u8,
+) -> Option<BlockState> {
+    shape_wire_with_repeaters(state, neighbors, power, false)
+}
+
+pub(in crate::game) fn shape_wire_with_repeaters(
     mut state: BlockState,
     neighbors: [BlockState; 4],
     power: u8,
+    allow_repeaters: bool,
 ) -> Option<BlockState> {
     if !is_wire(state) || neighbors.iter().any(|neighbor| !neighbor.is_valid()) {
         return None;
     }
     let level = *LEVELS.get(usize::from(power))?;
-    let mut arms = neighbors.map(terminal);
+    let sides = [
+        Direction::North,
+        Direction::East,
+        Direction::South,
+        Direction::West,
+    ];
+    let mut arms: [bool; 4] = std::array::from_fn(|i| {
+        terminal(neighbors[i])
+            || (allow_repeaters
+                && super::repeater_state::input_direction(neighbors[i])
+                    .is_some_and(|input| input.axis() == sides[i].axis()))
+    });
     if let Some(first) = arms.iter().position(|&connected| connected) {
         if arms.iter().filter(|&&connected| connected).count() == 1 {
             arms[(first + 2) % 4] = true;

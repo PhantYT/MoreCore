@@ -1,4 +1,4 @@
-//! Per-region button and lamp timers. This queue owns deadlines only; the region owns section
+//! Per-region button, lamp and repeater timers. This queue owns deadlines only; the region owns section
 //! references and verifies the expected current state before applying a release.
 
 use std::collections::BTreeMap;
@@ -15,6 +15,7 @@ type OrderKey = (u64, i32, i32, i32);
 pub(super) enum ReleaseKind {
     Button,
     Lamp,
+    Repeater,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +72,36 @@ impl ButtonQueue {
             released,
             due,
         })
+    }
+
+    /// Repeater settings 1–4 correspond to 2/4/6/8 game ticks.
+    /// The caller checks live directional input again when the event becomes due.
+    pub(super) fn schedule_repeater(
+        &mut self,
+        pos: BlockPos,
+        expected: BlockState,
+        replacement: BlockState,
+        now: u64,
+        delay: u64,
+    ) -> bool {
+        if !matches!(delay, 2 | 4 | 6 | 8) {
+            return false;
+        }
+        let Some(due) = now.checked_add(delay) else {
+            return false;
+        };
+        self.schedule(ButtonRelease {
+            kind: ReleaseKind::Repeater,
+            pos,
+            expected,
+            released: replacement,
+            due,
+        })
+    }
+
+    /// Check existing work without moving its deadline or removing it.
+    pub(super) fn peek(&self, pos: BlockPos) -> Option<ButtonRelease> {
+        self.ordered.get(self.by_position.get(&pos)?).copied()
     }
 
     fn insert(&mut self, entry: ButtonRelease) {
@@ -208,6 +239,48 @@ mod tests {
     }
 
     #[test]
+    fn repeaters_preserve_exact_states_kind_and_delays_in_mixed_queues() {
+        let expected = BlockState::parse("repeater[powered=false,delay=3]").unwrap();
+        let replacement = expected.with("powered", "true").unwrap();
+        let lamp_off = BlockState::default_of("redstone_lamp").unwrap();
+        let lamp_on = lamp_off.with("lit", "true").unwrap();
+        let mut queue = ButtonQueue::default();
+        for delay in [0, 1, 3, 5, 7, 9] {
+            assert!(!queue.schedule_repeater(BlockPos::new(0, 0, 0), expected, replacement, 10, delay));
+        }
+        let mut timers = Vec::new();
+        for delay in [2, 4, 6, 8] {
+            let pos = BlockPos::new(-(delay as i32), 0, 0);
+            let timer = ButtonRelease {
+                kind: ReleaseKind::Repeater,
+                pos,
+                expected,
+                released: replacement,
+                due: 10 + delay,
+            };
+            assert!(!queue.schedule_repeater(pos, expected, replacement, u64::MAX - delay + 1, delay));
+            assert!(queue.schedule_repeater(pos, expected, replacement, 10, delay));
+            assert!(!queue.schedule_repeater(pos, expected, replacement, 11, delay));
+            assert_eq!(queue.peek(pos), Some(timer));
+            timers.push(timer);
+        }
+        let button = release(5, 0, 0, 12);
+        assert!(queue.schedule(button));
+        assert!(queue.schedule_lamp_off(BlockPos::new(1, 0, 0), lamp_on, lamp_off, 10));
+        let moved = queue.split_off(|pos| pos.x < 0);
+        queue.absorb(moved);
+        assert!(queue.take_due(11).is_empty());
+        assert_eq!(queue.take_due(12), vec![timers[0], button]);
+        assert_eq!(queue.peek(timers[0].pos), None);
+        let at_four = queue.take_due(14);
+        assert_eq!(at_four.len(), 2);
+        assert_eq!(at_four[0], timers[1]);
+        assert_eq!(at_four[1].kind, ReleaseKind::Lamp);
+        assert_eq!(queue.take_due(16), vec![timers[2]]);
+        assert_eq!(queue.take_due(18), vec![timers[3]]);
+    }
+
+    #[test]
     fn merge_above_cap_preserves_all_disjoint_deadlines_and_split_unblocks_admission() {
         let mut left = ButtonQueue::default();
         let mut right = ButtonQueue::default();
@@ -218,6 +291,7 @@ mod tests {
         assert!(right.schedule(negative));
         assert!(right.schedule(release(0, 0, 0, 10)));
         assert!(!left.can_schedule(negative.pos));
+        assert!(!left.schedule_repeater(negative.pos, negative.expected, negative.released, 5, 2));
         left.absorb(right);
         let mut detached = left.split_off(|pos| pos.x <= 0);
         assert_eq!(detached.take_due(1), vec![negative]);
