@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -35,18 +36,19 @@ let endpoint
 let status
 let lastLines = []
 const sleepUntil = async (test, timeout) => {
-  const end = Date.now() + timeout
+  const end = performance.now() + timeout
   while (!test()) {
-    if (done || Date.now() >= end) throw new Error(`Fixture or clients did not reach expected state: ${lastLines.slice(-6).join(' | ')}`)
+    if (done || performance.now() >= end) throw new Error(`Fixture or clients did not reach expected state: ${lastLines.slice(-6).join(' | ')}`)
     await sleep(50)
   }
 }
 try {
   await writeFile(join(dir, 'eula.txt'), 'eula=true\n')
-  await writeFile(join(dir, 'server.properties'), `online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nmax-players=${count + 1}\nview-distance=2\nsimulation-distance=2\n`)
+  await writeFile(join(dir, 'server.properties'), `online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nmax-players=${count + 1}\nview-distance=2\nsimulation-distance=2\nlevel-type=minecraft:flat\nplayer-idle-timeout=0\n`)
   await writeFile(join(dir, 'morecore.toml'), `[threading]\nmode = "${mode}"\ntick-threads = ${tickWorkers}\n`)
   if (topology === 'spread') await writeFile(join(dir, 'ops.json'), JSON.stringify(Array.from({ length: count }, (_, n) => entry(n))))
-  const bin = resolve(process.env.MC_BENCH_BINARY ?? '../../target/release/morecore')
+  const bin = process.env.MC_BENCH_BINARY ? resolve(process.env.MC_BENCH_BINARY)
+    : fileURLToPath(new URL('../../target/release/morecore', import.meta.url))
   server = spawn(bin, [], { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' } })
   server.on('error', e => { lastLines.push(e.message); done = true })
   server.on('exit', () => { done = true })
@@ -64,7 +66,19 @@ try {
       }
     })
   }
+  const samplePhase = async (phase, elapsedSec) => {
+    status = undefined
+    server.stdin.write('tps\n')
+    await sleepUntil(() => status?.players === count, 10_000)
+    if (!Number.isFinite(status.p99)) throw new Error('This MoreCore binary does not report MSPT percentiles')
+    const proc = await readFile(`/proc/${server.pid}/status`, 'utf8').catch(() => '')
+    const rssKiB = Number(proc.match(/^VmRSS:\s+(\d+)/m)?.[1]) || null
+    const sample = { phase, ...status, rssKiB, elapsedSec: Math.round(elapsedSec * 1000) / 1000 }
+    console.log(JSON.stringify(sample))
+    return sample
+  }
   await sleepUntil(() => Number.isInteger(endpoint) && endpoint > 0, 10_000)
+  const arrivalsStart = performance.now()
   for (let n = 0; n < count; n++) {
     clients.push(openClient(endpoint, versions[n % versions.length], `load_${n}`))
     if (n % 15 === 14) await sleep(80)
@@ -72,7 +86,10 @@ try {
   await sleepUntil(() => clients.every(c => c.joined && c.chunks > 0 || c.ended), 75_000)
   if (clients.some(c => c.ended)) throw new Error(`Login failures: ${JSON.stringify(clients.filter(c => c.ended).slice(0, 8).map(c => [c.version, c.error]))}`)
   console.log(`Joined ${clients.length} local clients on ${versions.join(', ')}`)
+  const arrivals = await samplePhase('arrivals', (performance.now() - arrivalsStart) / 1000)
+  let redistribution = null
   if (topology === 'spread') {
+    const spreadStart = performance.now()
     // Eight groups spaced far enough apart for independent regions. The benchmark remains on loopback.
     for (let n = 0; n < clients.length; n++) {
       const x = 1024 * (n % 8) + 0.5
@@ -85,26 +102,21 @@ try {
       console.error(clients.filter((c, i) => !atDestination(c, i)).slice(0, 8).map(c => [c.username, c.x, c.chunks, c.centerChunkReady, c.error]))
       throw e
     }
+    redistribution = await samplePhase('redistribution', (performance.now() - spreadStart) / 1000)
   }
-  const metrics = []
-  const start = Date.now()
+  const start = performance.now()
+  let result
   do {
-    await sleep(Math.min(5000, Math.max(100, start + hold * 1000 - Date.now())))
+    await sleep(Math.min(5000, Math.max(100, start + hold * 1000 - performance.now())))
     if (clients.some(c => c.ended)) throw new Error('A client disconnected during the hold')
-    status = undefined
-    server.stdin.write('tps\n')
-    await sleepUntil(() => status?.players === count, 10_000)
-    const proc = await readFile(`/proc/${server.pid}/status`, 'utf8').catch(() => '')
-    const rssKiB = Number(proc.match(/^VmRSS:\s+(\d+)/m)?.[1]) || null
-    const sample = { ...status, rssKiB, elapsedSec: Math.round((Date.now() - start) / 1000) }
-    metrics.push(sample)
-    console.log(JSON.stringify(sample))
-  } while (Date.now() - start < hold * 1000)
-  const result = metrics.at(-1)
-  if (topology === 'spread' && mode === 'regions' && result.regions !== Math.min(count, 8)) {
-    throw new Error(`Expected disjoint fixture regions, got ${result.regions}`)
+    result = await samplePhase('hold', (performance.now() - start) / 1000)
+  } while (performance.now() - start < hold * 1000)
+  const expectedRegions = topology === 'spread' && mode === 'regions' ? Math.min(count, 8) : 1
+  const expectedWorkers = mode === 'regions' ? tickWorkers : 1
+  if (result.regions !== expectedRegions || result.workers !== expectedWorkers) {
+    throw new Error(`Expected ${expectedRegions} regions / ${expectedWorkers} workers, got ${result.regions} / ${result.workers}`)
   }
-  console.log(JSON.stringify({ result, topology, mode, count, hold, targetMeanUnder5: result.meanMspt < 5 }))
+  console.log(JSON.stringify({ result, arrivals, redistribution, topology, mode, count, hold, tickWorkers, targetMeanUnder5: result.meanMspt < 5 }))
 } finally {
   for (const { client } of clients) client.end()
   if (server && !done) {

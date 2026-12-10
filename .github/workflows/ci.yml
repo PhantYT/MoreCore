@@ -77,3 +77,6 @@ jobs:
           MC_CHUNK_BINARY="$GITHUB_WORKSPACE/target/release/morecore" node tools/bots/chunk-flow.mjs
           MC_AUTOSAVE_MANUAL=1 MC_AUTOSAVE_BINARY="$GITHUB_WORKSPACE/target/release/morecore" node tools/bots/autosave.mjs
           MC_SURVIVAL_MINING_BINARY="$GITHUB_WORKSPACE/target/release/morecore" node tools/bots/survival-mining.mjs
+          MC_PLAIN_WHEAT_HARVEST_BINARY="$GITHUB_WORKSPACE/target/release/morecore" node tools/bots/plain-wheat-harvest.mjs
+          MC_ACCESS_BINARY="$GITHUB_WORKSPACE/target/release/morecore" node tools/bots/access-admin.mjs
+          MC_BENCH_PLAYERS=8 MC_BENCH_HOLD_SECONDS=5 MC_BENCH_BINARY="$GITHUB_WORKSPACE/target/release/morecore" node tools/bots/load-compare.mjs
