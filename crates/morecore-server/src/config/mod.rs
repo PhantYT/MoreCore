@@ -85,6 +85,7 @@ pub struct ServerConfig {
     pub experimental_plain_crafting: bool,
     pub experimental_vitals: bool,
     pub experimental_melee: bool,
+    pub experimental_combat_gear: bool,
     pub experimental_persistent_vitals: bool,
     pub experimental_death: bool,
     pub experimental_food: bool,
@@ -304,6 +305,11 @@ impl ServerConfig {
             experimental_vitals: core.world.experimental_vitals
                 && (!core.world.persistent || core.world.experimental_persistent_vitals),
             experimental_melee: core.world.experimental_melee
+                && core.world.experimental_vitals
+                && !core.world.persistent
+                && props.bool("pvp"),
+            experimental_combat_gear: core.world.experimental_combat_gear
+                && core.world.experimental_melee
                 && core.world.experimental_vitals
                 && !core.world.persistent
                 && props.bool("pvp"),
@@ -632,6 +638,22 @@ mod tests {
                 .unwrap()
                 .experimental_survival_mining
         );
+    }
+
+    #[test]
+    fn combat_gear_is_a_separate_pvp_opt_in() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..32 {
+            core.world.experimental_combat_gear = flags & 1 != 0;
+            core.world.experimental_melee = flags & 2 != 0;
+            core.world.experimental_vitals = flags & 4 != 0;
+            core.world.persistent = flags & 8 != 0;
+            props.set("pvp", if flags & 16 == 0 { "true" } else { "false" });
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_combat_gear, flags == 7);
+        }
     }
 
     #[test]

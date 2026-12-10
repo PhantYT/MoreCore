@@ -919,7 +919,8 @@ impl Region {
         p.conn.send(&SetHeldItem { slot: selected });
     }
 
-    pub(super) fn handle_empty_hand_attack(&mut self, ctx: &Shared<'_>, i: usize, entity_id: i32) {
+    pub(super) fn handle_melee_attack(&mut self, ctx: &Shared<'_>, i: usize, entity_id: i32) {
+        use super::combat_gear;
         use super::melee::{clear_hit, cooldown_ready};
         use morecore_protocol::packets::play::EquipmentSlot;
 
@@ -930,7 +931,6 @@ impl Region {
             || !relevant_mode(attacker.game_mode)
             || attacker.awaiting_teleport.is_some()
             || attacker.dimension_switch_pending
-            || attacker.inventory.main_hand().is_some()
             || attacker.inventory.cursor().is_some()
             || attacker.entity_id == entity_id
             || attacker.last_melee_attempt == Some(ctx.tick)
@@ -941,6 +941,20 @@ impl Region {
         // Ignore more than one candidate per tick, including invalid targets.
         attacker.last_melee_attempt = Some(ctx.tick);
         let attacker = &self.players[i];
+        // Non-empty hands are never treated as fists. Only in-memory server-issued swords qualify.
+        let (sword, raw_damage) = if attacker.inventory.main_hand().is_none() {
+            (None, 1.0)
+        } else if ctx.config.experimental_combat_gear {
+            let Some(stack) = attacker.inventory.combat_sword() else {
+                return;
+            };
+            let Some(spec) = combat_gear::sword(stack) else {
+                return;
+            };
+            (Some(stack), spec.damage)
+        } else {
+            return;
+        };
         let id = attacker.id;
         let [x, y, z] = attacker.pos;
         let eyes = [x, y + eye_height(attacker), z];
@@ -959,7 +973,17 @@ impl Region {
             || !target_view.contains(&target.chunk())
             || !target.viewers.contains(&id)
             || !cooldown_ready(target.last_melee_hurt, ctx.tick)
-            || [
+            || target.inventory.off_hand().is_some()
+        {
+            return;
+        }
+        let armor = if ctx.config.experimental_combat_gear {
+            let Some(armor) = target.inventory.combat_armor() else {
+                return;
+            };
+            armor
+        } else {
+            if [
                 EquipmentSlot::Head,
                 EquipmentSlot::Chest,
                 EquipmentSlot::Legs,
@@ -967,10 +991,19 @@ impl Region {
             ]
             .into_iter()
             .any(|slot| target.inventory.equipment(slot).is_some())
-            || target.inventory.off_hand().is_some()
-        {
+            {
+                return;
+            }
+            [None; 4]
+        };
+        let Some(points) = armor.into_iter().flatten().try_fold(0u8, |sum, stack| {
+            sum.checked_add(combat_gear::armor(stack)?.points)
+        }) else {
             return;
-        }
+        };
+        let Some(damage) = combat_gear::reduce_damage(raw_damage, points) else {
+            return;
+        };
         let clear = clear_hit(eyes, yaw, pitch, target.pos, target.sneaking, |pos| {
             target_view.contains(&pos.chunk())
                 && self.may_use(pos.chunk())
@@ -981,15 +1014,23 @@ impl Region {
         }
         let target = &mut self.players[j];
         if !target.apply_hurt(
-            1.0,
+            damage,
             ctx.config.experimental_death,
             "You were hit by another player.",
         ) {
             return;
         }
         target.last_melee_hurt = Some(ctx.tick);
+        if armor.iter().any(Option::is_some) {
+            let worn = target.inventory.wear_combat_armor(armor);
+            debug_assert!(worn);
+        }
         let [tx, _, tz] = target.pos;
         let hit_angle = ((tz - z).atan2(tx - x).to_degrees() as f32 - target.yaw - 90.0).rem_euclid(360.0);
+        if let Some(sword) = sword {
+            let worn = self.players[i].inventory.wear_combat_sword(sword);
+            debug_assert!(worn);
+        }
         self.players[i].last_attack = Some(ctx.tick);
         super::tracker::broadcast_hurt(self, ctx, j, hit_angle);
     }

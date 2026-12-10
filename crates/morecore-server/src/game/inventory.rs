@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use morecore_data::{AIR_ITEM, ITEMS};
 use morecore_protocol::packets::play::{EquipmentSlot, Hand, ItemStack};
 
+use super::combat_gear::{armor, sword};
 use super::mining::{PickaxeIdentity, tool::pickaxe_max_damage};
 
 pub const SLOTS: usize = 46;
@@ -20,6 +21,12 @@ const CRAFT_START: usize = 1;
 const CRAFT_END: usize = 5;
 const CRAFT_INPUT_MASK: u64 = ((1 << CRAFT_END) - 1) & !((1 << CRAFT_START) - 1);
 const HEAD: usize = 5;
+const ARMOR_SLOTS: [EquipmentSlot; 4] = [
+    EquipmentSlot::Head,
+    EquipmentSlot::Chest,
+    EquipmentSlot::Legs,
+    EquipmentSlot::Feet,
+];
 
 // A stale token never becomes valid by restoring visible slot contents or by replacing
 // an Inventory. Refuse further authority in the (unreachable in practice) exhaustion case.
@@ -100,6 +107,8 @@ pub struct Inventory {
     plain: u64,
     /// Ordinary tools explicitly issued by the server, not client or save writes.
     trusted_pickaxes: u64,
+    /// Session-only proof of an operator-issued sword or iron armor piece.
+    trusted_combat: u64,
     /// Fresh process-wide identity for the selected plain stack or trusted tool, or zero.
     selected_generation: u64,
     /// Slots whose content the client does not know yet (bit per slot).
@@ -115,6 +124,7 @@ impl Default for Inventory {
             selected: 0,
             plain: 0,
             trusted_pickaxes: 0,
+            trusted_combat: 0,
             selected_generation: 0,
             unsent: 0,
             // The join sends the empty inventory with state 1.
@@ -131,6 +141,7 @@ impl Clone for Inventory {
             selected: self.selected,
             plain: self.plain,
             trusted_pickaxes: self.trusted_pickaxes,
+            trusted_combat: self.trusted_combat,
             selected_generation: 0,
             unsent: self.unsent,
             state_id: self.state_id,
@@ -195,6 +206,7 @@ impl Inventory {
         let bit = 1 << slot;
         self.plain &= !bit;
         self.trusted_pickaxes &= !bit;
+        self.trusted_combat &= !bit;
         if slot == self.selected_slot() {
             self.selected_generation = 0;
         }
@@ -261,6 +273,98 @@ impl Inventory {
         true
     }
 
+    fn set_trusted_combat(&mut self, slot: usize, stack: ItemStack) {
+        debug_assert!(!self.slot_reserved(slot));
+        self.set(slot, Some(stack));
+        self.trusted_combat |= 1 << slot;
+    }
+
+    /// Issue only supported gear and only to its empty equipment position.
+    pub(super) fn issue_combat_gear(&mut self, item: u16) -> bool {
+        let stack = ItemStack::new(item, 1);
+        let slot = if sword(stack).is_some() {
+            self.selected_slot()
+        } else if let Some(piece) = armor(stack) {
+            let Some(index) = ARMOR_SLOTS.iter().position(|&slot| slot == piece.slot) else {
+                return false;
+            };
+            HEAD + index
+        } else {
+            return false;
+        };
+        if self.slot_reserved(slot) || self.get(slot).is_some() {
+            return false;
+        }
+        self.set_trusted_combat(slot, stack);
+        true
+    }
+
+    pub(super) fn combat_sword(&self) -> Option<ItemStack> {
+        let slot = self.selected_slot();
+        let stack = self.get(slot)?;
+        (self.trusted_combat & (1 << slot) != 0 && sword(stack).is_some()).then_some(stack)
+    }
+
+    /// The entire armor loadout must be attested, including any occupied slot.
+    /// Empty slots are valid; the array is ordered from head to feet.
+    pub(super) fn combat_armor(&self) -> Option<[Option<ItemStack>; 4]> {
+        let mut result = [None; 4];
+        for (i, &equipment) in ARMOR_SLOTS.iter().enumerate() {
+            let slot = HEAD + i;
+            if let Some(stack) = self.get(slot) {
+                if self.trusted_combat & (1 << slot) == 0 || armor(stack)?.slot != equipment {
+                    return None;
+                }
+                result[i] = Some(stack);
+            }
+        }
+        Some(result)
+    }
+
+    /// Wear a sword checked in this synchronous combat transaction, not across ticks.
+    pub(super) fn wear_combat_sword(&mut self, expected: ItemStack) -> bool {
+        let slot = self.selected_slot();
+        if self.combat_sword() != Some(expected) || self.slot_reserved(slot) {
+            return false;
+        }
+        let Some(gear) = sword(expected) else {
+            return false;
+        };
+        self.wear_combat_piece(slot, expected, gear.max_damage);
+        true
+    }
+
+    /// Validate every slot before applying one wear to each occupied piece.
+    pub(super) fn wear_combat_armor(&mut self, expected: [Option<ItemStack>; 4]) -> bool {
+        if self.combat_armor() != Some(expected) {
+            return false;
+        }
+        let mut limits = [0; 4];
+        for (i, stack) in expected.iter().copied().enumerate() {
+            if let Some(stack) = stack {
+                let Some(gear) = armor(stack) else {
+                    return false;
+                };
+                limits[i] = gear.max_damage;
+            }
+        }
+        for (i, stack) in expected.into_iter().enumerate() {
+            if let Some(stack) = stack {
+                self.wear_combat_piece(HEAD + i, stack, limits[i]);
+            }
+        }
+        true
+    }
+
+    fn wear_combat_piece(&mut self, slot: usize, stack: ItemStack, max: u16) {
+        let damage = stack.damage + 1; // Validated gear always has damage < max.
+        if damage >= max {
+            self.set(slot, None);
+        } else {
+            self.set_trusted_combat(slot, stack.with_damage(damage));
+        }
+    }
+
     fn contents_for_move(&self, slot: usize) -> (Option<ItemStack>, bool, bool) {
         let bit = 1 << slot;
         (
@@ -270,7 +374,8 @@ impl Inventory {
         )
     }
 
-    /// A server-authoritative move retains provenance and wear, unlike a generic replacement.
+    /// A server-authoritative move retains plain and mining provenance and wear.
+    /// It does not retain slot-bound combat authority.
     fn set_moved(&mut self, slot: usize, (stack, plain, trusted): (Option<ItemStack>, bool, bool)) {
         if let Some(stack) = stack.filter(|_| trusted) {
             self.set_trusted_pickaxe(slot, stack);
@@ -853,6 +958,77 @@ mod tests {
 
     fn named(name: &str, count: i32) -> ItemStack {
         ItemStack::new(morecore_data::item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn combat_issue_is_slot_bound_and_generic_writes_or_transfers_revoke_proof() {
+        let mut inv = Inventory::default();
+        let sword_id = morecore_data::item_by_name("wooden_sword").unwrap();
+        let helmet_id = morecore_data::item_by_name("iron_helmet").unwrap();
+        let boots_id = morecore_data::item_by_name("iron_boots").unwrap();
+        assert_eq!(inv.combat_armor(), Some([None; 4]));
+        assert!(inv.issue_combat_gear(sword_id));
+        assert!(inv.issue_combat_gear(helmet_id));
+        assert!(inv.issue_combat_gear(boots_id));
+        assert!(!inv.issue_combat_gear(sword_id));
+        assert!(!inv.issue_combat_gear(helmet_id));
+        let sword = inv.combat_sword().unwrap();
+        let loadout = inv.combat_armor().unwrap();
+        assert_eq!(loadout, [inv.get(5), None, None, inv.get(8)]);
+
+        inv.set_known(HEAD, loadout[0]);
+        assert_eq!(inv.combat_armor(), None);
+        assert!(!inv.wear_combat_armor(loadout));
+        assert_eq!(inv.get(8), loadout[3]);
+        inv.swap_hands();
+        inv.swap_hands();
+        assert_eq!(inv.main_hand(), Some(sword));
+        assert_eq!(inv.combat_sword(), None);
+        assert!(!inv.wear_combat_sword(sword));
+    }
+
+    #[test]
+    fn combat_wear_breaks_and_synchronizes_exact_equipment() {
+        let mut inv = Inventory::default();
+        let sword_id = morecore_data::item_by_name("iron_sword").unwrap();
+        let chest = morecore_data::item_by_name("iron_chestplate").unwrap();
+        let legs = morecore_data::item_by_name("iron_leggings").unwrap();
+        assert!(inv.issue_combat_gear(sword_id));
+        assert!(inv.issue_combat_gear(chest));
+        assert!(inv.issue_combat_gear(legs));
+        inv.take_changes().unwrap();
+
+        let weapon = inv.combat_sword().unwrap();
+        let worn = weapon.with_damage(1);
+        assert!(inv.wear_combat_sword(weapon));
+        assert!(!inv.wear_combat_sword(weapon));
+        assert_eq!(inv.combat_sword(), Some(worn));
+        assert_eq!(inv.equipment(EquipmentSlot::MainHand), Some(worn));
+        assert_eq!(inv.take_changes().unwrap().slots, [(36, Some(worn))]);
+        let last = weapon.with_damage(sword(weapon).unwrap().max_damage - 1);
+        inv.set_trusted_combat(inv.selected_slot(), last);
+        inv.take_changes().unwrap();
+        assert!(inv.wear_combat_sword(last));
+        assert_eq!(inv.combat_sword(), None);
+        assert_eq!(inv.equipment(EquipmentSlot::MainHand), None);
+        assert_eq!(inv.take_changes().unwrap().slots, [(36, None)]);
+
+        let original = inv.combat_armor().unwrap();
+        let chest = original[1].unwrap();
+        let legs = original[2].unwrap();
+        let almost_broken = chest.with_damage(armor(chest).unwrap().max_damage - 1);
+        inv.set_trusted_combat(HEAD + 1, almost_broken);
+        inv.take_changes();
+        assert!(!inv.wear_combat_armor(original));
+        assert!(inv.take_changes().is_none());
+        let current = inv.combat_armor().unwrap();
+        assert!(inv.wear_combat_armor(current));
+        assert!(!inv.wear_combat_armor(current));
+        assert_eq!(inv.equipment(EquipmentSlot::Chest), None);
+        assert_eq!(
+            inv.take_changes().unwrap().slots,
+            [(6, None), (7, Some(legs.with_damage(1)))]
+        );
     }
 
     #[test]

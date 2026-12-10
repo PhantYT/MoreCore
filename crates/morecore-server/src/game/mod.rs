@@ -4,6 +4,7 @@
 mod autosave;
 pub mod block;
 pub mod broadcast;
+mod combat_gear;
 pub mod commands;
 mod end_gateway;
 mod fall;
@@ -699,6 +700,24 @@ impl Game {
             p.send_vitals();
         }
         Ok(changed)
+    }
+
+    pub(super) fn issue_test_combat_gear(
+        &mut self,
+        player: PlayerId,
+        name: &str,
+    ) -> Result<(), &'static str> {
+        if !self.config.experimental_combat_gear {
+            return Err("Experimental combat gear is disabled.");
+        }
+        let item = morecore_data::item_by_name(name).ok_or("Unknown gear item.")?;
+        let p = self.player_mut(player);
+        if !p.vitals.is_alive() || !p.inventory.issue_combat_gear(item) {
+            return Err("Choose a supported item, with an empty held or armor slot.");
+        }
+        p.cancel_mining();
+        p.eating.cancel();
+        Ok(())
     }
 
     pub(super) fn issue_test_pickaxe(&mut self, player: PlayerId, name: &str) -> Result<(), &'static str> {

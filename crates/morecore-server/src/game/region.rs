@@ -504,7 +504,7 @@ impl Region {
             }
             PlayPacket::AttackEntity { target } => {
                 if ctx.config.experimental_melee {
-                    self.handle_empty_hand_attack(ctx, i, target);
+                    self.handle_melee_attack(ctx, i, target);
                 }
             }
             PlayPacket::Swing { offhand } => {

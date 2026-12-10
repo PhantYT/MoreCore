@@ -225,6 +225,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                         let action = t.literal(vital, name, false);
                         t.argument(action, "amount", word, true);
                     }
+                    let gear = t.literal(root, "test-gear", false);
+                    t.server_argument(gear, "item", word, true);
                     let pickaxe = t.literal(root, "test-pickaxe", false);
                     t.server_argument(pickaxe, "pickaxe", word, true);
                     let fixture = t.literal(root, "test-item", false);
@@ -759,6 +761,29 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
             match g.change_test_vitals(player, kind, value) {
                 Ok(true) => reply(g, src, Text::literal("Vitals changed.")),
                 Ok(false) => reply(g, src, Text::literal("No visible vitals change.")),
+                Err(message) => error(g, src, Text::literal(message)),
+            }
+        }
+        "morecore" if args.first() == Some(&"test-gear") => {
+            let Source::Player(player) = src else {
+                error(
+                    g,
+                    src,
+                    Text::literal("The combat gear fixture requires an in-game operator."),
+                );
+                return;
+            };
+            let ["test-gear", name] = args.as_slice() else {
+                error(
+                    g,
+                    src,
+                    Text::literal("Usage: /morecore test-gear <wooden_sword|iron_sword|iron armor piece>"),
+                );
+                return;
+            };
+            let name = name.strip_prefix("minecraft:").unwrap_or(name);
+            match g.issue_test_combat_gear(player, name) {
+                Ok(()) => reply(g, src, Text::literal("Issued a trusted combat gear fixture.")),
                 Err(message) => error(g, src, Text::literal(message)),
             }
         }
