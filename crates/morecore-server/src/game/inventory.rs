@@ -536,6 +536,54 @@ impl Inventory {
         Some((stack, Self::window_stack_limit(stack)?))
     }
 
+    /// Snapshot window slots 9–44 in order. An occupied but unattested or
+    /// special slot is not an empty slot and rejects the whole snapshot.
+    pub fn prepared_chest_snapshot(&self) -> Option<[Option<ItemStack>; 36]> {
+        if self.plain_cursor.is_some() {
+            return None;
+        }
+        let mut snapshot = [None; 36];
+        for (index, slot) in (MAIN_START..OFFHAND).enumerate() {
+            if self.get(slot).is_some() {
+                if self.trusted_combat & (1 << slot) != 0 {
+                    return None;
+                }
+                snapshot[index] = Some(self.known_window_stack(slot)?.0);
+            }
+        }
+        Some(snapshot)
+    }
+
+    /// Adopt a verified durable transfer result under the caller's reservation.
+    /// The caller attests the new stacks are ordinary and component-free.
+    /// No slot changes until both arrays are fully checked; only changed
+    /// slots acquire a fresh write/provenance and get queued for the client.
+    pub fn apply_prepared_chest_inventory(
+        &mut self,
+        expected: &[Option<ItemStack>; 36],
+        updated: &[Option<ItemStack>; 36],
+    ) -> bool {
+        if self.prepared_chest_snapshot().as_ref() != Some(expected)
+            || updated
+                .iter()
+                .flatten()
+                .any(|&item| Self::window_stack_limit(item).is_none())
+        {
+            return false;
+        }
+        for (index, (&old, &new)) in expected.iter().zip(updated).enumerate() {
+            if old == new {
+                continue;
+            }
+            let slot = MAIN_START + index;
+            match new {
+                Some(item) => self.set_plain(slot, item),
+                None => self.set(slot, None),
+            }
+        }
+        true
+    }
+
     /// Snapshot of an attested ordinary stack for an immediate same-region
     /// chest transfer. Special slots and a held inventory cursor are excluded.
     pub(super) fn plain_chest_source(&self, slot: usize) -> Option<ItemStack> {
@@ -977,6 +1025,87 @@ mod tests {
 
     fn named(name: &str, count: i32) -> ItemStack {
         ItemStack::new(morecore_data::item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn prepared_chest_adoption_keeps_untouched_slots_selected_identity_and_sync() {
+        let mut inv = Inventory::default();
+        inv.set_plain(MAIN_START, named("stone", 7));
+        inv.set_plain(HOTBAR_START + 8, named("granite", 2));
+        inv.select(8);
+        inv.set_plain(CRAFT_START, named("oak_log", 1));
+        inv.set_known(HEAD, Some(named("iron_helmet", 1)));
+        inv.set_known(OFFHAND, Some(named("shield", 1)));
+        inv.take_changes().unwrap();
+        let held = inv.plan_plain_drop(false).unwrap();
+        let before = inv.prepared_chest_snapshot().unwrap();
+        assert_eq!(before[0], Some(named("stone", 7)));
+        assert_eq!(before[35], Some(named("granite", 2)));
+
+        let mut after = before;
+        after[0] = None;
+        after[27] = Some(named("dirt", 5));
+        assert!(inv.apply_prepared_chest_inventory(&before, &after));
+        assert_eq!(inv.prepared_chest_snapshot(), Some(after));
+        assert_eq!(inv.plan_plain_drop(false), Some(held));
+        assert_eq!(inv.selected(), 8);
+        assert_eq!(inv.get(CRAFT_START), Some(named("oak_log", 1)));
+        assert_eq!(inv.get(HEAD), Some(named("iron_helmet", 1)));
+        assert_eq!(inv.get(OFFHAND), Some(named("shield", 1)));
+        assert_eq!(
+            inv.take_changes().unwrap().slots,
+            vec![(MAIN_START as i16, None), (HOTBAR_START as i16, after[27])]
+        );
+        assert!(inv.apply_prepared_chest_inventory(&after, &after));
+        assert!(inv.take_changes().is_none());
+
+        let mut changed_held = after;
+        changed_held[35] = Some(named("granite", 1));
+        assert!(inv.apply_prepared_chest_inventory(&after, &changed_held));
+        assert_ne!(inv.plan_plain_drop(false), Some(held));
+        assert_eq!(inv.take_changes().unwrap().slots, vec![(44, changed_held[35])]);
+    }
+
+    #[test]
+    fn prepared_chest_adoption_refuses_unknown_special_cursor_and_malformed_without_writes() {
+        let mut inv = Inventory::default();
+        let ordinary = named("stone", 1);
+        inv.set_known(MAIN_START, Some(ordinary));
+        assert!(inv.prepared_chest_snapshot().is_none());
+        assert!(!inv.apply_prepared_chest_inventory(&[None; 36], &[None; 36]));
+        inv.set(MAIN_START, None);
+        let pickaxe = morecore_data::item_by_name("wooden_pickaxe").unwrap();
+        assert!(inv.issue_pickaxe(MAIN_START, pickaxe));
+        assert!(inv.prepared_chest_snapshot().is_none());
+        inv.set(MAIN_START, None);
+        let sword = morecore_data::item_by_name("wooden_sword").unwrap();
+        assert!(inv.issue_combat_gear(sword));
+        assert!(inv.prepared_chest_snapshot().is_none());
+        inv.set(HOTBAR_START, None);
+
+        inv.set_plain(MAIN_START, ordinary);
+        assert!(inv.click_plain_left(MAIN_START as i16));
+        assert!(inv.prepared_chest_snapshot().is_none());
+        assert!(inv.close_plain_cursor());
+        inv.take_changes().unwrap();
+        let before = inv.prepared_chest_snapshot().unwrap();
+        let mut after = before;
+        after[0] = None;
+        for malformed in [
+            named("stone", 65),
+            ordinary.with_damage(1),
+            ItemStack::new(pickaxe, 1),
+            ItemStack::new(AIR_ITEM, 1),
+            ItemStack::new(u16::MAX, 1),
+        ] {
+            after[35] = Some(malformed);
+            assert!(!inv.apply_prepared_chest_inventory(&before, &after));
+            assert_eq!(inv.prepared_chest_snapshot(), Some(before));
+            assert!(inv.take_changes().is_none());
+        }
+        assert!(!inv.apply_prepared_chest_inventory(&[None; 36], &before));
+        assert_eq!(inv.prepared_chest_snapshot(), Some(before));
+        assert!(inv.take_changes().is_none());
     }
 
     #[test]

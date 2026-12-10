@@ -9,6 +9,7 @@ use morecore_types::{ChunkPos, Dimension};
 use morecore_world::FlatGenerator;
 
 use super::{
+    chest_fenced_job::{FencedChestOutcome, FencedChestRequest, run_fenced_chest_job},
     level_data::LevelData,
     playerdata::PlayerData,
     world_disk::{StoredChunk, WorldDisk, WorldDiskError},
@@ -30,6 +31,10 @@ pub enum DiskWork {
     SaveLevel(Box<LevelData>),
     LoadPlayer(u128),
     SavePlayer(Box<PlayerData>),
+    /// The caller must own the exclusive world/journal/playerdata lease and
+    /// fence all other participant writes, including autosaves, before queueing.
+    /// Worker serialization alone does not establish those conditions.
+    TransferChest(Box<FencedChestRequest>),
 }
 
 pub enum DiskReply {
@@ -41,6 +46,8 @@ pub enum DiskReply {
     },
     Level(Option<Box<LevelData>>),
     Player(Option<Box<PlayerData>>),
+    /// A completed job can require recovery; only Applied is a committed transfer.
+    ChestTransfer(FencedChestOutcome),
     Saved,
 }
 
@@ -275,6 +282,11 @@ fn perform(world: &mut WorldDisk, work: DiskWork) -> Result<DiskReply, DiskFailu
                     work: DiskWork::SavePlayer(player),
                 })
         }
+        DiskWork::TransferChest(request) => {
+            // Complete the queue ticket for every domain outcome, keeping
+            // NeedsRecovery distinct from both ordinary errors and applied writes.
+            Ok(DiskReply::ChestTransfer(run_fenced_chest_job(world, *request)))
+        }
     }
 }
 
@@ -329,6 +341,100 @@ mod tests {
             OVERWORLD_MIN_Y,
             OVERWORLD_HEIGHT,
         ))
+    }
+
+    fn missing_chest_request() -> FencedChestRequest {
+        FencedChestRequest {
+            pos: morecore_types::BlockPos::new(1, 0, 1),
+            uuid: 123,
+            source: crate::game::chest_prepare::TransferSource::Chest(0),
+            default_biome: morecore_data::biome_by_name("plains").unwrap(),
+            expected_player: [None; 36],
+            expected_chest: [None; 27],
+        }
+    }
+
+    #[test]
+    fn fenced_transfer_has_normal_tickets_backpressure_and_drain_but_a_domain_reply() {
+        use crate::game::chest_disk_prepare::OfflinePrepareError;
+
+        let f = Fixture::new();
+        let mut io = StorageIo::start(f.0.clone(), 1).unwrap();
+        let request = missing_chest_request();
+        let ticket = io
+            .submit(DiskWork::TransferChest(Box::new(request)))
+            .map_err(|error| error.why)
+            .unwrap();
+        let busy = io
+            .submit(DiskWork::TransferChest(Box::new(missing_chest_request())))
+            .expect_err("unconsumed transfer completion still uses capacity");
+        assert_eq!(busy.why, SubmitFailure::Busy);
+        let DiskWork::TransferChest(retry) = busy.work else {
+            panic!("request was not returned")
+        };
+        assert_eq!(retry.uuid, 123);
+
+        let complete = io.wait().unwrap();
+        assert_eq!(complete.ticket, ticket);
+        assert!(matches!(
+            complete.result,
+            Ok(DiskReply::ChestTransfer(FencedChestOutcome::RejectedNoJournal(
+                OfflinePrepareError::Chest(WorldDiskError::MissingRetainedChest(_))
+            )))
+        ));
+        assert!(
+            crate::game::chest_journal_file::read_pending(&f.0.canonicalize().unwrap())
+                .unwrap()
+                .is_none()
+        );
+
+        let load = io
+            .submit(DiskWork::LoadPlayer(retry.uuid))
+            .map_err(|error| error.why)
+            .unwrap();
+        assert_eq!(load, ticket + 1);
+        let mut drained = io.finish().unwrap();
+        assert_eq!(drained.len(), 1);
+        let drained = drained.pop().unwrap();
+        assert_eq!(drained.ticket, load);
+        assert!(matches!(drained.result, Ok(DiskReply::Player(None))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn draining_transfer_preserves_needs_recovery_and_does_not_replace_marker() {
+        use crate::game::{
+            chest_fenced_job::FencedChestRecoveryReason,
+            chest_journal_file::{prepare_pending, read_pending},
+        };
+        let f = Fixture::new();
+        let mut io = StorageIo::start(f.0.clone(), 2).unwrap();
+        // This fixture owns the root and has not queued any other writes.
+        let prior = b"existing pending bytes";
+        prepare_pending(&f.0.canonicalize().unwrap(), prior).unwrap();
+        let transfer = io
+            .submit(DiskWork::TransferChest(Box::new(missing_chest_request())))
+            .map_err(|error| error.why)
+            .unwrap();
+        let load = io
+            .submit(DiskWork::LoadPlayer(123))
+            .map_err(|error| error.why)
+            .unwrap();
+        let results = io.finish().unwrap();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].ticket, transfer);
+        assert!(matches!(
+            results[0].result,
+            Ok(DiskReply::ChestTransfer(FencedChestOutcome::NeedsRecovery(
+                FencedChestRecoveryReason::ExistingJournal
+            )))
+        ));
+        assert_eq!(results[1].ticket, load);
+        assert!(matches!(results[1].result, Ok(DiskReply::Player(None))));
+        assert_eq!(
+            read_pending(&f.0.canonicalize().unwrap()).unwrap().as_deref(),
+            Some(prior.as_slice())
+        );
     }
 
     #[test]

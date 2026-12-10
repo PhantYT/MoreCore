@@ -15,6 +15,7 @@ use std::{
 
 use libdeflater::{CompressionLvl, Compressor, DecompressionError, Decompressor};
 use morecore_data::BlockState;
+use morecore_protocol::packets::play::ItemStack;
 use morecore_types::{BlockPos, ChunkPos, Dimension};
 use morecore_world::{
     Chunk,
@@ -134,6 +135,69 @@ impl StoredChunk {
                 .revision
                 .expect("save must complete before adopting its revision"),
         );
+    }
+
+    /// Reconcile a durably replayed chest-only edit without replacing any live terrain or light.
+    ///
+    /// The caller provides the fenced before checkpoint and exact reloaded after record from
+    /// the same world, under its exclusive lease. This performs bounded, full NBT comparisons
+    /// and has no filesystem effects. An unsuccessful adoption changes neither live field.
+    pub fn adopt_retained_chest_after(
+        &mut self,
+        checkpoint: &Self,
+        saved: &Self,
+        pos: BlockPos,
+        expected: &[Option<ItemStack>; 27],
+        updated: &[Option<ItemStack>; 27],
+    ) -> bool {
+        let (Some(live_revision), Some(before_revision), Some(after_revision)) =
+            (self.revision, checkpoint.revision, saved.revision)
+        else {
+            return false;
+        };
+        let live = self.chunk();
+        if live_revision != before_revision
+            || after_revision == before_revision
+            || live_revision.external
+            || after_revision.external
+            || expected == updated
+            || live.pos() != pos.chunk()
+            || [checkpoint.chunk(), saved.chunk()].into_iter().any(|chunk| {
+                chunk.pos() != live.pos()
+                    || chunk.dimension() != live.dimension()
+                    || chunk.min_y() != live.min_y()
+                    || chunk.height() != live.height()
+            })
+        {
+            return false;
+        }
+
+        // A no-op replacement checks retained support, exact slots and clean terrain without
+        // changing any data. In particular, a dirty but coincidentally byte-equal encoding
+        // cannot serve as a before or after checkpoint.
+        if !checkpoint
+            .document
+            .clone()
+            .replace_retained_plain_chest(pos, expected, expected)
+            || !saved
+                .document
+                .clone()
+                .replace_retained_plain_chest(pos, updated, updated)
+        {
+            return false;
+        }
+        let mut candidate = self.document.clone();
+        let same_bytes = |left: &ChunkNbt, right: &ChunkNbt| matches!((left.encode(), right.encode()), (Ok(a), Ok(b)) if a == b);
+        if !candidate.replace_retained_plain_chest(pos, expected, updated)
+            || !same_bytes(&self.document, &checkpoint.document)
+            || !same_bytes(&candidate, &saved.document)
+        {
+            return false;
+        }
+
+        self.document = candidate;
+        self.revision = Some(after_revision);
+        true
     }
 
     pub fn chunk_mut(&mut self) -> &mut Chunk {
@@ -890,7 +954,7 @@ mod tests {
     #[test]
     fn retained_chest_save_refuses_stale_inventory_and_preserves_every_other_record() {
         use morecore_nbt::{List, ReadLimits, Tag, read_named, write_named};
-        use morecore_protocol::packets::play::ItemStack;
+        use morecore_world::LightLayer;
         use morecore_world::chest_nbt::{CHEST_SLOTS, write_plain_chest};
 
         let f = Fixture::new();
@@ -942,6 +1006,7 @@ mod tests {
 
         // Separate loads model two pending candidates without concurrent region-file writers.
         let mut verified = load(&mut disk).unwrap().unwrap();
+        let checkpoint = verified.clone();
         let mut other_handle = f.open();
         let mut stale = load(&mut other_handle).unwrap().unwrap();
         assert_eq!(verified.retained_plain_chest(first), Some(initial));
@@ -1010,6 +1075,36 @@ mod tests {
                 .unwrap(),
             after
         );
+        let mut live = checkpoint.clone();
+        let mut relit = (*live.snapshot()).clone();
+        relit.replace_block_light(vec![LightLayer::Uniform(3); relit.block_light().len()]);
+        let live_light = Arc::new(relit);
+        live.apply_light_snapshot(live_light.clone());
+
+        let mut stale_checkpoint = checkpoint.clone();
+        stale_checkpoint.revision = reopened.revision;
+        let mut divergent_after = reopened.clone();
+        assert!(
+            divergent_after
+                .document
+                .replace_retained_plain_chest(second, &other, &[None; CHEST_SLOTS],)
+        );
+        assert!(!live.adopt_retained_chest_after(&stale_checkpoint, &reopened, first, &initial, &selected));
+        assert!(!live.adopt_retained_chest_after(&checkpoint, &reopened, first, &divergent, &selected));
+        assert!(!live.adopt_retained_chest_after(&checkpoint, &divergent_after, first, &initial, &selected));
+        assert!(!live.adopt_retained_chest_after(&checkpoint, &checkpoint, first, &initial, &selected));
+        assert_eq!(live.revision, checkpoint.revision);
+        assert_eq!(live.document.encode().unwrap(), original);
+        assert!(Arc::ptr_eq(&live_light, &live.snapshot()));
+
+        assert!(live.adopt_retained_chest_after(&checkpoint, &reopened, first, &initial, &selected));
+        assert_eq!(live.revision, reopened.revision);
+        assert_eq!(live.document.encode().unwrap(), after);
+        assert!(Arc::ptr_eq(&live_light, &live.snapshot()));
+        assert_eq!(live.chunk().block_light_at(first.x, first.y, first.z), 3);
+        assert!(!live.adopt_retained_chest_after(&checkpoint, &reopened, first, &initial, &selected));
+        assert_eq!(fs::read(&region_path).unwrap(), expected_file);
+
         assert_eq!(reopened.retained_plain_chest(first), Some(selected));
         assert_eq!(reopened.retained_plain_chest(second), Some(other));
         assert_eq!(reopened.chunk().block(first.x, first.y, first.z), chest);
