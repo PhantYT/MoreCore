@@ -433,6 +433,7 @@ impl Region {
         if new != p.pos {
             p.last_activity = Instant::now();
         }
+        p.visibility_moved |= (new[0], new[2]) != (p.pos[0], p.pos[2]);
         p.pos = new;
         if p.chunk() != old_chunk {
             self.update_view(ctx, i);

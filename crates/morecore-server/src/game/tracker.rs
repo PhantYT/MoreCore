@@ -15,13 +15,13 @@ use super::{PlayerId, Shared};
 
 /// Vanilla tracking range for players is 32 chunks, limited by the viewer's view distance.
 const PLAYER_RANGE_CHUNKS: i32 = 32;
-/// Visibility is recomputed at least this often even if nothing changed.
+/// Check ordinary within-chunk movement at the same cadence as before.
 const VISIBILITY_INTERVAL: u64 = 10;
 
 pub(super) fn tick(g: &mut Region, ctx: &Shared<'_>) {
-    if g.visibility_dirty || ctx.tick % VISIBILITY_INTERVAL == 0 {
-        g.visibility_dirty = false;
-        update_visibility(g);
+    let full = std::mem::take(&mut g.visibility_dirty);
+    if full || ctx.tick % VISIBILITY_INTERVAL == 0 {
+        update_visibility(g, full);
     }
     broadcast_movement(g, ctx);
     broadcast_metadata(g, ctx);
@@ -98,20 +98,39 @@ fn spawn_packets(target: &Player, v: ProtocolVersion) -> Option<(SpawnEntity, Se
     Some((spawn, meta, head))
 }
 
-fn update_visibility(g: &mut Region) {
+fn update_visibility(g: &mut Region, full: bool) {
     let n = g.players.len();
-    let mut changes: Vec<(usize, usize, bool)> = Vec::new();
-    for v in 0..n {
-        for t in 0..n {
-            if v == t {
-                continue;
-            }
-            let (viewer, target) = (&g.players[v], &g.players[t]);
-            let should = should_see(viewer, target);
-            if should != target.viewers.contains(&viewer.id) {
-                changes.push((v, t, should));
+    let mut changes = Vec::new();
+    let mut check = |v: usize, t: usize| {
+        let (viewer, target) = (&g.players[v], &g.players[t]);
+        let should = should_see(viewer, target);
+        if should != target.viewers.contains(&viewer.id) {
+            changes.push((v, t, should));
+        }
+    };
+    if full {
+        // Joins, chunk delivery, teleports and topology changes may affect any pair.
+        for v in 0..n {
+            for t in (0..n).filter(|&t| t != v) {
+                check(v, t);
             }
         }
+    } else {
+        // A stationary pair's distance and sent chunks did not change.
+        for v in (0..n).filter(|&v| g.players[v].visibility_moved) {
+            for t in (0..n).filter(|&t| t != v) {
+                check(v, t);
+                if !g.players[t].visibility_moved {
+                    check(t, v);
+                }
+            }
+        }
+    }
+    for p in &mut g.players {
+        p.visibility_moved = false;
+    }
+    if changes.is_empty() {
+        return;
     }
     // A player nobody sees has no movement sent; start new viewers from where it is now.
     for p in &mut g.players {

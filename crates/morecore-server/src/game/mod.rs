@@ -476,6 +476,7 @@ impl Game {
             block_ack: None,
             joined_tick: self.tick,
             last_activity: Instant::now(),
+            visibility_moved: false,
             claim: claim_of(morecore_types::ChunkPos::from_block_coords(pos[0], pos[2]), 2),
             inbox: VecDeque::new(),
             removed: false,

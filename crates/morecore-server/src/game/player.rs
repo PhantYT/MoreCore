@@ -74,6 +74,8 @@ pub struct Player {
     pub block_ack: Option<i32>,
     pub joined_tick: u64,
     pub(super) last_activity: Instant,
+    /// Horizontal movement since the last visibility pass (including within a chunk).
+    pub(super) visibility_moved: bool,
     /// Set once the player is removed; later events for it are ignored.
     pub removed: bool,
 }

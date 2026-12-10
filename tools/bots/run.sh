@@ -23,6 +23,9 @@ trap cleanup EXIT
 
 printf 'eula=true\n' > "$RUN/eula.txt"
 printf 'online-mode=false\nserver-ip=127.0.0.1\nserver-port=%s\n' "$PORT" > "$RUN/server.properties"
+if [[ "${MC_VISIBILITY_TEST:-0}" == 1 ]]; then
+  printf 'view-distance=2\n' >> "$RUN/server.properties"
+fi
 printf '[threading]\nmode = "%s"\ntick-threads = 2\n' "${MC_THREAD_MODE:-regions}" > "$RUN/morecore.toml"
 # The bots are operators: they switch to creative mode to build.
 (cd "$ROOT/tools/bots" && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && node check.mjs --write-ops "$RUN")

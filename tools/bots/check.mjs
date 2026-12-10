@@ -357,6 +357,34 @@ async function checkRegions (bots) {
   report(rejoined, 'cross-region /tp rejoins player tracking', fmt(traveler.entity.position))
 }
 
+// Opt-in local fixture: both client and server have view distance at least 2,
+// and the server caps it at 2, making the player tracking radius exactly 16 blocks.
+async function checkWithinChunkVisibility (bots) {
+  const [viewer, mover] = bots
+  const y = viewer.entity.position.y
+  viewer.chat(`/tp 0.5 ${y} 0.5`)
+  mover.chat(`/tp 16.8 ${y} 0.5`)
+  const posReady = await waitFor(() => Math.abs(viewer.entity.position.x - 0.5) < 0.01 &&
+    Math.abs(mover.entity.position.x - 16.8) < 0.01 &&
+    viewer.blockAt(new Vec3(16, Math.floor(y) - 1, 0))?.name === 'grass_block' &&
+    mover.blockAt(new Vec3(0, Math.floor(y) - 1, 0))?.name === 'grass_block', 5000)
+  const sees = (a, b) => Boolean(a.players[b.username]?.entity)
+  const hidden = () => !sees(viewer, mover) && !sees(mover, viewer)
+  const start = posReady && await waitFor(hidden, 2000)
+  report(start, 'stationary viewer and mover are hidden just outside tracking distance')
+  if (!start) return
+  const moveTo = x => {
+    mover.entity.position.x = x
+    mover._client.write('position', { x, y, z: 0.5, onGround: true, flags: { onGround: true } })
+  }
+  moveTo(16.1)
+  report(await waitFor(() => sees(viewer, mover) && sees(mover, viewer), 2500),
+    'movement within a chunk reveals a stationary viewer and the mover to each other')
+  moveTo(16.8)
+  report(await waitFor(hidden, 2500),
+    'movement within a chunk hides both players again without unloading chunks')
+}
+
 async function checkLeave (bots) {
   const leaver = bots.at(-1)
   const rest = bots.slice(0, -1)
@@ -395,6 +423,7 @@ async function main () {
   await checkChat(bots)
   await checkCommands(bots)
   if (bots.length > 1 && env.MC_REGION_TEST === '1') await checkRegions(bots)
+  if (bots.length > 1 && env.MC_VISIBILITY_TEST === '1') await checkWithinChunkVisibility(bots)
 
   if (STAY_SECONDS > 0) {
     await sleep(STAY_SECONDS * 1000)
