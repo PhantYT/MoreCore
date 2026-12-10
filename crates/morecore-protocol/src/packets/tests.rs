@@ -723,3 +723,87 @@ fn command_tree_layout() {
         assert_eq!(tail, [5, 0, 0], "{v}");
     }
 }
+
+#[test]
+fn health_and_experience_layout() {
+    let h = SetHealth {
+        health: 20.0,
+        food: 20,
+        saturation: 5.0,
+    };
+    let x = SetExperience {
+        progress: 0.5,
+        level: 3,
+        total: 40,
+    };
+    for v in ProtocolVersion::ALL {
+        let mut expect = 20.0f32.to_be_bytes().to_vec();
+        expect.push(20);
+        expect.extend(5.0f32.to_be_bytes());
+        assert_eq!(body(&h, v), expect, "{v}");
+        let mut expect = 0.5f32.to_be_bytes().to_vec();
+        expect.extend([3, 40]);
+        assert_eq!(body(&x, v), expect, "{v}");
+    }
+}
+
+#[test]
+fn empty_inventory_layout() {
+    let p = EmptyContainerContent {
+        window_id: 0,
+        state_id: 1,
+        slots: 46,
+    };
+    let legacy = body(&p, V1_16_5);
+    assert_eq!(&legacy[..3], [0, 0, 46]);
+    assert_eq!(legacy.len(), 3 + 46);
+    for v in [V1_21_4, V1_21_11] {
+        let modern = body(&p, v);
+        assert_eq!(&modern[..3], [0, 1, 46], "{v}");
+        // 46 empty slots and the empty carried item.
+        assert_eq!(modern.len(), 3 + 47, "{v}");
+        assert!(modern[3..].iter().all(|&b| b == 0));
+    }
+}
+
+#[test]
+fn world_border_layout() {
+    let p = InitializeWorldBorder::DEFAULT;
+    let modern = body(&p, V1_21_4);
+    let mut r = Reader::new(&modern);
+    for _ in 0..2 {
+        assert_eq!(r.f64().unwrap(), 0.0);
+    }
+    for _ in 0..2 {
+        assert_eq!(r.f64().unwrap(), 59_999_968.0);
+    }
+    assert_eq!(r.varlong().unwrap(), 0);
+    assert_eq!(r.varint().unwrap(), 29_999_984);
+    assert_eq!((r.varint().unwrap(), r.varint().unwrap()), (5, 15));
+    assert!(r.is_empty());
+
+    let legacy = body(&p, V1_16_5);
+    assert_eq!(legacy[0], 3, "initialize action");
+    assert_eq!(
+        &legacy[1..],
+        &{
+            let mut m = modern[..modern.len() - 2].to_vec();
+            m.extend([15, 5]);
+            m
+        }[..]
+    );
+}
+
+#[test]
+fn server_data_is_modern_only() {
+    let p = ServerData {
+        motd: Text::literal("A Minecraft Server"),
+        icon: None,
+    };
+    assert!(encode(&p, V1_16_5).is_err());
+    for v in [V1_21_4, V1_21_11] {
+        let b = body(&p, v);
+        assert_eq!(b[0], 8, "{v}: a plain string tag");
+        assert_eq!(*b.last().unwrap(), 0, "{v}: no icon");
+    }
+}

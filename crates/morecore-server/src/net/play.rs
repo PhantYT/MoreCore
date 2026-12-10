@@ -84,7 +84,12 @@ pub async fn read_loop(
     let mut limit = RateLimit::new(packet_limit);
     let kick = |reason: Text| {
         if let Ok(p) = encode(&PlayDisconnect { reason }, version) {
-            let _ = tx.send(Outbound::Disconnect(p));
+            // Charged like every queued message: the writer releases what it writes.
+            let charge = p.len();
+            state.charge(charge);
+            if tx.send(Outbound::Disconnect(p)).is_err() {
+                state.release(charge);
+            }
         }
     };
     loop {
@@ -232,8 +237,11 @@ pub async fn write_loop(
                     }
                 }
                 _ = keepalive.tick() => {
+                    // The writer's own messages are charged like the game's, because `write`
+                    // releases everything it appended.
                     if state.keepalive_pending_ms().is_some_and(|ms| ms >= KEEPALIVE_TIMEOUT_MS) {
                         if let Ok(p) = encode(&PlayDisconnect { reason: Text::translatable("disconnect.timeout", Vec::new()) }, version) {
+                            state.charge(p.len());
                             w.append(Outbound::Disconnect(p));
                         }
                         w.write(&mut wr, &mut cipher, &state).await?;
@@ -241,6 +249,7 @@ pub async fn write_loop(
                         return Ok(());
                     }
                     if let Some(p) = state.begin_keepalive().and_then(|id| encode(&KeepAliveS2C { id }, version).ok()) {
+                        state.charge(p.len());
                         w.append(Outbound::Packet(p));
                         w.write(&mut wr, &mut cipher, &state).await?;
                     }

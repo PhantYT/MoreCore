@@ -27,8 +27,7 @@ pub struct StatusStatic {
     pub motd: Text,
     pub max_players: u32,
     pub hide_online_players: bool,
-    /// `data:image/png;base64,…` of `server-icon.png`.
-    pub favicon: Option<String>,
+    pub favicon: Option<Favicon>,
 }
 
 fn json_string(s: &str) -> String {
@@ -66,7 +65,7 @@ pub fn status_json(protocol: i32, st: &StatusStatic, info: &StatusInfo) -> Strin
     }
     out.push_str("},\"description\":");
     out.push_str(&st.motd.to_json(text_version));
-    if let Some(icon) = &st.favicon {
+    if let Some(icon) = st.favicon.as_ref().map(|f| &f.data_url) {
         out.push_str(",\"favicon\":");
         out.push_str(&json_string(icon));
     }
@@ -119,8 +118,16 @@ pub fn legacy_response(kind: LegacyPing, st: &StatusStatic, info: &StatusInfo) -
     out
 }
 
-/// Loads `server-icon.png` (64×64 PNG) as a data URL; a wrong size or format is ignored with a warning.
-pub fn load_favicon(dir: &Path) -> Option<String> {
+/// The server icon: PNG bytes (Server Data packet) and the data URL for status answers.
+#[derive(Clone, Debug)]
+pub struct Favicon {
+    pub png: Vec<u8>,
+    /// `data:image/png;base64,…`
+    pub data_url: String,
+}
+
+/// Loads `server-icon.png` (64×64 PNG); a wrong size or format is ignored with a warning.
+pub fn load_favicon(dir: &Path) -> Option<Favicon> {
     let path = dir.join("server-icon.png");
     let bytes = std::fs::read(&path).ok()?;
     let is_png = bytes.len() > 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n");
@@ -133,7 +140,8 @@ pub fn load_favicon(dir: &Path) -> Option<String> {
         tracing::warn!("{} must be a 64x64 PNG image; ignoring it", path.display());
         return None;
     }
-    Some(format!("data:image/png;base64,{}", base64(&bytes)))
+    let data_url = format!("data:image/png;base64,{}", base64(&bytes));
+    Some(Favicon { png: bytes, data_url })
 }
 
 fn base64(data: &[u8]) -> String {

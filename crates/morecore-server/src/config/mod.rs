@@ -77,10 +77,9 @@ fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> ConfigError + '_ {
 }
 
 impl ServerConfig {
-    /// Loads (and creates missing) configuration files in `dir`.
+    /// Loads (and creates missing) configuration files in `dir`. Like vanilla, the files are written
+    /// before the EULA check, so they can be edited before the first real start.
     pub fn load(dir: &Path) -> Result<Self, ConfigError> {
-        check_eula(dir)?;
-
         let props_path = dir.join("server.properties");
         let mut props = match std::fs::read_to_string(&props_path) {
             Ok(text) => Properties::parse(&text),
@@ -104,6 +103,8 @@ impl ServerConfig {
             file: "morecore.toml",
             message: e.to_string(),
         })?;
+
+        check_eula(dir)?;
 
         Self::from_parts(dir, &props, &core)
     }

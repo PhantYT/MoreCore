@@ -1016,6 +1016,175 @@ impl Clientbound for EntityEvent {
     }
 }
 
+/// Set Health: the player's health, food and saturation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SetHealth {
+    pub health: f32,
+    pub food: i32,
+    pub saturation: f32,
+}
+
+impl Clientbound for SetHealth {
+    const NAME: &'static str = "set_health";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::UpdateHealth.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, _: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_f32(self.health);
+        out.write_varint(self.food);
+        out.write_f32(self.saturation);
+        Ok(())
+    }
+}
+
+/// Set Experience: progress through the current level (0..1), level and total points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SetExperience {
+    pub progress: f32,
+    pub level: i32,
+    pub total: i32,
+}
+
+impl Clientbound for SetExperience {
+    const NAME: &'static str = "set_experience";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::Experience.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, _: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_f32(self.progress);
+        out.write_varint(self.level);
+        out.write_varint(self.total);
+        Ok(())
+    }
+}
+
+/// Contents of a container whose slots are all empty (and nothing on the cursor). Item stacks are
+/// not modelled yet; this is what a new player's inventory (window 0, 46 slots) looks like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EmptyContainerContent {
+    pub window_id: u8,
+    pub state_id: i32,
+    pub slots: u16,
+}
+
+impl Clientbound for EmptyContainerContent {
+    const NAME: &'static str = "container_set_content";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::WindowItems.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if v == V1_16_5 {
+            out.write_u8(self.window_id);
+            out.write_i16(self.slots as i16);
+            // Slot: present = false.
+            out.extend(std::iter::repeat_n(0u8, usize::from(self.slots)));
+        } else {
+            out.write_varint(i32::from(self.window_id));
+            out.write_varint(self.state_id);
+            out.write_varint(i32::from(self.slots));
+            // Slot: count 0; then the empty carried item.
+            out.extend(std::iter::repeat_n(0u8, usize::from(self.slots) + 1));
+        }
+        Ok(())
+    }
+}
+
+/// Initialize World Border (1.16.5: World Border with action 3).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InitializeWorldBorder {
+    pub center_x: f64,
+    pub center_z: f64,
+    pub old_diameter: f64,
+    pub new_diameter: f64,
+    /// Milliseconds the change from the old to the new diameter takes.
+    pub lerp_ms: i64,
+    pub absolute_max_size: i32,
+    pub warning_blocks: i32,
+    pub warning_time: i32,
+}
+
+impl InitializeWorldBorder {
+    /// The vanilla default border around 0, 0.
+    pub const DEFAULT: Self = Self {
+        center_x: 0.0,
+        center_z: 0.0,
+        old_diameter: 59_999_968.0,
+        new_diameter: 59_999_968.0,
+        lerp_ms: 0,
+        absolute_max_size: 29_999_984,
+        warning_blocks: 5,
+        warning_time: 15,
+    };
+}
+
+impl Clientbound for InitializeWorldBorder {
+    const NAME: &'static str = "initialize_border";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        if v == V1_16_5 {
+            PlayS2C::WorldBorder.id(v)
+        } else {
+            PlayS2C::InitializeWorldBorder.id(v)
+        }
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if v == V1_16_5 {
+            out.write_varint(3); // initialize
+        }
+        out.write_f64(self.center_x);
+        out.write_f64(self.center_z);
+        out.write_f64(self.old_diameter);
+        out.write_f64(self.new_diameter);
+        out.write_varlong(self.lerp_ms);
+        out.write_varint(self.absolute_max_size);
+        // 1.16.5 has the two warning fields the other way round.
+        if v == V1_16_5 {
+            out.write_varint(self.warning_time);
+            out.write_varint(self.warning_blocks);
+        } else {
+            out.write_varint(self.warning_blocks);
+            out.write_varint(self.warning_time);
+        }
+        Ok(())
+    }
+}
+
+/// Server Data (1.19+): the MOTD (and icon) the client shows in its server list entry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServerData {
+    pub motd: Text,
+    /// PNG bytes of the server icon.
+    pub icon: Option<Vec<u8>>,
+}
+
+impl Clientbound for ServerData {
+    const NAME: &'static str = "server_data";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        if v == V1_16_5 {
+            None
+        } else {
+            PlayS2C::ServerData.id(v)
+        }
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        write_text(out, &self.motd, v)?;
+        out.write_bool(self.icon.is_some());
+        if let Some(icon) = &self.icon {
+            out.write_byte_array(icon);
+        }
+        Ok(())
+    }
+}
+
 /// Entity poses; the first values have the same ordinal in every supported version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pose {

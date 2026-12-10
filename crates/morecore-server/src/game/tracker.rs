@@ -221,7 +221,9 @@ fn broadcast_metadata(g: &mut Game) {
             continue;
         }
         g.players[t].metadata_dirty = false;
-        let viewers = viewer_indices(g, t);
+        // The player gets its own metadata too: the client draws its skin layers from it.
+        let mut viewers = viewer_indices(g, t);
+        viewers.push(t);
         // Entries differ between versions (indices), so build per version.
         let mut cache: [Option<std::sync::Arc<[u8]>>; ProtocolVersion::COUNT] = Default::default();
         for vi in viewers {

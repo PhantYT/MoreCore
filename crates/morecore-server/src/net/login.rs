@@ -31,16 +31,22 @@ pub struct LoggedIn {
 }
 
 /// A login that ends with a message to the player.
-pub struct Rejected(pub Text);
+pub struct Rejected(pub Box<Text>);
+
+impl Rejected {
+    pub fn new(reason: Text) -> Self {
+        Self(Box::new(reason))
+    }
+}
 
 impl From<ConnError> for Rejected {
     fn from(e: ConnError) -> Self {
-        Rejected(Text::literal(e.to_string()))
+        Rejected::new(Text::literal(e.to_string()))
     }
 }
 
 fn reject(key: &str) -> Rejected {
-    Rejected(Text::translatable(key, Vec::new()))
+    Rejected::new(Text::translatable(key, Vec::new()))
 }
 
 async fn next_login_packet(conn: &mut Conn, v: ProtocolVersion) -> Result<LoginPacket, ConnError> {
@@ -64,13 +70,13 @@ pub async fn login(
         ProxyMode::BungeeCord { tokens } => {
             let mut forwarded = bungee::parse(&handshake.address).map_err(|e| {
                 tracing::warn!("{}: {e}", conn.addr);
-                Rejected(Text::literal(
+                Rejected::new(Text::literal(
                     "If you wish to use IP forwarding, please enable it in your BungeeCord config as well!",
                 ))
             })?;
             bungee::check_guard(&mut forwarded.properties, tokens).map_err(|e| {
                 tracing::warn!("{} rejected: {e}", conn.addr);
-                Rejected(Text::literal(
+                Rejected::new(Text::literal(
                     "Unable to authenticate - no data was forwarded by the proxy.",
                 ))
             })?;
@@ -81,7 +87,7 @@ pub async fn login(
 
     let start = match next_login_packet(conn, v).await? {
         LoginPacket::Start(s) => s,
-        _ => return Err(Rejected(Text::literal("Expected Login Start"))),
+        _ => return Err(Rejected::new(Text::literal("Expected Login Start"))),
     };
     if !is_valid_name(&start.name) {
         return Err(reject("multiplayer.disconnect.invalid_player_data"));
@@ -91,7 +97,7 @@ pub async fn login(
         ProxyMode::Velocity { secret } => velocity_login(conn, v, secret).await?,
         ProxyMode::BungeeCord { .. } => {
             let Some(f) = bungee else {
-                return Err(Rejected(Text::literal("No forwarded data")));
+                return Err(Rejected::new(Text::literal("No forwarded data")));
             };
             (
                 GameProfile {
@@ -133,7 +139,7 @@ pub async fn login(
             match next_login_packet(conn, v).await? {
                 LoginPacket::Acknowledged => break,
                 LoginPacket::Cookie(_) | LoginPacket::PluginResponse(_) => {}
-                _ => return Err(Rejected(Text::literal("Expected Login Acknowledged"))),
+                _ => return Err(Rejected::new(Text::literal("Expected Login Acknowledged"))),
             }
         }
     }
@@ -157,17 +163,17 @@ async fn velocity_login(
             LoginPacket::PluginResponse(r) if r.message_id == message_id => {
                 return match velocity::verify(secret, r.data.as_deref()) {
                     Ok(f) => Ok((f.profile, f.address)),
-                    Err(velocity::VelocityError::NoAnswer) => Err(Rejected(Text::literal(
+                    Err(velocity::VelocityError::NoAnswer) => Err(Rejected::new(Text::literal(
                         "This server requires you to connect with Velocity.",
                     ))),
                     Err(e) => {
                         tracing::warn!("{}: {e}", conn.addr);
-                        Err(Rejected(Text::literal("Unable to verify player details.")))
+                        Err(Rejected::new(Text::literal("Unable to verify player details.")))
                     }
                 };
             }
             LoginPacket::PluginResponse(_) | LoginPacket::Cookie(_) => {}
-            _ => return Err(Rejected(Text::literal("Expected the forwarding answer"))),
+            _ => return Err(Rejected::new(Text::literal("Expected the forwarding answer"))),
         }
     }
 }
@@ -179,7 +185,7 @@ async fn online_login(
     shared: &NetShared,
 ) -> Result<(GameProfile, IpAddr), Rejected> {
     let (Some(key), Some(sessions)) = (&shared.key, &shared.sessions) else {
-        return Err(Rejected(Text::literal("Online mode is not available")));
+        return Err(Rejected::new(Text::literal("Online mode is not available")));
     };
     let verify_token: [u8; 4] = rand::random();
     let request = EncryptionRequest {
@@ -194,9 +200,9 @@ async fn online_login(
         verify_token: token,
     } = match next_login_packet(conn, v).await? {
         LoginPacket::Encryption(e) => e,
-        _ => return Err(Rejected(Text::literal("Expected Encryption Response"))),
+        _ => return Err(Rejected::new(Text::literal("Expected Encryption Response"))),
     };
-    let bad = || Rejected(Text::literal("Protocol error: invalid encryption response"));
+    let bad = || Rejected::new(Text::literal("Protocol error: invalid encryption response"));
     if key.decrypt(&token).as_deref() != Some(&verify_token[..]) {
         return Err(bad());
     }

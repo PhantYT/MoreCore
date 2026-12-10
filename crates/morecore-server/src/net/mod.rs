@@ -82,11 +82,15 @@ impl NetShared {
         })
     }
 
-    /// Whether `ip` logged in too recently (connection throttle).
+    /// Whether `ip` logged in too recently (connection throttle). Like CraftBukkit, connections from
+    /// this machine (a local proxy, tests) are never throttled.
     fn throttled(&self, ip: IpAddr) -> bool {
         let Some(window) = self.config.connection_throttle else {
             return false;
         };
+        if ip.to_canonical().is_loopback() {
+            return false;
+        }
         let now = Instant::now();
         let Ok(mut map) = self.throttle.lock() else {
             return false;
@@ -257,7 +261,7 @@ async fn login_and_play(mut conn: Conn, handshake: Handshake, shared: Arc<NetSha
         Ok(l) => l,
         Err(login::Rejected(reason)) => {
             tracing::info!("{addr} ({version}) was refused: {}", reason.to_plain());
-            conn.close_with(&login::disconnect_packet(reason), version).await;
+            conn.close_with(&login::disconnect_packet(*reason), version).await;
             return;
         }
     };

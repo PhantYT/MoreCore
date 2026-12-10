@@ -3,14 +3,18 @@
 use morecore_data::TAGS_PACKET_BODY;
 use morecore_data::packets::PlayS2C;
 use morecore_protocol::packets::play::{
-    ChangeDifficulty, EntityEvent, GameEvent, JoinGame, PlayCustomPayload, PlayerAbilities, RawPlay,
-    SetCenterChunk, SetDefaultSpawnPosition, SetHeldItem, SyncPlayerPosition, UpdateTime, game_event,
+    ChangeDifficulty, EmptyContainerContent, EntityEvent, GameEvent, InitializeWorldBorder, JoinGame,
+    PlayCustomPayload, PlayerAbilities, RawPlay, ServerData, SetCenterChunk, SetDefaultSpawnPosition,
+    SetEntityData, SetExperience, SetHealth, SetHeldItem, SyncPlayerPosition, UpdateTime, game_event,
 };
 use morecore_types::ProtocolVersion;
 
 use super::player::Player;
 use super::{Game, commands};
 use crate::net::configuration::brand_payload;
+
+/// Slots of the player's inventory window (crafting, armour, main, hotbar, off hand).
+const PLAYER_INVENTORY_SLOTS: u16 = 46;
 
 /// Entity event that sets the client's operator level (24 + level).
 pub fn op_level_event(entity_id: i32, level: u8) -> EntityEvent {
@@ -84,11 +88,20 @@ pub(super) fn send_join(g: &Game, p: &mut Player) {
         pitch: p.pitch,
         relative: 0,
     });
+    if v.has_configuration_state() {
+        let status = &g.net.status_static;
+        p.conn.send(&ServerData {
+            motd: status.motd.clone(),
+            icon: status.favicon.as_ref().map(|f| f.png.clone()),
+        });
+    }
     let center = p.chunk();
     p.conn.send(&SetCenterChunk {
         x: center.x,
         z: center.z,
     });
+    // World border, time and spawn point, like vanilla's level info.
+    p.conn.send(&InitializeWorldBorder::DEFAULT);
     p.conn.send(&UpdateTime {
         world_age: g.world.age,
         time_of_day: g.world.day_time,
@@ -107,4 +120,24 @@ pub(super) fn send_join(g: &Game, p: &mut Player) {
             value: 0.0,
         });
     }
+    // The client draws its own skin layers from its entity's metadata, so it gets it too.
+    p.conn.send(&EmptyContainerContent {
+        window_id: 0,
+        state_id: 1,
+        slots: PLAYER_INVENTORY_SLOTS,
+    });
+    p.conn.send(&SetEntityData {
+        entity_id: p.entity_id,
+        entries: p.metadata(v),
+    });
+    p.conn.send(&SetHealth {
+        health: 20.0,
+        food: 20,
+        saturation: 5.0,
+    });
+    p.conn.send(&SetExperience {
+        progress: 0.0,
+        level: 0,
+        total: 0,
+    });
 }

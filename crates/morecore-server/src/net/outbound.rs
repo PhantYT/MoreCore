@@ -126,7 +126,22 @@ impl ConnState {
     }
 
     pub(crate) fn release(&self, bytes: usize) {
-        self.queued.fetch_sub(bytes, Ordering::Relaxed);
+        // Never wrap below zero: a wrapped counter would look like a client that stopped reading.
+        let mut prev = self.queued.load(Ordering::Relaxed);
+        loop {
+            let next = prev.saturating_sub(bytes);
+            match self
+                .queued
+                .compare_exchange_weak(prev, next, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(_) => break,
+                Err(actual) => prev = actual,
+            }
+        }
+        debug_assert!(
+            prev >= bytes,
+            "released {bytes} queued bytes, only {prev} were charged"
+        );
     }
 
     pub fn is_closed(&self) -> bool {
