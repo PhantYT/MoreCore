@@ -1025,6 +1025,17 @@ impl Region {
             .iter()
             .flat_map(|&(pos, _)| std::iter::once(pos).chain(SIDES.into_iter().map(move |d| pos.relative(d))))
             .collect();
+        if ctx.config.experimental_sloped_wire {
+            // A vertical change can remove an edge and separate both
+            // components. Seed both floors, including diagonal wire ends.
+            for &(pos, _) in changed {
+                for vertical in [Direction::Up, Direction::Down] {
+                    let neighbor = pos.relative(vertical);
+                    seeds.push(neighbor);
+                    seeds.extend(SIDES.into_iter().map(|side| neighbor.relative(side)));
+                }
+            }
+        }
         seeds.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
         seeds.dedup();
 
@@ -1041,7 +1052,7 @@ impl Region {
             {
                 continue;
             }
-            if let Some(edits) = self.solve_flat_wire(ctx.config, seed, &mut visited, &mut budget) {
+            if let Some(edits) = self.solve_flat_wire(ctx, seed, &mut visited, &mut budget) {
                 if !edits.is_empty() && self.change_blocks_raw(ctx, &edits, None) {
                     all_changes.extend(edits);
                 }
@@ -1052,18 +1063,20 @@ impl Region {
 
     fn solve_flat_wire(
         &self,
-        config: &crate::config::ServerConfig,
+        ctx: &Shared<'_>,
         seed: BlockPos,
         visited: &mut rustc_hash::FxHashSet<BlockPos>,
         budget: &mut usize,
     ) -> Option<Vec<(BlockPos, BlockState)>> {
+        let config = ctx.config;
         let allow_repeaters = config.experimental_repeaters;
         let allow_torches = config.experimental_redstone_torches;
         let allow_plates = config.experimental_pressure_plates;
         let allow_comparators = config.experimental_comparators;
         use super::wire_signal::{MAX_NODES, WireNode, solve, solve_with_direct_levels};
         use block::wire_state::{
-            direct_source, is_wire, shape_wire, shape_wire_with_comparators, shape_wire_with_devices,
+            WireArm, apply_up_arms, direct_source, is_wire, shape_wire, shape_wire_with_comparators,
+            shape_wire_with_devices, vertical_wire_route,
         };
         use rustc_hash::FxHashMap;
         const SIDES: [Direction; 4] = [
@@ -1079,6 +1092,7 @@ impl Region {
         visited.insert(seed);
         let mut old = Vec::new();
         let mut adjacencies = Vec::new();
+        let mut up_arms = Vec::new();
         let mut nodes = Vec::new();
         let mut comparator_levels = Vec::new();
         let mut i = 0;
@@ -1088,6 +1102,8 @@ impl Region {
             old.push(self.chunks.block(pos)?);
             let mut neighbors = [BlockState::AIR; 4];
             let mut edges = [None; 4];
+            let mut routed = [None; 4];
+            let mut upward = [false; 4];
             let mut comparator_level = 0;
             for (k, side) in SIDES.into_iter().enumerate() {
                 let other = pos.relative(side);
@@ -1107,7 +1123,24 @@ impl Region {
                     let strength = self.comparator_strength_at(other, state, side.opposite())?;
                     comparator_level = comparator_level.max(strength);
                 }
-                if is_wire(state) {
+                let adjacent_wire = if is_wire(state) {
+                    Some(other)
+                } else if config.experimental_sloped_wire {
+                    vertical_wire_route(pos, side, |sample| {
+                        if !(ctx.world.min_y()..=ctx.world.max_y()).contains(&sample.y) {
+                            return Some(BlockState::AIR);
+                        }
+                        self.may_use(sample.chunk()).then(|| self.chunks.block(sample))?
+                    })?
+                    .map(|route| {
+                        upward[k] = route.arm == WireArm::Up;
+                        routed[k] = Some(route.pos);
+                        route.pos
+                    })
+                } else {
+                    None
+                };
+                if let Some(other) = adjacent_wire {
                     let index = if let Some(&known) = indices.get(&other) {
                         known
                     } else {
@@ -1134,6 +1167,16 @@ impl Region {
             });
             if allow_comparators {
                 comparator_levels.push(comparator_level);
+            }
+            if config.experimental_sloped_wire {
+                for (target, link) in neighbors.iter_mut().zip(routed) {
+                    if let Some(link) = link {
+                        // Only the shape sees vertical wires as connecting
+                        // arms; direct emitters are still sampled at y.
+                        *target = self.chunks.block(link)?;
+                    }
+                }
+                up_arms.push(upward);
             }
             adjacencies.push(neighbors);
             i += 1;
@@ -1167,6 +1210,11 @@ impl Region {
             } else {
                 shape_wire(old[i], adjacencies[i], values[i])
             }?;
+            let state = if config.experimental_sloped_wire {
+                apply_up_arms(state, up_arms[i])?
+            } else {
+                state
+            };
             if state != old[i] {
                 edits.push((pos, state));
             }
@@ -2555,6 +2603,84 @@ impl Region {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sloped_wire_opt_in_resolves_both_floors_after_support_and_cap_changes() {
+        use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
+        use crate::game::{
+            regions::{Regionizer, SectionPos},
+            world::WorldInfo,
+        };
+        use morecore_protocol::frame::FrameEncoder;
+        use morecore_world::FlatSettings;
+        use std::path::Path;
+
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let lower = BlockPos::new(8, 4, 8);
+        let side = lower.relative(Direction::East);
+        let upper = side.relative(Direction::Up);
+        let cap = lower.relative(Direction::Up);
+        let source_low = lower.relative(Direction::West);
+        let source_high = upper.relative(Direction::East);
+        let parse = |text| BlockState::parse(text).unwrap();
+        let wire = parse("redstone_wire");
+        let stone = parse("stone");
+        let redstone = parse("redstone_block");
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        for sloped in [false, true] {
+            let mut core = CoreFile::default();
+            core.world.experimental_block_use = true;
+            core.world.experimental_direct_redstone = true;
+            core.world.experimental_flat_wire = true;
+            core.world.experimental_sloped_wire = sloped;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert!(config.experimental_flat_wire);
+            assert_eq!(config.experimental_sloped_wire, sloped);
+            let tick = |tick| Shared {
+                config: &config,
+                world: &world,
+                tick,
+                encoder: FrameEncoder::new(None, 4),
+                has_ops: false,
+                ground_drop_id: None,
+            };
+            let mut regions = Regionizer::<Region>::new(false);
+            let id = regions.create();
+            regions
+                .get_mut(id)
+                .unwrap()
+                .sections
+                .add_ref(SectionPos::of(lower.chunk()));
+            regions.resolve(0);
+            let region = regions.get_mut(id).unwrap();
+            let block = |region: &Region, pos| region.chunks.block(pos).unwrap();
+            let power = |region: &Region, pos| block::wire_state::wire_power(block(region, pos)).unwrap();
+            assert!(region.change_blocks(&tick(1), &[(lower, wire), (side, stone), (upper, wire)], None));
+            assert!(region.change_blocks(&tick(2), &[(source_low, redstone)], None));
+            assert_eq!(power(region, lower), 15);
+            assert_eq!(power(region, upper), if sloped { 14 } else { 0 });
+            assert_eq!(block(region, lower).get("east") == Some("up"), sloped);
+            assert!(region.change_blocks(&tick(3), &[(cap, stone)], None));
+            assert_eq!(power(region, upper), 0);
+            assert_ne!(block(region, lower).get("east"), Some("up"));
+            assert!(region.change_blocks(&tick(4), &[(cap, BlockState::AIR)], None));
+            assert_eq!(power(region, upper), if sloped { 14 } else { 0 });
+            assert!(region.change_blocks(&tick(5), &[(side, BlockState::AIR)], None));
+            assert_eq!(power(region, upper), 0);
+            assert!(region.change_blocks(
+                &tick(6),
+                &[
+                    (side, stone),
+                    (source_low, BlockState::AIR),
+                    (source_high, redstone)
+                ],
+                None
+            ));
+            assert_eq!(power(region, upper), 15);
+            assert_eq!(power(region, lower), if sloped { 14 } else { 0 });
+        }
+    }
 
     #[test]
     fn short_repeater_pulse_keeps_the_rise_and_gets_a_delayed_fall_in_the_region_tick() {

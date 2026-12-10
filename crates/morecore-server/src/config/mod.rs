@@ -90,6 +90,7 @@ pub struct ServerConfig {
     pub experimental_pressure_plates: bool,
     pub experimental_direct_redstone: bool,
     pub experimental_flat_wire: bool,
+    pub experimental_sloped_wire: bool,
     pub experimental_repeaters: bool,
     pub experimental_comparators: bool,
     pub experimental_redstone_torches: bool,
@@ -340,6 +341,11 @@ impl ServerConfig {
                 && !core.world.persistent,
             // The test cursor is session-only and is not included in playerdata.
             experimental_flat_wire: core.world.experimental_flat_wire
+                && core.world.experimental_direct_redstone
+                && core.world.experimental_block_use
+                && !core.world.persistent,
+            experimental_sloped_wire: core.world.experimental_sloped_wire
+                && core.world.experimental_flat_wire
                 && core.world.experimental_direct_redstone
                 && core.world.experimental_block_use
                 && !core.world.persistent,
@@ -772,6 +778,7 @@ mod tests {
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
             assert_eq!(config.experimental_comparators, flags == 7);
             assert!(!config.experimental_flat_wire);
+            assert!(!config.experimental_sloped_wire);
             assert!(!config.experimental_repeaters);
             assert!(!config.experimental_chest_transfer);
         }
@@ -888,13 +895,15 @@ mod tests {
         let mut props = Properties::default();
         props.fill_defaults();
         let mut core = CoreFile::default();
-        for flags in 0..16 {
+        for flags in 0..32 {
+            core.world.experimental_sloped_wire = flags & 16 != 0;
             core.world.experimental_flat_wire = flags & 1 != 0;
             core.world.experimental_direct_redstone = flags & 2 != 0;
             core.world.experimental_block_use = flags & 4 != 0;
             core.world.persistent = flags & 8 != 0;
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
-            assert_eq!(config.experimental_flat_wire, flags == 7);
+            assert_eq!(config.experimental_flat_wire, flags & 15 == 7);
+            assert_eq!(config.experimental_sloped_wire, flags == 23);
         }
     }
 
