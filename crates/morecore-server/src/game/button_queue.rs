@@ -1,4 +1,4 @@
-//! Per-region button, lamp, repeater and torch timers. This queue owns deadlines only; the region owns section
+//! Per-region button, lamp, repeater, torch and pressure plate timers. This queue owns deadlines only; the region owns section
 //! references and verifies the expected current state before applying a release.
 
 use std::collections::BTreeMap;
@@ -10,6 +10,7 @@ use rustc_hash::FxHashMap;
 const ADMISSION_CAP: usize = 128;
 const LAMP_OFF_TICKS: u64 = 4;
 const TORCH_TICKS: u64 = 2;
+const PLATE_TICKS: u64 = 20;
 type OrderKey = (u64, i32, i32, i32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +19,7 @@ pub(super) enum ReleaseKind {
     Lamp,
     Repeater,
     Torch,
+    Plate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +117,27 @@ impl ButtonQueue {
         };
         self.schedule(ButtonRelease {
             kind: ReleaseKind::Torch,
+            pos,
+            expected,
+            released: replacement,
+            due,
+        })
+    }
+
+    /// Queue the next occupant check of a pressed plate. At the deadline the
+    /// runtime can release it or keep it pressed and schedule a new check.
+    pub(super) fn schedule_plate_release(
+        &mut self,
+        pos: BlockPos,
+        expected: BlockState,
+        replacement: BlockState,
+        now: u64,
+    ) -> bool {
+        let Some(due) = now.checked_add(PLATE_TICKS) else {
+            return false;
+        };
+        self.schedule(ButtonRelease {
+            kind: ReleaseKind::Plate,
             pos,
             expected,
             released: replacement,
@@ -334,6 +357,41 @@ mod tests {
         assert!(queue.schedule_torch(pos, replacement, expected, u64::MAX - 2));
         assert!(queue.take_due(u64::MAX - 1).is_empty());
         assert_eq!(queue.take_due(u64::MAX)[0].released, expected);
+    }
+
+    #[test]
+    fn plate_due_is_exact_and_cancellation_rearms_without_duplicates() {
+        let expected = BlockState::parse("stone_pressure_plate[powered=true]").unwrap();
+        let replacement = expected.with("powered", "false").unwrap();
+        let pos = BlockPos::new(1, 0, 0);
+        let mut queue = ButtonQueue::default();
+        assert!(!queue.schedule_plate_release(pos, expected, replacement, u64::MAX - 19));
+        assert!(queue.schedule_plate_release(pos, expected, replacement, 10));
+        assert!(!queue.schedule_plate_release(pos, expected, replacement, 13));
+        assert_eq!(queue.peek(pos).unwrap().due, 30);
+        assert!(queue.cancel(pos));
+        assert!(!queue.cancel(pos));
+        assert!(queue.schedule_plate_release(pos, expected, replacement, 13));
+        let button = release(0, 0, 0, 33);
+        assert!(queue.schedule(button));
+        assert!(queue.take_due(32).is_empty());
+        assert_eq!(
+            queue.take_due(33),
+            vec![
+                button,
+                ButtonRelease {
+                    kind: ReleaseKind::Plate,
+                    pos,
+                    expected,
+                    released: replacement,
+                    due: 33,
+                },
+            ],
+        );
+        assert_eq!(queue.peek(pos), None);
+        assert!(queue.schedule_plate_release(pos, expected, replacement, u64::MAX - 20));
+        assert!(queue.take_due(u64::MAX - 1).is_empty());
+        assert_eq!(queue.take_due(u64::MAX)[0].released, replacement);
     }
 
     #[test]

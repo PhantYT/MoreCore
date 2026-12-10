@@ -81,6 +81,7 @@ pub struct ServerConfig {
     pub experimental_survival_mining: bool,
     pub experimental_ground_items: bool,
     pub experimental_block_use: bool,
+    pub experimental_pressure_plates: bool,
     pub experimental_direct_redstone: bool,
     pub experimental_flat_wire: bool,
     pub experimental_repeaters: bool,
@@ -307,6 +308,9 @@ impl ServerConfig {
             experimental_survival_mining: core.world.experimental_survival_mining,
             experimental_ground_items: core.world.experimental_ground_items,
             experimental_block_use: core.world.experimental_block_use && !core.world.persistent,
+            experimental_pressure_plates: core.world.experimental_pressure_plates
+                && core.world.experimental_block_use
+                && !core.world.persistent,
             experimental_direct_redstone: core.world.experimental_direct_redstone
                 && core.world.experimental_block_use
                 && !core.world.persistent,
@@ -664,6 +668,21 @@ mod tests {
                 .unwrap()
                 .experimental_survival_mining
         );
+    }
+
+    #[test]
+    fn pressure_plates_require_block_use_and_volatile_world() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..8 {
+            core.world.experimental_pressure_plates = flags & 1 != 0;
+            core.world.experimental_block_use = flags & 2 != 0;
+            core.world.persistent = flags & 4 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_pressure_plates, flags == 3);
+            assert!(!config.experimental_direct_redstone);
+        }
     }
 
     #[test]

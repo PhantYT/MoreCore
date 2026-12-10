@@ -52,7 +52,7 @@ pub(in crate::game) fn shape_wire(
     neighbors: [BlockState; 4],
     power: u8,
 ) -> Option<BlockState> {
-    shape_wire_with_devices(state, neighbors, power, false, false)
+    shape_wire_with_devices(state, neighbors, power, false, false, false)
 }
 
 pub(in crate::game) fn shape_wire_with_devices(
@@ -61,6 +61,7 @@ pub(in crate::game) fn shape_wire_with_devices(
     power: u8,
     allow_repeaters: bool,
     allow_torches: bool,
+    allow_plates: bool,
 ) -> Option<BlockState> {
     if !is_wire(state) || neighbors.iter().any(|neighbor| !neighbor.is_valid()) {
         return None;
@@ -75,6 +76,7 @@ pub(in crate::game) fn shape_wire_with_devices(
     let mut arms: [bool; 4] = std::array::from_fn(|i| {
         terminal(neighbors[i])
             || (allow_torches && super::torch_state::support_direction(neighbors[i]).is_some())
+            || (allow_plates && super::plate_state::is_plate(neighbors[i]))
             || (allow_repeaters
                 && super::repeater_state::input_direction(neighbors[i])
                     .is_some_and(|input| input.axis() == sides[i].axis()))

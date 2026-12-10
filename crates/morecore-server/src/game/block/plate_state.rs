@@ -1,0 +1,135 @@
+//! Basic player-only pressure plates: pure contact and state helpers.
+
+use morecore_data::BlockState;
+use morecore_types::BlockPos;
+
+const HORIZONTAL: std::ops::RangeInclusive<f64> = 0.125..=0.875;
+const VERTICAL: std::ops::RangeInclusive<f64> = 0.0..=0.188;
+
+pub(in crate::game) fn is_plate(state: BlockState) -> bool {
+    state.is_valid()
+        && matches!(
+            state.block().name,
+            "stone_pressure_plate"
+                | "oak_pressure_plate"
+                | "spruce_pressure_plate"
+                | "birch_pressure_plate"
+                | "jungle_pressure_plate"
+                | "acacia_pressure_plate"
+                | "dark_oak_pressure_plate"
+        )
+}
+
+pub(in crate::game) fn powered(state: BlockState) -> Option<bool> {
+    if !is_plate(state) {
+        return None;
+    }
+    match state.get("powered")? {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+pub(in crate::game) fn set_pressed(state: BlockState, value: bool) -> Option<BlockState> {
+    if powered(state)? == value {
+        Some(state)
+    } else {
+        state.with("powered", if value { "true" } else { "false" })
+    }
+}
+
+/// A conservative feet-point test, not vanilla's entity hitbox intersection.
+/// Bounds are closed. The caller separately checks grounding and support.
+pub(in crate::game) fn touches(pos: BlockPos, feet: [f64; 3]) -> bool {
+    let [x, y, z] = feet;
+    // Translate the bounds rather than subtracting: e.g. y=10.188 minus 10
+    // can round beyond 0.188, wrongly rejecting a point on the absolute edge.
+    let within = |origin: i32, coordinate: f64, bounds: std::ops::RangeInclusive<f64>| {
+        let origin = f64::from(origin);
+        (origin + bounds.start()..=origin + bounds.end()).contains(&coordinate)
+    };
+    within(pos.x, x, HORIZONTAL) && within(pos.y, y, VERTICAL) && within(pos.z, z, HORIZONTAL)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn supported_boolean_pressure_plates_only() {
+        for name in [
+            "stone_pressure_plate",
+            "oak_pressure_plate",
+            "spruce_pressure_plate",
+            "birch_pressure_plate",
+            "jungle_pressure_plate",
+            "acacia_pressure_plate",
+            "dark_oak_pressure_plate",
+        ] {
+            let up = BlockState::default_of(name).unwrap();
+            let down = up.with("powered", "true").unwrap();
+            assert!(is_plate(up));
+            assert!(is_plate(down));
+            assert_eq!(powered(up), Some(false));
+            assert_eq!(powered(down), Some(true));
+            assert_eq!(set_pressed(up, true), Some(down));
+            assert_eq!(set_pressed(down, true), Some(down));
+            assert_eq!(set_pressed(down, false), Some(up));
+            assert_eq!(set_pressed(up, false), Some(up));
+        }
+        for state in [
+            BlockState::default_of("polished_blackstone_pressure_plate").unwrap(),
+            BlockState::default_of("light_weighted_pressure_plate").unwrap(),
+            BlockState::default_of("heavy_weighted_pressure_plate").unwrap(),
+            BlockState::default_of("cherry_pressure_plate").unwrap(),
+            BlockState::default_of("stone_button").unwrap(),
+            BlockState(u16::MAX),
+        ] {
+            assert!(!is_plate(state));
+            assert_eq!(powered(state), None);
+            assert_eq!(set_pressed(state, true), None);
+        }
+    }
+
+    #[test]
+    fn touching_the_center_and_closed_edges_at_positive_and_negative_coordinates() {
+        for pos in [
+            BlockPos::new(0, 0, 0),
+            BlockPos::new(25, 10, -12),
+            BlockPos::new(-8, -16, 11),
+        ] {
+            let [x, y, z] = [f64::from(pos.x), f64::from(pos.y), f64::from(pos.z)];
+            assert!(touches(pos, [x + 0.5, y + 0.1, z + 0.5]));
+            for dx in [0.125, 0.875] {
+                for dy in [0.0, 0.188] {
+                    for dz in [0.125, 0.875] {
+                        assert!(touches(pos, [x + dx, y + dy, z + dz]));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn excludes_outside_coordinates_and_nonfinite_components() {
+        let pos = BlockPos::new(-3, 10, 4);
+        for feet in [
+            [-2.876, 10.1, 4.5],
+            [-2.124, 10.1, 4.5],
+            [-2.5, 9.999, 4.5],
+            [-2.5, 10.189, 4.5],
+            [-2.5, 10.1, 4.124],
+            [-2.5, 10.1, 4.876],
+        ] {
+            assert!(!touches(pos, feet));
+        }
+        for nonfinite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for axis in 0..3 {
+                let mut feet = [-2.5, 10.1, 4.5];
+                feet[axis] = nonfinite;
+                assert!(!touches(pos, feet));
+            }
+        }
+    }
+}

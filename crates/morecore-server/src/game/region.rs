@@ -251,6 +251,53 @@ impl Region {
         }
     }
 
+    fn plate_occupant(p: &Player, pos: BlockPos) -> bool {
+        !p.removed
+            && !p.conn.is_closed()
+            && p.vitals.is_alive()
+            && p.game_mode != morecore_types::GameMode::Spectator
+            && p.on_ground
+            && p.awaiting_teleport.is_none()
+            && !p.dimension_switch_pending
+            && p.view.sent.contains(&pos.chunk())
+            && super::block::plate_state::touches(pos, p.pos)
+    }
+
+    fn schedule_plate_release(&mut self, pos: BlockPos, pressed: BlockState, released: BlockState, now: u64) {
+        if self.may_use(pos.chunk()) && self.buttons.schedule_plate_release(pos, pressed, released, now) {
+            self.sections.add_ref(SectionPos::of(pos.chunk()));
+        }
+    }
+
+    fn activate_plate(&mut self, ctx: &Shared<'_>, i: usize) {
+        use morecore_types::Direction;
+        let p = &self.players[i];
+        let [x, y, z] = p.pos;
+        let pos = BlockPos::new(x.floor() as i32, y.floor() as i32, z.floor() as i32);
+        if !self.may_use(pos.chunk()) || !Self::plate_occupant(p, pos) || !self.buttons.can_schedule(pos) {
+            return;
+        }
+        let Some(state) = self.chunks.block(pos) else {
+            return;
+        };
+        if super::block::plate_state::powered(state) != Some(false) {
+            return;
+        }
+        let Some(support) = self.chunks.block(pos.relative(Direction::Down)) else {
+            return;
+        };
+        let info = morecore_world::state::StateInfo::of(support.0);
+        if !info.blocks_motion() || info.light_filter() != 15 || info.has_fluid() {
+            return;
+        }
+        let Some(pressed) = super::block::plate_state::set_pressed(state, true) else {
+            return;
+        };
+        if ctx.tick.checked_add(20).is_some() && self.change_blocks(ctx, &[(pos, pressed)], None) {
+            self.schedule_plate_release(pos, pressed, state, ctx.tick);
+        }
+    }
+
     pub(super) fn cancel_button(&mut self, pos: BlockPos) {
         if self.buttons.cancel(pos) {
             self.sections.remove_ref(SectionPos::of(pos.chunk()));
@@ -267,7 +314,7 @@ impl Region {
             if entry.kind == ReleaseKind::Lamp
                 && (!ctx.config.experimental_direct_redstone
                     || !matches!(
-                        self.lamp_action_at(entry.pos, entry.expected, ctx.config.experimental_flat_wire, ctx.config.experimental_repeaters, ctx.config.experimental_redstone_torches),
+                        self.lamp_action_at(ctx.config, entry.pos, entry.expected),
                         Some(super::block::lamp_power::LampAction::Unpowered(state)) if state == entry.released
                     ))
             {
@@ -276,11 +323,7 @@ impl Region {
             if entry.kind == ReleaseKind::Repeater
                 && (!ctx.config.experimental_repeaters
                     || self
-                        .repeater_target_at(
-                            entry.pos,
-                            entry.expected,
-                            ctx.config.experimental_redstone_torches,
-                        )
+                        .repeater_target_at(ctx.config, entry.pos, entry.expected)
                         .map(|(state, _)| state)
                         != Some(entry.released))
             {
@@ -294,6 +337,15 @@ impl Region {
                         != Some(entry.released))
             {
                 continue;
+            }
+            if entry.kind == ReleaseKind::Plate {
+                if !ctx.config.experimental_pressure_plates {
+                    continue;
+                }
+                if self.players.iter().any(|p| Self::plate_occupant(p, entry.pos)) {
+                    self.schedule_plate_release(entry.pos, entry.expected, entry.released, ctx.tick);
+                    continue;
+                }
             }
             self.change_blocks(ctx, &[(entry.pos, entry.released)], None);
         }
@@ -730,7 +782,12 @@ impl Region {
         if !m.on_ground {
             p.cancel_mining();
         }
-        let Some(new) = m.pos else { return };
+        let Some(new) = m.pos else {
+            if ctx.config.experimental_pressure_plates && m.on_ground && !was_on_ground {
+                self.activate_plate(ctx, i);
+            }
+            return;
+        };
         let valid = new.iter().all(|c| c.is_finite())
             && new[0].abs() < 3.0e7
             && new[2].abs() < 3.0e7
@@ -763,6 +820,9 @@ impl Region {
         }
         if self.players[i].chunk() != old_chunk {
             self.update_view(ctx, i);
+        }
+        if ctx.config.experimental_pressure_plates && (new != previous || was_on_ground != m.on_ground) {
+            self.activate_plate(ctx, i);
         }
     }
 

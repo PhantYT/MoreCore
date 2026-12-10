@@ -615,12 +615,13 @@ impl Region {
 
     pub(super) fn lamp_action_at(
         &self,
+        config: &crate::config::ServerConfig,
         pos: BlockPos,
         state: BlockState,
-        allow_wire: bool,
-        allow_repeaters: bool,
-        allow_torches: bool,
     ) -> Option<block::lamp_power::LampAction> {
+        let allow_wire = config.experimental_flat_wire;
+        let allow_repeaters = config.experimental_repeaters;
+        let allow_torches = config.experimental_redstone_torches;
         let neighbors = Direction::ALL.map(|face| {
             let neighbor = pos.relative(face);
             self.may_use(neighbor.chunk())
@@ -631,6 +632,8 @@ impl Region {
             && Direction::ALL.into_iter().zip(neighbors).any(|(face, neighbor)| {
                 neighbor.is_some_and(|source| {
                     (allow_torches && block::torch_state::emits_towards(source, face.opposite()))
+                        || (config.experimental_pressure_plates
+                            && block::plate_state::powered(source) == Some(true))
                         || (face.is_horizontal()
                             && ((allow_wire && block::wire_state::wire_power(source).is_some_and(|p| p > 0))
                                 || (allow_repeaters && Self::repeater_emits(source, face.opposite()))))
@@ -670,13 +673,7 @@ impl Region {
             if state.block().name != "redstone_lamp" {
                 continue;
             }
-            match self.lamp_action_at(
-                pos,
-                state,
-                ctx.config.experimental_flat_wire,
-                ctx.config.experimental_repeaters,
-                ctx.config.experimental_redstone_torches,
-            ) {
+            match self.lamp_action_at(ctx.config, pos, state) {
                 Some(LampAction::Powered(on)) => {
                     // A returning source cancels the existing off timer even though
                     // the still-lit lamp need not be written again.
@@ -698,7 +695,12 @@ impl Region {
             && source.get("powered") == Some("true")
     }
 
-    fn repeater_input(&self, pos: BlockPos, state: BlockState, allow_torches: bool) -> Option<bool> {
+    fn repeater_input(
+        &self,
+        config: &crate::config::ServerConfig,
+        pos: BlockPos,
+        state: BlockState,
+    ) -> Option<bool> {
         let input = block::repeater_state::input_direction(state)?;
         let behind = pos.relative(input);
         if !self.may_use(behind.chunk()) {
@@ -712,17 +714,19 @@ impl Region {
             block::wire_state::direct_source(source)
                 || block::wire_state::wire_power(source).is_some_and(|p| p > 0)
                 || Self::repeater_emits(source, input.opposite())
-                || (allow_torches && block::torch_state::emits_towards(source, input.opposite())),
+                || (config.experimental_redstone_torches
+                    && block::torch_state::emits_towards(source, input.opposite()))
+                || (config.experimental_pressure_plates && block::plate_state::powered(source) == Some(true)),
         )
     }
 
     pub(super) fn repeater_target_at(
         &self,
+        config: &crate::config::ServerConfig,
         pos: BlockPos,
         state: BlockState,
-        allow_torches: bool,
     ) -> Option<(BlockState, u64)> {
-        block::repeater_state::transition(state, self.repeater_input(pos, state, allow_torches)?)
+        block::repeater_state::transition(state, self.repeater_input(config, pos, state)?)
     }
 
     fn refresh_repeaters(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
@@ -751,8 +755,7 @@ impl Region {
             if state.block().name != "repeater" {
                 continue;
             }
-            let Some(input) = self.repeater_input(pos, state, ctx.config.experimental_redstone_torches)
-            else {
+            let Some(input) = self.repeater_input(ctx.config, pos, state) else {
                 continue;
             };
             let next = block::repeater_state::transition(state, input);
@@ -885,13 +888,7 @@ impl Region {
             {
                 continue;
             }
-            if let Some(edits) = self.solve_flat_wire(
-                seed,
-                &mut visited,
-                &mut budget,
-                ctx.config.experimental_repeaters,
-                ctx.config.experimental_redstone_torches,
-            ) {
+            if let Some(edits) = self.solve_flat_wire(ctx.config, seed, &mut visited, &mut budget) {
                 if !edits.is_empty() && self.change_blocks_raw(ctx, &edits, None) {
                     all_changes.extend(edits);
                 }
@@ -902,12 +899,14 @@ impl Region {
 
     fn solve_flat_wire(
         &self,
+        config: &crate::config::ServerConfig,
         seed: BlockPos,
         visited: &mut rustc_hash::FxHashSet<BlockPos>,
         budget: &mut usize,
-        allow_repeaters: bool,
-        allow_torches: bool,
     ) -> Option<Vec<(BlockPos, BlockState)>> {
+        let allow_repeaters = config.experimental_repeaters;
+        let allow_torches = config.experimental_redstone_torches;
+        let allow_plates = config.experimental_pressure_plates;
         use super::wire_signal::{MAX_NODES, WireNode, solve};
         use block::wire_state::{direct_source, is_wire, shape_wire, shape_wire_with_devices};
         use rustc_hash::FxHashMap;
@@ -964,6 +963,7 @@ impl Region {
                     direct_source(source)
                         || (allow_repeaters && Self::repeater_emits(source, side.opposite()))
                         || (allow_torches && block::torch_state::emits_towards(source, side.opposite()))
+                        || (allow_plates && block::plate_state::powered(source) == Some(true))
                 }),
             });
             adjacencies.push(neighbors);
@@ -972,8 +972,15 @@ impl Region {
         let values = solve(&nodes)?;
         let mut edits = Vec::new();
         for (i, &pos) in positions.iter().enumerate() {
-            let state = if allow_repeaters || allow_torches {
-                shape_wire_with_devices(old[i], adjacencies[i], values[i], allow_repeaters, allow_torches)
+            let state = if allow_repeaters || allow_torches || allow_plates {
+                shape_wire_with_devices(
+                    old[i],
+                    adjacencies[i],
+                    values[i],
+                    allow_repeaters,
+                    allow_torches,
+                    allow_plates,
+                )
             } else {
                 shape_wire(old[i], adjacencies[i], values[i])
             }?;
