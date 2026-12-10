@@ -44,9 +44,11 @@ legacy-sends-per-tick = 16
 [world]
 # Initial dimension: overworld, nether, or end.
 dimension = "overworld"
-# Run all three flat worlds in memory on the same server. Requires persistent = false.
+# Run all three flat worlds on the same server.
 multiworld = false
-# Experimental disk saves for a single active dimension, using its own managed directory.
+# Save terrain and player data to disk. Multiworld uses morecore-multiworld.
+# Standalone saves stay in morecore-world, morecore-world-nether, or morecore-world-end.
+# They are not moved into the multiworld save or merged automatically.
 persistent = false
 # Interval for online player and level checkpoints in persistent mode; 0 disables periodic saves.
 autosave-interval-seconds = 60

@@ -8,7 +8,7 @@ use morecore_protocol::packets::play::{
     SetDefaultSpawnPosition, SetEntityData, SetExperience, SetHealth, SetHeldItem, SyncPlayerPosition,
     UpdateTime, game_event,
 };
-use morecore_types::ProtocolVersion;
+use morecore_types::{Dimension, ProtocolVersion};
 
 use super::inventory::SLOTS;
 use super::player::Player;
@@ -23,10 +23,10 @@ pub fn op_level_event(entity_id: i32, level: u8) -> EntityEvent {
     }
 }
 
-pub(super) fn send_join(g: &Game, p: &mut Player) {
+pub(super) fn send_join(g: &Game, dimension: Dimension, p: &mut Player) {
     let v = p.version;
     let c = &g.config;
-    let world = g.world_for(c.dimension);
+    let world = g.world_for(dimension);
     let world_names = g.world_names();
     p.conn.send(&JoinGame {
         entity_id: p.entity_id,

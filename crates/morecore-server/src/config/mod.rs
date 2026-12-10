@@ -293,7 +293,7 @@ impl ServerConfig {
         })
     }
 
-    /// Terrain for the initial dimension or a secondary in-memory world.
+    /// Terrain for the initial dimension or a secondary world.
     pub fn flat_for(&self, dimension: Dimension) -> FlatSettings {
         if dimension == self.dimension {
             self.flat.clone()
@@ -330,20 +330,13 @@ fn check_eula(dir: &Path) -> Result<(), ConfigError> {
 }
 
 fn parse_dimension(world: &core::WorldSection) -> Result<Dimension, ConfigError> {
-    let invalid = |message| ConfigError::Invalid {
+    world.dimension.trim().parse().map_err(|_| ConfigError::Invalid {
         file: "morecore.toml",
-        message,
-    };
-    let dimension = world.dimension.trim().parse().map_err(|_| {
-        invalid(format!(
+        message: format!(
             "unknown world.dimension `{}`; expected overworld, nether, or end",
             world.dimension
-        ))
-    })?;
-    if world.multiworld && world.persistent {
-        return Err(invalid("world.multiworld=true requires world.persistent=false; persistent storage supports one active dimension".into()));
-    }
-    Ok(dimension)
+        ),
+    })
 }
 
 fn dimension_preset(dimension: Dimension) -> FlatSettings {
@@ -476,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_world_modes_before_creating_files() {
+    fn rejects_invalid_dimension_before_creating_files() {
         struct TempDir(PathBuf);
         impl Drop for TempDir {
             fn drop(&mut self) {
@@ -490,21 +483,36 @@ mod tests {
         )));
         let dir = &tmp.0;
         std::fs::create_dir(dir).unwrap();
-        std::fs::write(dir.join("morecore.toml"), "[world]\ndimension = 'unknown'\n").unwrap();
-        let err = ServerConfig::load(dir).unwrap_err().to_string();
-        assert!(err.contains("unknown world.dimension"), "{err}");
         std::fs::write(
             dir.join("morecore.toml"),
-            "[world]\ndimension = 'end'\nmultiworld = true\npersistent = true\n",
+            "[world]\ndimension = 'unknown'\nmultiworld = true\npersistent = true\n",
         )
         .unwrap();
         let err = ServerConfig::load(dir).unwrap_err().to_string();
-        assert!(
-            err.contains("world.multiworld=true requires world.persistent=false"),
-            "{err}"
-        );
-        for name in ["morecore-world", "server.properties", "eula.txt"] {
+        assert!(err.contains("unknown world.dimension"), "{err}");
+        for name in [
+            "morecore-world",
+            "morecore-multiworld",
+            "server.properties",
+            "eula.txt",
+        ] {
             assert!(!dir.join(name).exists(), "unexpected {name}");
+        }
+    }
+
+    #[test]
+    fn persistent_multiworld_accepts_each_initial_dimension() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        core.world.persistent = true;
+        core.world.multiworld = true;
+        for dimension in Dimension::ALL {
+            core.world.dimension = dimension.key().into();
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert!(config.persistent_world);
+            assert!(config.multiworld);
+            assert_eq!(config.dimension, dimension);
         }
     }
 

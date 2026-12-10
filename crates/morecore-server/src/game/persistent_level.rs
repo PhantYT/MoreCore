@@ -421,6 +421,34 @@ fn validate_metadata(meta: WorldMetadata, dimension: Dimension) -> Result<(), Pe
     Ok(())
 }
 
+const MULTIWORLD_DIRECTORY: &str = "morecore-multiworld";
+const MULTIWORLD_MARKER: &str = ".morecore-multiworld-v1";
+const MULTIWORLD_SIGNATURE: &[u8] = b"MoreCore managed multiworld v1\n";
+
+/// Isolates grouped worlds from standalone saves. An incomplete bootstrap is never adopted.
+/// Each child still requires its own identity and session lock, acquired in dimension order.
+pub(super) fn multiworld_root(server_dir: &Path) -> Result<PathBuf, PersistentLevelError> {
+    let parent = server_dir.canonicalize()?;
+    let root = parent.join(MULTIWORLD_DIRECTORY);
+    let marker = root.join(MULTIWORLD_MARKER);
+    if create_root(&root)? {
+        create_owned_file(&marker, MULTIWORLD_SIGNATURE)?;
+        sync_dir(&root);
+        sync_dir(&parent);
+    } else {
+        require_dir(&root)?;
+        require_file(&marker)?;
+        let mut signature = Vec::new();
+        File::open(&marker)?
+            .take((MULTIWORLD_SIGNATURE.len() + 1) as u64)
+            .read_to_end(&mut signature)?;
+        if signature != MULTIWORLD_SIGNATURE {
+            return Err(PersistentLevelError::Unowned("invalid multiworld marker"));
+        }
+    }
+    Ok(root)
+}
+
 fn create_root(root: &Path) -> Result<bool, io::Error> {
     let mut mkdir = DirBuilder::new();
     #[cfg(unix)]
@@ -577,6 +605,73 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn grouped_root_keeps_standalone_saves_separate_and_reopens() {
+        let f = Fixture::new();
+        let standalone = f.open().unwrap();
+        let root = multiworld_root(&f.0).unwrap();
+        assert_eq!(root, multiworld_root(&f.0).unwrap());
+        assert_eq!(
+            fs::read(root.join(MULTIWORLD_MARKER)).unwrap(),
+            MULTIWORLD_SIGNATURE
+        );
+        assert!(
+            fs::read_dir(&root)
+                .unwrap()
+                .all(|entry| entry.unwrap().file_name() == MULTIWORLD_MARKER)
+        );
+        let grouped =
+            PersistentLevel::open(&root, &FlatSettings::default(), "Grouped", GameMode::Creative).unwrap();
+        assert_ne!(grouped.world_root(), standalone.world_root());
+        assert!(grouped.world_root().starts_with(&root));
+    }
+
+    #[test]
+    fn grouped_root_never_claims_an_unmarked_or_wrongly_marked_directory() {
+        let f = Fixture::new();
+        let root = f.0.join(MULTIWORLD_DIRECTORY);
+        fs::create_dir(&root).unwrap();
+        let file = root.join("keep-me");
+        fs::write(&file, b"existing bytes").unwrap();
+        assert!(matches!(
+            multiworld_root(&f.0),
+            Err(PersistentLevelError::Unowned(_))
+        ));
+        let marker = root.join(MULTIWORLD_MARKER);
+        assert!(!marker.exists());
+        fs::write(&marker, b"not ours").unwrap();
+        assert!(matches!(
+            multiworld_root(&f.0),
+            Err(PersistentLevelError::Unowned("invalid multiworld marker"))
+        ));
+        assert_eq!(fs::read(&file).unwrap(), b"existing bytes");
+        assert_eq!(fs::read(&marker).unwrap(), b"not ours");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn grouped_root_and_marker_must_not_be_symlinks() {
+        use std::os::unix::fs::symlink;
+        let f = Fixture::new();
+        let outside = Fixture::new();
+        let root = f.0.join(MULTIWORLD_DIRECTORY);
+        symlink(&outside.0, &root).unwrap();
+        assert!(matches!(
+            multiworld_root(&f.0),
+            Err(PersistentLevelError::Unowned(_))
+        ));
+        assert!(fs::read_dir(&outside.0).unwrap().next().is_none());
+        fs::remove_file(&root).unwrap();
+        fs::create_dir(&root).unwrap();
+        let outside_marker = outside.0.join(MULTIWORLD_MARKER);
+        fs::write(&outside_marker, MULTIWORLD_SIGNATURE).unwrap();
+        symlink(&outside_marker, root.join(MULTIWORLD_MARKER)).unwrap();
+        assert!(matches!(
+            multiworld_root(&f.0),
+            Err(PersistentLevelError::Unowned(_))
+        ));
     }
 
     #[test]

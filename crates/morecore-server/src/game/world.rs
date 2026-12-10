@@ -70,6 +70,10 @@ impl WorldInfo {
         Arc::clone(&self.generator)
     }
 
+    pub(super) fn default_biome(&self) -> u16 {
+        self.generator.settings().biome
+    }
+
     /// The lowest block y of the world.
     pub fn min_y(&self) -> i32 {
         self.dimension.min_y()

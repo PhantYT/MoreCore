@@ -3,6 +3,8 @@
 //! The persistent NBT envelope stays with the player. A save patches the state modeled by the
 //! game while retaining original fields that MoreCore does not understand yet.
 
+use morecore_types::Dimension;
+
 use super::{
     inventory::{Inventory, SLOTS},
     player::Player,
@@ -97,6 +99,26 @@ impl PersistentPlayer {
         self.update(player);
         self.checkpoint_dirty = false;
         Ok(Some(self.data.clone()))
+    }
+
+    /// Re-key the persisted envelope for a committed live world transition.
+    ///
+    /// Call only after all transition validations succeed, immediately before committing the
+    /// live destination and position. The next checkpoint or disconnect captures those live
+    /// values and inventory; an error leaves the envelope and dirty marker untouched.
+    pub fn change_dimension(
+        &mut self,
+        player: &Player,
+        current: Dimension,
+        destination: Dimension,
+    ) -> Result<(), Error> {
+        Self::verify(&self.data, player.profile.uuid, current.key())?;
+        player_has_no_crafting_items(player)?;
+        if destination != current {
+            self.data.dimension = destination.key().to_owned();
+            self.mark_checkpoint_dirty();
+        }
+        Ok(())
     }
 
     /// Require the next autosave to try again, even if the player remained unchanged.
@@ -333,6 +355,71 @@ mod tests {
         ));
         p.inventory.set_known(1, None);
         assert!(state.checkpoint(&p, OVERWORLD).unwrap().is_some());
+        assert!(state.checkpoint(&p, OVERWORLD).unwrap().is_none());
+    }
+
+    #[test]
+    fn dimension_change_forces_checkpoint_even_if_position_and_items_did_not_change() {
+        let mut p = player("RealmChange");
+        p.inventory.select(3);
+        p.inventory.set(39, Some(stone(12)));
+        let mut state = PersistentPlayer::from_live(&p, OVERWORLD).unwrap();
+        let initial = state.checkpoint(&p, OVERWORLD).unwrap().unwrap();
+        let unknown = List::Byte(vec![5; 32]);
+        let loaded = with_tag(&initial, "UnknownUnchanged", unknown.clone());
+        let mut state = PersistentPlayer::from_loaded(loaded, p.profile.uuid, OVERWORLD).unwrap();
+        assert!(state.checkpoint(&p, OVERWORLD).unwrap().is_none());
+
+        state
+            .change_dimension(&p, Dimension::Overworld, Dimension::Nether)
+            .unwrap();
+        assert!(matches!(
+            state.snapshot(&p, OVERWORLD),
+            Err(Error::WrongDimension(_))
+        ));
+        let next = state.checkpoint(&p, Dimension::Nether.key()).unwrap().unwrap();
+        let next = PlayerData::decode_gzip(&next.encode_gzip().unwrap()).unwrap();
+        assert_eq!(next.dimension, Dimension::Nether.key());
+        assert_eq!(next.position, p.pos);
+        assert_eq!(next.inventory.selected(), 3);
+        assert_eq!(next.inventory.main_hand(), Some(stone(12)));
+        assert_eq!(compound(&next).get("UnknownUnchanged"), Some(&Tag::List(unknown)));
+        assert!(state.checkpoint(&p, Dimension::Nether.key()).unwrap().is_none());
+
+        // Disconnect immediately after a subsequent switch saves the new destination as well.
+        state
+            .change_dimension(&p, Dimension::Nether, Dimension::End)
+            .unwrap();
+        p.pos = [3.0, 62.0, -7.0];
+        let saved = state.into_snapshot(&p, Dimension::End.key()).unwrap();
+        assert_eq!(saved.dimension, Dimension::End.key());
+        assert_eq!(saved.position, [3.0, 62.0, -7.0]);
+        assert_eq!(saved.inventory.main_hand(), Some(stone(12)));
+    }
+
+    #[test]
+    fn rejected_dimension_changes_leave_a_clean_envelope_unchanged() {
+        let mut p = player("RealmGuard");
+        let mut state = PersistentPlayer::from_live(&p, OVERWORLD).unwrap();
+        let before = state.checkpoint(&p, OVERWORLD).unwrap().unwrap();
+        assert!(matches!(
+            state.change_dimension(&p, Dimension::Nether, Dimension::End),
+            Err(Error::WrongDimension(_))
+        ));
+        assert_eq!(
+            state.change_dimension(&player("OtherRealmGuard"), Dimension::Overworld, Dimension::End),
+            Err(Error::WrongPlayer)
+        );
+        p.inventory.set_known(1, Some(stone(1)));
+        assert_eq!(
+            state.change_dimension(&p, Dimension::Overworld, Dimension::End),
+            Err(Error::NonEmptyCraftingSlots)
+        );
+        p.inventory.set_known(1, None);
+        assert_eq!(
+            state.snapshot(&p, OVERWORLD).unwrap().encode().unwrap(),
+            before.encode().unwrap()
+        );
         assert!(state.checkpoint(&p, OVERWORLD).unwrap().is_none());
     }
 

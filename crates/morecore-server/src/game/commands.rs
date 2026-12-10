@@ -721,21 +721,27 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
                 Err(message) => error(g, src, Text::literal(message)),
             }
         }
-        "morecore" => match parse_pregen(&args) {
-            Some(PregenRequest::Start(radius)) => match g.pregen_start(radius) {
-                Ok(message) => reply(g, src, Text::literal(message)),
-                Err(message) => error(g, src, Text::literal(message)),
-            },
-            Some(PregenRequest::Status) => {
-                let message = g.pregen_status();
-                reply(g, src, Text::literal(message));
+        "morecore" => {
+            let dimension = match src {
+                Source::Console => g.config.dimension,
+                Source::Player(player) => g.dimension_of(player),
+            };
+            match parse_pregen(&args) {
+                Some(PregenRequest::Start(radius)) => match g.pregen_start(dimension, radius) {
+                    Ok(message) => reply(g, src, Text::literal(message)),
+                    Err(message) => error(g, src, Text::literal(message)),
+                },
+                Some(PregenRequest::Status) => {
+                    let message = g.pregen_status(dimension);
+                    reply(g, src, Text::literal(message));
+                }
+                Some(PregenRequest::Cancel) => {
+                    let message = g.pregen_cancel(dimension);
+                    reply(g, src, Text::literal(message));
+                }
+                None => error(g, src, Text::literal(format!("Usage: {}", cmd.usage))),
             }
-            Some(PregenRequest::Cancel) => {
-                let message = g.pregen_cancel();
-                reply(g, src, Text::literal(message));
-            }
-            None => error(g, src, Text::literal(format!("Usage: {}", cmd.usage))),
-        },
+        }
         "op" | "deop" if args.len() == 1 => {
             let Some(t) = g.find_player(args[0]) else {
                 error(g, src, tr("argument.player.unknown", Vec::new()));

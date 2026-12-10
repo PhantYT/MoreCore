@@ -29,7 +29,7 @@ pub mod world_disk;
 
 use std::collections::VecDeque;
 use std::net::IpAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -51,7 +51,7 @@ use self::level_io::LevelIo;
 use self::light_engine::LightEngine;
 use self::ops::Ops;
 use self::persistent_chunks::PersistentChunks;
-use self::persistent_level::{PersistentLevel, WorldMetadata};
+use self::persistent_level::{PersistentLevel, WorldMetadata, multiworld_root};
 use self::persistent_player::PersistentPlayer;
 use self::player::Player;
 use self::player_io::PlayerIo;
@@ -178,15 +178,57 @@ struct WorldRuntime {
     info: WorldInfo,
     regions: Regionizer<Region>,
     lighting: LightEngine,
+    storage: Option<(PersistentChunks, LevelIo)>,
 }
 
 impl WorldRuntime {
-    fn new(info: WorldInfo, single: bool) -> Result<Self, String> {
-        Ok(Self {
-            info,
-            regions: Regionizer::new(single),
-            lighting: LightEngine::new().map_err(|error| format!("cannot start light workers: {error}"))?,
-        })
+    fn open(
+        config: &ServerConfig,
+        dim: Dimension,
+        save_dir: Option<&Path>,
+    ) -> Result<(Self, Option<PathBuf>), String> {
+        let flat = config.flat_for(dim);
+        let mut info = WorldInfo::flat(dim, flat.clone());
+        let mut root = None;
+        let storage = if let Some(dir) = save_dir {
+            let level = if dim == Dimension::Overworld {
+                PersistentLevel::open(dir, &flat, "MoreCore", config.game_mode)
+            } else {
+                PersistentLevel::open_in_dimension(dir, &flat, "MoreCore", config.game_mode, dim)
+            }
+            .map_err(|e| format!("cannot open the managed MoreCore world {}: {e}", dim.key()))?;
+            let metadata = level.metadata();
+            info.age = metadata.age;
+            info.day_time = metadata.day_time;
+            info.spawn = metadata.spawn;
+            let chunks = PersistentChunks::start(level.world_root(), dim)
+                .map_err(|e| format!("cannot start world storage for {}: {e}", dim.key()))?;
+            root = Some(level.world_root().to_owned());
+            let writer = LevelIo::start(level)
+                .map_err(|e| format!("cannot start level storage for {}: {e}", dim.key()))?;
+            Some((chunks, writer))
+        } else {
+            None
+        };
+        Ok((
+            Self {
+                info,
+                regions: Regionizer::new(config.single_region),
+                lighting: LightEngine::new()
+                    .map_err(|error| format!("cannot start light workers: {error}"))?,
+                storage,
+            },
+            root,
+        ))
+    }
+
+    fn level_metadata(&self, game_mode: morecore_types::GameMode) -> WorldMetadata {
+        WorldMetadata {
+            age: self.info.age,
+            day_time: self.info.day_time,
+            spawn: self.info.spawn,
+            game_mode,
+        }
     }
 
     fn add_player(&mut self, player: Player) -> RegionId {
@@ -209,10 +251,9 @@ pub struct Game {
     events: crossbeam_channel::Receiver<GameEvent>,
     shutdown: watch::Sender<bool>,
     pub encoder: FrameEncoder,
-    worlds: [Option<WorldRuntime>; 3],
-    // Fields are dropped in declaration order: close player IO before releasing the world lock.
+    // Fields are dropped in declaration order: close player IO before releasing the world locks.
     player_io: Option<PlayerIo>,
-    storage: Option<(PersistentChunks, LevelIo)>,
+    worlds: [Option<WorldRuntime>; 3],
     storage_error: Option<std::io::Error>,
     player_records: FxHashMap<PlayerId, OnlineRecord>,
     autosave: autosave::Autosave,
@@ -235,42 +276,39 @@ impl Game {
         ops: Ops,
         server_dir: &Path,
     ) -> Result<Self, String> {
-        let mut player_io = None;
-        let storage = if config.persistent_world {
-            let level = if config.dimension == morecore_types::Dimension::Overworld {
-                PersistentLevel::open(server_dir, &config.flat, "MoreCore", config.game_mode)
-            } else {
-                PersistentLevel::open_in_dimension(
-                    server_dir,
-                    &config.flat,
-                    "MoreCore",
-                    config.game_mode,
-                    config.dimension,
-                )
-            }
-            .map_err(|e| format!("cannot open the managed MoreCore world: {e}"))?;
-            let chunks = PersistentChunks::start(level.world_root(), config.dimension)
-                .map_err(|e| format!("cannot start world storage: {e}"))?;
-            player_io = Some(
-                PlayerIo::start(level.world_root())
-                    .map_err(|e| format!("cannot start player storage: {e}"))?,
-            );
-            tracing::info!("Experimental world and player persistence enabled");
-            Some((chunks, level))
-        } else {
-            None
-        };
-        let mut world = WorldInfo::flat(config.dimension, config.flat.clone());
-        if let Some((_, level)) = &storage {
-            let metadata = level.metadata();
-            world.age = metadata.age;
-            world.day_time = metadata.day_time;
-            world.spawn = metadata.spawn;
-        }
-        let storage = storage
-            .map(|(chunks, level)| LevelIo::start(level).map(|writer| (chunks, writer)))
+        let grouped = (config.persistent_world && config.multiworld)
+            .then(|| multiworld_root(server_dir))
             .transpose()
-            .map_err(|e| format!("cannot start level storage: {e}"))?;
+            .map_err(|e| format!("cannot open the managed MoreCore multiworld group: {e}"))?;
+        let save_dir = config
+            .persistent_world
+            .then(|| grouped.as_deref().unwrap_or(server_dir));
+        let profile_dim = if config.multiworld {
+            Dimension::Overworld
+        } else {
+            config.dimension
+        };
+        let mut worlds = [None, None, None];
+        let mut profile_root = None;
+        // A group always opens locks in Overworld, Nether, End order, independent of join dimension.
+        for dim in Dimension::ALL
+            .into_iter()
+            .filter(|dim| config.multiworld || *dim == config.dimension)
+        {
+            let (world, root) = WorldRuntime::open(&config, dim, save_dir)?;
+            if dim == profile_dim {
+                profile_root = root;
+            }
+            worlds[dim as usize] = Some(world);
+        }
+        let player_io = profile_root
+            .as_deref()
+            .map(PlayerIo::start)
+            .transpose()
+            .map_err(|e| format!("cannot start player storage: {e}"))?;
+        if player_io.is_some() {
+            tracing::info!("Experimental world and player persistence enabled");
+        }
         let pool = if config.single_region || config.tick_threads == 1 {
             None
         } else {
@@ -286,16 +324,6 @@ impl Game {
                 }
             }
         };
-        let single = config.single_region;
-        let mut worlds = [None, None, None];
-        let initial = config.dimension;
-        worlds[initial as usize] = Some(WorldRuntime::new(world, single)?);
-        if config.multiworld {
-            for dim in Dimension::ALL.into_iter().filter(|dim| *dim != initial) {
-                let info = WorldInfo::flat(dim, config.flat_for(dim));
-                worlds[dim as usize] = Some(WorldRuntime::new(info, single)?);
-            }
-        }
         Ok(Self {
             encoder: crate::net::play_encoder(&config),
             config,
@@ -303,7 +331,6 @@ impl Game {
             events,
             shutdown,
             worlds,
-            storage,
             storage_error: None,
             player_io,
             player_records: FxHashMap::default(),
@@ -348,13 +375,18 @@ impl Game {
                 self.storage_error.get_or_insert(error);
             }
         }
-        if let Some((chunks, level)) = self.storage.take() {
-            let snapshot = self.level_metadata();
-            let world = self.worlds[self.config.dimension as usize]
-                .as_mut()
-                .expect("initial world");
-            chunks.finish(&mut world.regions, &world.info, self.tick)?;
-            level.finish(snapshot)?;
+        for world in self.worlds.iter_mut().flatten() {
+            if let Some((chunks, level)) = world.storage.take() {
+                let snapshot = world.level_metadata(self.config.game_mode);
+                if let Err(error) = chunks.finish(&mut world.regions, &world.info, self.tick) {
+                    tracing::error!(%error, dimension = world.info.name, "chunk storage did not finish");
+                    self.storage_error.get_or_insert(error);
+                }
+                if let Err(error) = level.finish(snapshot) {
+                    tracing::error!(%error, dimension = world.info.name, "level storage did not finish");
+                    self.storage_error.get_or_insert(error);
+                }
+            }
         }
         self.storage_error.map_or(Ok(()), Err)
     }
@@ -485,28 +517,36 @@ impl Game {
         }
     }
 
-    pub(super) fn pregen_start(&mut self, radius: u32) -> Result<String, String> {
-        let Some((chunks, _)) = &mut self.storage else {
+    pub(super) fn pregen_start(&mut self, dimension: Dimension, radius: u32) -> Result<String, String> {
+        let world = self.worlds[dimension as usize].as_mut().expect("enabled world");
+        let Some((chunks, _)) = &mut world.storage else {
             return Err("Pregen requires world.persistent = true.".to_owned());
         };
-        let initial = self.worlds[self.config.dimension as usize]
+        chunks.pregen.start(world.info.spawn.chunk(), radius)
+    }
+
+    pub(super) fn pregen_status(&self, dimension: Dimension) -> String {
+        self.worlds[dimension as usize]
             .as_ref()
-            .expect("initial world");
-        chunks.pregen.start(initial.info.spawn.chunk(), radius)
+            .expect("enabled world")
+            .storage
+            .as_ref()
+            .map_or_else(
+                || "Pregen requires world.persistent = true.".to_owned(),
+                |(chunks, _)| chunks.pregen.status(),
+            )
     }
 
-    pub(super) fn pregen_status(&self) -> String {
-        self.storage.as_ref().map_or_else(
-            || "Pregen requires world.persistent = true.".to_owned(),
-            |(chunks, _)| chunks.pregen.status(),
-        )
-    }
-
-    pub(super) fn pregen_cancel(&mut self) -> String {
-        self.storage.as_mut().map_or_else(
-            || "Pregen requires world.persistent = true.".to_owned(),
-            |(chunks, _)| chunks.pregen.cancel(),
-        )
+    pub(super) fn pregen_cancel(&mut self, dimension: Dimension) -> String {
+        self.worlds[dimension as usize]
+            .as_mut()
+            .expect("enabled world")
+            .storage
+            .as_mut()
+            .map_or_else(
+                || "Pregen requires world.persistent = true.".to_owned(),
+                |(chunks, _)| chunks.pregen.cancel(),
+            )
     }
 
     fn tick_once(&mut self) {
@@ -562,17 +602,19 @@ impl Game {
             }
         }
         self.resolve_regions();
-        if let Some((chunks, _)) = &mut self.storage {
-            let world = self.worlds[self.config.dimension as usize]
-                .as_mut()
-                .expect("initial world");
-            if let Err(error) =
-                chunks.before_tick(&mut world.regions, &world.info, self.config.flat.biome, self.tick)
-            {
-                tracing::error!(%error, "world storage failed; stopping without replacing unreadable terrain");
-                self.storage_error = Some(error);
-                self.stopping = true;
-                return;
+        for world in self.worlds.iter_mut().flatten() {
+            if let Some((chunks, _)) = &mut world.storage {
+                if let Err(error) = chunks.before_tick(
+                    &mut world.regions,
+                    &world.info,
+                    world.info.default_biome(),
+                    self.tick,
+                ) {
+                    tracing::error!(%error, dimension = world.info.name, "world storage failed; stopping without replacing unreadable terrain");
+                    self.storage_error = Some(error);
+                    self.stopping = true;
+                    return;
+                }
             }
         }
         let (config, tick, encoder, has_ops) = (&self.config, self.tick, self.encoder, !self.ops.is_empty());
@@ -660,24 +702,17 @@ impl Game {
         }
     }
 
-    fn level_metadata(&self) -> WorldMetadata {
-        let world = self.world_for(self.config.dimension);
-        WorldMetadata {
-            age: world.age,
-            day_time: world.day_time,
-            spawn: world.spawn,
-            game_mode: self.config.game_mode,
-        }
-    }
-
     fn checkpoint(&mut self) -> std::io::Result<()> {
         let interval = self.config.autosave_interval_ticks;
-        let level_snapshot = (interval > 0 && self.tick % interval == 0).then(|| self.level_metadata());
-        if let Some((_, level)) = &mut self.storage {
-            if let Some(snapshot) = level_snapshot {
-                level.offer(snapshot)?;
-            } else {
-                level.poll()?;
+        let level_due = interval > 0 && self.tick % interval == 0;
+        for world in self.worlds.iter_mut().flatten() {
+            let level_snapshot = level_due.then(|| world.level_metadata(self.config.game_mode));
+            if let Some((_, level)) = &mut world.storage {
+                if let Some(snapshot) = level_snapshot {
+                    level.offer(snapshot)?;
+                } else {
+                    level.poll()?;
+                }
             }
         }
         let Some(io) = &mut self.player_io else {
@@ -693,10 +728,12 @@ impl Game {
             let Some(record) = self.player_records.get_mut(&id) else {
                 continue;
             };
-            let Some(player) = self
-                .index
-                .get(&id)
-                .and_then(|(dim, region)| self.worlds[*dim as usize].as_ref()?.regions.get(*region))
+            let Some(&(dimension, region)) = self.index.get(&id) else {
+                continue;
+            };
+            let Some(player) = self.worlds[dimension as usize]
+                .as_ref()
+                .and_then(|world| world.regions.get(region))
                 .and_then(|region| region.player_index(id).map(|i| &region.players[i]))
             else {
                 continue;
@@ -705,7 +742,7 @@ impl Game {
             if io.can_checkpoint(uuid) {
                 if let Some(snapshot) = record
                     .data
-                    .checkpoint(player, self.config.dimension.key())
+                    .checkpoint(player, dimension.key())
                     .map_err(std::io::Error::other)?
                 {
                     io.queue_save(snapshot);
@@ -851,7 +888,27 @@ impl Game {
         }
         let entity_id = self.next_entity_id;
         self.next_entity_id = self.next_entity_id.wrapping_add(1).max(1);
-        let initial = self.config.dimension;
+        let initial = if self.config.multiworld {
+            if let Some(saved) = &saved {
+                let restored = saved
+                    .dimension
+                    .parse::<Dimension>()
+                    .ok()
+                    .filter(|dim| dim.key() == saved.dimension && self.worlds[*dim as usize].is_some());
+                let Some(restored) = restored else {
+                    reject_join(
+                        &mut req,
+                        Text::literal("Your saved dimension is not available on this server."),
+                    );
+                    return;
+                };
+                restored
+            } else {
+                self.config.dimension
+            }
+        } else {
+            self.config.dimension
+        };
         let spawn = self.world_for(initial).spawn;
         let pos = [
             f64::from(spawn.x) + 0.5,
@@ -933,7 +990,7 @@ impl Game {
         player.claim = claim_of(player.chunk(), radius);
         player.sent.pos = player::quantize(player.pos);
 
-        join::send_join(self, &mut player);
+        join::send_join(self, initial, &mut player);
 
         // Tab list: everyone learns about the new player, the new player about everyone.
         let new_entry = info_entry(&player);
@@ -1102,9 +1159,9 @@ impl Game {
     }
 
     pub(super) fn change_dimension(&mut self, id: PlayerId, dimension: Dimension) -> Result<String, String> {
-        let target = self.worlds[dimension as usize].as_ref().ok_or_else(|| {
-            "This dimension is disabled. Start a temporary server with world.multiworld = true.".to_owned()
-        })?;
+        let target = self.worlds[dimension as usize]
+            .as_ref()
+            .ok_or_else(|| "This dimension is disabled. Enable world.multiworld = true.".to_owned())?;
         let source = self.dimension_of(id);
         if source == dimension {
             return Ok(format!(
@@ -1140,11 +1197,8 @@ impl Game {
             self.teleport(id, pos, yaw, pitch);
             return Ok(());
         }
-        if self.storage.is_some() || !self.config.multiworld || self.worlds[dimension as usize].is_none() {
-            return Err(
-                "This dimension is disabled. Start a temporary server with world.multiworld = true."
-                    .to_owned(),
-            );
+        if !self.config.multiworld || self.worlds[dimension as usize].is_none() {
+            return Err("This dimension is disabled. Enable world.multiworld = true.".to_owned());
         }
         if self.player(id).dimension_switch_pending {
             return Err("The previous dimension change is not confirmed yet.".to_owned());
@@ -1161,6 +1215,24 @@ impl Game {
             .regions
             .get_mut(region)
             .ok_or_else(|| "Player is no longer in the source region.".to_owned())?;
+        let index = region
+            .player_index(id)
+            .ok_or_else(|| "Player is no longer in the source region.".to_owned())?;
+        if self.player_io.is_some() {
+            let record = self
+                .player_records
+                .get_mut(&id)
+                .ok_or_else(|| "Player storage record is not ready.".to_owned())?;
+            record
+                .data
+                .change_dimension(&region.players[index], source, dimension)
+                .map_err(|e| format!("Cannot preserve player data for dimension change: {e}"))?;
+            if self.config.autosave_interval_ticks != 0 {
+                self.autosave.cancel(record.checkpoint_at, id);
+                record.checkpoint_at = self.tick.saturating_add(1);
+                self.autosave.schedule(record.checkpoint_at, id);
+            }
+        }
         let source_entities: Vec<_> = region
             .players
             .iter()
