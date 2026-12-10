@@ -1,0 +1,268 @@
+//! Durable opaque pending-marker storage, not a transaction codec or lock.
+//!
+//! The caller must exclusively own and serialize access to the trusted directory
+//! and all pending operations (including recovery). Keep its ancestor directories
+//! stable too: portable pathname checks do not protect against a hostile process
+//! swapping files between system calls. Mutations need filesystem hard links and
+//! directory fsync. Non-Unix writes fail closed; on Unix unsupported filesystem
+//! operations remain errors. No fallback replaces an existing marker.
+//! An I/O error after publication/removal is ambiguous: reopen and recover under
+//! the same ownership lease, never overwrite a pending marker or assume absence.
+
+use std::{
+    fs::{self, File, Metadata, OpenOptions},
+    io::{self, Read, Write},
+    path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use sha2::{Digest, Sha256};
+
+pub const MAX_PENDING_BYTES: usize = 19 * 1024 * 1024;
+const MARKER: &str = "morecore-chest-transfer.pending";
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn path_in_owned_dir(dir: &Path) -> io::Result<PathBuf> {
+    if dir.as_os_str().is_empty() {
+        return Err(invalid("empty journal directory"));
+    }
+    let absolute = if dir.is_absolute() {
+        dir.to_owned()
+    } else {
+        std::env::current_dir()?.join(dir)
+    };
+    let mut verified = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::ParentDir => return Err(invalid("journal directory uses parent traversal")),
+            Component::CurDir => continue,
+            Component::Prefix(_) | Component::RootDir => verified.push(component.as_os_str()),
+            Component::Normal(name) => {
+                verified.push(name);
+                if !fs::symlink_metadata(&verified)?.file_type().is_dir() {
+                    return Err(invalid("journal directory is not a real directory"));
+                }
+            }
+        }
+    }
+    Ok(verified)
+}
+
+fn marker_metadata(path: &Path) -> io::Result<Option<Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(Some(meta)),
+        Ok(_) => Err(invalid("pending journal marker is not a regular file")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn open_directory_for_sync(dir: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        let handle = File::open(dir)?;
+        // Detect unsupported directory fsync before publishing or removing.
+        handle.sync_all()?;
+        Ok(handle)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "durable pending journal mutations require directory fsync",
+        ))
+    }
+}
+
+struct Temp(PathBuf);
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        // This name was created exclusively by this call. Ignore remnants
+        // after a failed cleanup: read/clear never interpret temporary files.
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn prepare_temp(dir: &Path) -> io::Result<(Temp, File)> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    for _ in 0..64 {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!(".{MARKER}.{}.{}.tmp", std::process::id(), sequence));
+        match options.open(&path) {
+            Ok(file) => return Ok((Temp(path), file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not reserve a unique pending journal temporary file",
+    ))
+}
+
+/// Persist opaque nonempty bytes and publish a new pending marker, never replacing one.
+pub fn prepare_pending(dir: &Path, bytes: &[u8]) -> io::Result<()> {
+    if bytes.is_empty() || bytes.len() > MAX_PENDING_BYTES {
+        return Err(invalid("invalid pending journal length"));
+    }
+    let dir = path_in_owned_dir(dir)?;
+    let path = dir.join(MARKER);
+    if marker_metadata(&path)?.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "pending journal already exists",
+        ));
+    }
+    let directory = open_directory_for_sync(&dir)?;
+    let (temp, mut file) = prepare_temp(&dir)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::hard_link(&temp.0, path)?;
+    drop(temp);
+    directory.sync_all()
+}
+
+fn read_marker(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let Some(meta) = marker_metadata(path)? else {
+        return Ok(None);
+    };
+    if meta.len() > MAX_PENDING_BYTES as u64 {
+        return Err(invalid("pending journal exceeds size bound"));
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    File::open(path)?
+        .take((MAX_PENDING_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_PENDING_BYTES {
+        return Err(invalid("pending journal exceeds size bound"));
+    }
+    Ok(Some(bytes))
+}
+
+/// Read the marker without interpreting or removing it, including invalid opaque bytes.
+pub fn read_pending(dir: &Path) -> io::Result<Option<Vec<u8>>> {
+    read_marker(&path_in_owned_dir(dir)?.join(MARKER))
+}
+
+pub fn pending_digest(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+/// Remove a matching marker under the caller's single-owner lease. Pass only
+/// a digest from a previously validated transaction, never from unrecognized
+/// or corrupt data discovered at recovery. Missing/mismatch leaves it untouched.
+pub fn clear_pending(dir: &Path, expected_digest: [u8; 32]) -> io::Result<bool> {
+    let dir = path_in_owned_dir(dir)?;
+    let path = dir.join(MARKER);
+    let Some(bytes) = read_marker(&path)? else {
+        return Ok(false);
+    };
+    if bytes.is_empty() || pending_digest(&bytes) != expected_digest {
+        return Ok(false);
+    }
+    let directory = open_directory_for_sync(&dir)?;
+    fs::remove_file(path)?;
+    directory.sync_all()?;
+    Ok(true)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    struct OwnedDir(PathBuf);
+
+    impl OwnedDir {
+        fn new() -> Self {
+            let base = std::env::temp_dir().canonicalize().unwrap();
+            let path = base.join(format!(
+                "morecore-chest-journal-test-{}-{}",
+                std::process::id(),
+                TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for OwnedDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn exclusive_prepares_reopen_clear_exact_and_ignore_partial_temporary_file() {
+        let dir = OwnedDir::new();
+        let partial = dir.0.join(format!(".{MARKER}.old.partial.tmp"));
+        fs::write(&partial, b"partial").unwrap();
+        assert_eq!(read_pending(&dir.0).unwrap(), None);
+        prepare_pending(&dir.0, b"first").unwrap();
+        assert_eq!(
+            prepare_pending(&dir.0, b"second").unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(read_pending(&dir.0).unwrap().as_deref(), Some(&b"first"[..]));
+        assert!(!clear_pending(&dir.0, pending_digest(b"second")).unwrap());
+        assert_eq!(read_pending(&dir.0).unwrap().as_deref(), Some(&b"first"[..]));
+        assert!(clear_pending(&dir.0, pending_digest(b"first")).unwrap());
+        assert!(!clear_pending(&dir.0, pending_digest(b"first")).unwrap());
+        prepare_pending(&dir.0, b"second").unwrap();
+        assert_eq!(read_pending(&dir.0).unwrap().as_deref(), Some(&b"second"[..]));
+        assert_eq!(fs::read(partial).unwrap(), b"partial");
+    }
+
+    #[test]
+    fn oversized_and_empty_markers_are_not_cleaned_by_reads() {
+        let dir = OwnedDir::new();
+        assert!(prepare_pending(&dir.0, b"").is_err());
+        let marker = dir.0.join(MARKER);
+        let file = File::create(&marker).unwrap();
+        file.set_len(MAX_PENDING_BYTES as u64 + 1).unwrap();
+        assert!(read_pending(&dir.0).is_err());
+        assert!(clear_pending(&dir.0, pending_digest(b"")).is_err());
+        assert_eq!(marker.metadata().unwrap().len(), MAX_PENDING_BYTES as u64 + 1);
+        file.set_len(0).unwrap();
+        assert_eq!(read_pending(&dir.0).unwrap(), Some(vec![]));
+        assert!(!clear_pending(&dir.0, pending_digest(b"")).unwrap());
+        assert!(marker.is_file());
+    }
+
+    #[test]
+    fn directories_and_symlinks_are_never_used_as_regular_markers() {
+        let dir = OwnedDir::new();
+        let other = dir.0.join("other");
+        fs::create_dir(&other).unwrap();
+        let linked = dir.0.join("alias");
+        symlink(&other, &linked).unwrap();
+        assert!(read_pending(&linked.join(".")).is_err());
+        assert!(prepare_pending(&linked, b"new").is_err());
+        let marker = dir.0.join(MARKER);
+        fs::write(other.join("target"), b"outside marker").unwrap();
+        symlink(other.join("target"), &marker).unwrap();
+        assert!(read_pending(&dir.0).is_err());
+        assert!(prepare_pending(&dir.0, b"new").is_err());
+        assert!(clear_pending(&dir.0, pending_digest(b"outside marker")).is_err());
+        assert_eq!(fs::read(other.join("target")).unwrap(), b"outside marker");
+        assert!(fs::symlink_metadata(&marker).unwrap().is_symlink());
+        fs::remove_file(&marker).unwrap();
+        fs::create_dir(&marker).unwrap();
+        assert!(read_pending(&dir.0).is_err());
+        assert!(clear_pending(&dir.0, pending_digest(b"new")).is_err());
+        assert!(marker.is_dir());
+    }
+}
