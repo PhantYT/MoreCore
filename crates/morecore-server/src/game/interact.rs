@@ -1102,6 +1102,109 @@ impl Region {
         true
     }
 
+    fn chest_accessible(&self, p: &Player, pos: BlockPos) -> bool {
+        !p.removed
+            && p.vitals.is_alive()
+            && p.game_mode != GameMode::Spectator
+            && p.awaiting_teleport.is_none()
+            && !p.dimension_switch_pending
+            && p.view.sent.contains(&pos.chunk())
+            && self.may_use(pos.chunk())
+            && can_reach(p, pos)
+            && self
+                .chunks
+                .block(pos)
+                .is_some_and(|s| s.block().name == "chest" && s.get("type") == Some("single"))
+            && self
+                .chunks
+                .block(pos.relative(Direction::Up))
+                .is_some_and(BlockState::is_air)
+    }
+
+    fn try_open_chest(&mut self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
+        use super::chest_view::{ChestView, next_window_id};
+        use morecore_protocol::packets::play::OpenChestScreen;
+
+        let p = &self.players[i];
+        if !self.chest_accessible(p, pos) || !self.may_interact_at(ctx, i, pos) {
+            return false;
+        }
+        let p = &mut self.players[i];
+        let window_id = next_window_id(p.last_chest_window);
+        let Some(view) = ChestView::new(window_id, pos) else {
+            return false;
+        };
+        p.close_chest(true);
+        p.last_chest_window = window_id;
+        p.open_chest = Some(view);
+        p.conn.send(&OpenChestScreen {
+            window_id,
+            title: Text::translatable("container.chest", Vec::new()),
+        });
+        Self::send_chest_snapshot(p);
+        true
+    }
+
+    pub(super) fn validate_chest_views(&mut self) {
+        for i in 0..self.players.len() {
+            let p = &self.players[i];
+            if let Some(view) = &p.open_chest {
+                if !self.chest_accessible(p, view.pos) {
+                    let p = &mut self.players[i];
+                    p.close_chest(true);
+                    Self::send_plain_inventory_snapshot(p);
+                }
+            }
+        }
+    }
+
+    pub(super) fn send_chest_snapshot(p: &mut Player) {
+        use morecore_protocol::packets::play::{SetContainerContent, SetContainerSlot};
+        let Some(view) = p.open_chest.as_mut() else { return };
+        let window_id = view.window_id;
+        let state_id = view.advance_state();
+        let _ = p.inventory.take_changes();
+        let slots = super::chest_view::view_slots(&p.inventory);
+        p.conn.send(&SetContainerContent {
+            window_id,
+            state_id,
+            slots: &slots,
+            carried: None,
+        });
+        if p.version == ProtocolVersion::V1_16_5 {
+            p.conn.send(&SetContainerSlot {
+                window_id: -1,
+                state_id,
+                slot: -1,
+                item: None,
+            });
+        }
+    }
+
+    pub(super) fn reject_chest_click(
+        &mut self,
+        i: usize,
+        click: morecore_protocol::packets::play::ContainerClick,
+    ) {
+        use morecore_protocol::packets::play::ContainerAck;
+        let p = &mut self.players[i];
+        let Some(view) = p.open_chest.as_mut() else { return };
+        if click.window != i32::from(view.window_id) {
+            return;
+        }
+        if let Some(action) = click.action {
+            if view.note_legacy_rejection(action) {
+                p.conn.send(&ContainerAck {
+                    window: view.window_id as i8,
+                    action,
+                    accepted: false,
+                });
+            }
+        }
+        // It is intentionally read-only until window transactions are modeled.
+        Self::send_chest_snapshot(p);
+    }
+
     fn try_toggle_block(&mut self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
         let p = &self.players[i];
         let (min, max) = self.build_limits(ctx, p);
@@ -1196,6 +1299,9 @@ impl Region {
             && !p.dimension_switch_pending
             && p.inventory.cursor().is_none()
             && (!p.sneaking || (p.inventory.main_hand().is_none() && p.inventory.off_hand().is_none()));
+        if may_toggle && ctx.config.experimental_chests && self.try_open_chest(ctx, i, pos) {
+            return;
+        }
         if may_toggle && self.try_toggle_block(ctx, i, pos) {
             let p = &mut self.players[i];
             let slot = p.inventory.hand_slot(hand);
@@ -1735,6 +1841,10 @@ impl Region {
                     .send(&morecore_protocol::packets::play::BlockChangedAck { sequence });
             }
             if let Some(changes) = p.inventory.take_changes() {
+                if p.open_chest.is_some() {
+                    Self::send_chest_snapshot(p);
+                    continue;
+                }
                 for (slot, item) in changes.slots {
                     p.conn.send(&morecore_protocol::packets::play::SetContainerSlot {
                         window_id: 0,

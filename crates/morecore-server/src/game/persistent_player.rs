@@ -264,6 +264,8 @@ mod tests {
             swings: Vec::new(),
             inventory: Inventory::default(),
             rejected_inventory_action: None,
+            open_chest: None,
+            last_chest_window: 0,
             equipment_sent: Default::default(),
             block_ack: None,
             joined_tick: 0,

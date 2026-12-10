@@ -448,6 +448,9 @@ impl Region {
             self.release_due_buttons(ctx);
         }
         self.process_inboxes(ctx);
+        if ctx.config.experimental_chests {
+            self.validate_chest_views();
+        }
         if ctx.config.experimental_food {
             self.tick_food(ctx.tick);
         }
@@ -696,17 +699,31 @@ impl Region {
                 }
             }
             PlayPacket::ContainerClick(click) => {
-                if ctx.config.experimental_plain_inventory {
+                if self.players[i].open_chest.is_some() {
+                    self.reject_chest_click(i, click);
+                } else if ctx.config.experimental_plain_inventory {
                     self.handle_plain_inventory_click(i, click, ctx.config.experimental_plain_crafting);
                 }
             }
             PlayPacket::ContainerClose { window } => {
-                if ctx.config.experimental_plain_inventory && window == 0 {
+                let p = &mut self.players[i];
+                if let Some(view) = &p.open_chest {
+                    if window == i32::from(view.window_id) {
+                        p.close_chest(false);
+                        Self::send_plain_inventory_snapshot(p);
+                    }
+                } else if ctx.config.experimental_plain_inventory && window == 0 {
                     self.handle_plain_inventory_close(i, ctx.config.experimental_plain_crafting);
                 }
             }
             PlayPacket::ContainerAck(ack) => {
                 let p = &mut self.players[i];
+                if let Some(view) = &mut p.open_chest {
+                    if ack.accepted {
+                        view.acknowledge_legacy(i32::from(ack.window), ack.action);
+                    }
+                    return;
+                }
                 if ctx.config.experimental_plain_inventory
                     && ack.window == 0
                     && ack.accepted
@@ -914,6 +931,7 @@ impl Region {
         p.next_teleport_id = p.next_teleport_id.wrapping_add(1);
         let id = p.next_teleport_id;
         p.awaiting_teleport = Some((id, ctx.tick));
+        p.close_chest(true);
         p.cancel_mining();
         p.fall.reset();
         p.eating.cancel();

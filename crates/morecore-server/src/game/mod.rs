@@ -5,6 +5,7 @@ mod autosave;
 pub mod block;
 pub mod broadcast;
 mod button_queue;
+mod chest_view;
 mod combat_gear;
 pub mod commands;
 mod end_gateway;
@@ -1824,6 +1825,8 @@ impl Game {
             swings: Vec::new(),
             inventory: Default::default(),
             rejected_inventory_action: None,
+            open_chest: None,
+            last_chest_window: 0,
             equipment_sent: Default::default(),
             block_ack: None,
             joined_tick: self.tick,
@@ -2180,6 +2183,7 @@ impl Game {
         // All world-specific state belongs to the source view. The connection, entity identity,
         // inventory and tab-list entry survive, without simulating a logout or new login.
         p.removed = false;
+        p.close_chest(true);
         if respawning {
             p.vitals = Default::default();
             p.last_sprint_cost = None;

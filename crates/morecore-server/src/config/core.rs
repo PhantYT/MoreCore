@@ -142,6 +142,7 @@ impl Default for ChunksSection {
 pub struct WorldSection {
     pub experimental_ground_items: bool,
     pub experimental_block_use: bool,
+    pub experimental_chests: bool,
     pub experimental_pressure_plates: bool,
     pub experimental_direct_redstone: bool,
     pub experimental_flat_wire: bool,
@@ -176,6 +177,7 @@ impl Default for WorldSection {
             experimental_survival_mining: false,
             experimental_ground_items: false,
             experimental_block_use: false,
+            experimental_chests: false,
             experimental_pressure_plates: false,
             experimental_direct_redstone: false,
             experimental_flat_wire: false,

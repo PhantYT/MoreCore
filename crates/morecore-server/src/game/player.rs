@@ -84,6 +84,8 @@ pub struct Player {
     pub inventory: Inventory,
     /// Rejected 1.16.5 window-0 action awaiting the client's acceptance of resynchronization.
     pub(super) rejected_inventory_action: Option<i16>,
+    pub(super) open_chest: Option<super::chest_view::ChestView>,
+    pub(super) last_chest_window: u8,
     /// Held and worn items as last sent to viewers, in [`EquipmentSlot::ALL`] order.
     pub equipment_sent: [Option<ItemStack>; 6],
     /// Highest block change sequence to acknowledge at the end of the tick (1.19+ clients).
@@ -97,6 +99,16 @@ pub struct Player {
 }
 
 impl Player {
+    pub(super) fn close_chest(&mut self, notify: bool) {
+        if let Some(view) = self.open_chest.take() {
+            if notify {
+                self.conn.send(&morecore_protocol::packets::play::CloseContainer {
+                    window_id: view.window_id,
+                });
+            }
+        }
+    }
+
     pub(super) fn send_vitals(&mut self) {
         use morecore_protocol::packets::play::SetHealth;
         let stats = self.vitals.snapshot();

@@ -1228,6 +1228,55 @@ impl Clientbound for BlockDestroyEffect {
     }
 }
 
+/// Open a standard 27-slot chest screen in a server-managed window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenChestScreen {
+    pub window_id: u8,
+    pub title: Text,
+}
+
+impl Clientbound for OpenChestScreen {
+    const NAME: &'static str = "open_window";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::OpenWindow.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if !(1..=127).contains(&self.window_id) {
+            return Err(EncodeError::Unrepresentable("chest window id", v.name()));
+        }
+        let menu = morecore_data::registry::id(v, "menu", "generic_9x3")
+            .ok_or(EncodeError::Unrepresentable("generic_9x3 menu", v.name()))?;
+        out.write_varint(i32::from(self.window_id));
+        out.write_varint(menu);
+        write_text(out, &self.title, v)
+    }
+}
+
+/// Server-authoritative container close (the ID is an unsigned byte on legacy clients).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CloseContainer {
+    pub window_id: u8,
+}
+
+impl Clientbound for CloseContainer {
+    const NAME: &'static str = "close_window";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::CloseWindow.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if v == V1_16_5 {
+            out.write_u8(self.window_id);
+        } else {
+            out.write_varint(i32::from(self.window_id));
+        }
+        Ok(())
+    }
+}
+
 /// Set Container Slot: one slot of a window (window 0 is the player's inventory).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SetContainerSlot {

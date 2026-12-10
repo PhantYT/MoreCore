@@ -1630,3 +1630,53 @@ fn attack_entity_and_hurt_feedback_match_independent_wire_fixtures() {
         }
     }
 }
+
+#[test]
+fn chest_open_and_container_close_match_independent_wire_fixtures() {
+    // minecraft-protocol serialized and decoded these bodies on all supported
+    // versions; prismarine-windows resolved type 2 to generic_9x3/27 chest slots.
+    let open = OpenChestScreen {
+        window_id: 127,
+        title: Text::literal("Chest"),
+    };
+    let close = CloseContainer { window_id: 127 };
+    let close_high = CloseContainer { window_id: 200 };
+    for (v, open_id, close_id, open_body, close_high_body) in [
+        (
+            V1_16_5,
+            0x2d,
+            0x12,
+            b"\x7f\x02\x07\"Chest\"".as_slice(),
+            b"\xc8".as_slice(),
+        ),
+        (
+            V1_21_4,
+            0x35,
+            0x12,
+            b"\x7f\x02\x08\x00\x05Chest".as_slice(),
+            b"\xc8\x01".as_slice(),
+        ),
+        (
+            V1_21_11,
+            0x39,
+            0x11,
+            b"\x7f\x02\x08\x00\x05Chest".as_slice(),
+            b"\xc8\x01".as_slice(),
+        ),
+    ] {
+        assert_eq!(open.id(v), Some(open_id));
+        assert_eq!(close.id(v), Some(close_id));
+        assert_eq!(body(&open, v), open_body);
+        assert_eq!(body(&close, v), [127]);
+        assert_eq!(body(&close_high, v), close_high_body);
+        for window_id in [0, 128, 255] {
+            let packet = OpenChestScreen {
+                window_id,
+                title: Text::literal("Chest"),
+            };
+            let mut out = vec![42];
+            assert!(packet.encode_body(&mut out, v).is_err());
+            assert_eq!(out, [42]);
+        }
+    }
+}

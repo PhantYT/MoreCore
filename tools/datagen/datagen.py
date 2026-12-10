@@ -252,6 +252,15 @@ def find_mapper(node, key_hint: str):
     return None
 
 
+# Supported menus with IDs taken from each version's official --reports registry dump.
+# minecraft-data's windows list does not contain modern numeric registry IDs.
+SUPPORTED_MENUS = {
+    "1.16.5": [[2, "generic_9x3"]],
+    "1.21.4": [[2, "generic_9x3"]],
+    "1.21.11": [[2, "generic_9x3"]],
+}
+
+
 def normalize_registries(version: str, cache: Path, blocks, items, entities) -> dict:
     proto = load(cache / "mcdata" / version / "protocol.json")
     types = proto["types"]
@@ -263,6 +272,7 @@ def normalize_registries(version: str, cache: Path, blocks, items, entities) -> 
         "item": dense([i["name"] for i in items]),
         "entity_type": dense([e["name"] for e in entities]),
         "fluid": dense(FLUIDS),
+        "menu": SUPPORTED_MENUS[version],
     }
     sounds = load(cache / "mcdata" / version / "sounds.json")
     # minecraft-data stores 1.19.3+ sound ids as encoded on the wire (registry id + 1).
