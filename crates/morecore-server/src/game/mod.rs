@@ -1971,7 +1971,7 @@ impl Game {
             last_chest_window: 0,
             equipment_sent: Default::default(),
             block_ack: None,
-            last_wheat_harvest_sequence: None,
+            last_crop_harvest_sequence: None,
             joined_tick: self.tick,
             last_activity: Instant::now(),
             visibility_moved: false,
@@ -2347,7 +2347,7 @@ impl Game {
         p.inbox.clear();
         p.swings.clear();
         p.block_ack = None;
-        p.last_wheat_harvest_sequence = None;
+        p.last_crop_harvest_sequence = None;
         p.visibility_moved = true;
         p.metadata_dirty = true;
         p.sent = player::SentPosition {

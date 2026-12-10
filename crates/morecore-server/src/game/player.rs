@@ -90,8 +90,8 @@ pub struct Player {
     pub equipment_sent: [Option<ItemStack>; 6],
     /// Highest block change sequence to acknowledge at the end of the tick (1.19+ clients).
     pub block_ack: Option<i32>,
-    /// Last accepted modern instant wheat harvest for replay rejection.
-    pub(super) last_wheat_harvest_sequence: Option<i32>,
+    /// Last accepted modern instant crop harvest for replay rejection.
+    pub(super) last_crop_harvest_sequence: Option<i32>,
     pub joined_tick: u64,
     pub(super) last_activity: Instant,
     /// Horizontal movement since the last visibility pass (including within a chunk).

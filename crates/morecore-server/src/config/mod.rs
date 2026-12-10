@@ -81,6 +81,7 @@ pub struct ServerConfig {
     pub experimental_survival_mining: bool,
     pub experimental_ground_items: bool,
     pub experimental_wheat_harvest: bool,
+    pub experimental_carrot_harvest: bool,
     pub experimental_survival_wheat_planting: bool,
     pub experimental_block_use: bool,
     pub experimental_placement_sound: bool,
@@ -325,6 +326,9 @@ impl ServerConfig {
             persistent_world: core.world.persistent,
             experimental_survival_mining: core.world.experimental_survival_mining,
             experimental_wheat_harvest: core.world.experimental_wheat_harvest
+                && core.world.experimental_ground_items
+                && !core.world.persistent,
+            experimental_carrot_harvest: core.world.experimental_carrot_harvest
                 && core.world.experimental_ground_items
                 && !core.world.persistent,
             experimental_survival_wheat_planting: core.world.experimental_survival_wheat_planting
@@ -1052,16 +1056,18 @@ mod tests {
     }
 
     #[test]
-    fn wheat_harvest_requires_ground_items_and_volatile_opt_in() {
+    fn crop_harvest_requires_its_own_flag_ground_items_and_volatile_opt_in() {
         let mut props = Properties::default();
         props.fill_defaults();
         let mut core = CoreFile::default();
-        for flags in 0..8 {
+        for flags in 0..16 {
             core.world.experimental_wheat_harvest = flags & 1 != 0;
             core.world.experimental_ground_items = flags & 2 != 0;
             core.world.persistent = flags & 4 != 0;
+            core.world.experimental_carrot_harvest = flags & 8 != 0;
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
-            assert_eq!(config.experimental_wheat_harvest, flags == 3);
+            assert_eq!(config.experimental_wheat_harvest, flags & 7 == 3);
+            assert_eq!(config.experimental_carrot_harvest, flags & 14 == 10);
         }
     }
 

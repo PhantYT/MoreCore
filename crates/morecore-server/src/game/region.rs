@@ -692,14 +692,17 @@ impl Region {
                 action: Action::StartDestroyBlock,
                 pos,
                 ..
-            }) if config.experimental_wheat_harvest
+            }) if (config.experimental_wheat_harvest || config.experimental_carrot_harvest)
                 && p.game_mode == GameMode::Survival
                 && p.inventory.main_hand().is_none() =>
             {
                 chunks
                     .loaded_terrain_block(*pos)
-                    .filter(|&state| super::block::wheat_harvest::is_wheat(state))
-                    .map_or(0, |state| 1 + usize::from(state.get("age") == Some("7")))
+                    .and_then(|state| {
+                        super::interact::ManualHarvest::enabled(config, state)
+                            .map(|crop| crop.required_ground_ids(state))
+                    })
+                    .unwrap_or(0)
             }
             Some(PlayPacket::PlayerAction {
                 action: Action::StopDestroyBlock,

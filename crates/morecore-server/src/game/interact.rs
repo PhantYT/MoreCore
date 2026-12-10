@@ -103,6 +103,41 @@ fn clear_mining_ray(
     false
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ManualHarvest {
+    Wheat,
+    Carrot,
+}
+
+impl ManualHarvest {
+    pub(super) fn enabled(config: &crate::config::ServerConfig, state: BlockState) -> Option<Self> {
+        if config.experimental_wheat_harvest && block::wheat_harvest::is_wheat(state) {
+            Some(Self::Wheat)
+        } else if config.experimental_carrot_harvest && block::carrot_harvest::is_carrot(state) {
+            Some(Self::Carrot)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn required_ground_ids(self, state: BlockState) -> usize {
+        match self {
+            Self::Wheat => 1 + usize::from(state.get("age") == Some("7")),
+            Self::Carrot => 1,
+        }
+    }
+
+    fn drops(self, state: BlockState, rolls: [u8; 3]) -> Option<[Option<ItemStack>; 2]> {
+        match self {
+            Self::Wheat => {
+                let loot = block::wheat_harvest::drops(state, rolls)?;
+                Some([loot.wheat, Some(loot.seeds)])
+            }
+            Self::Carrot => Some([Some(block::carrot_harvest::drops(state, rolls)?), None]),
+        }
+    }
+}
+
 fn is_bone_meal(stack: ItemStack) -> bool {
     morecore_data::ITEMS
         .get(usize::from(stack.item))
@@ -360,11 +395,21 @@ impl Region {
         action: PlayerActionKind,
         hit: (BlockPos, Direction, i32),
     ) {
-        let (pos, face, sequence) = hit;
+        let (pos, face, _) = hit;
         let p = &self.players[i];
         let legacy = p.version == ProtocolVersion::V1_16_5;
         let (min_y, max_y) = self.build_limits(ctx, p);
         let mode = p.game_mode;
+        let harvest = if mode == GameMode::Survival
+            && action == PlayerActionKind::StartDestroyBlock
+            && (ctx.config.experimental_wheat_harvest || ctx.config.experimental_carrot_harvest)
+        {
+            self.chunks
+                .loaded_terrain_block(pos)
+                .and_then(|state| ManualHarvest::enabled(ctx.config, state).map(|crop| (crop, state)))
+        } else {
+            None
+        };
         let reachable = can_reach(p, pos) && (min_y..=max_y).contains(&pos.y);
         let ok = if !reachable
             || p.inventory.cursor().is_some()
@@ -376,16 +421,9 @@ impl Region {
             self.players[i].cancel_mining();
             action != PlayerActionKind::StartDestroyBlock
                 || (self.may_build_at(ctx, i, pos) && self.destroy_block(ctx, i, pos))
-        } else if mode == GameMode::Survival
-            && ctx.config.experimental_wheat_harvest
-            && action == PlayerActionKind::StartDestroyBlock
-            && self
-                .chunks
-                .loaded_terrain_block(pos)
-                .is_some_and(block::wheat_harvest::is_wheat)
-        {
+        } else if let Some(harvest) = harvest {
             self.players[i].cancel_mining();
-            self.try_wheat_harvest(ctx, i, pos, face, sequence)
+            self.try_crop_harvest(ctx, i, hit, harvest)
         } else if mode == GameMode::Survival && ctx.config.experimental_survival_mining {
             self.survival_break_action(ctx, i, action, pos, face)
         } else {
@@ -410,14 +448,15 @@ impl Region {
         }
     }
 
-    fn try_wheat_harvest(
+    fn try_crop_harvest(
         &mut self,
         ctx: &Shared<'_>,
         player: usize,
-        pos: BlockPos,
-        face: Direction,
-        sequence: i32,
+        hit: (BlockPos, Direction, i32),
+        harvest: (ManualHarvest, BlockState),
     ) -> bool {
+        let (pos, face, sequence) = hit;
+        let (crop, state) = harvest;
         let p = &self.players[player];
         let legacy = p.version == ProtocolVersion::V1_16_5;
         let actor = p.id;
@@ -425,7 +464,7 @@ impl Region {
             || !p.vitals.is_alive()
             || p.inventory.main_hand().is_some()
             || (!legacy
-                && (sequence < 0 || p.last_wheat_harvest_sequence.is_some_and(|last| sequence <= last)))
+                && (sequence < 0 || p.last_crop_harvest_sequence.is_some_and(|last| sequence <= last)))
             || !self.vetted_terrain_item_target(ctx, player, pos)
         {
             return false;
@@ -440,13 +479,6 @@ impl Region {
         }) {
             return false;
         }
-        let Some(state) = self
-            .chunks
-            .loaded_terrain_block(pos)
-            .filter(|&s| block::wheat_harvest::is_wheat(s))
-        else {
-            return false;
-        };
         let Some(ids) = ctx.ground_drop_id else {
             return false;
         };
@@ -457,10 +489,10 @@ impl Region {
         } else {
             [0; 3]
         };
-        let Some(loot) = block::wheat_harvest::drops(state, rolls) else {
+        let Some(loot) = crop.drops(state, rolls) else {
             return false;
         };
-        let count = 1 + usize::from(loot.wheat.is_some());
+        let count = crop.required_ground_ids(state);
         if self.ground_items.len() + count > super::region::GROUND_ITEM_ADMISSION
             || ids.at(count - 1).is_none()
             || self.ground_items.try_reserve(count).is_err()
@@ -469,7 +501,7 @@ impl Region {
         }
         let [x, y, z] = [pos.x, pos.y, pos.z].map(f64::from);
         let mut staged = [None, None];
-        for (index, stack) in loot.wheat.into_iter().chain([loot.seeds]).enumerate() {
+        for (index, stack) in loot.into_iter().flatten().enumerate() {
             let Some(id) = ids.at(index) else { return false };
             let Some(item) = super::ground_item::GroundItem::new(
                 id,
@@ -499,7 +531,7 @@ impl Region {
             self.add_ground_item(item);
         }
         if !legacy {
-            self.players[player].last_wheat_harvest_sequence = Some(sequence);
+            self.players[player].last_crop_harvest_sequence = Some(sequence);
         }
         self.publish_block_change(ctx, pos, old, BlockState::AIR, Some(actor));
         self.notify_block_changes(ctx, &change);
