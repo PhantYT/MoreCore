@@ -1,4 +1,4 @@
-//! Budgeted block-light work. Terrain snapshots are taken between region ticks; propagation,
+//! Budgeted block and sky light work. Terrain snapshots are taken between region ticks; propagation,
 //! snapshot construction and light packet encoding run on a small dedicated pool.
 
 use std::{collections::VecDeque, sync::Arc};
@@ -6,7 +6,7 @@ use std::{collections::VecDeque, sync::Arc};
 use crossbeam_channel::{Receiver, Sender};
 use morecore_protocol::{Write, frame::FrameEncoder};
 use morecore_types::{ChunkPos, ProtocolVersion};
-use morecore_world::{Chunk, block_light, net::light_update};
+use morecore_world::{Chunk, block_light, net::light_update, sky_light};
 use rustc_hash::FxHashSet;
 
 use super::{
@@ -70,8 +70,9 @@ impl LightEngine {
                 break;
             };
             self.in_flight.remove(&result.pos);
-            let current = neighborhood(result.pos)
-                .map(|pos| chunks_at(regions, pos).and_then(|c| c.light_status(pos).map(|status| status.0)));
+            let current = neighborhood(result.pos).map(|pos| {
+                chunks_at(regions, pos).and_then(|c| c.light_status(pos).map(|status| status.stamp))
+            });
             if current != result.stamps {
                 if current[4].is_some() {
                     self.enqueue(result.pos);
@@ -97,8 +98,8 @@ impl LightEngine {
             }
         }
 
-        // Invalidations are unique per source position in a tick. Loading an empty column in
-        // a region with no emitters cannot change existing block light.
+        // Invalidations are unique per source position in a tick. The pristine flat-world case
+        // does not launch any light work, no matter how many stationary clients watch it.
         let changes: Vec<_> = regions
             .iter_mut()
             .flat_map(|(_, region)| region.chunks.take_light_changes())
@@ -109,7 +110,7 @@ impl LightEngine {
                 && !neighbors.iter().any(|&p| {
                     chunks_at(regions, p)
                         .and_then(|c| c.light_status(p))
-                        .is_some_and(|(_, emits, _)| emits)
+                        .is_some_and(|s| s.emits || s.sky_nonflat)
                 })
             {
                 continue;
@@ -135,25 +136,38 @@ impl LightEngine {
             self.queued.remove(&pos);
             let cells = neighborhood(pos);
             let status = cells.map(|p| chunks_at(regions, p).and_then(|c| c.light_status(p)));
-            if !status[4].is_some_and(|(_, _, lit)| lit)
-                && !status.iter().flatten().any(|(_, emits, _)| *emits)
-            {
+            let Some(target) = status[4] else {
+                continue;
+            };
+            let needs_block = target.block_lit || status.iter().flatten().any(|s| s.emits);
+            let needs_sky = target.sky_relit || status.iter().flatten().any(|s| s.sky_nonflat);
+            if !needs_block && !needs_sky {
                 continue;
             }
             let samples = cells.map(|p| chunks_at(regions, p).and_then(|c| c.light_snapshot(p)));
             if samples[4].is_none() {
                 continue;
             }
-            let stamps = status.map(|value| value.map(|s| s.0));
+            let stamps = status.map(|value| value.map(|s| s.stamp));
             let out = self.tx.clone();
             self.in_flight.insert(pos);
             budget -= 1;
             self.pool.spawn(move || {
                 let center = samples[4].as_ref().expect("target validated on dispatch");
-                let layers = block_light::calculate(center, &samples);
-                let update = (layers != center.block_light()).then(|| {
+                let blocks = needs_block
+                    .then(|| block_light::calculate(center, &samples))
+                    .filter(|layers| layers != center.block_light());
+                let sky = needs_sky
+                    .then(|| sky_light::calculate(center, &samples))
+                    .filter(|layers| layers != center.sky_light());
+                let update = (blocks.is_some() || sky.is_some()).then(|| {
                     let mut chunk = (**center).clone();
-                    chunk.replace_block_light(layers);
+                    if let Some(layers) = blocks {
+                        chunk.replace_block_light(layers);
+                    }
+                    if let Some(layers) = sky {
+                        chunk.replace_sky_light(layers);
+                    }
                     let frames = ProtocolVersion::ALL.map(|version| {
                         let (kind, body) = light_update(&chunk, version);
                         let mut packet = Vec::with_capacity(body.len() + 3);

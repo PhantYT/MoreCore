@@ -29,6 +29,7 @@ pub struct WorldInfo {
     pub name: &'static str,
     pub dimension_type: &'static str,
     generator: FlatGenerator,
+    flat_sky_exact: bool,
     /// Ticks since the world was created.
     pub age: i64,
     pub day_time: i64,
@@ -38,10 +39,16 @@ pub struct WorldInfo {
 impl WorldInfo {
     pub fn flat_overworld(settings: FlatSettings) -> Self {
         let spawn = BlockPos::new(0, settings.surface_y(), 0);
+        // Equal flat profiles with no partial attenuation are already exact without diffusion.
+        let flat_sky_exact = settings
+            .layers
+            .iter()
+            .all(|l| matches!(StateInfo::of(l.block.0).light_filter(), 0 | 15));
         Self {
             name: "minecraft:overworld",
             dimension_type: "minecraft:overworld",
             generator: FlatGenerator::new(settings, OVERWORLD_MIN_Y, OVERWORLD_HEIGHT),
+            flat_sky_exact,
             age: 0,
             day_time: 6000,
             spawn,
@@ -98,6 +105,8 @@ struct ChunkHolder {
     pending: Option<ChunkSaveToken>,
     may_emit: bool,
     has_block_light: bool,
+    sky_nonflat: bool,
+    sky_relit: bool,
 }
 
 impl ChunkHolder {
@@ -108,6 +117,17 @@ impl ChunkHolder {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct TerrainStamp(u64, u64);
+
+#[derive(Clone, Copy)]
+pub(super) struct LightStatus {
+    pub stamp: TerrainStamp,
+    pub emits: bool,
+    pub block_lit: bool,
+    /// Nonuniform/unknown terrain that may alter neighboring sky patches.
+    pub sky_nonflat: bool,
+    /// This chunk's prior sky diffusion may need clearing after a neighbor unloads.
+    pub sky_relit: bool,
+}
 
 /// Loaded chunks of one region. A chunk that is not loaded reads as `None`: loading is explicit,
 /// so the region can account for what it holds.
@@ -132,12 +152,20 @@ impl Chunks {
         if self.is_loaded(pos) {
             return false;
         }
-        self.insert_stored(StoredChunk::new(world.generator.generate(pos)), tick)
+        self.insert(
+            StoredChunk::new(world.generator.generate(pos)),
+            tick,
+            !world.flat_sky_exact,
+        )
     }
 
     /// Installs a successfully loaded snapshot, including its original NBT and disk revision.
     /// A late result must not overwrite an existing holder.
     pub fn insert_stored(&mut self, stored: StoredChunk, tick: u64) -> bool {
+        self.insert(stored, tick, true)
+    }
+
+    fn insert(&mut self, stored: StoredChunk, tick: u64, sky_nonflat: bool) -> bool {
         let pos = stored.chunk().pos();
         let std::collections::hash_map::Entry::Vacant(slot) = self.map.entry(pos) else {
             return false;
@@ -155,8 +183,10 @@ impl Chunks {
             pending: None,
             may_emit,
             has_block_light,
+            sky_nonflat,
+            sky_relit: false,
         });
-        self.mark_light(pos, may_emit || has_block_light);
+        self.mark_light(pos, may_emit || has_block_light || sky_nonflat);
         true
     }
 
@@ -168,13 +198,15 @@ impl Chunks {
         self.light_changes.drain()
     }
 
-    pub(super) fn light_status(&self, pos: ChunkPos) -> Option<(TerrainStamp, bool, bool)> {
+    pub(super) fn light_status(&self, pos: ChunkPos) -> Option<LightStatus> {
         let h = self.map.get(&pos)?;
-        Some((
-            TerrainStamp(h.incarnation, h.revision),
-            h.may_emit,
-            h.has_block_light,
-        ))
+        Some(LightStatus {
+            stamp: TerrainStamp(h.incarnation, h.revision),
+            emits: h.may_emit,
+            block_lit: h.has_block_light,
+            sky_nonflat: h.sky_nonflat,
+            sky_relit: h.sky_relit,
+        })
     }
 
     pub(super) fn light_snapshot(&self, pos: ChunkPos) -> Option<Arc<Chunk>> {
@@ -186,6 +218,8 @@ impl Chunks {
             return false;
         };
         h.has_block_light = chunk.block_light().iter().any(|layer| !layer.is_dark());
+        // Conservative until unload; recompute after a changed neighborhood becomes flat.
+        h.sky_relit |= chunk.sky_light() != h.stored.chunk().sky_light();
         h.stored.apply_light_snapshot(chunk);
         h.frames = None;
         true
@@ -282,7 +316,9 @@ impl Chunks {
         let (x, z) = (pos.x & 15, pos.z & 15);
         let old = chunk.block(x, pos.y, z);
         if old != state {
-            h.stored.chunk_mut().set_block(x, pos.y, z, state)?;
+            h.stored
+                .chunk_mut()
+                .set_block_deferred_light(x, pos.y, z, state)?;
             h.frames = None;
             h.revision = h
                 .revision
@@ -296,9 +332,9 @@ impl Chunks {
             if old_info.emission() != new_info.emission() {
                 h.may_emit = block_light::may_emit(h.stored.chunk());
             }
-            if old_info.emission() != new_info.emission()
-                || old_info.light_filter() != new_info.light_filter()
-            {
+            let opacity_changed = old_info.light_filter() != new_info.light_filter();
+            h.sky_nonflat |= opacity_changed;
+            if old_info.emission() != new_info.emission() || opacity_changed {
                 self.mark_light(pos.chunk(), true);
             }
         }
@@ -315,7 +351,7 @@ impl Chunks {
                 || tick.saturating_sub(h.unused_since) < UNLOAD_DELAY_TICKS;
             if !keep {
                 gone.push(*pos);
-                if h.may_emit || h.has_block_light {
+                if h.may_emit || h.has_block_light || h.sky_nonflat || h.sky_relit {
                     self.light_changes.insert(*pos, true);
                 } else {
                     self.light_changes.remove(pos);
@@ -401,6 +437,26 @@ mod tests {
 
     fn world() -> WorldInfo {
         WorldInfo::flat_overworld(FlatSettings::default())
+    }
+
+    #[test]
+    fn a_terrain_edit_does_not_replace_published_sky_before_the_worker() {
+        let w = world();
+        let mut chunks = Chunks::default();
+        let roof = BlockPos::new(1, 6, 1);
+        let pos = roof.chunk();
+        assert!(chunks.load(pos, 0, &w));
+        let before = chunks.light_status(pos).unwrap();
+        assert!(!before.sky_nonflat);
+        assert_eq!(chunks.light_snapshot(pos).unwrap().sky_light_at(1, 5, 1), 15);
+
+        let stone = BlockState::default_of("stone").unwrap();
+        assert_eq!(chunks.set_block(roof, stone), Some(BlockState::AIR));
+        let after = chunks.light_status(pos).unwrap();
+        assert_ne!(before.stamp, after.stamp);
+        assert!(after.sky_nonflat);
+        assert_eq!(chunks.light_snapshot(pos).unwrap().sky_light_at(1, 5, 1), 15);
+        assert_eq!(chunks.take_light_changes().collect::<Vec<_>>(), [(pos, true)]);
     }
 
     #[test]

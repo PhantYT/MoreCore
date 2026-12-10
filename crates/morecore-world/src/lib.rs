@@ -11,6 +11,7 @@ pub mod light;
 pub mod net;
 pub mod palette;
 pub mod section;
+pub mod sky_light;
 pub mod state;
 
 pub use chunk::nbt as chunk_nbt;

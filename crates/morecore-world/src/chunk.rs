@@ -152,12 +152,35 @@ impl Chunk {
     /// Sets a block and returns the previous state, or `None` if `y` is outside the chunk.
     /// Heightmaps and sky light of the column are updated.
     pub fn set_block(&mut self, x: i32, y: i32, z: i32, state: BlockState) -> Option<BlockState> {
+        self.set_block_inner(x, y, z, state, true)
+    }
+
+    /// Edit terrain and heightmaps without changing the last published light. A region can hand
+    /// the new terrain to the background engine and publish its result as one coherent update.
+    pub fn set_block_deferred_light(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        state: BlockState,
+    ) -> Option<BlockState> {
+        self.set_block_inner(x, y, z, state, false)
+    }
+
+    fn set_block_inner(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        state: BlockState,
+        update_sky: bool,
+    ) -> Option<BlockState> {
         let i = self.section_index(y)?;
         let old = self.sections[i].set_block(x as u32, y as u32, z as u32, state.0);
         if old != state.0 {
             let (x, z) = ((x & 15) as usize, (z & 15) as usize);
             self.update_heightmaps(x, (y - self.min_y) as usize, z, StateInfo::of(state.0));
-            if StateInfo::of(old).light_filter() != StateInfo::of(state.0).light_filter() {
+            if update_sky && StateInfo::of(old).light_filter() != StateInfo::of(state.0).light_filter() {
                 self.recalculate_sky_column(x, z);
             }
         }
@@ -206,6 +229,12 @@ impl Chunk {
     pub fn replace_block_light(&mut self, layers: Vec<LightLayer>) {
         assert_eq!(layers.len(), self.block_light.len(), "wrong block light height");
         self.block_light = layers.into_boxed_slice();
+    }
+
+    /// Install calculated sky light independently of block light.
+    pub fn replace_sky_light(&mut self, layers: Vec<LightLayer>) {
+        assert_eq!(layers.len(), self.sky_light.len(), "wrong sky light height");
+        self.sky_light = layers.into_boxed_slice();
     }
 
     /// Sky light at local `x`, `z` and world `y` (15 above the chunk).
