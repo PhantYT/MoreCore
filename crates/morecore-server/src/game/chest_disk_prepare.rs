@@ -6,6 +6,7 @@
 
 use std::io;
 
+use morecore_protocol::packets::play::ItemStack;
 use morecore_types::BlockPos;
 use morecore_world::chunk_nbt::ChunkNbt;
 
@@ -29,6 +30,8 @@ pub enum OfflinePrepareError {
     WrongDimension,
     #[error("the selected transfer cannot move any items")]
     NoTransfer,
+    #[error("stale plain inventory snapshot(s): player={player}, chest={chest}")]
+    StaleSnapshots { player: bool, chest: bool },
     #[error("invalid prepared chest journal: {0}")]
     Journal(#[from] JournalError),
     #[error("could not durably publish a new pending chest journal: {0}")]
@@ -45,6 +48,47 @@ pub fn prepare_disk_chest_transfer(
     uuid: u128,
     source: TransferSource,
     default_biome: u16,
+) -> Result<[u8; 32], OfflinePrepareError> {
+    prepare_disk_chest_transfer_inner(world, pos, uuid, source, default_biome, None)
+}
+
+/// Prepare a deferred request only if both its captured participant snapshots
+/// still match the exact durable plain inventories. The caller must hold the
+/// same exclusive lease over their writes, from read through marker publication.
+pub fn prepare_disk_chest_transfer_checked(
+    world: &mut WorldDisk,
+    pos: BlockPos,
+    uuid: u128,
+    source: TransferSource,
+    default_biome: u16,
+    expected_player: &[Option<ItemStack>; 36],
+    expected_chest: &[Option<ItemStack>; 27],
+) -> Result<[u8; 32], OfflinePrepareError> {
+    prepare_disk_chest_transfer_inner(
+        world,
+        pos,
+        uuid,
+        source,
+        default_biome,
+        Some(ExpectedSnapshots {
+            player: expected_player,
+            chest: expected_chest,
+        }),
+    )
+}
+
+struct ExpectedSnapshots<'a> {
+    player: &'a [Option<ItemStack>; 36],
+    chest: &'a [Option<ItemStack>; 27],
+}
+
+fn prepare_disk_chest_transfer_inner(
+    world: &mut WorldDisk,
+    pos: BlockPos,
+    uuid: u128,
+    source: TransferSource,
+    default_biome: u16,
+    expected: Option<ExpectedSnapshots<'_>>,
 ) -> Result<[u8; 32], OfflinePrepareError> {
     let dim = world.dimension();
     let raw_chest = world.read_retained_chest_image(pos, dim.min_y(), dim.height(), default_biome)?;
@@ -77,6 +121,13 @@ pub fn prepare_disk_chest_transfer(
     // helper already checked plain provenance and valid shape before returning raw.
     if chest.encode().map_err(WorldDiskError::from)? != raw_chest || player.encode()? != raw_player {
         return Err(OfflinePrepareError::UnsupportedImage);
+    }
+    if let Some(expected) = expected {
+        let player = expected.player != &player_slots;
+        let chest = expected.chest != &chest_slots;
+        if player || chest {
+            return Err(OfflinePrepareError::StaleSnapshots { player, chest });
+        }
     }
     let chest_before = pending_digest(&raw_chest);
     let player_before = pending_digest(&raw_player);
@@ -116,7 +167,6 @@ mod tests {
     use libdeflater::{CompressionLvl, Compressor};
     use morecore_data::{BlockState, biome_by_name, item_by_name};
     use morecore_nbt::{List, ReadLimits, read_named, write_named};
-    use morecore_protocol::packets::play::ItemStack;
     use morecore_types::{Dimension, GameMode};
     use morecore_world::{
         Chunk,
@@ -267,6 +317,76 @@ mod tests {
                 f.prepare(source), Err(OfflinePrepareError::Marker(error)) if error.kind() == io::ErrorKind::AlreadyExists
             ));
             assert_eq!(read_pending(&f.dir.0).unwrap(), Some(marker));
+            assert_eq!(f.before(), before);
+        }
+    }
+
+    #[test]
+    fn deferred_requests_require_both_exact_durable_snapshots() {
+        for (changed_player, changed_chest) in [(true, false), (false, true), (true, true)] {
+            let f = Fixture::new(Dimension::Overworld);
+            let dir = f.dir.0.join("playerdata");
+            let mut world = f.world();
+            let raw_chest = world.read_retained_chest_image(POS, -64, 384, f.biome).unwrap();
+            let raw_player = read_persisted_inventory_image(&dir, UUID).unwrap();
+            let mut chest = ChunkNbt::decode(&raw_chest, POS.chunk(), -64, 384, f.biome).unwrap();
+            let mut player = PlayerData::decode(&raw_player).unwrap();
+            let captured_chest = chest.retained_plain_chest(POS).unwrap();
+            let captured_player = std::array::from_fn(|i| player.inventory.get(9 + i));
+            let mut current_chest = captured_chest;
+            let mut current_player = captured_player;
+            // Another legitimate offline commit changes a slot unrelated to the
+            // source stack before this delayed request is finally processed.
+            if changed_chest {
+                current_chest[26] = item("oak_planks", 4);
+                assert!(chest.replace_retained_plain_chest(POS, &captured_chest, &current_chest));
+                world
+                    .replace_retained_chest_image(
+                        POS,
+                        -64,
+                        384,
+                        f.biome,
+                        pending_digest(&raw_chest),
+                        &chest.encode().unwrap(),
+                    )
+                    .unwrap();
+            }
+            if changed_player {
+                current_player[0] = item("oak_planks", 6);
+                assert!(player.replace_plain_main_inventory(&captured_player, &current_player));
+                playerdata::replace_persisted_inventory_image(
+                    &dir,
+                    UUID,
+                    pending_digest(&raw_player),
+                    &player.encode().unwrap(),
+                )
+                .unwrap();
+            }
+            let before = f.before();
+            let source = TransferSource::Player(35);
+            assert!(matches!(
+                prepare_disk_chest_transfer_checked(
+                    &mut world, POS, UUID, source, f.biome, &captured_player, &captured_chest,
+                ),
+                Err(OfflinePrepareError::StaleSnapshots { player, chest })
+                    if player == changed_player && chest == changed_chest
+            ));
+            assert!(read_pending(&f.dir.0).unwrap().is_none());
+            assert_eq!(f.before(), before);
+
+            let marker = prepare_disk_chest_transfer_checked(
+                &mut world,
+                POS,
+                UUID,
+                source,
+                f.biome,
+                &current_player,
+                &current_chest,
+            )
+            .unwrap();
+            let bytes = read_pending(&f.dir.0).unwrap().unwrap();
+            assert_eq!(pending_digest(&bytes), marker);
+            assert!(JournalRecord::decode(&bytes).is_ok());
             assert_eq!(f.before(), before);
         }
     }

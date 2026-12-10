@@ -7,6 +7,8 @@ pub mod broadcast;
 mod button_queue;
 pub mod chest_disk_prepare;
 pub mod chest_disk_replay;
+pub mod chest_fence;
+pub mod chest_fenced_job;
 pub mod chest_journal_file;
 pub mod chest_journal_record;
 pub mod chest_prepare;
