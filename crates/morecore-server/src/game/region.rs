@@ -19,6 +19,7 @@ use morecore_text::Text;
 use morecore_types::{BlockPos, ChunkPos};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::button_queue::{ButtonQueue, ButtonRelease};
 use super::ground_item::GroundItem;
 use super::player::Player;
 use super::regions::{RegionData, SectionPos, SectionRect, Sections};
@@ -65,6 +66,7 @@ pub struct Region {
     pub chunks: Chunks,
     pub players: Vec<Player>,
     pub(super) ground_items: Vec<GroundItem>,
+    pub(super) buttons: ButtonQueue,
     index: FxHashMap<PlayerId, usize>,
     pub tasks: Vec<GlobalTask>,
     pub visibility_dirty: bool,
@@ -104,6 +106,7 @@ impl RegionData for Region {
     fn absorb(&mut self, other: Self) {
         self.chunks.absorb(other.chunks);
         self.ground_items.extend(other.ground_items);
+        self.buttons.absorb(other.buttons);
         for p in other.players {
             self.index.insert(p.id, self.players.len());
             self.players.push(p);
@@ -122,7 +125,9 @@ impl RegionData for Region {
             .into_iter()
             .partition(|item| in_part(item.chunk()));
         self.ground_items = kept_items;
+        let buttons = self.buttons.split_off(|pos| in_part(pos.chunk()));
         let mut new = Region {
+            buttons,
             chunks,
             players: moved,
             ground_items: moved_items,
@@ -194,6 +199,31 @@ impl Region {
         self.index.insert(p.id, self.players.len());
         self.players.push(p);
         self.visibility_dirty = true;
+    }
+
+    pub(super) fn schedule_button(&mut self, release: ButtonRelease) -> bool {
+        let pos = release.pos;
+        if !self.may_use(pos.chunk()) || !self.buttons.schedule(release) {
+            return false;
+        }
+        self.sections.add_ref(SectionPos::of(pos.chunk()));
+        true
+    }
+
+    pub(super) fn cancel_button(&mut self, pos: BlockPos) {
+        if self.buttons.cancel(pos) {
+            self.sections.remove_ref(SectionPos::of(pos.chunk()));
+        }
+    }
+
+    fn release_due_buttons(&mut self, ctx: &Shared<'_>) {
+        for entry in self.buttons.take_due(ctx.tick) {
+            self.sections.remove_ref(SectionPos::of(entry.pos.chunk()));
+            // The release belongs only to the exact original powered state, never a new block.
+            if self.chunks.block(entry.pos) == Some(entry.expected) {
+                self.change_blocks(ctx, &[(entry.pos, entry.released)], None);
+            }
+        }
     }
 
     pub(super) fn add_ground_item(&mut self, item: GroundItem) {
@@ -289,6 +319,9 @@ impl Region {
 
     pub fn tick(&mut self, ctx: &Shared<'_>) {
         let started = Instant::now();
+        if ctx.config.experimental_block_use {
+            self.release_due_buttons(ctx);
+        }
         self.process_inboxes(ctx);
         if ctx.config.experimental_food {
             self.tick_food(ctx.tick);

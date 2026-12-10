@@ -1,6 +1,7 @@
 //! Single-block toggles. No neighbor changes or redstone propagation.
 
 use morecore_data::BlockState;
+use morecore_types::Direction;
 
 /// Flip only the selected Boolean property, leaving the rest of the state intact.
 pub(in super::super) fn toggle_single(state: BlockState) -> Option<BlockState> {
@@ -19,6 +20,72 @@ pub(in super::super) fn toggle_single(state: BlockState) -> Option<BlockState> {
         _ => return None,
     };
     state.with(property, next)
+}
+
+/// Toggle one classic wooden gate. Opening from the opposite side turns the gate
+/// to the player's horizontal direction. Closing never changes its orientation.
+pub(in super::super) fn toggle_gate(state: BlockState, player: Direction) -> Option<BlockState> {
+    if !player.is_horizontal()
+        || !state.is_valid()
+        || !matches!(
+            state.block().name,
+            "oak_fence_gate"
+                | "spruce_fence_gate"
+                | "birch_fence_gate"
+                | "jungle_fence_gate"
+                | "acacia_fence_gate"
+                | "dark_oak_fence_gate"
+        )
+    {
+        return None;
+    }
+    match state.get("open")? {
+        "true" => state.with("open", "false"),
+        "false" => {
+            let open = state.with("open", "true")?;
+            if state.get("facing")? == player.opposite().name() {
+                open.with("facing", player.name())
+            } else {
+                Some(open)
+            }
+        }
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum ButtonPress {
+    /// The click is handled without resetting or stacking its release timer.
+    AlreadyPowered,
+    New {
+        pressed: BlockState,
+        released: BlockState,
+        delay: u64,
+    },
+}
+
+/// Return the block-local transition and fixed duration for the supported
+/// compatibility subset: classic wood 30 ticks, stone-like 20 ticks.
+/// The caller schedules release; no projectile or redstone behavior is implied.
+pub(in super::super) fn press_button(state: BlockState) -> Option<ButtonPress> {
+    if !state.is_valid() {
+        return None;
+    }
+    let delay = match state.block().name {
+        "oak_button" | "spruce_button" | "birch_button" | "jungle_button" | "acacia_button"
+        | "dark_oak_button" => 30,
+        "stone_button" | "polished_blackstone_button" => 20,
+        _ => return None,
+    };
+    match state.get("powered")? {
+        "true" => Some(ButtonPress::AlreadyPowered),
+        "false" => Some(ButtonPress::New {
+            pressed: state.with("powered", "true")?,
+            released: state,
+            delay,
+        }),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -74,6 +141,107 @@ mod tests {
                 assert_eq!(toggle_single(on), Some(off));
             }
         }
+    }
+
+    #[test]
+    fn gate_reverses_only_when_opened_from_its_opposite_side() {
+        use Direction::*;
+        let horizontal = [North, South, East, West];
+        for name in [
+            "oak_fence_gate",
+            "spruce_fence_gate",
+            "birch_fence_gate",
+            "jungle_fence_gate",
+            "acacia_fence_gate",
+            "dark_oak_fence_gate",
+        ] {
+            for facing in horizontal {
+                for player in horizontal {
+                    for in_wall in ["false", "true"] {
+                        for powered in ["false", "true"] {
+                            let closed = BlockState::from_properties(
+                                name,
+                                [
+                                    ("facing", facing.name()),
+                                    ("open", "false"),
+                                    ("in_wall", in_wall),
+                                    ("powered", powered),
+                                ],
+                            )
+                            .unwrap();
+                            let expected_facing = if facing == player.opposite() {
+                                player
+                            } else {
+                                facing
+                            };
+                            let open = toggle_gate(closed, player).unwrap();
+                            assert_eq!(
+                                open,
+                                closed
+                                    .with("open", "true")
+                                    .unwrap()
+                                    .with("facing", expected_facing.name())
+                                    .unwrap()
+                            );
+                            assert_eq!(
+                                toggle_gate(open, expected_facing.opposite()),
+                                open.with("open", "false")
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let gate = BlockState::default_of("oak_fence_gate").unwrap();
+        assert_eq!(toggle_gate(gate, Up), None);
+        assert_eq!(toggle_gate(gate, Down), None);
+        for name in [
+            "oak_fence",
+            "oak_trapdoor",
+            "cherry_fence_gate",
+            "crimson_fence_gate",
+        ] {
+            assert_eq!(toggle_gate(BlockState::default_of(name).unwrap(), North), None);
+        }
+        assert_eq!(toggle_gate(BlockState(u16::MAX), North), None);
+    }
+
+    #[test]
+    fn button_preserves_orientation_and_does_not_reschedule_on_repeat() {
+        for (name, delay) in [
+            ("oak_button", 30),
+            ("spruce_button", 30),
+            ("birch_button", 30),
+            ("jungle_button", 30),
+            ("acacia_button", 30),
+            ("dark_oak_button", 30),
+            ("stone_button", 20),
+            ("polished_blackstone_button", 20),
+        ] {
+            for face in ["floor", "wall", "ceiling"] {
+                for facing in ["north", "south", "east", "west"] {
+                    let released = BlockState::from_properties(
+                        name,
+                        [("face", face), ("facing", facing), ("powered", "false")],
+                    )
+                    .unwrap();
+                    let pressed = released.with("powered", "true").unwrap();
+                    assert_eq!(
+                        press_button(released),
+                        Some(ButtonPress::New {
+                            pressed,
+                            released,
+                            delay
+                        })
+                    );
+                    assert_eq!(press_button(pressed), Some(ButtonPress::AlreadyPowered));
+                }
+            }
+        }
+        for name in ["lever", "stone", "cherry_button", "crimson_button"] {
+            assert_eq!(press_button(BlockState::default_of(name).unwrap()), None);
+        }
+        assert_eq!(press_button(BlockState(u16::MAX)), None);
     }
 
     #[test]

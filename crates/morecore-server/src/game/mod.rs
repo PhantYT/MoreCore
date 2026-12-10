@@ -4,6 +4,7 @@
 mod autosave;
 pub mod block;
 pub mod broadcast;
+mod button_queue;
 mod combat_gear;
 pub mod commands;
 mod end_gateway;

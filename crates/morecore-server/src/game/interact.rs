@@ -592,6 +592,7 @@ impl Region {
                 Some(old) if old != new => old,
                 _ => continue,
             };
+            self.cancel_button(pos);
             let chunk = pos.chunk();
             let center = [
                 f64::from(pos.x) + 0.5,
@@ -647,7 +648,40 @@ impl Region {
         if let Some(toggled) = block::toggle_use::toggle_single(state) {
             return self.change_blocks(ctx, &[(pos, toggled)], None);
         }
-        false
+        let facing = [
+            Direction::South,
+            Direction::West,
+            Direction::North,
+            Direction::East,
+        ][(((f64::from(p.yaw) / 90.0 + 0.5).floor() as i64).rem_euclid(4)) as usize];
+        if let Some(toggled) = block::toggle_use::toggle_gate(state, facing) {
+            return self.change_blocks(ctx, &[(pos, toggled)], None);
+        }
+        use block::toggle_use::ButtonPress;
+        match block::toggle_use::press_button(state) {
+            Some(ButtonPress::AlreadyPowered) => true,
+            Some(ButtonPress::New {
+                pressed,
+                released,
+                delay,
+            }) => {
+                let Some(due) = ctx.tick.checked_add(delay) else {
+                    return false;
+                };
+                if !self.buttons.can_schedule(pos) || !self.change_blocks(ctx, &[(pos, pressed)], None) {
+                    return false;
+                }
+                let scheduled = self.schedule_button(super::button_queue::ButtonRelease {
+                    pos,
+                    expected: pressed,
+                    released,
+                    due,
+                });
+                debug_assert!(scheduled);
+                true
+            }
+            None => false,
+        }
     }
 
     pub(super) fn handle_use_item_on(

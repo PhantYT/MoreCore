@@ -1,0 +1,177 @@
+//! Per-region button timers. This queue owns deadlines only; the region owns section
+//! references and verifies the expected current state before applying a release.
+
+use std::collections::BTreeMap;
+
+use morecore_data::BlockState;
+use morecore_types::BlockPos;
+use rustc_hash::FxHashMap;
+
+const ADMISSION_CAP: usize = 128;
+type OrderKey = (u64, i32, i32, i32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ButtonRelease {
+    pub pos: BlockPos,
+    pub expected: BlockState,
+    pub released: BlockState,
+    pub due: u64,
+}
+
+impl ButtonRelease {
+    fn key(self) -> OrderKey {
+        (self.due, self.pos.x, self.pos.y, self.pos.z)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ButtonQueue {
+    ordered: BTreeMap<OrderKey, ButtonRelease>,
+    by_position: FxHashMap<BlockPos, OrderKey>,
+}
+
+impl ButtonQueue {
+    pub(super) fn can_schedule(&self, pos: BlockPos) -> bool {
+        self.ordered.len() < ADMISSION_CAP && !self.by_position.contains_key(&pos)
+    }
+
+    /// Rejects repeats (including a different proposed deadline at the same position).
+    pub(super) fn schedule(&mut self, entry: ButtonRelease) -> bool {
+        if !self.can_schedule(entry.pos) {
+            return false;
+        }
+        self.insert(entry);
+        true
+    }
+
+    fn insert(&mut self, entry: ButtonRelease) {
+        let key = entry.key();
+        self.by_position.insert(entry.pos, key);
+        self.ordered.insert(key, entry);
+    }
+
+    pub(super) fn cancel(&mut self, pos: BlockPos) -> bool {
+        let Some(key) = self.by_position.remove(&pos) else {
+            return false;
+        };
+        self.ordered.remove(&key);
+        true
+    }
+
+    /// Due time then x/y/z order, independent of insertion, merge and split order.
+    /// No allocation and just a tree minimum lookup if no timer is due.
+    pub(super) fn take_due(&mut self, now: u64) -> Vec<ButtonRelease> {
+        let mut due = Vec::new();
+        while self
+            .ordered
+            .first_key_value()
+            .is_some_and(|(key, _)| key.0 <= now)
+        {
+            let Some((_, entry)) = self.ordered.pop_first() else {
+                break;
+            };
+            self.by_position.remove(&entry.pos);
+            due.push(entry);
+        }
+        due
+    }
+
+    /// The normal caller merges disjoint region ownership. If presented with a
+    /// duplicate coordinate anyway, retain the receiving queue's original deadline.
+    /// Merging does not drop existing work at the per-region new-admission limit.
+    pub(super) fn absorb(&mut self, other: Self) {
+        for entry in other.ordered.into_values() {
+            if !self.by_position.contains_key(&entry.pos) {
+                self.insert(entry);
+            }
+        }
+    }
+
+    pub(super) fn split_off(&mut self, mut predicate: impl FnMut(BlockPos) -> bool) -> Self {
+        let moving: Vec<_> = self
+            .ordered
+            .values()
+            .copied()
+            .filter(|entry| predicate(entry.pos))
+            .collect();
+        let mut other = Self::default();
+        for entry in moving {
+            self.cancel(entry.pos);
+            other.insert(entry);
+        }
+        other
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release(x: i32, y: i32, z: i32, due: u64) -> ButtonRelease {
+        let released = BlockState::default_of("oak_button").unwrap();
+        ButtonRelease {
+            pos: BlockPos::new(x, y, z),
+            expected: released.with("powered", "true").unwrap(),
+            released,
+            due,
+        }
+    }
+
+    #[test]
+    fn exact_deadline_and_coordinate_order() {
+        let mut queue = ButtonQueue::default();
+        let a = release(-1, 0, 0, 10);
+        let b = release(4, 8, 1, 10);
+        let c = release(4, 8, 2, 10);
+        let d = release(9, 0, 0, 11);
+        for entry in [d, c, b, a] {
+            assert!(queue.schedule(entry));
+        }
+        assert!(queue.take_due(9).is_empty());
+        assert_eq!(queue.take_due(10), vec![a, b, c]);
+        assert!(queue.take_due(10).is_empty());
+        assert_eq!(queue.take_due(11), vec![d]);
+    }
+
+    #[test]
+    fn repeat_does_not_extend_but_cancel_and_repress_replaces_timer() {
+        let mut queue = ButtonQueue::default();
+        let first = release(0, 0, 0, 20);
+        let repeat = release(0, 0, 0, 30);
+        assert!(queue.schedule(first));
+        assert!(!queue.schedule(repeat));
+        assert_eq!(queue.take_due(20), vec![first]);
+        assert!(queue.schedule(first));
+        assert!(queue.cancel(first.pos));
+        assert!(!queue.cancel(first.pos));
+        assert!(queue.schedule(repeat));
+        assert!(queue.take_due(20).is_empty());
+        assert_eq!(queue.take_due(30), vec![repeat]);
+    }
+
+    #[test]
+    fn merge_above_cap_preserves_all_disjoint_deadlines_and_split_unblocks_admission() {
+        let mut left = ButtonQueue::default();
+        let mut right = ButtonQueue::default();
+        for x in 0..ADMISSION_CAP as i32 {
+            assert!(left.schedule(release(x, 0, 0, 2)));
+        }
+        let negative = release(-1, 0, 0, 1);
+        assert!(right.schedule(negative));
+        assert!(right.schedule(release(0, 0, 0, 10)));
+        assert!(!left.can_schedule(negative.pos));
+        left.absorb(right);
+        let mut detached = left.split_off(|pos| pos.x <= 0);
+        assert_eq!(detached.take_due(1), vec![negative]);
+        assert_eq!(detached.take_due(2), vec![release(0, 0, 0, 2)]);
+        assert!(detached.take_due(u64::MAX).is_empty());
+        assert!(left.schedule(negative));
+        assert_eq!(left.take_due(1), vec![negative]);
+        assert_eq!(
+            left.take_due(2),
+            (1..ADMISSION_CAP as i32)
+                .map(|x| release(x, 0, 0, 2))
+                .collect::<Vec<_>>()
+        );
+    }
+}
