@@ -41,48 +41,60 @@ pub(in crate::game) fn fertilize(state: BlockState, base_increase: u8) -> Option
     state.with("age", AGES[(age + usize::from(increase)).min(max_age)])
 }
 
-/// The next age and whether this crop skips a third of its random ticks.
-fn natural_next(state: BlockState) -> Option<(usize, bool)> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NaturalCrop {
+    Farmland,
+    Beetroot,
+    NetherWart,
+}
+
+/// The next age and the crop-specific growth rule.
+fn natural_next(state: BlockState) -> Option<(usize, NaturalCrop)> {
     if !state.is_valid() {
         return None;
     }
-    let beetroot = match state.block().name {
-        "wheat" | "carrots" | "potatoes" => false,
-        "beetroots" => true,
+    let kind = match state.block().name {
+        "wheat" | "carrots" | "potatoes" => NaturalCrop::Farmland,
+        "beetroots" => NaturalCrop::Beetroot,
+        "nether_wart" => NaturalCrop::NetherWart,
         _ => return None,
     };
     let current = state.get("age")?;
     let age = AGES.iter().position(|&age| age == current)?;
-    let max_age = if beetroot { 3 } else { MAX_AGE };
-    (age < max_age).then_some((age + 1, beetroot))
+    let max_age = if kind == NaturalCrop::Farmland { MAX_AGE } else { 3 };
+    (age < max_age).then_some((age + 1, kind))
 }
 
 pub(in crate::game) fn can_grow_naturally(state: BlockState) -> bool {
-    natural_next(state).is_some()
+    natural_next(state).is_some_and(|(_, kind)| kind != NaturalCrop::NetherWart)
 }
 
-/// Beetroot's vanilla random tick skips one third of attempts before the
-/// shared crop rule. Two winning outcomes out of 3D give the same probability
-/// as applying that extra gate independently, with one constant-time draw.
-fn natural_draw_rule(beetroot: bool, base_denominator: u32) -> Option<(u32, u32)> {
+pub(in crate::game) fn can_grow_wart_naturally(state: BlockState) -> bool {
+    natural_next(state).is_some_and(|(_, kind)| kind == NaturalCrop::NetherWart)
+}
+
+/// Beetroot skips a third of vanilla random ticks before the shared crop
+/// roll. Wart grows on one in ten vanilla ticks without the crop light gate.
+/// Fold each independent gate into the existing sampled probe chance D.
+fn natural_draw_rule(kind: NaturalCrop, base_denominator: u32) -> Option<(u32, u32)> {
     if base_denominator == 0 {
         return None;
     }
-    if beetroot {
-        Some((base_denominator.checked_mul(3)?, 2))
-    } else {
-        Some((base_denominator, 1))
+    match kind {
+        NaturalCrop::Farmland => Some((base_denominator, 1)),
+        NaturalCrop::Beetroot => Some((base_denominator.checked_mul(3)?, 2)),
+        NaturalCrop::NetherWart => Some((base_denominator.checked_mul(10)?, 1)),
     }
 }
 
 pub(in crate::game) fn natural_roll_bound(state: BlockState, base_denominator: u32) -> Option<u32> {
-    let (_, beetroot) = natural_next(state)?;
-    natural_draw_rule(beetroot, base_denominator).map(|(bound, _)| bound)
+    let (_, kind) = natural_next(state)?;
+    natural_draw_rule(kind, base_denominator).map(|(bound, _)| bound)
 }
 
-/// Apply one caller-sampled attempt on known farmland in bright light. The
-/// base chance and cadence remain MoreCore's existing approximation of the
-/// vanilla light/soil-sensitive random-tick model.
+/// Apply one caller-sampled attempt on known support. Bright light is
+/// required for farmland crops only. The base chance and cadence remain
+/// MoreCore's approximation of vanilla random tick sampling.
 pub(in crate::game) fn grow_naturally(
     state: BlockState,
     below: BlockState,
@@ -90,12 +102,16 @@ pub(in crate::game) fn grow_naturally(
     roll: u32,
     chance_denominator: u32,
 ) -> Option<BlockState> {
-    if !matches!(light, Some(9..=15)) || !below.is_valid() || below.block().name != "farmland" {
+    let (next_age, kind) = natural_next(state)?;
+    if !below.is_valid() {
         return None;
     }
-    let (next_age, beetroot) = natural_next(state)?;
-    let (_, wins) = natural_draw_rule(beetroot, chance_denominator)?;
-    if roll >= wins {
+    let supported = match kind {
+        NaturalCrop::NetherWart => below.block().name == "soul_sand",
+        _ => below.block().name == "farmland" && matches!(light, Some(9..=15)),
+    };
+    let (_, wins) = natural_draw_rule(kind, chance_denominator)?;
+    if !supported || roll >= wins {
         return None;
     }
     state.with("age", AGES[next_age])
@@ -222,6 +238,44 @@ mod tests {
         assert_eq!(natural_roll_bound(beet, u32::MAX), None);
         assert_eq!(natural_roll_bound(wheat, u32::MAX), Some(u32::MAX));
         assert_eq!(natural_roll_bound(block("beetroots[age=3]"), 1), None);
+    }
+
+    #[test]
+    fn wart_natural_growth_uses_exact_tenth_and_requires_soul_sand_regardless_of_light() {
+        let sand = block("soul_sand");
+        for age in 0..=3 {
+            let state = block(&format!("nether_wart[age={age}]"));
+            assert!(!can_grow_naturally(state));
+            assert_eq!(can_grow_wart_naturally(state), age < 3);
+            assert!(!can_fertilize(state));
+            let next = if age < 3 {
+                state.with("age", AGES[age + 1])
+            } else {
+                None
+            };
+            for light in [None, Some(0), Some(8), Some(15)] {
+                assert_eq!(grow_naturally(state, sand, light, 0, 1), next);
+                for roll in 1..10 {
+                    assert_eq!(grow_naturally(state, sand, light, roll, 1), None);
+                }
+            }
+            for bad in ["soul_soil", "farmland", "netherrack", "air"] {
+                assert_eq!(grow_naturally(state, block(bad), Some(15), 0, 1), None);
+            }
+            assert_eq!(grow_naturally(state, BlockState(u16::MAX), None, 0, 1), None);
+        }
+        let wart = block("nether_wart[age=2]");
+        for base in [1, 4, 17] {
+            assert_eq!(natural_roll_bound(wart, base), Some(10 * base));
+            assert_eq!(
+                (0..10 * base)
+                    .filter(|&roll| grow_naturally(wart, sand, None, roll, base).is_some())
+                    .count(),
+                1
+            );
+        }
+        assert_eq!(natural_roll_bound(wart, 0), None);
+        assert_eq!(natural_roll_bound(wart, u32::MAX), None);
     }
 
     #[test]

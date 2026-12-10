@@ -43,7 +43,7 @@ async function until (ready, message, fail = () => undefined, timeout = 15_000) 
   }
 }
 
-async function launch (label, experimental) {
+async function launch (label, experimental, dimension, night) {
   const cwd = join(root, label)
   await mkdir(cwd)
   await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
@@ -54,7 +54,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  await writeFile(join(cwd, 'morecore.toml'), '[world]\nnatural-crop-growth-chance-denominator = 1\n' +
+  await writeFile(join(cwd, 'morecore.toml'), `[world]\ndimension = "${dimension}"\nnatural-crop-growth-chance-denominator = 1\n` +
     (experimental ? 'experimental-natural-crop-growth = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -79,6 +79,11 @@ async function launch (label, experimental) {
     })
   }
   await until(() => server.port && server.ready, `${label}: fixture did not bind`, () => problem(server))
+  if (night) {
+    proc.stdin.write('time set night\n')
+    await until(() => server.lines.some(line => line.includes('commands.time.set')),
+      'night fixture time not confirmed', () => problem(server))
+  }
   return server
 }
 
@@ -132,9 +137,10 @@ function positionPacket (state, at, onGround) {
 
 const equal = (a, b) => a?.length === b.length && b.every((value, i) => value === a[i])
 
-async function check (server, actor, viewer, enabled) {
+async function check (server, actor, viewer, enabled, dimension, night) {
   const x = 15.5 + Number(actor.name.at(-1)) * 160
-  const anchor = [x, 4, 5.5]
+  const surface = dimension === 'nether' ? 64 : 4
+  const anchor = [x, surface, 5.5]
   const wait = (ready, message, timeout) => until(ready, actor.version + ': ' + message,
     () => problem(server, actor) ?? problem(server, viewer), timeout)
   const sendFence = async (state = actor) => {
@@ -149,13 +155,13 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === 'grass_block',
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (dimension === 'nether' ? 'netherrack' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
   }
-  await Promise.all([teleport(actor, anchor), teleport(viewer, [x + 5, 4, 9.5])])
-  const corner = new Vec3(Math.floor(x), 4, 7)
+  await Promise.all([teleport(actor, anchor), teleport(viewer, [x + 5, surface, 9.5])])
+  const corner = new Vec3(Math.floor(x), surface, 7)
   const plots = [
     { soilAt: corner, soil: 'farmland', item: 'wheat_seeds', crop: 'wheat', kind: 'open' },
     { soilAt: corner.offset(1, 0, 0), soil: 'farmland', item: 'carrot', crop: 'carrots', kind: 'open' },
@@ -163,7 +169,9 @@ async function check (server, actor, viewer, enabled) {
     { soilAt: corner.offset(3, 0, 0), soil: 'stone', item: 'wheat_seeds', crop: 'wheat', kind: 'wrong' },
     { soilAt: corner.offset(-1, 0, 0), soil: 'farmland', item: 'beetroot_seeds', crop: 'beetroots', kind: 'open' },
     { soilAt: corner.offset(-2, 0, 0), soil: 'farmland', item: 'beetroot_seeds', crop: 'beetroots', kind: 'covered' },
-    { soilAt: corner.offset(-3, 0, 0), soil: 'stone', item: 'beetroot_seeds', crop: 'beetroots', kind: 'wrong' }
+    { soilAt: corner.offset(-3, 0, 0), soil: 'stone', item: 'beetroot_seeds', crop: 'beetroots', kind: 'wrong' },
+    { soilAt: corner.offset(0, 0, -3), soil: 'soul_sand', item: 'nether_wart', crop: 'nether_wart', kind: 'covered' },
+    { soilAt: corner.offset(1, 0, -3), soil: 'soul_soil', item: 'nether_wart', crop: 'nether_wart', kind: 'wrong' }
   ].map(plot => ({ ...plot, pos: plot.soilAt.offset(0, 1, 0) }))
   const Item = prismarineItem(actor.bot.registry)
   const clients = [actor, viewer]
@@ -186,13 +194,14 @@ async function check (server, actor, viewer, enabled) {
     use(support, direction)
     await wait(() => has(target, item), `did not place ${item} at ${target}`)
   }
-  const [wheat, carrots, covered, wrong, beetroot, coveredBeet, wrongBeet] = plots
+  const [wheat, carrots, covered, wrong, beetroot, coveredBeet, wrongBeet, wart, wrongWart] = plots
   const head = covered.pos.offset(0, 1, 0)
   const beetHead = coveredBeet.pos.offset(0, 1, 0)
+  const wartHead = wart.pos.offset(0, 1, 0)
   const wall = head.offset(0, 0, -1)
-  for (const cap of [head, beetHead]) {
+  for (const cap of [head, beetHead, wartHead]) {
     const capWall = cap.offset(0, 0, -1)
-    for (let y = 4; y <= 6; y++) {
+    for (let y = surface; y <= surface + 2; y++) {
       const at = new Vec3(capWall.x, y, capWall.z)
       await place('stone', at.offset(0, -1, 0), at)
     }
@@ -229,6 +238,22 @@ async function check (server, actor, viewer, enabled) {
     return
   }
 
+  await wait(() => ageIs(wart.pos, 3), 'covered wart did not reach age three on soul sand', 20_000)
+  const wartStages = [[0, 1], [1, 2], [2, 3]]
+  assert.ok(has(wartHead, 'stone') && has(wart.soilAt, 'soul_sand'))
+  assert.ok(ageIs(wrongWart.pos, 0))
+  for (const history of edges) {
+    assert.deepEqual(history[7], wartStages, 'wart age transitions were not exactly 0→1→2→3')
+    assert.deepEqual(history[8], [], 'wart grew on soul soil')
+  }
+
+  if (dimension !== 'overworld' || night) {
+    assert.ok(plots.slice(0, 7).every(({ pos }) => ageIs(pos, 0)),
+      'ordinary crops grew outside supported daylight Overworld conditions')
+    assert.ok(edges.every(history => history.slice(0, 7).every(list => list.length === 0)))
+    console.log(`PASS ${actor.version}: covered Nether wart matured in ${night ? 'Overworld night' : dimension}; soul soil and ordinary daylight crops stayed age 0.`)
+    return
+  }
   await wait(() => ageIs(wheat.pos, 7) && ageIs(carrots.pos, 7) && ageIs(beetroot.pos, 3),
     'open healthy crops did not mature in the deterministic test window', 20_000)
   const stages = Array.from({ length: 7 }, (_, age) => [age, age + 1])
@@ -287,14 +312,20 @@ async function check (server, actor, viewer, enabled) {
   actor.bot.chat('/gamemode creative')
   await wait(() => actor.bot.game.gameMode === 'creative' && age(actor, covered.pos) > paused &&
     age(actor, covered.pos) === age(viewer, covered.pos), 'crop did not resume when an active player returned', 10_000)
-  console.log(`PASS ${actor.version}: wheat/carrots advance +1 through age 7 and beetroot through age 3; covered and wrong-soil stay age 0; removing cover restarts growth, spectator-only view pauses then active player resumes; observer agrees.`)
+  console.log(`PASS ${actor.version}: wheat/carrots advance +1 through age 7 and beetroot through age 3; covered and wrong-soil stay age 0; removing cover restarts growth, spectator-only view pauses then active player resumes; covered wart grows separately on soul sand; observer agrees.`)
 }
 
 try {
-  for (const experimental of [false, true]) {
-    const server = await launch(experimental ? 'opt-in' : 'default-off', experimental)
+  for (const [label, enabled, dimension, night] of [
+    ['default-off', false, 'overworld', false],
+    ['overworld-day', true, 'overworld', false],
+    ['overworld-night', true, 'overworld', true],
+    ['nether-default-off', false, 'nether', false],
+    ['nether', true, 'nether', false]
+  ]) {
+    const server = await launch(label, enabled, dimension, night)
     await Promise.all(versions.map((_, i) => check(server,
-      enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), experimental)))
+      enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), enabled, dimension, night)))
     await stop(server, true)
   }
 } catch (error) {

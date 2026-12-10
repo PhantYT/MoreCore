@@ -3,13 +3,14 @@ import assert from 'node:assert/strict'
 import { spawn, execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import mineflayer from 'mineflayer'
+import prismarineItem from 'prismarine-item'
 import { Vec3 } from 'vec3'
 
 const cases = {
@@ -21,6 +22,8 @@ export async function testNativeUpgrade (legacy, terrain = 'flat') {
   const fixture = cases[legacy]
   assert.ok(fixture, 'Unsupported legacy vanilla fixture version')
   const nether = terrain === 'nether'
+  const reopen = process.env.MC_TEST_VANILLA_REOPEN === '1'
+  assert.ok(!reopen || !nether, 'Vanilla reopening fixture is scoped to the imported flat Overworld')
   assert.ok(terrain === 'flat' || (nether && legacy === '1.16.5'), 'Unsupported legacy terrain fixture')
   const legacyJar = process.env[fixture.jarEnv]
   if (process.env.MC_ACCEPT_EULA !== '1' || !legacyJar || !process.env.MC_JAVA_12111_JAR) {
@@ -45,6 +48,7 @@ export async function testNativeUpgrade (legacy, terrain = 'flat') {
   const stage = join(dir, 'staging')
   const imported = join(dir, 'imported')
   const marker = nether ? new Vec3(164, 82, 164) : new Vec3(160, fixture.markerY, 160)
+  const edited = marker.offset(1, 0, 0)
   const floor = new Vec3(162, 81, 162)
   const witness = 'UpgradeWitness'
   const witnessId = createHash('md5').update(`OfflinePlayer:${witness}`).digest()
@@ -134,14 +138,27 @@ export async function testNativeUpgrade (legacy, terrain = 'flat') {
     }, 'Official Java server did not see the remote marker.')
   }
 
-  async function official (cwd, jar, version, upgrading) {
-    const jre = upgrading ? java : (process.env.MC_JAVA_LEGACY_BIN ?? java)
+  async function checkVanillaReopen (server) {
+    await server.command(`forceload add ${marker.x} ${marker.z}`)
+    await until(server, async () => {
+      if (server.log.some(line => line.includes('MoreCore fixture: both markers match'))) return true
+      await server.command(`execute if block ${marker.x} ${marker.y} ${marker.z} minecraft:diamond_block if block ${edited.x} ${edited.y} ${edited.z} minecraft:emerald_block run say MoreCore fixture: both markers match`)
+      await sleep(250)
+      return false
+    }, 'Official Java could not see both unchanged imported diamond and MoreCore emerald on the offline copy.')
+  }
+
+  async function official (cwd, jar, version, phase) {
+    const upgrading = phase === 'upgrade'
+    const jre = phase === 'seed' ? (process.env.MC_JAVA_LEGACY_BIN ?? java) : java
     const server = launch(jre, ['-Xms256M', '-Xmx1G', '-XX:ActiveProcessorCount=4', '-jar', jar, '--nogui', ...(upgrading ? ['--forceUpgrade'] : [])], cwd)
     try {
       await until(server, () => server.log.some(line => line.includes('Done (')), `Java ${version} did not boot.`, 150_000)
       assert.ok(server.log.some(line => line.includes(`Starting minecraft server version ${version}`)), server.error())
-      if (upgrading) assert.ok(server.log.some(line => line.includes('Forcing world upgrade!')), server.error())
-      await waitForMarker(server, !upgrading)
+      const forced = server.log.some(line => line.includes('Forcing world upgrade!'))
+      assert.equal(forced, upgrading, server.error())
+      if (phase === 'reopen') await checkVanillaReopen(server)
+      else await waitForMarker(server, phase === 'seed')
       await server.stop()
     } finally { await server.close() }
   }
@@ -171,6 +188,24 @@ export async function testNativeUpgrade (legacy, terrain = 'flat') {
         await until(server, () => bot.entity.position.distanceTo(marker) < 3 && bot.blockAt(marker), 'Teleport or remote chunk did not arrive.')
       }
       assert.equal(bot.blockAt(marker).name, 'diamond_block')
+      if (reopen) {
+        const support = edited.offset(0, -1, 0)
+        await until(server, () => bot.blockAt(edited) && bot.blockAt(support), 'Adjacent edit chunk did not arrive.')
+        if (firstBoot) {
+          assert.equal(bot.game.gameMode, 'creative')
+          assert.equal(bot.blockAt(edited).name, 'air')
+          assert.equal(bot.blockAt(support).name, 'grass_block')
+          const Item = prismarineItem(bot.registry)
+          await bot.creative.setInventorySlot(36, new Item(bot.registry.itemsByName.emerald_block.id, 1))
+          bot.setQuickBarSlot(0)
+          await sleep(100)
+          await bot.placeBlock(bot.blockAt(support), new Vec3(0, 1, 0))
+          await until(server, () => bot.blockAt(edited)?.name === 'emerald_block',
+            'MoreCore did not accept the authorized fixture block placement.')
+        } else {
+          assert.equal(bot.blockAt(edited).name, 'emerald_block', 'MoreCore did not persist the emerald after restart')
+        }
+      }
       await server.stop()
     } finally {
       if (bot && !bot._client.ended) bot.quit()
@@ -181,7 +216,7 @@ export async function testNativeUpgrade (legacy, terrain = 'flat') {
   try {
     await mkdir(old)
     await configure(old, nether ? 'default' : fixture.flatPreset)
-    await official(old, oldJar, legacy, false)
+    await official(old, oldJar, legacy, 'seed')
     const source = join(old, 'world')
     const original = await manifest(source)
     assert.ok(original['session.lock'])
@@ -218,7 +253,7 @@ export async function testNativeUpgrade (legacy, terrain = 'flat') {
       await assert.rejects(access(join(stage, file)), { code: 'ENOENT' })
     }
     await configure(stage, nether ? 'minecraft\\:normal' : undefined)
-    await official(stage, newJar, '1.21.11', true)
+    await official(stage, newJar, '1.21.11', 'upgrade')
     const canonicalCount = await inspect(stagedWorld, 4671)
     const upgraded = await manifest(stagedWorld)
     if (nether) {
@@ -240,6 +275,21 @@ export async function testNativeUpgrade (legacy, terrain = 'flat') {
     await writeFile(join(imported, 'ops.json'), JSON.stringify([{ name: witness, uuid: witnessUuid, level: 3 }]))
     await core(imported, true)
     await core(imported, false)
+    if (reopen) {
+      // Only a private copy goes to the official server; preserve all bytes including metadata.
+      const managed = join(imported, 'morecore-world')
+      const managedBefore = await manifest(managed)
+      const canonicalManaged = await inspect(managed, 4671)
+      const vanillaReplay = join(dir, 'reopened-in-vanilla')
+      await mkdir(vanillaReplay)
+      await configure(vanillaReplay)
+      const replay = join(vanillaReplay, 'world')
+      await cp(managed, replay, { recursive: true, force: false, errorOnExist: true })
+      assert.deepEqual(await manifest(replay), managedBefore)
+      await official(vanillaReplay, newJar, '1.21.11', 'reopen')
+      assert.deepEqual(await manifest(managed), managedBefore)
+      console.log(`Java 1.21.11 reopened a byte-for-byte copy of the stopped MoreCore world without --forceUpgrade (${canonicalManaged.chunks} canonical Overworld records inspected); old diamond and gameplay-placed emerald matched at exact coordinates. Managed output unchanged.`)
+    }
     assert.deepEqual(await manifest(source), original)
     assert.deepEqual(await manifest(stagedWorld), upgraded)
     console.log(`Java ${legacy} → 1.21.11 → MoreCore: ${oldCount.chunks} legacy / ${canonicalCount.chunks} canonical ${nether ? 'Nether' : 'Overworld'} records inspected, ${importedRecords[1]} imported, ${importedRecords[2]} protochunks omitted, ${normalized} section origins normalized; zero-byte placeholders (all inspected dimensions) ${oldCount.placeholders}/${canonicalCount.placeholders}; diamond survived import and clean restart, unsuitable routes refused before destination; SHA-256 manifests unchanged.`)

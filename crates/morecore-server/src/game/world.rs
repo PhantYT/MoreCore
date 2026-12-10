@@ -301,6 +301,7 @@ impl TerrainCandidates {
 pub struct Chunks {
     map: FxHashMap<ChunkPos, ChunkHolder>,
     crops: TerrainCandidates,
+    wart_crops: TerrainCandidates,
     farmland: TerrainCandidates,
     /// Only dirty holders that have no write in flight. Saving need not scan clean chunks.
     ready: FxHashSet<ChunkPos>,
@@ -327,6 +328,21 @@ impl Chunks {
 
     pub(super) fn next_crop_candidate(&mut self) -> Option<BlockPos> {
         self.crops.next()
+    }
+
+    /// Wart candidates have their own cursor so a night or no-skylight
+    /// dimension does not have to cycle through dormant farmland crops.
+    pub(super) fn index_wart_edit(&mut self, pos: BlockPos, state: BlockState) {
+        self.wart_crops
+            .record(pos, super::block::crop_grow::can_grow_wart_naturally(state));
+    }
+
+    pub(super) fn has_wart_candidates(&self) -> bool {
+        !self.wart_crops.chunks.is_empty()
+    }
+
+    pub(super) fn next_wart_candidate(&mut self) -> Option<BlockPos> {
+        self.wart_crops.next()
     }
 
     /// Keep dry and saturated farmland eligible: neighboring water can change.
@@ -711,6 +727,7 @@ impl Chunks {
             if !keep {
                 gone.push(*pos);
                 self.crops.forget(*pos);
+                self.wart_crops.forget(*pos);
                 self.farmland.forget(*pos);
                 if h.may_emit || h.has_block_light || h.sky_nonflat || h.sky_relit {
                     self.light_changes.insert(*pos, true);
@@ -748,6 +765,7 @@ impl Chunks {
         );
         self.map.extend(other.map);
         self.crops.absorb(other.crops);
+        self.wart_crops.absorb(other.wart_crops);
         self.farmland.absorb(other.farmland);
         self.ready.extend(other.ready);
         for (pos, adjacent) in other.light_changes {
@@ -771,6 +789,7 @@ impl Chunks {
                 }
                 moved.map.insert(pos, h);
                 self.crops.move_chunk(pos, &mut moved.crops);
+                self.wart_crops.move_chunk(pos, &mut moved.wart_crops);
                 self.farmland.move_chunk(pos, &mut moved.farmland);
             }
         }
@@ -825,6 +844,32 @@ mod tests {
             chunks.index_crop_edit(pos, state);
             assert_eq!(chunks.next_crop_candidate(), (age < 3).then_some(pos));
         }
+    }
+
+    #[test]
+    fn wart_candidates_move_between_regions_and_stop_at_maturity_or_unload() {
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        let mut chunks = Chunks::default();
+        let a = BlockPos::new(-16, 5, -9);
+        let b = BlockPos::new(1, 5, 2);
+        let seedling = BlockState::parse("nether_wart[age=0]").unwrap();
+        let mature = BlockState::parse("nether_wart[age=3]").unwrap();
+        for pos in [a, b] {
+            assert!(chunks.load(pos.chunk(), 0, &world));
+            chunks.index_wart_edit(pos, seedling);
+            chunks.index_crop_edit(pos, seedling);
+        }
+        assert!(!chunks.has_crop_candidates());
+        let mut other = chunks.split_off(|chunk| chunk == a.chunk());
+        assert_eq!(other.next_wart_candidate(), Some(a));
+        assert_eq!(chunks.next_wart_candidate(), Some(b));
+        other.index_wart_edit(a, mature);
+        assert!(!other.has_wart_candidates());
+        other.index_wart_edit(a, seedling);
+        chunks.absorb(other);
+        assert!(chunks.has_wart_candidates());
+        chunks.unload_unused(UNLOAD_DELAY_TICKS);
+        assert!(!chunks.has_wart_candidates());
     }
 
     #[test]

@@ -259,15 +259,22 @@ fn forget_viewers<const MEASURE: bool>(
     others: &mut [Player],
     other_index: &FxHashMap<PlayerId, usize>,
 ) -> usize {
+    if other_index.is_empty() {
+        return 0;
+    }
     let mut removed = 0;
+    let mut audience = SplitAudience::new(other_index);
     for target in targets {
+        if target.viewers.is_empty() {
+            continue;
+        }
         let before = if MEASURE { target.viewers.len() } else { 0 };
         let packet = || RemoveEntities {
             ids: vec![target.entity_id],
         };
         let mut first: Option<usize> = None;
         let mut fanout: Option<UnframedFanout<_>> = None;
-        remove_cross_region_viewers(&mut target.viewers, other_index, |viewer| {
+        audience.remove_cross_region_viewers(&mut target.viewers, |viewer| {
             if let Some(bodies) = &mut fanout {
                 bodies.send(&mut others[viewer].conn);
             } else if let Some(first) = first.take() {
@@ -289,26 +296,78 @@ fn forget_viewers<const MEASURE: bool>(
     removed
 }
 
-/// Intersect the smaller side; in a one-player split this avoids walking every dense audience.
-/// The index also avoids looking up the recipient by linearly scanning the other region per edge.
-fn remove_cross_region_viewers(
-    viewers: &mut FxHashSet<PlayerId>,
-    other_index: &FxHashMap<PlayerId, usize>,
-    mut notify: impl FnMut(usize),
-) {
-    if viewers.len() <= other_index.len() {
-        viewers.retain(|id| {
-            if let Some(&viewer) = other_index.get(id) {
-                notify(viewer);
-                false
-            } else {
-                true
+/// In the opposite-side-driven branch, many dense audiences iterate this same side.
+/// Compact once instead of repeatedly walking the hash table's buckets. A one-player
+/// split needs no allocation, and sparse audiences still use direct index lookups.
+struct SplitAudience<'a> {
+    other_index: &'a FxHashMap<PlayerId, usize>,
+    saw_dense: bool,
+    compact: Option<OppositePlayers>,
+}
+
+enum OppositePlayers {
+    One((PlayerId, usize)),
+    Many(Vec<(PlayerId, usize)>),
+}
+
+impl OppositePlayers {
+    fn players(&self) -> &[(PlayerId, usize)] {
+        match self {
+            Self::One(player) => std::slice::from_ref(player),
+            Self::Many(players) => players,
+        }
+    }
+}
+
+impl<'a> SplitAudience<'a> {
+    fn new(other_index: &'a FxHashMap<PlayerId, usize>) -> Self {
+        Self {
+            other_index,
+            saw_dense: false,
+            compact: None,
+        }
+    }
+
+    fn remove_cross_region_viewers(
+        &mut self,
+        viewers: &mut FxHashSet<PlayerId>,
+        mut notify: impl FnMut(usize),
+    ) {
+        let other_index = self.other_index;
+        if viewers.is_empty() || other_index.is_empty() {
+            return;
+        }
+        if viewers.len() <= other_index.len() {
+            viewers.retain(|id| {
+                if let Some(&viewer) = other_index.get(id) {
+                    notify(viewer);
+                    false
+                } else {
+                    true
+                }
+            });
+        } else if other_index.len() > 1 && !self.saw_dense {
+            // A single dense audience does not need a compact allocation at all.
+            self.saw_dense = true;
+            for (id, &viewer) in other_index {
+                if viewers.remove(id) {
+                    notify(viewer);
+                }
             }
-        });
-    } else {
-        for (id, &viewer) in other_index {
-            if viewers.remove(id) {
-                notify(viewer);
+        } else {
+            let compact = self.compact.get_or_insert_with(|| {
+                // Preserve the existing iteration order among different connections.
+                let mut players = other_index.iter().map(|(&id, &index)| (id, index));
+                if other_index.len() == 1 {
+                    OppositePlayers::One(players.next().expect("single opposite player"))
+                } else {
+                    OppositePlayers::Many(players.collect())
+                }
+            });
+            for &(id, viewer) in compact.players() {
+                if viewers.remove(&id) {
+                    notify(viewer);
+                }
             }
         }
     }
@@ -572,11 +631,15 @@ impl Region {
             return None;
         }
         let old = self.chunks.set_block(pos, state)?;
-        if ctx.config.experimental_natural_crop_growth
-            && ctx.world.dimension == Dimension::Overworld
-            && old != state
-        {
-            self.chunks.index_crop_edit(pos, state);
+        if ctx.config.experimental_natural_crop_growth && old != state {
+            if ctx.world.dimension == Dimension::Overworld {
+                self.chunks.index_crop_edit(pos, state);
+            }
+            if super::block::nether_wart_harvest::is_wart(old)
+                || super::block::nether_wart_harvest::is_wart(state)
+            {
+                self.chunks.index_wart_edit(pos, state);
+            }
         }
         if ctx.config.experimental_farmland_moisture && old != state {
             self.chunks.index_farmland_edit(pos, state);
@@ -708,37 +771,46 @@ impl Region {
         use rand::Rng;
 
         const CROP_PROBES_PER_TICK: usize = 4;
-        // Conservative trusted-light fallback: require uncovered terrain
-        // during the daylight part of the only supported sky dimension.
-        if self.players.is_empty()
-            || !self.chunks.has_crop_candidates()
-            || ctx.world.dimension != Dimension::Overworld
-            || !(0..12_000).contains(&ctx.world.day_time.rem_euclid(24_000))
-        {
+        // Preserve the conservative trusted-light fallback for farmland
+        // crops. Wart does not need daylight, sky, or a specific dimension.
+        let has_crops = self.chunks.has_crop_candidates()
+            && ctx.world.dimension == Dimension::Overworld
+            && (0..12_000).contains(&ctx.world.day_time.rem_euclid(24_000));
+        let has_wart = self.chunks.has_wart_candidates();
+        if self.players.is_empty() || (!has_crops && !has_wart) {
             return;
         }
         let denominator = ctx.config.natural_crop_growth_chance_denominator;
         let mut rng = rand::thread_rng();
         let viewer_start = self.terrain_viewer_start(&mut rng);
-        let observed: [Option<BlockPos>; CROP_PROBES_PER_TICK] =
-            std::array::from_fn(|_| self.chunks.next_crop_candidate());
+        // Share the fixed total budget fairly: two probes each when both
+        // lists are active, four when only one is. Each keeps its own cursor.
+        let observed: [(bool, Option<BlockPos>); CROP_PROBES_PER_TICK] = std::array::from_fn(|i| {
+            let wart = has_wart && (!has_crops || i % 2 == 1);
+            let pos = if wart {
+                self.chunks.next_wart_candidate()
+            } else {
+                self.chunks.next_crop_candidate()
+            };
+            (wart, pos)
+        });
         let range = u32::from(ctx.config.simulation_distance);
         let mut changes = Vec::new();
-        for (i, pos) in observed.iter().copied().enumerate() {
-            let Some(pos) = pos.filter(|p| !observed[..i].contains(&Some(*p))) else {
+        for (i, (wart, pos)) in observed.iter().copied().enumerate() {
+            let Some(pos) = pos.filter(|p| !observed[..i].iter().any(|(_, other)| *other == Some(*p))) else {
                 continue;
             };
             let chunk = pos.chunk();
             if !self.may_use(chunk)
-                || !self.chunks.crop_has_open_sky(pos)
+                || (!wart && !self.chunks.crop_has_open_sky(pos))
                 || !self.has_active_terrain_viewer(chunk, range, viewer_start)
             {
                 continue;
             }
-            let Some(state) = self.chunks.block(pos) else {
+            let Some(state) = self.chunks.loaded_terrain_block(pos) else {
                 continue;
             };
-            let Some(soil) = self.chunks.block(pos.relative(Direction::Down)) else {
+            let Some(soil) = self.chunks.loaded_terrain_block(pos.relative(Direction::Down)) else {
                 continue;
             };
             let Some(bound) = super::block::crop_grow::natural_roll_bound(state, denominator) else {
@@ -747,7 +819,7 @@ impl Region {
             if let Some(new) = super::block::crop_grow::grow_naturally(
                 state,
                 soil,
-                Some(15),
+                (!wart).then_some(15),
                 rng.gen_range(0..bound),
                 denominator,
             ) {
@@ -1451,6 +1523,7 @@ mod tests {
             (0..100).map(|i| ((i * 3 + 2) as PlayerId, 99 - i)).collect();
         // Sparse audiences, dense audiences, unknown IDs, and a one-player split.
         for other_index in [other_index.clone(), [(2, 0)].into_iter().collect()] {
+            let mut split_audience = SplitAudience::new(&other_index);
             let mut expected = vec![Vec::new(); 100];
             let mut actual = vec![Vec::new(); 100];
             for target in 0..120 {
@@ -1467,13 +1540,46 @@ mod tests {
                         expected[index].push(target);
                     }
                 }
-                remove_cross_region_viewers(&mut audience, &other_index, |viewer| {
+                split_audience.remove_cross_region_viewers(&mut audience, |viewer| {
                     actual[viewer].push(target);
                 });
                 assert_eq!(audience, remaining, "target {target}");
             }
             assert_eq!(actual, expected);
         }
+    }
+
+    #[test]
+    fn dense_split_audiences_reuse_the_compact_opposite_iteration_in_order() {
+        let opposite: FxHashMap<_, _> = [(42, 3), (17, 1), (12, 0), (91, 2)].into_iter().collect();
+        let expected = opposite.values().copied().collect::<Vec<_>>();
+        let mut split = SplitAudience::new(&opposite);
+        let mut empty = FxHashSet::default();
+        split.remove_cross_region_viewers(&mut empty, |_| panic!("empty audience notified"));
+        let mut sparse = [42].into_iter().collect();
+        split.remove_cross_region_viewers(&mut sparse, |index| assert_eq!(index, 3));
+        assert!(split.compact.is_none());
+        let mut first_allocation = None;
+        for run in 0..3 {
+            let mut dense = (0..100).collect();
+            let mut notified = Vec::new();
+            split.remove_cross_region_viewers(&mut dense, |index| notified.push(index));
+            assert_eq!(notified, expected);
+            assert_eq!(dense.len(), 96);
+            if run == 0 {
+                assert!(split.compact.is_none());
+                continue;
+            }
+            let compact = split.compact.as_ref().unwrap();
+            let ptr = compact.players().as_ptr();
+            assert_eq!(*first_allocation.get_or_insert(ptr), ptr);
+        }
+
+        let one = [(42, 0)].into_iter().collect();
+        let mut split = SplitAudience::new(&one);
+        let mut dense = (0..100).collect();
+        split.remove_cross_region_viewers(&mut dense, |index| assert_eq!(index, 0));
+        assert!(matches!(split.compact, Some(OppositePlayers::One((42, 0)))));
     }
 
     #[test]
