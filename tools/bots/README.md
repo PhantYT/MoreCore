@@ -99,3 +99,11 @@ MC_BENCH_TOPOLOGY=spread MC_BENCH_THREAD_MODE=single node load.mjs
 замер при удержании более минуты исключает основную фазу подключения из окна MSPT.
 `MC_BENCH_PLAYERS`, `MC_BENCH_HOLD_SECONDS`, `MC_BENCH_THREADS` можно уменьшить для пробного запуска.
 Это не имитация полноценного выживания или нагрузки Java-плагинов.
+
+
+## Таймаут бездействия
+
+`cargo build --locked -p morecore`, затем из `tools/bots`: `node idle.mjs` (около минуты).
+Тест поднимает свой локальный сервер с `player-idle-timeout=1` и проверяет на трёх
+версиях: одинаковые пакеты взгляда не мешают отключению, а изменение угла его откладывает.
+По умолчанию берётся `../../target/debug/morecore`; `MC_IDLE_BINARY` переопределяет путь.

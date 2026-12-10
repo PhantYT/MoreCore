@@ -223,6 +223,7 @@ impl Region {
     pub fn tick(&mut self, ctx: &Shared<'_>) {
         let started = Instant::now();
         self.process_inboxes(ctx);
+        self.kick_idle(ctx, started);
         self.resend_teleports(ctx);
         self.send_chunks(ctx);
         tracker::tick(self, ctx);
@@ -247,6 +248,8 @@ impl Region {
                     break;
                 }
                 if matches!(p.inbox.front(), Some(PlayPacket::Command { .. })) {
+                    // Commands run after the region tick; count the pending input now.
+                    p.last_activity = Instant::now();
                     self.tasks.push(GlobalTask::Deferred(p.id));
                     break;
                 }
@@ -265,6 +268,20 @@ impl Region {
 
     /// Acts on one packet of player `i` (commands are run by the global phase, not here).
     pub fn handle_packet(&mut self, ctx: &Shared<'_>, i: usize, packet: PlayPacket) {
+        if matches!(
+            packet,
+            PlayPacket::Chat { .. }
+                | PlayPacket::Swing { .. }
+                | PlayPacket::SetHeldItem { .. }
+                | PlayPacket::PlayerAction { .. }
+                | PlayPacket::UseItemOn { .. }
+                | PlayPacket::UseItem { .. }
+                | PlayPacket::SetCreativeSlot { .. }
+                | PlayPacket::PickItemFromBlock { .. }
+                | PlayPacket::PickInventorySlot { .. }
+        ) {
+            self.players[i].last_activity = Instant::now();
+        }
         match packet {
             PlayPacket::ConfirmTeleport { id } => {
                 let p = &mut self.players[i];
@@ -325,6 +342,7 @@ impl Region {
                 }
                 if (sneak, sprint) != (p.sneaking, p.sprinting) {
                     p.metadata_dirty = true;
+                    p.last_activity = Instant::now();
                 }
             }
             PlayPacket::PlayerInput { flags } => {
@@ -333,6 +351,7 @@ impl Region {
                 if sneaking != p.sneaking {
                     p.sneaking = sneaking;
                     p.metadata_dirty = true;
+                    p.last_activity = Instant::now();
                 }
             }
             PlayPacket::SetHeldItem { slot } => self.handle_set_held_item(i, slot),
@@ -381,8 +400,13 @@ impl Region {
                 );
                 return;
             }
-            p.yaw = yaw.rem_euclid(360.0);
-            p.pitch = pitch.clamp(-90.0, 90.0);
+            let yaw = yaw.rem_euclid(360.0);
+            let pitch = pitch.clamp(-90.0, 90.0);
+            if (yaw, pitch) != (p.yaw, p.pitch) {
+                p.last_activity = Instant::now();
+            }
+            p.yaw = yaw;
+            p.pitch = pitch;
         }
         p.on_ground = m.on_ground;
         let Some(new) = m.pos else { return };
@@ -406,6 +430,9 @@ impl Region {
             return;
         }
         let old_chunk = p.chunk();
+        if new != p.pos {
+            p.last_activity = Instant::now();
+        }
         p.pos = new;
         if p.chunk() != old_chunk {
             self.update_view(ctx, i);
@@ -541,6 +568,20 @@ impl Region {
                 });
             }
             *visibility_dirty = true;
+        }
+    }
+
+    fn kick_idle(&mut self, ctx: &Shared<'_>, now: Instant) {
+        let minutes = ctx.config.player_idle_timeout_minutes;
+        if minutes == 0 {
+            return;
+        }
+        let limit = Duration::from_secs(u64::from(minutes) * 60);
+        for i in 0..self.players.len() {
+            let p = &self.players[i];
+            if !p.removed && now.saturating_duration_since(p.last_activity) >= limit {
+                self.kick(i, Text::translatable("multiplayer.disconnect.idling", Vec::new()));
+            }
         }
     }
 

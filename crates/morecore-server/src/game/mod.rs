@@ -398,6 +398,7 @@ impl Game {
                 let Some(packet) = p.inbox.pop_front() else { return };
                 match packet {
                     PlayPacket::Command { command, .. } => {
+                        p.last_activity = Instant::now();
                         commands::run(self, commands::Source::Player(id), &command)
                     }
                     p => {
@@ -474,6 +475,7 @@ impl Game {
             equipment_sent: Default::default(),
             block_ack: None,
             joined_tick: self.tick,
+            last_activity: Instant::now(),
             claim: claim_of(morecore_types::ChunkPos::from_block_coords(pos[0], pos[2]), 2),
             inbox: VecDeque::new(),
             removed: false,

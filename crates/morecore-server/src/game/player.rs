@@ -4,6 +4,7 @@ use super::regions::SectionRect;
 use morecore_protocol::packets::play::PlayPacket;
 use std::collections::VecDeque;
 use std::net::IpAddr;
+use std::time::Instant;
 
 use morecore_protocol::packets::ClientInformation;
 use morecore_protocol::packets::play::{EquipmentSlot, ItemStack, MetaValue, Pose, entity_data};
@@ -72,6 +73,7 @@ pub struct Player {
     /// Highest block change sequence to acknowledge at the end of the tick (1.19+ clients).
     pub block_ack: Option<i32>,
     pub joined_tick: u64,
+    pub(super) last_activity: Instant,
     /// Set once the player is removed; later events for it are ignored.
     pub removed: bool,
 }
