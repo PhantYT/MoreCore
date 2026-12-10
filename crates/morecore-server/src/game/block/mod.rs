@@ -23,6 +23,7 @@ pub(super) mod pane_connections;
 mod place;
 pub(super) mod place_sound;
 pub(super) mod plate_state;
+pub(super) mod potato_harvest;
 pub(super) mod repeater_state;
 pub(super) mod stair_connections;
 pub(super) mod toggle_use;

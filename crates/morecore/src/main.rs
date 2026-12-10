@@ -15,6 +15,7 @@ use tokio::sync::watch;
 mod chest_recover;
 mod world_import;
 mod world_inspect;
+mod world_player_stage;
 mod world_upgrade;
 
 #[global_allocator]
@@ -51,6 +52,26 @@ fn main() {
             } else {
                 world_inspect::inspect(Path::new(&path))
             })
+        }
+        Some("world-player-stage") => {
+            fn usage() -> ! {
+                eprintln!(
+                    "Usage: morecore world-player-stage [--write | --dry-run] <source-world> <new-directory>"
+                );
+                std::process::exit(2)
+            }
+            let first = args.next();
+            let write = first.as_deref() == Some(std::ffi::OsStr::new("--write"));
+            let explicit_dry = first.as_deref() == Some(std::ffi::OsStr::new("--dry-run"));
+            let source = if write || explicit_dry { args.next() } else { first };
+            let (Some(source), Some(destination), None) = (source, args.next(), args.next()) else {
+                usage();
+            };
+            Some(world_player_stage::stage(
+                Path::new(&source),
+                Path::new(&destination),
+                write,
+            ))
         }
         Some("world-import") => {
             fn usage() -> ! {

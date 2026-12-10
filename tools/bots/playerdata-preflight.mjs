@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -27,7 +27,8 @@ assert.equal(digest.digest('hex'), '64bb6d763bed0a9f1d632ec347938594144943ed', '
 const dir = await mkdtemp(join(tmpdir(), 'mc-local-playerdata-preflight-'))
 const names = ['PlainWitness', 'OpaqueWitness']
 const customItem = 'PrivateFixtureName'
-const world = join(dir, 'world')
+const nativeDir = join(dir, 'native-server')
+const world = join(nativeDir, 'world')
 const variants = join(dir, 'variants')
 const run = promisify(execFile)
 
@@ -70,15 +71,16 @@ async function loopbackPort () {
 
 async function createVanillaProfiles () {
   const port = await loopbackPort()
-  await writeFile(join(dir, 'eula.txt'), 'eula=true\n')
-  await writeFile(join(dir, 'server.properties'), [
+  await mkdir(nativeDir)
+  await writeFile(join(nativeDir, 'eula.txt'), 'eula=true\n')
+  await writeFile(join(nativeDir, 'server.properties'), [
     'server-ip=127.0.0.1', `server-port=${port}`, 'online-mode=false', 'level-name=world',
     'level-type=minecraft\\:flat', 'level-seed=1', 'view-distance=2', 'simulation-distance=3',
     'gamemode=creative', 'generate-structures=false', 'enable-rcon=false', 'enable-query=false'
   ].join('\n') + '\n')
   const proc = spawn(process.env.MC_JAVA_BIN ?? 'java', [
     '-Xms256M', '-Xmx1G', '-XX:ActiveProcessorCount=4', '-jar', jar, '--nogui'
-  ], { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] })
+  ], { cwd: nativeDir, stdio: ['pipe', 'pipe', 'pipe'] })
   const log = []
   const clients = []
   let failure
@@ -149,6 +151,41 @@ async function inspect (path) {
   return stdout
 }
 
+async function verifyStaging () {
+  const cmd = ['world-player-stage']
+  const rejected = join(dir, 'rejected-stage')
+  const original = await manifest(world)
+  await assert.rejects(run(binary, [...cmd, '--write', world, rejected], { timeout: 30_000 }), {
+    code: 1,
+    stderr: /no strict component-free inventory proof: 1/
+  })
+  await assert.rejects(access(rejected), { code: 'ENOENT' })
+  assert.deepEqual(await manifest(world), original)
+
+  const eligible = join(dir, 'eligible-source')
+  const dest = join(dir, 'complete-stage')
+  const name = `${uuid(names[0])}.dat`
+  await mkdir(join(eligible, 'playerdata'), { recursive: true })
+  await copyFile(join(world, 'level.dat'), join(eligible, 'level.dat'))
+  await copyFile(join(world, 'playerdata', name), join(eligible, 'playerdata', name))
+  const before = await manifest(eligible)
+  const dry = await run(binary, [...cmd, eligible, dest], { timeout: 30_000 })
+  assert.match(dry.stdout, /Dry run\. Eligible profiles: 1.*No files written\./)
+  await assert.rejects(access(dest), { code: 'ENOENT' })
+  const applied = await run(binary, [...cmd, '--write', eligible, dest], { timeout: 30_000 })
+  assert.match(applied.stdout, /Staged exact copies\. Eligible profiles: 1/)
+  assert.doesNotMatch(dry.stdout + dry.stderr + applied.stdout + applied.stderr, /[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|PlainWitness|OpaqueWitness/i)
+  assert.deepEqual((await readdir(dest)).sort(), ['PLAYER_STAGING_COMPLETE.txt', 'playerdata'])
+  assert.deepEqual(await readdir(join(dest, 'playerdata')), [name])
+  assert.deepEqual(await readFile(join(dest, 'playerdata', name)), await readFile(join(eligible, 'playerdata', name)))
+  assert.deepEqual(await manifest(eligible), before)
+  assert.deepEqual(await manifest(world), original)
+  await assert.rejects(run(binary, [...cmd, '--write', eligible, dest], { timeout: 30_000 }), {
+    code: 1,
+    stderr: /Staging destination exists/
+  })
+}
+
 try {
   await createVanillaProfiles()
   const real = await inspect(world)
@@ -163,6 +200,10 @@ try {
   assert.match(guarded, /matching filename UUID: 1; plain subset candidates: 0/)
   assert.match(guarded, /opaque inventory\/equipment 0; custom dimension 1/)
   assert.match(guarded, /invalid\/corrupt 1; filename UUID mismatch 1/)
+  if (process.env.MC_TEST_PLAYER_STAGE === '1') {
+    await verifyStaging()
+    console.log('Official Java player staging: mixed source refused, default dry-run created nothing, exact copy isolated, existing destination refused.')
+  }
   console.log('Official Java 1.21.11 playerdata: 2 current, 1 plain, 1 component-bearing, 2 backups ignored. Custom dimension, duplicate slot and mismatched UUID are excluded; no identities or file changes.')
 } finally {
   if (process.env.MC_KEEP_PLAYERDATA_FIXTURE === '1') console.log(`Fixture saved: ${dir}`)

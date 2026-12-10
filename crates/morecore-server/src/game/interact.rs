@@ -108,6 +108,7 @@ pub(super) enum ManualHarvest {
     Wheat,
     Carrot,
     Beetroot,
+    Potato,
 }
 
 impl ManualHarvest {
@@ -115,6 +116,7 @@ impl ManualHarvest {
         config.experimental_wheat_harvest
             || config.experimental_carrot_harvest
             || config.experimental_beetroot_harvest
+            || config.experimental_potato_harvest
     }
 
     pub(super) fn enabled(config: &crate::config::ServerConfig, state: BlockState) -> Option<Self> {
@@ -124,6 +126,8 @@ impl ManualHarvest {
             Some(Self::Carrot)
         } else if config.experimental_beetroot_harvest && block::beetroot_harvest::is_beetroot(state) {
             Some(Self::Beetroot)
+        } else if config.experimental_potato_harvest && block::potato_harvest::is_potato(state) {
+            Some(Self::Potato)
         } else {
             None
         }
@@ -131,7 +135,7 @@ impl ManualHarvest {
 
     fn is_mature(self, state: BlockState) -> bool {
         let age = match self {
-            Self::Wheat | Self::Carrot => "7",
+            Self::Wheat | Self::Carrot | Self::Potato => "7",
             Self::Beetroot => "3",
         };
         state.get("age") == Some(age)
@@ -139,12 +143,13 @@ impl ManualHarvest {
 
     pub(super) fn required_ground_ids(self, state: BlockState) -> usize {
         match self {
-            Self::Wheat | Self::Beetroot => 1 + usize::from(self.is_mature(state)),
+            // Mature potatoes reserve the optional poison entity before the roll.
+            Self::Wheat | Self::Beetroot | Self::Potato => 1 + usize::from(self.is_mature(state)),
             Self::Carrot => 1,
         }
     }
 
-    fn drops(self, state: BlockState, rolls: [u8; 3]) -> Option<[Option<ItemStack>; 2]> {
+    fn drops(self, state: BlockState, rolls: [u8; 3], poison_roll: u8) -> Option<[Option<ItemStack>; 2]> {
         match self {
             Self::Wheat => {
                 let loot = block::wheat_harvest::drops(state, rolls)?;
@@ -152,6 +157,7 @@ impl ManualHarvest {
             }
             Self::Carrot => Some([Some(block::carrot_harvest::drops(state, rolls)?), None]),
             Self::Beetroot => block::beetroot_harvest::drops(state, rolls),
+            Self::Potato => block::potato_harvest::drops(state, rolls, poison_roll),
         }
     }
 }
@@ -539,16 +545,22 @@ impl Region {
             return false;
         };
         use rand::Rng;
-        let rolls = if crop.is_mature(state) {
+        let (rolls, poison_roll) = if crop.is_mature(state) {
             let mut rng = rand::thread_rng();
-            std::array::from_fn(|_| rng.gen_range(0..7))
+            let rolls = std::array::from_fn(|_| rng.gen_range(0..7));
+            let poison_roll = if matches!(crop, ManualHarvest::Potato) {
+                rng.gen_range(0..100)
+            } else {
+                99
+            };
+            (rolls, poison_roll)
         } else {
-            [0; 3]
+            ([0; 3], 99)
         };
-        let Some(loot) = crop.drops(state, rolls) else {
+        let Some(loot) = crop.drops(state, rolls, poison_roll) else {
             return false;
         };
-        let count = crop.required_ground_ids(state);
+        let count = loot.iter().flatten().count();
         if self.ground_items.len() + count > super::region::GROUND_ITEM_ADMISSION
             || ids.at(count - 1).is_none()
             || self.ground_items.try_reserve(count).is_err()

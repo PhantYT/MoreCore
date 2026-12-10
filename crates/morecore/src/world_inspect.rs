@@ -17,7 +17,7 @@ use morecore_server::game::{
 use morecore_server::profile::{parse_uuid, uuid_string};
 use morecore_types::Dimension;
 
-const MAX_LEVEL_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_LEVEL_BYTES: u64 = 8 * 1024 * 1024;
 const SECTOR: u64 = 4096;
 const MAX_REGIONS_PER_DIMENSION: usize = 512;
 const MAX_ENTRIES_PER_DIMENSION: usize = 4096;
@@ -40,12 +40,12 @@ pub fn inspect_deep(root: &Path) -> Result<String, String> {
     inspect_impl(root, true)
 }
 
-const MAX_PLAYER_DIR_ENTRIES: usize = 4096;
-const MAX_PLAYER_RECORDS: usize = 512;
-const MAX_PLAYER_FILE_BYTES: u64 = 17 * 1024 * 1024;
-const MAX_PLAYER_NBT_BYTES: usize = 16 * 1024 * 1024;
-const MAX_PLAYER_TOTAL_INPUT: u64 = 64 * 1024 * 1024;
-const MAX_PLAYER_TOTAL_NBT: usize = 128 * 1024 * 1024;
+pub(crate) const MAX_PLAYER_DIR_ENTRIES: usize = 4096;
+pub(crate) const MAX_PLAYER_RECORDS: usize = 512;
+pub(crate) const MAX_PLAYER_FILE_BYTES: u64 = 17 * 1024 * 1024;
+pub(crate) const MAX_PLAYER_NBT_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_PLAYER_TOTAL_INPUT: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_PLAYER_TOTAL_NBT: usize = 128 * 1024 * 1024;
 
 #[derive(Default)]
 struct PlayerStats {
@@ -115,7 +115,7 @@ impl PlayerStats {
     }
 }
 
-fn player_filename_uuid(path: &Path) -> Option<u128> {
+pub(crate) fn player_filename_uuid(path: &Path) -> Option<u128> {
     if path.extension()?.to_str()? != "dat" {
         return None;
     }
@@ -416,7 +416,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
 }
 
 /// Check every source path component before use, including symlinks in the supplied root path.
-fn checked_root(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn checked_root(path: &Path) -> io::Result<PathBuf> {
     let absolute = std::path::absolute(path)?;
     let mut current = PathBuf::new();
     for component in absolute.components() {
@@ -434,7 +434,7 @@ fn checked_root(path: &Path) -> io::Result<PathBuf> {
     Ok(current)
 }
 
-fn checked_directory(path: &Path) -> io::Result<bool> {
+pub(crate) fn checked_directory(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(meta) if link_like(&meta) => Err(invalid("symbolic links are not allowed")),
         Ok(meta) if meta.is_dir() => Ok(true),
@@ -458,7 +458,7 @@ fn link_like(meta: &Metadata) -> bool {
     false
 }
 
-fn regular_file(meta: &Metadata) -> io::Result<()> {
+pub(crate) fn regular_file(meta: &Metadata) -> io::Result<()> {
     if link_like(meta) {
         return Err(invalid("symbolic links are not allowed"));
     }
@@ -468,7 +468,7 @@ fn regular_file(meta: &Metadata) -> io::Result<()> {
     Ok(())
 }
 
-fn open_file(path: &Path) -> io::Result<File> {
+pub(crate) fn open_file(path: &Path) -> io::Result<File> {
     regular_file(&fs::symlink_metadata(path)?)?;
     let mut options = OpenOptions::new();
     options.read(true);

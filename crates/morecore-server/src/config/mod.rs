@@ -83,6 +83,7 @@ pub struct ServerConfig {
     pub experimental_wheat_harvest: bool,
     pub experimental_carrot_harvest: bool,
     pub experimental_beetroot_harvest: bool,
+    pub experimental_potato_harvest: bool,
     pub experimental_survival_wheat_planting: bool,
     pub experimental_survival_carrot_planting: bool,
     pub experimental_survival_beetroot_planting: bool,
@@ -335,6 +336,9 @@ impl ServerConfig {
                 && core.world.experimental_ground_items
                 && !core.world.persistent,
             experimental_beetroot_harvest: core.world.experimental_beetroot_harvest
+                && core.world.experimental_ground_items
+                && !core.world.persistent,
+            experimental_potato_harvest: core.world.experimental_potato_harvest
                 && core.world.experimental_ground_items
                 && !core.world.persistent,
             experimental_survival_wheat_planting: core.world.experimental_survival_wheat_planting
@@ -1081,16 +1085,18 @@ mod tests {
         let mut props = Properties::default();
         props.fill_defaults();
         let mut core = CoreFile::default();
-        for flags in 0..32 {
+        for flags in 0..64 {
             core.world.experimental_wheat_harvest = flags & 1 != 0;
             core.world.experimental_ground_items = flags & 2 != 0;
             core.world.persistent = flags & 4 != 0;
             core.world.experimental_carrot_harvest = flags & 8 != 0;
             core.world.experimental_beetroot_harvest = flags & 16 != 0;
+            core.world.experimental_potato_harvest = flags & 32 != 0;
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
             assert_eq!(config.experimental_wheat_harvest, flags & 7 == 3);
             assert_eq!(config.experimental_carrot_harvest, flags & 14 == 10);
             assert_eq!(config.experimental_beetroot_harvest, flags & 22 == 18);
+            assert_eq!(config.experimental_potato_harvest, flags & 38 == 34);
         }
     }
 

@@ -116,7 +116,7 @@ impl RegionData for Region {
         &mut self.sections
     }
 
-    fn absorb(&mut self, other: Self) {
+    fn absorb(&mut self, mut other: Self) {
         self.chunks.absorb(other.chunks);
         self.ground_items.extend(other.ground_items);
         self.buttons.absorb(other.buttons);
@@ -125,10 +125,11 @@ impl RegionData for Region {
             let previous = self.chests.insert(pos, storage);
             debug_assert!(previous.is_none(), "region chest ownership must be disjoint");
         }
-        for p in other.players {
-            self.index.insert(p.id, self.players.len());
-            self.players.push(p);
-        }
+        let offset = self.players.len();
+        self.index.reserve(other.players.len());
+        self.index
+            .extend(other.players.iter().enumerate().map(|(i, p)| (p.id, offset + i)));
+        self.players.append(&mut other.players);
         self.tasks.extend(other.tasks);
         self.visibility_dirty = true;
     }
@@ -136,9 +137,7 @@ impl RegionData for Region {
     fn split_off(&mut self, part: &FxHashSet<SectionPos>) -> Self {
         let in_part = |pos: ChunkPos| part.contains(&SectionPos::of(pos));
         let chunks = self.chunks.split_off(in_part);
-        let (moved, kept): (Vec<Player>, Vec<Player>) = std::mem::take(&mut self.players)
-            .into_iter()
-            .partition(|p| in_part(p.chunk()));
+        let moved = split_ordered(&mut self.players, |p| in_part(p.chunk()));
         let (moved_items, kept_items): (Vec<_>, Vec<_>) = std::mem::take(&mut self.ground_items)
             .into_iter()
             .partition(|item| in_part(item.chunk()));
@@ -159,14 +158,15 @@ impl RegionData for Region {
             visibility_dirty: true,
             ..Region::default()
         };
-        self.players = kept;
         self.visibility_dirty = true;
         // A player's view lies in its own part, so nobody sees across the cut. Should a stale view
         // remain anyway, it ends here: no client keeps an entity nobody updates.
-        self.reindex();
-        new.reindex();
-        forget_viewers(&mut self.players, &mut new.players, &new.index);
-        forget_viewers(&mut new.players, &mut self.players, &self.index);
+        if !new.players.is_empty() {
+            self.reindex();
+            new.reindex();
+            forget_viewers(&mut self.players, &mut new.players, &new.index);
+            forget_viewers(&mut new.players, &mut self.players, &self.index);
+        }
         for item in &mut new.ground_items {
             for p in &mut self.players {
                 if item.remove_viewer(p.id) {
@@ -183,6 +183,26 @@ impl RegionData for Region {
         }
         new
     }
+}
+
+/// Takes matching elements, preserving order on both sides. A one-player split or a
+/// contiguous run needn't allocate a new kept vector and move every inline player twice.
+/// The predicate is repeatable and has no side effects.
+fn split_ordered<T>(values: &mut Vec<T>, take: impl Fn(&T) -> bool) -> Vec<T> {
+    let mut matching = values.iter().map(&take);
+    let Some(start) = matching.position(|selected| selected) else {
+        return Vec::new();
+    };
+    let end = start + 1 + matching.by_ref().take_while(|&selected| selected).count();
+    if end == values.len() && start == 0 {
+        return std::mem::take(values);
+    }
+    if !matching.any(|selected| selected) {
+        return values.drain(start..end).collect();
+    }
+    let (moved, kept) = std::mem::take(values).into_iter().partition(take);
+    *values = kept;
+    moved
 }
 
 /// Removes cross-region audiences and sends each viewer's removals in the same target order.
@@ -224,7 +244,9 @@ fn remove_cross_region_viewers(
 
 impl Region {
     fn reindex(&mut self) {
-        self.index = self.players.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
+        self.index.clear();
+        self.index
+            .extend(self.players.iter().enumerate().map(|(i, p)| (p.id, i)));
     }
 
     pub fn player_index(&self, id: PlayerId) -> Option<usize> {
@@ -1331,6 +1353,22 @@ impl super::block::BlockGetter for Blocks<'_> {
 mod tests {
     use super::*;
     use morecore_protocol::packets::play::ItemStack;
+
+    #[test]
+    fn player_split_preserves_old_partition_order_for_every_small_mask() {
+        for mask in 0..(1 << 8) {
+            let input: Vec<_> = (0..8).collect();
+            let take = |index: &i32| mask & (1 << index) != 0;
+            let (moved, kept): (Vec<_>, Vec<_>) = input.iter().copied().partition(take);
+            let mut input = input;
+            assert_eq!(split_ordered(&mut input, take), moved, "mask {mask:08b}");
+            assert_eq!(input, kept, "mask {mask:08b}");
+        }
+        let mut input: Vec<_> = (0..500).collect();
+        let base = input.as_ptr();
+        assert_eq!(split_ordered(&mut input, |&i| i == 271), vec![271]);
+        assert_eq!(base, input.as_ptr(), "the kept player allocation stays in place");
+    }
 
     #[test]
     fn split_viewer_intersection_matches_old_audiences_and_per_connection_order() {
