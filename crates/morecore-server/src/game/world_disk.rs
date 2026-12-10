@@ -14,7 +14,7 @@ use std::{
 };
 
 use libdeflater::{CompressionLvl, Compressor, DecompressionError, Decompressor};
-use morecore_types::ChunkPos;
+use morecore_types::{ChunkPos, Dimension};
 use morecore_world::{
     Chunk,
     anvil::{ChunkPayload, Compression, MAX_INLINE_BYTES, RegionFile, RegionPos},
@@ -54,6 +54,8 @@ pub enum WorldDiskError {
     ExternalWrite(ChunkPos),
     #[error("chunk {0:?} changed on disk; reload it instead of overwriting")]
     StaleChunk(ChunkPos),
+    #[error("chunk belongs to {actual:?}, not the opened dimension {expected:?}")]
+    WrongDimension { actual: Dimension, expected: Dimension },
 }
 
 /// Retains the NBT document and the revision from which edits were made. Generated chunks have no
@@ -130,19 +132,47 @@ impl RecordRevision {
     }
 }
 
-/// One world's Overworld region directory plus its level and player metadata. Nether, End,
-/// entities, POI, locking and automatic migration are not wired into this boundary.
+/// One vanilla dimension's terrain region directory and the world's shared level/player metadata.
+/// Entities, POI, locking and automatic migration are not wired into this boundary.
 pub struct WorldDisk {
     root: PathBuf,
+    dimension: Dimension,
 }
 
 impl WorldDisk {
     /// Creates an empty root directory if needed. Does not read or change existing world files.
     pub fn open(root: impl AsRef<Path>) -> Result<Self, WorldDiskError> {
+        Self::open_in_dimension(root, Dimension::Overworld)
+    }
+
+    pub fn open_in_dimension(root: impl AsRef<Path>, dimension: Dimension) -> Result<Self, WorldDiskError> {
         fs::create_dir_all(root.as_ref())?;
-        Ok(Self {
+        let world = Self {
             root: root.as_ref().canonicalize()?,
-        })
+            dimension,
+        };
+        world.region_dir(false)?;
+        Ok(world)
+    }
+
+    pub fn dimension(&self) -> Dimension {
+        self.dimension
+    }
+
+    /// Reject symlinks/non-directories in the dimension tree. Missing paths remain missing on
+    /// reads; writes create each fixed component only after validating its parent.
+    fn region_dir(&self, create: bool) -> Result<PathBuf, WorldDiskError> {
+        let mut path = self.root.clone();
+        let dirs: &[&str] = match self.dimension {
+            Dimension::Overworld => &["region"],
+            Dimension::Nether => &["DIM-1", "region"],
+            Dimension::End => &["DIM1", "region"],
+        };
+        for part in dirs {
+            path.push(part);
+            require_region_directory(&path, create)?;
+        }
+        Ok(path)
     }
 
     pub fn root(&self) -> &Path {
@@ -182,7 +212,7 @@ impl WorldDisk {
         height: u32,
         default_biome: u16,
     ) -> Result<Option<StoredChunk>, WorldDiskError> {
-        let region_dir = self.root.join("region");
+        let region_dir = self.region_dir(false)?;
         let region_pos = RegionPos::from_chunk(pos);
         let path = region_dir.join(region_pos.file_name());
         if !region_file_exists(&path)? {
@@ -198,7 +228,8 @@ impl WorldDisk {
         };
         let revision = RecordRevision::new(record.compression, record.timestamp, &encoded, external);
         let raw = inflate(record.compression, encoded)?;
-        let document = ChunkNbt::decode(&raw, pos, min_y, height, default_biome)?;
+        let document =
+            ChunkNbt::decode_in_dimension(&raw, pos, min_y, height, default_biome, self.dimension)?;
         Ok(Some(StoredChunk {
             document,
             revision: Some(revision),
@@ -206,9 +237,16 @@ impl WorldDisk {
     }
 
     pub fn save_chunk(&mut self, stored: &mut StoredChunk) -> Result<(), WorldDiskError> {
+        let actual = stored.chunk().dimension();
+        if actual != self.dimension {
+            return Err(WorldDiskError::WrongDimension {
+                actual,
+                expected: self.dimension,
+            });
+        }
         let pos = stored.chunk().pos();
         let region_pos = RegionPos::from_chunk(pos);
-        let region_dir = self.root.join("region");
+        let region_dir = self.region_dir(false)?;
         let path = region_dir.join(region_pos.file_name());
         // Encode first, so an invalid new chunk cannot leave an empty .mca behind.
         if stored.revision.is_some_and(|revision| revision.external) {
@@ -221,7 +259,7 @@ impl WorldDisk {
         if !region_file_exists(&path)? && stored.revision.is_some() {
             return Err(WorldDiskError::StaleChunk(pos));
         }
-        fs::create_dir_all(&region_dir)?;
+        self.region_dir(true)?;
         let mut region = RegionFile::open_or_create(path, region_pos)?;
         let on_disk = match region.read_chunk(pos)? {
             Some(record) => match record.payload {
@@ -241,6 +279,27 @@ impl WorldDisk {
         region.write_chunk(pos, Compression::Zlib, timestamp, &encoded)?;
         stored.revision = Some(RecordRevision::new(Compression::Zlib, timestamp, &encoded, false));
         Ok(())
+    }
+}
+
+fn require_region_directory(path: &Path, create: bool) -> Result<(), WorldDiskError> {
+    match path.symlink_metadata() {
+        Err(err) if err.kind() == io::ErrorKind::NotFound && create => match fs::create_dir(path) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(err.into()),
+        },
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        result => return validate_region_directory(result?),
+    }
+    validate_region_directory(path.symlink_metadata()?)
+}
+
+fn validate_region_directory(metadata: fs::Metadata) -> Result<(), WorldDiskError> {
+    if metadata.is_dir() {
+        Ok(())
+    } else {
+        Err(io::Error::new(io::ErrorKind::InvalidData, "region path is not a real directory").into())
     }
 }
 
@@ -373,6 +432,84 @@ mod tests {
 
     fn load(disk: &mut WorldDisk) -> Result<Option<StoredChunk>, WorldDiskError> {
         disk.load_chunk(POS, MIN_Y, HEIGHT, biome())
+    }
+
+    #[test]
+    fn dimension_paths_keep_same_coordinates_isolated_and_decode_their_sky() {
+        let f = Fixture::new();
+        let mut overworld = f.open();
+        let mut nether = WorldDisk::open_in_dimension(&f.0, Dimension::Nether).unwrap();
+        let mut end = WorldDisk::open_in_dimension(&f.0, Dimension::End).unwrap();
+        assert!(
+            nether
+                .load_chunk(
+                    POS,
+                    Dimension::Nether.min_y(),
+                    Dimension::Nether.height(),
+                    biome()
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert!(!f.0.join("DIM-1").exists());
+        assert!(matches!(
+            nether.save_chunk(&mut fresh()),
+            Err(WorldDiskError::WrongDimension {
+                actual: Dimension::Overworld,
+                expected: Dimension::Nether
+            })
+        ));
+        assert!(!f.0.join("DIM-1").exists());
+        let positions = [0, 1, 2];
+        for (disk, x) in [&mut overworld, &mut nether, &mut end].into_iter().zip(positions) {
+            let dimension = disk.dimension();
+            let min = dimension.min_y();
+            let height = dimension.height();
+            let mut chunk = Chunk::new_in_dimension(POS, min, height, biome(), dimension);
+            chunk.set_block(x, 0, 0, stone());
+            disk.save_chunk(&mut StoredChunk::new(chunk)).unwrap();
+            let loaded = disk.load_chunk(POS, min, height, biome()).unwrap().unwrap();
+            assert_eq!(loaded.chunk().dimension(), dimension);
+            assert_eq!(
+                loaded.chunk().sky_light_at(7, 42, 7),
+                if dimension.has_skylight() { 15 } else { 0 }
+            );
+            for other in positions {
+                assert_eq!(
+                    loaded.chunk().block(other, 0, 0),
+                    if x == other { stone() } else { BlockState::AIR }
+                );
+            }
+        }
+        let name = RegionPos::from_chunk(POS).file_name();
+        for path in ["region", "DIM-1/region", "DIM1/region"] {
+            assert!(f.0.join(path).join(&name).is_file());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_linked_dimension_and_region_directories() {
+        use std::os::unix::fs::symlink;
+        let f = Fixture::new();
+        let other = Fixture::new();
+        let mut disk = WorldDisk::open_in_dimension(&f.0, Dimension::Nether).unwrap();
+        let dir = f.0.join("DIM-1");
+        symlink(&other.0, &dir).unwrap();
+        assert!(matches!(
+            disk.load_chunk(POS, 0, 256, biome()),
+            Err(WorldDiskError::Io(err)) if err.kind() == io::ErrorKind::InvalidData
+        ));
+        assert!(WorldDisk::open_in_dimension(&f.0, Dimension::Nether).is_err());
+        fs::remove_file(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
+        symlink(&other.0, dir.join("region")).unwrap();
+        let nether = Chunk::new_in_dimension(POS, 0, 256, biome(), Dimension::Nether);
+        assert!(matches!(
+            disk.save_chunk(&mut StoredChunk::new(nether)),
+            Err(WorldDiskError::Io(err)) if err.kind() == io::ErrorKind::InvalidData
+        ));
+        assert_eq!(fs::read_dir(&other.0).unwrap().count(), 0);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use std::{io, path::Path};
 
-use morecore_types::ChunkPos;
+use morecore_types::{ChunkPos, Dimension};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
@@ -11,7 +11,7 @@ use super::{
     region::Region,
     regions::{Regionizer, SectionPos},
     storage_io::{Completion, DiskReply, DiskWork, StorageIo, Ticket},
-    world::{ChunkSaveToken, OVERWORLD_HEIGHT, OVERWORLD_MIN_Y, WorldInfo},
+    world::{ChunkSaveToken, WorldInfo},
 };
 
 const CAPACITY: usize = 96;
@@ -39,9 +39,9 @@ pub(super) struct PersistentChunks {
 }
 
 impl PersistentChunks {
-    pub fn start(root: &Path) -> io::Result<Self> {
+    pub fn start(root: &Path, dimension: Dimension) -> io::Result<Self> {
         Ok(Self {
-            io: StorageIo::start(root.to_owned(), CAPACITY)?,
+            io: StorageIo::start_in_dimension(root.to_owned(), CAPACITY, dimension)?,
             pending: FxHashMap::default(),
             loading: FxHashSet::default(),
             pregen: Pregen::default(),
@@ -83,8 +83,8 @@ impl PersistentChunks {
                         .io
                         .submit(DiskWork::LoadChunk {
                             pos,
-                            min_y: OVERWORLD_MIN_Y,
-                            height: OVERWORLD_HEIGHT,
+                            min_y: world.dimension.min_y(),
+                            height: world.dimension.height(),
                             default_biome: biome,
                         })
                         .map_err(|e| {

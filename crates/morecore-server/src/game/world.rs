@@ -178,7 +178,8 @@ impl Chunks {
     /// Installs a successfully loaded snapshot, including its original NBT and disk revision.
     /// A late result must not overwrite an existing holder.
     pub fn insert_stored(&mut self, stored: StoredChunk, tick: u64) -> bool {
-        self.insert(stored, tick, true)
+        let has_skylight = stored.chunk().has_skylight();
+        self.insert(stored, tick, has_skylight)
     }
 
     fn insert(&mut self, stored: StoredChunk, tick: u64, sky_nonflat: bool) -> bool {

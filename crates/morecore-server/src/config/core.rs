@@ -42,10 +42,11 @@ tick-threads = 0
 legacy-sends-per-tick = 16
 
 [world]
-# One active dimension per server: overworld, nether, or end. The latter two are temporary
-# flat test worlds; no persistence or portals. Flat settings below only apply to the overworld.
+# One active dimension per server: overworld, nether, or end. No portals between worlds yet.
+# Flat settings below only apply to the overworld.
 dimension = "overworld"
-# Experimental disk saves in the dedicated morecore-world folder (new MoreCore worlds only).
+# Opt-in disk saves in morecore-world, morecore-world-nether or morecore-world-end.
+# Only managed MoreCore worlds are opened, not arbitrary pre-existing Minecraft saves.
 persistent = false
 # Interval for online player and level checkpoints in persistent mode; 0 disables periodic saves.
 autosave-interval-seconds = 60

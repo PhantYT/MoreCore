@@ -1,7 +1,7 @@
 // Join Nether and End server fixtures using actual clients on all supported protocols.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -278,27 +278,8 @@ async function check (test) {
   }
 }
 
-async function rejectsPersistent (test) {
-  const cwd = await fixture(`persistent-${test.config}`, test.config, true)
-  const existing = join(cwd, 'morecore-world')
-  const sentinel = Buffer.from('Existing unrelated world fixture; keep unchanged.\n')
-  await mkdir(existing)
-  await writeFile(join(existing, 'sentinel'), sentinel)
-  const server = launch(cwd)
-  await until(() => server.done, `${test.config} with persistent=true did not reject startup`, () => server.error)
-  assert.notEqual((await server.closed).code, 0, 'Unsupported persistent dimension must fail startup')
-  assert.equal(server.port, undefined, 'Invalid configuration must not start listening')
-  assert.match(server.lines.join('\n'), /persistent|persistence/i)
-  assert.match(server.lines.join('\n'), /overworld/i)
-  assert.deepEqual(await readdir(existing), ['sentinel'])
-  assert.deepEqual(await readFile(join(existing, 'sentinel')), sentinel)
-  running = undefined
-  console.log(`PASS persistent ${test.config} rejected without touching an existing world.`)
-}
-
 try {
   for (const test of cases) await check(test)
-  for (const test of cases) await rejectsPersistent(test)
 } catch (error) {
   if (running) console.error(running.lines.slice(-18).join('\n'))
   throw error

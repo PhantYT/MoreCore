@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, fmt, sync::Arc};
 
 use morecore_data::{BIOMES, BlockState, biome_by_name};
 use morecore_nbt::{Compound, List, NbtError, ReadLimits, Tag, read_named, write_named};
-use morecore_types::ChunkPos;
+use morecore_types::{ChunkPos, Dimension};
 
 use super::{Chunk, HeightmapKind};
 use crate::{
@@ -319,12 +319,33 @@ impl ChunkNbt {
         Arc::unwrap_or_clone(self.chunk)
     }
 
+    /// Decode a chunk from the Overworld region directory.
     pub fn decode(
         bytes: &[u8],
         expected_pos: ChunkPos,
         min_y: i32,
         height: u32,
         default_biome: u16,
+    ) -> Result<Self> {
+        Self::decode_in_dimension(
+            bytes,
+            expected_pos,
+            min_y,
+            height,
+            default_biome,
+            Dimension::Overworld,
+        )
+    }
+
+    /// The containing region directory identifies the dimension; chunk NBT does not carry it.
+    /// Use the canonical dimension policy when rebuilding cached light rather than importing it.
+    pub fn decode_in_dimension(
+        bytes: &[u8],
+        expected_pos: ChunkPos,
+        min_y: i32,
+        height: u32,
+        default_biome: u16,
+        dimension: Dimension,
     ) -> Result<Self> {
         let (bottom, top) = section_bounds(min_y, height)?;
         if bytes.len() > MAX_NBT_BYTES || BIOMES.get(usize::from(default_biome)).is_none() {
@@ -361,7 +382,7 @@ impl ChunkNbt {
             Some(Tag::List(List::End)) => &[],
             _ => return Err(ChunkNbtError::Invalid("sections")),
         };
-        let mut chunk = Chunk::new(expected_pos, min_y, height, default_biome);
+        let mut chunk = Chunk::new_in_dimension(expected_pos, min_y, height, default_biome, dimension);
         let mut occupied = BTreeMap::new();
         for entry in entries {
             let y = section_y(entry)?;
@@ -460,6 +481,36 @@ mod tests {
 
     fn flat() -> Chunk {
         FlatGenerator::new(FlatSettings::default(), -64, 384).generate(ChunkPos { x: -33, z: 31 })
+    }
+
+    #[test]
+    fn reloaded_nether_and_end_follow_the_containing_dimension() {
+        let pos = ChunkPos::new(1, -2);
+        for (dimension, biome_name, effective_sky) in [
+            (Dimension::Nether, "minecraft:nether_wastes", 0),
+            (Dimension::End, "minecraft:the_end", 15),
+        ] {
+            let biome = biome_by_name(biome_name).unwrap();
+            let min_y = dimension.min_y();
+            let height = dimension.height();
+            let chunk = Chunk::new_in_dimension(pos, min_y, height, biome, dimension);
+            assert_eq!(chunk.sky_light_at(0, 100, 0), effective_sky);
+            let mut document = ChunkNbt::from_chunk(chunk);
+            let block = BlockState::parse("minecraft:stone").unwrap();
+            document.chunk_mut().set_block(0, 20, 0, block);
+            let bytes = document.encode().unwrap();
+            let root = parsed(&bytes);
+            let Some(Tag::List(List::Compound(sections))) = root.get("sections") else {
+                panic!("expected section list");
+            };
+            assert!(sections.iter().all(|section| section.get("SkyLight").is_none()));
+
+            let restored =
+                ChunkNbt::decode_in_dimension(&bytes, pos, min_y, height, biome, dimension).unwrap();
+            assert_eq!(restored.chunk().dimension(), dimension);
+            assert_eq!(restored.chunk().sky_light_at(0, 100, 0), effective_sky);
+            assert_eq!(restored.chunk().block(0, 20, 0), block);
+        }
     }
 
     fn header() -> Compound {

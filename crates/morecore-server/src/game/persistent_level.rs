@@ -14,13 +14,10 @@ use std::{
 
 use morecore_data::{BIOMES, BlockState};
 use morecore_nbt::{Compound, List, Tag};
-use morecore_types::{BlockPos, GameMode, Identifier};
+use morecore_types::{BlockPos, Dimension, GameMode, Identifier};
 use morecore_world::FlatSettings;
 
-use super::{
-    level_data::{DATA_VERSION_1_21_11, LevelData, LevelDataError, LevelSpawn},
-    world::{OVERWORLD_HEIGHT, OVERWORLD_MIN_Y},
-};
+use super::level_data::{DATA_VERSION_1_21_11, LevelData, LevelDataError, LevelSpawn};
 
 pub const WORLD_DIRECTORY: &str = "morecore-world";
 const OWNER_FILE: &str = ".morecore-owner-v1";
@@ -64,6 +61,7 @@ pub struct WorldMetadata {
 /// Held from startup until all game and disk workers have stopped.
 pub struct PersistentLevel {
     root: PathBuf,
+    dimension: Dimension,
     level: LevelData,
     metadata: WorldMetadata,
     _session: WorldSession,
@@ -76,15 +74,30 @@ impl PersistentLevel {
         name: &str,
         game_mode: GameMode,
     ) -> Result<Self, PersistentLevelError> {
+        Self::open_in_dimension(server_dir, flat, name, game_mode, Dimension::Overworld)
+    }
+
+    pub fn open_in_dimension(
+        server_dir: &Path,
+        flat: &FlatSettings,
+        name: &str,
+        game_mode: GameMode,
+        dimension: Dimension,
+    ) -> Result<Self, PersistentLevelError> {
         // Reject unrepresentable or changed worlds before a generator can run against their data.
-        let profile = flat_profile(flat)?;
+        let profile = flat_profile(flat, dimension)?;
         if name.trim().is_empty() || name.len() > 256 {
             return Err(PersistentLevelError::Metadata(
                 "world name must be nonempty and at most 256 bytes",
             ));
         }
 
-        let root = server_dir.canonicalize()?.join(WORLD_DIRECTORY);
+        let directory = match dimension {
+            Dimension::Overworld => WORLD_DIRECTORY,
+            Dimension::Nether => "morecore-world-nether",
+            Dimension::End => "morecore-world-end",
+        };
+        let root = server_dir.canonicalize()?.join(directory);
         let fresh = create_root(&root)?;
         if !fresh {
             require_dir(&root)?;
@@ -95,7 +108,7 @@ impl PersistentLevel {
         let level_path = root.join(LEVEL_FILE);
         let level = if fresh {
             let uid = format!("{:032x}", rand::random::<u128>());
-            let level = new_level(flat, profile, name, game_mode, &uid)?;
+            let level = new_level(flat, profile, name, game_mode, &uid, dimension)?;
             level.write_atomic(&level_path)?;
             // Publish ownership last. A failed initialization never allows adopting another file.
             create_owned_file(&root.join(OWNER_FILE), uid.as_bytes())?;
@@ -105,19 +118,25 @@ impl PersistentLevel {
             }
             level
         } else {
-            for name in ["region", "playerdata"] {
-                check_optional_dir(&root.join(name))?;
-            }
+            check_optional_dir(&root.join("playerdata"))?;
+            let terrain = match dimension {
+                Dimension::Overworld => root.clone(),
+                Dimension::Nether => root.join("DIM-1"),
+                Dimension::End => root.join("DIM1"),
+            };
+            check_optional_dir(&terrain)?;
+            check_optional_dir(&terrain.join("region"))?;
             require_file(&level_path)?;
             let uid = read_owner(&root.join(OWNER_FILE))?;
             let level = LevelData::read(&level_path)?;
-            validate_managed(&level, &uid, flat, &profile)?;
+            validate_managed(&level, &uid, flat, &profile, dimension)?;
             level
         };
 
-        let metadata = extract(&level)?;
+        let metadata = extract(&level, dimension)?;
         Ok(Self {
             root,
+            dimension,
             level,
             metadata,
             _session: session,
@@ -137,7 +156,7 @@ impl PersistentLevel {
     /// The caller can give the world time/spawn/settings from its latest in-memory snapshot.
     /// Must be called off the tick loop. Conflicting edits by another process are rejected.
     pub fn save(&mut self, metadata: WorldMetadata) -> Result<(), PersistentLevelError> {
-        validate_metadata(metadata)?;
+        validate_metadata(metadata, self.dimension)?;
         let path = self.root.join(LEVEL_FILE);
         require_file(&path)?;
         if LevelData::read(&path)? != self.level {
@@ -158,19 +177,19 @@ impl PersistentLevel {
     }
 }
 
-fn flat_profile(flat: &FlatSettings) -> Result<Compound, PersistentLevelError> {
+fn flat_profile(flat: &FlatSettings, dimension: Dimension) -> Result<Compound, PersistentLevelError> {
     let bad = PersistentLevelError::Flat;
-    if !(OVERWORLD_MIN_Y..OVERWORLD_MIN_Y + OVERWORLD_HEIGHT as i32).contains(&flat.base_y) {
-        return Err(bad("flat-base-y must fit the overworld"));
+    if !(dimension.min_y()..dimension.min_y() + dimension.height() as i32).contains(&flat.base_y) {
+        return Err(bad("flat-base-y must fit the selected dimension"));
     }
     let Some(biome) = BIOMES.get(usize::from(flat.biome)) else {
         return Err(bad("unknown biome ID"));
     };
-    if flat.layers.is_empty() || flat.layers.len() > OVERWORLD_HEIGHT as usize {
+    if flat.layers.is_empty() || flat.layers.len() > dimension.height() as usize {
         return Err(bad("invalid layer count"));
     }
     let mut layers = Vec::new();
-    let mut used = (flat.base_y - OVERWORLD_MIN_Y) as u32;
+    let mut used = (flat.base_y - dimension.min_y()) as u32;
     for layer in &flat.layers {
         if layer.height == 0 {
             return Err(bad("layers must have a positive height"));
@@ -178,8 +197,8 @@ fn flat_profile(flat: &FlatSettings) -> Result<Compound, PersistentLevelError> {
         used = used
             .checked_add(layer.height)
             .ok_or_else(|| bad("layer height overflow"))?;
-        if used > OVERWORLD_HEIGHT {
-            return Err(bad("layers exceed the overworld height"));
+        if used > dimension.height() {
+            return Err(bad("layers exceed the selected dimension height"));
         }
         if !layer.block.is_valid() {
             return Err(bad("unknown block state"));
@@ -200,17 +219,17 @@ fn vanilla_layer(name: &str, height: i32) -> Compound {
     Compound::new().with("block", name).with("height", height)
 }
 
-fn generation(flat: &FlatSettings, profile: &Compound) -> Compound {
+fn flat_stem(flat: &FlatSettings, profile: &Compound, dimension: Dimension) -> Compound {
     let Some(Tag::List(List::Compound(base_layers))) = profile.get("layers") else {
         unreachable!("validated profile builds a list of layers");
     };
     let mut layers = Vec::with_capacity(base_layers.len() + 1);
-    let offset = flat.base_y - OVERWORLD_MIN_Y;
+    let offset = flat.base_y - dimension.min_y();
     if offset > 0 {
         layers.push(vanilla_layer("minecraft:air", offset));
     }
     layers.extend(base_layers.iter().cloned());
-    let overworld = Compound::new().with("type", "minecraft:overworld").with(
+    Compound::new().with("type", dimension.key()).with(
         "generator",
         Compound::new().with("type", "minecraft:flat").with(
             "settings",
@@ -221,7 +240,17 @@ fn generation(flat: &FlatSettings, profile: &Compound) -> Compound {
                 .with("layers", List::Compound(layers))
                 .with("structure_overrides", List::String(Vec::new())),
         ),
-    );
+    )
+}
+
+fn generation(flat: &FlatSettings, profile: &Compound, dimension: Dimension) -> Compound {
+    let overworld = if dimension == Dimension::Overworld {
+        flat_stem(flat, profile, dimension)
+    } else {
+        let default = FlatSettings::default();
+        let profile = flat_profile(&default, Dimension::Overworld).expect("default overworld flat settings");
+        flat_stem(&default, &profile, Dimension::Overworld)
+    };
     let noise = |dimension: &str, settings: &str, source: Compound| {
         Compound::new().with("type", dimension).with(
             "generator",
@@ -243,17 +272,18 @@ fn generation(flat: &FlatSettings, profile: &Compound) -> Compound {
         "minecraft:end",
         Compound::new().with("type", "minecraft:the_end"),
     );
+    let mut dimensions = Compound::new()
+        .with("minecraft:overworld", overworld)
+        .with("minecraft:the_nether", nether)
+        .with("minecraft:the_end", end);
+    if dimension != Dimension::Overworld {
+        dimensions.insert(dimension.key(), flat_stem(flat, profile, dimension));
+    }
     Compound::new()
         .with("seed", 0i64)
         .with("bonus_chest", false)
         .with("generate_features", false)
-        .with(
-            "dimensions",
-            Compound::new()
-                .with("minecraft:overworld", overworld)
-                .with("minecraft:the_nether", nether)
-                .with("minecraft:the_end", end),
-        )
+        .with("dimensions", dimensions)
 }
 
 fn new_level(
@@ -262,7 +292,18 @@ fn new_level(
     name: &str,
     game_mode: GameMode,
     uid: &str,
+    dimension: Dimension,
 ) -> Result<LevelData, PersistentLevelError> {
+    let worldgen = generation(flat, &profile, dimension);
+    let mut marker = Compound::new()
+        .with("schema", SCHEMA)
+        .with("id", uid)
+        .with("flat", profile);
+    if dimension != Dimension::Overworld {
+        marker.insert("dimension", dimension.key());
+        marker.insert("min_y", dimension.min_y());
+        marker.insert("height", dimension.height() as i32);
+    }
     let data = Compound::new()
         .with("DataVersion", DATA_VERSION_1_21_11)
         .with("version", 19133i32)
@@ -284,19 +325,13 @@ fn new_level(
                 .with("Enabled", List::String(vec!["vanilla".into()]))
                 .with("Disabled", List::String(Vec::new())),
         )
-        .with("WorldGenSettings", generation(flat, &profile))
-        .with(
-            META_TAG,
-            Compound::new()
-                .with("schema", SCHEMA)
-                .with("id", uid)
-                .with("flat", profile),
-        );
+        .with("WorldGenSettings", worldgen)
+        .with(META_TAG, marker);
     let mut level = LevelData::from_root(String::new(), Compound::new().with("Data", data))?;
     level.set_time(0, 6000);
     level.set_game_mode(game_mode);
     level.set_spawn(LevelSpawn {
-        dimension: Identifier::vanilla("overworld"),
+        dimension: Identifier::parse(dimension.key()).expect("built-in dimension id"),
         position: BlockPos::new(0, flat.surface_y(), 0),
         yaw: 0.0,
         pitch: 0.0,
@@ -309,6 +344,7 @@ fn validate_managed(
     uid: &str,
     flat: &FlatSettings,
     profile: &Compound,
+    dimension: Dimension,
 ) -> Result<(), PersistentLevelError> {
     if level.data_version() != Some(DATA_VERSION_1_21_11) {
         return Err(PersistentLevelError::Unowned("unsupported level.dat DataVersion"));
@@ -322,30 +358,43 @@ fn validate_managed(
             "owner marker does not match level.dat",
         ));
     }
+    let dimension_matches = if dimension == Dimension::Overworld {
+        // The original overworld marker has no geometry fields.
+        meta.get("dimension").is_none() && meta.get("min_y").is_none() && meta.get("height").is_none()
+    } else {
+        meta.get_str("dimension") == Some(dimension.key())
+            && meta.get_i64("min_y") == Some(i64::from(dimension.min_y()))
+            && meta.get_i64("height") == Some(i64::from(dimension.height()))
+    };
+    if !dimension_matches {
+        return Err(PersistentLevelError::Unowned(
+            "managed dimension fingerprint mismatch",
+        ));
+    }
     if meta.get_compound("flat") != Some(profile) {
         return Err(PersistentLevelError::FlatChanged);
     }
-    let overworld = level
+    let selected = level
         .data()
         .get_compound("WorldGenSettings")
         .and_then(|settings| settings.get_compound("dimensions"))
-        .and_then(|dims| dims.get_compound("minecraft:overworld"));
-    let expected = generation(flat, profile);
-    if overworld
+        .and_then(|dims| dims.get_compound(dimension.key()));
+    let expected = generation(flat, profile, dimension);
+    if selected
         != expected
             .get_compound("dimensions")
-            .and_then(|dims| dims.get_compound("minecraft:overworld"))
+            .and_then(|dims| dims.get_compound(dimension.key()))
     {
         return Err(PersistentLevelError::FlatChanged);
     }
     Ok(())
 }
 
-fn extract(level: &LevelData) -> Result<WorldMetadata, PersistentLevelError> {
+fn extract(level: &LevelData, dimension: Dimension) -> Result<WorldMetadata, PersistentLevelError> {
     let missing = PersistentLevelError::Metadata;
     let spawn = level.spawn().ok_or_else(|| missing("world spawn"))?;
-    if spawn.dimension.as_str() != "minecraft:overworld" {
-        return Err(missing("managed world spawn must be in the overworld"));
+    if spawn.dimension.as_str() != dimension.key() {
+        return Err(missing("managed world spawn has the wrong dimension"));
     }
     let data = WorldMetadata {
         age: level.time().ok_or_else(|| missing("Time"))?,
@@ -353,20 +402,20 @@ fn extract(level: &LevelData) -> Result<WorldMetadata, PersistentLevelError> {
         spawn: spawn.position,
         game_mode: level.game_mode().ok_or_else(|| missing("GameType"))?,
     };
-    validate_metadata(data)?;
+    validate_metadata(data, dimension)?;
     Ok(data)
 }
 
-fn validate_metadata(meta: WorldMetadata) -> Result<(), PersistentLevelError> {
+fn validate_metadata(meta: WorldMetadata, dimension: Dimension) -> Result<(), PersistentLevelError> {
     if meta.age < 0 {
         return Err(PersistentLevelError::Metadata("negative world age"));
     }
     if meta.spawn.x.unsigned_abs() >= 30_000_000
         || meta.spawn.z.unsigned_abs() >= 30_000_000
-        || !(OVERWORLD_MIN_Y..=OVERWORLD_MIN_Y + OVERWORLD_HEIGHT as i32).contains(&meta.spawn.y)
+        || !(dimension.min_y()..=dimension.min_y() + dimension.height() as i32).contains(&meta.spawn.y)
     {
         return Err(PersistentLevelError::Metadata(
-            "spawn outside the overworld bounds",
+            "spawn outside the selected dimension bounds",
         ));
     }
     Ok(())
@@ -571,6 +620,111 @@ mod tests {
         let reopened = f.open().unwrap();
         assert_eq!(reopened.metadata(), saved);
         assert_eq!(reopened.level.data().get("WorldGenSettings"), Some(&genesis));
+    }
+
+    #[test]
+    fn dimension_roots_are_independent_and_restart_with_native_spawn_identity() {
+        let f = Fixture::new();
+        let mut overworld = f.open().unwrap();
+        let open = |dimension| {
+            PersistentLevel::open_in_dimension(
+                &f.0,
+                &FlatSettings::default(),
+                "Test world",
+                GameMode::Creative,
+                dimension,
+            )
+        };
+        let mut nether = open(Dimension::Nether).unwrap();
+        let mut end = open(Dimension::End).unwrap();
+        for (i, world, dim, dir) in [
+            (0, &mut overworld, Dimension::Overworld, "morecore-world"),
+            (1, &mut nether, Dimension::Nether, "morecore-world-nether"),
+            (2, &mut end, Dimension::End, "morecore-world-end"),
+        ] {
+            assert!(world.world_root().ends_with(dir));
+            assert_eq!(world.level.spawn().unwrap().dimension.as_str(), dim.key());
+            let stem = world
+                .level
+                .data()
+                .get_compound("WorldGenSettings")
+                .unwrap()
+                .get_compound("dimensions")
+                .unwrap()
+                .get_compound(dim.key())
+                .unwrap();
+            assert_eq!(stem.get_str("type"), Some(dim.key()));
+            let generator = stem.get_compound("generator").unwrap();
+            assert_eq!(generator.get_str("type"), Some("minecraft:flat"));
+            let mut metadata = world.metadata();
+            metadata.age = i;
+            world.save(metadata).unwrap();
+            assert!(matches!(open(dim), Err(PersistentLevelError::Locked)));
+        }
+        drop((overworld, nether, end));
+        for (i, dim) in Dimension::ALL.into_iter().enumerate() {
+            assert_eq!(open(dim).unwrap().metadata().age, i as i64);
+        }
+    }
+
+    #[test]
+    fn refuses_unowned_or_cross_dimension_roots() {
+        let f = Fixture::new();
+        let open = |dimension| {
+            PersistentLevel::open_in_dimension(
+                &f.0,
+                &FlatSettings::default(),
+                "Test world",
+                GameMode::Creative,
+                dimension,
+            )
+        };
+        let nether = open(Dimension::Nether).unwrap();
+        let src = nether.world_root().to_owned();
+        drop(nether);
+        let dst = f.0.join("morecore-world-end");
+        fs::rename(src, &dst).unwrap();
+        assert!(matches!(
+            open(Dimension::End),
+            Err(PersistentLevelError::Unowned(
+                "managed dimension fingerprint mismatch"
+            ))
+        ));
+        let level = dst.join(LEVEL_FILE);
+        let original = fs::read(&level).unwrap();
+        fs::remove_file(dst.join(OWNER_FILE)).unwrap();
+        assert!(matches!(
+            open(Dimension::End),
+            Err(PersistentLevelError::Unowned(_))
+        ));
+        assert_eq!(fs::read(&level).unwrap(), original);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_at_either_component_of_dimension_region_chain() {
+        use std::os::unix::fs::symlink;
+        let f = Fixture::new();
+        let outside = Fixture::new();
+        let open = || {
+            PersistentLevel::open_in_dimension(
+                &f.0,
+                &FlatSettings::default(),
+                "Test world",
+                GameMode::Creative,
+                Dimension::Nether,
+            )
+        };
+        let nether = open().unwrap();
+        let dim = nether.world_root().join("DIM-1");
+        drop(nether);
+        symlink(&outside.0, &dim).unwrap();
+        assert!(matches!(open(), Err(PersistentLevelError::Unowned(_))));
+        fs::remove_file(&dim).unwrap();
+        fs::create_dir(&dim).unwrap();
+        symlink(&outside.0, dim.join("region")).unwrap();
+        assert!(matches!(open(), Err(PersistentLevelError::Unowned(_))));
+        assert!(fs::read_dir(&outside.0).unwrap().next().is_none());
     }
 
     #[test]

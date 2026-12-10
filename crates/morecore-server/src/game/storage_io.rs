@@ -5,13 +5,12 @@
 use std::{io, path::PathBuf, sync::Arc, thread::JoinHandle};
 
 use crossbeam_channel::{Receiver, Sender, TryRecvError, TrySendError};
-use morecore_types::ChunkPos;
+use morecore_types::{ChunkPos, Dimension};
 use morecore_world::FlatGenerator;
 
 use super::{
     level_data::LevelData,
     playerdata::PlayerData,
-    world::{OVERWORLD_HEIGHT, OVERWORLD_MIN_Y},
     world_disk::{StoredChunk, WorldDisk, WorldDiskError},
 };
 
@@ -83,6 +82,10 @@ pub struct StorageIo {
 impl StorageIo {
     /// Start and open the save root. This startup handshake can block; call before the tick loop.
     pub fn start(root: PathBuf, capacity: usize) -> io::Result<Self> {
+        Self::start_in_dimension(root, capacity, Dimension::Overworld)
+    }
+
+    pub fn start_in_dimension(root: PathBuf, capacity: usize, dimension: Dimension) -> io::Result<Self> {
         if capacity == 0 || capacity > 4096 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -97,7 +100,10 @@ impl StorageIo {
         let join = std::thread::Builder::new()
             .name("morecore-world-io".into())
             .spawn(move || {
-                let world = WorldDisk::open(root);
+                let world = match dimension {
+                    Dimension::Overworld => WorldDisk::open(root),
+                    _ => WorldDisk::open_in_dimension(root, dimension),
+                };
                 match world {
                     Ok(mut world) => {
                         if open.send(Ok(())).is_err() {
@@ -280,8 +286,14 @@ fn pregen_chunk(
     pos: ChunkPos,
     generator: &FlatGenerator,
 ) -> Result<bool, WorldDiskError> {
+    let dimension = world.dimension();
     if world
-        .load_chunk(pos, OVERWORLD_MIN_Y, OVERWORLD_HEIGHT, generator.settings().biome)?
+        .load_chunk(
+            pos,
+            dimension.min_y(),
+            dimension.height(),
+            generator.settings().biome,
+        )?
         .is_some()
     {
         return Ok(false);
@@ -293,6 +305,7 @@ fn pregen_chunk(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::world::{OVERWORLD_HEIGHT, OVERWORLD_MIN_Y};
     use std::{
         fs,
         time::{Duration, Instant},
@@ -360,6 +373,48 @@ mod tests {
         assert_eq!(reply.ticket, ticket);
         assert!(matches!(reply.result, Ok(DiskReply::Pregen { created: false })));
         assert_eq!(fs::read(path).unwrap(), before);
+    }
+
+    #[test]
+    fn pregen_uses_workers_dimension_and_preserves_no_sky_on_load() {
+        let f = Fixture::new();
+        let dimension = Dimension::Nether;
+        let pos = ChunkPos::new(0, -1);
+        let generator = Arc::new(FlatGenerator::new_in_dimension(
+            morecore_world::FlatSettings::default(),
+            dimension.min_y(),
+            dimension.height(),
+            dimension,
+        ));
+        let mut io = StorageIo::start_in_dimension(f.0.clone(), 2, dimension).unwrap();
+        for created in [true, false] {
+            io.submit(DiskWork::PregenChunk {
+                pos,
+                generator: Arc::clone(&generator),
+            })
+            .map_err(|e| e.why)
+            .unwrap();
+            assert!(
+                matches!(io.wait().unwrap().result, Ok(DiskReply::Pregen { created: got }) if got == created)
+            );
+        }
+        io.finish().unwrap();
+        let world_pos = f.0.join("DIM-1/region/r.0.-1.mca");
+        assert!(world_pos.is_file());
+        assert!(!f.0.join("region").exists());
+        let mut world = WorldDisk::open_in_dimension(&f.0, dimension).unwrap();
+        let chunk = world
+            .load_chunk(
+                pos,
+                dimension.min_y(),
+                dimension.height(),
+                generator.settings().biome,
+            )
+            .unwrap()
+            .unwrap();
+        assert!(!chunk.chunk().has_skylight());
+        assert_eq!(chunk.chunk().sky_light_at(0, 8, 0), 0);
+        assert_eq!(chunk.chunk().sections().len(), 16);
     }
 
     #[test]

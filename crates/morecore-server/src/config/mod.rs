@@ -107,7 +107,7 @@ impl ServerConfig {
             file: "morecore.toml",
             message: e.to_string(),
         })?;
-        // Never bootstrap files for an invalid dimension/persistence combination.
+        // Never bootstrap files for an invalid dimension.
         parse_dimension(&core.world)?;
         if props.fill_defaults() {
             std::fs::write(&props_path, props.to_file_string()).map_err(io_err(&props_path))?;
@@ -311,24 +311,14 @@ fn check_eula(dir: &Path) -> Result<(), ConfigError> {
     }
 }
 
-/// Parses `minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block` (vanilla preset layer syntax).
 fn parse_dimension(world: &core::WorldSection) -> Result<Dimension, ConfigError> {
-    let invalid = |message: String| ConfigError::Invalid {
+    world.dimension.trim().parse().map_err(|_| ConfigError::Invalid {
         file: "morecore.toml",
-        message,
-    };
-    let dimension = world.dimension.trim().parse::<Dimension>().map_err(|_| {
-        invalid(format!(
+        message: format!(
             "unknown world.dimension `{}`; expected overworld, nether, or end",
             world.dimension
-        ))
-    })?;
-    if world.persistent && dimension != Dimension::Overworld {
-        return Err(invalid(
-            "world.persistent=true is only supported for the overworld; nether and end are temporary".into(),
-        ));
-    }
-    Ok(dimension)
+        ),
+    })
 }
 
 fn dimension_flat(biome: &str, layers: &[(&str, u32)]) -> FlatSettings {
@@ -345,6 +335,7 @@ fn dimension_flat(biome: &str, layers: &[(&str, u32)]) -> FlatSettings {
     }
 }
 
+/// Parses `minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block` (vanilla layer syntax).
 fn parse_flat(world: &core::WorldSection) -> Result<FlatSettings, ConfigError> {
     let invalid = |message: String| ConfigError::Invalid {
         file: "morecore.toml",
@@ -400,7 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn temporary_dimensions_have_distinct_builtin_flat_terrain() {
+    fn alternate_dimensions_have_distinct_builtin_flat_terrain() {
         let mut props = Properties::default();
         props.fill_defaults();
         let mut core = CoreFile::default();
@@ -430,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_alt_dimension_persistence_before_creating_files() {
+    fn rejects_unknown_dimension_before_creating_files() {
         struct TempDir(PathBuf);
         impl Drop for TempDir {
             fn drop(&mut self) {
@@ -444,23 +435,26 @@ mod tests {
         )));
         let dir = &tmp.0;
         std::fs::create_dir(dir).unwrap();
-        std::fs::write(
-            dir.join("morecore.toml"),
-            "[world]\ndimension = 'nether'\npersistent = true\n",
-        )
-        .unwrap();
+        std::fs::write(dir.join("morecore.toml"), "[world]\ndimension = 'unknown'\n").unwrap();
         let err = ServerConfig::load(dir).unwrap_err().to_string();
-        assert!(err.contains("only supported for the overworld"), "{err}");
+        assert!(err.contains("unknown world.dimension"), "{err}");
         for name in ["morecore-world", "server.properties", "eula.txt"] {
             assert!(!dir.join(name).exists(), "unexpected {name}");
         }
-        std::fs::write(dir.join("morecore.toml"), "[world]\ndimension = 'unknown'\n").unwrap();
-        assert!(
-            ServerConfig::load(dir)
-                .unwrap_err()
-                .to_string()
-                .contains("unknown world.dimension")
-        );
+    }
+
+    #[test]
+    fn alternate_dimensions_can_enable_isolated_persistence() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        core.world.persistent = true;
+        for dimension in [Dimension::Nether, Dimension::End] {
+            core.world.dimension = dimension.key().into();
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert!(config.persistent_world);
+            assert_eq!(config.dimension, dimension);
+        }
     }
 
     #[test]

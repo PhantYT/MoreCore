@@ -210,9 +210,19 @@ impl Game {
     ) -> Result<Self, String> {
         let mut player_io = None;
         let storage = if config.persistent_world {
-            let level = PersistentLevel::open(server_dir, &config.flat, "MoreCore", config.game_mode)
-                .map_err(|e| format!("cannot open the managed MoreCore world: {e}"))?;
-            let chunks = PersistentChunks::start(level.world_root())
+            let level = if config.dimension == morecore_types::Dimension::Overworld {
+                PersistentLevel::open(server_dir, &config.flat, "MoreCore", config.game_mode)
+            } else {
+                PersistentLevel::open_in_dimension(
+                    server_dir,
+                    &config.flat,
+                    "MoreCore",
+                    config.game_mode,
+                    config.dimension,
+                )
+            }
+            .map_err(|e| format!("cannot open the managed MoreCore world: {e}"))?;
+            let chunks = PersistentChunks::start(level.world_root(), config.dimension)
                 .map_err(|e| format!("cannot start world storage: {e}"))?;
             player_io = Some(
                 PlayerIo::start(level.world_root())
