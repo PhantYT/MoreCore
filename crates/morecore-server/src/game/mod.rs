@@ -1,6 +1,5 @@
-//! The game thread: owns worlds and players, processes their packets in ticks of 50 ms, and sends
-//! the results to the connections. Network tasks talk to it only through [`GameEvent`] messages and
-//! the players' outbound queues (TZ §6.7).
+//! The game coordinator owns global state and runs independent regions on a dedicated pool.
+//! Network tasks communicate via [`GameEvent`] and connections' outbound queues (TZ §6.7).
 
 pub mod block;
 pub mod broadcast;
@@ -10,10 +9,13 @@ pub mod inventory;
 mod join;
 pub mod ops;
 pub mod player;
+mod region;
+mod regions;
 mod tracker;
 pub mod view;
 pub mod world;
 
+use std::collections::VecDeque;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,21 +23,23 @@ use std::time::{Duration, Instant};
 use morecore_protocol::frame::FrameEncoder;
 use morecore_protocol::packets::ClientInformation;
 use morecore_protocol::packets::play::{
-    ChunkBatchFinished, ChunkBatchStart, ForgetChunk, MovePlayer, PlayDisconnect, PlayPacket,
-    PlayerCommandAction, PlayerInfoEntry, PlayerInfoRemove, PlayerInfoUpdate, SetCenterChunk,
-    SyncPlayerPosition, SystemChat, UpdateTime, input, player_info,
+    PlayDisconnect, PlayPacket, PlayerInfoEntry, PlayerInfoRemove, PlayerInfoUpdate, SystemChat, UpdateTime,
+    player_info,
 };
 use morecore_protocol::packets::{Clientbound, encode};
 use morecore_text::{NamedColor, Text};
 use morecore_types::ProtocolVersion;
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use tokio::sync::watch;
 
 use self::broadcast::Frames;
 use self::ops::Ops;
 use self::player::Player;
+use self::region::{GlobalTask, Region, claim_of};
+use self::regions::{RegionId, Regionizer, SectionPos};
 use self::view::ChunkView;
-use self::world::World;
+use self::world::WorldInfo;
 use crate::config::ServerConfig;
 use crate::net::NetShared;
 use crate::net::outbound::PlayerConn;
@@ -68,11 +72,6 @@ pub enum GameEvent {
 }
 
 const TICK: Duration = Duration::from_millis(50);
-/// 1.16.5 clients get chunks only while their outbound queue is below this.
-const LEGACY_QUEUE_LIMIT: usize = 512 * 1024;
-/// A teleport the client has not confirmed is sent again after this many ticks.
-const TELEPORT_RESEND_TICKS: u64 = 20;
-
 /// Tick time statistics for `/tps`.
 pub struct TickStats {
     /// Durations of the last 1200 ticks (one minute) in microseconds.
@@ -127,21 +126,30 @@ impl TickStats {
     }
 }
 
+/// Immutable snapshot borrowed for the regional phase; workers only mutate their assigned region.
+pub(super) struct Shared<'a> {
+    config: &'a ServerConfig,
+    world: &'a WorldInfo,
+    tick: u64,
+    encoder: FrameEncoder,
+    has_ops: bool,
+}
+
 pub struct Game {
     pub config: Arc<ServerConfig>,
     net: Arc<NetShared>,
     events: crossbeam_channel::Receiver<GameEvent>,
     shutdown: watch::Sender<bool>,
     pub encoder: FrameEncoder,
-    pub world: World,
-    pub players: Vec<Player>,
-    index: FxHashMap<PlayerId, usize>,
+    pub world: WorldInfo,
+    regions: Regionizer<Region>,
+    pool: Option<rayon::ThreadPool>,
+    index: FxHashMap<PlayerId, RegionId>,
     pub tick: u64,
     next_entity_id: i32,
     pub ops: Ops,
     pub stats: TickStats,
     pub stopping: bool,
-    visibility_dirty: bool,
     status_dirty: bool,
 }
 
@@ -153,7 +161,23 @@ impl Game {
         shutdown: watch::Sender<bool>,
         ops: Ops,
     ) -> Self {
-        let world = World::flat_overworld(config.flat.clone());
+        let world = WorldInfo::flat_overworld(config.flat.clone());
+        let pool = if config.single_region || config.tick_threads == 1 {
+            None
+        } else {
+            match rayon::ThreadPoolBuilder::new()
+                .num_threads(config.tick_threads)
+                .thread_name(|i| format!("tick-{i}"))
+                .build()
+            {
+                Ok(pool) => Some(pool),
+                Err(err) => {
+                    tracing::warn!(%err, "regional tick will run sequentially");
+                    None
+                }
+            }
+        };
+        let single = config.single_region;
         Self {
             encoder: crate::net::play_encoder(&config),
             config,
@@ -161,14 +185,14 @@ impl Game {
             events,
             shutdown,
             world,
-            players: Vec::new(),
+            regions: Regionizer::new(single),
+            pool,
             index: FxHashMap::default(),
             tick: 0,
             next_entity_id: 1,
             ops,
             stats: TickStats::new(),
             stopping: false,
-            visibility_dirty: false,
             status_dirty: true,
         }
     }
@@ -197,14 +221,64 @@ impl Game {
         self.stop();
     }
 
-    pub fn player_index(&self, id: PlayerId) -> Option<usize> {
-        self.index.get(&id).copied()
+    pub fn players(&self) -> impl Iterator<Item = &Player> {
+        self.regions
+            .iter()
+            .flat_map(|(_, r)| r.players.iter())
+            .filter(|p| !p.removed)
     }
 
-    pub fn find_player(&self, name: &str) -> Option<usize> {
-        self.players
+    pub fn player(&self, id: PlayerId) -> &Player {
+        let r = self.regions.get(self.index[&id]).expect("indexed region exists");
+        &r.players[r.player_index(id).expect("indexed player exists")]
+    }
+
+    pub fn player_mut(&mut self, id: PlayerId) -> &mut Player {
+        let r = self
+            .regions
+            .get_mut(self.index[&id])
+            .expect("indexed region exists");
+        let i = r.player_index(id).expect("indexed player exists");
+        &mut r.players[i]
+    }
+
+    pub fn find_player(&self, name: &str) -> Option<PlayerId> {
+        self.players()
+            .find(|p| p.profile.name.eq_ignore_ascii_case(name))
+            .map(|p| p.id)
+    }
+
+    pub fn chunk_stats(&self) -> (usize, usize) {
+        self.regions
             .iter()
-            .position(|p| p.profile.name.eq_ignore_ascii_case(name))
+            .map(|(_, r)| r.chunk_stats())
+            .fold((0, 0), |(n, m), (x, y)| (n + x, m + y))
+    }
+
+    pub fn region_stats(&self) -> (usize, usize, f64) {
+        let longest = self
+            .regions
+            .iter()
+            .map(|(_, r)| r.last_tick)
+            .max()
+            .unwrap_or_default();
+        (
+            self.regions.len(),
+            self.pool.as_ref().map_or(1, |p| p.current_num_threads()),
+            longest.as_secs_f64() * 1000.0,
+        )
+    }
+
+    /// Rebuild mappings only for regions changed by this boundary. Joins and disconnects
+    /// update their own entry; every moved player now appears in one changed region.
+    fn resolve_regions(&mut self) {
+        for id in self.regions.resolve(self.tick) {
+            if let Some(region) = self.regions.get(id) {
+                for p in &region.players {
+                    self.index.insert(p.id, id);
+                }
+            }
+        }
     }
 
     fn tick_once(&mut self) {
@@ -212,58 +286,141 @@ impl Game {
         while let Ok(ev) = self.events.try_recv() {
             match ev {
                 GameEvent::Join(req) => self.join(*req),
-                GameEvent::Packet(id, p) => {
-                    if let Some(i) = self.player_index(id) {
-                        self.handle_packet(i, p);
+                GameEvent::Packet(id, packet) => {
+                    if self.index.contains_key(&id) {
+                        self.player_mut(id).inbox.push_back(packet);
                     }
                 }
                 GameEvent::Left(id, reason) => self.remove_player(id, &reason, None),
                 GameEvent::Console(line) => commands::run(self, commands::Source::Console, &line),
                 GameEvent::Shutdown => self.stopping = true,
             }
-        }
-        if self.stopping {
-            return;
+            if self.stopping {
+                return;
+            }
         }
 
-        self.world.age += 1;
-        self.world.day_time += 1;
+        self.world.age = self.world.age.saturating_add(1);
+        self.world.day_time = self.world.day_time.saturating_add(1);
         if self.tick % 20 == 0 {
-            let packet = UpdateTime {
+            self.broadcast(&UpdateTime {
                 world_age: self.world.age,
                 time_of_day: self.world.day_time,
                 ticking: true,
+            });
+        }
+        self.resolve_regions();
+        {
+            let ctx = Shared {
+                config: &self.config,
+                world: &self.world,
+                tick: self.tick,
+                encoder: self.encoder,
+                has_ops: !self.ops.is_empty(),
             };
-            self.broadcast(&packet);
+            // The common case (one connected area) does not pay worker-dispatch overhead.
+            if let Some(pool) = self
+                .pool
+                .as_ref()
+                .filter(|_| self.regions.iter().nth(1).is_some())
+            {
+                let regions = self.regions.slots_mut();
+                pool.install(|| regions.par_iter_mut().flatten().for_each(|r| r.tick(&ctx)));
+            } else {
+                for (_, r) in self.regions.iter_mut() {
+                    r.tick(&ctx);
+                }
+            }
         }
 
-        self.resend_teleports();
-        self.send_chunks();
-        tracker::tick(self);
+        let mut tasks: VecDeque<_> = self
+            .regions
+            .iter_mut()
+            .flat_map(|(_, r)| r.tasks.drain(..))
+            .collect();
+        while let Some(task) = tasks.pop_front() {
+            self.handle_global(task, &mut tasks);
+            if self.stopping {
+                return;
+            }
+        }
+        self.resolve_regions();
 
         if self.tick % 600 == 0 {
             self.broadcast_latency();
         }
-        if self.tick % 200 == 0 {
-            self.world.unload_unused(self.tick);
-        }
-        self.send_player_updates();
-        self.kick_overloaded();
         if self.status_dirty {
             self.publish_status();
         }
-        for p in &mut self.players {
-            p.conn.flush();
+        for (_, region) in self.regions.iter_mut() {
+            for p in &mut region.players {
+                p.conn.flush();
+            }
+        }
+    }
+
+    fn handle_global(&mut self, task: GlobalTask, tasks: &mut VecDeque<GlobalTask>) {
+        match task {
+            GlobalTask::Chat { player, message } => {
+                let message = message.trim();
+                if self.index.contains_key(&player) && !message.is_empty() {
+                    let name = self.player(player).display_name();
+                    self.broadcast_message(Text::translatable(
+                        "chat.type.text",
+                        vec![name, Text::literal(message)],
+                    ));
+                }
+            }
+            GlobalTask::Remove { player, reason, kick } => {
+                self.remove_player(player, &reason, kick.map(|text| *text))
+            }
+            GlobalTask::Deferred(id) => {
+                if !self.index.contains_key(&id) {
+                    return;
+                }
+                let p = self.player_mut(id);
+                if p.removed {
+                    return;
+                }
+                let Some(packet) = p.inbox.pop_front() else { return };
+                match packet {
+                    PlayPacket::Command { command, .. } => {
+                        commands::run(self, commands::Source::Player(id), &command)
+                    }
+                    p => {
+                        let ctx = Shared {
+                            config: &self.config,
+                            world: &self.world,
+                            tick: self.tick,
+                            encoder: self.encoder,
+                            has_ops: !self.ops.is_empty(),
+                        };
+                        let region = self
+                            .regions
+                            .get_mut(self.index[&id])
+                            .expect("indexed region exists");
+                        let i = region.player_index(id).expect("indexed player exists");
+                        region.handle_packet(&ctx, i, p);
+                        // Preserve per-player packet order, including globally observable effects.
+                        tasks.push_front(GlobalTask::Deferred(id));
+                        for next in region.tasks.drain(..).rev() {
+                            tasks.push_front(next);
+                        }
+                        self.resolve_regions();
+                        return;
+                    }
+                }
+                tasks.push_front(GlobalTask::Deferred(id));
+            }
         }
     }
 
     fn join(&mut self, req: JoinRequest) {
-        if let Some(i) = self
-            .players
-            .iter()
-            .position(|p| p.profile.uuid == req.profile.uuid)
-        {
-            let old = self.players[i].id;
+        let old = self
+            .players()
+            .find(|p| p.profile.uuid == req.profile.uuid)
+            .map(|p| p.id);
+        if let Some(old) = old {
             let reason = Text::translatable("multiplayer.disconnect.duplicate_login", Vec::new());
             self.remove_player(old, "logged in from another location", Some(reason));
         }
@@ -304,17 +461,20 @@ impl Game {
             equipment_sent: Default::default(),
             block_ack: None,
             joined_tick: self.tick,
+            claim: claim_of(morecore_types::ChunkPos::from_block_coords(pos[0], pos[2]), 2),
+            inbox: VecDeque::new(),
             removed: false,
         };
         let radius = player.view_radius(self.config.view_distance);
         player.view = ChunkView::new(player.chunk(), radius);
+        player.claim = claim_of(player.chunk(), radius);
         player.sent.pos = player::quantize(player.pos);
 
         join::send_join(self, &mut player);
 
         // Tab list: everyone learns about the new player, the new player about everyone.
         let new_entry = info_entry(&player);
-        let others: Vec<PlayerInfoEntry> = self.players.iter().map(info_entry).collect();
+        let others: Vec<PlayerInfoEntry> = self.players().map(info_entry).collect();
         let actions = player_info::ADD_PLAYER
             | player_info::UPDATE_GAME_MODE
             | player_info::UPDATE_LISTED
@@ -331,8 +491,16 @@ impl Game {
         });
 
         let name = player.profile.name.clone();
-        self.index.insert(player.id, self.players.len());
-        self.players.push(player);
+        let section = SectionPos::of(player.chunk());
+        let id = self
+            .regions
+            .owner_of(section)
+            .unwrap_or_else(|| self.regions.create());
+        self.index.insert(player.id, id);
+        self.regions
+            .get_mut(id)
+            .expect("join region exists")
+            .add_player(player);
         let msg = Text::translatable("multiplayer.player.joined", vec![Text::literal(name.clone())])
             .color(NamedColor::Yellow);
         self.broadcast(&SystemChat {
@@ -340,40 +508,37 @@ impl Game {
             overlay: false,
         });
         tracing::info!("{name} joined the game");
-        self.visibility_dirty = true;
+        self.resolve_regions();
         self.status_dirty = true;
     }
 
     /// Removes a player; with `kick` the client gets that message first.
     pub fn remove_player(&mut self, id: PlayerId, reason: &str, kick: Option<Text>) {
-        let Some(i) = self.index.remove(&id) else { return };
-        let mut p = self.players.swap_remove(i);
-        if let Some(moved) = self.players.get(i) {
-            self.index.insert(moved.id, i);
-        }
-        p.removed = true;
+        let Some(region) = self.index.remove(&id) else {
+            return;
+        };
+        let ctx = Shared {
+            config: &self.config,
+            world: &self.world,
+            tick: self.tick,
+            encoder: self.encoder,
+            has_ops: !self.ops.is_empty(),
+        };
+        let Some(mut p) = self
+            .regions
+            .get_mut(region)
+            .and_then(|r| r.remove_player(&ctx, id))
+        else {
+            return;
+        };
         if let Some(text) = kick {
             if let Ok(packet) = encode(&PlayDisconnect { reason: text }, p.version) {
                 p.conn.disconnect_with(packet);
             }
         }
-        let remove = morecore_protocol::packets::play::RemoveEntities {
-            ids: vec![p.entity_id],
-        };
-        for viewer in &p.viewers {
-            if let Some(&vi) = self.index.get(viewer) {
-                self.players[vi].conn.send(&remove);
-            }
-        }
-        for other in &mut self.players {
-            other.viewers.remove(&p.id);
-        }
         self.broadcast(&PlayerInfoRemove {
             uuids: vec![p.profile.uuid],
         });
-        for pos in p.view.sent.drain() {
-            self.world.remove_viewer(pos, self.tick);
-        }
         let msg = Text::translatable(
             "multiplayer.player.left",
             vec![Text::literal(p.profile.name.clone())],
@@ -387,8 +552,7 @@ impl Game {
         self.status_dirty = true;
     }
 
-    pub fn kick(&mut self, i: usize, reason: Text) {
-        let id = self.players[i].id;
+    pub fn kick(&mut self, id: PlayerId, reason: Text) {
         let plain = reason.to_plain();
         self.remove_player(id, &format!("kicked: {plain}"), Some(reason));
     }
@@ -396,7 +560,12 @@ impl Game {
     /// Sends a packet to every player, encoding it once per version.
     pub fn broadcast<P: Clientbound>(&mut self, packet: &P) {
         let mut frames = Frames::new(packet, self.encoder);
-        for p in &mut self.players {
+        for p in self
+            .regions
+            .iter_mut()
+            .flat_map(|(_, r)| r.players.iter_mut())
+            .filter(|p| !p.removed)
+        {
             if let Some(f) = frames.get(p.version) {
                 p.conn.send_frame(f);
             }
@@ -414,287 +583,46 @@ impl Game {
     fn publish_status(&mut self) {
         self.status_dirty = false;
         let sample = self
-            .players
-            .iter()
+            .players()
             .take(12)
             .map(|p| (p.profile.name.clone(), p.profile.uuid))
             .collect();
         self.net.status.store(Arc::new(StatusInfo {
-            online: self.players.len() as u32,
+            online: self.index.len() as u32,
             sample,
         }));
     }
 
     fn broadcast_latency(&mut self) {
-        if self.players.is_empty() {
+        if self.index.is_empty() {
             return;
         }
-        let entries = self.players.iter().map(info_entry).collect();
+        let entries = self.players().map(info_entry).collect();
         self.broadcast(&PlayerInfoUpdate {
             actions: player_info::UPDATE_LATENCY,
             entries,
         });
     }
 
-    fn kick_overloaded(&mut self) {
-        while let Some(i) = self.players.iter().position(|p| p.conn.overloaded()) {
-            tracing::warn!(
-                "{} is not reading fast enough ({} bytes queued)",
-                self.players[i].name(),
-                self.players[i].conn.queued()
-            );
-            self.kick(i, Text::translatable("disconnect.timeout", Vec::new()));
-        }
+    pub fn teleport(&mut self, id: PlayerId, pos: [f64; 3], yaw: f32, pitch: f32) {
+        let ctx = Shared {
+            config: &self.config,
+            world: &self.world,
+            tick: self.tick,
+            encoder: self.encoder,
+            has_ops: !self.ops.is_empty(),
+        };
+        let region = self
+            .regions
+            .get_mut(self.index[&id])
+            .expect("indexed region exists");
+        let i = region.player_index(id).expect("indexed player exists");
+        region.teleport(&ctx, i, pos, yaw, pitch);
+        self.resolve_regions();
     }
 
-    fn resend_teleports(&mut self) {
-        for i in 0..self.players.len() {
-            let p = &self.players[i];
-            let due = p
-                .awaiting_teleport
-                .is_some_and(|(_, sent)| self.tick - sent >= TELEPORT_RESEND_TICKS);
-            if due {
-                let (pos, yaw, pitch) = (p.pos, p.yaw, p.pitch);
-                self.teleport(i, pos, yaw, pitch);
-            }
-        }
-    }
-
-    /// Moves a player (server-side teleport) and waits for the client to confirm it.
-    pub fn teleport(&mut self, i: usize, pos: [f64; 3], yaw: f32, pitch: f32) {
-        let tick = self.tick;
-        let p = &mut self.players[i];
-        p.next_teleport_id = p.next_teleport_id.wrapping_add(1);
-        let id = p.next_teleport_id;
-        p.awaiting_teleport = Some((id, tick));
-        p.pos = pos;
-        p.yaw = yaw;
-        p.pitch = pitch;
-        p.conn.send(&SyncPlayerPosition {
-            teleport_id: id,
-            pos,
-            velocity: [0.0; 3],
-            yaw,
-            pitch,
-            relative: 0,
-        });
-        self.update_view(i);
-        self.visibility_dirty = true;
-    }
-
-    /// Re-centres a player's chunk view after a move or a view distance change.
-    pub fn update_view(&mut self, i: usize) {
-        let tick = self.tick;
-        let radius = self.players[i].view_radius(self.config.view_distance);
-        let p = &mut self.players[i];
-        let center = p.chunk();
-        if center == p.view.center && radius == p.view.radius {
-            return;
-        }
-        if center != p.view.center {
-            p.conn.send(&SetCenterChunk {
-                x: center.x,
-                z: center.z,
-            });
-        }
-        let change = p.view.update(center, radius);
-        for pos in change.forget {
-            p.conn.send(&ForgetChunk { x: pos.x, z: pos.z });
-            self.world.remove_viewer(pos, tick);
-        }
-        self.visibility_dirty = true;
-    }
-
-    fn send_chunks(&mut self) {
-        let tick = self.tick;
-        let legacy_limit = self.config.legacy_chunk_sends_per_tick as usize;
-        for p in &mut self.players {
-            if !p.view.has_pending() {
-                continue;
-            }
-            let batching = p.version.has_configuration_state();
-            let positions = if batching {
-                p.view.next_batch()
-            } else if p.conn.queued() < LEGACY_QUEUE_LIMIT {
-                p.view.next_legacy(legacy_limit)
-            } else {
-                Vec::new()
-            };
-            if positions.is_empty() {
-                continue;
-            }
-            if batching {
-                p.conn.send(&ChunkBatchStart);
-            }
-            for &pos in &positions {
-                let frames = self.world.chunk_frames(pos, tick);
-                self.world.add_viewer(pos, tick);
-                p.conn.send_chunk(&frames);
-            }
-            if batching {
-                p.conn.send(&ChunkBatchFinished {
-                    size: positions.len() as i32,
-                });
-            }
-            self.visibility_dirty = true;
-        }
-    }
-
-    fn handle_packet(&mut self, i: usize, packet: PlayPacket) {
-        match packet {
-            PlayPacket::ConfirmTeleport { id } => {
-                let p = &mut self.players[i];
-                if p.awaiting_teleport.is_some_and(|(want, _)| want == id) {
-                    p.awaiting_teleport = None;
-                }
-            }
-            PlayPacket::Move(m) => self.handle_move(i, m),
-            PlayPacket::Chat { message } => self.chat(i, &message),
-            PlayPacket::Command { command } => commands::run(self, commands::Source::Player(i), &command),
-            PlayPacket::ClientInformation(info) => {
-                let p = &mut self.players[i];
-                if p.info.skin_parts != info.skin_parts {
-                    p.metadata_dirty = true;
-                }
-                let view_changed = p.info.view_distance != info.view_distance;
-                p.info = info;
-                if view_changed {
-                    self.update_view(i);
-                }
-            }
-            PlayPacket::CustomPayload(payload) => {
-                if payload.channel == "minecraft:brand" {
-                    let brand = morecore_protocol::Reader::new(&payload.data)
-                        .string(64)
-                        .ok()
-                        .map(|s| s.into_owned());
-                    self.players[i].brand = brand;
-                }
-            }
-            PlayPacket::ChunkBatchReceived { chunks_per_tick } => {
-                self.players[i].view.batch_received(chunks_per_tick);
-            }
-            PlayPacket::Swing { offhand } => {
-                let p = &mut self.players[i];
-                if p.swings.len() < 4 {
-                    p.swings.push(offhand);
-                }
-            }
-            PlayPacket::PlayerCommand { action, .. } => {
-                let p = &mut self.players[i];
-                let (sneak, sprint) = (p.sneaking, p.sprinting);
-                match action {
-                    PlayerCommandAction::StartSneaking => p.sneaking = true,
-                    PlayerCommandAction::StopSneaking => p.sneaking = false,
-                    PlayerCommandAction::StartSprinting => p.sprinting = true,
-                    PlayerCommandAction::StopSprinting => p.sprinting = false,
-                    _ => {}
-                }
-                if (sneak, sprint) != (p.sneaking, p.sprinting) {
-                    p.metadata_dirty = true;
-                }
-            }
-            PlayPacket::PlayerInput { flags } => {
-                let p = &mut self.players[i];
-                let sneaking = flags & input::SHIFT != 0;
-                if sneaking != p.sneaking {
-                    p.sneaking = sneaking;
-                    p.metadata_dirty = true;
-                }
-            }
-            PlayPacket::SetHeldItem { slot } => self.handle_set_held_item(i, slot),
-            PlayPacket::PlayerAction {
-                action,
-                pos,
-                face: _,
-                sequence,
-            } => self.handle_player_action(i, action, pos, sequence),
-            PlayPacket::UseItemOn {
-                hand,
-                pos,
-                face,
-                cursor,
-                inside_block: _,
-                sequence,
-            } => self.handle_use_item_on(i, hand, pos, face, cursor, sequence),
-            PlayPacket::UseItem { hand: _, sequence } => {
-                // Using items in the air (food, bows…) comes with M3; the prediction is settled.
-                self.ack_block_changes(i, sequence);
-            }
-            PlayPacket::SetCreativeSlot { slot, item } => self.handle_set_creative_slot(i, slot, item),
-            PlayPacket::PickItemFromBlock { pos, include_data: _ } => self.handle_pick_block(i, pos),
-            PlayPacket::PickInventorySlot { slot } => self.handle_pick_slot(i, slot),
-            PlayPacket::KeepAlive(_)
-            | PlayPacket::Pong(_)
-            | PlayPacket::PlayerLoaded
-            | PlayPacket::ClientTickEnd
-            | PlayPacket::Other(_) => {}
-        }
-    }
-
-    fn handle_move(&mut self, i: usize, m: MovePlayer) {
-        let p = &mut self.players[i];
-        if p.awaiting_teleport.is_some() {
-            return;
-        }
-        if let Some((yaw, pitch)) = m.rotation {
-            if !yaw.is_finite() || !pitch.is_finite() {
-                self.kick(
-                    i,
-                    Text::translatable("multiplayer.disconnect.invalid_player_movement", Vec::new()),
-                );
-                return;
-            }
-            p.yaw = yaw.rem_euclid(360.0);
-            p.pitch = pitch.clamp(-90.0, 90.0);
-        }
-        p.on_ground = m.on_ground;
-        let Some(new) = m.pos else { return };
-        let valid = new.iter().all(|c| c.is_finite())
-            && new[0].abs() < 3.0e7
-            && new[2].abs() < 3.0e7
-            && new[1].abs() < 2.0e7;
-        if !valid {
-            self.kick(
-                i,
-                Text::translatable("multiplayer.disconnect.invalid_player_movement", Vec::new()),
-            );
-            return;
-        }
-        let d2: f64 = (0..3).map(|k| (new[k] - p.pos[k]).powi(2)).sum();
-        // Vanilla's "moved too quickly" threshold: 10 blocks per packet.
-        if d2 > 100.0 {
-            tracing::warn!("{} moved too quickly! {:.1} blocks", p.name(), d2.sqrt());
-            let (pos, yaw, pitch) = (p.pos, p.yaw, p.pitch);
-            self.teleport(i, pos, yaw, pitch);
-            return;
-        }
-        let old_chunk = p.chunk();
-        p.pos = new;
-        if p.chunk() != old_chunk {
-            self.update_view(i);
-        }
-    }
-
-    fn chat(&mut self, i: usize, message: &str) {
-        if message.chars().any(|c| c == '§' || c < ' ' || c == '\u{7f}') {
-            self.kick(
-                i,
-                Text::translatable("multiplayer.disconnect.illegal_characters", Vec::new()),
-            );
-            return;
-        }
-        let message = message.trim();
-        if message.is_empty() {
-            return;
-        }
-        let name = self.players[i].display_name();
-        let text = Text::translatable("chat.type.text", vec![name, Text::literal(message)]);
-        self.broadcast_message(text);
-    }
-
-    pub fn send_message(&mut self, i: usize, text: Text) {
-        self.players[i].conn.send(&SystemChat {
+    pub fn send_message(&mut self, id: PlayerId, text: Text) {
+        self.player_mut(id).conn.send(&SystemChat {
             content: text,
             overlay: false,
         });
@@ -704,8 +632,7 @@ impl Game {
     fn stop(&mut self) {
         tracing::info!("Stopping the server");
         let reason = Text::translatable("multiplayer.disconnect.server_shutdown", Vec::new());
-        while let Some(p) = self.players.first() {
-            let id = p.id;
+        while let Some(&id) = self.index.keys().next() {
             self.remove_player(id, "server stopped", Some(reason.clone()));
         }
         let _ = self.shutdown.send(true);

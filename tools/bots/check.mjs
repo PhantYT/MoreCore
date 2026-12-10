@@ -325,6 +325,38 @@ async function checkCommands (bots) {
   }
 }
 
+async function checkRegions (bots) {
+  const local = bots[0]
+  const traveler = bots.find((b) => b.version !== local.version) ?? bots[1]
+  const distance = 1024.5
+  const y = local.entity.position.y
+  traveler.chat(`/tp ${distance} ${y} 0.5`)
+  const traveled = await waitFor(() => Math.abs(traveler.entity.position.x - distance) < 1 &&
+    traveler.blockAt(new Vec3(1024, Math.floor(y) - 1, 0))?.name === 'grass_block', 7000)
+  report(traveled, 'distant teleport streams chunks from the new region', fmt(traveler.entity.position))
+  if (!traveled) return
+
+  const expectedRegions = env.MC_THREAD_MODE === 'single' ? 1 : 2
+  const statsAt = local.messages.length
+  local.chat('/tps')
+  const stats = await waitFor(() => local.messages.slice(statsAt).some((m) =>
+    m.includes(`regions: ${expectedRegions}, tick workers: ${expectedRegions}`)), 4000)
+  report(stats, 'distant player is routed to the configured regional tick', local.messages.slice(statsAt).join(' | '))
+  const outOfView = await waitFor(() => !local.players[traveler.username]?.entity &&
+    !traveler.players[local.username]?.entity, 4000)
+  report(outOfView && Boolean(local.players[traveler.username]), 'distant regions drop visible entities but keep the global tab list')
+  const message = 'hello across regions'
+  traveler.chat(message)
+  report(await waitFor(() => local.messages.some((m) => m.includes(message)), 3000),
+    'chat reaches other regions')
+
+  // Commands and player IDs remain global; returning should restore tracking without reconnect.
+  traveler.chat(`/tp ${local.username}`)
+  const rejoined = await waitFor(() => traveler.entity.position.distanceTo(local.entity.position) < 2 &&
+    local.players[traveler.username]?.entity && traveler.players[local.username]?.entity, 7000)
+  report(rejoined, 'cross-region /tp rejoins player tracking', fmt(traveler.entity.position))
+}
+
 async function checkLeave (bots) {
   const leaver = bots.at(-1)
   const rest = bots.slice(0, -1)
@@ -362,6 +394,7 @@ async function main () {
   await checkBuilding(bots)
   await checkChat(bots)
   await checkCommands(bots)
+  if (bots.length > 1 && env.MC_REGION_TEST === '1') await checkRegions(bots)
 
   if (STAY_SECONDS > 0) {
     await sleep(STAY_SECONDS * 1000)

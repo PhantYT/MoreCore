@@ -27,6 +27,12 @@ velocity-secret = ""
 velocity-secret-file = "forwarding.secret"
 bungeeguard-tokens = []
 
+[threading]
+# regions | single (the latter keeps all players and chunks together).
+mode = "regions"
+# 0 = choose a pool size based on available CPUs.
+tick-threads = 0
+
 [chunks]
 # Chunks sent per tick to a 1.16.5 client (1.21.x clients pace the server themselves).
 legacy-sends-per-tick = 16
@@ -44,6 +50,7 @@ flat-biome = "minecraft:plains"
 #[serde(default, rename_all = "kebab-case")]
 pub struct CoreFile {
     pub network: NetworkSection,
+    pub threading: ThreadingSection,
     pub proxy: ProxySection,
     pub chunks: ChunksSection,
     pub world: WorldSection,
@@ -117,6 +124,22 @@ impl Default for WorldSection {
             flat_base_y: 0,
             flat_layers: "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block".into(),
             flat_biome: "minecraft:plains".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct ThreadingSection {
+    pub mode: String,
+    pub tick_threads: usize,
+}
+
+impl Default for ThreadingSection {
+    fn default() -> Self {
+        Self {
+            mode: "regions".into(),
+            tick_threads: 0,
         }
     }
 }

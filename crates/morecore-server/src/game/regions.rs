@@ -1,0 +1,709 @@
+//! Regions (TZ §6.2, ADR-004): the world is cut into sections of 8×8 chunks. A section that
+//! something needs (a player's view, a loaded chunk) belongs to exactly one region, and regions that
+//! come within the merge radius of each other become one. A region's tick has `&mut` access to all
+//! of its contents, so regions tick in parallel without locks (TZ §6.7).
+//!
+//! Regions change only between ticks, in [`Regionizer::resolve`]: sections a region started to need
+//! are assigned to it, merging regions that come too close; and once enough of a region's sections
+//! are no longer needed, they are dropped and the region is split into its connected parts. Moving
+//! contents between regions is a move of ownership, never a copy.
+
+use std::collections::hash_map::Entry;
+
+use morecore_types::ChunkPos;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+/// log2 of a section's width in chunks (8 chunks, 128 blocks).
+pub const SECTION_SHIFT: i32 = 3;
+/// Sections at most this many sections apart (Chebyshev distance) belong to one region.
+pub const MERGE_RADIUS: i32 = 1;
+/// Dead sections are dropped (and the region checked for a split) at least this often.
+const CHECK_INTERVAL_TICKS: u64 = 100;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SectionPos {
+    pub x: i32,
+    pub z: i32,
+}
+
+impl SectionPos {
+    pub const fn new(x: i32, z: i32) -> Self {
+        Self { x, z }
+    }
+
+    /// The section a chunk lies in.
+    pub fn of(chunk: ChunkPos) -> Self {
+        Self::new(chunk.x >> SECTION_SHIFT, chunk.z >> SECTION_SHIFT)
+    }
+
+    fn near(self, radius: i32) -> impl Iterator<Item = SectionPos> {
+        (-radius..=radius)
+            .flat_map(move |dx| (-radius..=radius).map(move |dz| SectionPos::new(self.x + dx, self.z + dz)))
+    }
+}
+
+/// The sections that cover a square of chunks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SectionRect {
+    min: SectionPos,
+    max: SectionPos,
+}
+
+impl SectionRect {
+    /// Sections covering the chunks within `radius` (Chebyshev) of `center`.
+    pub fn around(center: ChunkPos, radius: i32) -> Self {
+        let r = radius.max(0);
+        Self {
+            min: SectionPos::of(ChunkPos::new(center.x - r, center.z - r)),
+            max: SectionPos::of(ChunkPos::new(center.x + r, center.z + r)),
+        }
+    }
+
+    pub fn contains(&self, s: SectionPos) -> bool {
+        (self.min.x..=self.max.x).contains(&s.x) && (self.min.z..=self.max.z).contains(&s.z)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = SectionPos> {
+        let (min, max) = (self.min, self.max);
+        (min.x..=max.x).flat_map(move |x| (min.z..=max.z).map(move |z| SectionPos::new(x, z)))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Section {
+    /// Things in the region that need the section (player views, loaded chunks).
+    refs: u32,
+    /// Assigned to the region; only owned sections may be used.
+    owned: bool,
+}
+
+/// A region's sections: how many things need each, and which ones the region owns.
+#[derive(Debug, Default)]
+pub struct Sections {
+    map: FxHashMap<SectionPos, Section>,
+    /// Sections that became needed while not owned; assigned at the next resolve.
+    wanted: Vec<SectionPos>,
+    /// Owned sections nothing needs any more.
+    dead: usize,
+    /// Tick of the last removal of dead sections.
+    checked: u64,
+    check_connectivity: bool,
+}
+
+impl Sections {
+    /// Something in the region needs `s`.
+    pub fn add_ref(&mut self, s: SectionPos) {
+        match self.map.entry(s) {
+            Entry::Occupied(e) => {
+                let sec = e.into_mut();
+                if sec.owned && sec.refs == 0 {
+                    self.dead -= 1;
+                }
+                sec.refs += 1;
+            }
+            Entry::Vacant(e) => {
+                e.insert(Section {
+                    refs: 1,
+                    owned: false,
+                });
+                self.wanted.push(s);
+            }
+        }
+    }
+
+    /// Something in the region no longer needs `s`.
+    pub fn remove_ref(&mut self, s: SectionPos) {
+        let Some(sec) = self.map.get_mut(&s) else {
+            debug_assert!(false, "section {s:?} released more often than needed");
+            return;
+        };
+        if sec.refs == 0 {
+            debug_assert!(false, "section {s:?} released more often than needed");
+            return;
+        }
+        sec.refs -= 1;
+        if sec.refs == 0 {
+            if sec.owned {
+                self.dead += 1;
+            } else {
+                // Never assigned: forget it (its `wanted` entry is skipped).
+                self.map.remove(&s);
+            }
+        }
+    }
+
+    /// Whether the region may use the section (it owns it).
+    pub fn owns(&self, s: SectionPos) -> bool {
+        self.map.get(&s).is_some_and(|sec| sec.owned)
+    }
+
+    fn recount_dead(&mut self) {
+        self.dead = self.map.values().filter(|sec| sec.owned && sec.refs == 0).count();
+    }
+}
+
+pub type RegionId = u32;
+
+/// What the regionizer needs from a region's contents.
+pub trait RegionData: Default {
+    fn sections(&self) -> &Sections;
+    fn sections_mut(&mut self) -> &mut Sections;
+    /// Takes everything `other` holds (its sections are already moved to `self`).
+    fn absorb(&mut self, other: Self);
+    /// Moves what lies in the sections of `part` out into a new region (the sections themselves
+    /// are moved by the caller).
+    fn split_off(&mut self, part: &FxHashSet<SectionPos>) -> Self;
+}
+
+/// The regions of one world.
+pub struct Regionizer<T> {
+    slots: Vec<Option<T>>,
+    free: Vec<RegionId>,
+    owner: FxHashMap<SectionPos, RegionId>,
+    /// One region for everything (`threading.mode = single`).
+    single: bool,
+}
+
+impl<T: RegionData> Regionizer<T> {
+    pub fn new(single: bool) -> Self {
+        Self {
+            slots: Vec::new(),
+            free: Vec::new(),
+            owner: FxHashMap::default(),
+            single,
+        }
+    }
+
+    pub fn get(&self, id: RegionId) -> Option<&T> {
+        self.slots.get(id as usize)?.as_ref()
+    }
+
+    pub fn get_mut(&mut self, id: RegionId) -> Option<&mut T> {
+        self.slots.get_mut(id as usize)?.as_mut()
+    }
+
+    /// The region that owns `s`.
+    pub fn owner_of(&self, s: SectionPos) -> Option<RegionId> {
+        self.owner.get(&s).copied()
+    }
+
+    pub fn len(&self) -> usize {
+        self.slots.iter().filter(|s| s.is_some()).count()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (RegionId, &T)> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| Some((i as RegionId, s.as_ref()?)))
+    }
+
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (RegionId, &mut T)> {
+        self.slots
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(i, s)| Some((i as RegionId, s.as_mut()?)))
+    }
+
+    /// Region storage for parallel iteration (empty slots are `None`).
+    pub fn slots_mut(&mut self) -> &mut [Option<T>] {
+        &mut self.slots
+    }
+
+    /// A region for something new that is not near any region yet (in single mode, the region).
+    pub fn create(&mut self) -> RegionId {
+        if self.single {
+            if let Some((id, _)) = self.iter().next() {
+                return id;
+            }
+        }
+        self.insert(T::default())
+    }
+
+    fn insert(&mut self, data: T) -> RegionId {
+        match self.free.pop() {
+            Some(id) => {
+                self.slots[id as usize] = Some(data);
+                id
+            }
+            None => {
+                self.slots.push(Some(data));
+                (self.slots.len() - 1) as RegionId
+            }
+        }
+    }
+
+    fn slot_mut(&mut self, id: RegionId) -> &mut T {
+        self.slots[id as usize]
+            .as_mut()
+            .expect("region ids handed out by the regionizer stay valid until it frees them")
+    }
+
+    /// Applies the section changes regions made since the last call: assigns needed sections
+    /// (merging regions that come within the merge radius) and drops sections nothing needs
+    /// (splitting regions that fall apart). Returns the regions whose contents changed.
+    pub fn resolve(&mut self, tick: u64) -> Vec<RegionId> {
+        let mut changed = Vec::new();
+        let mut work = Vec::new();
+        for (id, region) in self.iter_mut() {
+            work.extend(region.sections_mut().wanted.drain(..).map(|s| (id, s)));
+        }
+        // Regions absorbed during this call, to their surviving region.
+        let mut absorbed: FxHashMap<RegionId, RegionId> = FxHashMap::default();
+        for (id, s) in work {
+            let mut id = id;
+            while let Some(&to) = absorbed.get(&id) {
+                id = to;
+            }
+            match self.slot_mut(id).sections().map.get(&s) {
+                Some(sec) if !sec.owned => {}
+                // Released again, or owned already (a duplicate entry).
+                _ => continue,
+            }
+            if !self.single {
+                let mut near: Vec<RegionId> = Vec::new();
+                let mut has_neighbor = false;
+                for n in s.near(MERGE_RADIUS) {
+                    if let Some(&o) = self.owner.get(&n) {
+                        has_neighbor = true;
+                        if o != id && !near.contains(&o) {
+                            near.push(o);
+                        }
+                    }
+                }
+                // A long teleport can append a disconnected component even when every
+                // old section still has a loaded chunk and no reference went to zero.
+                if !has_neighbor {
+                    self.slot_mut(id).sections_mut().check_connectivity = true;
+                }
+                for o in near {
+                    let (keep, gone) = self.merge(id, o);
+                    absorbed.insert(gone, keep);
+                    id = keep;
+                    changed.push(keep);
+                }
+            }
+            let sec = self
+                .slot_mut(id)
+                .sections_mut()
+                .map
+                .get_mut(&s)
+                .expect("a merge keeps every section of both regions");
+            if !sec.owned {
+                sec.owned = true;
+                self.owner.insert(s, id);
+            }
+        }
+        self.free.extend(absorbed.keys().copied());
+
+        for id in 0..self.slots.len() as RegionId {
+            let Some(region) = self.get(id) else { continue };
+            let sections = region.sections();
+            let due = sections.check_connectivity
+                || (sections.dead > 0
+                    && (sections.dead * 4 >= sections.map.len()
+                        || tick.saturating_sub(sections.checked) >= CHECK_INTERVAL_TICKS));
+            if due {
+                self.drop_dead_sections(id, tick, &mut changed);
+            }
+        }
+
+        changed.sort_unstable();
+        changed.dedup();
+        changed.retain(|&id| self.get(id).is_some());
+        changed
+    }
+
+    /// Moves everything of the smaller region into the larger one; returns (kept, absorbed).
+    fn merge(&mut self, a: RegionId, b: RegionId) -> (RegionId, RegionId) {
+        let len = |r: &Self, id: RegionId| r.get(id).map_or(0, |d| d.sections().map.len());
+        let (keep, gone) = if len(self, a) >= len(self, b) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let mut other = self.slots[gone as usize].take().expect("merged regions exist");
+        let theirs = std::mem::take(other.sections_mut());
+        let owner = &mut self.owner;
+        let mine = self.slots[keep as usize].as_mut().expect("merged regions exist");
+        let sections = mine.sections_mut();
+        for (s, sec) in theirs.map {
+            if sec.owned {
+                owner.insert(s, keep);
+            }
+            match sections.map.entry(s) {
+                Entry::Occupied(e) => {
+                    let mine = e.into_mut();
+                    mine.refs += sec.refs;
+                    mine.owned |= sec.owned;
+                }
+                Entry::Vacant(e) => {
+                    e.insert(sec);
+                }
+            }
+        }
+        sections.wanted.extend(theirs.wanted);
+        sections.checked = sections.checked.min(theirs.checked);
+        sections.check_connectivity |= theirs.check_connectivity;
+        sections.recount_dead();
+        mine.absorb(other);
+        (keep, gone)
+    }
+
+    /// Drops the region's dead sections; the region goes away if nothing is left, or is split if
+    /// it fell apart.
+    fn drop_dead_sections(&mut self, id: RegionId, tick: u64, changed: &mut Vec<RegionId>) {
+        let owner = &mut self.owner;
+        let region = self.slots[id as usize].as_mut().expect("checked region exists");
+        let sections = region.sections_mut();
+        sections.checked = tick;
+        sections.check_connectivity = false;
+        sections.map.retain(|s, sec| {
+            let dead = sec.owned && sec.refs == 0;
+            if dead {
+                owner.remove(s);
+            }
+            !dead
+        });
+        sections.dead = 0;
+        if sections.map.is_empty() {
+            // Nothing needs the region: whatever it holds needs no section (nothing, by design).
+            self.slots[id as usize] = None;
+            self.free.push(id);
+            return;
+        }
+        if self.single {
+            return;
+        }
+        let mut parts = connected_parts(sections.map.keys().copied());
+        if parts.len() < 2 {
+            return;
+        }
+        parts.sort_unstable_by_key(|p| std::cmp::Reverse(p.len()));
+        for part in parts.into_iter().skip(1) {
+            let set: FxHashSet<SectionPos> = part.into_iter().collect();
+            let region = self.slots[id as usize].as_mut().expect("checked region exists");
+            let sections = region.sections_mut();
+            let mut moved = Sections {
+                checked: tick,
+                ..Sections::default()
+            };
+            for s in &set {
+                let sec = sections
+                    .map
+                    .remove(s)
+                    .expect("parts come from the region's sections");
+                moved.map.insert(*s, sec);
+            }
+            let mut data = region.split_off(&set);
+            *data.sections_mut() = moved;
+            let new_id = self.insert(data);
+            for s in &set {
+                if self.owner.contains_key(s) {
+                    self.owner.insert(*s, new_id);
+                }
+            }
+            changed.push(new_id);
+        }
+        changed.push(id);
+    }
+
+    /// Checks the bookkeeping (tests and debug builds).
+    #[cfg(test)]
+    pub fn check(&self) {
+        let mut seen = 0;
+        for (id, region) in self.iter() {
+            let sections = region.sections();
+            for (s, sec) in &sections.map {
+                if sec.owned {
+                    seen += 1;
+                    assert_eq!(self.owner.get(s), Some(&id), "owner of {s:?}");
+                } else {
+                    assert!(sec.refs > 0, "pending {s:?} without references");
+                }
+            }
+            assert_eq!(
+                sections.dead,
+                sections.map.values().filter(|s| s.owned && s.refs == 0).count()
+            );
+        }
+        assert_eq!(seen, self.owner.len(), "owned sections");
+        // Different regions never come within the merge radius of each other.
+        if !self.single {
+            for (s, id) in &self.owner {
+                for n in s.near(MERGE_RADIUS) {
+                    if let Some(o) = self.owner.get(&n) {
+                        assert_eq!(o, id, "{s:?} and {n:?} are near but in different regions");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Groups sections into parts where each section is within the merge radius of another one of its
+/// part.
+fn connected_parts(sections: impl Iterator<Item = SectionPos>) -> Vec<Vec<SectionPos>> {
+    let mut left: FxHashSet<SectionPos> = sections.collect();
+    let mut parts = Vec::new();
+    while let Some(&start) = left.iter().next() {
+        left.remove(&start);
+        let mut part = vec![start];
+        let mut next = 0;
+        while next < part.len() {
+            let s = part[next];
+            next += 1;
+            for n in s.near(MERGE_RADIUS) {
+                if left.remove(&n) {
+                    part.push(n);
+                }
+            }
+        }
+        parts.push(part);
+    }
+    parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Test contents: labelled things at sections, each holding a reference to its section.
+    #[derive(Default)]
+    struct Things {
+        sections: Sections,
+        items: Vec<(u32, SectionPos)>,
+    }
+
+    impl RegionData for Things {
+        fn sections(&self) -> &Sections {
+            &self.sections
+        }
+
+        fn sections_mut(&mut self) -> &mut Sections {
+            &mut self.sections
+        }
+
+        fn absorb(&mut self, other: Self) {
+            self.items.extend(other.items);
+        }
+
+        fn split_off(&mut self, part: &FxHashSet<SectionPos>) -> Self {
+            let (moved, kept) = self.items.drain(..).partition(|(_, s)| part.contains(s));
+            self.items = kept;
+            Things {
+                sections: Sections::default(),
+                items: moved,
+            }
+        }
+    }
+
+    fn s(x: i32, z: i32) -> SectionPos {
+        SectionPos::new(x, z)
+    }
+
+    /// Adds a thing to the region owning its section, or a new region.
+    fn add(r: &mut Regionizer<Things>, label: u32, at: SectionPos) -> RegionId {
+        let id = r.owner_of(at).unwrap_or_else(|| r.create());
+        let region = r.get_mut(id).unwrap();
+        region.sections.add_ref(at);
+        region.items.push((label, at));
+        id
+    }
+
+    fn remove(r: &mut Regionizer<Things>, label: u32) {
+        for (_, region) in r.iter_mut() {
+            if let Some(i) = region.items.iter().position(|(l, _)| *l == label) {
+                let (_, at) = region.items.swap_remove(i);
+                region.sections.remove_ref(at);
+                return;
+            }
+        }
+        panic!("no thing {label}");
+    }
+
+    fn region_of(r: &Regionizer<Things>, label: u32) -> RegionId {
+        r.iter()
+            .find(|(_, d)| d.items.iter().any(|(l, _)| *l == label))
+            .map(|(id, _)| id)
+            .unwrap()
+    }
+
+    #[test]
+    fn sections_of_chunks() {
+        assert_eq!(SectionPos::of(ChunkPos::new(0, 7)), s(0, 0));
+        assert_eq!(SectionPos::of(ChunkPos::new(8, -1)), s(1, -1));
+        assert_eq!(SectionPos::of(ChunkPos::new(-8, -9)), s(-1, -2));
+        let rect = SectionRect::around(ChunkPos::new(0, 0), 10);
+        assert_eq!(rect.iter().count(), 16);
+        assert!(rect.contains(s(-2, 1)) && !rect.contains(s(2, 0)));
+        assert_eq!(SectionRect::around(ChunkPos::new(3, 3), 2).iter().count(), 1);
+    }
+
+    #[test]
+    fn far_things_get_their_own_regions_and_near_ones_merge() {
+        let mut r = Regionizer::<Things>::new(false);
+        add(&mut r, 1, s(0, 0));
+        add(&mut r, 2, s(10, 0));
+        r.resolve(1);
+        r.check();
+        assert_eq!(r.len(), 2);
+        assert_ne!(region_of(&r, 1), region_of(&r, 2));
+        // Within the merge radius of the first: joins its region.
+        add(&mut r, 3, s(1, 1));
+        r.resolve(2);
+        r.check();
+        assert_eq!(region_of(&r, 1), region_of(&r, 3));
+        // A thing between them (radius 1 reaches both neighbours) merges everything.
+        add(&mut r, 4, s(2, 0));
+        add(&mut r, 5, s(4, 0));
+        add(&mut r, 6, s(6, 0));
+        add(&mut r, 7, s(8, 0));
+        add(&mut r, 8, s(3, 0));
+        add(&mut r, 9, s(5, 0));
+        add(&mut r, 10, s(7, 0));
+        add(&mut r, 11, s(9, 0));
+        let changed = r.resolve(3);
+        r.check();
+        assert_eq!(r.len(), 1);
+        assert!(!changed.is_empty());
+        let (_, all) = r.iter().next().unwrap();
+        assert_eq!(all.items.len(), 11);
+    }
+
+    #[test]
+    fn regions_split_when_the_bridge_goes() {
+        let mut r = Regionizer::<Things>::new(false);
+        for (label, x) in [(1, 0), (2, 1), (3, 2), (4, 3), (5, 4)] {
+            add(&mut r, label, s(x, 0));
+        }
+        r.resolve(1);
+        r.check();
+        assert_eq!(r.len(), 1);
+        // Removing the middle leaves sections 0..=1 and 3..=4, two apart: a split.
+        remove(&mut r, 3);
+        r.resolve(2);
+        assert_eq!(
+            r.len(),
+            1,
+            "one dead section out of five waits for the periodic check"
+        );
+        let changed = r.resolve(2 + CHECK_INTERVAL_TICKS);
+        r.check();
+        assert_eq!(r.len(), 2);
+        assert_eq!(changed.len(), 2);
+        assert_eq!(region_of(&r, 1), region_of(&r, 2));
+        assert_eq!(region_of(&r, 4), region_of(&r, 5));
+        assert_ne!(region_of(&r, 1), region_of(&r, 4));
+        // Empty regions go away.
+        remove(&mut r, 4);
+        remove(&mut r, 5);
+        r.resolve(3 + CHECK_INTERVAL_TICKS);
+        r.check();
+        assert_eq!(r.len(), 1);
+        assert_eq!(r.owner_of(s(3, 0)), None);
+    }
+
+    #[test]
+    fn splits_new_distant_claim_even_when_every_old_section_is_live() {
+        let mut r = Regionizer::<Things>::new(false);
+        let id = add(&mut r, 1, s(0, 0));
+        r.resolve(1);
+        let data = r.get_mut(id).unwrap();
+        data.sections.add_ref(s(10, -5));
+        data.items.push((2, s(10, -5)));
+        let changed = r.resolve(2);
+        assert_eq!(changed.len(), 2);
+        assert_ne!(region_of(&r, 1), region_of(&r, 2));
+        r.check();
+    }
+
+    #[test]
+    fn dead_sections_wait_for_the_threshold() {
+        let mut r = Regionizer::<Things>::new(false);
+        for label in 0..10 {
+            add(&mut r, label, s(label as i32, 0));
+        }
+        r.resolve(1);
+        // One dead section of ten: kept (still owned) until the periodic check.
+        remove(&mut r, 9);
+        r.resolve(2);
+        r.check();
+        assert!(r.owner_of(s(9, 0)).is_some());
+        // Needed again before it was dropped: no reassignment needed.
+        add(&mut r, 9, s(9, 0));
+        r.resolve(3);
+        r.check();
+        remove(&mut r, 9);
+        r.resolve(4);
+        assert!(r.owner_of(s(9, 0)).is_some());
+        r.resolve(4 + CHECK_INTERVAL_TICKS);
+        r.check();
+        assert_eq!(r.owner_of(s(9, 0)), None);
+    }
+
+    #[test]
+    fn needed_and_released_in_one_tick() {
+        let mut r = Regionizer::<Things>::new(false);
+        add(&mut r, 1, s(0, 0));
+        let id = r.owner_of(s(0, 0)).unwrap_or_else(|| region_of(&r, 1));
+        r.get_mut(id).unwrap().sections.add_ref(s(5, 5));
+        r.get_mut(id).unwrap().sections.remove_ref(s(5, 5));
+        r.resolve(1);
+        r.check();
+        assert_eq!(r.owner_of(s(5, 5)), None);
+        assert!(r.owner_of(s(0, 0)).is_some());
+    }
+
+    #[test]
+    fn single_mode_keeps_one_region() {
+        let mut r = Regionizer::<Things>::new(true);
+        add(&mut r, 1, s(0, 0));
+        add(&mut r, 2, s(100, 100));
+        r.resolve(1);
+        r.check();
+        assert_eq!(r.len(), 1);
+        remove(&mut r, 1);
+        r.resolve(1000);
+        r.check();
+        assert_eq!(r.len(), 1);
+        assert_eq!(region_of(&r, 2), r.owner_of(s(100, 100)).unwrap());
+    }
+
+    #[test]
+    fn random_changes_keep_the_bookkeeping_right() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let mut r = Regionizer::<Things>::new(false);
+        let mut alive: Vec<u32> = Vec::new();
+        let mut label = 0;
+        for tick in 1..3000 {
+            for _ in 0..next(4) {
+                if alive.len() > 5 && next(2) == 0 {
+                    let i = next(alive.len() as u64) as usize;
+                    remove(&mut r, alive.swap_remove(i));
+                } else {
+                    label += 1;
+                    let at = s(next(40) as i32 - 20, next(40) as i32 - 20);
+                    add(&mut r, label, at);
+                    alive.push(label);
+                }
+            }
+            r.resolve(tick);
+            r.check();
+            // Every thing is in the region that owns its section.
+            for (id, region) in r.iter() {
+                for (_, at) in &region.items {
+                    assert_eq!(r.owner_of(*at), Some(id));
+                }
+            }
+        }
+        let things: usize = r.iter().map(|(_, d)| d.items.len()).sum();
+        assert_eq!(things, alive.len());
+    }
+}

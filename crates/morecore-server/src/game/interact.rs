@@ -16,8 +16,8 @@ use super::block::{self, BlockGetter, PlaceContext};
 use super::broadcast::Frames;
 use super::inventory;
 use super::player::Player;
-use super::world::World;
-use super::{Game, PlayerId};
+use super::region::Region;
+use super::{PlayerId, Shared};
 
 /// Blocks a player may reach: the block interaction range (4.5, creative 5) plus the server's
 /// tolerance of one block, measured from the eyes to the nearest point of the block.
@@ -31,18 +31,6 @@ const BORDER: i32 = 29_999_984;
 const PLAYER_WIDTH: f64 = 0.6;
 const PLAYER_HEIGHT: f64 = 1.8;
 const SNEAKING_HEIGHT: f64 = 1.5;
-
-/// The world seen by block logic at the current tick.
-struct Blocks<'a> {
-    world: &'a mut World,
-    tick: u64,
-}
-
-impl BlockGetter for Blocks<'_> {
-    fn block(&mut self, pos: BlockPos) -> BlockState {
-        self.world.block(pos, self.tick)
-    }
-}
 
 /// Eye height of a swimming, crawling or gliding player.
 const LOW_EYE_HEIGHT: f64 = 0.4;
@@ -94,10 +82,10 @@ fn cannot_break_in_creative(item: Option<ItemStack>) -> bool {
     name.ends_with("_sword") || name.ends_with("_spear") || matches!(name, "trident" | "mace" | "debug_stick")
 }
 
-impl Game {
+impl Region {
     /// The y range a player builds in: the world's, cut to what 1.16.5 clients can show.
-    fn build_limits(&self, p: &Player) -> (i32, i32) {
-        let (min, max) = (self.world.min_y(), self.world.max_y());
+    fn build_limits(&self, ctx: &Shared<'_>, p: &Player) -> (i32, i32) {
+        let (min, max) = (ctx.world.min_y(), ctx.world.max_y());
         if p.version == ProtocolVersion::V1_16_5 {
             (min.max(0), max.min(255))
         } else {
@@ -106,15 +94,15 @@ impl Game {
     }
 
     /// Spawn protection and the world border (vanilla's `mayInteract`).
-    fn may_build_at(&self, i: usize, pos: BlockPos) -> bool {
-        if pos.x.abs() >= BORDER || pos.z.abs() >= BORDER {
+    fn may_build_at(&self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
+        if !self.may_use(pos.chunk()) || pos.x.abs() >= BORDER || pos.z.abs() >= BORDER {
             return false;
         }
-        let radius = self.config.spawn_protection;
-        if radius <= 0 || self.ops.is_empty() || self.players[i].op_level > 0 {
+        let radius = ctx.config.spawn_protection;
+        if radius <= 0 || !ctx.has_ops || self.players[i].op_level > 0 {
             return true;
         }
-        let spawn = self.world.spawn;
+        let spawn = ctx.world.spawn;
         (pos.x - spawn.x).abs().max((pos.z - spawn.z).abs()) > radius
     }
 
@@ -126,13 +114,14 @@ impl Game {
     }
 
     /// The player's view of a block is put back to the server's.
-    fn resend_block(&mut self, i: usize, pos: BlockPos) {
-        let state = self.world.block(pos, self.tick);
+    fn resend_block(&mut self, ctx: &Shared<'_>, i: usize, pos: BlockPos) {
+        let state = self.block(pos, ctx).unwrap_or(BlockState::AIR);
         self.players[i].conn.send(&BlockUpdate { pos, state: state.0 });
     }
 
     pub(super) fn handle_player_action(
         &mut self,
+        ctx: &Shared<'_>,
         i: usize,
         action: PlayerActionKind,
         pos: BlockPos,
@@ -142,7 +131,7 @@ impl Game {
             PlayerActionKind::StartDestroyBlock
             | PlayerActionKind::AbortDestroyBlock
             | PlayerActionKind::StopDestroyBlock => {
-                self.block_break_action(i, action, pos);
+                self.block_break_action(ctx, i, action, pos);
                 self.ack_block_changes(i, sequence);
             }
             PlayerActionKind::DropItem | PlayerActionKind::DropAllItems => {
@@ -163,30 +152,30 @@ impl Game {
         }
     }
 
-    fn block_break_action(&mut self, i: usize, action: PlayerActionKind, pos: BlockPos) {
+    fn block_break_action(&mut self, ctx: &Shared<'_>, i: usize, action: PlayerActionKind, pos: BlockPos) {
         let p = &self.players[i];
         let legacy = p.version == ProtocolVersion::V1_16_5;
-        let (min_y, max_y) = self.build_limits(p);
+        let (min_y, max_y) = self.build_limits(ctx, p);
         let creative = p.game_mode == GameMode::Creative;
         let ok = if !can_reach(p, pos) {
             false
         } else if pos.y > max_y || pos.y < min_y {
-            self.resend_block(i, pos);
+            self.resend_block(ctx, i, pos);
             false
         } else {
             match action {
                 PlayerActionKind::StartDestroyBlock => {
-                    if !self.may_build_at(i, pos) || !creative {
+                    if !self.may_build_at(ctx, i, pos) || !creative {
                         // Survival digging (mining speed, tools, drops) comes in M3.
-                        self.resend_block(i, pos);
+                        self.resend_block(ctx, i, pos);
                         false
                     } else {
-                        self.destroy_block(i, pos)
+                        self.destroy_block(ctx, i, pos)
                     }
                 }
                 PlayerActionKind::StopDestroyBlock => {
                     if !creative {
-                        self.resend_block(i, pos);
+                        self.resend_block(ctx, i, pos);
                     }
                     true
                 }
@@ -195,7 +184,7 @@ impl Game {
         };
         if legacy {
             // 1.16.5 confirms every digging action with the block's state.
-            let state = self.world.block(pos, self.tick);
+            let state = self.block(pos, ctx).unwrap_or(BlockState::AIR);
             self.players[i].conn.send(&LegacyDiggingAck {
                 pos,
                 state: state.0,
@@ -206,38 +195,39 @@ impl Game {
     }
 
     /// A creative player breaks a block (and the other half of doors, beds, tall plants).
-    fn destroy_block(&mut self, i: usize, pos: BlockPos) -> bool {
-        let tick = self.tick;
-        let state = self.world.block(pos, tick);
+    fn destroy_block(&mut self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
+        let state = self.block(pos, ctx).unwrap_or(BlockState::AIR);
         let p = &self.players[i];
         if cannot_break_in_creative(p.inventory.main_hand()) {
             return false;
         }
         if block::is_admin_block(state) && p.op_level < 2 {
-            self.resend_block(i, pos);
+            self.resend_block(ctx, i, pos);
             return false;
         }
         if state.is_air() {
             return true;
         }
         let mut changes = vec![(pos, block::remains_of(state))];
-        let mut blocks = Blocks {
-            world: &mut self.world,
-            tick,
-        };
+        let mut blocks = self.blocks(ctx);
         if let Some(other) = block::other_part(&mut blocks, pos, state) {
             changes.push((other, block::remains_of(blocks.block(other))));
         }
         let actor = self.players[i].id;
-        self.change_blocks(&changes, Some(actor));
+        self.change_blocks(ctx, &changes, Some(actor));
         true
     }
 
     /// Sets blocks and shows the changes to everyone who has the chunks; with `broken_by`, others
     /// also see the old blocks break.
-    fn change_blocks(&mut self, changes: &[(BlockPos, BlockState)], broken_by: Option<PlayerId>) {
+    fn change_blocks(
+        &mut self,
+        ctx: &Shared<'_>,
+        changes: &[(BlockPos, BlockState)],
+        broken_by: Option<PlayerId>,
+    ) {
         for &(pos, new) in changes {
-            let old = match self.world.set_block(pos, new, self.tick) {
+            let old = match self.set_block(pos, new, ctx) {
                 Some(old) if old != new => old,
                 _ => continue,
             };
@@ -249,8 +239,8 @@ impl Game {
             ];
             let update = BlockUpdate { pos, state: new.0 };
             let effect = BlockDestroyEffect { pos, state: old.0 };
-            let mut updates = Frames::new(&update, self.encoder);
-            let mut effects = Frames::new(&effect, self.encoder);
+            let mut updates = Frames::new(&update, ctx.encoder);
+            let mut effects = Frames::new(&effect, ctx.encoder);
             for p in &mut self.players {
                 if !p.view.sent.contains(&chunk) {
                     continue;
@@ -274,13 +264,13 @@ impl Game {
 
     pub(super) fn handle_use_item_on(
         &mut self,
+        ctx: &Shared<'_>,
         i: usize,
         hand: Hand,
-        pos: BlockPos,
-        face: Direction,
-        cursor: [f32; 3],
+        hit: (BlockPos, Direction, [f32; 3]),
         sequence: i32,
     ) {
+        let (pos, face, cursor) = hit;
         self.ack_block_changes(i, sequence);
         let p = &self.players[i];
         if !can_reach(p, pos) {
@@ -297,11 +287,11 @@ impl Game {
             );
             return;
         }
-        let (_, max_y) = self.build_limits(p);
+        let (_, max_y) = self.build_limits(ctx, p);
         if pos.y > max_y {
             self.build_too_high(i, max_y);
-        } else if p.awaiting_teleport.is_none() && self.may_build_at(i, pos) {
-            let placed = self.use_item_on_block(i, hand, pos, face, cursor);
+        } else if p.awaiting_teleport.is_none() && self.may_build_at(ctx, i, pos) {
+            let placed = self.use_item_on_block(ctx, i, hand, pos, face, cursor);
             let p = &self.players[i];
             let holds_block = p
                 .inventory
@@ -313,8 +303,8 @@ impl Game {
             }
         }
         // Whatever happened, the client gets both blocks as the server has them.
-        self.resend_block(i, pos);
-        self.resend_block(i, pos.relative(face));
+        self.resend_block(ctx, i, pos);
+        self.resend_block(ctx, i, pos.relative(face));
     }
 
     fn build_too_high(&mut self, i: usize, max_y: i32) {
@@ -335,14 +325,14 @@ impl Game {
     /// A click on a block with the item in `hand`; returns whether a block was placed.
     fn use_item_on_block(
         &mut self,
+        ctx: &Shared<'_>,
         i: usize,
         hand: Hand,
         pos: BlockPos,
         face: Direction,
         cursor: [f32; 3],
     ) -> bool {
-        let tick = self.tick;
-        let clicked = self.world.block(pos, tick);
+        let clicked = self.block(pos, ctx).unwrap_or(BlockState::AIR);
         let p = &self.players[i];
         if p.game_mode == GameMode::Spectator {
             return false;
@@ -362,8 +352,8 @@ impl Game {
         let Some(item_block) = block::item_block(stack.item) else {
             return false;
         };
-        let (min_y, max_y) = self.build_limits(p);
-        let ctx = PlaceContext {
+        let (min_y, max_y) = self.build_limits(ctx, p);
+        let placement_ctx = PlaceContext {
             clicked: pos,
             face,
             cursor,
@@ -375,13 +365,13 @@ impl Game {
         };
         let creative = p.game_mode == GameMode::Creative;
         let admin = creative && p.op_level >= 2;
-        let mut blocks = Blocks {
-            world: &mut self.world,
-            tick,
-        };
-        let Some(placement) = block::place(&mut blocks, item_block, &ctx) else {
+        let mut blocks = self.blocks(ctx);
+        let Some(placement) = block::place(&mut blocks, item_block, &placement_ctx) else {
             return false;
         };
+        if placement.parts.iter().any(|(pos, _)| !self.may_use(pos.chunk())) {
+            return false;
+        }
         let (main_pos, main_state) = placement.parts[0];
         if block::is_admin_block(main_state) && !admin {
             return false;
@@ -394,7 +384,7 @@ impl Game {
         if blocked {
             return false;
         }
-        self.change_blocks(&placement.parts, None);
+        self.change_blocks(ctx, &placement.parts, None);
         if !creative {
             self.players[i].inventory.consume(hand);
         }
@@ -438,12 +428,12 @@ impl Game {
     }
 
     /// Middle click on a block (1.21.4+; older clients pick in creative themselves).
-    pub(super) fn handle_pick_block(&mut self, i: usize, pos: BlockPos) {
+    pub(super) fn handle_pick_block(&mut self, ctx: &Shared<'_>, i: usize, pos: BlockPos) {
         let p = &self.players[i];
-        if !can_reach(p, pos) || !self.world.is_loaded(pos.chunk()) {
+        if !can_reach(p, pos) || !self.chunks.is_loaded(pos.chunk()) {
             return;
         }
-        let state = self.world.block(pos, self.tick);
+        let state = self.block(pos, ctx).unwrap_or(BlockState::AIR);
         let Some(item) = block::pick_item(state) else {
             return;
         };

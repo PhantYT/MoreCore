@@ -10,14 +10,14 @@ use morecore_protocol::packets::play::{
 use morecore_text::{NamedColor, Text};
 use morecore_types::GameMode;
 
-use super::{Game, info_entry, join};
+use super::{Game, PlayerId, info_entry, join};
 
 /// Who runs a command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Console,
-    /// Index into `Game::players`.
-    Player(usize),
+    /// Stable across region topology changes.
+    Player(PlayerId),
 }
 
 struct Command {
@@ -176,7 +176,7 @@ fn tr(key: &str, args: Vec<Text>) -> Text {
 fn source_name(g: &Game, src: Source) -> String {
     match src {
         Source::Console => "Server".into(),
-        Source::Player(i) => g.players[i].profile.name.clone(),
+        Source::Player(i) => g.player(i).profile.name.clone(),
     }
 }
 
@@ -188,10 +188,10 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
     }
     let level = match src {
         Source::Console => 4,
-        Source::Player(i) => g.players[i].op_level,
+        Source::Player(i) => g.player(i).op_level,
     };
     if let Source::Player(i) = src {
-        tracing::info!("{} issued server command: /{line}", g.players[i].profile.name);
+        tracing::info!("{} issued server command: /{line}", g.player(i).profile.name);
     }
     let mut parts = line.splitn(2, ' ');
     let label = parts.next().unwrap_or_default().to_ascii_lowercase();
@@ -216,7 +216,7 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
             reply(g, src, Text::literal(lines.join("\n")));
         }
         "list" => {
-            let names: Vec<String> = g.players.iter().map(|p| p.profile.name.clone()).collect();
+            let names: Vec<String> = g.players().map(|p| p.profile.name.clone()).collect();
             let text = tr(
                 "commands.list.players",
                 vec![
@@ -229,12 +229,14 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
         }
         "tps" => {
             let (avg, max) = g.stats.mspt();
+            let (chunks, bytes) = g.chunk_stats();
+            let (regions, workers, longest) = g.region_stats();
             let text = format!(
-                "TPS: {:.1}, MSPT: {avg:.2} ms average, {max:.2} ms max (last minute); players: {}, chunks: {} ({} KiB)",
+                "TPS: {:.1}, MSPT: {avg:.2} ms average, {max:.2} ms max (last minute); players: {}, chunks: {} ({} KiB); regions: {regions}, tick workers: {workers}, slowest region: {longest:.2} ms",
                 g.stats.tps(),
-                g.players.len(),
-                g.world.loaded_chunks(),
-                g.world.chunk_memory() / 1024
+                g.players().count(),
+                chunks,
+                bytes / 1024
             );
             reply(g, src, Text::literal(text).color(NamedColor::Gold));
         }
@@ -259,7 +261,7 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
             };
             let message = rest[args[0].len()..].trim();
             let from = Text::literal(source_name(g, src));
-            let to = Text::literal(g.players[t].profile.name.clone());
+            let to = Text::literal(g.player(t).profile.name.clone());
             let incoming = tr(
                 "commands.message.display.incoming",
                 vec![from, Text::literal(message)],
@@ -294,7 +296,7 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
             if src == Source::Player(t) {
                 reply(g, src, tr("commands.gamemode.success.self", vec![mode_text]));
             } else {
-                let name = Text::literal(g.players[t].profile.name.clone());
+                let name = Text::literal(g.player(t).profile.name.clone());
                 reply(
                     g,
                     src,
@@ -317,7 +319,7 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
             };
             match args[0] {
                 "set" => g.world.day_time = value,
-                "add" => g.world.day_time += value,
+                "add" => g.world.day_time = g.world.day_time.saturating_add(value),
                 _ => {
                     error(g, src, Text::literal(cmd.usage));
                     return;
@@ -347,9 +349,9 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
             } else {
                 Text::literal(reason_text)
             };
-            let name = Text::literal(g.players[t].profile.name.clone());
+            let name = Text::literal(g.player(t).profile.name.clone());
             let shown = reason.clone();
-            // Indices change when a player is removed: reply first if the target is the source.
+            // Reply first if the target is the source.
             reply(g, src, tr("commands.kick.success", vec![name, shown]));
             g.kick(t, reason);
         }
@@ -359,9 +361,9 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
                 return;
             };
             let level = (cmd.names[0] == "op").then_some(g.ops.default_level);
-            let (uuid, name) = (g.players[t].profile.uuid, g.players[t].profile.name.clone());
+            let (uuid, name) = (g.player(t).profile.uuid, g.player(t).profile.name.clone());
             g.ops.set(uuid, &name, level);
-            let p = &mut g.players[t];
+            let p = g.player_mut(t);
             p.op_level = level.unwrap_or(0);
             p.conn.send(&join::op_level_event(p.entity_id, p.op_level));
             p.conn.send(&tree_for(p.op_level));
@@ -380,8 +382,8 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
     }
 }
 
-fn set_game_mode(g: &mut Game, t: usize, mode: GameMode) {
-    let p = &mut g.players[t];
+fn set_game_mode(g: &mut Game, t: PlayerId, mode: GameMode) {
+    let p = g.player_mut(t);
     if p.game_mode == mode {
         return;
     }
@@ -428,16 +430,20 @@ fn teleport_command(g: &mut Game, src: Source, args: &[&str]) {
                 );
                 return;
             };
-            let cur = g.players[i].pos;
+            let cur = g.player(i).pos;
             let parsed: Option<Vec<f64>> = args.iter().zip(cur).map(|(a, c)| parse_coord(a, c)).collect();
             let Some(pos) = parsed else {
                 error(g, src, Text::literal("Invalid coordinates"));
                 return;
             };
             let pos = [pos[0], pos[1], pos[2]];
-            let (yaw, pitch) = (g.players[i].yaw, g.players[i].pitch);
+            if pos[0].abs() >= 3.0e7 || pos[2].abs() >= 3.0e7 || pos[1].abs() >= 2.0e7 {
+                error(g, src, Text::literal("Coordinates outside the world"));
+                return;
+            }
+            let (yaw, pitch) = (g.player(i).yaw, g.player(i).pitch);
             g.teleport(i, pos, yaw, pitch);
-            let name = Text::literal(g.players[i].profile.name.clone());
+            let name = Text::literal(g.player(i).profile.name.clone());
             let coords: Vec<Text> = pos.iter().map(|c| Text::literal(format!("{c:.2}"))).collect();
             let mut targs = vec![name];
             targs.extend(coords);
@@ -457,10 +463,10 @@ fn teleport_command(g: &mut Game, src: Source, args: &[&str]) {
                 not_found(g);
                 return;
             };
-            let (pos, yaw, pitch) = (g.players[to].pos, g.players[to].yaw, g.players[to].pitch);
+            let (pos, yaw, pitch) = (g.player(to).pos, g.player(to).yaw, g.player(to).pitch);
             g.teleport(who, pos, yaw, pitch);
-            let a = Text::literal(g.players[who].profile.name.clone());
-            let b = Text::literal(g.players[to].profile.name.clone());
+            let a = Text::literal(g.player(who).profile.name.clone());
+            let b = Text::literal(g.player(to).profile.name.clone());
             reply(g, src, tr("commands.teleport.success.entity.single", vec![a, b]));
         }
         _ => error(

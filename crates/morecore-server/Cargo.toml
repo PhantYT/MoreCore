@@ -8,6 +8,7 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
+rayon.workspace = true
 morecore-types.workspace = true
 morecore-nbt.workspace = true
 morecore-text.workspace = true

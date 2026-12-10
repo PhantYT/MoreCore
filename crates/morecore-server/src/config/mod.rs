@@ -69,6 +69,8 @@ pub struct ServerConfig {
     pub connection_throttle: Option<Duration>,
     pub legacy_chunk_sends_per_tick: u32,
     pub flat: FlatSettings,
+    pub single_region: bool,
+    pub tick_threads: usize,
 }
 
 fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> ConfigError + '_ {
@@ -178,6 +180,25 @@ impl ServerConfig {
         let connection_throttle = (proxy == ProxyMode::None && core.network.connection_throttle_ms > 0)
             .then(|| Duration::from_millis(u64::from(core.network.connection_throttle_ms)));
 
+        let single_region = match core.threading.mode.trim().to_ascii_lowercase().as_str() {
+            "regions" => false,
+            "single" => true,
+            mode => {
+                return Err(ConfigError::Invalid {
+                    file: "morecore.toml",
+                    message: format!("unknown threading.mode `{mode}` (regions or single)"),
+                });
+            }
+        };
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let automatic = cores.saturating_sub((cores / 4).max(2)).max(1);
+        let tick_threads = if core.threading.tick_threads == 0 {
+            automatic
+        } else {
+            core.threading.tick_threads
+        };
+        let tick_threads = if single_region { 1 } else { tick_threads.min(256) };
+
         Ok(Self {
             bind: SocketAddr::new(ip, port),
             motd: props.string("motd"),
@@ -205,6 +226,8 @@ impl ServerConfig {
             connection_throttle,
             legacy_chunk_sends_per_tick: core.chunks.legacy_sends_per_tick.clamp(1, 1024),
             flat: parse_flat(&core.world)?,
+            single_region,
+            tick_threads,
         })
     }
 }

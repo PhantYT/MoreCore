@@ -10,22 +10,23 @@ use morecore_types::ProtocolVersion;
 
 use super::broadcast::Frames;
 use super::player::{Player, SentPosition, quantize};
-use super::{Game, PlayerId};
+use super::region::Region;
+use super::{PlayerId, Shared};
 
 /// Vanilla tracking range for players is 32 chunks, limited by the viewer's view distance.
 const PLAYER_RANGE_CHUNKS: i32 = 32;
 /// Visibility is recomputed at least this often even if nothing changed.
 const VISIBILITY_INTERVAL: u64 = 10;
 
-pub(super) fn tick(g: &mut Game) {
-    if g.visibility_dirty || g.tick % VISIBILITY_INTERVAL == 0 {
+pub(super) fn tick(g: &mut Region, ctx: &Shared<'_>) {
+    if g.visibility_dirty || ctx.tick % VISIBILITY_INTERVAL == 0 {
         g.visibility_dirty = false;
         update_visibility(g);
     }
-    broadcast_movement(g);
-    broadcast_metadata(g);
-    broadcast_animations(g);
-    broadcast_equipment(g);
+    broadcast_movement(g, ctx);
+    broadcast_metadata(g, ctx);
+    broadcast_animations(g, ctx);
+    broadcast_equipment(g, ctx);
 }
 
 fn range_blocks(viewer: &Player) -> f64 {
@@ -34,7 +35,11 @@ fn range_blocks(viewer: &Player) -> f64 {
 }
 
 fn should_see(viewer: &Player, target: &Player) -> bool {
-    if viewer.id == target.id || !viewer.view.sent.contains(&target.chunk()) {
+    if viewer.removed
+        || target.removed
+        || viewer.id == target.id
+        || !viewer.view.sent.contains(&target.chunk())
+    {
         return false;
     }
     let (dx, dz) = (viewer.pos[0] - target.pos[0], viewer.pos[2] - target.pos[2]);
@@ -93,7 +98,7 @@ fn spawn_packets(target: &Player, v: ProtocolVersion) -> Option<(SpawnEntity, Se
     Some((spawn, meta, head))
 }
 
-fn update_visibility(g: &mut Game) {
+fn update_visibility(g: &mut Region) {
     let n = g.players.len();
     let mut changes: Vec<(usize, usize, bool)> = Vec::new();
     for v in 0..n {
@@ -139,7 +144,7 @@ fn update_visibility(g: &mut Game) {
     }
 }
 
-fn viewer_indices(g: &Game, t: usize) -> Vec<usize> {
+fn viewer_indices(g: &Region, t: usize) -> Vec<usize> {
     g.players[t]
         .viewers
         .iter()
@@ -147,8 +152,13 @@ fn viewer_indices(g: &Game, t: usize) -> Vec<usize> {
         .collect()
 }
 
-fn send_to_viewers<P: morecore_protocol::packets::Clientbound>(g: &mut Game, viewers: &[usize], packet: &P) {
-    let mut frames = Frames::new(packet, g.encoder);
+fn send_to_viewers<P: morecore_protocol::packets::Clientbound>(
+    g: &mut Region,
+    ctx: &Shared<'_>,
+    viewers: &[usize],
+    packet: &P,
+) {
+    let mut frames = Frames::new(packet, ctx.encoder);
     for &vi in viewers {
         let p = &mut g.players[vi];
         if let Some(f) = frames.get(p.version) {
@@ -157,7 +167,7 @@ fn send_to_viewers<P: morecore_protocol::packets::Clientbound>(g: &mut Game, vie
     }
 }
 
-fn broadcast_movement(g: &mut Game) {
+fn broadcast_movement(g: &mut Region, ctx: &Shared<'_>) {
     for t in 0..g.players.len() {
         let p = &g.players[t];
         if p.viewers.is_empty() {
@@ -186,7 +196,7 @@ fn broadcast_movement(g: &mut Game) {
                     rotation: rotated.then_some((yaw_deg, pitch_deg)),
                     on_ground,
                 };
-                send_to_viewers(g, &viewers, &packet);
+                send_to_viewers(g, ctx, &viewers, &packet);
             } else {
                 // The quantized position, so every client's base for later relative moves is exact.
                 let pos = unquantize(q);
@@ -198,12 +208,13 @@ fn broadcast_movement(g: &mut Game) {
                     pitch: pitch_deg,
                     on_ground,
                 };
-                send_to_viewers(g, &viewers, &packet);
+                send_to_viewers(g, ctx, &viewers, &packet);
             }
         }
         if head {
             send_to_viewers(
                 g,
+                ctx,
                 &viewers,
                 &RotateHead {
                     entity_id,
@@ -221,7 +232,7 @@ fn broadcast_movement(g: &mut Game) {
     }
 }
 
-fn broadcast_metadata(g: &mut Game) {
+fn broadcast_metadata(g: &mut Region, ctx: &Shared<'_>) {
     for t in 0..g.players.len() {
         if !g.players[t].metadata_dirty {
             continue;
@@ -241,7 +252,7 @@ fn broadcast_metadata(g: &mut Game) {
                     entries: target.metadata(v),
                 };
                 if let Ok(body) = morecore_protocol::packets::encode(&packet, v) {
-                    cache[v.index()] = Some(std::sync::Arc::from(g.encoder.frame_to_vec(&body)));
+                    cache[v.index()] = Some(std::sync::Arc::from(ctx.encoder.frame_to_vec(&body)));
                 }
             }
             if let Some(f) = &cache[v.index()] {
@@ -265,7 +276,7 @@ fn full_equipment(target: &Player) -> Option<SetEquipment> {
 }
 
 /// Held and worn items that changed since the last tick, to every viewer.
-fn broadcast_equipment(g: &mut Game) {
+fn broadcast_equipment(g: &mut Region, ctx: &Shared<'_>) {
     for t in 0..g.players.len() {
         let now = g.players[t].equipment();
         let before = g.players[t].equipment_sent;
@@ -288,11 +299,11 @@ fn broadcast_equipment(g: &mut Game) {
             items,
         };
         let viewers = viewer_indices(g, t);
-        send_to_viewers(g, &viewers, &packet);
+        send_to_viewers(g, ctx, &viewers, &packet);
     }
 }
 
-fn broadcast_animations(g: &mut Game) {
+fn broadcast_animations(g: &mut Region, ctx: &Shared<'_>) {
     for t in 0..g.players.len() {
         if g.players[t].swings.is_empty() {
             continue;
@@ -302,7 +313,7 @@ fn broadcast_animations(g: &mut Game) {
         let viewers = viewer_indices(g, t);
         for offhand in swings {
             let animation = if offhand { 3 } else { 0 };
-            send_to_viewers(g, &viewers, &EntityAnimation { entity_id, animation });
+            send_to_viewers(g, ctx, &viewers, &EntityAnimation { entity_id, animation });
         }
     }
 }

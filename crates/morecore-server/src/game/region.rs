@@ -1,0 +1,582 @@
+//! A region: the chunks and players of a connected group of sections, ticked by one thread at a
+//! time (TZ §6.2, MT-4). Everything a region's tick touches belongs to the region; what concerns
+//! other regions or the whole server (chat, commands, the tab list, removing a player) is handed to
+//! the global phase as a [`GlobalTask`].
+//!
+//! Order of a region's tick (TZ MT-6): players' packets, unconfirmed teleports, chunk sending, the
+//! entity tracker, unloading unused chunks, block change acknowledgements and inventory slots, and
+//! slow connections.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use morecore_data::BlockState;
+use morecore_protocol::packets::play::{
+    ChunkBatchFinished, ChunkBatchStart, ForgetChunk, MovePlayer, PlayPacket, PlayerCommandAction,
+    RemoveEntities, SetCenterChunk, SyncPlayerPosition, input,
+};
+use morecore_text::Text;
+use morecore_types::{BlockPos, ChunkPos};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use super::player::Player;
+use super::regions::{RegionData, SectionPos, SectionRect, Sections};
+use super::world::Chunks;
+use super::{PlayerId, Shared, tracker};
+use crate::net::outbound::ChunkFrames;
+
+/// 1.16.5 clients get chunks only while their outbound queue is below this.
+const LEGACY_QUEUE_LIMIT: usize = 512 * 1024;
+/// A teleport the client has not confirmed is sent again after this many ticks.
+const TELEPORT_RESEND_TICKS: u64 = 20;
+/// Unused chunks are looked for this often.
+const UNLOAD_INTERVAL_TICKS: u64 = 200;
+
+/// Work for the global phase, which runs after all regions finished their tick.
+#[derive(Debug)]
+pub enum GlobalTask {
+    /// A chat message for everyone.
+    Chat { player: PlayerId, message: String },
+    /// The player's next packet is a command: it and the packets after it run in the global phase,
+    /// in order.
+    Deferred(PlayerId),
+    /// Remove the player; `kick` is shown to the client.
+    Remove {
+        player: PlayerId,
+        reason: String,
+        kick: Option<Box<Text>>,
+    },
+}
+
+#[derive(Default)]
+pub struct Region {
+    pub sections: Sections,
+    pub chunks: Chunks,
+    pub players: Vec<Player>,
+    index: FxHashMap<PlayerId, usize>,
+    pub tasks: Vec<GlobalTask>,
+    pub visibility_dirty: bool,
+    /// How long the region's last tick took.
+    pub last_tick: Duration,
+}
+
+/// The sections a player's view needs: the view's chunks reach `radius + 1` chunks from its centre.
+pub fn claim_of(center: ChunkPos, radius: i32) -> SectionRect {
+    SectionRect::around(center, radius + 1)
+}
+
+/// Loads a chunk if the region owns its section; false if the region may not use the chunk.
+fn load(chunks: &mut Chunks, sections: &mut Sections, pos: ChunkPos, ctx: &Shared<'_>) -> bool {
+    let s = SectionPos::of(pos);
+    if !sections.owns(s) {
+        return false;
+    }
+    if chunks.load(pos, ctx.tick, ctx.world) {
+        sections.add_ref(s);
+    }
+    true
+}
+
+impl RegionData for Region {
+    fn sections(&self) -> &Sections {
+        &self.sections
+    }
+
+    fn sections_mut(&mut self) -> &mut Sections {
+        &mut self.sections
+    }
+
+    fn absorb(&mut self, other: Self) {
+        self.chunks.absorb(other.chunks);
+        for p in other.players {
+            self.index.insert(p.id, self.players.len());
+            self.players.push(p);
+        }
+        self.tasks.extend(other.tasks);
+        self.visibility_dirty = true;
+    }
+
+    fn split_off(&mut self, part: &FxHashSet<SectionPos>) -> Self {
+        let in_part = |pos: ChunkPos| part.contains(&SectionPos::of(pos));
+        let chunks = self.chunks.split_off(in_part);
+        let (moved, kept): (Vec<Player>, Vec<Player>) = std::mem::take(&mut self.players)
+            .into_iter()
+            .partition(|p| in_part(p.chunk()));
+        let mut new = Region {
+            chunks,
+            players: moved,
+            visibility_dirty: true,
+            ..Region::default()
+        };
+        self.players = kept;
+        self.visibility_dirty = true;
+        // A player's view lies in its own part, so nobody sees across the cut. Should a stale view
+        // remain anyway, it ends here: no client keeps an entity nobody updates.
+        let moved_ids: FxHashSet<PlayerId> = new.players.iter().map(|p| p.id).collect();
+        let kept_ids: FxHashSet<PlayerId> = self.players.iter().map(|p| p.id).collect();
+        forget_viewers(&mut self.players, &mut new.players, &moved_ids);
+        forget_viewers(&mut new.players, &mut self.players, &kept_ids);
+        self.reindex();
+        new.reindex();
+        new
+    }
+}
+
+/// Removes `others` (by id in `other_ids`) from the viewers of `targets`, telling them.
+fn forget_viewers(targets: &mut [Player], others: &mut [Player], other_ids: &FxHashSet<PlayerId>) {
+    for t in targets.iter_mut() {
+        let stale: Vec<PlayerId> = t
+            .viewers
+            .iter()
+            .copied()
+            .filter(|v| other_ids.contains(v))
+            .collect();
+        for v in stale {
+            t.viewers.remove(&v);
+            if let Some(viewer) = others.iter_mut().find(|o| o.id == v) {
+                viewer.conn.send(&RemoveEntities {
+                    ids: vec![t.entity_id],
+                });
+            }
+        }
+    }
+}
+
+impl Region {
+    fn reindex(&mut self) {
+        self.index = self.players.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
+    }
+
+    pub fn player_index(&self, id: PlayerId) -> Option<usize> {
+        self.index.get(&id).copied()
+    }
+
+    /// Takes in a player; its view's sections are claimed for the region.
+    pub fn add_player(&mut self, p: Player) {
+        for s in p.claim.iter() {
+            self.sections.add_ref(s);
+        }
+        self.index.insert(p.id, self.players.len());
+        self.players.push(p);
+        self.visibility_dirty = true;
+    }
+
+    /// Takes a player out: others stop seeing it, its chunks and sections are released.
+    pub fn remove_player(&mut self, ctx: &Shared<'_>, id: PlayerId) -> Option<Player> {
+        let i = self.index.remove(&id)?;
+        let mut p = self.players.swap_remove(i);
+        if let Some(moved) = self.players.get(i) {
+            self.index.insert(moved.id, i);
+        }
+        p.removed = true;
+        let remove = RemoveEntities {
+            ids: vec![p.entity_id],
+        };
+        for viewer in &p.viewers {
+            if let Some(&vi) = self.index.get(viewer) {
+                self.players[vi].conn.send(&remove);
+            }
+        }
+        for other in &mut self.players {
+            other.viewers.remove(&p.id);
+        }
+        for pos in p.view.sent.drain() {
+            self.chunks.remove_viewer(pos, ctx.tick);
+        }
+        for s in p.claim.iter() {
+            self.sections.remove_ref(s);
+        }
+        Some(p)
+    }
+
+    /// Whether the region may use the chunk (it owns its section).
+    pub fn may_use(&self, pos: ChunkPos) -> bool {
+        self.sections.owns(SectionPos::of(pos))
+    }
+
+    /// A block, loading its chunk; `None` if the region may not use the chunk.
+    pub fn block(&mut self, pos: BlockPos, ctx: &Shared<'_>) -> Option<BlockState> {
+        if !load(&mut self.chunks, &mut self.sections, pos.chunk(), ctx) {
+            return None;
+        }
+        self.chunks.block(pos)
+    }
+
+    /// Sets a block; returns the previous state, or `None` if the region may not use the chunk or
+    /// `pos` is outside the world's height.
+    pub fn set_block(&mut self, pos: BlockPos, state: BlockState, ctx: &Shared<'_>) -> Option<BlockState> {
+        if !load(&mut self.chunks, &mut self.sections, pos.chunk(), ctx) {
+            return None;
+        }
+        self.chunks.set_block(pos, state)
+    }
+
+    /// The block getter placement rules use: chunks the region may not use read as air.
+    pub fn blocks<'a>(&'a mut self, ctx: &'a Shared<'a>) -> Blocks<'a> {
+        Blocks {
+            chunks: &mut self.chunks,
+            sections: &mut self.sections,
+            ctx,
+        }
+    }
+
+    pub fn tick(&mut self, ctx: &Shared<'_>) {
+        let started = Instant::now();
+        self.process_inboxes(ctx);
+        self.resend_teleports(ctx);
+        self.send_chunks(ctx);
+        tracker::tick(self, ctx);
+        if ctx.tick % UNLOAD_INTERVAL_TICKS == 0 {
+            for pos in self.chunks.unload_unused(ctx.tick) {
+                self.sections.remove_ref(SectionPos::of(pos));
+            }
+        }
+        self.send_player_updates();
+        self.kick_overloaded();
+        self.last_tick = started.elapsed();
+    }
+
+    /// Players' packets in the order they came. A command stops a player's packets here: the
+    /// global phase runs it and the packets after it (commands may reach other regions).
+    fn process_inboxes(&mut self, ctx: &Shared<'_>) {
+        for i in 0..self.players.len() {
+            loop {
+                let p = &mut self.players[i];
+                if p.removed {
+                    p.inbox.clear();
+                    break;
+                }
+                if matches!(p.inbox.front(), Some(PlayPacket::Command { .. })) {
+                    self.tasks.push(GlobalTask::Deferred(p.id));
+                    break;
+                }
+                let Some(packet) = p.inbox.pop_front() else { break };
+                let before = self.players[i].claim;
+                self.handle_packet(ctx, i, packet);
+                // Resolve new section ownership before processing later packets. The inbox
+                // moves with the player if these claims cause a merge or split.
+                let claim = self.players[i].claim;
+                if claim != before && claim.iter().any(|s| !self.sections.owns(s)) {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Acts on one packet of player `i` (commands are run by the global phase, not here).
+    pub fn handle_packet(&mut self, ctx: &Shared<'_>, i: usize, packet: PlayPacket) {
+        match packet {
+            PlayPacket::ConfirmTeleport { id } => {
+                let p = &mut self.players[i];
+                if p.awaiting_teleport.is_some_and(|(want, _)| want == id) {
+                    p.awaiting_teleport = None;
+                }
+            }
+            PlayPacket::Move(m) => self.handle_move(ctx, i, m),
+            PlayPacket::Chat { message } => {
+                if message.chars().any(|c| c == '§' || c < ' ' || c == '\u{7f}') {
+                    self.kick(
+                        i,
+                        Text::translatable("multiplayer.disconnect.illegal_characters", Vec::new()),
+                    );
+                } else {
+                    let player = self.players[i].id;
+                    self.tasks.push(GlobalTask::Chat { player, message });
+                }
+            }
+            PlayPacket::ClientInformation(info) => {
+                let p = &mut self.players[i];
+                if p.info.skin_parts != info.skin_parts {
+                    p.metadata_dirty = true;
+                }
+                let view_changed = p.info.view_distance != info.view_distance;
+                p.info = info;
+                if view_changed {
+                    self.update_view(ctx, i);
+                }
+            }
+            PlayPacket::CustomPayload(payload) => {
+                if payload.channel == "minecraft:brand" {
+                    let brand = morecore_protocol::Reader::new(&payload.data)
+                        .string(64)
+                        .ok()
+                        .map(|s| s.into_owned());
+                    self.players[i].brand = brand;
+                }
+            }
+            PlayPacket::ChunkBatchReceived { chunks_per_tick } => {
+                self.players[i].view.batch_received(chunks_per_tick);
+            }
+            PlayPacket::Swing { offhand } => {
+                let p = &mut self.players[i];
+                if p.swings.len() < 4 {
+                    p.swings.push(offhand);
+                }
+            }
+            PlayPacket::PlayerCommand { action, .. } => {
+                let p = &mut self.players[i];
+                let (sneak, sprint) = (p.sneaking, p.sprinting);
+                match action {
+                    PlayerCommandAction::StartSneaking => p.sneaking = true,
+                    PlayerCommandAction::StopSneaking => p.sneaking = false,
+                    PlayerCommandAction::StartSprinting => p.sprinting = true,
+                    PlayerCommandAction::StopSprinting => p.sprinting = false,
+                    _ => {}
+                }
+                if (sneak, sprint) != (p.sneaking, p.sprinting) {
+                    p.metadata_dirty = true;
+                }
+            }
+            PlayPacket::PlayerInput { flags } => {
+                let p = &mut self.players[i];
+                let sneaking = flags & input::SHIFT != 0;
+                if sneaking != p.sneaking {
+                    p.sneaking = sneaking;
+                    p.metadata_dirty = true;
+                }
+            }
+            PlayPacket::SetHeldItem { slot } => self.handle_set_held_item(i, slot),
+            PlayPacket::PlayerAction {
+                action,
+                pos,
+                face: _,
+                sequence,
+            } => self.handle_player_action(ctx, i, action, pos, sequence),
+            PlayPacket::UseItemOn {
+                hand,
+                pos,
+                face,
+                cursor,
+                inside_block: _,
+                sequence,
+            } => self.handle_use_item_on(ctx, i, hand, (pos, face, cursor), sequence),
+            PlayPacket::UseItem { hand: _, sequence } => {
+                // Using items in the air (food, bows…) comes with M3; the prediction is settled.
+                self.ack_block_changes(i, sequence);
+            }
+            PlayPacket::SetCreativeSlot { slot, item } => self.handle_set_creative_slot(i, slot, item),
+            PlayPacket::PickItemFromBlock { pos, include_data: _ } => self.handle_pick_block(ctx, i, pos),
+            PlayPacket::PickInventorySlot { slot } => self.handle_pick_slot(i, slot),
+            PlayPacket::Command { .. } => {
+                debug_assert!(false, "commands are run by the global phase");
+            }
+            PlayPacket::KeepAlive(_)
+            | PlayPacket::Pong(_)
+            | PlayPacket::PlayerLoaded
+            | PlayPacket::ClientTickEnd
+            | PlayPacket::Other(_) => {}
+        }
+    }
+
+    fn handle_move(&mut self, ctx: &Shared<'_>, i: usize, m: MovePlayer) {
+        let p = &mut self.players[i];
+        if p.awaiting_teleport.is_some() {
+            return;
+        }
+        if let Some((yaw, pitch)) = m.rotation {
+            if !yaw.is_finite() || !pitch.is_finite() {
+                self.kick(
+                    i,
+                    Text::translatable("multiplayer.disconnect.invalid_player_movement", Vec::new()),
+                );
+                return;
+            }
+            p.yaw = yaw.rem_euclid(360.0);
+            p.pitch = pitch.clamp(-90.0, 90.0);
+        }
+        p.on_ground = m.on_ground;
+        let Some(new) = m.pos else { return };
+        let valid = new.iter().all(|c| c.is_finite())
+            && new[0].abs() < 3.0e7
+            && new[2].abs() < 3.0e7
+            && new[1].abs() < 2.0e7;
+        if !valid {
+            self.kick(
+                i,
+                Text::translatable("multiplayer.disconnect.invalid_player_movement", Vec::new()),
+            );
+            return;
+        }
+        let d2: f64 = (0..3).map(|k| (new[k] - p.pos[k]).powi(2)).sum();
+        // Vanilla's "moved too quickly" threshold: 10 blocks per packet.
+        if d2 > 100.0 {
+            tracing::warn!("{} moved too quickly! {:.1} blocks", p.name(), d2.sqrt());
+            let (pos, yaw, pitch) = (p.pos, p.yaw, p.pitch);
+            self.teleport(ctx, i, pos, yaw, pitch);
+            return;
+        }
+        let old_chunk = p.chunk();
+        p.pos = new;
+        if p.chunk() != old_chunk {
+            self.update_view(ctx, i);
+        }
+    }
+
+    /// Disconnects player `i` with `reason`: its packets stop now, the global phase removes it.
+    pub fn kick(&mut self, i: usize, reason: Text) {
+        let p = &mut self.players[i];
+        if p.removed {
+            return;
+        }
+        p.removed = true;
+        let player = p.id;
+        self.tasks.push(GlobalTask::Remove {
+            player,
+            reason: format!("kicked: {}", reason.to_plain()),
+            kick: Some(Box::new(reason)),
+        });
+    }
+
+    /// Moves a player (server-side teleport) and waits for the client to confirm it.
+    pub fn teleport(&mut self, ctx: &Shared<'_>, i: usize, pos: [f64; 3], yaw: f32, pitch: f32) {
+        let p = &mut self.players[i];
+        p.next_teleport_id = p.next_teleport_id.wrapping_add(1);
+        let id = p.next_teleport_id;
+        p.awaiting_teleport = Some((id, ctx.tick));
+        p.pos = pos;
+        p.yaw = yaw;
+        p.pitch = pitch;
+        p.conn.send(&SyncPlayerPosition {
+            teleport_id: id,
+            pos,
+            velocity: [0.0; 3],
+            yaw,
+            pitch,
+            relative: 0,
+        });
+        self.update_view(ctx, i);
+        self.visibility_dirty = true;
+    }
+
+    /// Re-centres a player's chunk view after a move or a view distance change; the sections the
+    /// region needs follow the view.
+    pub fn update_view(&mut self, ctx: &Shared<'_>, i: usize) {
+        let radius = self.players[i].view_radius(ctx.config.view_distance);
+        let p = &mut self.players[i];
+        let center = p.chunk();
+        if center == p.view.center && radius == p.view.radius {
+            return;
+        }
+        if center != p.view.center {
+            p.conn.send(&SetCenterChunk {
+                x: center.x,
+                z: center.z,
+            });
+        }
+        let change = p.view.update(center, radius);
+        for pos in change.forget {
+            p.conn.send(&ForgetChunk { x: pos.x, z: pos.z });
+            self.chunks.remove_viewer(pos, ctx.tick);
+        }
+        let claim = claim_of(center, radius);
+        if claim != p.claim {
+            // New sections first, so a section in both never drops to no references.
+            for s in claim.iter().filter(|s| !p.claim.contains(*s)) {
+                self.sections.add_ref(s);
+            }
+            for s in p.claim.iter().filter(|s| !claim.contains(*s)) {
+                self.sections.remove_ref(s);
+            }
+            p.claim = claim;
+        }
+        self.visibility_dirty = true;
+    }
+
+    fn resend_teleports(&mut self, ctx: &Shared<'_>) {
+        for i in 0..self.players.len() {
+            let p = &self.players[i];
+            let due = !p.removed
+                && p.awaiting_teleport
+                    .is_some_and(|(_, sent)| ctx.tick - sent >= TELEPORT_RESEND_TICKS);
+            if due {
+                let (pos, yaw, pitch) = (p.pos, p.yaw, p.pitch);
+                self.teleport(ctx, i, pos, yaw, pitch);
+            }
+        }
+    }
+
+    fn send_chunks(&mut self, ctx: &Shared<'_>) {
+        let legacy_limit = ctx.config.legacy_chunk_sends_per_tick as usize;
+        let Region {
+            players,
+            chunks,
+            sections,
+            visibility_dirty,
+            ..
+        } = self;
+        for p in players.iter_mut() {
+            if !p.view.has_pending() || p.removed {
+                continue;
+            }
+            // Chunks in sections the region does not own yet wait for the next tick.
+            let owned = |pos: ChunkPos| sections.owns(SectionPos::of(pos));
+            let batching = p.version.has_configuration_state();
+            let positions = if batching {
+                p.view.next_batch(owned)
+            } else if p.conn.queued() < LEGACY_QUEUE_LIMIT {
+                p.view.next_legacy(legacy_limit, owned)
+            } else {
+                Vec::new()
+            };
+            if positions.is_empty() {
+                continue;
+            }
+            if batching {
+                p.conn.send(&ChunkBatchStart);
+            }
+            for &pos in &positions {
+                let frames: Option<Arc<ChunkFrames>> = if load(chunks, sections, pos, ctx) {
+                    chunks.frames(pos)
+                } else {
+                    None
+                };
+                if let Some(frames) = frames {
+                    chunks.add_viewer(pos);
+                    p.conn.send_chunk(&frames);
+                }
+            }
+            if batching {
+                p.conn.send(&ChunkBatchFinished {
+                    size: positions.len() as i32,
+                });
+            }
+            *visibility_dirty = true;
+        }
+    }
+
+    fn kick_overloaded(&mut self) {
+        for i in 0..self.players.len() {
+            let p = &self.players[i];
+            if p.conn.overloaded() && !p.removed {
+                tracing::warn!(
+                    "{} is not reading fast enough ({} bytes queued)",
+                    p.name(),
+                    p.conn.queued()
+                );
+                self.kick(i, Text::translatable("disconnect.timeout", Vec::new()));
+            }
+        }
+    }
+
+    /// Loaded chunks and their approximate memory.
+    pub fn chunk_stats(&self) -> (usize, usize) {
+        (self.chunks.len(), self.chunks.memory())
+    }
+}
+
+/// Blocks as placement rules see them: loaded on demand, unusable chunks read as air.
+pub struct Blocks<'a> {
+    chunks: &'a mut Chunks,
+    sections: &'a mut Sections,
+    ctx: &'a Shared<'a>,
+}
+
+impl super::block::BlockGetter for Blocks<'_> {
+    fn block(&mut self, pos: BlockPos) -> BlockState {
+        if load(self.chunks, self.sections, pos.chunk(), self.ctx) {
+            self.chunks.block(pos).unwrap_or(BlockState::AIR)
+        } else {
+            BlockState::AIR
+        }
+    }
+}

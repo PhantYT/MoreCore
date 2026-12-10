@@ -104,7 +104,7 @@ impl ChunkView {
     }
 
     /// Next chunks for a 1.21.x client, or nothing while the client is behind.
-    pub fn next_batch(&mut self) -> Vec<ChunkPos> {
+    pub fn next_batch(&mut self, owned: impl Fn(ChunkPos) -> bool) -> Vec<ChunkPos> {
         if self.unacked >= self.max_unacked || self.pending.is_empty() {
             return Vec::new();
         }
@@ -114,7 +114,7 @@ impl ChunkView {
             return Vec::new();
         }
         let n = (self.batch_quota as usize).min(self.pending.len());
-        let batch = self.take(n);
+        let batch = self.take(n, owned);
         if !batch.is_empty() {
             self.unacked += 1;
             self.batch_quota -= batch.len() as f32;
@@ -137,18 +137,19 @@ impl ChunkView {
     }
 
     /// Next chunks for a 1.16.5 client: at most `max`.
-    pub fn next_legacy(&mut self, max: usize) -> Vec<ChunkPos> {
+    pub fn next_legacy(&mut self, max: usize, owned: impl Fn(ChunkPos) -> bool) -> Vec<ChunkPos> {
         let n = max.min(self.pending.len());
-        self.take(n)
+        self.take(n, owned)
     }
 
-    fn take(&mut self, n: usize) -> Vec<ChunkPos> {
+    fn take(&mut self, n: usize, owned: impl Fn(ChunkPos) -> bool) -> Vec<ChunkPos> {
         let mut out = Vec::with_capacity(n);
-        for _ in 0..n {
-            if let Some(p) = self.pending.pop() {
-                self.sent.insert(p);
-                out.push(p);
-            }
+        // Keep the unowned head pending and in its original order. Topology resolves before
+        // the next tick; a batch never advertises chunks that we could not hand to the client.
+        while out.len() < n && self.pending.last().copied().is_some_and(&owned) {
+            let Some(pos) = self.pending.pop() else { break };
+            self.sent.insert(pos);
+            out.push(pos);
         }
         out
     }
@@ -187,7 +188,7 @@ mod tests {
     #[test]
     fn sends_nearest_first_and_forgets_on_move() {
         let mut v = ChunkView::new(ChunkPos::new(0, 0), 2);
-        let all = v.next_legacy(1000);
+        let all = v.next_legacy(1000, |_| true);
         assert_eq!(all[0], ChunkPos::new(0, 0));
         assert!(!v.has_pending());
         let change = v.update(ChunkPos::new(10, 0), 2);
@@ -197,15 +198,35 @@ mod tests {
     }
 
     #[test]
+    fn unowned_chunks_stay_pending_without_spending_batch_quota() {
+        let center = ChunkPos::new(-8, 7);
+        let mut v = ChunkView::new(center, 3);
+        assert!(v.next_batch(|_| false).is_empty());
+        assert!(v.sent.is_empty());
+        assert!(v.has_pending());
+        assert_eq!(v.unacked, 0);
+        let batch = v.next_batch(|pos| pos == center);
+        assert_eq!(batch, [center]);
+        assert_eq!(v.unacked, 1);
+        assert_eq!(v.sent.len(), 1);
+        v.batch_received(9.0);
+        assert!(!v.next_batch(|_| true).is_empty());
+
+        let mut legacy = ChunkView::new(center, 3);
+        assert!(legacy.next_legacy(16, |_| false).is_empty());
+        assert_eq!(legacy.next_legacy(1, |_| true), [center]);
+    }
+
+    #[test]
     fn batching_follows_client_rate() {
         let mut v = ChunkView::new(ChunkPos::new(0, 0), 8);
-        let first = v.next_batch();
+        let first = v.next_batch(|_| true);
         assert_eq!(first.len(), 9);
         // Only one batch in flight before the first acknowledgement.
-        assert!(v.next_batch().is_empty());
+        assert!(v.next_batch(|_| true).is_empty());
         v.batch_received(2.5);
         // Quota restarts at 1 and grows by the client's rate each tick (capped at that rate).
-        assert_eq!(v.next_batch().len(), 2);
+        assert_eq!(v.next_batch(|_| true).len(), 2);
         v.batch_received(f32::NAN);
         assert_eq!(v.desired_per_tick, 0.01);
     }
