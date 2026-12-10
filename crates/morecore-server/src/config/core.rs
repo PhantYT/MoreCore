@@ -58,6 +58,10 @@ portal-preload = false
 # Standalone saves stay in morecore-world, morecore-world-nether, or morecore-world-end.
 # They are not moved into the multiworld save or merged automatically.
 persistent = false
+# Inspect validated retained single chests in existing persistent chunks.
+experimental-retained-chest-view = false
+# Transactional shift-click only. Requires persistent, retained view, one dimension, and Unix.
+experimental-retained-chest-transfer = false
 # Interval for online player and level checkpoints in persistent mode; 0 disables periodic saves.
 autosave-interval-seconds = 60
 # Overworld terrain settings (also used if multiworld starts in Nether or End).
@@ -144,6 +148,7 @@ pub struct WorldSection {
     pub experimental_block_use: bool,
     pub experimental_chests: bool,
     pub experimental_retained_chest_view: bool,
+    pub experimental_retained_chest_transfer: bool,
     pub experimental_double_chests: bool,
     pub experimental_chest_transfer: bool,
     pub experimental_pressure_plates: bool,
@@ -182,6 +187,7 @@ impl Default for WorldSection {
             experimental_block_use: false,
             experimental_chests: false,
             experimental_retained_chest_view: false,
+            experimental_retained_chest_transfer: false,
             experimental_double_chests: false,
             experimental_chest_transfer: false,
             experimental_pressure_plates: false,

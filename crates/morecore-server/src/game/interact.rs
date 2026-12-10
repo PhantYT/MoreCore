@@ -14,6 +14,7 @@ use morecore_types::{BlockPos, Dimension, Direction, GameMode, ProtocolVersion};
 
 use super::block::{self, BlockGetter, PlaceContext};
 use super::broadcast::Frames;
+use super::chest_view::{ChestView, PreparedRetainedShift};
 use super::inventory;
 use super::mining::{MiningSample, PickaxeMiningSample};
 use super::player::Player;
@@ -121,6 +122,15 @@ fn cannot_break_in_creative(item: Option<ItemStack>) -> bool {
     let Some(item) = item else { return false };
     let name = morecore_data::ITEMS[usize::from(item.item)].name;
     name.ends_with("_sword") || name.ends_with("_spear") || matches!(name, "trident" | "mace" | "debug_stick")
+}
+
+fn exact_retained_shift_view(view: &ChestView, prepared: &PreparedRetainedShift) -> bool {
+    view.pos == prepared.request.pos
+        && view.window_id == prepared.window_id
+        && view.state_id == prepared.state_id
+        && view.pair.is_none()
+        && view.rejected_legacy_action.is_none()
+        && view.retained.as_deref() == Some(&prepared.request.expected_chest)
 }
 
 impl Region {
@@ -1286,24 +1296,23 @@ impl Region {
         }
     }
 
-    /// Build a verified request for the future coordinator without changing the
-    /// window, inventory, acknowledgement state, or any disk/terrain state.
-    #[allow(dead_code)] // Not submitted by the live player path yet.
+    /// Verify the request without changing the window, inventory,
+    /// acknowledgement state, or any disk/terrain state.
     pub(super) fn prepare_retained_shift_request(
         &self,
         ctx: &Shared<'_>,
         i: usize,
         click: &morecore_protocol::packets::play::ContainerClick,
-    ) -> Option<super::chest_view::PreparedRetainedShift> {
+    ) -> Option<PreparedRetainedShift> {
         use super::chest_fenced_job::FencedChestRequest;
         use super::chest_prepare::prepare_transfer;
-        use super::chest_view::PreparedRetainedShift;
         use morecore_data::remap::item_substituted;
 
         let p = self.players.get(i)?;
         let view = p.open_chest.as_ref()?;
         let source = view.retained_shift_source(p.version, click)?;
-        if !ctx.config.experimental_retained_chest_view
+        if !ctx.config.experimental_retained_chest_transfer
+            || p.conn.is_closed()
             || !matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
             || p.inventory.has_unsent_changes()
             || !self.chest_accessible(p, view)
@@ -1349,10 +1358,68 @@ impl Region {
         })
     }
 
+    /// Reconcile the exact original requester window. On success the caller
+    /// has already adopted both durable images; it publishes refreshed
+    /// viewer snapshots after this legacy acknowledgement.
+    pub(super) fn finish_retained_chest_shift(
+        &mut self,
+        i: usize,
+        prepared: &PreparedRetainedShift,
+        accepted: bool,
+    ) -> bool {
+        use morecore_protocol::packets::play::ContainerAck;
+
+        let Some(p) = self.players.get_mut(i) else {
+            return false;
+        };
+        if p.removed
+            || p.conn.is_closed()
+            || !p.vitals.is_alive()
+            || p.awaiting_teleport.is_some()
+            || p.dimension_switch_pending
+            || p.profile.uuid != prepared.request.uuid
+            || (p.version == ProtocolVersion::V1_16_5) != prepared.legacy_action.is_some()
+        {
+            return false;
+        }
+        let Some(view) = p.open_chest.as_mut() else {
+            return false;
+        };
+        if !exact_retained_shift_view(view, prepared) {
+            return false;
+        }
+        if let Some(action) = prepared.legacy_action {
+            if accepted || view.note_legacy_rejection(action) {
+                p.conn.send(&ContainerAck {
+                    window: view.window_id as i8,
+                    action,
+                    accepted,
+                });
+            }
+        }
+        if !accepted {
+            Self::send_chest_snapshot(p, &self.chests);
+        }
+        true
+    }
+
+    /// Reconcile late deferred input without accepting its transaction against
+    /// a refreshed legacy window. Never close an unrelated or volatile window.
+    pub(super) fn close_stale_retained_shift(&mut self, i: usize, window: i32) {
+        let Some(p) = self.players.get_mut(i) else {
+            return;
+        };
+        if p.open_chest.as_ref().is_some_and(|view| {
+            i32::from(view.window_id) == window && view.retained.is_some() && view.pair.is_none()
+        }) {
+            p.close_chest(true);
+            Self::send_plain_inventory_snapshot(p);
+        }
+    }
+
     /// After adopting the durable holder, publish its validated new snapshot to
     /// only the exact old matching local viewers. Close stale or unrepresentable
     /// windows rather than silently showing a substituted item or older image.
-    #[allow(dead_code)] // Called only by the future durable completion path.
     pub(super) fn refresh_retained_chest_views(
         &mut self,
         ctx: &Shared<'_>,
@@ -2248,6 +2315,45 @@ impl Region {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_shift_reconciliation_matches_only_the_original_view() {
+        use crate::game::{chest_fenced_job::FencedChestRequest, chest_prepare::TransferSource};
+        let pos = BlockPos::new(1, 4, 2);
+        let mut view = ChestView::new(7, pos).unwrap();
+        let empty = [None; 27];
+        view.retained = Some(Box::new(empty));
+        let prepared = PreparedRetainedShift {
+            request: FencedChestRequest {
+                pos,
+                uuid: 1,
+                source: TransferSource::Chest(0),
+                default_biome: 0,
+                expected_player: [None; 36],
+                expected_chest: empty,
+            },
+            window_id: 7,
+            state_id: 1,
+            legacy_action: Some(12),
+        };
+        assert!(exact_retained_shift_view(&view, &prepared));
+        view.advance_state();
+        assert!(!exact_retained_shift_view(&view, &prepared));
+        view.state_id = 1;
+        view.window_id = 6;
+        assert!(!exact_retained_shift_view(&view, &prepared));
+        view.window_id = 7;
+        view.pos = pos.relative(Direction::East);
+        assert!(!exact_retained_shift_view(&view, &prepared));
+        view.pos = pos;
+        view.note_legacy_rejection(4);
+        assert!(!exact_retained_shift_view(&view, &prepared));
+        assert!(view.acknowledge_legacy(7, 4));
+        view.retained.as_mut().unwrap()[0] = Some(ItemStack::new(1, 1));
+        assert!(!exact_retained_shift_view(&view, &prepared));
+        view.retained = None;
+        assert!(!exact_retained_shift_view(&view, &prepared));
+    }
 
     #[test]
     fn mining_ray_requires_exposed_face_and_clear_loaded_cells() {

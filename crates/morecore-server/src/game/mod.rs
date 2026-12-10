@@ -11,6 +11,7 @@ pub mod chest_fence;
 pub mod chest_fenced_job;
 pub mod chest_journal_file;
 pub mod chest_journal_record;
+mod chest_live;
 pub mod chest_prepare;
 pub mod chest_recovery;
 #[cfg(test)]
@@ -529,6 +530,7 @@ pub struct Game {
     player_records: FxHashMap<PlayerId, OnlineRecord>,
     autosave: autosave::Autosave,
     manual_checkpoint: Option<ManualCheckpoint>,
+    live_chest: chest_live::LiveChestCoordinator,
     pool: Option<rayon::ThreadPool>,
     index: FxHashMap<PlayerId, (Dimension, RegionId)>,
     pub tick: u64,
@@ -617,6 +619,7 @@ impl Game {
             player_records: FxHashMap::default(),
             autosave: autosave::Autosave::default(),
             manual_checkpoint: None,
+            live_chest: chest_live::LiveChestCoordinator::default(),
             pool,
             index: FxHashMap::default(),
             tick: 0,
@@ -653,6 +656,15 @@ impl Game {
             }
         }
         self.stop();
+        if self.live_chest.poisoned {
+            // Drop drains only work already admitted before the fence; avoid final stale
+            // level, terrain and player snapshots. Workers release before the world lock.
+            drop(self.player_io.take());
+            for world in self.worlds.iter_mut().flatten() {
+                drop(world.storage.take());
+            }
+            return self.storage_error.map_or(Ok(()), Err);
+        }
         // Keep the managed-world session locked until *both* disk workers have stopped.
         if let Some(players) = self.player_io.take() {
             if let Err(error) = players.finish() {
@@ -1018,6 +1030,23 @@ impl Game {
     fn tick_once(&mut self) {
         self.tick += 1;
         self.portal_build_available = true;
+        if self.live_chest.reservation.is_some() {
+            self.advance_live_chest();
+            return;
+        }
+        for ready in std::mem::take(&mut self.live_chest.ready) {
+            self.complete_login(ready);
+            if self.stopping {
+                return;
+            }
+        }
+        if !self.live_chest.tasks.is_empty() {
+            let tasks = std::mem::take(&mut self.live_chest.tasks);
+            self.process_global_tasks(tasks);
+            if self.stopping || self.live_chest.reservation.is_some() {
+                return;
+            }
+        }
         while let Ok(ev) = self.events.try_recv() {
             match ev {
                 GameEvent::Join(req) => self.join(*req),
@@ -1048,17 +1077,7 @@ impl Game {
                 }
             };
             for ready in ready {
-                let mut req = *ready.request;
-                if req.conn.is_closed() {
-                    continue;
-                }
-                match ready.result {
-                    Ok(player) => self.enter_world(req, player),
-                    Err(error) => {
-                        tracing::warn!(%error, "could not load player {}", req.profile.name);
-                        reject_join(&mut req, Text::literal("Could not load your saved player data."));
-                    }
-                }
+                self.complete_login(ready);
             }
         }
 
@@ -1129,18 +1148,16 @@ impl Game {
             }
         }
 
-        let mut tasks: VecDeque<_> = self
+        let tasks: VecDeque<_> = self
             .worlds
             .iter_mut()
             .flatten()
             .flat_map(|w| w.regions.iter_mut())
             .flat_map(|(_, r)| r.tasks.drain(..))
             .collect();
-        while let Some(task) = tasks.pop_front() {
-            self.handle_global(task, &mut tasks);
-            if self.stopping {
-                return;
-            }
+        self.process_global_tasks(tasks);
+        if self.stopping || self.live_chest.reservation.is_some() {
+            return;
         }
         self.resolve_regions();
         self.advance_portal_tickets();
@@ -1171,6 +1188,30 @@ impl Game {
         {
             for p in &mut region.players {
                 p.conn.flush();
+            }
+        }
+    }
+
+    fn process_global_tasks(&mut self, mut tasks: VecDeque<GlobalTask>) {
+        while let Some(task) = tasks.pop_front() {
+            self.handle_global(task, &mut tasks);
+            if self.stopping || self.live_chest.reservation.is_some() {
+                self.live_chest.tasks = tasks;
+                break;
+            }
+        }
+    }
+
+    fn complete_login(&mut self, ready: player_io::LoginReady) {
+        let mut req = *ready.request;
+        if req.conn.is_closed() {
+            return;
+        }
+        match ready.result {
+            Ok(player) => self.enter_world(req, player),
+            Err(error) => {
+                tracing::warn!(%error, "could not load player {}", req.profile.name);
+                reject_join(&mut req, Text::literal("Could not load your saved player data."));
             }
         }
     }
@@ -1611,6 +1652,12 @@ impl Game {
 
     fn handle_global(&mut self, task: GlobalTask, tasks: &mut VecDeque<GlobalTask>) {
         match task {
+            GlobalTask::RetainedChestShift {
+                player,
+                click,
+                state_id,
+                pos,
+            } => self.begin_live_chest(player, click, state_id, pos),
             GlobalTask::Respawn(player) => self.respawn_player(player),
             GlobalTask::Portal {
                 player,
@@ -1858,7 +1905,11 @@ impl Game {
                 None => PersistentPlayer::from_live(&player, initial.key()),
             };
             let restored = record.and_then(|record| {
-                record.restore(&mut player)?;
+                if self.config.experimental_retained_chest_transfer && restored_position {
+                    record.restore_with_plain_inventory(&mut player)?;
+                } else {
+                    record.restore(&mut player)?;
+                }
                 Ok(record)
             });
             match restored {
@@ -1960,17 +2011,19 @@ impl Game {
         };
         if let Some(record) = self.player_records.remove(&id) {
             self.autosave.cancel(record.checkpoint_at, id);
-            match record.data.into_snapshot(&p, dim.key()) {
-                Ok(data) => self
-                    .player_io
-                    .as_mut()
-                    .expect("player storage active")
-                    .queue_save(data),
-                Err(error) => {
-                    tracing::error!(%error, "could not snapshot player {}", p.profile.name);
-                    self.storage_error
-                        .get_or_insert_with(|| std::io::Error::other(error));
-                    self.stopping = true;
+            if !self.live_chest.poisoned {
+                match record.data.into_snapshot(&p, dim.key()) {
+                    Ok(data) => self
+                        .player_io
+                        .as_mut()
+                        .expect("player storage active")
+                        .queue_save(data),
+                    Err(error) => {
+                        tracing::error!(%error, "could not snapshot player {}", p.profile.name);
+                        self.storage_error
+                            .get_or_insert_with(|| std::io::Error::other(error));
+                        self.stopping = true;
+                    }
                 }
             }
         }

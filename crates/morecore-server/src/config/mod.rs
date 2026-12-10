@@ -83,6 +83,7 @@ pub struct ServerConfig {
     pub experimental_block_use: bool,
     pub experimental_chests: bool,
     pub experimental_retained_chest_view: bool,
+    pub experimental_retained_chest_transfer: bool,
     pub experimental_double_chests: bool,
     pub experimental_chest_transfer: bool,
     pub experimental_pressure_plates: bool,
@@ -314,6 +315,7 @@ impl ServerConfig {
             experimental_block_use: core.world.experimental_block_use && !core.world.persistent,
             experimental_retained_chest_view: core.world.experimental_retained_chest_view
                 && core.world.persistent,
+            experimental_retained_chest_transfer: core.world.experimental_retained_chest_transfer,
             experimental_chests: core.world.experimental_chests
                 && core.world.experimental_block_use
                 && !core.world.persistent,
@@ -433,6 +435,14 @@ fn parse_world(world: &core::WorldSection) -> Result<(Dimension, bool), ConfigEr
         file: "morecore.toml",
         message,
     };
+    if world.experimental_retained_chest_transfer
+        && (!world.persistent || !world.experimental_retained_chest_view || world.multiworld || !cfg!(unix))
+    {
+        return Err(invalid(
+            "world.experimental-retained-chest-transfer requires persistent=true, experimental-retained-chest-view=true, multiworld=false, and Unix directory fsync"
+                .into(),
+        ));
+    }
     let dimension = world.dimension.trim().parse().map_err(|_| {
         invalid(format!(
             "unknown world.dimension `{}`; expected overworld, nether, or end",
@@ -731,12 +741,44 @@ mod tests {
             core.world.experimental_chest_transfer = flags & 16 != 0;
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
             assert_eq!(config.experimental_retained_chest_view, flags & 3 == 3);
+            assert!(!config.experimental_retained_chest_transfer);
             if config.experimental_retained_chest_view {
                 assert!(!config.experimental_chest_transfer);
                 assert!(!config.experimental_chests);
                 assert!(!config.experimental_double_chests);
             }
         }
+    }
+
+    #[test]
+    fn retained_chest_transfer_explicit_enable_rejects_all_incompatible_modes() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..16 {
+            let enabled = flags & 1 != 0;
+            core.world.experimental_retained_chest_transfer = enabled;
+            core.world.persistent = flags & 2 != 0;
+            core.world.experimental_retained_chest_view = flags & 4 != 0;
+            core.world.multiworld = flags & 8 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core);
+            if !enabled || (cfg!(unix) && flags == 7) {
+                let config = config.unwrap();
+                assert_eq!(config.experimental_retained_chest_transfer, enabled);
+                if enabled {
+                    assert!(config.experimental_retained_chest_view);
+                    assert!(!config.experimental_chest_transfer);
+                }
+            } else {
+                assert!(matches!(
+                    config,
+                    Err(ConfigError::Invalid { file: "morecore.toml", message })
+                        if message.contains("experimental-retained-chest-transfer")
+                ));
+            }
+        }
+        let default: CoreFile = toml::from_str(DEFAULT_FILE).unwrap();
+        assert!(!default.world.experimental_retained_chest_transfer);
     }
 
     #[test]

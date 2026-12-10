@@ -323,3 +323,9 @@ MC_BENCH_TOPOLOGY=spread MC_BENCH_THREAD_MODE=single node load.mjs
 командам из `crates/morecore-world/examples/read_plain_chest.rs`. Задайте
 `MC_RETAINED_CHEST_WORLD` (папка мира) и `MC_RETAINED_CHEST_BINARY`
 (бинарник MoreCore). Скрипт работает с локальными копиями.
+
+`node retained-chest-transfer.mjs` использует ту же нативную фикстуру
+и переменные `MC_RETAINED_CHEST_WORLD` / `MC_RETAINED_CHEST_BINARY`.
+На 1.16.5, 1.21.4 и 1.21.11 проверяет режим только просмотра, отказ для
+устаревшего окна, Shift в обе стороны, обновление двух клиентов,
+оба файла до команды сохранения и повторное открытие после рестарта.

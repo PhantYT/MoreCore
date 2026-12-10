@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use morecore_data::BlockState;
 use morecore_protocol::packets::play::{
-    ChunkBatchFinished, ChunkBatchStart, ForgetChunk, MovePlayer, PlayPacket, PlayerCommandAction,
-    RemoveEntities, SetCenterChunk, SyncPlayerPosition, input,
+    ChunkBatchFinished, ChunkBatchStart, ContainerClick, ForgetChunk, MovePlayer, PlayPacket,
+    PlayerCommandAction, RemoveEntities, SetCenterChunk, SyncPlayerPosition, input,
 };
 use morecore_text::Text;
 use morecore_types::{BlockPos, ChunkPos};
@@ -38,6 +38,13 @@ const UNLOAD_INTERVAL_TICKS: u64 = 200;
 /// Work for the global phase, which runs after all regions finished their tick.
 #[derive(Debug)]
 pub enum GlobalTask {
+    /// Revalidate the exact captured chest window in the global durable owner.
+    RetainedChestShift {
+        player: PlayerId,
+        click: ContainerClick,
+        state_id: i32,
+        pos: BlockPos,
+    },
     /// A dead player has requested respawn; rebuild the view on the coordinator.
     Respawn(PlayerId),
     Portal {
@@ -574,7 +581,17 @@ impl Region {
                 }
                 let Some(packet) = p.inbox.pop_front() else { break };
                 let before = self.players[i].claim;
+                let watch_chest = ctx.config.experimental_retained_chest_transfer
+                    && matches!(packet, PlayPacket::ContainerClick(_));
+                let task_count = self.tasks.len();
                 self.handle_packet(ctx, i, packet);
+                if watch_chest
+                    && self.tasks.len() != task_count
+                    && matches!(self.tasks.last(), Some(GlobalTask::RetainedChestShift { .. }))
+                {
+                    // This actor's later packets must not run ahead of durable admission.
+                    break;
+                }
                 // Resolve new section ownership before processing later packets. The inbox
                 // moves with the player if these claims cause a merge or split.
                 let claim = self.players[i].claim;
@@ -722,6 +739,17 @@ impl Region {
             }
             PlayPacket::ContainerClick(click) => {
                 if self.players[i].open_chest.is_some() {
+                    if ctx.config.experimental_retained_chest_transfer {
+                        if let Some(prepared) = self.prepare_retained_shift_request(ctx, i, &click) {
+                            self.tasks.push(GlobalTask::RetainedChestShift {
+                                player: self.players[i].id,
+                                click,
+                                state_id: prepared.state_id,
+                                pos: prepared.request.pos,
+                            });
+                            return;
+                        }
+                    }
                     self.handle_chest_click(ctx, i, click);
                 } else if ctx.config.experimental_plain_inventory {
                     self.handle_plain_inventory_click(i, click, ctx.config.experimental_plain_crafting);
