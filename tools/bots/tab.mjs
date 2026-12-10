@@ -16,6 +16,7 @@ let server, port, failure
 const logs = []
 let tx = 400
 const volatile = process.env.MC_TAB_VOLATILE === '1'
+const difficulty = volatile ? 'peaceful' : 'hard'
 
 async function expectCommand (state, line, pattern) {
   const match = new Promise((resolve, reject) => {
@@ -72,7 +73,7 @@ async function complete (state, text, start, length, matches) {
 
 try {
   await writeFile(join(dir, 'eula.txt'), 'eula=true\n')
-  await writeFile(join(dir, 'server.properties'), 'online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nview-distance=2\nlevel-seed=777\n')
+  await writeFile(join(dir, 'server.properties'), `online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nview-distance=2\nlevel-seed=777\ndifficulty=${difficulty}\n`)
   await writeFile(join(dir, 'morecore.toml'), `[world]\npersistent = ${!volatile}\n`)
   await writeFile(join(dir, 'ops.json'), JSON.stringify(versions.map((_, i) => op(`Admin${i}`))))
   await writeFile(join(dir, 'whitelist.json'), JSON.stringify([{ name: 'AllowedOffline', uuid: op('AllowedOffline').uuid }]))
@@ -99,12 +100,16 @@ try {
     const guest = openClient(port, version, `Guest${i}`)
     for (const c of [admin, guest]) {
       c.client.on('declare_commands', data => { c.tree = data })
+      c.client.on('difficulty', data => { c.difficulty = data.difficulty })
       c.client.on('initialize_world_border', data => { c.diameter = data.newDiameter })
       c.client.on('world_border', data => { if (data.action === 3) c.diameter = data.new_radius })
     }
     clients.push(admin, guest)
   }
   await until(() => clients.every(c => c.tree && c.centerChunkReady && Number.isFinite(c.diameter)), 'Clients did not receive tree, border and spawn chunks')
+  await until(() => clients.every(c => c.difficulty === difficulty), 'Clients did not receive configured difficulty')
+  server.stdin.write('difficulty\n')
+  await until(() => logs.some(line => line.includes(`commands.difficulty.query options.difficulty.${difficulty}`)), 'Console did not report active difficulty')
   server.stdin.write('worldborder get\n')
   await until(() => logs.some(line => line.includes(`commands.worldborder.get ${clients[0].diameter}`)), 'Console did not report the active border diameter')
   server.stdin.write('seed\n')
@@ -123,6 +128,17 @@ try {
     const seedReply = await expectCommand(admin, '/seed', volatile ? /World seed is not available/ : /commands.seed.success/)
     if (!volatile) assert.match(seedReply.replaceAll('\\', ''), /"0"/)
     assert.doesNotMatch(seedReply, /777/, 'Unused level-seed property is not a generator seed')
+    assert.match(JSON.stringify(admin.tree), /"difficulty"/)
+    assert.doesNotMatch(JSON.stringify(guest.tree), /"difficulty"/)
+    await complete(guest, '/diffic', 1, 6, [])
+    await complete(admin, '/diffic', 1, 6, ['difficulty'])
+    await complete(admin, '/difficulty ', 12, 0, [])
+    await expectCommand(guest, '/difficulty', /command.unknown.command/)
+    const difficultyReply = await expectCommand(admin, '/difficulty', /commands.difficulty.query/)
+    assert.ok(difficultyReply.includes(`options.difficulty.${admin.difficulty}`))
+    await expectCommand(admin, '/difficulty normal', /Usage: \/difficulty/)
+    const unchangedDifficulty = await expectCommand(admin, '/difficulty', /commands.difficulty.query/)
+    assert.ok(unchangedDifficulty.includes(`options.difficulty.${admin.difficulty}`))
     assert.match(JSON.stringify(admin.tree), /"worldborder"/)
     assert.doesNotMatch(JSON.stringify(guest.tree), /"worldborder"/)
     assert.equal(admin.diameter, 59_999_968, 'Unexpected initialized diameter')
@@ -184,7 +200,9 @@ try {
     await complete(admin, '/pardon D', 8, 1, [])
     await complete(admin, '/whitelist remove a', 18, 1, [])
     await complete(admin, '/worldborder g', 13, 1, [])
-    console.log(`PASS ${version}: ACL literals, operator-only offline targets, expiry, privilege revocation, world border and time queries, online names, UTF-16 ranges, and empty replies.`)
+    await complete(admin, '/diffic', 1, 6, [])
+    await expectCommand(admin, '/difficulty', /command.unknown.command/)
+    console.log(`PASS ${version}: ACL literals, operator-only offline targets, expiry, privilege revocation, world border, time and difficulty queries, online names, UTF-16 ranges, and empty replies.`)
   }
 } finally {
   for (const c of clients) if (!c.ended) c.client.end('tab test finished')

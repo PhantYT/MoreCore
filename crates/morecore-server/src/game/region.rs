@@ -705,6 +705,11 @@ impl Region {
         }
     }
 
+    /// Each active flight owns an existing item admission slot for recovery.
+    pub(super) fn drop_slot_count(&self) -> usize {
+        self.ground_items.len() + self.falling_blocks.len()
+    }
+
     pub(super) fn add_ground_item(&mut self, item: GroundItem) {
         debug_assert!(self.may_use(item.chunk()));
         self.sections.add_ref(SectionPos::of(item.chunk()));
@@ -776,6 +781,7 @@ impl Region {
     pub(super) fn can_change_block(&self, pos: BlockPos, ctx: &Shared<'_>) -> bool {
         (ctx.world.min_y()..=ctx.world.max_y()).contains(&pos.y)
             && self.may_use(pos.chunk())
+            && !self.falling_blocks.iter().any(|flight| flight.origin() == pos)
             && (self.chunks.can_edit_block(pos, ctx.config.pregen_only)
                 || (!ctx.config.persistent_world && !self.chunks.is_loaded(pos.chunk())))
     }

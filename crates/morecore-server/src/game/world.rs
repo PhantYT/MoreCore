@@ -582,6 +582,11 @@ impl Chunks {
         })))
     }
 
+    #[cfg(test)]
+    pub(super) fn viewer_count(&self, pos: ChunkPos) -> usize {
+        self.map.get(&pos).map_or(0, |holder| holder.viewers as usize)
+    }
+
     pub fn add_viewer(&mut self, pos: ChunkPos) {
         if let Some(h) = self.map.get_mut(&pos) {
             h.viewers += 1;

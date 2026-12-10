@@ -912,6 +912,18 @@ impl Game {
         else {
             return false;
         };
+        let world = self.worlds[dimension as usize]
+            .as_ref()
+            .expect("world checked above");
+        if world
+            .regions
+            .iter()
+            .map(|(_, region)| region.drop_slot_count())
+            .sum::<usize>()
+            >= 128
+        {
+            return false;
+        }
         if self
             .worlds
             .iter()
@@ -1091,11 +1103,11 @@ impl Game {
                 "The fixture location two blocks east must already be loaded and visible.".to_owned(),
             );
         }
-        if target.ground_items.len() >= region::GROUND_ITEM_ADMISSION
+        if target.drop_slot_count() >= region::GROUND_ITEM_ADMISSION
             || world
                 .regions
                 .iter()
-                .map(|(_, r)| r.ground_items.len())
+                .map(|(_, r)| r.drop_slot_count())
                 .sum::<usize>()
                 >= 128
         {
@@ -2058,7 +2070,7 @@ impl Game {
                                 GroundDropIds::reserve(
                                     self.next_entity_id,
                                     needed,
-                                    world.regions.iter().map(|(_, r)| r.ground_items.len()).sum(),
+                                    world.regions.iter().map(|(_, r)| r.drop_slot_count()).sum(),
                                 )
                             })
                             .flatten();

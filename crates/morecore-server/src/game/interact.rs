@@ -407,7 +407,7 @@ impl Region {
         if p.removed
             || p.awaiting_teleport.is_some()
             || p.dimension_switch_pending
-            || self.ground_items.len() >= super::region::GROUND_ITEM_ADMISSION
+            || self.drop_slot_count() >= super::region::GROUND_ITEM_ADMISSION
         {
             return false;
         }
@@ -576,7 +576,7 @@ impl Region {
             return false;
         };
         let count = loot.iter().flatten().count();
-        if self.ground_items.len() + count > super::region::GROUND_ITEM_ADMISSION
+        if self.drop_slot_count() + count > super::region::GROUND_ITEM_ADMISSION
             || ids.at(count - 1).is_none()
             || self.ground_items.try_reserve(count).is_err()
         {
@@ -723,7 +723,7 @@ impl Region {
             let Some(id) = ctx.ground_drop_id.and_then(|ids| ids.at(0)) else {
                 return false;
             };
-            if self.ground_items.len() >= super::region::GROUND_ITEM_ADMISSION || !self.may_use(pos.chunk()) {
+            if self.drop_slot_count() >= super::region::GROUND_ITEM_ADMISSION || !self.may_use(pos.chunk()) {
                 return false;
             }
             // This static experiment cannot simulate falling items. Do not remove unsupported

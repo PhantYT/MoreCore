@@ -82,6 +82,11 @@ const COMMANDS: &[Command] = &[
         usage: "/seed",
     },
     Command {
+        names: &["difficulty"],
+        level: 2,
+        usage: "/difficulty",
+    },
+    Command {
         names: &["worldborder"],
         level: 2,
         usage: "/worldborder get",
@@ -161,7 +166,7 @@ pub fn tree_for(level: u8) -> CommandTree {
     for cmd in COMMANDS.iter().filter(|c| c.level <= level) {
         for &name in cmd.names.iter().filter(|n| **n != "?") {
             match cmd.names[0] {
-                "help" | "list" | "tps" | "save-all" | "seed" | "stop" => {
+                "help" | "list" | "tps" | "save-all" | "seed" | "difficulty" | "stop" => {
                     t.literal(0, name, true);
                 }
                 "me" | "say" => {
@@ -487,6 +492,17 @@ fn reply(g: &mut Game, src: Source, text: Text) {
     }
 }
 
+fn difficulty_query(id: u8) -> Text {
+    let key = match id {
+        0 => "options.difficulty.peaceful",
+        1 => "options.difficulty.easy",
+        2 => "options.difficulty.normal",
+        3 => "options.difficulty.hard",
+        _ => unreachable!("server configuration validates difficulty"),
+    };
+    tr("commands.difficulty.query", vec![tr(key, Vec::new())])
+}
+
 fn error(g: &mut Game, src: Source, text: Text) {
     reply(g, src, text.color(NamedColor::Red));
 }
@@ -804,6 +820,11 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
             } else {
                 error(g, src, Text::literal("World seed is not available."));
             }
+        }
+        "difficulty" if args.is_empty() => {
+            // The configured difficulty is authoritative and is sent in ChangeDifficulty at join.
+            // Imported level.dat metadata is not the active difficulty, and changing it is unsupported.
+            reply(g, src, difficulty_query(g.config.difficulty));
         }
         "worldborder" if args.as_slice() == ["get"] => {
             // Every dimension initializes the same static border at join and dimension changes.
@@ -1299,6 +1320,32 @@ mod tests {
                 panic!("no access data for border query")
             });
             assert_eq!(candidates, if level >= 2 { vec!["get"] } else { Vec::new() });
+        }
+    }
+
+    #[test]
+    fn difficulty_is_read_only_at_level_two_and_names_each_configured_id() {
+        use morecore_protocol::packets::commands::NodeKind;
+
+        for level in 0..=4 {
+            let tree = tree_for(level);
+            let difficulty = tree.nodes[0]
+                .children
+                .iter()
+                .map(|&id| &tree.nodes[id as usize])
+                .find(|node| matches!(&node.kind, NodeKind::Literal(name) if name == "difficulty"));
+            assert_eq!(difficulty.is_some(), level >= 2);
+            if let Some(node) = difficulty {
+                assert!(node.executable && node.children.is_empty());
+            }
+            let candidates = options(level, &[], Vec::new, |_| panic!("no access data for roots"));
+            assert_eq!(candidates.iter().any(|name| name == "difficulty"), level >= 2);
+        }
+        for (id, name) in ["peaceful", "easy", "normal", "hard"].into_iter().enumerate() {
+            assert_eq!(
+                difficulty_query(id as u8).to_plain(),
+                format!("commands.difficulty.query options.difficulty.{name}")
+            );
         }
     }
 

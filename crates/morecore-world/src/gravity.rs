@@ -143,6 +143,10 @@ impl GravityFlight {
         ]
     }
 
+    pub fn origin(self) -> BlockPos {
+        self.origin
+    }
+
     pub fn velocity_y(self) -> f64 {
         self.velocity_y
     }

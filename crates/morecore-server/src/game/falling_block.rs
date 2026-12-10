@@ -1,31 +1,38 @@
 //! Dedicated ordinary falling entities. Scheduling is internal/test-only.
 //! Only the coordinator may admit; subsequent steps are region-owned.
 
-use morecore_data::BlockState;
-use morecore_protocol::packets::play::{FallingBlockAppearance, RemoveEntities, TeleportEntity};
+use morecore_data::{BlockState, item_by_name};
+use morecore_protocol::packets::play::{FallingBlockAppearance, ItemStack, RemoveEntities, TeleportEntity};
 use morecore_types::{BlockPos, ChunkPos, ProtocolVersion};
 use morecore_world::gravity::{GravityFlight, GravityIntent, GravityStep};
 use rustc_hash::FxHashSet;
 
 use super::broadcast::Frames;
+use super::ground_item::GroundItem;
 use super::player::Player;
-use super::region::Region;
+use super::region::{GROUND_ITEM_ADMISSION, Region};
 use super::regions::SectionPos;
 use super::{PlayerId, Shared};
 
 pub(super) const FLIGHTS_PER_SERVER: usize = 128;
-const ADMIT_PER_REGION: usize = 32;
+const BLOCKED_RECOVERY_TICKS: u64 = 80;
 
 pub(super) struct FallingBlock {
     id: i32,
     uuid: u128,
     column: ChunkPos,
     state: BlockState,
+    item_id: u16,
     flight: GravityFlight,
+    blocked_since: Option<u64>,
     viewers: FxHashSet<PlayerId>,
 }
 
 impl FallingBlock {
+    pub(super) fn origin(&self) -> BlockPos {
+        self.flight.origin()
+    }
+
     pub(super) fn chunk(&self) -> ChunkPos {
         self.column
     }
@@ -153,7 +160,7 @@ impl Region {
             || intent.due > ctx.tick
             || id <= 0
             || uuid == 0
-            || self.falling_blocks.len() >= ADMIT_PER_REGION
+            || self.drop_slot_count() >= GROUND_ITEM_ADMISSION
             || !clearance_owned(self, source)
             || !self.can_change_block(source, ctx)
         {
@@ -176,12 +183,17 @@ impl Region {
         let Some(flight) = GravityFlight::from_start(start) else {
             return false;
         };
+        let Some(item_id) = item_by_name(start.source_state.block().name) else {
+            return false;
+        };
         let entity = FallingBlock {
             id,
             uuid,
             column,
             state: start.source_state,
+            item_id,
             flight,
+            blocked_since: None,
             viewers: FxHashSet::default(),
         };
         if self.falling_blocks.try_reserve(1).is_err() {
@@ -230,31 +242,88 @@ impl Region {
             let mut moved = false;
             match plan {
                 GravityStep::Land { target, state, .. } => {
-                    // Same exclusive owner/loaded read set; a refused terrain
-                    // write may never consume the flight.
+                    // Temporarily release this flight's origin reservation; when
+                    // support returned before movement, that origin can be the
+                    // landing cell. A rejected write restores the exact entry.
+                    let entity = self.falling_blocks.swap_remove(index);
                     if self.change_blocks(ctx, &[(target, state)], None) {
-                        let entity = self.falling_blocks.swap_remove(index);
-                        self.sections.remove_ref(SectionPos::of(column));
-                        self.chunks.remove_viewer(column, ctx.tick);
-                        for id in entity.viewers {
-                            if let Some(i) = self.player_index(id) {
-                                self.players[i]
-                                    .conn
-                                    .send(&RemoveEntities { ids: vec![entity.id] });
-                            }
-                        }
+                        self.finish_falling_block(ctx, entity);
                         continue;
                     }
+                    self.falling_blocks.push(entity);
+                    let end = self.falling_blocks.len() - 1;
+                    self.falling_blocks.swap(index, end);
                 }
                 GravityStep::Move { next, .. } => {
                     self.falling_blocks[index].flight = next;
+                    self.falling_blocks[index].blocked_since = None;
                     moved = true;
                 }
                 GravityStep::Deferred => {}
             }
+            if !moved {
+                let since = *self.falling_blocks[index].blocked_since.get_or_insert(ctx.tick);
+                if ctx.tick.saturating_sub(since) >= BLOCKED_RECOVERY_TICKS
+                    && self.recover_falling_block(ctx, index)
+                {
+                    continue;
+                }
+            }
             self.falling_blocks[index].track(ctx, &mut self.players, moved);
             index += 1;
         }
+    }
+
+    fn finish_falling_block(&mut self, ctx: &Shared<'_>, entity: FallingBlock) {
+        self.sections.remove_ref(SectionPos::of(entity.column));
+        self.chunks.remove_viewer(entity.column, ctx.tick);
+        for id in entity.viewers {
+            if let Some(i) = self.player_index(id) {
+                self.players[i]
+                    .conn
+                    .send(&RemoveEntities { ids: vec![entity.id] });
+            }
+        }
+    }
+
+    fn recover_falling_block(&mut self, ctx: &Shared<'_>, index: usize) -> bool {
+        let entity = &self.falling_blocks[index];
+        let source = entity.origin();
+        // Source air was reserved at admission, is pinned, and never needs
+        // a terrain write. Static items may coexist with a player at source
+        // and won't fall into a newly opened void. Normal pickup rules apply.
+        if !self.may_use(entity.column)
+            || !self
+                .chunks
+                .loaded_terrain_block(source)
+                .is_some_and(BlockState::is_air)
+        {
+            return false;
+        }
+        let Some(drop) = GroundItem::new(
+            entity.id,
+            entity.uuid,
+            [
+                f64::from(source.x) + 0.5,
+                f64::from(source.y) + 0.125,
+                f64::from(source.z) + 0.5,
+            ],
+            ItemStack::new(entity.item_id, 1),
+            ctx.tick,
+            ctx.world.min_y(),
+            ctx.world.max_y(),
+        ) else {
+            return false;
+        };
+        if self.ground_items.try_reserve(1).is_err() {
+            return false;
+        }
+        let entity = self.falling_blocks.swap_remove(index);
+        // Preserve the section reference through this one-for-one transition.
+        // Removal is queued now; the normal item tracker spawns on its next tick.
+        self.add_ground_item(drop);
+        self.finish_falling_block(ctx, entity);
+        true
     }
 }
 
@@ -337,6 +406,150 @@ mod tests {
     }
 
     #[test]
+    fn blocked_flights_convert_exactly_once_even_when_all_local_slots_are_reserved() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let config = ServerConfig::from_parts(Path::new("."), &props, &CoreFile::default()).unwrap();
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        let tick = |tick| Shared {
+            config: &config,
+            world: &world,
+            tick,
+            encoder: FrameEncoder::new(None, 4),
+            has_ops: false,
+            ground_drop_id: None,
+        };
+        let mut regions = Regionizer::<Region>::new(false);
+        let id = regions.create();
+        let source = BlockPos::new(8, 67, 8);
+        let other = BlockPos::new(10, 67, 8);
+        regions
+            .get_mut(id)
+            .unwrap()
+            .sections
+            .add_ref(SectionPos::of(source.chunk()));
+        regions.resolve(0);
+        let r = regions.get_mut(id).unwrap();
+        let sand = BlockState::parse("sand").unwrap();
+        let gravel = BlockState::parse("gravel").unwrap();
+        let slab = BlockState::parse("stone_slab").unwrap();
+        let stone = BlockState::parse("stone").unwrap();
+        for (pos, state) in [(source, sand), (other, gravel)] {
+            r.set_block(pos, state, &tick(1)).unwrap();
+            r.set_block(
+                pos.relative(morecore_types::Direction::Down),
+                BlockState::AIR,
+                &tick(1),
+            )
+            .unwrap();
+            r.set_block(BlockPos::new(pos.x, 65, pos.z), slab, &tick(1))
+                .unwrap();
+        }
+        let count = GROUND_ITEM_ADMISSION - 2;
+        for slot in 0..count {
+            let item = GroundItem::new(
+                slot as i32 + 100,
+                slot as u128 + 1000,
+                [8.5, 68.125, 8.5],
+                ItemStack::new(item_by_name("stone").unwrap(), 1),
+                1,
+                world.min_y(),
+                world.max_y(),
+            )
+            .unwrap();
+            r.add_ground_item(item);
+        }
+        for (pos, state, id) in [(source, sand, 1), (other, gravel, 2)] {
+            assert!(r.admit_falling_block(
+                &tick(2),
+                GravityIntent {
+                    source: pos,
+                    expected: state,
+                    due: 2
+                },
+                id,
+                id as u128 + 20
+            ));
+        }
+        assert_eq!(r.drop_slot_count(), GROUND_ITEM_ADMISSION);
+        let third = BlockPos::new(12, 67, 8);
+        assert!(r.set_block(third, sand, &tick(2)).is_some());
+        assert!(
+            r.set_block(BlockPos::new(12, 66, 8), BlockState::AIR, &tick(2))
+                .is_some()
+        );
+        assert!(!r.admit_falling_block(
+            &tick(3),
+            GravityIntent {
+                source: third,
+                expected: sand,
+                due: 3
+            },
+            3,
+            23
+        ));
+        assert_eq!(r.chunks.block(third), Some(sand));
+        assert!(!r.change_blocks(&tick(3), &[(source, stone), (third, BlockState::AIR)], None));
+        assert_eq!(r.chunks.block(third), Some(sand));
+        assert!(r.set_block(other, stone, &tick(3)).is_none());
+        for t in 3..70 {
+            r.tick_falling_blocks(&tick(t));
+        }
+        assert_eq!(r.falling_blocks.len(), 2);
+        assert_eq!(r.chunks.viewer_count(source.chunk()), 2);
+        for t in 70..300 {
+            r.tick_falling_blocks(&tick(t));
+        }
+        assert!(r.falling_blocks.is_empty());
+        assert_eq!(r.drop_slot_count(), GROUND_ITEM_ADMISSION);
+        for (pos, name, id) in [(source, "sand", 1), (other, "gravel", 2)] {
+            let mut matching = r.ground_items.iter_mut().filter(|item| item.entity_id == id);
+            let item = matching.next().unwrap();
+            assert!(matching.next().is_none());
+            assert_eq!(item.pos[0], f64::from(pos.x) + 0.5);
+            assert_eq!(item.stack(), Some(ItemStack::new(item_by_name(name).unwrap(), 1)));
+            let original = item.stack().unwrap();
+            let mut inventory = super::super::inventory::Inventory::default();
+            for slot in 9..=44 {
+                inventory.set_known(slot, Some(ItemStack::new(item_by_name("stone").unwrap(), 64)));
+            }
+            let remainder = inventory.insert_plain(original).unwrap();
+            assert_eq!(remainder, original);
+            assert!(item.take(300, original.count - remainder.count).is_none());
+            inventory.set_known(36, None);
+            assert!(inventory.insert_plain(original).is_none());
+            assert_eq!(item.take(300, 1), Some(original));
+            assert!(item.take(300, 1).is_none());
+            assert!(r.set_block(pos, stone, &tick(300)).is_some());
+        }
+        assert_eq!(r.chunks.viewer_count(source.chunk()), 0);
+
+        super::super::tracker::tick_ground_items(r, &tick(300));
+        assert_eq!(r.drop_slot_count(), count);
+        assert!(r.admit_falling_block(
+            &tick(301),
+            GravityIntent {
+                source: third,
+                expected: sand,
+                due: 301
+            },
+            3,
+            23,
+        ));
+        // If support is back before the first movement, the flight itself
+        // may land in its own reserved origin; this must not become a drop.
+        assert!(
+            r.set_block(third.relative(morecore_types::Direction::Down), stone, &tick(301))
+                .is_some()
+        );
+        r.tick_falling_blocks(&tick(302));
+        assert!(r.falling_blocks.is_empty());
+        assert_eq!(r.chunks.block(third), Some(sand));
+        assert_eq!(r.drop_slot_count(), count);
+        assert_eq!(r.chunks.viewer_count(source.chunk()), 0);
+    }
+
+    #[test]
     fn falling_entities_keep_ids_motion_and_viewers_through_section_migration() {
         let make = |id, x| {
             let state = BlockState::parse("red_sand").unwrap();
@@ -357,7 +570,9 @@ mod tests {
                 uuid: id as u128 + 100,
                 column: source.chunk(),
                 state,
+                item_id: item_by_name("red_sand").unwrap(),
                 flight: next,
+                blocked_since: None,
                 viewers: [101, 105].into_iter().collect(),
             }
         };
