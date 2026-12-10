@@ -503,7 +503,9 @@ impl WorldRuntime {
     }
 
     fn note_gravity_change(&mut self, pos: BlockPos, at: u64) {
-        let Some(queue) = &mut self.gravity else { return };
+        let Some(queue) = &mut self.gravity else {
+            return;
+        };
         let Some(owner) = self.regions.owner_of(SectionPos::of(pos.chunk())) else {
             return;
         };
@@ -935,9 +937,12 @@ impl Game {
         {
             return false;
         }
-        let Some(id) = self.allocate_entity_id() else {
+        // A coordinator turn has exclusive access to the shared ID space.
+        // Validate and commit the flight first; refused work must not burn IDs.
+        let id = self.next_entity_id;
+        if id <= 0 {
             return false;
-        };
+        }
         let world = self.worlds[dimension as usize]
             .as_mut()
             .expect("world checked above");
@@ -949,10 +954,13 @@ impl Game {
             has_ops: self.net.access.has_operators(),
             ground_drop_id: None,
         };
-        world
-            .regions
-            .get_mut(region_id)
-            .is_some_and(|region| region.admit_falling_block(&ctx, intent, id, rand::random::<u128>().max(1)))
+        let accepted = world.regions.get_mut(region_id).is_some_and(|region| {
+            region.admit_falling_block(&ctx, intent, id, rand::random::<u128>().max(1))
+        });
+        if accepted {
+            self.next_entity_id = id.checked_add(1).unwrap_or(0);
+        }
+        accepted
     }
 
     fn advance_gravity(&mut self) {
@@ -2044,7 +2052,9 @@ impl Game {
                 if p.removed {
                     return;
                 }
-                let Some(packet) = p.inbox.pop_front() else { return };
+                let Some(packet) = p.inbox.pop_front() else {
+                    return;
+                };
                 match packet {
                     PlayPacket::TabComplete { transaction_id, text } => {
                         let suggestions = commands::suggest(self, id, transaction_id, &text);
@@ -2717,6 +2727,7 @@ mod tests {
         use crate::config::{core::CoreFile, properties::Properties};
         use crate::net::{access::AccessControl, status::StatusStatic};
         use morecore_data::BlockState;
+        use morecore_protocol::packets::play::ItemStack;
 
         let mut properties = Properties::default();
         properties.fill_defaults();
@@ -2799,6 +2810,78 @@ mod tests {
                     region.falling_blocks.len(),
                 )
             };
+            // Exercise refused work through the same serial allocator used by
+            // player joins and ground items. Neither stale input, support nor
+            // saturation may consume the candidate.
+            let dimension = Dimension::Overworld;
+            let reserved_player = game.allocate_entity_id().unwrap();
+            let first_drop_id = game.next_entity_id;
+            let stale = morecore_world::gravity::GravityIntent {
+                source,
+                expected: stone,
+                due: 0,
+            };
+            let ready = morecore_world::gravity::GravityIntent {
+                source,
+                expected: sand,
+                due: 0,
+            };
+            let blocked = morecore_world::gravity::GravityIntent {
+                source,
+                expected: sand,
+                due: 40,
+            };
+            assert!(!game.begin_falling_block(dimension, stale));
+            assert!(!game.begin_falling_block(dimension, blocked));
+            assert_eq!(game.next_entity_id, first_drop_id);
+            for _ in 0..region::GROUND_ITEM_ADMISSION {
+                let id = game.allocate_entity_id().unwrap();
+                assert_ne!(id, reserved_player);
+                let world = game.worlds[dimension as usize].as_mut().unwrap();
+                let item = ground_item::GroundItem::new(
+                    id,
+                    id as u128 + 1,
+                    [14.5, 65.125, 14.5],
+                    ItemStack::new(morecore_data::item_by_name("stone").unwrap(), 1),
+                    game.tick,
+                    world.info.min_y(),
+                    world.info.max_y(),
+                )
+                .unwrap();
+                world.regions.get_mut(region_id).unwrap().add_ground_item(item);
+            }
+            let candidate = game.next_entity_id;
+            assert!(!game.begin_falling_block(dimension, ready));
+            assert_eq!(game.next_entity_id, candidate);
+            {
+                let world = game.worlds[dimension as usize].as_mut().unwrap();
+                let region = world.regions.get_mut(region_id).unwrap();
+                while region.ground_items.len() > 1 {
+                    region.remove_ground_item(region.ground_items.len() - 1);
+                }
+                assert_eq!(region.ground_items[0].entity_id, first_drop_id);
+            }
+            let replace_support = |game: &mut Game, state| {
+                let world = game.worlds[dimension as usize].as_mut().unwrap();
+                let ctx = Shared {
+                    config: &game.config,
+                    world: &world.info,
+                    tick: game.tick,
+                    encoder: game.encoder,
+                    has_ops: false,
+                    ground_drop_id: None,
+                };
+                world
+                    .regions
+                    .get_mut(region_id)
+                    .unwrap()
+                    .set_block(support, state, &ctx)
+                    .unwrap()
+            };
+            assert_eq!(replace_support(&mut game, stone), BlockState::AIR);
+            assert!(!game.begin_falling_block(dimension, ready));
+            assert_eq!(game.next_entity_id, candidate);
+            assert_eq!(replace_support(&mut game, BlockState::AIR), stone);
             game.tick_once(None);
             assert_eq!(snapshot(&game, source), (Some(sand), 0)); // Not due at t=1.
             {
@@ -2815,6 +2898,8 @@ mod tests {
                 assert!(region.change_blocks(&ctx, &[(restored_support, stone)], None));
             }
             game.tick_once(None);
+            assert_eq!(game.next_entity_id, candidate + i32::from(enabled));
+            assert_eq!(game.allocate_entity_id(), Some(candidate + i32::from(enabled)));
             assert_eq!(
                 snapshot(&game, source),
                 if enabled {

@@ -67,6 +67,8 @@ jobs:
           cache-dependency-path: tools/bots/package-lock.json
       - run: npm ci --no-audit --no-fund
         working-directory: tools/bots
+      - name: Test load reporting helpers
+        run: node --test tools/bots/load-report.test.mjs
       # Stays 35 s at the end so keep-alive rounds are checked too.
       - run: tools/bots/run.sh
         env:

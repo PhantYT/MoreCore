@@ -77,6 +77,11 @@ const COMMANDS: &[Command] = &[
         usage: "/say <message>",
     },
     Command {
+        names: &["title"],
+        level: 2,
+        usage: "/title <player|@a|@s> actionbar <JSON text>",
+    },
+    Command {
         names: &["tellraw"],
         level: 2,
         usage: "/tellraw <player|@a|@s> <JSON text>",
@@ -177,6 +182,12 @@ pub fn tree_for(level: u8) -> CommandTree {
                 "me" | "say" => {
                     let n = t.literal(0, name, false);
                     t.argument(n, "message", greedy, true);
+                }
+                "title" => {
+                    let n = t.literal(0, name, false);
+                    let target = t.server_argument(n, "targets", word, false);
+                    let actionbar = t.literal(target, "actionbar", false);
+                    t.argument(actionbar, "message", greedy, true);
                 }
                 "msg" | "tellraw" => {
                     let n = t.literal(0, name, false);
@@ -387,7 +398,8 @@ fn options<'a>(
         ("tp", [who]) if !who.starts_with(['~', '^']) && who.parse::<f64>().is_err() => {
             return player_names().into_iter().map(str::to_owned).collect();
         }
-        ("tellraw", []) => {
+        ("title", [_]) => &["actionbar"],
+        ("title" | "tellraw", []) => {
             return player_names()
                 .into_iter()
                 .chain(["@a", "@s"])
@@ -820,6 +832,30 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
                 vec![Text::literal(source_name(g, src)), Text::literal(rest)],
             );
             g.broadcast_message(text);
+        }
+        "title" if args.len() >= 3 && args[1] == "actionbar" => {
+            let target = args[0];
+            let message = rest[target.len()..].trim_start()["actionbar".len()..].trim();
+            let Some(content) = parse_tellraw(message) else {
+                error(g, src, Text::literal("Expected a supported JSON text component."));
+                return;
+            };
+            let packet = morecore_protocol::packets::play::ActionBar { content };
+            let recipient = match (target, src) {
+                ("@a", _) => {
+                    g.broadcast(&packet);
+                    return;
+                }
+                ("@s", Source::Player(id)) => Some(id),
+                ("@s", Source::Console) => None,
+                (name, _) if !name.starts_with('@') => g.find_player(name),
+                _ => None,
+            };
+            if let Some(id) = recipient {
+                g.player_mut(id).conn.send(&packet);
+            } else {
+                error(g, src, tr("argument.entity.notfound.player", Vec::new()));
+            }
         }
         "tellraw" if args.len() >= 2 => {
             let target = args[0];

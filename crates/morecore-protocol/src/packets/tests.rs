@@ -409,6 +409,21 @@ fn player_info_remove() {
 }
 
 #[test]
+fn action_bar_uses_legacy_title_action_and_modern_component() {
+    let packet = ActionBar {
+        content: Text::literal("hi"),
+    };
+    let old = body(&packet, V1_16_5);
+    let mut r = Reader::new(&old);
+    assert_eq!(r.varint().unwrap(), 2);
+    assert_eq!(r.string(MAX_STRING).unwrap(), r#""hi""#);
+    r.finish().unwrap();
+    for version in [V1_21_4, V1_21_11] {
+        assert_eq!(body(&packet, version), [8, 0, 2, b'h', b'i']);
+    }
+}
+
+#[test]
 fn system_chat_layouts() {
     let m = SystemChat {
         content: Text::literal("hi"),

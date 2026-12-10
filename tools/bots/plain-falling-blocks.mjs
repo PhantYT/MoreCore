@@ -286,6 +286,12 @@ async function check (server, actor, viewer, enabled) {
     assert.equal(flights.length, stack.length, 'the stack spawned an extra or missing flight')
     assert.deepEqual(flights.map(e => state.bot.registry.blocksByStateId[e.packet.objectData]?.name), stack)
     assert.equal(new Set(flights.map(e => e.packet.entityId)).size, stack.length)
+    const previouslyUsed = new Set([
+      actor.bot.entity.id,
+      viewer.bot.entity.id,
+      ...observed(state, 'item', slab).map(e => e.packet.entityId)
+    ])
+    assert.ok(flights.every(e => !previouslyUsed.has(e.packet.entityId)), 'new flight reused another entity ID')
     for (const { packet } of flights) {
       assert.equal(logs.get(state).filter(e => e.event === 'remove' && e.packet.entityId === packet.entityId).length, 1)
     }
@@ -305,6 +311,32 @@ async function check (server, actor, viewer, enabled) {
   assert.ok(participants.every(state => !observed(state, 'flight', restored).length &&
     !observed(state, 'item', restored).length), 'restored support should prevent new entities')
   console.log(`PASS ${actor.version}: stacked cascade lands three blocks exactly once and restored support cancels the flight.`)
+  const ranged = first.offset(1, 0, 2)
+  await place('stone_slab', ranged.offset(0, -1, 0), ranged)
+  await place('stone', ranged, ranged.offset(0, 1, 0))
+  await place('gravel', ranged.offset(0, 1, 0), ranged.offset(0, 2, 0))
+  dig(ranged.offset(0, 1, 0))
+  await wait(() => participants.every(state => observed(state, 'flight', ranged).length === 1), 'range fixture did not start')
+  const [initial] = observed(viewer, 'flight', ranged)
+  const id = initial.packet.entityId
+  await teleport(viewer, [x + 80, 4, 8.5])
+  const removed = state => logs.get(state).filter(e => e.event === 'remove' && e.packet.entityId === id)
+  await wait(() => removed(viewer).length === 1, 'viewer outside range did not discard flight')
+  assert.equal(removed(actor).length, 0, 'continuous viewer should not discard flight early')
+  await teleport(viewer, [x + 3, 4, 8.5])
+  await wait(() => observed(viewer, 'flight', ranged).length === 2, 'viewer returning to range missed surviving flight')
+  const [, reappeared] = observed(viewer, 'flight', ranged)
+  assert.equal(reappeared.packet.entityId, id)
+  assert.equal(reappeared.packet.objectUUID, initial.packet.objectUUID)
+  assert.ok(logs.get(viewer).indexOf(removed(viewer)[0]) < logs.get(viewer).indexOf(reappeared))
+  assert.equal(observed(actor, 'flight', ranged).length, 1)
+  await wait(() => participants.every(state => observed(state, 'item', ranged).length === 1),
+    'range fixture recovery item missing', 8000)
+  assert.equal(removed(actor).length, 1)
+  assert.equal(removed(viewer).length, 2)
+  assert.ok(participants.every(state => observed(state, 'item', ranged)[0].packet.entityId === id))
+  console.log(`PASS ${actor.version}: leaving/re-entering view preserves the in-flight identity and one recovery.`)
+
 
 }
 

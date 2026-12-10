@@ -734,6 +734,31 @@ impl Clientbound for SystemChat {
     }
 }
 
+/// Native title-command action bar packet. Legacy clients multiplex it into Title.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActionBar {
+    pub content: Text,
+}
+
+impl Clientbound for ActionBar {
+    const NAME: &'static str = "action_bar";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        if v == V1_16_5 {
+            PlayS2C::Title.id(v)
+        } else {
+            PlayS2C::ActionBar.id(v)
+        }
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if v == V1_16_5 {
+            out.write_varint(2);
+        }
+        write_text(out, &self.content, v)
+    }
+}
+
 /// Notify the dead player; legacy clients receive the death action of Combat Event.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CombatDeath {

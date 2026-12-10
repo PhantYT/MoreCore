@@ -100,6 +100,11 @@ try {
     const guest = openClient(port, version, `Guest${i}`)
     for (const c of [admin, guest]) {
       c.client.on('declare_commands', data => { c.tree = data })
+      c.actionbars = []
+      c.client.on('packet', (data, meta) => {
+        if (meta.name !== 'action_bar' && !(meta.name === 'title' && data.action === 2)) return
+        c.actionbars.push(JSON.stringify(data))
+      })
       c.tellraw = []
       c.client.on('packet', (data, meta) => {
         if (!['chat', 'system_chat'].includes(meta.name)) return
@@ -144,6 +149,17 @@ try {
     await complete(guest, '/tellraw ', 9, 0, [])
     await complete(admin, '/tellraw @', 9, 1, ['@a', '@s'])
     await complete(admin, '/tellraw Gu', 9, 2, ['Guest0', 'Guest1', 'Guest2'])
+    assert.match(JSON.stringify(admin.tree), /"title"/)
+    assert.doesNotMatch(JSON.stringify(guest.tree), /"title"/)
+    await complete(guest, '/title ', 7, 0, [])
+    await complete(admin, '/title @', 7, 1, ['@a', '@s'])
+    const barProbe = `actionbar-probe-${i}`
+    admin.client.chat(`/title ${guest.username} actionbar {"text":"${barProbe}","color":"gold"}`)
+    await until(() => guest.actionbars.some(p => p.includes(barProbe)), 'Named action bar did not reach target')
+    assert.ok(guest.actionbars.find(p => p.includes(barProbe)).includes('gold'))
+    await expectCommand(guest, '/title @a actionbar "actionbar-denied"', /command.unknown.command/)
+    assert.ok(clients.filter(c => c !== guest).every(c => !c.actionbars.some(p => p.includes(barProbe))))
+    assert.ok(clients.every(c => !c.actionbars.some(p => p.includes('actionbar-denied'))))
     const namedProbe = `tellraw-probe-named-${i}`
     admin.client.chat(`/tellraw ${guest.username} {"text":"${namedProbe}","color":"gold","bold":true}`)
     await until(() => guest.tellraw.some(p => p.includes(namedProbe)), 'Named tellraw did not reach target')
@@ -228,6 +244,7 @@ try {
     await complete(admin, '/pardon D', 8, 1, [])
     await complete(admin, '/whitelist remove a', 18, 1, [])
     await complete(admin, '/worldborder g', 13, 1, [])
+    await complete(admin, '/title @', 7, 1, [])
     await complete(admin, '/tellraw @', 9, 1, [])
     await complete(admin, '/diffic', 1, 6, [])
     await expectCommand(admin, '/difficulty', /command.unknown.command/)
