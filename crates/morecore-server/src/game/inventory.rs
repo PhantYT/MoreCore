@@ -536,6 +536,25 @@ impl Inventory {
         Some((stack, Self::window_stack_limit(stack)?))
     }
 
+    /// Snapshot of an attested ordinary stack for an immediate same-region
+    /// chest transfer. Special slots and a held inventory cursor are excluded.
+    pub(super) fn plain_chest_source(&self, slot: usize) -> Option<ItemStack> {
+        if !(MAIN_START..OFFHAND).contains(&slot) || self.plain_cursor.is_some() {
+            return None;
+        }
+        self.known_window_stack(slot).map(|(stack, _)| stack)
+    }
+
+    /// Take the whole stack only if it is still the validated source. The expected
+    /// stack is a synchronous snapshot, not an authorization token for future ticks.
+    pub(super) fn take_plain_chest_source(&mut self, slot: usize, expected: ItemStack) -> bool {
+        if self.plain_chest_source(slot) != Some(expected) {
+            return false;
+        }
+        self.set(slot, None);
+        true
+    }
+
     fn window_click_slot(slot: i16) -> Option<usize> {
         let slot = usize::try_from(slot).ok()?;
         (MAIN_START..OFFHAND).contains(&slot).then_some(slot)
@@ -958,6 +977,81 @@ mod tests {
 
     fn named(name: &str, count: i32) -> ItemStack {
         ItemStack::new(morecore_data::item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn plain_chest_source_accepts_only_attested_ordinary_main_and_hotbar_slots() {
+        let mut inv = Inventory::default();
+        let dirt = named("dirt", 3);
+        inv.set_plain(9, dirt);
+        inv.set_plain(44, dirt);
+        // Attest these slot contents only in the fixture, to exercise the band checks.
+        for slot in [1, HEAD, HEAD + 3, OFFHAND] {
+            inv.set_plain(slot, dirt);
+        }
+        inv.set(10, Some(dirt));
+        inv.set_plain(11, dirt.with_damage(1));
+        inv.set_plain(12, named("wooden_pickaxe", 1));
+        inv.set_plain(13, named("dirt", 65));
+        inv.set_plain(14, named("dirt", 1));
+        inv.set_known(14, inv.get(14)); // An identical client write revokes the proof.
+        inv.take_changes().unwrap();
+
+        assert_eq!(inv.plain_chest_source(9), Some(dirt));
+        assert_eq!(inv.plain_chest_source(44), Some(dirt));
+        for slot in [
+            0,
+            1,
+            HEAD,
+            HEAD + 3,
+            10,
+            11,
+            12,
+            13,
+            14,
+            OFFHAND,
+            SLOTS,
+            usize::MAX,
+        ] {
+            assert_eq!(inv.plain_chest_source(slot), None);
+            assert!(!inv.take_plain_chest_source(slot, dirt));
+        }
+        assert!(inv.take_changes().is_none());
+    }
+
+    #[test]
+    fn chest_take_is_exact_marks_dirty_and_clears_outstanding_selected_drop() {
+        let mut inv = Inventory::default();
+        let dirt = named("dirt", 3);
+        inv.insert_plain(dirt);
+        inv.take_changes().unwrap();
+        let selected = inv.selected_slot();
+        let plan = inv.plan_plain_drop(false).unwrap();
+        assert!(!inv.take_plain_chest_source(selected, named("dirt", 2)));
+        assert!(!inv.take_plain_chest_source(selected, named("stone", 3)));
+        assert!(inv.take_changes().is_none());
+        assert_eq!(inv.plain_chest_source(selected), Some(dirt));
+        assert!(inv.take_plain_chest_source(selected, dirt));
+        assert!(!inv.take_plain_chest_source(selected, dirt));
+        assert!(!inv.commit_plain_drop(plan));
+        assert_eq!(inv.get(selected), None);
+        assert_eq!(inv.take_changes().unwrap().slots, [(selected as i16, None)]);
+    }
+
+    #[test]
+    fn a_held_cursor_blocks_chest_take_from_other_attested_slots() {
+        let mut inv = Inventory::default();
+        let dirt = named("dirt", 3);
+        inv.set_plain(9, dirt);
+        inv.set_plain(10, dirt);
+        assert!(inv.click_plain_left(9));
+        inv.take_changes().unwrap();
+        assert_eq!(inv.cursor(), Some(dirt));
+        assert_eq!(inv.plain_chest_source(10), None);
+        assert!(!inv.take_plain_chest_source(10, dirt));
+        assert_eq!(inv.get(10), Some(dirt));
+        assert_eq!(inv.cursor(), Some(dirt));
+        assert!(inv.take_changes().is_none());
     }
 
     #[test]

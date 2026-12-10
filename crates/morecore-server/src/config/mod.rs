@@ -82,6 +82,7 @@ pub struct ServerConfig {
     pub experimental_ground_items: bool,
     pub experimental_block_use: bool,
     pub experimental_chests: bool,
+    pub experimental_chest_transfer: bool,
     pub experimental_pressure_plates: bool,
     pub experimental_direct_redstone: bool,
     pub experimental_flat_wire: bool,
@@ -313,6 +314,10 @@ impl ServerConfig {
                 && core.world.experimental_block_use
                 && !core.world.persistent,
             experimental_pressure_plates: core.world.experimental_pressure_plates
+                && core.world.experimental_block_use
+                && !core.world.persistent,
+            experimental_chest_transfer: core.world.experimental_chest_transfer
+                && core.world.experimental_chests
                 && core.world.experimental_block_use
                 && !core.world.persistent,
             experimental_direct_redstone: core.world.experimental_direct_redstone
@@ -672,6 +677,21 @@ mod tests {
                 .unwrap()
                 .experimental_survival_mining
         );
+    }
+
+    #[test]
+    fn chest_transfers_require_view_block_use_and_volatile_world() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..16 {
+            core.world.experimental_chest_transfer = flags & 1 != 0;
+            core.world.experimental_chests = flags & 2 != 0;
+            core.world.experimental_block_use = flags & 4 != 0;
+            core.world.persistent = flags & 8 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_chest_transfer, flags == 7);
+        }
     }
 
     #[test]

@@ -1058,7 +1058,10 @@ impl Region {
         changes: &[(BlockPos, BlockState)],
         broken_by: Option<PlayerId>,
     ) -> bool {
-        if changes.iter().any(|(pos, _)| !self.can_change_block(*pos, ctx)) {
+        if changes.iter().any(|(pos, new)| {
+            !self.can_change_block(*pos, ctx)
+                || (self.chests.contains_key(pos) && self.chunks.block(*pos) != Some(*new))
+        }) {
             return false;
         }
         for &(pos, new) in changes {
@@ -1141,7 +1144,7 @@ impl Region {
             window_id,
             title: Text::translatable("container.chest", Vec::new()),
         });
-        Self::send_chest_snapshot(p);
+        Self::send_chest_snapshot(p, self.chests.get(&pos));
         true
     }
 
@@ -1158,13 +1161,16 @@ impl Region {
         }
     }
 
-    pub(super) fn send_chest_snapshot(p: &mut Player) {
+    fn send_chest_snapshot(p: &mut Player, storage: Option<&super::chest_storage::ChestStorage>) {
         use morecore_protocol::packets::play::{SetContainerContent, SetContainerSlot};
         let Some(view) = p.open_chest.as_mut() else { return };
         let window_id = view.window_id;
         let state_id = view.advance_state();
         let _ = p.inventory.take_changes();
-        let slots = super::chest_view::view_slots(&p.inventory);
+        let mut slots = super::chest_view::view_slots(&p.inventory);
+        if let Some(storage) = storage {
+            slots[..super::chest_storage::CHEST_SLOTS].copy_from_slice(storage.slots());
+        }
         p.conn.send(&SetContainerContent {
             window_id,
             state_id,
@@ -1181,28 +1187,112 @@ impl Region {
         }
     }
 
-    pub(super) fn reject_chest_click(
+    pub(super) fn handle_chest_click(
         &mut self,
+        ctx: &Shared<'_>,
         i: usize,
         click: morecore_protocol::packets::play::ContainerClick,
     ) {
         use morecore_protocol::packets::play::ContainerAck;
-        let p = &mut self.players[i];
-        let Some(view) = p.open_chest.as_mut() else { return };
-        if click.window != i32::from(view.window_id) {
+        let p = &self.players[i];
+        let Some(view) = &p.open_chest else { return };
+        let (window_id, pos, state_id) = (view.window_id, view.pos, view.state_id);
+        if click.window != i32::from(window_id) {
             return;
         }
+        if !self.chest_accessible(p, pos) {
+            self.players[i].close_chest(true);
+            return;
+        }
+        let pending = view.rejected_legacy_action.is_some();
+        let unsent = self.players[i].inventory.take_changes().is_some();
+        let accepted = ctx.config.experimental_chest_transfer
+            && !pending
+            && !unsent
+            && click.state_id.is_none_or(|id| id == state_id)
+            && click.mode == 1
+            && matches!(click.button, 0 | 1)
+            && matches!(
+                self.players[i].game_mode,
+                GameMode::Survival | GameMode::Adventure
+            )
+            && usize::try_from(click.slot)
+                .ok()
+                .is_some_and(|slot| self.transfer_chest_stack(i, pos, slot));
+
+        let p = &mut self.players[i];
         if let Some(action) = click.action {
-            if view.note_legacy_rejection(action) {
-                p.conn.send(&ContainerAck {
-                    window: view.window_id as i8,
-                    action,
-                    accepted: false,
-                });
+            if let Some(view) = p.open_chest.as_mut() {
+                if accepted || view.note_legacy_rejection(action) {
+                    p.conn.send(&ContainerAck {
+                        window: window_id as i8,
+                        action,
+                        accepted,
+                    });
+                }
             }
         }
-        // It is intentionally read-only until window transactions are modeled.
-        Self::send_chest_snapshot(p);
+        if !accepted {
+            Self::send_chest_snapshot(p, self.chests.get(&pos));
+            return;
+        }
+
+        // All valid viewers of the same region-owned slots get their own window ID and state.
+        let viewers: Vec<_> = self
+            .players
+            .iter()
+            .enumerate()
+            .filter_map(|(j, p)| {
+                (p.open_chest.as_ref().is_some_and(|v| v.pos == pos) && self.chest_accessible(p, pos))
+                    .then_some(j)
+            })
+            .collect();
+        for j in viewers {
+            Self::send_chest_snapshot(&mut self.players[j], self.chests.get(&pos));
+        }
+    }
+
+    fn transfer_chest_stack(&mut self, i: usize, pos: BlockPos, slot: usize) -> bool {
+        use super::chest_storage::CHEST_SLOTS;
+        const MAX_REGION_CHESTS: usize = 64;
+        if slot >= super::chest_view::VIEW_SLOTS || self.players[i].inventory.cursor().is_some() {
+            return false;
+        }
+        if slot < CHEST_SLOTS {
+            let Some(mut plan) = self.chests.get(&pos).cloned() else {
+                return false;
+            };
+            let Some(stack) = plan.get(slot) else { return false };
+            let remaining = self.players[i].inventory.insert_plain(stack);
+            if remaining == Some(stack) {
+                return false;
+            }
+            // The input was the exact unchanged valid slot; the same region owns both ends.
+            let removed = plan.replace_remainder(slot, stack, remaining);
+            debug_assert!(removed);
+            self.commit_chest_storage(pos, plan);
+            return true;
+        }
+
+        let inventory_slot = slot - CHEST_SLOTS + 9;
+        let Some(stack) = self.players[i].inventory.plain_chest_source(inventory_slot) else {
+            return false;
+        };
+        if !self.chests.contains_key(&pos) && self.chests.len() >= MAX_REGION_CHESTS {
+            return false;
+        }
+        let mut plan = self.chests.get(&pos).cloned().unwrap_or_default();
+        if plan.insert_plain(stack).is_some() {
+            return false; // The source is not touched until the whole stack fits.
+        }
+        if !self.players[i]
+            .inventory
+            .take_plain_chest_source(inventory_slot, stack)
+        {
+            return false;
+        }
+        self.commit_chest_storage(pos, plan);
+        true
     }
 
     fn try_toggle_block(&mut self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
@@ -1841,8 +1931,9 @@ impl Region {
                     .send(&morecore_protocol::packets::play::BlockChangedAck { sequence });
             }
             if let Some(changes) = p.inventory.take_changes() {
-                if p.open_chest.is_some() {
-                    Self::send_chest_snapshot(p);
+                if let Some(view) = &p.open_chest {
+                    let stored = self.chests.get(&view.pos);
+                    Self::send_chest_snapshot(p, stored);
                     continue;
                 }
                 for (slot, item) in changes.slots {

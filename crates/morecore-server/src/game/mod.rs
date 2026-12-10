@@ -5,6 +5,7 @@ mod autosave;
 pub mod block;
 pub mod broadcast;
 mod button_queue;
+mod chest_storage;
 mod chest_view;
 mod combat_gear;
 pub mod commands;
