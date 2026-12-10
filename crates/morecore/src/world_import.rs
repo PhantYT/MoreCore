@@ -5,3 +5,7 @@ use std::path::Path;
 pub(crate) fn import_world(source: &Path, destination: &Path) -> Result<String, String> {
     morecore_server::game::persistent_level::import_flat_overworld(source, destination)
 }
+
+pub(crate) fn import_pregen(source: &Path, destination: &Path) -> Result<String, String> {
+    morecore_server::game::persistent_level::import_pregen_overworld(source, destination)
+}

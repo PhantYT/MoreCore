@@ -95,7 +95,11 @@ impl Region {
 
     /// Spawn protection and the world border (vanilla's `mayInteract`).
     fn may_build_at(&self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
-        if !self.may_use(pos.chunk()) || pos.x.abs() >= BORDER || pos.z.abs() >= BORDER {
+        if !self.may_use(pos.chunk())
+            || (ctx.config.pregen_only && !self.chunks.is_writable(pos.chunk()))
+            || pos.x.abs() >= BORDER
+            || pos.z.abs() >= BORDER
+        {
             return false;
         }
         let radius = ctx.config.spawn_protection;
@@ -251,6 +255,14 @@ impl Region {
                 changes.push((test, BlockState::AIR));
             }
         }
+        if ctx.config.pregen_only
+            && changes
+                .iter()
+                .any(|(pos, _)| !self.chunks.is_writable(pos.chunk()))
+        {
+            self.resend_block(ctx, i, pos);
+            return false;
+        }
         let actor = self.players[i].id;
         self.change_blocks(ctx, &changes, Some(actor));
         true
@@ -264,6 +276,13 @@ impl Region {
         changes: &[(BlockPos, BlockState)],
         broken_by: Option<PlayerId>,
     ) {
+        if ctx.config.pregen_only
+            && changes
+                .iter()
+                .any(|(pos, _)| !self.chunks.is_writable(pos.chunk()))
+        {
+            return;
+        }
         for &(pos, new) in changes {
             let old = match self.set_block(pos, new, ctx) {
                 Some(old) if old != new => old,
@@ -477,7 +496,7 @@ impl Region {
         if blocks.missing
             || placement.parts.iter().any(|(pos, _)| {
                 !self.may_use(pos.chunk())
-                    || (ctx.config.persistent_world && !self.chunks.is_loaded(pos.chunk()))
+                    || (ctx.config.persistent_world && !self.chunks.is_writable(pos.chunk()))
             })
         {
             return false;

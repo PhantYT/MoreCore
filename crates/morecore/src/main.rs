@@ -15,6 +15,7 @@ use tokio::sync::watch;
 
 mod world_import;
 mod world_inspect;
+mod world_upgrade;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -38,11 +39,28 @@ fn main() {
             })
         }
         Some("world-import") => {
-            let (Some(source), Some(destination), None) = (args.next(), args.next(), args.next()) else {
-                eprintln!("Usage: morecore world-import <source-world> <new-destination-directory>");
+            let first = args.next();
+            let pregen = first.as_deref() == Some(std::ffi::OsStr::new("--pregen-only"));
+            let source = if pregen { args.next() } else { first };
+            let (Some(source), Some(destination), None) = (source, args.next(), args.next()) else {
+                eprintln!(
+                    "Usage: morecore world-import [--pregen-only] <source-world> <new-destination-directory>"
+                );
                 std::process::exit(2);
             };
-            Some(world_import::import_world(
+            let (source, destination) = (Path::new(&source), Path::new(&destination));
+            Some(if pregen {
+                world_import::import_pregen(source, destination)
+            } else {
+                world_import::import_world(source, destination)
+            })
+        }
+        Some("world-upgrade-prepare") => {
+            let (Some(source), Some(destination), None) = (args.next(), args.next(), args.next()) else {
+                eprintln!("Usage: morecore world-upgrade-prepare <source-world> <new-server-directory>");
+                std::process::exit(2);
+            };
+            Some(world_upgrade::prepare(
                 Path::new(&source),
                 Path::new(&destination),
             ))

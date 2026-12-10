@@ -78,6 +78,7 @@ pub struct ServerConfig {
     pub flat: FlatSettings,
     overworld_flat: Option<FlatSettings>,
     pub persistent_world: bool,
+    pub pregen_only: bool,
     pub autosave_interval_ticks: u64,
     pub single_region: bool,
     pub tick_threads: usize,
@@ -111,7 +112,7 @@ impl ServerConfig {
             message: e.to_string(),
         })?;
         // Never bootstrap files for an invalid world mode.
-        parse_dimension(&core.world)?;
+        parse_world(&core.world)?;
         if props.fill_defaults() {
             std::fs::write(&props_path, props.to_file_string()).map_err(io_err(&props_path))?;
         }
@@ -129,7 +130,7 @@ impl ServerConfig {
             file: "server.properties",
             message,
         };
-        let dimension = parse_dimension(&core.world)?;
+        let (dimension, pregen_only) = parse_world(&core.world)?;
         let overworld_flat = (core.world.multiworld && dimension != Dimension::Overworld)
             .then(|| parse_flat(&core.world))
             .transpose()?;
@@ -285,6 +286,7 @@ impl ServerConfig {
             flat,
             overworld_flat,
             persistent_world: core.world.persistent,
+            pregen_only,
             autosave_interval_ticks: if core.world.persistent {
                 u64::from(core.world.autosave_interval_seconds) * 20
             } else {
@@ -331,14 +333,33 @@ fn check_eula(dir: &Path) -> Result<(), ConfigError> {
     }
 }
 
-fn parse_dimension(world: &core::WorldSection) -> Result<Dimension, ConfigError> {
-    world.dimension.trim().parse().map_err(|_| ConfigError::Invalid {
+fn parse_world(world: &core::WorldSection) -> Result<(Dimension, bool), ConfigError> {
+    let invalid = |message| ConfigError::Invalid {
         file: "morecore.toml",
-        message: format!(
+        message,
+    };
+    let dimension = world.dimension.trim().parse().map_err(|_| {
+        invalid(format!(
             "unknown world.dimension `{}`; expected overworld, nether, or end",
             world.dimension
-        ),
-    })
+        ))
+    })?;
+    let pregen_only = match world.generator.trim() {
+        "flat" => false,
+        "pregen-only" if world.persistent && !world.multiworld && dimension == Dimension::Overworld => true,
+        "pregen-only" => {
+            return Err(invalid(
+                "world.generator = pregen-only requires persistent=true, multiworld=false and Overworld"
+                    .into(),
+            ));
+        }
+        other => {
+            return Err(invalid(format!(
+                "unknown world.generator `{other}`; expected flat or pregen-only"
+            )));
+        }
+    };
+    Ok((dimension, pregen_only))
 }
 
 fn dimension_preset(dimension: Dimension) -> FlatSettings {
@@ -416,6 +437,7 @@ mod tests {
         assert_eq!(c.dimension, Dimension::Overworld);
         assert!(!c.multiworld);
         assert!(!c.portal_preload);
+        assert!(!c.pregen_only);
         assert_eq!(c.flat, FlatSettings::default());
         assert!(!c.enforce_secure_profile);
     }
@@ -493,6 +515,15 @@ mod tests {
         .unwrap();
         let err = ServerConfig::load(dir).unwrap_err().to_string();
         assert!(err.contains("unknown world.dimension"), "{err}");
+        for generator in ["pregen-only", "unsupported"] {
+            std::fs::write(
+                dir.join("morecore.toml"),
+                format!("[world]\ngenerator = '{generator}'\n"),
+            )
+            .unwrap();
+            let err = ServerConfig::load(dir).unwrap_err().to_string();
+            assert!(err.contains("world.generator"), "{err}");
+        }
         for name in [
             "morecore-world",
             "morecore-multiworld",
@@ -500,6 +531,28 @@ mod tests {
             "eula.txt",
         ] {
             assert!(!dir.join(name).exists(), "unexpected {name}");
+        }
+    }
+
+    #[test]
+    fn pregen_only_is_explicit_and_requires_persistent_standalone_overworld() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        core.world.generator = "pregen-only".into();
+        assert!(ServerConfig::from_parts(Path::new("."), &props, &core).is_err());
+        core.world.persistent = true;
+        assert!(
+            ServerConfig::from_parts(Path::new("."), &props, &core)
+                .unwrap()
+                .pregen_only
+        );
+        core.world.multiworld = true;
+        assert!(ServerConfig::from_parts(Path::new("."), &props, &core).is_err());
+        core.world.multiworld = false;
+        for dimension in [Dimension::Nether, Dimension::End] {
+            core.world.dimension = dimension.key().into();
+            assert!(ServerConfig::from_parts(Path::new("."), &props, &core).is_err());
         }
     }
 

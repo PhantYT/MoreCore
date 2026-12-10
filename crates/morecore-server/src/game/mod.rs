@@ -207,7 +207,9 @@ impl WorldRuntime {
         let mut info = WorldInfo::flat(dim, flat.clone());
         let mut root = None;
         let storage = if let Some(dir) = save_dir {
-            let level = if dim == Dimension::Overworld {
+            let level = if config.pregen_only {
+                PersistentLevel::open_pregen(dir, "MoreCore", config.game_mode)
+            } else if dim == Dimension::Overworld {
                 PersistentLevel::open(dir, &flat, "MoreCore", config.game_mode)
             } else {
                 PersistentLevel::open_in_dimension(dir, &flat, "MoreCore", config.game_mode, dim)
@@ -217,7 +219,7 @@ impl WorldRuntime {
             info.age = metadata.age;
             info.day_time = metadata.day_time;
             info.spawn = metadata.spawn;
-            let chunks = PersistentChunks::start(level.world_root(), dim)
+            let chunks = PersistentChunks::start(level.world_root(), dim, config.pregen_only)
                 .map_err(|e| format!("cannot start world storage for {}: {e}", dim.key()))?;
             root = Some(level.world_root().to_owned());
             let writer = LevelIo::start(level)
@@ -707,6 +709,9 @@ impl Game {
     }
 
     pub(super) fn pregen_start(&mut self, dimension: Dimension, radius: u32) -> Result<String, String> {
+        if self.config.pregen_only {
+            return Err("Pregen is disabled in pregen-only worlds; import more terrain offline.".to_owned());
+        }
         let world = self.worlds[dimension as usize].as_mut().expect("enabled world");
         let Some((chunks, _)) = &mut world.storage else {
             return Err("Pregen requires world.persistent = true.".to_owned());
@@ -715,6 +720,9 @@ impl Game {
     }
 
     pub(super) fn pregen_status(&self, dimension: Dimension) -> String {
+        if self.config.pregen_only {
+            return "Pregen is disabled in pregen-only worlds; import more terrain offline.".to_owned();
+        }
         self.worlds[dimension as usize]
             .as_ref()
             .expect("enabled world")
@@ -727,6 +735,9 @@ impl Game {
     }
 
     pub(super) fn pregen_cancel(&mut self, dimension: Dimension) -> String {
+        if self.config.pregen_only {
+            return "Pregen is disabled in pregen-only worlds; import more terrain offline.".to_owned();
+        }
         self.worlds[dimension as usize]
             .as_mut()
             .expect("enabled world")

@@ -36,6 +36,7 @@ enum Pending {
 
 pub(super) struct PersistentChunks {
     io: StorageIo,
+    pregen_only: bool,
     pending: FxHashMap<Ticket, Pending>,
     loading: FxHashSet<ChunkPos>,
     portal_reads: usize,
@@ -44,9 +45,10 @@ pub(super) struct PersistentChunks {
 }
 
 impl PersistentChunks {
-    pub fn start(root: &Path, dimension: Dimension) -> io::Result<Self> {
+    pub fn start(root: &Path, dimension: Dimension, pregen_only: bool) -> io::Result<Self> {
         Ok(Self {
             io: StorageIo::start_in_dimension(root.to_owned(), CAPACITY, dimension)?,
+            pregen_only,
             pending: FxHashMap::default(),
             loading: FxHashSet::default(),
             portal_reads: 0,
@@ -266,6 +268,7 @@ impl PersistentChunks {
                     // carry a section reference and are reclaimed by the normal unload timer.
                     let added = match loaded {
                         Some(chunk) => region.chunks.insert_stored(*chunk, tick),
+                        None if self.pregen_only => region.chunks.insert_placeholder(pos, tick, world),
                         None => region.chunks.load(pos, tick, world),
                     };
                     if added {
@@ -361,7 +364,7 @@ mod tests {
     fn portal_loads_deduplicate_apply_to_current_owner_and_respect_shutdown() {
         let f = Fixture::new();
         let world = WorldInfo::flat_overworld(Default::default());
-        let mut io = PersistentChunks::start(&f.0, world.dimension).unwrap();
+        let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
         let mut regions = Regionizer::<Region>::new(false);
         let pos = ChunkPos::new(0, 0);
         assert!(io.preload_portal(pos, &world).unwrap());
@@ -384,10 +387,75 @@ mod tests {
     }
 
     #[test]
+    fn pregen_only_serves_absent_chunks_as_readonly_air_and_saves_real_edits() {
+        use super::super::world_disk::{StoredChunk, WorldDisk};
+        use morecore_data::BlockState;
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let present = ChunkPos::new(0, 0);
+        let absent = ChunkPos::new(1, 0);
+        let mut disk = WorldDisk::open(&f.0).unwrap();
+        disk.save_chunk(&mut StoredChunk::new(world.flat_generator().generate(present)))
+            .unwrap();
+        drop(disk);
+
+        let mut io = PersistentChunks::start(&f.0, world.dimension, true).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let region = regions.create();
+        let section = SectionPos::of(present);
+        regions.get_mut(region).unwrap().sections.add_ref(section);
+        regions.resolve(1);
+        for pos in [present, absent] {
+            let ticket = io
+                .io
+                .submit(DiskWork::LoadChunk {
+                    pos,
+                    min_y: world.dimension.min_y(),
+                    height: world.dimension.height(),
+                    default_biome: world.default_biome(),
+                })
+                .map_err(|e| e.why)
+                .unwrap();
+            io.loading.insert(pos);
+            io.pending.insert(ticket, Pending::Load(pos));
+            let completed = io.io.wait().unwrap();
+            io.apply_result(&mut regions, &world, 1, completed, false)
+                .unwrap();
+        }
+        let region = regions.owner_of(section).unwrap();
+        let chunks = &mut regions.get_mut(region).unwrap().chunks;
+        assert!(chunks.is_writable(present));
+        assert!(chunks.is_loaded(absent));
+        assert!(!chunks.is_writable(absent));
+        assert!(chunks.frames(absent).is_some());
+        assert!(chunks.light_snapshot(absent).is_none());
+        let real_pos = BlockPos::new(0, 5, 0);
+        let void_pos = BlockPos::new(16, 5, 0);
+        let stone = BlockState::parse("stone").unwrap();
+        assert_eq!(chunks.set_block(real_pos, stone), Some(BlockState::AIR));
+        assert_eq!(chunks.set_block(void_pos, stone), None);
+        assert_eq!(chunks.block(void_pos), Some(BlockState::AIR));
+        io.finish(&mut regions, &world, 2).unwrap();
+
+        let mut disk = WorldDisk::open(&f.0).unwrap();
+        let mut load = |p| {
+            disk.load_chunk(
+                p,
+                world.dimension.min_y(),
+                world.dimension.height(),
+                world.default_biome(),
+            )
+            .unwrap()
+        };
+        assert_eq!(load(present).unwrap().chunk().block(0, 5, 0), stone);
+        assert!(load(absent).is_none());
+    }
+
+    #[test]
     fn corrupt_speculative_read_refuses_retry_without_masking_normal_error() {
         let f = Fixture::new();
         let world = WorldInfo::flat_overworld(Default::default());
-        let mut io = PersistentChunks::start(&f.0, world.dimension).unwrap();
+        let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
         let mut regions = Regionizer::<Region>::new(false);
         let pos = ChunkPos::new(0, 0);
         let dir = f.0.join("region");

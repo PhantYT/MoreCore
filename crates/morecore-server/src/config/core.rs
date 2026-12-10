@@ -44,6 +44,8 @@ legacy-sends-per-tick = 16
 [world]
 # Initial dimension: overworld, nether, or end.
 dimension = "overworld"
+# flat generates missing terrain; pregen-only keeps missing persistent Overworld chunks read-only.
+generator = "flat"
 # Run all three flat worlds on the same server.
 multiworld = false
 # Allow bounded background loading for portal exit searches in persistent multiworld mode.
@@ -135,6 +137,7 @@ impl Default for ChunksSection {
 #[serde(default, rename_all = "kebab-case")]
 pub struct WorldSection {
     pub dimension: String,
+    pub generator: String,
     pub multiworld: bool,
     pub portal_preload: bool,
     pub persistent: bool,
@@ -148,6 +151,7 @@ impl Default for WorldSection {
     fn default() -> Self {
         Self {
             dimension: "overworld".into(),
+            generator: "flat".into(),
             multiworld: false,
             portal_preload: false,
             persistent: false,

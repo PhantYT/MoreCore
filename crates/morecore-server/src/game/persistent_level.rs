@@ -143,6 +143,47 @@ impl PersistentLevel {
         })
     }
 
+    /// Reopen an existing managed noise import. Missing terrain cannot be generated in this mode.
+    pub fn open_pregen(
+        server_dir: &Path,
+        _name: &str,
+        _game_mode: GameMode,
+    ) -> Result<Self, PersistentLevelError> {
+        let root = server_dir.canonicalize()?.join(WORLD_DIRECTORY);
+        require_dir(&root)?;
+        require_file(&root.join(OWNER_FILE))?;
+        let session = WorldSession::acquire(&root)?;
+        require_dir(&root.join("region"))?;
+        check_optional_dir(&root.join("playerdata"))?;
+        let level_path = root.join(LEVEL_FILE);
+        require_file(&level_path)?;
+        let level = LevelData::read(&level_path)?;
+        let uid = read_owner(&root.join(OWNER_FILE))?;
+        let marker = owned_marker(&level, &uid)?;
+        if marker.get_str("terrain") != Some("pregen-only") {
+            return Err(PersistentLevelError::Unowned(
+                "world was not imported as pregen-only",
+            ));
+        }
+        let worldgen = canonical_noise(&level).ok_or(PersistentLevelError::Unowned(
+            "invalid canonical noise generation metadata",
+        ))?;
+        if marker.get_str("worldgen") != Some(worldgen_hash(worldgen)?.as_str()) {
+            return Err(PersistentLevelError::Unowned(
+                "pregen-only world generation metadata changed",
+            ));
+        }
+        let dimension = Dimension::Overworld;
+        let metadata = extract(&level, dimension)?;
+        Ok(Self {
+            root,
+            level,
+            dimension,
+            metadata,
+            _session: session,
+        })
+    }
+
     pub fn world_root(&self) -> &Path {
         &self.root
     }
@@ -339,13 +380,7 @@ fn new_level(
     Ok(level)
 }
 
-fn validate_managed(
-    level: &LevelData,
-    uid: &str,
-    flat: &FlatSettings,
-    profile: &Compound,
-    dimension: Dimension,
-) -> Result<(), PersistentLevelError> {
+fn owned_marker<'a>(level: &'a LevelData, uid: &str) -> Result<&'a Compound, PersistentLevelError> {
     if level.data_version() != Some(DATA_VERSION_1_21_11) {
         return Err(PersistentLevelError::Unowned("unsupported level.dat DataVersion"));
     }
@@ -356,6 +391,22 @@ fn validate_managed(
     if meta.get_i64("schema") != Some(i64::from(SCHEMA)) || meta.get_str("id") != Some(uid) {
         return Err(PersistentLevelError::Unowned(
             "owner marker does not match level.dat",
+        ));
+    }
+    Ok(meta)
+}
+
+fn validate_managed(
+    level: &LevelData,
+    uid: &str,
+    flat: &FlatSettings,
+    profile: &Compound,
+    dimension: Dimension,
+) -> Result<(), PersistentLevelError> {
+    let meta = owned_marker(level, uid)?;
+    if meta.get("terrain").is_some() {
+        return Err(PersistentLevelError::Unowned(
+            "pregen-only terrain cannot be opened with flat generation",
         ));
     }
     let dimension_matches = if dimension == Dimension::Overworld {
@@ -575,11 +626,120 @@ impl Drop for WorldSession {
     }
 }
 
+fn canonical_noise(level: &LevelData) -> Option<&Compound> {
+    let worldgen = level.data().get_compound("WorldGenSettings")?;
+    let dimensions = worldgen.get_compound("dimensions")?;
+    if dimensions.len() != Dimension::ALL.len() || !matches!(worldgen.get("seed"), Some(Tag::Long(_))) {
+        return None;
+    }
+    for (dimension, settings, biome_type, preset) in [
+        (
+            Dimension::Overworld,
+            "minecraft:overworld",
+            "minecraft:multi_noise",
+            Some("minecraft:overworld"),
+        ),
+        (
+            Dimension::Nether,
+            "minecraft:nether",
+            "minecraft:multi_noise",
+            Some("minecraft:nether"),
+        ),
+        (Dimension::End, "minecraft:end", "minecraft:the_end", None),
+    ] {
+        let stem = dimensions.get_compound(dimension.key())?;
+        let generator = stem.get_compound("generator")?;
+        let biome = generator.get_compound("biome_source")?;
+        if stem.len() != 2
+            || stem.get_str("type") != Some(dimension.key())
+            || generator.len() != 3
+            || generator.get_str("type") != Some("minecraft:noise")
+            || generator.get_str("settings") != Some(settings)
+            || biome.len() != 1 + usize::from(preset.is_some())
+            || biome.get_str("type") != Some(biome_type)
+            || biome.get_str("preset") != preset
+        {
+            return None;
+        }
+    }
+    Some(worldgen)
+}
+
+fn only_vanilla_datapacks(level: &LevelData) -> bool {
+    match level.data().get("DataPacks") {
+        None => true,
+        Some(Tag::Compound(packs)) => matches!(
+            packs.get("Enabled"),
+            Some(Tag::List(List::String(enabled))) if enabled.as_slice() == ["vanilla"]
+        ),
+        _ => false,
+    }
+}
+
+fn worldgen_hash(worldgen: &Compound) -> Result<String, PersistentLevelError> {
+    use sha2::{Digest, Sha256};
+    let mut raw = Vec::new();
+    morecore_nbt::write_named(&mut raw, "", worldgen)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    Ok(format!("{:x}", Sha256::digest(&raw)))
+}
+
+fn publish_pregen_identity(
+    root: &Path,
+    original: &LevelData,
+    worldgen: &Compound,
+    metadata: WorldMetadata,
+) -> Result<(), PersistentLevelError> {
+    let uid = format!("{:032x}", rand::random::<u128>());
+    let flat = FlatSettings::default();
+    let default = new_level(
+        &flat,
+        flat_profile(&flat, Dimension::Overworld)?,
+        original
+            .level_name()
+            .filter(|n| !n.trim().is_empty() && n.len() <= 256)
+            .unwrap_or("Imported Overworld terrain"),
+        metadata.game_mode,
+        &uid,
+        Dimension::Overworld,
+    )?;
+    let mut data = default.data().clone();
+    data.insert("WorldGenSettings", worldgen.clone());
+    data.insert(
+        META_TAG,
+        Compound::new()
+            .with("schema", SCHEMA)
+            .with("id", uid.as_str())
+            .with("terrain", "pregen-only")
+            .with("worldgen", worldgen_hash(worldgen)?),
+    );
+    let mut managed = LevelData::from_root(String::new(), Compound::new().with("Data", data))?;
+    managed.set_time(metadata.age, metadata.day_time);
+    managed.set_spawn(
+        original
+            .spawn()
+            .ok_or(PersistentLevelError::Metadata("world spawn"))?,
+    )?;
+    managed.write_atomic(&root.join(LEVEL_FILE))?;
+    create_owned_file(&root.join(OWNER_FILE), uid.as_bytes())?;
+    sync_dir(root);
+    Ok(())
+}
+
 /// Import stopped vanilla 1.21.11 flat Overworld terrain into a new server instance. This does
 /// not import players, separate entity/POI data, other dimensions, or configuration/data packs.
 /// The destination is exclusively created; a failed write leaves a quarantined partial copy
 /// without an enabled server config. It is never reused on a subsequent invocation.
 pub fn import_flat_overworld(source: &Path, destination: &Path) -> Result<String, String> {
+    import_overworld(source, destination, false)
+}
+
+/// Import canonical vanilla noise terrain into an isolated Overworld with no generator.
+pub fn import_pregen_overworld(source: &Path, destination: &Path) -> Result<String, String> {
+    import_overworld(source, destination, true)
+}
+
+fn import_overworld(source: &Path, destination: &Path, pregen_only: bool) -> Result<String, String> {
     use morecore_types::ChunkPos;
     use morecore_world::{
         anvil::{ChunkPayload, RegionFile, RegionPos},
@@ -610,7 +770,22 @@ pub fn import_flat_overworld(source: &Path, destination: &Path) -> Result<String
     let level_path = source.join(LEVEL_FILE);
     require_file(&level_path).map_err(|e| fmt(&e))?;
     let original = LevelData::read(&level_path).map_err(|e| fmt(&e))?;
-    let (flat, metadata) = vanilla_flat_profile(&original)?;
+    let (flat, metadata, worldgen) = if pregen_only {
+        if original.data_version() != Some(DATA_VERSION_1_21_11) || original.data().get(META_TAG).is_some() {
+            return Err("only a vanilla Java 1.21.11 source is supported".into());
+        }
+        if !only_vanilla_datapacks(&original) {
+            return Err("enabled non-vanilla datapacks are not supported by pregen-only import".into());
+        }
+        let worldgen = canonical_noise(&original).ok_or(
+            "only the three canonical vanilla dimensions with default noise and biome presets are supported",
+        )?;
+        let metadata = extract(&original, Dimension::Overworld).map_err(|e| fmt(&e))?;
+        (FlatSettings::default(), metadata, Some(worldgen))
+    } else {
+        let (flat, metadata) = vanilla_flat_profile(&original)?;
+        (flat, metadata, None)
+    };
     let source_region_dir = source.join("region");
     require_dir(&source_region_dir).map_err(|e| fmt(&e))?;
     let mut regions = Vec::new();
@@ -658,19 +833,34 @@ pub fn import_flat_overworld(source: &Path, destination: &Path) -> Result<String
             .level_name()
             .filter(|n| !n.trim().is_empty() && n.len() <= 256)
             .unwrap_or("Imported flat terrain");
-        let mut managed =
-            PersistentLevel::open(&destination, &flat, name, metadata.game_mode).map_err(|e| fmt(&e))?;
-        managed.save(metadata).map_err(|e| fmt(&e))?;
-        let spawn = original.spawn().ok_or("missing vanilla spawn")?;
-        managed.level.set_spawn(spawn).map_err(|e| fmt(&e))?;
-        managed
-            .level
-            .write_atomic(&managed.world_root().join(LEVEL_FILE))
-            .map_err(|e| fmt(&e))?;
-        let region_dir = managed.world_root().join("region");
+        let mut managed_flat = None;
+        let mut pregen_session = None;
+        let root = if pregen_only {
+            let root = destination.join(WORLD_DIRECTORY);
+            if !create_root(&root).map_err(|e| fmt(&e))? {
+                return Err("import world root already exists".into());
+            }
+            pregen_session = Some(WorldSession::acquire(&root).map_err(|e| fmt(&e))?);
+            root
+        } else {
+            let mut managed =
+                PersistentLevel::open(&destination, &flat, name, metadata.game_mode).map_err(|e| fmt(&e))?;
+            managed.save(metadata).map_err(|e| fmt(&e))?;
+            let spawn = original.spawn().ok_or("missing vanilla spawn")?;
+            managed.level.set_spawn(spawn).map_err(|e| fmt(&e))?;
+            managed
+                .level
+                .write_atomic(&managed.world_root().join(LEVEL_FILE))
+                .map_err(|e| fmt(&e))?;
+            let root = managed.world_root().to_owned();
+            managed_flat = Some(managed);
+            root
+        };
+        let region_dir = root.join("region");
         fs::create_dir(&region_dir).map_err(|e| fmt(&e))?;
         let mut chunks = 0usize;
         let mut protochunks = 0usize;
+        let mut have_spawn_chunk = false;
         for (region_pos, from, expected_size) in regions {
             let path = region_dir.join(region_pos.file_name());
             require_file(&from).map_err(|e| fmt(&e))?;
@@ -723,6 +913,7 @@ pub fn import_flat_overworld(source: &Path, destination: &Path) -> Result<String
                     )
                     .map_err(|e| at_chunk(&e))?;
                     chunks += 1;
+                    have_spawn_chunk |= metadata.spawn.chunk() == pos;
                 }
             }
             drop(region);
@@ -740,19 +931,31 @@ pub fn import_flat_overworld(source: &Path, destination: &Path) -> Result<String
             return Err("source level.dat changed; stop vanilla before importing".into());
         }
         sync_dir(&region_dir);
-        let layers = flat
-            .layers
-            .iter()
-            .map(|l| format!("{}*minecraft:{}", l.height, l.block.block().name))
-            .collect::<Vec<_>>()
-            .join(",");
-        let biome = BIOMES[usize::from(flat.biome)];
-        let config = format!(
-            "[world]\ndimension = \"overworld\"\npersistent = true\nflat-base-y = {}\nflat-layers = \"{}\"\nflat-biome = \"minecraft:{}\"\n",
-            flat.base_y, layers, biome,
-        );
+        let config = if let Some(worldgen) = worldgen {
+            if !have_spawn_chunk {
+                return Err(
+                    "spawn is not in a fully generated chunk; pregen-only cannot generate a spawn".into(),
+                );
+            }
+            publish_pregen_identity(&root, &original, worldgen, metadata).map_err(|e| fmt(&e))?;
+            "[world]\ndimension = \"overworld\"\npersistent = true\ngenerator = \"pregen-only\"\n".to_owned()
+        } else {
+            let layers = flat
+                .layers
+                .iter()
+                .map(|l| format!("{}*minecraft:{}", l.height, l.block.block().name))
+                .collect::<Vec<_>>()
+                .join(",");
+            let biome = BIOMES[usize::from(flat.biome)];
+            format!(
+                "[world]\ndimension = \"overworld\"\npersistent = true\nflat-base-y = {}\nflat-layers = \"{}\"\nflat-biome = \"minecraft:{}\"\n",
+                flat.base_y, layers, biome,
+            )
+        };
         create_owned_file(&destination.join("morecore.toml"), config.as_bytes()).map_err(|e| fmt(&e))?;
         sync_dir(&destination);
+        drop(managed_flat);
+        drop(pregen_session);
         Ok(format!(
             "Imported {chunks} Overworld terrain chunks into {}; omitted {protochunks} known incomplete protochunks. Start MoreCore from that directory after manually accepting the EULA. Players, entities/POI and other dimensions were not imported.\n",
             destination.display()
@@ -978,6 +1181,126 @@ mod tests {
         assert!(!rejected.join("morecore.toml").exists());
         assert!(!rejected.join("eula.txt").exists());
         assert_eq!(fs::read(source.0.join("region/r.0.0.mca")).unwrap(), corrupt);
+    }
+
+    #[test]
+    fn pregen_noise_import_preserves_noise_metadata_and_refuses_flat_opening() {
+        use crate::game::world_disk::{StoredChunk, WorldDisk};
+        use morecore_types::ChunkPos;
+        use morecore_world::Chunk;
+
+        let server = Fixture::new();
+        let vanilla = Fixture::new();
+        let flat = FlatSettings::default();
+        let name = "Test noise import";
+        let level = new_level(
+            &flat,
+            flat_profile(&flat, Dimension::Overworld).unwrap(),
+            name,
+            GameMode::Creative,
+            "fixture-owner",
+            Dimension::Overworld,
+        )
+        .unwrap();
+        let mut data = level.data().clone();
+        data.remove(META_TAG);
+        let mut source_gen = generation(
+            &flat,
+            &flat_profile(&flat, Dimension::Overworld).unwrap(),
+            Dimension::Overworld,
+        );
+        source_gen.insert("seed", -42i64);
+        source_gen.insert("generate_features", true);
+        let mut stems = source_gen.get_compound("dimensions").unwrap().clone();
+        stems.insert(
+            "minecraft:overworld",
+            Compound::new().with("type", "minecraft:overworld").with(
+                "generator",
+                Compound::new()
+                    .with("type", "minecraft:noise")
+                    .with("settings", "minecraft:overworld")
+                    .with(
+                        "biome_source",
+                        Compound::new()
+                            .with("type", "minecraft:multi_noise")
+                            .with("preset", "minecraft:overworld"),
+                    ),
+            ),
+        );
+        source_gen.insert("dimensions", stems.clone());
+        data.insert("WorldGenSettings", source_gen.clone());
+        let original = LevelData::from_root(String::new(), Compound::new().with("Data", data)).unwrap();
+        let with_data =
+            |d: Compound| LevelData::from_root(String::new(), Compound::new().with("Data", d)).unwrap();
+        let pack_override = original.data().clone().with(
+            "DataPacks",
+            Compound::new().with(
+                "Enabled",
+                List::String(vec!["vanilla".into(), "file/custom".into()]),
+            ),
+        );
+        assert!(!only_vanilla_datapacks(&with_data(pack_override)));
+        let extra = stems.clone().with("custom:world", Compound::new());
+        let mutated = source_gen.clone().with("dimensions", extra);
+        assert!(
+            canonical_noise(&with_data(
+                original.data().clone().with("WorldGenSettings", mutated)
+            ))
+            .is_none()
+        );
+        let mut wrong_end = stems.get_compound("minecraft:the_end").unwrap().clone();
+        wrong_end.insert("type", "custom:the_end");
+        stems.insert("minecraft:the_end", wrong_end);
+        let mutated = source_gen.clone().with("dimensions", stems);
+        assert!(
+            canonical_noise(&with_data(
+                original.data().clone().with("WorldGenSettings", mutated)
+            ))
+            .is_none()
+        );
+        original.write_atomic(&vanilla.0.join(LEVEL_FILE)).unwrap();
+        let original_bytes = fs::read(vanilla.0.join(LEVEL_FILE)).unwrap();
+        let destination = server.0.join("imported");
+        assert!(PersistentLevel::open_pregen(&server.0, name, GameMode::Survival).is_err());
+        assert!(!server.0.join(WORLD_DIRECTORY).exists());
+        assert!(import_flat_overworld(&vanilla.0, &destination).is_err());
+        let mut disk = WorldDisk::open(&vanilla.0).unwrap();
+        let mut chunk = Chunk::new(ChunkPos::new(0, 0), -64, 384, flat.biome);
+        chunk.set_block(1, 4, 2, BlockState::parse("stone").unwrap());
+        disk.save_chunk(&mut StoredChunk::new(chunk)).unwrap();
+        assert!(
+            import_pregen_overworld(&vanilla.0, &destination)
+                .unwrap()
+                .contains("Imported 1")
+        );
+        assert!(!destination.join("eula.txt").exists());
+        assert!(
+            fs::read_to_string(destination.join("morecore.toml"))
+                .unwrap()
+                .contains("generator = \"pregen-only\"")
+        );
+        assert_eq!(fs::read(vanilla.0.join(LEVEL_FILE)).unwrap(), original_bytes);
+        assert!(matches!(
+            PersistentLevel::open(&destination, &flat, name, GameMode::Survival),
+            Err(PersistentLevelError::Unowned(
+                "pregen-only terrain cannot be opened with flat generation"
+            ))
+        ));
+        let mut opened = PersistentLevel::open_pregen(&destination, name, GameMode::Survival).unwrap();
+        assert_eq!(
+            opened.level.data().get_compound("WorldGenSettings"),
+            Some(&source_gen)
+        );
+        let mut metadata = opened.metadata();
+        metadata.age += 5;
+        opened.save(metadata).unwrap();
+        drop(opened);
+        let reopened = PersistentLevel::open_pregen(&destination, name, GameMode::Survival).unwrap();
+        assert_eq!(reopened.metadata(), metadata);
+        assert_eq!(
+            reopened.level.data().get_compound("WorldGenSettings"),
+            Some(&source_gen)
+        );
     }
 
     #[test]

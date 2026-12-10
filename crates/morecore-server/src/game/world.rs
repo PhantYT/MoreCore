@@ -175,6 +175,7 @@ fn has_safe_portal_exit(chunk: &Chunk, pos: BlockPos) -> bool {
 
 struct ChunkHolder {
     stored: StoredChunk,
+    placeholder: bool,
     nether_portals: FxHashSet<BlockPos>,
     frames: Option<Arc<ChunkFrames>>,
     viewers: u32,
@@ -227,6 +228,27 @@ impl Chunks {
         self.map.contains_key(&pos)
     }
 
+    /// Only actual loaded terrain is writable. Placeholder chunks are a wire view of missing
+    /// Anvil slots, never an authoritative source of blocks or light.
+    pub fn is_writable(&self, pos: ChunkPos) -> bool {
+        self.map.get(&pos).is_some_and(|chunk| !chunk.placeholder)
+    }
+
+    pub(super) fn insert_placeholder(&mut self, pos: ChunkPos, tick: u64, world: &WorldInfo) -> bool {
+        if self.is_loaded(pos) {
+            return false;
+        }
+        let biome = morecore_data::biome_by_name("the_void").unwrap_or(world.default_biome());
+        let chunk = Chunk::new_in_dimension(
+            pos,
+            world.dimension.min_y(),
+            world.dimension.height(),
+            biome,
+            world.dimension,
+        );
+        self.insert(StoredChunk::new(chunk), tick, false, true)
+    }
+
     /// Generates only after the caller has confirmed the slot is absent (or has disabled disk).
     /// Returns false if already loaded.
     pub fn load(&mut self, pos: ChunkPos, tick: u64, world: &WorldInfo) -> bool {
@@ -237,6 +259,7 @@ impl Chunks {
             StoredChunk::new(world.generator.generate(pos)),
             tick,
             !world.flat_sky_exact,
+            false,
         )
     }
 
@@ -244,10 +267,10 @@ impl Chunks {
     /// A late result must not overwrite an existing holder.
     pub fn insert_stored(&mut self, stored: StoredChunk, tick: u64) -> bool {
         let has_skylight = stored.chunk().has_skylight();
-        self.insert(stored, tick, has_skylight)
+        self.insert(stored, tick, has_skylight, false)
     }
 
-    fn insert(&mut self, stored: StoredChunk, tick: u64, sky_nonflat: bool) -> bool {
+    fn insert(&mut self, stored: StoredChunk, tick: u64, sky_nonflat: bool, placeholder: bool) -> bool {
         let pos = stored.chunk().pos();
         let std::collections::hash_map::Entry::Vacant(slot) = self.map.entry(pos) else {
             return false;
@@ -257,6 +280,7 @@ impl Chunks {
         let nether_portals = index_nether_portals(stored.chunk());
         slot.insert(ChunkHolder {
             stored,
+            placeholder,
             nether_portals,
             frames: None,
             viewers: 0,
@@ -270,7 +294,9 @@ impl Chunks {
             sky_nonflat,
             sky_relit: false,
         });
-        self.mark_light(pos, may_emit || has_block_light || sky_nonflat);
+        if !placeholder {
+            self.mark_light(pos, may_emit || has_block_light || sky_nonflat);
+        }
         true
     }
 
@@ -283,7 +309,7 @@ impl Chunks {
     }
 
     pub(super) fn light_status(&self, pos: ChunkPos) -> Option<LightStatus> {
-        let h = self.map.get(&pos)?;
+        let h = self.map.get(&pos).filter(|h| !h.placeholder)?;
         Some(LightStatus {
             stamp: TerrainStamp(h.incarnation, h.revision),
             emits: h.may_emit,
@@ -295,11 +321,14 @@ impl Chunks {
     }
 
     pub(super) fn light_snapshot(&self, pos: ChunkPos) -> Option<Arc<Chunk>> {
-        self.map.get(&pos).map(|h| h.stored.snapshot())
+        self.map
+            .get(&pos)
+            .filter(|h| !h.placeholder)
+            .map(|h| h.stored.snapshot())
     }
 
     pub(super) fn apply_light(&mut self, chunk: Arc<Chunk>) -> bool {
-        let Some(h) = self.map.get_mut(&chunk.pos()) else {
+        let Some(h) = self.map.get_mut(&chunk.pos()).filter(|h| !h.placeholder) else {
             return false;
         };
         h.has_block_light = chunk.block_light().iter().any(|layer| !layer.is_dark());
@@ -436,7 +465,7 @@ impl Chunks {
     /// Sets a block; returns the previous state, or `None` if the chunk is not loaded or `pos` is
     /// outside the world's height.
     pub fn set_block(&mut self, pos: BlockPos, state: BlockState) -> Option<BlockState> {
-        let h = self.map.get_mut(&pos.chunk())?;
+        let h = self.map.get_mut(&pos.chunk()).filter(|h| !h.placeholder)?;
         let chunk = h.stored.chunk();
         if !(chunk.min_y()..chunk.min_y() + chunk.height() as i32).contains(&pos.y) {
             return None;
