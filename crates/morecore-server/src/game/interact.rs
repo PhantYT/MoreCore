@@ -755,12 +755,42 @@ impl Region {
         )
     }
 
+    fn repeater_lock_at(
+        &self,
+        config: &crate::config::ServerConfig,
+        pos: BlockPos,
+        state: BlockState,
+    ) -> Option<bool> {
+        block::repeater_state::side_lock(
+            state,
+            |side| {
+                let neighbor = pos.relative(side);
+                if !self.may_use(neighbor.chunk()) {
+                    return None;
+                }
+                let state = self.chunks.block(neighbor)?;
+                if state.is_valid() && state.block().name == "comparator" && !config.experimental_comparators
+                {
+                    Some(BlockState::AIR)
+                } else {
+                    Some(state)
+                }
+            },
+            |side, source| self.comparator_strength_at(pos.relative(side), source, side.opposite()),
+        )
+    }
+
     pub(super) fn repeater_target_at(
         &self,
         config: &crate::config::ServerConfig,
         pos: BlockPos,
         state: BlockState,
     ) -> Option<(BlockState, u64)> {
+        // The scheduled power write may have become invalid even if the cached
+        // lock flag is unchanged (for example after losing a border chunk).
+        if self.repeater_lock_at(config, pos, state) != Some(false) {
+            return None;
+        }
         block::repeater_state::transition(state, self.repeater_input(config, pos, state)?)
     }
 
@@ -790,10 +820,24 @@ impl Region {
             if state.block().name != "repeater" {
                 continue;
             }
-            let Some(input) = self.repeater_input(ctx.config, pos, state) else {
+            let Some(locked) = self.repeater_lock_at(ctx.config, pos, state) else {
                 continue;
             };
-            let next = block::repeater_state::transition(state, input);
+            let Some(adjusted) = block::repeater_state::set_locked(state, locked) else {
+                continue;
+            };
+            if adjusted != state && !self.change_blocks_raw(ctx, &[(pos, adjusted)], None) {
+                continue;
+            }
+            // Locking only changes the visual property. Unlocking samples
+            // the rear now and starts the original selected delay anew.
+            let next = if locked {
+                None
+            } else {
+                self.repeater_input(ctx.config, pos, adjusted)
+                    .and_then(|input| block::repeater_state::transition(adjusted, input))
+            };
+            let state = adjusted;
             let existing = self.buttons.peek(pos);
             if let Some((replacement, delay)) = next {
                 // A notification about the same desired transition must not extend it.
@@ -901,6 +945,9 @@ impl Region {
             } else {
                 Vec::new()
             };
+            if ctx.config.experimental_repeaters {
+                self.refresh_repeaters(ctx, batch);
+            }
             self.refresh_direct_lamps(ctx, batch);
             self.refresh_comparators(ctx, batch);
             for touched in wire.chunks(32) {
@@ -2463,6 +2510,83 @@ impl Region {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn side_lock_cancels_pending_power_and_unlock_restarts_delay_for_both_polarities() {
+        use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
+        use crate::game::{
+            regions::{Regionizer, SectionPos},
+            world::WorldInfo,
+        };
+        use morecore_protocol::frame::FrameEncoder;
+        use morecore_world::FlatSettings;
+        use std::path::Path;
+
+        let mut core = CoreFile::default();
+        core.world.experimental_block_use = true;
+        core.world.experimental_direct_redstone = true;
+        core.world.experimental_flat_wire = true;
+        core.world.experimental_repeaters = true;
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+        assert!(config.experimental_repeaters);
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        let tick = |tick| Shared {
+            config: &config,
+            world: &world,
+            tick,
+            encoder: FrameEncoder::new(None, 4),
+            has_ops: false,
+            ground_drop_id: None,
+        };
+        let pos = BlockPos::new(8, 4, 8);
+        let side = pos.relative(Direction::East);
+        let back = pos.relative(Direction::North);
+        let parse = |text| BlockState::parse(text).unwrap();
+        let lock = parse("repeater[facing=east,powered=true]");
+        let parallel = parse("repeater[facing=north,powered=true]");
+        let redstone = parse("redstone_block");
+        for old in [false, true] {
+            let mut regions = Regionizer::<Region>::new(false);
+            let id = regions.create();
+            regions
+                .get_mut(id)
+                .unwrap()
+                .sections
+                .add_ref(SectionPos::of(pos.chunk()));
+            regions.resolve(0);
+            let region = regions.get_mut(id).unwrap();
+            let start = parse("repeater[facing=north,delay=3,locked=false]")
+                .with("powered", if old { "true" } else { "false" })
+                .unwrap();
+            let rear = if old { BlockState::AIR } else { redstone };
+            region.set_block(pos, start, &tick(0)).unwrap();
+            region.set_block(side, redstone, &tick(0)).unwrap();
+            region.set_block(back, rear, &tick(0)).unwrap();
+            region.refresh_repeaters(&tick(1), &[(pos, start)]);
+            assert_eq!(region.buttons.peek(pos).unwrap().due, 7);
+            region.set_block(side, parallel, &tick(2)).unwrap();
+            region.refresh_repeaters(&tick(2), &[(side, parallel)]);
+            assert_eq!(region.buttons.peek(pos).unwrap().due, 7);
+            region.set_block(side, lock, &tick(3)).unwrap();
+            // The deadline gate also rejects new live lock inputs independently
+            // of pending notifications and the cached lock property.
+            assert_eq!(region.repeater_target_at(&config, pos, start), None);
+            region.refresh_repeaters(&tick(3), &[(side, lock)]);
+            assert_eq!(region.chunks.block(pos), start.with("locked", "true"));
+            assert!(region.buttons.peek(pos).is_none());
+            region.set_block(side, BlockState::AIR, &tick(9)).unwrap();
+            region.refresh_repeaters(&tick(9), &[(side, BlockState::AIR)]);
+            assert_eq!(region.chunks.block(pos), Some(start));
+            let next = region.buttons.peek(pos).unwrap();
+            assert_eq!(next.due, 15);
+            assert_eq!(
+                next.released.get("powered"),
+                Some(if old { "false" } else { "true" })
+            );
+        }
+    }
 
     #[test]
     fn retained_shift_reconciliation_matches_only_the_original_view() {

@@ -41,6 +41,45 @@ pub(in crate::game) fn output_direction(state: BlockState) -> Option<Direction> 
     input_direction(state).map(Direction::opposite)
 }
 
+/// A sideways repeater or comparator may lock the target only when its
+/// output is aimed into the target. A known positive source wins over an
+/// unavailable side; absence of locking is certain only with both sides known.
+pub(in crate::game) fn side_lock(
+    state: BlockState,
+    mut neighbor: impl FnMut(Direction) -> Option<BlockState>,
+    mut comparator_level: impl FnMut(Direction, BlockState) -> Option<u8>,
+) -> Option<bool> {
+    let side = input_direction(state)?.clockwise();
+    let mut unknown = false;
+    for side in [side, side.opposite()] {
+        let Some(source) = neighbor(side).filter(|source| source.is_valid()) else {
+            unknown = true;
+            continue;
+        };
+        let toward = side.opposite();
+        if output_direction(source) == Some(toward) && source.get("powered") == Some("true") {
+            return Some(true);
+        }
+        if super::comparator_state::output_direction(source) == Some(toward) {
+            match comparator_level(side, source) {
+                Some(1..=15) => return Some(true),
+                Some(0) => (),
+                _ => unknown = true,
+            }
+        }
+    }
+    (!unknown).then_some(false)
+}
+
+/// Change only the physical lock state, independent of the retained output
+/// and selected delay; a locked repeater can remain powered indefinitely.
+pub(in crate::game) fn set_locked(state: BlockState, locked: bool) -> Option<BlockState> {
+    if !repeater(state) {
+        return None;
+    }
+    state.with("locked", if locked { "true" } else { "false" })
+}
+
 /// A use cycles the selected delay, independent of the current powered/locked state.
 pub(in crate::game) fn cycle_delay(state: BlockState) -> Option<BlockState> {
     if !repeater(state) {
@@ -134,5 +173,73 @@ mod tests {
             assert_eq!(cycle_delay(state), None);
             assert_eq!(transition(state, true), None);
         }
+    }
+
+    #[test]
+    fn side_lock_requires_inward_powered_diodes_on_perpendicular_faces() {
+        let state = block("repeater[facing=north]");
+        for side in [East, West] {
+            let inward = |name| block(&format!("{name}[facing={},powered=true]", side.name()));
+            let wrong = block("repeater[facing=north,powered=true]");
+            for source in [inward("repeater"), inward("comparator")] {
+                let read = |dir| {
+                    assert!(matches!(dir, East | West));
+                    Some(if dir == side { source } else { BlockState::AIR })
+                };
+                assert_eq!(side_lock(state, read, |_, _| Some(1)), Some(true));
+                if source.block().name == "comparator" {
+                    assert_eq!(side_lock(state, read, |_, _| Some(0)), Some(false));
+                    assert_eq!(side_lock(state, read, |_, _| None), None);
+                    assert_eq!(side_lock(state, read, |_, _| Some(16)), None);
+                }
+            }
+            for source in [
+                wrong,
+                inward("repeater").with("powered", "false").unwrap(),
+                block("comparator[facing=north,powered=true]"),
+                block("redstone_wire[power=15]"),
+                block("redstone_block"),
+            ] {
+                assert_eq!(
+                    side_lock(
+                        state,
+                        |dir| Some(if dir == side { source } else { BlockState::AIR }),
+                        |_, _| panic!("unmatched comparator must not be sampled"),
+                    ),
+                    Some(false)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn lock_preserves_signal_and_delay_while_unavailable_side_does_not_invent_release() {
+        let state = block("repeater[facing=west,powered=true,delay=4]");
+        let locked = set_locked(state, true).unwrap();
+        assert_eq!(locked, state.with("locked", "true").unwrap());
+        assert_eq!(set_locked(locked, false), Some(state));
+        assert_eq!(set_locked(BlockState::AIR, true), None);
+        assert_eq!(side_lock(BlockState::AIR, |_| panic!(), |_, _| panic!()), None);
+        assert_eq!(
+            side_lock(
+                locked,
+                |dir| (dir == North).then_some(BlockState::AIR),
+                |_, _| None
+            ),
+            None,
+        );
+        assert_eq!(
+            side_lock(
+                locked,
+                |dir| (dir == North).then(|| block("repeater[facing=north,powered=true]")),
+                |_, _| None,
+            ),
+            Some(true),
+        );
+        assert_eq!(transition(locked, false), None);
+        assert_eq!(
+            transition(set_locked(locked, false).unwrap(), false).unwrap().1,
+            8
+        );
     }
 }
