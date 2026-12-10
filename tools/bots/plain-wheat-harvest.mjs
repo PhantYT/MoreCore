@@ -1,4 +1,4 @@
-// Exercise opt-in crop harvest, pickup and trusted wheat replants with real loopback clients.
+// Exercise opt-in crop harvest, pickup and trusted crop replants with real loopback clients.
 // Run: MC_PLAIN_WHEAT_HARVEST_BINARY=/path/to/morecore node tools/bots/plain-wheat-harvest.mjs
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -43,7 +43,7 @@ async function until (ready, message, fail = () => undefined, timeout = 15_000) 
   }
 }
 
-async function launch (label, wheatEnabled, carrotEnabled) {
+async function launch (label, wheatEnabled, carrotEnabled, carrotPlanting) {
   const cwd = join(root, label)
   await mkdir(cwd)
   await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
@@ -57,7 +57,8 @@ async function launch (label, wheatEnabled, carrotEnabled) {
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-crop-soil = true\nexperimental-crop-fertilization = true\n' +
     'experimental-ground-items = true\n' +
     (wheatEnabled ? 'experimental-wheat-harvest = true\nexperimental-survival-wheat-planting = true\n' : '') +
-    (carrotEnabled ? 'experimental-carrot-harvest = true\n' : ''))
+    (carrotEnabled ? 'experimental-carrot-harvest = true\n' : '') +
+    (carrotPlanting ? 'experimental-survival-carrot-planting = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -134,7 +135,7 @@ function positionPacket (state, at, onGround) {
 
 const equal = (a, b) => a?.length === b.length && b.every((value, i) => value === a[i])
 
-async function check (server, actor, viewer, wheatEnabled, carrotEnabled) {
+async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrotPlanting) {
   const x = 15.5 + Number(actor.name.at(-1)) * 160
   const anchor = [x, 4, 5.5]
   const wait = (ready, message, timeout) => until(ready, actor.version + ': ' + message,
@@ -247,6 +248,16 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled) {
   assert.ok(has(potato.pos, 'potatoes') && ageIs(potato.pos, 0))
   assert.ok(participants.every(state => at(state, potato.pos).length === 0))
 
+  const prepareUntrusted = async (item) => {
+    actor.bot.chat('/gamemode creative')
+    await wait(() => actor.bot.game.gameMode === 'creative', 'could not enter Creative again')
+    provision(item, 8)
+    await sendFence()
+    actor.bot.chat('/gamemode survival')
+    await wait(() => actor.bot.game.gameMode === 'survival', 'could not return to Survival')
+    await sendFence()
+  }
+
   if (carrotEnabled) {
     const takeCarrots = async (plot, min, max) => {
       const before = inventory('carrot')
@@ -292,6 +303,23 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled) {
       participants.every(state => at(state, immatureCarrot.pos).length === 0))
     await takeCarrots(immatureCarrot, 1, 1)
     assert.equal(inventory('carrot'), count + 1)
+    if (carrotPlanting) {
+      select(hand.slot - 36)
+      const before = inventory('carrot')
+      use(matureCarrot.soilAt, 0.5, 2)
+      use(corner.offset(0, -1, -1)) // grass, not farmland
+      use(occupied.soilAt) // another carrot already occupies it
+      await sendFence()
+      assert.equal(inventory('carrot'), before)
+      assert.ok(has(matureCarrot.pos, 'air') && has(occupied.pos, 'carrots'))
+      use(matureCarrot.soilAt)
+      await wait(() => has(matureCarrot.pos, 'carrots') && ageIs(matureCarrot.pos, 0) &&
+        inventory('carrot') === before - 1, 'trusted carrot did not plant age zero and consume exactly one')
+      use(matureCarrot.soilAt)
+      await sendFence()
+      assert.equal(inventory('carrot'), before - 1, 'repeated planting consumed a second carrot')
+      assert.ok(has(matureCarrot.soilAt, 'farmland'))
+    }
     console.log(`PASS ${actor.version}: mature carrot stack ${count}, immature 1; exact single pickup, stale/held-item/unsupported/Creative controls.`)
   } else {
     for (const plot of [matureCarrot, immatureCarrot]) dig(plot.pos)
@@ -301,22 +329,30 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled) {
     assert.ok(participants.every(state =>
       at(state, matureCarrot.pos).length === 0 && at(state, immatureCarrot.pos).length === 0))
   }
-  const prepareUntrustedSeed = async () => {
-    actor.bot.chat('/gamemode creative')
-    await wait(() => actor.bot.game.gameMode === 'creative', 'could not enter Creative again')
-    provision('wheat_seeds', 8)
-    await sendFence()
-    actor.bot.chat('/gamemode survival')
-    await wait(() => actor.bot.game.gameMode === 'survival', 'could not return to Survival')
-    await sendFence()
+  // The freshly cleared Creative plot works for the generic-path control
+  // even when Survival harvesting is switched off.
+  await prepareUntrusted('carrot')
+  use(creativeCarrot.soilAt)
+  await sendFence()
+  if (carrotPlanting) {
+    await wait(() => actor.bot.inventory.slots[44]?.name === 'carrot' &&
+      actor.bot.inventory.slots[44].count === 1, 'rejected carrot was consumed or not resynchronized')
+    assert.ok(has(creativeCarrot.pos, 'air'), 'client-provided carrot entered the trusted path')
+    console.log(`PASS ${actor.version}: strict carrot planting rejects untrusted stacks${carrotEnabled
+      ? ' and spends one trusted carrot from real harvest pickup' : ' even with carrot harvest off'}.`)
+  } else {
+    await wait(() => has(creativeCarrot.pos, 'carrots') && ageIs(creativeCarrot.pos, 0),
+      'default generic Survival carrot placement unexpectedly changed')
   }
+  select(7)
+  await sendFence()
   if (!wheatEnabled) {
     for (const plot of [mature, immature]) dig(plot.pos)
     await sendFence()
     assert.ok(has(mature.pos, 'wheat') && ageIs(mature.pos, 7) && has(immature.pos, 'wheat') &&
       ageIs(immature.pos, 0), 'unflagged Survival wheat unexpectedly broke')
     assert.ok(participants.every(state => at(state, mature.pos).length === 0 && at(state, immature.pos).length === 0))
-    await prepareUntrustedSeed()
+    await prepareUntrusted('wheat_seeds')
     use(creative.soilAt)
     await wait(() => has(creative.pos, 'wheat') && ageIs(creative.pos, 0),
       'default generic Survival seed placement unexpectedly changed')
@@ -394,7 +430,7 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled) {
   assert.ok(has(mature.soilAt, 'farmland'))
 
   // A client-populated Creative stack is visible but is not server-attested.
-  await prepareUntrustedSeed()
+  await prepareUntrusted('wheat_seeds')
   use(immature.soilAt)
   await sendFence()
   assert.ok(has(immature.pos, 'air'), 'untrusted seed was planted through generic placement')
@@ -406,13 +442,14 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled) {
 }
 
 try {
-  for (const [label, wheat, carrot] of [
-    ['default-off', false, false], ['wheat-only', true, false],
-    ['carrot-only', false, true], ['both', true, true]
+  for (const [label, wheat, carrot, carrotPlanting] of [
+    ['default-off', false, false, false], ['wheat-only', true, false, false],
+    ['carrot-harvest-only', false, true, false], ['carrot-planting-only', false, false, true],
+    ['all-enabled', true, true, true]
   ]) {
-    const server = await launch(label, wheat, carrot)
+    const server = await launch(label, wheat, carrot, carrotPlanting)
     await Promise.all(versions.map((_, i) => check(server,
-      enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), wheat, carrot)))
+      enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), wheat, carrot, carrotPlanting)))
     await stop(server, true)
   }
 } catch (error) {

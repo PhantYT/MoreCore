@@ -83,6 +83,7 @@ pub struct ServerConfig {
     pub experimental_wheat_harvest: bool,
     pub experimental_carrot_harvest: bool,
     pub experimental_survival_wheat_planting: bool,
+    pub experimental_survival_carrot_planting: bool,
     pub experimental_block_use: bool,
     pub experimental_placement_sound: bool,
     pub experimental_chests: bool,
@@ -332,6 +333,8 @@ impl ServerConfig {
                 && core.world.experimental_ground_items
                 && !core.world.persistent,
             experimental_survival_wheat_planting: core.world.experimental_survival_wheat_planting
+                && !core.world.persistent,
+            experimental_survival_carrot_planting: core.world.experimental_survival_carrot_planting
                 && !core.world.persistent,
             experimental_ground_items: core.world.experimental_ground_items,
             experimental_block_use: core.world.experimental_block_use && !core.world.persistent,
@@ -1040,18 +1043,22 @@ mod tests {
     }
 
     #[test]
-    fn wheat_planting_requires_explicit_volatile_opt_in() {
+    fn crop_planting_requires_its_own_volatile_opt_in() {
         let mut props = Properties::default();
         props.fill_defaults();
-        for (requested, persistent) in [(false, false), (true, false), (true, true)] {
+        for flags in 0..8 {
             let mut core = CoreFile::default();
-            core.world.experimental_survival_wheat_planting = requested;
+            let (wheat, carrot, persistent) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
+            core.world.experimental_survival_wheat_planting = wheat;
+            core.world.experimental_survival_carrot_planting = carrot;
             core.world.persistent = persistent;
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_survival_wheat_planting, wheat && !persistent);
             assert_eq!(
-                config.experimental_survival_wheat_planting,
-                requested && !persistent
+                config.experimental_survival_carrot_planting,
+                carrot && !persistent
             );
+            assert!(!config.experimental_carrot_harvest);
         }
     }
 
