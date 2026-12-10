@@ -170,6 +170,7 @@ impl Region {
                 }
             }
         }
+        let mut changed_outputs = Vec::new();
         for job in self.comparators.ticks.take_due(ctx.tick, 64) {
             let Some(state) = self
                 .loaded_comparator_block(job.pos)
@@ -184,8 +185,7 @@ impl Region {
                 // known analog strength without overwriting the block state.
                 if old.is_some() {
                     self.comparators.outputs.remove(job.pos);
-                    self.refresh_direct_lamps(ctx, &[(job.pos, state)]);
-                    self.refresh_comparators(ctx, &[(job.pos, state)]);
+                    changed_outputs.push((job.pos, state));
                 }
                 continue;
             };
@@ -199,18 +199,18 @@ impl Region {
             if !self.comparators.outputs.set(job.pos, state, target) {
                 continue;
             }
-            if new_state != state {
-                if !self.change_blocks(ctx, &[(job.pos, new_state)], None) {
-                    self.comparators.outputs.remove(job.pos);
-                    if let Some(old) = old {
-                        self.comparators.outputs.set(job.pos, state, old);
-                    }
+            if new_state != state && !self.change_blocks_raw(ctx, &[(job.pos, new_state)], None) {
+                self.comparators.outputs.remove(job.pos);
+                if let Some(old) = old {
+                    self.comparators.outputs.set(job.pos, state, old);
                 }
-            } else {
-                self.refresh_direct_lamps(ctx, &[(job.pos, state)]);
-                self.refresh_comparators(ctx, &[(job.pos, state)]);
+                continue;
             }
+            changed_outputs.push((job.pos, new_state));
         }
+        // At most the accepted due budget, in bounded existing wire batches.
+        // Listeners enqueue their own work; no comparator evaluation recurses.
+        self.refresh_comparator_dust_outputs(ctx, &changed_outputs);
     }
 }
 
@@ -248,6 +248,102 @@ mod tests {
         assert_eq!(left.outputs.get(b, state), None);
         assert!(left.ticks.take_due(100, 5).is_empty());
         assert!(left.recheck);
+    }
+
+    #[test]
+    fn held_comparator_recomputes_only_oriented_dust_on_analog_only_changes() {
+        use crate::config::{core::CoreFile, properties::Properties};
+        use crate::game::{
+            regions::{Regionizer, SectionPos},
+            world::WorldInfo,
+        };
+        use morecore_protocol::frame::FrameEncoder;
+        use morecore_world::FlatSettings;
+        use std::path::Path;
+
+        let mut core = CoreFile::default();
+        core.world.experimental_block_use = true;
+        core.world.experimental_direct_redstone = true;
+        core.world.experimental_flat_wire = true;
+        core.world.experimental_comparators = true;
+        core.world.experimental_chests = true;
+        core.world.experimental_chest_transfer = true;
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        let tick = |tick| Shared {
+            config: &config,
+            world: &world,
+            tick,
+            encoder: FrameEncoder::new(None, 4),
+            has_ops: false,
+            ground_drop_id: None,
+        };
+        let mut regions = Regionizer::<Region>::new(false);
+        let id = regions.create();
+        let center = BlockPos::new(8, 4, 8);
+        regions
+            .get_mut(id)
+            .unwrap()
+            .sections
+            .add_ref(SectionPos::of(center.chunk()));
+        regions.resolve(0);
+        let region = regions.get_mut(id).unwrap();
+        let input = center.relative(Direction::North);
+        let dust = center.relative(Direction::South);
+        let tail = dust.relative(Direction::South);
+        let side = center.relative(Direction::East);
+        let cmp = state().with("powered", "true").unwrap();
+        let parse = |text| BlockState::parse(text).unwrap();
+        let chest = parse("chest[type=single]");
+        let stack = morecore_protocol::packets::play::ItemStack::new(
+            morecore_data::item_by_name("stone").unwrap(),
+            64,
+        );
+        let mut storage = crate::game::chest_storage::ChestStorage::default();
+        for _ in 0..12 {
+            assert!(storage.insert_plain(stack).is_none());
+        }
+        for (pos, state) in [
+            (center, cmp),
+            (input, chest),
+            (dust, parse("redstone_wire[power=3]")),
+            (tail, parse("redstone_wire[power=2]")),
+            (side, parse("redstone_wire[power=0]")),
+        ] {
+            region.set_block(pos, state, &tick(0)).unwrap();
+        }
+        region.commit_chest_storage(input, storage.clone());
+        let power = |region: &Region, pos| {
+            crate::game::block::wire_state::wire_power(region.chunks.block(pos).unwrap())
+        };
+        region.refresh_comparator_dust_outputs(&tick(1), &[(center, cmp)]);
+        assert_eq!(
+            power(region, dust),
+            Some(3),
+            "unmeasured comparator must not be interpreted as zero"
+        );
+        assert_eq!(power(region, tail), Some(2));
+        region.tick_comparators(&tick(3));
+        assert_eq!(region.chunks.block(center), Some(cmp));
+        assert_eq!(power(region, dust), Some(7));
+        assert_eq!(power(region, tail), Some(6));
+        assert_eq!(power(region, side), Some(0));
+        for _ in 0..2 {
+            assert!(storage.insert_plain(stack).is_none());
+        }
+        region.commit_chest_storage(input, storage);
+        region.refresh_comparators(&tick(4), &[(input, chest)]);
+        region.tick_comparators(&tick(6));
+        assert_eq!(
+            region.chunks.block(center),
+            Some(cmp),
+            "powered bit does not change"
+        );
+        assert_eq!(power(region, dust), Some(8));
+        assert_eq!(power(region, tail), Some(7));
+        assert_eq!(power(region, side), Some(0));
     }
 
     #[test]

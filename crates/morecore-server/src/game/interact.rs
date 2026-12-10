@@ -887,6 +887,32 @@ impl Region {
         }
     }
 
+    /// Re-evaluate the ordinary bounded dust graph for a committed comparator
+    /// output, including analog-only changes with no powered-bit mutation.
+    /// No synchronous comparator tick is run from here.
+    pub(super) fn refresh_comparator_dust_outputs(
+        &mut self,
+        ctx: &Shared<'_>,
+        changed: &[(BlockPos, BlockState)],
+    ) {
+        for batch in changed.chunks(32) {
+            let wire = if ctx.config.experimental_flat_wire {
+                self.refresh_flat_wire(ctx, batch)
+            } else {
+                Vec::new()
+            };
+            self.refresh_direct_lamps(ctx, batch);
+            self.refresh_comparators(ctx, batch);
+            for touched in wire.chunks(32) {
+                if ctx.config.experimental_repeaters {
+                    self.refresh_repeaters(ctx, touched);
+                }
+                self.refresh_comparators(ctx, touched);
+                self.refresh_direct_lamps(ctx, touched);
+            }
+        }
+    }
+
     fn refresh_flat_wire(
         &mut self,
         ctx: &Shared<'_>,
@@ -942,8 +968,11 @@ impl Region {
         let allow_repeaters = config.experimental_repeaters;
         let allow_torches = config.experimental_redstone_torches;
         let allow_plates = config.experimental_pressure_plates;
-        use super::wire_signal::{MAX_NODES, WireNode, solve};
-        use block::wire_state::{direct_source, is_wire, shape_wire, shape_wire_with_devices};
+        let allow_comparators = config.experimental_comparators;
+        use super::wire_signal::{MAX_NODES, WireNode, solve, solve_with_direct_levels};
+        use block::wire_state::{
+            direct_source, is_wire, shape_wire, shape_wire_with_comparators, shape_wire_with_devices,
+        };
         use rustc_hash::FxHashMap;
         const SIDES: [Direction; 4] = [
             Direction::North,
@@ -959,6 +988,7 @@ impl Region {
         let mut old = Vec::new();
         let mut adjacencies = Vec::new();
         let mut nodes = Vec::new();
+        let mut comparator_levels = Vec::new();
         let mut i = 0;
         while i < positions.len() {
             *budget = budget.checked_sub(1)?;
@@ -966,6 +996,7 @@ impl Region {
             old.push(self.chunks.block(pos)?);
             let mut neighbors = [BlockState::AIR; 4];
             let mut edges = [None; 4];
+            let mut comparator_level = 0;
             for (k, side) in SIDES.into_iter().enumerate() {
                 let other = pos.relative(side);
                 if !self.may_use(other.chunk()) {
@@ -976,6 +1007,14 @@ impl Region {
                     return None;
                 }
                 neighbors[k] = state;
+                if allow_comparators
+                    && block::comparator_state::output_direction(state) == Some(side.opposite())
+                {
+                    // Unknown is not a level. Leave this component unchanged
+                    // instead of fabricating either zero or full strength.
+                    let strength = self.comparator_strength_at(other, state, side.opposite())?;
+                    comparator_level = comparator_level.max(strength);
+                }
                 if is_wire(state) {
                     let index = if let Some(&known) = indices.get(&other) {
                         known
@@ -1001,13 +1040,30 @@ impl Region {
                         || (allow_plates && block::plate_state::powered(source) == Some(true))
                 }),
             });
+            if allow_comparators {
+                comparator_levels.push(comparator_level);
+            }
             adjacencies.push(neighbors);
             i += 1;
         }
-        let values = solve(&nodes)?;
+        let values = if allow_comparators {
+            solve_with_direct_levels(&nodes, &comparator_levels)?
+        } else {
+            solve(&nodes)?
+        };
         let mut edits = Vec::new();
         for (i, &pos) in positions.iter().enumerate() {
-            let state = if allow_repeaters || allow_torches || allow_plates {
+            let state = if allow_comparators {
+                shape_wire_with_comparators(
+                    old[i],
+                    adjacencies[i],
+                    values[i],
+                    allow_repeaters,
+                    allow_torches,
+                    allow_plates,
+                    true,
+                )
+            } else if allow_repeaters || allow_torches || allow_plates {
                 shape_wire_with_devices(
                     old[i],
                     adjacencies[i],
@@ -1087,7 +1143,7 @@ impl Region {
         }
     }
 
-    fn change_blocks_raw(
+    pub(super) fn change_blocks_raw(
         &mut self,
         ctx: &Shared<'_>,
         changes: &[(BlockPos, BlockState)],

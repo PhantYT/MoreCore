@@ -56,12 +56,32 @@ pub(in crate::game) fn shape_wire(
 }
 
 pub(in crate::game) fn shape_wire_with_devices(
+    state: BlockState,
+    neighbors: [BlockState; 4],
+    power: u8,
+    allow_repeaters: bool,
+    allow_torches: bool,
+    allow_plates: bool,
+) -> Option<BlockState> {
+    shape_wire_with_comparators(
+        state,
+        neighbors,
+        power,
+        allow_repeaters,
+        allow_torches,
+        allow_plates,
+        false,
+    )
+}
+
+pub(in crate::game) fn shape_wire_with_comparators(
     mut state: BlockState,
     neighbors: [BlockState; 4],
     power: u8,
     allow_repeaters: bool,
     allow_torches: bool,
     allow_plates: bool,
+    allow_comparators: bool,
 ) -> Option<BlockState> {
     if !is_wire(state) || neighbors.iter().any(|neighbor| !neighbor.is_valid()) {
         return None;
@@ -80,6 +100,9 @@ pub(in crate::game) fn shape_wire_with_devices(
             || (allow_repeaters
                 && super::repeater_state::input_direction(neighbors[i])
                     .is_some_and(|input| input.axis() == sides[i].axis()))
+            // Vanilla 1.21.11 dust has an arm toward the comparator from
+            // the front, back and sides. Shape does not imply output.
+            || (allow_comparators && super::comparator_state::input_direction(neighbors[i]).is_some())
     });
     if let Some(first) = arms.iter().position(|&connected| connected) {
         if arms.iter().filter(|&&connected| connected).count() == 1 {
@@ -174,5 +197,33 @@ mod tests {
             assert!(!direct_source(block(name)), "{name}");
         }
         assert!(!direct_source(BlockState(u16::MAX)));
+    }
+
+    #[test]
+    fn comparator_arms_connect_visually_on_all_horizontal_faces_only_when_enabled() {
+        let wire = block("redstone_wire");
+        for (i, allowed, side) in [
+            (0, "north", "east"),
+            (1, "east", "south"),
+            (2, "south", "west"),
+            (3, "west", "north"),
+        ] {
+            let anchor = (i + 1) % 4;
+            let mut neighbors = [AIR; 4];
+            neighbors[anchor] = wire;
+            let legacy = arms(shape_wire(wire, neighbors, 0).unwrap());
+            assert!(!legacy[i]);
+            neighbors[i] = block(&format!("comparator[facing={side}]"));
+            let shape = |neighbors| {
+                arms(shape_wire_with_comparators(wire, neighbors, 5, false, false, false, true).unwrap())
+            };
+            assert!(shape(neighbors)[i]);
+            neighbors[i] = block(&format!("comparator[facing={allowed}]"));
+            assert!(shape(neighbors)[i]);
+            let opposite = ["south", "west", "north", "east"][i];
+            neighbors[i] = block(&format!("comparator[facing={opposite}]"));
+            assert!(shape(neighbors)[i]);
+            assert_eq!(arms(shape_wire(wire, neighbors, 5).unwrap()), legacy);
+        }
     }
 }
