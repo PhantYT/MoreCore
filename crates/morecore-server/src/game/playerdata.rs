@@ -82,6 +82,19 @@ pub struct PlayerData {
     vitals_override: Option<Vitals>,
 }
 
+/// Presence-only counters for an offline profile preflight. Values are intentionally private
+/// to the retained NBT: callers should not print an identity, equipment or item information.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InspectionFlags {
+    pub duplicate_keys: bool,
+    pub ender_items: bool,
+    pub experience: bool,
+    pub respawn: bool,
+    pub abilities: bool,
+    pub other_unmodeled: bool,
+    pub invalid_opt_in_vitals: bool,
+}
+
 impl PlayerData {
     pub fn new(
         uuid: u128,
@@ -112,6 +125,39 @@ impl PlayerData {
 
     pub fn inventory_supported(&self) -> bool {
         !self.opaque_inventory
+    }
+
+    /// Identify metadata groups outside the plain restore subset without exposing any values.
+    pub fn inspection_flags(&self) -> InspectionFlags {
+        let mut flags = InspectionFlags {
+            duplicate_keys: self.retained_duplicate_keys,
+            invalid_opt_in_vitals: self.saved_vitals().is_err(),
+            ..InspectionFlags::default()
+        };
+        for (key, _) in self.original.iter() {
+            match key {
+                "DataVersion"
+                | "UUID"
+                | "Pos"
+                | "Rotation"
+                | "Dimension"
+                | "playerGameType"
+                | "SelectedItemSlot"
+                | "Inventory"
+                | "equipment"
+                | "Health"
+                | "foodLevel"
+                | "foodSaturationLevel"
+                | "foodExhaustionLevel" => {}
+                "EnderItems" => flags.ender_items = true,
+                "XpLevel" | "XpP" | "XpTotal" | "XpSeed" => flags.experience = true,
+                "respawn" | "SpawnDimension" | "SpawnX" | "SpawnY" | "SpawnZ" | "SpawnAngle"
+                | "SpawnForced" => flags.respawn = true,
+                "abilities" => flags.abilities = true,
+                _ => flags.other_unmodeled = true,
+            }
+        }
+        flags
     }
 
     /// Attest an entire retained ordinary window from a freshly loaded,

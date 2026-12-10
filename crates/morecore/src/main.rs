@@ -38,13 +38,16 @@ fn main() {
         Some("world-inspect") => {
             let first = args.next();
             let deep = first.as_deref() == Some(std::ffi::OsStr::new("--deep"));
-            let path = if deep { args.next() } else { first };
+            let players = first.as_deref() == Some(std::ffi::OsStr::new("--players"));
+            let path = if deep || players { args.next() } else { first };
             let path = path.filter(|_| args.next().is_none()).unwrap_or_else(|| {
-                eprintln!("Usage: morecore world-inspect [--deep] <world-directory>");
+                eprintln!("Usage: morecore world-inspect [--deep | --players] <world-directory>");
                 std::process::exit(2);
             });
             Some(if deep {
                 world_inspect::inspect_deep(Path::new(&path))
+            } else if players {
+                world_inspect::inspect_players(Path::new(&path))
             } else {
                 world_inspect::inspect(Path::new(&path))
             })

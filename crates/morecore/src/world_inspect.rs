@@ -10,9 +10,12 @@ use std::{
 
 use libdeflater::{DecompressionError, Decompressor};
 use morecore_nbt::{ReadLimits, Tag, read_named};
-use morecore_server::game::level_data::{
-    DATA_VERSION_1_16_5, DATA_VERSION_1_21_4, DATA_VERSION_1_21_11, LevelData,
+use morecore_server::game::{
+    level_data::{DATA_VERSION_1_16_5, DATA_VERSION_1_21_4, DATA_VERSION_1_21_11, LevelData},
+    playerdata::{Error as PlayerError, PlayerData},
 };
+use morecore_server::profile::{parse_uuid, uuid_string};
+use morecore_types::Dimension;
 
 const MAX_LEVEL_BYTES: u64 = 8 * 1024 * 1024;
 const SECTOR: u64 = 4096;
@@ -35,6 +38,210 @@ pub fn inspect(root: &Path) -> Result<String, String> {
 
 pub fn inspect_deep(root: &Path) -> Result<String, String> {
     inspect_impl(root, true)
+}
+
+const MAX_PLAYER_DIR_ENTRIES: usize = 4096;
+const MAX_PLAYER_RECORDS: usize = 512;
+const MAX_PLAYER_FILE_BYTES: u64 = 17 * 1024 * 1024;
+const MAX_PLAYER_NBT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_PLAYER_TOTAL_INPUT: u64 = 64 * 1024 * 1024;
+const MAX_PLAYER_TOTAL_NBT: usize = 128 * 1024 * 1024;
+
+#[derive(Default)]
+struct PlayerStats {
+    candidates: usize,
+    ignored: usize,
+    not_sampled: usize,
+    directory_truncated: bool,
+    unreadable: usize,
+    oversized: usize,
+    malformed: usize,
+    wrong_uuid: usize,
+    legacy_1165: usize,
+    legacy_1214: usize,
+    other_version: usize,
+    decoded: usize,
+    plain: usize,
+    opaque_inventory: usize,
+    custom_dimension: usize,
+    duplicate_keys: usize,
+    ender_items: usize,
+    experience: usize,
+    respawn: usize,
+    abilities: usize,
+    other_unmodeled: usize,
+    invalid_vitals: usize,
+}
+
+impl PlayerStats {
+    fn record(&mut self, data: Result<PlayerData, PlayerError>, expected_uuid: u128) {
+        let data = match data {
+            Ok(data) => data,
+            Err(PlayerError::UnsupportedVersion(version)) => {
+                match version {
+                    v if v == i64::from(DATA_VERSION_1_16_5) => self.legacy_1165 += 1,
+                    v if v == i64::from(DATA_VERSION_1_21_4) => self.legacy_1214 += 1,
+                    _ => self.other_version += 1,
+                }
+                return;
+            }
+            Err(PlayerError::TooLarge) => {
+                self.oversized += 1;
+                return;
+            }
+            Err(_) => {
+                self.malformed += 1;
+                return;
+            }
+        };
+        if data.uuid() != expected_uuid {
+            self.wrong_uuid += 1;
+            return;
+        }
+        let plain_inventory = data.inventory_supported();
+        let built_in_dimension = Dimension::ALL.iter().any(|dim| dim.key() == data.dimension);
+        let flags = data.inspection_flags();
+        self.decoded += 1;
+        self.plain += usize::from(plain_inventory && built_in_dimension && !flags.duplicate_keys);
+        self.opaque_inventory += usize::from(!plain_inventory);
+        self.custom_dimension += usize::from(!built_in_dimension);
+        self.duplicate_keys += usize::from(flags.duplicate_keys);
+        self.ender_items += usize::from(flags.ender_items);
+        self.experience += usize::from(flags.experience);
+        self.respawn += usize::from(flags.respawn);
+        self.abilities += usize::from(flags.abilities);
+        self.other_unmodeled += usize::from(flags.other_unmodeled);
+        self.invalid_vitals += usize::from(flags.invalid_opt_in_vitals);
+    }
+}
+
+fn player_filename_uuid(path: &Path) -> Option<u128> {
+    if path.extension()?.to_str()? != "dat" {
+        return None;
+    }
+    let stem = path.file_stem()?.to_str()?;
+    let uuid = parse_uuid(stem)?;
+    (uuid != 0 && uuid_string(uuid).eq_ignore_ascii_case(stem)).then_some(uuid)
+}
+
+/// Standalone report: no world names, filenames, UUIDs, positions or NBT values.
+pub fn inspect_players(root: &Path) -> Result<String, String> {
+    let root = checked_root(root).map_err(|error| error.to_string())?;
+    let dir = root.join("playerdata");
+    if !checked_directory(&dir).map_err(|error| format!("playerdata directory: {error}"))? {
+        return Ok(
+            "Playerdata inspection (read only): playerdata/ is absent. No profiles imported.
+"
+            .into(),
+        );
+    }
+    let mut stats = PlayerStats::default();
+    let mut files = Vec::new();
+    for (index, entry) in fs::read_dir(&dir)
+        .map_err(|error| format!("playerdata directory: {error}"))?
+        .enumerate()
+    {
+        if index == MAX_PLAYER_DIR_ENTRIES {
+            stats.directory_truncated = true;
+            break;
+        }
+        let Ok(entry) = entry else {
+            stats.unreadable += 1;
+            continue;
+        };
+        let path = entry.path();
+        if let Some(uuid) = player_filename_uuid(&path) {
+            files.push((path, uuid));
+        } else {
+            stats.ignored += 1;
+        }
+    }
+    files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    stats.candidates = files.len();
+    let mut remaining_input = MAX_PLAYER_TOTAL_INPUT;
+    let mut remaining_nbt = MAX_PLAYER_TOTAL_NBT;
+    for (index, (file, uuid)) in files.into_iter().enumerate() {
+        if index >= MAX_PLAYER_RECORDS {
+            stats.not_sampled += stats.candidates - index;
+            break;
+        }
+        let Ok(file) = open_file(&file) else {
+            stats.unreadable += 1;
+            continue;
+        };
+        let Ok(meta) = file.metadata() else {
+            stats.unreadable += 1;
+            continue;
+        };
+        let size = meta.len();
+        if size > MAX_PLAYER_FILE_BYTES {
+            stats.oversized += 1;
+            continue;
+        }
+        if size > remaining_input || remaining_input == 0 {
+            stats.not_sampled += 1;
+            continue;
+        }
+        let mut bytes = Vec::new();
+        // Limit by the global budget even if the file grows after metadata.
+        let limit = (MAX_PLAYER_FILE_BYTES + 1).min(remaining_input);
+        let read = file.take(limit).read_to_end(&mut bytes);
+        remaining_input -= bytes.len() as u64;
+        if read.is_err() {
+            stats.unreadable += 1;
+            continue;
+        }
+        if bytes.len() as u64 > MAX_PLAYER_FILE_BYTES {
+            stats.oversized += 1;
+            continue;
+        }
+        if bytes.len() as u64 == limit && limit <= MAX_PLAYER_FILE_BYTES {
+            // At the budget boundary we cannot distinguish EOF from a file changed mid-scan.
+            stats.not_sampled += 1;
+            continue;
+        }
+        if bytes.len() >= 18 && bytes.starts_with(&[0x1f, 0x8b, 8]) {
+            let trailer = bytes[bytes.len() - 4..].try_into().unwrap();
+            let declared_size = u32::from_le_bytes(trailer) as usize;
+            if declared_size > MAX_PLAYER_NBT_BYTES {
+                stats.oversized += 1;
+                continue;
+            }
+            if declared_size > remaining_nbt {
+                stats.not_sampled += 1;
+                continue;
+            }
+            remaining_nbt -= declared_size;
+        }
+        stats.record(PlayerData::decode_gzip(&bytes), uuid);
+    }
+
+    let mut report = String::new();
+    writeln!(report, "Playerdata inspection (read only): playerdata/ present.").unwrap();
+    writeln!(
+        report,
+        "Candidate UUID.dat files: {}; ignored other names: {}; not sampled: {}; directory capped: {}.",
+        stats.candidates, stats.ignored, stats.not_sampled, stats.directory_truncated
+    )
+    .unwrap();
+    writeln!(
+        report,
+        "Canonical profiles decoded with matching filename UUID: {}; plain subset candidates: {}.",
+        stats.decoded, stats.plain
+    )
+    .unwrap();
+    writeln!(report, "Canonical concerns (may overlap): opaque inventory/equipment {}; custom dimension {}; duplicate NBT keys {}; invalid opt-in vitals {}.", stats.opaque_inventory, stats.custom_dimension, stats.duplicate_keys, stats.invalid_vitals).unwrap();
+    writeln!(
+        report,
+        "Unsupported versions: Java 1.16.5 {}; Java 1.21.4 {}; other {}.",
+        stats.legacy_1165, stats.legacy_1214, stats.other_version
+    )
+    .unwrap();
+    writeln!(report, "Other exclusions: invalid/corrupt {}; filename UUID mismatch {}; oversized {}; unreadable/nonregular entries {}.", stats.malformed, stats.wrong_uuid, stats.oversized, stats.unreadable).unwrap();
+    writeln!(report, "Unmodeled field groups present (decoded profiles; may overlap): ender inventory {}; experience {}; respawn {}; abilities {}; other {}.", stats.ender_items, stats.experience, stats.respawn, stats.abilities, stats.other_unmodeled).unwrap();
+    writeln!(report, "Limits: 4096 directory entries, 512 candidates, 17 MiB compressed and 16 MiB decoded per file, 64 MiB total input and 128 MiB total decoded budget.").unwrap();
+    writeln!(report, "Run on a stopped world or offline copy. A plain subset candidate is not an import guarantee; destination availability, authentication and unmodeled gameplay state are not checked. No profiles imported.").unwrap();
+    Ok(report)
 }
 
 fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
@@ -773,6 +980,190 @@ mod tests {
         let bytes = level.encode_gzip().unwrap();
         fs::write(root.join("level.dat"), &bytes).unwrap();
         bytes
+    }
+
+    fn player_fixture(uuid: u128, version: i32, dimension: &str) -> Compound {
+        use morecore_nbt::List;
+        Compound::new()
+            .with("DataVersion", version)
+            .with(
+                "UUID",
+                Tag::IntArray((0..4).rev().map(|word| (uuid >> (32 * word)) as i32).collect()),
+            )
+            .with("Pos", List::Double(vec![21.5, 64.0, -30.5]))
+            .with("Rotation", List::Float(vec![48.0, -12.0]))
+            .with("Dimension", dimension)
+            .with("SelectedItemSlot", 0i32)
+    }
+
+    fn gzip_player(player: &Compound) -> Vec<u8> {
+        let mut bytes = vec![];
+        morecore_nbt::write_named(&mut bytes, "PrivatePlayerName", player).unwrap();
+        let mut codec = libdeflater::Compressor::new(libdeflater::CompressionLvl::default());
+        let mut compressed = vec![0; codec.gzip_compress_bound(bytes.len())];
+        let size = codec.gzip_compress(&bytes, &mut compressed).unwrap();
+        compressed.truncate(size);
+        compressed
+    }
+
+    #[test]
+    fn player_report_is_aggregate_read_only_and_distinguishes_compatibility() {
+        use morecore_nbt::List;
+        let world = Temp::new();
+        assert!(
+            inspect_players(&world.0)
+                .unwrap()
+                .contains("playerdata/ is absent")
+        );
+        let players = world.0.join("playerdata");
+        fs::create_dir(&players).unwrap();
+        let normal = "minecraft:overworld";
+        let write = |path_uuid, player: Compound| {
+            fs::write(
+                players.join(format!("{}.dat", uuid_string(path_uuid))),
+                gzip_player(&player),
+            )
+            .unwrap();
+        };
+        let secret = uuid_string(3547);
+        let plain = player_fixture(3547, DATA_VERSION_1_21_11, normal)
+            .with("EnderItems", List::Compound(Vec::new()))
+            .with("XpLevel", 11i32)
+            .with("respawn", Compound::new())
+            .with("abilities", Compound::new())
+            .with("private_extra", "do-not-print")
+            .with("Health", 20f32);
+        write(3547, plain);
+        write(
+            2,
+            player_fixture(2, DATA_VERSION_1_21_11, normal).with(
+                "Inventory",
+                List::Compound(vec![
+                    Compound::new()
+                        .with("id", "minecraft:diamond")
+                        .with("Slot", 0i8)
+                        .with("count", 1i32)
+                        .with(
+                            "components",
+                            Compound::new().with("minecraft:custom_data", "not-public"),
+                        ),
+                ]),
+            ),
+        );
+        write(
+            3,
+            player_fixture(3, DATA_VERSION_1_21_11, "example:custom_dimension"),
+        );
+        write(4, player_fixture(13, DATA_VERSION_1_21_11, normal));
+        write(5, player_fixture(5, DATA_VERSION_1_16_5, normal));
+        write(6, player_fixture(6, DATA_VERSION_1_21_4, normal));
+        write(7, player_fixture(7, 147, normal));
+        fs::write(players.join(format!("{}.dat", uuid_string(8))), b"corrupt").unwrap();
+        fs::write(players.join(format!("{}.dat_old", uuid_string(9))), b"ignored").unwrap();
+        fs::write(players.join("missing-uuid.dat"), b"ignored").unwrap();
+        fs::create_dir(players.join(format!("{}.dat", uuid_string(10)))).unwrap();
+        let duplicate_root =
+            player_fixture(11, DATA_VERSION_1_21_11, normal).with("Hotbar", List::Compound(Vec::new()));
+        let mut raw = vec![];
+        morecore_nbt::write_named(&mut raw, "", &duplicate_root).unwrap();
+        raw.pop().unwrap(); // append a duplicate root key before the END tag.
+        raw.extend([3, 0, 11]);
+        raw.extend(b"DataVersion");
+        raw.extend(DATA_VERSION_1_21_11.to_be_bytes());
+        raw.push(0);
+        let mut codec = libdeflater::Compressor::new(libdeflater::CompressionLvl::default());
+        let mut compressed = vec![0; codec.gzip_compress_bound(raw.len())];
+        let size = codec.gzip_compress(&raw, &mut compressed).unwrap();
+        fs::write(
+            players.join(format!("{}.dat", uuid_string(11))),
+            &compressed[..size],
+        )
+        .unwrap();
+        let oversize = players.join(format!("{}.dat", uuid_string(12)));
+        File::create(oversize)
+            .unwrap()
+            .set_len(MAX_PLAYER_FILE_BYTES + 1)
+            .unwrap();
+        let snapshot = || {
+            fs::read_dir(&players)
+                .unwrap()
+                .map(|entry| {
+                    let entry = entry.unwrap();
+                    let meta = entry.metadata().unwrap();
+                    (entry.file_name(), (meta.len(), meta.modified().unwrap()))
+                })
+                .collect::<BTreeMap<_, _>>()
+        };
+        let before = snapshot();
+        let report = inspect_players(&world.0).unwrap();
+        assert_eq!(snapshot(), before);
+        assert!(
+            report.contains("Candidate UUID.dat files: 11; ignored other names: 2"),
+            "{report}"
+        );
+        assert!(
+            report.contains("matching filename UUID: 4; plain subset candidates: 1"),
+            "{report}"
+        );
+        assert!(report.contains("opaque inventory/equipment 1; custom dimension 1; duplicate NBT keys 1; invalid opt-in vitals 1"), "{report}");
+        assert!(
+            report.contains("Java 1.16.5 1; Java 1.21.4 1; other 1"),
+            "{report}"
+        );
+        assert!(
+            report.contains(
+                "invalid/corrupt 1; filename UUID mismatch 1; oversized 1; unreadable/nonregular entries 1"
+            ),
+            "{report}"
+        );
+        assert!(
+            report.contains("ender inventory 1; experience 1; respawn 1; abilities 1; other 2"),
+            "{report}"
+        );
+        for private in [
+            secret.as_str(),
+            "PrivatePlayerName",
+            "minecraft:diamond",
+            "do-not-print",
+            "custom_dimension",
+            "not-public",
+        ] {
+            assert!(!report.contains(private), "{report}");
+        }
+    }
+
+    #[test]
+    fn player_scan_caps_requested_samples_and_rejects_linked_files() {
+        let world = Temp::new();
+        let players = world.0.join("playerdata");
+        fs::create_dir(&players).unwrap();
+        for index in 1..=MAX_PLAYER_RECORDS + 1 {
+            fs::write(
+                players.join(format!("{}.dat", uuid_string(index as u128))),
+                b"corrupt",
+            )
+            .unwrap();
+        }
+        let report = inspect_players(&world.0).unwrap();
+        assert!(report.contains(
+            "Candidate UUID.dat files: 513; ignored other names: 0; not sampled: 1; directory capped: false"
+        ));
+        assert!(report.contains("invalid/corrupt 512"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let other = Temp::new();
+            let target = other.0.join("must-not-be-read.dat");
+            let id = uuid_string(1);
+            fs::write(&target, b"private").unwrap();
+            let fixture = players.join(format!("{id}.dat"));
+            fs::remove_file(&fixture).unwrap();
+            symlink(&target, &fixture).unwrap();
+            let report = inspect_players(&world.0).unwrap();
+            assert!(report.contains("invalid/corrupt 511"));
+            assert!(report.contains("unreadable/nonregular entries 1"));
+            assert!(!report.contains("must-not-be-read.dat") && !report.contains(&id));
+        }
     }
 
     #[test]
