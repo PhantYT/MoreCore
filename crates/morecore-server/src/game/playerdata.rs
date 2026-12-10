@@ -12,7 +12,9 @@ use std::{
 
 use libdeflater::{CompressionLvl, Compressor, Decompressor};
 use morecore_data::{AIR_ITEM, ITEMS, item_by_name};
-use morecore_nbt::{Compound, List, ReadLimits, Tag, read_named, write_named};
+#[cfg(test)]
+use morecore_nbt::read_named;
+use morecore_nbt::{Compound, List, ReadLimits, Tag, read_named_with_duplicates, write_named};
 use morecore_protocol::packets::play::ItemStack;
 use morecore_types::{GameMode, Identifier, ProtocolVersion};
 
@@ -74,6 +76,7 @@ pub struct PlayerData {
     original: Arc<Compound>,
     slots_on_load: [Option<ItemStack>; SLOTS],
     opaque_inventory: bool,
+    retained_duplicate_keys: bool,
     vitals_override: Option<Vitals>,
 }
 
@@ -96,6 +99,7 @@ impl PlayerData {
             original: Arc::new(Compound::new()),
             slots_on_load: [None; SLOTS],
             opaque_inventory: false,
+            retained_duplicate_keys: false,
             vitals_override: None,
         }
     }
@@ -106,6 +110,101 @@ impl PlayerData {
 
     pub fn inventory_supported(&self) -> bool {
         !self.opaque_inventory
+    }
+
+    /// Prepare a lossless update of main inventory slots 9–35 followed by
+    /// hotbar slots 36–44. Requires an unchanged, non-opaque inventory and no
+    /// held cursor. Leaves equipment and unchanged entries/provenance alone.
+    /// True includes exact no-ops; false does not mutate this document.
+    pub fn replace_plain_main_inventory(
+        &mut self,
+        expected: &[Option<ItemStack>; 36],
+        updated: &[Option<ItemStack>; 36],
+    ) -> bool {
+        const MAIN_START: usize = 9;
+        if self.opaque_inventory
+            || self.retained_duplicate_keys
+            || self.inventory.cursor().is_some()
+            || slots(&self.inventory) != self.slots_on_load
+            || self.slots_on_load[MAIN_START..OFFHAND] != expected[..]
+            || self
+                .slots_on_load
+                .iter()
+                .chain(updated)
+                .flatten()
+                .any(|&item| !plain_stack(item))
+        {
+            return false;
+        }
+        let stored = match self.original.get("Inventory") {
+            Some(Tag::List(List::Compound(entries))) => entries.as_slice(),
+            Some(Tag::List(entries)) if entries.is_empty() => &[],
+            _ => return false,
+        };
+        if stored.iter().any(|entry| !component_free(entry))
+            || self.original.get_compound("equipment").is_some_and(|equipment| {
+                equipment
+                    .iter()
+                    .any(|(_, tag)| !tag.as_compound().is_some_and(component_free))
+            })
+        {
+            return false;
+        }
+        if updated == expected {
+            return true;
+        }
+
+        // Rewrite only selected entries. Keep old numbered equipment and all
+        // unchanged entries in their original positions and raw NBT form.
+        let mut entries = Vec::with_capacity(stored.len().max(updated.iter().flatten().count()));
+        let mut written = [false; 36];
+        let make_entry = |index: i8, stack| {
+            let mut entry = write_stack(stack).ok()?;
+            entry.insert("Slot", index);
+            Some(entry)
+        };
+        for entry in stored {
+            let window = match entry.get("Slot") {
+                Some(Tag::Byte(index @ 0..=35)) => {
+                    window_slot(*index as usize).map(|window| (*index, window - MAIN_START))
+                }
+                _ => None,
+            };
+            let Some((index, ordinal)) = window else {
+                entries.push(entry.clone());
+                continue;
+            };
+            written[ordinal] = true;
+            if expected[ordinal] == updated[ordinal] {
+                entries.push(entry.clone());
+            } else if let Some(stack) = updated[ordinal] {
+                let Some(entry) = make_entry(index, stack) else {
+                    return false;
+                };
+                entries.push(entry);
+            }
+        }
+        for index in 0..36 {
+            let Some(window) = window_slot(index) else {
+                return false;
+            };
+            let ordinal = window - MAIN_START;
+            if let Some(stack) = updated[ordinal].filter(|_| !written[ordinal]) {
+                let Some(entry) = make_entry(index as i8, stack) else {
+                    return false;
+                };
+                entries.push(entry);
+            }
+        }
+        Arc::make_mut(&mut self.original).insert("Inventory", List::Compound(entries));
+        for (ordinal, (&old, &new)) in expected.iter().zip(updated).enumerate() {
+            if old != new {
+                let window = ordinal + MAIN_START;
+                self.inventory.set(window, new);
+                self.slots_on_load[window] = new;
+            }
+        }
+        true
     }
 
     /// Interpret standard Java vitals only on explicit opt-in. Passive playerdata
@@ -151,7 +250,7 @@ impl PlayerData {
         if bytes.len() > MAX_NBT_BYTES {
             return Err(Error::TooLarge);
         }
-        let (name, original) = read_named(&mut bytes, NBT_LIMITS)?;
+        let (name, original, retained_duplicate_keys) = read_named_with_duplicates(&mut bytes, NBT_LIMITS)?;
         if !bytes.is_empty() {
             return Err(Error::Invalid("trailing bytes after NBT"));
         }
@@ -203,6 +302,7 @@ impl PlayerData {
             original: Arc::new(original),
             slots_on_load,
             opaque_inventory,
+            retained_duplicate_keys,
             vitals_override: None,
         })
     }
@@ -345,6 +445,22 @@ fn validate(position: &[f64; 3], rotation: &[f32; 2], dimension: &str) -> Result
         return Err(Error::Invalid("Dimension"));
     }
     Ok(())
+}
+
+fn plain_stack(item: ItemStack) -> bool {
+    item.item != AIR_ITEM
+        && item.damage == 0
+        && ITEMS
+            .get(usize::from(item.item))
+            .is_some_and(|info| (1..=i32::from(info.max_stack)).contains(&item.count))
+}
+
+fn component_free(entry: &Compound) -> bool {
+    match entry.get("components") {
+        None => true,
+        Some(Tag::Compound(components)) => components.is_empty(),
+        _ => false,
+    }
 }
 
 fn slots(inv: &Inventory) -> [Option<ItemStack>; SLOTS] {
@@ -525,6 +641,105 @@ mod tests {
         let mut bytes = Vec::new();
         write_named(&mut bytes, "", root).unwrap();
         PlayerData::decode(&bytes)
+    }
+
+    #[test]
+    fn prepared_main_inventory_update_preserves_raw_equipment_state_and_untouched_provenance() {
+        let mut root = nbt(&sample());
+        let hotbar = Compound::new()
+            .with("Slot", Tag::Byte(0))
+            .with("id", "minecraft:granite")
+            .with("components", Compound::new());
+        let old_main = Compound::new()
+            .with("Slot", Tag::Byte(9))
+            .with("id", "minecraft:stone")
+            .with("count", Tag::Int(5));
+        let legacy_boots = Compound::new()
+            .with("Slot", Tag::Byte(100))
+            .with("id", "minecraft:iron_boots")
+            .with("components", Compound::new());
+        let equipment = Compound::new().with(
+            "offhand",
+            Compound::new()
+                .with("id", "minecraft:shield")
+                .with("components", Compound::new()),
+        );
+        root.insert(
+            "Inventory",
+            List::Compound(vec![hotbar.clone(), legacy_boots.clone(), old_main]),
+        );
+        root.insert("equipment", equipment);
+        root.insert("future", "untouched");
+        let mut data = read_nbt(&root).unwrap();
+
+        // Simulate inventory provenance on an unchanged tracked slot.
+        data.inventory.set(36, None);
+        assert!(data.inventory.insert_plain(item("granite", 1)).is_none());
+        let token = data.inventory.plan_plain_drop(false).unwrap();
+        let mut expected = [None; 36];
+        expected[0] = Some(item("stone", 5));
+        expected[27] = Some(item("granite", 1));
+        let mut updated = expected;
+        updated[0] = None;
+        updated[35] = Some(item("dirt", 3));
+        assert!(!data.replace_plain_main_inventory(&updated, &expected));
+        let mut invalid = updated;
+        invalid[0] = Some(item("stone", 65));
+        assert!(!data.replace_plain_main_inventory(&expected, &invalid));
+        assert!(data.replace_plain_main_inventory(&expected, &expected));
+        assert_eq!(nbt(&data), root);
+        assert!(data.replace_plain_main_inventory(&expected, &updated));
+        assert_eq!(data.inventory.plan_plain_drop(false), Some(token));
+        let added = Compound::new()
+            .with("id", "minecraft:dirt")
+            .with("count", Tag::Int(3))
+            .with("Slot", Tag::Byte(8));
+        root.insert("Inventory", List::Compound(vec![hotbar, legacy_boots, added]));
+        assert_eq!(nbt(&data), root);
+        let back = PlayerData::decode_gzip(&data.encode_gzip().unwrap()).unwrap();
+        assert_eq!(slots(&back.inventory)[9..OFFHAND], updated[..]);
+        assert_eq!(back.inventory.get(8), Some(item("iron_boots", 1)));
+        assert_eq!(back.inventory.get(OFFHAND), Some(item("shield", 1)));
+    }
+
+    #[test]
+    fn prepared_main_inventory_rejects_nonempty_components_duplicates_and_untracked_changes() {
+        let empty = [None; 36];
+        assert!(!sample().replace_plain_main_inventory(&empty, &empty));
+        let mut root = nbt(&sample());
+        let stack = Compound::new()
+            .with("Slot", Tag::Byte(0))
+            .with("id", "minecraft:wooden_pickaxe")
+            .with("count", Tag::Int(1));
+        let with_components = stack.clone().with(
+            "components",
+            Compound::new().with("minecraft:damage", Tag::Int(0)),
+        );
+        root.insert("Inventory", List::Compound(vec![with_components]));
+        let mut data = read_nbt(&root).unwrap();
+        let mut expected = empty;
+        expected[27] = Some(item("wooden_pickaxe", 1));
+        assert!(data.inventory_supported());
+        assert!(!data.replace_plain_main_inventory(&expected, &empty));
+        assert_eq!(nbt(&data), root);
+
+        root.insert("Inventory", List::Compound(vec![stack]));
+        let mut data = read_nbt(&root).unwrap();
+        data.inventory.set(9, Some(item("stone", 2)));
+        assert!(!data.replace_plain_main_inventory(&expected, &empty));
+
+        let mut raw = Vec::new();
+        write_named(&mut raw, "", &root).unwrap();
+        let count = b"\x03\x00\x05count\x00\x00\x00\x01";
+        let at = raw
+            .windows(count.len())
+            .position(|window| window == count)
+            .unwrap();
+        raw.splice(at..at, count.iter().copied());
+        let mut data = PlayerData::decode(&raw).unwrap();
+        assert!(data.inventory_supported());
+        assert!(!data.replace_plain_main_inventory(&expected, &empty));
+        assert_eq!(nbt(&data), root);
     }
 
     #[test]

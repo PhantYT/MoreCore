@@ -5,6 +5,10 @@ mod autosave;
 pub mod block;
 pub mod broadcast;
 mod button_queue;
+pub mod chest_prepare;
+pub mod chest_recovery;
+#[cfg(test)]
+mod chest_recovery_integration;
 mod chest_storage;
 mod chest_view;
 mod combat_gear;
