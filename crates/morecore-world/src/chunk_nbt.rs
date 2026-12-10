@@ -635,6 +635,55 @@ impl ChunkNbt {
         (chunk.block(source.x & 15, source.y, source.z & 15).block().name == "end_gateway").then_some(target)
     }
 
+    /// Reads one exact, retained vanilla 1.21.11 single chest. This view does not
+    /// authorize edits to the chest, its chunk, or any other retained records.
+    pub fn retained_plain_chest(
+        &self,
+        pos: BlockPos,
+    ) -> Option<[Option<morecore_protocol::packets::play::ItemStack>; 27]> {
+        const BORDER: u32 = 29_999_984;
+        let chunk = self.chunk();
+        let in_chunk = |p: BlockPos| {
+            p.chunk() == chunk.pos()
+                && p.x.unsigned_abs() < BORDER
+                && p.z.unsigned_abs() < BORDER
+                && chunk.section_at(p.y).is_some()
+        };
+        if !in_chunk(pos) {
+            return None;
+        }
+        let state = chunk.block(pos.x, pos.y, pos.z);
+        if !state.is_valid() || state.block().name != "chest" || state.get("type") != Some("single") {
+            return None;
+        }
+        let Tag::List(List::Compound(records)) = self.original.get("block_entities")? else {
+            return None;
+        };
+        if records.len() > chunk.height() as usize * 16 * 16 {
+            return None;
+        }
+        let mut positions = BTreeSet::new();
+        let mut selected = None;
+        for record in records {
+            let (Some(Tag::Int(x)), Some(Tag::Int(y)), Some(Tag::Int(z))) =
+                (record.get("x"), record.get("y"), record.get("z"))
+            else {
+                return None;
+            };
+            let record_pos = BlockPos::new(*x, *y, *z);
+            if !in_chunk(record_pos)
+                || record.get_str("id").is_none_or(str::is_empty)
+                || !positions.insert((*x, *y, *z))
+            {
+                return None;
+            }
+            if record_pos == pos {
+                selected = Some(record);
+            }
+        }
+        crate::chest_nbt::read_plain_chest(selected?, pos).ok()
+    }
+
     /// Shares the current immutable world state without copying chunk sections.
     pub fn snapshot(&self) -> Arc<Chunk> {
         Arc::clone(&self.chunk)
@@ -833,6 +882,67 @@ mod tests {
 
     fn flat() -> Chunk {
         FlatGenerator::new(FlatSettings::default(), -64, 384).generate(ChunkPos { x: -33, z: 31 })
+    }
+
+    #[test]
+    fn retained_chest_is_exact_read_only_and_preserves_opaque_neighbors() {
+        use morecore_protocol::packets::play::ItemStack;
+
+        let pos = BlockPos::new(-527, 60, 502);
+        let mut chunk = flat();
+        let chest = BlockState::parse("chest[facing=west,type=single]").unwrap();
+        chunk.set_block(pos.x, pos.y, pos.z, chest);
+        let base = parsed(&ChunkNbt::from_chunk(chunk).encode().unwrap());
+        let mut slots = [None; 27];
+        slots[26] = Some(ItemStack::new(morecore_data::item_by_name("stone").unwrap(), 9));
+        let record = crate::chest_nbt::write_plain_chest(pos, &slots).unwrap();
+        let opaque = Compound::new()
+            .with("id", "example:unknown_entity")
+            .with("x", pos.x + 1)
+            .with("y", pos.y)
+            .with("z", pos.z)
+            .with("FutureRecord", Tag::LongArray(vec![10, 30]));
+        let fixture = |entities: List| {
+            let bytes = serialized(&base.clone().with("block_entities", entities));
+            let doc = decode(&bytes).unwrap();
+            assert_eq!(doc.encode().unwrap(), bytes);
+            doc
+        };
+        let mut doc = fixture(List::Compound(vec![record.clone(), opaque.clone()]));
+        assert_eq!(doc.retained_plain_chest(pos), Some(slots));
+        assert_eq!(
+            doc.retained_plain_chest(BlockPos::new(pos.x + 16, pos.y, pos.z)),
+            None
+        );
+        assert!(doc.edit_block(pos, BlockState::AIR, false).is_none());
+        assert!(!doc.permits_terrain_edit());
+        assert!(!doc.can_edit_block(pos));
+        doc.chunk_mut()
+            .set_block(pos.x, pos.y, pos.z, chest.with("type", "left").unwrap());
+        assert_eq!(doc.retained_plain_chest(pos), None);
+        assert!(matches!(
+            doc.encode(),
+            Err(ChunkNbtError::UnsafeEdit("block_entities"))
+        ));
+
+        let rejected = [
+            List::Compound(vec![record.clone().with("id", "minecraft:trapped_chest")]),
+            List::Compound(vec![record.clone().with("x", pos.x + 16)]),
+            List::Compound(vec![record.clone().with("x", i64::from(pos.x))]),
+            List::Compound(vec![
+                record
+                    .clone()
+                    .with("LootTable", "minecraft:chests/simple_dungeon"),
+            ]),
+            List::Compound(vec![record.clone(), record.clone()]),
+            List::Compound(vec![record.clone(), opaque.clone().with("y", 1_i8)]),
+            List::Compound(vec![record, opaque.clone(), opaque]),
+            List::Int(vec![42]),
+            List::End,
+        ];
+        for list in rejected {
+            assert_eq!(fixture(list).retained_plain_chest(pos), None);
+        }
     }
 
     #[test]

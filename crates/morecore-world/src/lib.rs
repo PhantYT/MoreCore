@@ -5,6 +5,7 @@
 
 pub mod anvil;
 pub mod block_light;
+pub mod chest_nbt;
 pub mod chunk;
 pub mod flat;
 pub mod light;
