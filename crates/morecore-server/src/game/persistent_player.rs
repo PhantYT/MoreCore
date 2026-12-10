@@ -21,6 +21,8 @@ pub enum Error {
     UnsupportedInventory,
     #[error("cannot safely save a player with items in transient crafting slots")]
     NonEmptyCraftingSlots,
+    #[error("saved health or food state is incomplete or unsupported")]
+    UnsupportedVitals,
 }
 
 #[derive(Clone, Debug)]
@@ -67,10 +69,18 @@ impl PersistentPlayer {
         if self.data.uuid() != player.profile.uuid {
             return Err(Error::WrongPlayer);
         }
+        let vitals = if player.persist_vitals {
+            self.data.saved_vitals().map_err(|_| Error::UnsupportedVitals)?
+        } else {
+            None
+        };
         player.pos = self.data.position;
         [player.yaw, player.pitch] = self.data.rotation;
         player.game_mode = self.data.game_mode;
         player.inventory = copy_inventory(&self.data.inventory);
+        if let Some(vitals) = vitals {
+            player.vitals = vitals;
+        }
         Ok(())
     }
 
@@ -92,6 +102,8 @@ impl PersistentPlayer {
             && self.data.rotation == [player.yaw, player.pitch]
             && self.data.game_mode == player.game_mode
             && self.data.inventory.selected() == player.inventory.selected()
+            && (!player.persist_vitals
+                || self.data.saved_vitals().map_err(|_| Error::UnsupportedVitals)? == Some(player.vitals))
             && (5..SLOTS).all(|slot| self.data.inventory.get(slot) == player.inventory.get(slot))
         {
             return Ok(None);
@@ -139,6 +151,9 @@ impl PersistentPlayer {
         self.data.rotation = [player.yaw, player.pitch];
         self.data.game_mode = player.game_mode;
         self.data.inventory = copy_inventory(&player.inventory);
+        if player.persist_vitals {
+            self.data.set_saved_vitals(player.vitals);
+        }
     }
 
     fn verify(data: &PlayerData, uuid: u128, dimension: &str) -> Result<(), Error> {
@@ -156,6 +171,9 @@ impl PersistentPlayer {
 }
 
 fn player_has_no_crafting_items(player: &Player) -> Result<(), Error> {
+    if player.persist_vitals && !player.vitals.is_alive() {
+        return Err(Error::UnsupportedVitals);
+    }
     if (0..5).any(|slot| player.inventory.get(slot).is_some()) {
         Err(Error::NonEmptyCraftingSlots)
     } else {
@@ -231,6 +249,7 @@ mod tests {
             pickaxe_mining: Default::default(),
             mining_face: None,
             vitals: Default::default(),
+            persist_vitals: false,
             fall: Default::default(),
             eating: Default::default(),
             regen: Default::default(),
@@ -265,6 +284,29 @@ mod tests {
         let mut bytes = Vec::new();
         write_named(&mut bytes, "", &root).unwrap();
         PlayerData::decode(&bytes).unwrap()
+    }
+
+    #[test]
+    fn stat_only_checkpoint_persists_fractional_exhaustion_and_opt_out_leaves_it_intact() {
+        let mut p = player("Vitals");
+        p.persist_vitals = true;
+        let mut record = PersistentPlayer::from_live(&p, "minecraft:overworld").unwrap();
+        assert!(record.checkpoint(&p, "minecraft:overworld").unwrap().is_some());
+        assert!(!p.vitals.exhaust(0.5)); // Changes no field visible on the wire.
+        let saved = record.checkpoint(&p, "minecraft:overworld").unwrap().unwrap();
+        assert_eq!(saved.saved_vitals().unwrap().unwrap().saved_exhaustion(), 0.5);
+        assert!(record.checkpoint(&p, "minecraft:overworld").unwrap().is_none());
+
+        let recovered = PersistentPlayer::from_loaded(saved, p.profile.uuid, "minecraft:overworld").unwrap();
+        p.vitals = Default::default();
+        p.persist_vitals = false;
+        recovered.restore(&mut p).unwrap();
+        assert_eq!(p.vitals.saved_exhaustion(), 0.0);
+        let bypass = recovered.snapshot(&p, "minecraft:overworld").unwrap();
+        assert_eq!(bypass.saved_vitals().unwrap().unwrap().saved_exhaustion(), 0.5);
+        p.persist_vitals = true;
+        recovered.restore(&mut p).unwrap();
+        assert_eq!(p.vitals.saved_exhaustion(), 0.5);
     }
 
     fn stone(n: i32) -> ItemStack {

@@ -18,6 +18,7 @@ use morecore_types::{GameMode, Identifier, ProtocolVersion};
 
 use super::inventory::{Inventory, OFFHAND, SLOTS, window_slot};
 use super::mining::tool::is_supported_pickaxe;
+use super::vitals::Vitals;
 use crate::profile::uuid_string;
 
 const DATA_VERSION: i32 = ProtocolVersion::CANONICAL.data_version();
@@ -73,6 +74,7 @@ pub struct PlayerData {
     original: Arc<Compound>,
     slots_on_load: [Option<ItemStack>; SLOTS],
     opaque_inventory: bool,
+    vitals_override: Option<Vitals>,
 }
 
 impl PlayerData {
@@ -94,6 +96,7 @@ impl PlayerData {
             original: Arc::new(Compound::new()),
             slots_on_load: [None; SLOTS],
             opaque_inventory: false,
+            vitals_override: None,
         }
     }
 
@@ -103,6 +106,44 @@ impl PlayerData {
 
     pub fn inventory_supported(&self) -> bool {
         !self.opaque_inventory
+    }
+
+    /// Interpret standard Java vitals only on explicit opt-in. Passive playerdata
+    /// consumers can continue to carry original values, even if they are malformed.
+    pub(super) fn saved_vitals(&self) -> Result<Option<Vitals>, Error> {
+        if let Some(vitals) = self.vitals_override {
+            return Ok(Some(vitals));
+        }
+        let health = self.original.get("Health");
+        let food = self.original.get("foodLevel");
+        let saturation = self.original.get("foodSaturationLevel");
+        let exhaustion = self.original.get("foodExhaustionLevel");
+        if health.is_none() && food.is_none() && saturation.is_none() && exhaustion.is_none() {
+            return Ok(None);
+        }
+        let Some(Tag::Float(health)) = health else {
+            return Err(Error::Invalid("Health"));
+        };
+        let Some(Tag::Int(food)) = food else {
+            return Err(Error::Invalid("foodLevel"));
+        };
+        let Some(Tag::Float(saturation)) = saturation else {
+            return Err(Error::Invalid("foodSaturationLevel"));
+        };
+        let Some(Tag::Float(exhaustion)) = exhaustion else {
+            return Err(Error::Invalid("foodExhaustionLevel"));
+        };
+        Vitals::from_saved(*health, *food, *saturation, *exhaustion)
+            .map(Some)
+            .ok_or(Error::Invalid("vitals values"))
+    }
+
+    /// Opt in to writing only the four vitals fields. A transient death state
+    /// never replaces the last valid alive state in playerdata.
+    pub(super) fn set_saved_vitals(&mut self, vitals: Vitals) {
+        if vitals.is_alive() {
+            self.vitals_override = Some(vitals);
+        }
     }
 
     /// Decode the uncompressed, named NBT form.
@@ -162,6 +203,7 @@ impl PlayerData {
             original: Arc::new(original),
             slots_on_load,
             opaque_inventory,
+            vitals_override: None,
         })
     }
 
@@ -185,6 +227,13 @@ impl PlayerData {
                 return Err(Error::UnsupportedInventory);
             }
             write_inventory(&mut root, &self.inventory)?;
+        }
+        if let Some(vitals) = self.vitals_override {
+            let wire = vitals.snapshot();
+            root.insert("Health", Tag::Float(wire.health));
+            root.insert("foodLevel", Tag::Int(wire.food));
+            root.insert("foodSaturationLevel", Tag::Float(wire.saturation));
+            root.insert("foodExhaustionLevel", Tag::Float(vitals.saved_exhaustion()));
         }
         let mut out = Vec::new();
         write_named(&mut out, &self.name, &root)?;
@@ -476,6 +525,92 @@ mod tests {
         let mut bytes = Vec::new();
         write_named(&mut bytes, "", root).unwrap();
         PlayerData::decode(&bytes)
+    }
+
+    #[test]
+    fn saved_vitals_are_opt_in_and_have_exact_java_tags() {
+        let mut player = sample();
+        assert_eq!(player.saved_vitals().unwrap(), None);
+        let before = nbt(&player);
+        let vitals = Vitals::from_saved(13.25, 17, -0.0, 3.125).unwrap();
+        player.set_saved_vitals(vitals);
+        assert_eq!(player.saved_vitals().unwrap(), Some(vitals));
+
+        let mut expected = before;
+        expected.insert("Health", Tag::Float(13.25));
+        expected.insert("foodLevel", Tag::Int(17));
+        expected.insert("foodSaturationLevel", Tag::Float(-0.0));
+        expected.insert("foodExhaustionLevel", Tag::Float(3.125));
+        assert_eq!(nbt(&player), expected);
+        let encoded = player.encode_gzip().unwrap();
+        let mut loaded = PlayerData::decode_gzip(&encoded).unwrap();
+        let read = loaded.saved_vitals().unwrap().unwrap();
+        assert_eq!(read, vitals);
+        assert_eq!(read.snapshot().saturation.to_bits(), (-0.0_f32).to_bits());
+        loaded.rotation[0] += 1.0; // No vitals override: do not normalize the document.
+        for key in [
+            "Health",
+            "foodLevel",
+            "foodSaturationLevel",
+            "foodExhaustionLevel",
+        ] {
+            assert_eq!(nbt(&loaded).get(key), expected.get(key));
+        }
+
+        let mut dead = vitals;
+        dead.hurt_lethal(20.0);
+        player.set_saved_vitals(dead);
+        assert_eq!(player.saved_vitals().unwrap(), Some(vitals));
+    }
+
+    #[test]
+    fn partial_wrong_type_and_out_of_bounds_vitals_remain_raw_without_opt_in() {
+        let mut root = nbt(&sample());
+        root.insert("Health", Tag::Float(0.0));
+        let mut partial = read_nbt(&root).unwrap();
+        assert!(matches!(partial.saved_vitals(), Err(Error::Invalid("foodLevel"))));
+        partial.position[0] += 1.0;
+        let passive = nbt(&partial);
+        assert_eq!(passive.get("Health"), Some(&Tag::Float(0.0)));
+        assert_eq!(passive.get("foodLevel"), None);
+
+        root.insert("foodLevel", Tag::Short(20));
+        root.insert("foodSaturationLevel", Tag::Float(5.5));
+        root.insert("foodExhaustionLevel", Tag::Float(1.0));
+        let mut wrong_type = read_nbt(&root).unwrap();
+        assert!(matches!(
+            wrong_type.saved_vitals(),
+            Err(Error::Invalid("foodLevel"))
+        ));
+        wrong_type.inventory.set_known(36, Some(item("stone", 5)));
+        let passive = nbt(&wrong_type);
+        for key in [
+            "Health",
+            "foodLevel",
+            "foodSaturationLevel",
+            "foodExhaustionLevel",
+        ] {
+            assert_eq!(passive.get(key), root.get(key));
+        }
+
+        root.insert("foodLevel", Tag::Int(20));
+        assert!(matches!(
+            read_nbt(&root).unwrap().saved_vitals(),
+            Err(Error::Invalid("vitals values"))
+        ));
+        let nan = f32::from_bits(0x7fc0_0421);
+        root.insert("Health", Tag::Float(nan));
+        let mut invalid = read_nbt(&root).unwrap();
+        assert!(matches!(
+            invalid.saved_vitals(),
+            Err(Error::Invalid("vitals values"))
+        ));
+        invalid.position[2] += 12.0;
+        let passive = nbt(&invalid);
+        let Some(Tag::Float(saved_nan)) = passive.get("Health") else {
+            panic!("raw Float changed type");
+        };
+        assert_eq!(saved_nan.to_bits(), nan.to_bits());
     }
 
     #[test]

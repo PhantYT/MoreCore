@@ -64,6 +64,7 @@ pub struct Player {
     pub(super) pickaxe_mining: super::mining::PickaxeMiningState,
     pub(super) mining_face: Option<Direction>,
     pub(super) vitals: super::vitals::Vitals,
+    pub(super) persist_vitals: bool,
     pub(super) fall: super::fall::FallTracker,
     pub(super) eating: super::food::EatState,
     pub(super) regen: super::vitals::NaturalRegen,

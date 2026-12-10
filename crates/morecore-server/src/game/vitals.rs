@@ -1,4 +1,4 @@
-//! Bounded session vitals and slow natural regeneration. No starvation, effects or persistence.
+//! Bounded vitals, validated living checkpoints and session-only slow natural regeneration.
 
 const MAX_HEALTH: f32 = 20.0;
 const MIN_HEALTH: f32 = 1.0;
@@ -46,6 +46,32 @@ impl Default for Vitals {
 }
 
 impl Vitals {
+    /// Restore a living checkpoint exactly, without processing pending exhaustion.
+    /// A malformed record is not a request to clamp values or respawn a player.
+    pub fn from_saved(health: f32, food: i32, saturation: f32, exhaustion: f32) -> Option<Self> {
+        if !valid_amount(health)
+            || health > MAX_HEALTH
+            || !(0..=MAX_FOOD).contains(&food)
+            || !(0.0..=food as f32).contains(&saturation)
+            || !(0.0..=MAX_EXHAUSTION).contains(&exhaustion)
+        {
+            return None;
+        }
+        Some(Self {
+            wire: VitalsSnapshot {
+                health,
+                food,
+                saturation,
+            },
+            exhaustion,
+        })
+    }
+
+    /// The pending value stored separately from wire-visible health and food.
+    pub fn saved_exhaustion(&self) -> f32 {
+        self.exhaustion
+    }
+
     pub fn snapshot(self) -> VitalsSnapshot {
         self.wire
     }
@@ -390,6 +416,56 @@ mod tests {
         assert!(!regen.tick(1_000, &mut stats));
         assert_eq!(stats, dead);
         assert_eq!(regen, NaturalRegen::default());
+    }
+
+    #[test]
+    fn living_checkpoint_roundtrips_exact_bits_and_hidden_pending_exhaustion() {
+        let health = f32::from_bits(0x3E00_0001);
+        let saturation = f32::from_bits(0x3F80_0001);
+        let mut stats = Vitals::from_saved(health, 13, saturation, 40.0).unwrap();
+        let snapshot = stats.snapshot();
+        assert_eq!(snapshot.health.to_bits(), health.to_bits());
+        assert_eq!(snapshot.food, 13);
+        assert_eq!(snapshot.saturation.to_bits(), saturation.to_bits());
+        assert_eq!(stats.saved_exhaustion().to_bits(), 40.0_f32.to_bits());
+        assert_ne!(stats, Vitals::from_saved(health, 13, saturation, 39.0).unwrap());
+        assert!(stats.exhaust(0.25));
+        assert_eq!(stats.saved_exhaustion(), 0.0);
+
+        let zero = Vitals::from_saved(20.0, 0, -0.0, -0.0).unwrap();
+        assert_eq!(zero.snapshot().saturation.to_bits(), (-0.0_f32).to_bits());
+        assert_eq!(zero.saved_exhaustion().to_bits(), (-0.0_f32).to_bits());
+        assert_eq!(
+            Vitals::from_saved(20.0, 20, 20.0, 0.0)
+                .unwrap()
+                .snapshot()
+                .saturation,
+            20.0
+        );
+    }
+
+    #[test]
+    fn checkpoints_reject_nonliving_or_out_of_range_fields() {
+        for (h, f, s, e) in [
+            (0.0, 20, 5.0, 0.0),
+            (-0.0, 20, 5.0, 0.0),
+            (-1.0, 20, 5.0, 0.0),
+            (20.01, 20, 5.0, 0.0),
+            (f32::NAN, 20, 5.0, 0.0),
+            (f32::INFINITY, 20, 5.0, 0.0),
+            (20.0, -1, 0.0, 0.0),
+            (20.0, 21, 0.0, 0.0),
+            (20.0, 3, 3.01, 0.0),
+            (20.0, 20, -0.01, 0.0),
+            (20.0, 20, f32::NAN, 0.0),
+            (20.0, 20, f32::INFINITY, 0.0),
+            (20.0, 20, 5.0, -0.01),
+            (20.0, 20, 5.0, 40.01),
+            (20.0, 20, 5.0, f32::NAN),
+            (20.0, 20, 5.0, f32::INFINITY),
+        ] {
+            assert!(Vitals::from_saved(h, f, s, e).is_none());
+        }
     }
 
     #[test]

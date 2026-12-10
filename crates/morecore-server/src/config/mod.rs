@@ -84,6 +84,7 @@ pub struct ServerConfig {
     pub experimental_plain_inventory: bool,
     pub experimental_plain_crafting: bool,
     pub experimental_vitals: bool,
+    pub experimental_persistent_vitals: bool,
     pub experimental_death: bool,
     pub experimental_food: bool,
     pub experimental_pickaxe_mining: bool,
@@ -299,7 +300,11 @@ impl ServerConfig {
             experimental_ground_items: core.world.experimental_ground_items,
             // The test cursor is session-only and is not included in playerdata.
             experimental_plain_inventory: core.world.experimental_plain_inventory && !core.world.persistent,
-            experimental_vitals: core.world.experimental_vitals && !core.world.persistent,
+            experimental_vitals: core.world.experimental_vitals
+                && (!core.world.persistent || core.world.experimental_persistent_vitals),
+            experimental_persistent_vitals: core.world.experimental_persistent_vitals
+                && core.world.experimental_vitals
+                && core.world.persistent,
             experimental_death: core.world.experimental_death
                 && core.world.experimental_vitals
                 && !core.world.persistent,
@@ -622,6 +627,21 @@ mod tests {
                 .unwrap()
                 .experimental_survival_mining
         );
+    }
+
+    #[test]
+    fn stored_vitals_require_both_flags_and_world_storage() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..8 {
+            core.world.experimental_persistent_vitals = flags & 1 != 0;
+            core.world.experimental_vitals = flags & 2 != 0;
+            core.world.persistent = flags & 4 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_persistent_vitals, flags == 7);
+            assert_eq!(config.experimental_vitals, [2, 3, 7].contains(&flags));
+        }
     }
 
     #[test]

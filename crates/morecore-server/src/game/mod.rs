@@ -1786,6 +1786,7 @@ impl Game {
             pickaxe_mining: Default::default(),
             mining_face: None,
             vitals: Default::default(),
+            persist_vitals: self.config.experimental_persistent_vitals,
             fall: Default::default(),
             eating: Default::default(),
             regen: Default::default(),
