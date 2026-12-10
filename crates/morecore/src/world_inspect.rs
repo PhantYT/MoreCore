@@ -126,7 +126,11 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
         let dir = root.join(subdir);
         let region_dir = dir.join("region");
         let regions = match checked_directory(&dir) {
-            Ok(true) => scan_regions(&region_dir, deep),
+            Ok(true) => scan_regions(
+                &region_dir,
+                deep,
+                if name == "minecraft:overworld" { -4 } else { 0 },
+            ),
             Ok(false) => Ok(None),
             Err(error) => Err(error),
         }
@@ -141,6 +145,7 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
                 }
                 writeln!(&mut report, "{name} ({region_dir:?}): {stats}").unwrap();
                 if let Some(deep) = &stats.deep {
+                    write_edit_estimate(&mut report, name, &stats, deep);
                     if name != "minecraft:overworld" {
                         write_alt_readiness(&mut report, name, version, generation, &stats, deep);
                     }
@@ -271,6 +276,29 @@ fn open_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+fn write_edit_estimate(report: &mut String, name: &str, region: &RegionStats, deep: &DeepStats) {
+    let read_only: usize = deep.read_only.values().sum();
+    let unsampled = region.records - deep.examined;
+    writeln!(
+        report,
+        "{name} terrain edit estimate: {read_only} known read-only inline FULL {:?}; {} inline FULL without detected blocker; {} unknown ({} unassessed payloads, {} unsupported codecs); {} external (read-only if loadable; import rejects); {} known proto not applicable; {} not sampled{}.",
+        deep.read_only,
+        deep.without_edit_blocker,
+        deep.edit_unknown + deep.skipped - deep.external,
+        deep.edit_unknown,
+        deep.skipped - deep.external,
+        deep.external,
+        deep.proto,
+        unsampled,
+        if region.truncated { " (scan truncated)" } else { "" },
+    ).unwrap();
+    writeln!(
+        report,
+        "  Estimate checks edit-policy fields only, not complete terrain decoding or import eligibility."
+    )
+    .unwrap();
+}
+
 fn write_alt_readiness(
     report: &mut String,
     name: &str,
@@ -344,6 +372,10 @@ struct DeepStats {
     proto: usize,
     noncanonical: usize,
     alternate_geometry: usize,
+    read_only: BTreeMap<&'static str, usize>,
+    without_edit_blocker: usize,
+    edit_unknown: usize,
+    external: usize,
 }
 
 impl fmt::Display for RegionStats {
@@ -380,7 +412,7 @@ fn region_coords(path: &Path) -> Option<(i32, i32)> {
     Some((x.parse().ok()?, z.parse().ok()?))
 }
 
-fn scan_regions(path: &Path, deep: bool) -> io::Result<Option<RegionStats>> {
+fn scan_regions(path: &Path, deep: bool, expected_y_pos: i32) -> io::Result<Option<RegionStats>> {
     if !checked_directory(path)? {
         return Ok(None);
     }
@@ -388,7 +420,7 @@ fn scan_regions(path: &Path, deep: bool) -> io::Result<Option<RegionStats>> {
         deep: deep.then(DeepStats::default),
         ..RegionStats::default()
     };
-    let mut reader = deep.then(DeepReader::new);
+    let mut reader = deep.then(|| DeepReader::new(expected_y_pos));
     for (i, entry) in fs::read_dir(path)?.enumerate() {
         if i >= MAX_ENTRIES_PER_DIMENSION {
             stats.truncated = true;
@@ -460,7 +492,14 @@ fn count_records(
                 .read(&mut file, start, end, slot, coords, remaining)
                 .map_err(|error| invalid(format!("chunk slot {slot}: {error}")))?
             {
-                Payload::Valid(version, bytes, input_bytes, status, alternate_geometry) => {
+                Payload::Valid {
+                    version,
+                    bytes,
+                    input_bytes,
+                    status,
+                    alternate_geometry,
+                    edit,
+                } => {
                     deep.examined += 1;
                     deep.bytes += bytes;
                     deep.input_bytes += input_bytes;
@@ -471,10 +510,17 @@ fn count_records(
                         ChunkStatus::Noncanonical => deep.noncanonical += 1,
                     }
                     deep.alternate_geometry += usize::from(alternate_geometry);
+                    match edit {
+                        EditEstimate::AllowedByMetadata => deep.without_edit_blocker += 1,
+                        EditEstimate::ReadOnly(reason) => *deep.read_only.entry(reason).or_insert(0) += 1,
+                        EditEstimate::Unknown => deep.edit_unknown += 1,
+                        EditEstimate::NotApplicable => {}
+                    }
                 }
-                Payload::Skipped => {
+                Payload::Skipped { external } => {
                     deep.examined += 1;
                     deep.skipped += 1;
+                    deep.external += usize::from(external);
                 }
                 Payload::Budget => {
                     deep.bytes = MAX_DEEP_BYTES;
@@ -487,26 +533,45 @@ fn count_records(
 }
 
 enum Payload {
-    Valid(i32, usize, usize, ChunkStatus, bool),
-    Skipped,
+    Valid {
+        version: i32,
+        bytes: usize,
+        input_bytes: usize,
+        status: ChunkStatus,
+        alternate_geometry: bool,
+        edit: EditEstimate,
+    },
+    Skipped {
+        external: bool,
+    },
     Budget,
 }
 
+#[derive(Clone, Copy)]
 enum ChunkStatus {
     Full,
     Proto,
     Noncanonical,
 }
 
+enum EditEstimate {
+    AllowedByMetadata,
+    ReadOnly(&'static str),
+    Unknown,
+    NotApplicable,
+}
+
 struct DeepReader {
+    expected_y_pos: i32,
     inflater: Decompressor,
     compressed: Vec<u8>,
     plain: Vec<u8>,
 }
 
 impl DeepReader {
-    fn new() -> Self {
+    fn new(expected_y_pos: i32) -> Self {
         Self {
+            expected_y_pos,
             inflater: Decompressor::new(),
             compressed: Vec::new(),
             plain: Vec::new(),
@@ -538,14 +603,14 @@ impl DeepReader {
             if length != 1 {
                 return Err(invalid("Anvil external record contains inline payload"));
             }
-            return Ok(Payload::Skipped);
+            return Ok(Payload::Skipped { external: true });
         }
         let payload_len = length as usize - 1;
         if payload_len == 0 {
             return Err(invalid("empty Anvil chunk payload"));
         }
         if matches!(compression, 4 | 127) {
-            return Ok(Payload::Skipped); // LZ4 and custom codecs are not supported here.
+            return Ok(Payload::Skipped { external: false }); // LZ4 and custom codecs are not supported here.
         }
         if payload_len > input_remaining || (compression == 3 && payload_len > remaining) {
             return Ok(Payload::Budget);
@@ -624,7 +689,7 @@ impl DeepReader {
             ChunkStatus::Noncanonical
         } else {
             match chunk.get_str("Status") {
-                Some("minecraft:full") => ChunkStatus::Full,
+                Some("minecraft:full" | "full") => ChunkStatus::Full,
                 Some(
                     "minecraft:empty"
                     | "minecraft:structure_starts"
@@ -642,13 +707,25 @@ impl DeepReader {
             }
         };
         let alternate_geometry = chunk.get("yPos") == Some(&Tag::Int(0));
-        Ok(Payload::Valid(
-            *version,
-            nbt.len(),
-            payload_len,
+        let edit = match status {
+            ChunkStatus::Full if chunk.get("yPos") == Some(&Tag::Int(self.expected_y_pos)) => {
+                match morecore_server::game::world_disk::terrain_edit_blocker(chunk) {
+                    Ok(Some(reason)) => EditEstimate::ReadOnly(reason),
+                    Ok(None) => EditEstimate::AllowedByMetadata,
+                    Err(_) => EditEstimate::Unknown,
+                }
+            }
+            ChunkStatus::Proto => EditEstimate::NotApplicable,
+            ChunkStatus::Noncanonical | ChunkStatus::Full => EditEstimate::Unknown,
+        };
+        Ok(Payload::Valid {
+            version: *version,
+            bytes: nbt.len(),
+            input_bytes: payload_len,
             status,
             alternate_geometry,
-        ))
+            edit,
+        })
     }
 }
 
@@ -881,6 +958,77 @@ mod tests {
         assert_eq!(fs::read(nether).unwrap(), good);
         assert_eq!(fs::read(end).unwrap(), partial);
         assert_eq!(fs::read(root.0.join("level.dat")).unwrap(), level_bytes);
+    }
+
+    #[test]
+    fn edit_estimate_separates_policy_blocks_unknown_external_and_proto() {
+        use morecore_nbt::List;
+        let root = Temp::new();
+        let original_level = level(&root.0, DATA_VERSION_1_21_11);
+        fs::create_dir(root.0.join("region")).unwrap();
+        let path = root.0.join("region/r.0.0.mca");
+        let mut region = vec![0; 11 * SECTOR as usize];
+        let payload = |x: i32, status: &str| {
+            Compound::new()
+                .with("DataVersion", DATA_VERSION_1_21_11)
+                .with("xPos", x)
+                .with("zPos", 0i32)
+                .with("yPos", -4i32)
+                .with("Status", status)
+        };
+        let mut add = |slot: usize, nbt: Compound| {
+            let mut raw = Vec::new();
+            morecore_nbt::write_named(&mut raw, "", &nbt).unwrap();
+            set_record(&mut region, slot, slot + 2, 3, &raw)
+        };
+        add(0, payload(0, "minecraft:full").with("sections", List::End));
+        add(
+            1,
+            payload(1, "minecraft:full").with("sections", List::End).with(
+                "block_entities",
+                List::Compound(vec![Compound::new().with("id", "minecraft:chest")]),
+            ),
+        );
+        add(
+            2,
+            payload(2, "minecraft:full").with(
+                "sections",
+                List::Compound(vec![Compound::new().with("Y", -4i8).with(
+                    "block_states",
+                    Compound::new().with(
+                        "palette",
+                        List::Compound(
+                            vec![Compound::new().with("Name", "minecraft:stone").with("foreign", true)],
+                        ),
+                    ),
+                )]),
+            ),
+        );
+        add(3, payload(3, "minecraft:full")); // Unknown sections shape.
+        add(4, payload(4, "minecraft:features"));
+        add(5, payload(5, "custom:unrecognized"));
+        add(
+            6,
+            payload(6, "minecraft:full")
+                .with("yPos", 0i32)
+                .with("sections", List::End),
+        );
+        set_record(&mut region, 7, 9, 0x82, &[]);
+        set_record(&mut region, 8, 10, 4, &[0]);
+        fs::write(&path, &region).unwrap();
+        let report = inspect_deep(&root.0).unwrap();
+        assert!(
+            report.contains(
+                r#"2 known read-only inline FULL {"block palette metadata": 1, "block_entities": 1}"#
+            )
+        );
+        assert!(report.contains("1 inline FULL without detected blocker"));
+        assert!(report.contains("4 unknown (3 unassessed payloads, 1 unsupported codecs)"));
+        assert!(report.contains("1 external (read-only if loadable; import rejects)"));
+        assert!(report.contains("1 known proto not applicable"));
+        assert!(!inspect(&root.0).unwrap().contains("terrain edit estimate"));
+        assert_eq!(fs::read(path).unwrap(), region);
+        assert_eq!(fs::read(root.0.join("level.dat")).unwrap(), original_level);
     }
 
     #[test]

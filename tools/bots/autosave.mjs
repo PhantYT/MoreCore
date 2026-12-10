@@ -1,4 +1,5 @@
 // Confirm that a managed world has durable checkpoints while players are still connected.
+// MC_AUTOSAVE_MANUAL=1 uses the operator's save-all, with periodic saving out of the test window.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -17,6 +18,7 @@ const cwd = await mkdtemp(join(tmpdir(), 'mc-local-autosave-'))
 const binary = process.env.MC_AUTOSAVE_BINARY || process.env.MC_STORAGE_BINARY
   ? resolve(process.env.MC_AUTOSAVE_BINARY || process.env.MC_STORAGE_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const manual = process.env.MC_AUTOSAVE_MANUAL === '1'
 const world = join(cwd, 'morecore-world')
 const level = join(world, 'level.dat')
 const lock = join(world, '.morecore-session.lock')
@@ -179,7 +181,7 @@ function sameFileVersion (a, b) {
 try {
   await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
   await writeFile(join(cwd, 'morecore.toml'),
-    '[threading]\ntick-threads = 2\n[world]\npersistent = true\nautosave-interval-seconds = 1\n')
+    `[threading]\ntick-threads = 2\n[world]\npersistent = true\nautosave-interval-seconds = ${manual ? 3600 : 1}\n`)
   await writeFile(join(cwd, 'server.properties'), [
     'online-mode=false', 'server-ip=127.0.0.1', 'server-port=0', 'view-distance=2',
     'gamemode=creative', 'spawn-protection=0', ''
@@ -195,25 +197,58 @@ try {
     originalClients.push(bot)
     await editOnlinePlayer(server, bot, f)
   }
+  let terrainEdit
+  if (manual) {
+    const bot = originalClients.at(-1)
+    assert.equal(bot.version, '1.21.11')
+    terrainEdit = bot.entity.position.floored().offset(2, 0, 0)
+    const floor = terrainEdit.offset(0, -1, 0)
+    await until(() => bot.blockAt(floor)?.name === 'grass_block',
+      'No writable chunk near manual checkpoint fixture', () => botError(bot) ?? serverError(server))
+    assert.equal(bot.blockAt(terrainEdit)?.name, 'air')
+    bot._client.write('block_place', {
+      hand: 0, location: floor, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+      insideBlock: false, worldBorderHit: false, sequence: 27
+    })
+    await until(() => bot.blockAt(terrainEdit)?.name === 'oak_log',
+      'Terrain change did not reach the checkpoint fixture', () => botError(bot) ?? serverError(server))
+  }
   server.proc.stdin.write(`time set ${day}\n`)
+  if (manual) {
+    // At 3600s there can be no periodic checkpoint while this isolated test runs.
+    assert.ok(!(await matchesCheckpoint(fixtures[0])), 'Manual fixture was already checkpointed')
+    server.proc.stdin.write('save-all\n')
+    await until(() => server.lines.some(line => /Save checkpoint queued; waiting for disk acknowledgements/i.test(line)),
+      'save-all did not queue its write', () => serverError(server))
+    await until(() => server.lines.some(line => /Save checkpoint completed: level, player and chunk writes acknowledged/i.test(line)),
+      'save-all never confirmed completion', () => serverError(server))
+    for (const f of fixtures) {
+      assert.ok(await matchesCheckpoint(f), `save-all confirmed before player data was stored: ${f.version}`)
+    }
+    assert.ok((await dayTime()) >= day, 'save-all confirmed before level.dat was stored')
+    console.log('PASS save-all confirmation observed only after level.dat and all online player records were written.')
+  }
+
   await until(async () =>
     (await Promise.all(fixtures.map(matchesCheckpoint))).every(Boolean) &&
     (await dayTime()) >= day,
   'Expected world and player NBT did not appear before disconnect/shutdown',
   () => serverError(server) ?? originalClients.map(botError).find(Boolean))
 
-  const playerStats = await Promise.all(fixtures.map(f => stat(f.filename, { bigint: true })))
-  const savedDay = await dayTime()
-  // Let at least two further checkpoints happen while everybody stays connected but unchanged.
-  await until(async () => (await dayTime()) >= savedDay + 42,
-    'World time did not advance through later checkpoints',
-    () => serverError(server) ?? originalClients.map(botError).find(Boolean))
-  const laterStats = await Promise.all(fixtures.map(f => stat(f.filename, { bigint: true })))
-  for (const [i, f] of fixtures.entries()) {
-    assert.ok(sameFileVersion(playerStats[i], laterStats[i]), `${f.version}: AFK file was needlessly replaced`)
+  if (!manual) {
+    const playerStats = await Promise.all(fixtures.map(f => stat(f.filename, { bigint: true })))
+    const savedDay = await dayTime()
+    // Let at least two further checkpoints happen while everybody stays connected but unchanged.
+    await until(async () => (await dayTime()) >= savedDay + 42,
+      'World time did not advance through later checkpoints',
+      () => serverError(server) ?? originalClients.map(botError).find(Boolean))
+    const laterStats = await Promise.all(fixtures.map(f => stat(f.filename, { bigint: true })))
+    for (const [i, f] of fixtures.entries()) {
+      assert.ok(sameFileVersion(playerStats[i], laterStats[i]), `${f.version}: AFK file was needlessly replaced`)
+    }
   }
   assert.ok(originalClients.every(bot => !bot.fixtureEnd), 'Client disconnected before crash')
-  console.log('PASS online checkpoints: world time and three player records appeared without disconnect; unchanged players were not rewritten.')
+  if (!manual) console.log('PASS online checkpoints: world time and three player records appeared without disconnect; unchanged players were not rewritten.')
 
   const recoveredDay = await dayTime()
   assert.deepEqual(await closeChild(server, true), { code: null, signal: 'SIGKILL' })
@@ -231,6 +266,10 @@ try {
     assert.equal(bot.inventory.slots[36 + f.selected]?.count, f.count)
     assert.equal(bot.inventory.slots[45]?.name, 'torch')
     assert.equal(bot.inventory.slots[45]?.count, f.offhandCount)
+    if (manual && f.version === '1.21.11') {
+      await until(() => bot.blockAt(terrainEdit)?.name === 'oak_log',
+        'save-all terrain edit missing after SIGKILL', () => botError(bot) ?? serverError(server))
+    }
     assert.ok(bot.time.time >= recoveredDay && bot.time.time < recoveredDay + 1_000,
       `${f.version}: expected restored world time >= ${recoveredDay}, got ${bot.time.time}`)
     console.log(`PASS ${f.version}: restored autosaved world time, pose and slots after SIGKILL.`)

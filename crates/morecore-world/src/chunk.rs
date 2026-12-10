@@ -327,17 +327,45 @@ impl Chunk {
         0
     }
 
-    /// Recomputes all heightmaps from the blocks.
+    /// Recomputes all heightmaps with one descending scan per column. A block's
+    /// decoded state is shared by the remaining predicates; a map stops at its first hit.
     pub fn recalculate_heightmaps(&mut self) {
-        let top = self.height() as usize;
-        for kind in HeightmapKind::ALL {
-            for z in 0..16 {
-                for x in 0..16 {
-                    let h = self.scan_down(kind, x, z, top);
-                    self.heightmaps[kind.slot()][x + z * 16] = h;
+        let skip_empty = !HeightmapKind::ALL
+            .into_iter()
+            .any(|kind| kind.matches(StateInfo::of(BlockState::AIR.0)));
+        for z in 0..16 {
+            for x in 0..16 {
+                let heights = self.scan_heightmaps(x, z, skip_empty);
+                for (map, height) in self.heightmaps.iter_mut().zip(heights) {
+                    map[x as usize + z as usize * 16] = height;
                 }
             }
         }
+    }
+
+    fn scan_heightmaps(&self, x: u32, z: u32, skip_empty: bool) -> [u16; 4] {
+        let mut heights = [0; 4];
+        let mut pending = (1_u8 << HeightmapKind::ALL.len()) - 1;
+        for (index, section) in self.sections.iter().enumerate().rev() {
+            if skip_empty && section.is_empty() {
+                continue;
+            }
+            for y in (0..16_u32).rev() {
+                let info = StateInfo::of(section.block(x, y, z));
+                for kind in HeightmapKind::ALL {
+                    let slot = kind.slot();
+                    let bit = 1 << slot;
+                    if pending & bit != 0 && kind.matches(info) {
+                        heights[slot] = (index * 16 + y as usize + 1) as u16;
+                        pending &= !bit;
+                    }
+                }
+                if pending == 0 {
+                    return heights;
+                }
+            }
+        }
+        heights
     }
 
     /// Recomputes sky light top-down per column, using opacity and occluding vertical faces,
@@ -502,6 +530,85 @@ mod tests {
         assert_eq!(c.height_at(HeightmapKind::WorldSurface, 3, 4), -64);
         assert_eq!(c.set_block(0, 320, 0, BlockState::AIR), None);
         assert_eq!(c.set_block(0, -65, 0, BlockState::AIR), None);
+    }
+
+    #[test]
+    fn heightmap_rebuild_matches_the_per_kind_scan_in_all_dimensions() {
+        fn compare(chunk: &mut Chunk) {
+            let top = chunk.height() as usize;
+            let expected: [[u16; 256]; 4] = HeightmapKind::ALL
+                .map(|kind| std::array::from_fn(|col| chunk.scan_down(kind, col & 15, col >> 4, top)));
+            for map in &mut chunk.heightmaps {
+                map.fill(u16::MAX);
+            }
+            chunk.recalculate_heightmaps();
+            for kind in HeightmapKind::ALL {
+                assert_eq!(
+                    chunk.heightmap(kind),
+                    &expected[kind.slot()],
+                    "heightmap mismatch on {kind:?} in {:?}",
+                    chunk.dimension()
+                );
+            }
+        }
+
+        // Edit section palettes directly so this checks the rebuild rather than incremental heights.
+        fn put(chunk: &mut Chunk, x: u32, y: u32, z: u32, block: BlockState) {
+            chunk.sections[(y >> 4) as usize].set_block(x, y & 15, z, block.0);
+        }
+
+        let palette = [
+            BlockState::AIR,
+            state("cave_air"),
+            state("void_air"),
+            state("stone"),
+            state("short_grass"),
+            state("water"),
+            state("oak_leaves"),
+            state("oak_slab[type=top,waterlogged=true]"),
+        ];
+        for dimension in [Dimension::Overworld, Dimension::Nether, Dimension::End] {
+            let h = dimension.height();
+            let mut chunk =
+                Chunk::new_in_dimension(ChunkPos::new(-8, 11), dimension.min_y(), h, 0, dimension);
+            compare(&mut chunk); // Entirely empty: every height must be reset to zero.
+
+            // Separate highest hits for all four predicates, empty sections between them,
+            // and representative bottom/top edge and alternate air codes.
+            for (relative_y, block) in [
+                (0, palette[3]),
+                (h / 2, palette[5]),
+                (h - 17, palette[6]),
+                (h - 1, palette[4]),
+            ] {
+                put(&mut chunk, 0, relative_y, 0, block);
+            }
+            put(&mut chunk, 15, h - 1, 15, palette[3]);
+            put(&mut chunk, 0, h - 1, 15, palette[1]);
+            put(&mut chunk, 15, 0, 0, palette[2]);
+            compare(&mut chunk);
+
+            let mut seed = 0x9e37_79b9_u32 ^ h;
+            let mut next = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed
+            };
+            for z in 0..16 {
+                for x in 0..16 {
+                    if (x + 3 * z) % 7 == 0 {
+                        continue; // Leave some columns sparse even in nonempty sections.
+                    }
+                    for _ in 0..30 {
+                        let y = next() % h;
+                        let block = palette[next() as usize % palette.len()];
+                        put(&mut chunk, x, y, z, block);
+                    }
+                }
+            }
+            compare(&mut chunk);
+        }
     }
 
     #[test]

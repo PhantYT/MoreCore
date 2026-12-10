@@ -131,6 +131,11 @@ const COMMANDS: &[Command] = &[
         usage: "/deop <player>",
     },
     Command {
+        names: &["save-all"],
+        level: 4,
+        usage: "/save-all",
+    },
+    Command {
         names: &["stop"],
         level: 4,
         usage: "/stop",
@@ -145,7 +150,7 @@ pub fn tree_for(level: u8) -> CommandTree {
     for cmd in COMMANDS.iter().filter(|c| c.level <= level) {
         for &name in cmd.names.iter().filter(|n| **n != "?") {
             match cmd.names[0] {
-                "help" | "list" | "tps" | "stop" => {
+                "help" | "list" | "tps" | "save-all" | "stop" => {
                     t.literal(0, name, true);
                 }
                 "me" | "say" => {
@@ -782,6 +787,10 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
             };
             reply(g, src, tr(key, vec![Text::literal(name)]));
         }
+        "save-all" if args.is_empty() => match g.request_save_all(src) {
+            Ok(message) => reply(g, src, Text::literal(message)),
+            Err(message) => error(g, src, Text::literal(message)),
+        },
         "stop" => {
             reply(g, src, tr("commands.stop.stopping", Vec::new()));
             g.stopping = true;

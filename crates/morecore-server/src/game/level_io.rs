@@ -49,6 +49,11 @@ impl LevelIo {
         })
     }
 
+    /// False until the worker's result for every offered snapshot has been consumed.
+    pub(super) fn has_pending_write(&self) -> bool {
+        self.busy || self.pending.is_some()
+    }
+
     pub fn offer(&mut self, metadata: WorldMetadata) -> io::Result<()> {
         self.pending = Some(metadata);
         self.poll()
@@ -133,6 +138,38 @@ mod tests {
             day_time: age,
             spawn: BlockPos { x: 0, y: 4, z: 0 },
             game_mode: GameMode::Creative,
+        }
+    }
+
+    #[test]
+    fn checkpoint_ack_waits_for_worker_to_finish_not_just_to_receive_snapshot() {
+        let (began, seen) = mpsc::channel();
+        let (unblock, wait) = mpsc::channel();
+        let mut writer = LevelIo::spawn(move |metadata| {
+            began.send(metadata.age).unwrap();
+            wait.recv_timeout(Duration::from_secs(3)).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert!(!writer.has_pending_write());
+        writer.offer(snapshot(1)).unwrap();
+        assert_eq!(seen.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+        writer.offer(snapshot(2)).unwrap();
+        assert!(writer.has_pending_write());
+        unblock.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while writer.pending.is_some() {
+            writer.poll().unwrap();
+            assert!(std::time::Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert_eq!(seen.recv_timeout(Duration::from_secs(2)).unwrap(), 2);
+        assert!(writer.has_pending_write());
+        unblock.send(()).unwrap();
+        while writer.has_pending_write() {
+            writer.poll().unwrap();
+            assert!(std::time::Instant::now() < deadline);
+            thread::yield_now();
         }
     }
 

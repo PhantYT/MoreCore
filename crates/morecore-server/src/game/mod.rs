@@ -177,6 +177,41 @@ struct OnlineRecord {
     checkpoint_at: u64,
 }
 
+const SAVE_ALL_MAX_PLAYERS: usize = 4096;
+const SAVE_ALL_TIMEOUT: u64 = 1200;
+
+struct ManualCheckpoint {
+    requester: commands::Source,
+    pending_players: VecDeque<PlayerId>,
+    levels_offered: bool,
+    deadline: u64,
+}
+
+impl ManualCheckpoint {
+    fn outcome(
+        &self,
+        tick: u64,
+        level_writes: bool,
+        player_writes: bool,
+        chunk_writes: bool,
+    ) -> Option<&'static str> {
+        if self.levels_offered
+            && self.pending_players.is_empty()
+            && !level_writes
+            && !player_writes
+            && !chunk_writes
+        {
+            Some("Save checkpoint completed: level, player and chunk writes acknowledged.")
+        } else if tick >= self.deadline {
+            Some(
+                "Save checkpoint timed out: not all disk writes were confirmed; queued writes will continue.",
+            )
+        } else {
+            None
+        }
+    }
+}
+
 const MAX_PORTAL_TICKETS: usize = 8;
 const PORTAL_LOADS_PER_TICK: usize = 2;
 const PORTAL_WAIT_TICKS: u64 = 40;
@@ -469,6 +504,7 @@ pub struct Game {
     storage_error: Option<std::io::Error>,
     player_records: FxHashMap<PlayerId, OnlineRecord>,
     autosave: autosave::Autosave,
+    manual_checkpoint: Option<ManualCheckpoint>,
     pool: Option<rayon::ThreadPool>,
     index: FxHashMap<PlayerId, (Dimension, RegionId)>,
     pub tick: u64,
@@ -556,6 +592,7 @@ impl Game {
             player_io,
             player_records: FxHashMap::default(),
             autosave: autosave::Autosave::default(),
+            manual_checkpoint: None,
             pool,
             index: FxHashMap::default(),
             tick: 0,
@@ -808,6 +845,7 @@ impl Game {
                 Ok(ready) => ready,
                 Err(error) => {
                     tracing::error!(%error, "player storage failed; stopping without accepting stale data");
+                    self.report_save_all("Save checkpoint failed: player disk writes were not confirmed.");
                     self.storage_error = Some(error);
                     self.stopping = true;
                     return;
@@ -845,6 +883,7 @@ impl Game {
                     self.tick,
                 ) {
                     tracing::error!(%error, dimension = world.info.name, "world storage failed; stopping without replacing unreadable terrain");
+                    self.report_save_all("Save checkpoint failed: terrain disk writes were not confirmed.");
                     self.storage_error = Some(error);
                     self.stopping = true;
                     return;
@@ -914,7 +953,8 @@ impl Game {
         }
 
         if let Err(error) = self.checkpoint() {
-            tracing::error!(%error, "world autosave failed; stopping safely");
+            tracing::error!(%error, "world checkpoint failed; stopping safely");
+            self.report_save_all("Save checkpoint failed: disk writes were not confirmed.");
             self.storage_error = Some(error);
             self.stopping = true;
             return;
@@ -938,7 +978,113 @@ impl Game {
         }
     }
 
+    pub(super) fn request_save_all(&mut self, requester: commands::Source) -> Result<String, String> {
+        if self.player_io.is_none() {
+            return Err("World persistence is disabled; nothing can be saved to disk.".to_owned());
+        }
+        if let Some(active) = &self.manual_checkpoint {
+            return Ok(format!(
+                "Save checkpoint still pending: {} player snapshots left to check; waiting for disk acknowledgements.",
+                active.pending_players.len()
+            ));
+        }
+        if self.player_records.len() > SAVE_ALL_MAX_PLAYERS {
+            return Err(format!(
+                "Save checkpoint was not queued: more than {SAVE_ALL_MAX_PLAYERS} online player records."
+            ));
+        }
+        self.manual_checkpoint = Some(ManualCheckpoint {
+            requester,
+            pending_players: self.player_records.keys().copied().collect(),
+            levels_offered: false,
+            deadline: self.tick.saturating_add(SAVE_ALL_TIMEOUT),
+        });
+        Ok("Save checkpoint queued; waiting for disk acknowledgements.".to_owned())
+    }
+
+    fn report_save_all(&mut self, message: &'static str) {
+        let Some(active) = self.manual_checkpoint.take() else {
+            return;
+        };
+        tracing::info!("{message}");
+        if let commands::Source::Player(id) = active.requester {
+            if self.index.contains_key(&id) {
+                self.send_message(id, Text::literal(message));
+            }
+        }
+    }
+
+    /// Checkpoint of an active world, not a blocking filesystem flush or a cross-file atomic
+    /// instant. Online snapshots are captured under the ordinary per-tick admission budget;
+    /// new terrain edits or logout writes can keep the barrier pending until they are acknowledged.
+    fn advance_save_all(&mut self) -> std::io::Result<()> {
+        let active = self.manual_checkpoint.as_mut().expect("manual checkpoint exists");
+        let mut level_writes = false;
+        let mut chunk_writes = false;
+        for world in self.worlds.iter_mut().flatten() {
+            let snapshot = (!active.levels_offered).then(|| world.level_metadata(self.config.game_mode));
+            if let Some((_, level)) = &mut world.storage {
+                if let Some(snapshot) = snapshot {
+                    level.offer(snapshot)?;
+                } else {
+                    level.poll()?;
+                }
+                level_writes |= level.has_pending_write();
+                chunk_writes |= world
+                    .regions
+                    .iter()
+                    .any(|(_, region)| region.chunks.has_unsaved());
+            }
+        }
+        active.levels_offered = true;
+
+        let io = self
+            .player_io
+            .as_mut()
+            .expect("manual checkpoint needs persistent player storage");
+        for _ in 0..active.pending_players.len().min(autosave::CHECKS_PER_TICK) {
+            if io.checkpoint_backlogged() {
+                break;
+            }
+            let Some(id) = active.pending_players.pop_front() else {
+                break;
+            };
+            let Some(record) = self.player_records.get_mut(&id) else {
+                // Departure already queued the final authoritative snapshot.
+                continue;
+            };
+            let &(dimension, region) = self
+                .index
+                .get(&id)
+                .ok_or_else(|| std::io::Error::other("save checkpoint record missing its player index"))?;
+            let player = self.worlds[dimension as usize]
+                .as_ref()
+                .and_then(|world| world.regions.get(region))
+                .and_then(|region| region.player_index(id).map(|i| &region.players[i]))
+                .ok_or_else(|| std::io::Error::other("save checkpoint record missing its online player"))?;
+            if !io.can_checkpoint(player.profile.uuid) {
+                active.pending_players.push_back(id);
+                continue;
+            }
+            if let Some(snapshot) = record
+                .data
+                .checkpoint(player, dimension.key())
+                .map_err(std::io::Error::other)?
+            {
+                io.queue_save(snapshot);
+            }
+        }
+        if let Some(message) = active.outcome(self.tick, level_writes, io.has_pending_writes(), chunk_writes)
+        {
+            self.report_save_all(message);
+        }
+        Ok(())
+    }
+
     fn checkpoint(&mut self) -> std::io::Result<()> {
+        if self.manual_checkpoint.is_some() {
+            return self.advance_save_all();
+        }
         let interval = self.config.autosave_interval_ticks;
         let level_due = interval > 0 && self.tick % interval == 0;
         for world in self.worlds.iter_mut().flatten() {
@@ -1815,6 +1961,7 @@ impl Game {
 
     /// Kicks everyone and stops the network listener.
     fn stop(&mut self) {
+        self.report_save_all("Save checkpoint interrupted by shutdown; completion was not confirmed.");
         tracing::info!("Stopping the server");
         let reason = Text::translatable("multiplayer.disconnect.server_shutdown", Vec::new());
         while let Some(&id) = self.index.keys().next() {
@@ -1847,6 +1994,35 @@ fn info_entry(p: &Player) -> PlayerInfoEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_save_all_requires_every_worker_acknowledgement() {
+        let mut checkpoint = ManualCheckpoint {
+            requester: commands::Source::Console,
+            pending_players: [1].into(),
+            levels_offered: false,
+            deadline: 1200,
+        };
+        assert_eq!(checkpoint.outcome(1, false, false, false), None);
+        checkpoint.levels_offered = true;
+        assert_eq!(checkpoint.outcome(1, false, false, false), None);
+        checkpoint.pending_players.clear();
+        assert_eq!(checkpoint.outcome(1, true, false, false), None);
+        assert_eq!(checkpoint.outcome(1, false, true, false), None);
+        assert_eq!(checkpoint.outcome(1, false, false, true), None);
+        assert!(
+            checkpoint
+                .outcome(1200, false, false, true)
+                .unwrap()
+                .starts_with("Save checkpoint timed out:")
+        );
+        assert!(
+            checkpoint
+                .outcome(1200, false, false, false)
+                .unwrap()
+                .starts_with("Save checkpoint completed:")
+        );
+    }
 
     #[test]
     fn temporary_portal_window_respects_budget_and_releases_section_tickets() {

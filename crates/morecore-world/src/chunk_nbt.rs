@@ -247,7 +247,7 @@ fn has_opaque_block_palette_metadata(section: &Compound) -> bool {
         })
 }
 
-fn terrain_edit_blocker(document: &Compound, sections: &[Compound]) -> Option<&'static str> {
+fn known_terrain_edit_blocker(document: &Compound, sections: &[Compound]) -> Option<&'static str> {
     ["block_entities", "entities", "block_ticks", "fluid_ticks"]
         .into_iter()
         .find(|key| {
@@ -261,6 +261,57 @@ fn terrain_edit_blocker(document: &Compound, sections: &[Compound]) -> Option<&'
                 .any(has_opaque_block_palette_metadata)
                 .then_some("block palette metadata")
         })
+}
+
+fn section_entries(document: &Compound) -> std::result::Result<&[Compound], &'static str> {
+    match document.get("sections") {
+        Some(Tag::List(List::Compound(entries))) => Ok(entries),
+        Some(Tag::List(List::End)) => Ok(&[]),
+        _ => Err("sections"),
+    }
+}
+
+/// Screen canonical Java 1.21.11 chunk metadata for the same unsupported edit blockers
+/// used by the decoded runtime document. `Err` means the metadata could not be screened;
+/// `Ok(None)` says nothing about terrain validity, chunk status, or importability.
+pub fn terrain_edit_blocker(document: &Compound) -> std::result::Result<Option<&'static str>, &'static str> {
+    if !matches!(document.get("DataVersion"), Some(Tag::Int(DATA_VERSION))) {
+        return Err("DataVersion");
+    }
+    let sections = section_entries(document)?;
+    if sections.len() > 258 {
+        return Err("sections");
+    }
+    let mut occupied = [false; 256];
+    for section in sections {
+        let y = section_y(section).map_err(|_| "sections.Y")?;
+        if std::mem::replace(&mut occupied[(y + 128) as usize], true) {
+            return Err("duplicate sections.Y");
+        }
+        if let Some(states) = section.get("block_states") {
+            let states = states.as_compound().ok_or("block_states")?;
+            let Some(Tag::List(List::Compound(palette))) = states.get("palette") else {
+                return Err("block_states.palette");
+            };
+            if palette.is_empty() || palette.len() > SECTION_BLOCKS {
+                return Err("block_states.palette");
+            }
+            for state in palette {
+                if state.get_str("Name").is_none() {
+                    return Err("block_states.palette.Name");
+                }
+                if let Some(properties) = state.get("Properties") {
+                    let properties = properties
+                        .as_compound()
+                        .ok_or("block_states.palette.Properties")?;
+                    if properties.iter().any(|(_, value)| value.as_str().is_none()) {
+                        return Err("block_states.palette.Properties");
+                    }
+                }
+            }
+        }
+    }
+    Ok(known_terrain_edit_blocker(document, sections))
 }
 
 fn write_section(tag: &mut Compound, section: &Section) -> Result<()> {
@@ -474,13 +525,10 @@ impl ChunkNbt {
         if !matches!(original.get_str("Status"), Some("minecraft:full" | "full")) {
             return Err(ChunkNbtError::Invalid("Status (only full chunks are supported)"));
         }
-        let entries = match original.get("sections") {
-            Some(Tag::List(List::Compound(entries))) if entries.len() <= (height / 16 + 2) as usize => {
-                entries.as_slice()
-            }
-            Some(Tag::List(List::End)) => &[],
-            _ => return Err(ChunkNbtError::Invalid("sections")),
-        };
+        let entries = section_entries(&original).map_err(ChunkNbtError::Invalid)?;
+        if entries.len() > (height / 16 + 2) as usize {
+            return Err(ChunkNbtError::Invalid("sections"));
+        }
         let mut chunk = Chunk::new_in_dimension(expected_pos, min_y, height, default_biome, dimension);
         let mut occupied = BTreeMap::new();
         for entry in entries {
@@ -498,7 +546,7 @@ impl ChunkNbt {
         // Runtime light uses the core's current approximations, not foreign cached light.
         chunk.recalculate_light();
         let gateway_exits = exact_gateway_exits(&chunk, &original);
-        let terrain_edit_blocker = terrain_edit_blocker(&original, entries);
+        let terrain_edit_blocker = known_terrain_edit_blocker(&original, entries);
         Ok(Self {
             chunk: Arc::new(chunk),
             original: Arc::new(original),
@@ -837,6 +885,29 @@ mod tests {
             document.encode(),
             Err(ChunkNbtError::UnsafeEdit("block palette metadata"))
         ));
+    }
+
+    #[test]
+    fn lightweight_terrain_edit_screen_distinguishes_blocked_clear_and_invalid_metadata() {
+        let safe = header().with("sections", List::End);
+        assert_eq!(terrain_edit_blocker(&safe), Ok(None));
+        let blocked = safe
+            .clone()
+            .with("block_ticks", List::Compound(vec![Compound::new()]));
+        assert_eq!(terrain_edit_blocker(&blocked), Ok(Some("block_ticks")));
+        let missing_sections = header();
+        assert_eq!(terrain_edit_blocker(&missing_sections), Err("sections"));
+        let wrong_sections = header().with("sections", List::Int(vec![0]));
+        assert_eq!(terrain_edit_blocker(&wrong_sections), Err("sections"));
+        let legacy = safe.with("DataVersion", 4189);
+        assert_eq!(terrain_edit_blocker(&legacy), Err("DataVersion"));
+        let bad_palette = header().with(
+            "sections",
+            List::Compound(vec![Compound::new().with("Y", -4_i8).with("block_states", 1)]),
+        );
+        assert_eq!(terrain_edit_blocker(&bad_palette), Err("block_states"));
+        let bad_y = header().with("sections", List::Compound(vec![Compound::new()]));
+        assert_eq!(terrain_edit_blocker(&bad_y), Err("sections.Y"));
     }
 
     #[test]

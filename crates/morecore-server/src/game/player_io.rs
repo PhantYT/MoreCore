@@ -72,6 +72,11 @@ impl PlayerIo {
         self.saving.len() < CAPACITY / 2 && !self.saving.contains(&uuid)
     }
 
+    /// Includes queued snapshots, in-flight saves and superseding final logout snapshots.
+    pub(super) fn has_pending_writes(&self) -> bool {
+        !self.saving.is_empty()
+    }
+
     pub fn checkpoint_backlogged(&self) -> bool {
         self.saving.len() >= CAPACITY / 2
     }
@@ -242,11 +247,20 @@ mod tests {
                 "minecraft:overworld",
             )
         };
+        assert!(!io.has_pending_writes());
         io.queue_save(snapshot(2.0));
+        assert!(io.has_pending_writes());
         io.submit_writes(CAPACITY).unwrap();
+        assert!(io.has_pending_writes());
         assert!(!io.can_checkpoint(uuid));
         io.queue_save(snapshot(9.0));
-        assert!(io.saving.contains(&uuid));
+        assert!(io.has_pending_writes());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while io.has_pending_writes() {
+            io.advance().unwrap();
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
         io.finish().unwrap();
         let stored = WorldDisk::open(&fixture.0)
             .unwrap()

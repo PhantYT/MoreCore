@@ -22,6 +22,8 @@ use morecore_world::{
 };
 use sha2::{Digest, Sha256};
 
+pub use morecore_world::chunk_nbt::terrain_edit_blocker;
+
 use super::{
     level_data::{LevelData, LevelDataError},
     playerdata::{Error as PlayerDataError, PlayerData},
