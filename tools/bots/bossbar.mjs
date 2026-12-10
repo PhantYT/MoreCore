@@ -46,10 +46,10 @@ const expectCounts = async (table) => {
   await sleep(150)
   assert.deepEqual(table.map(([c]) => c.barEvents.length), table.map(([, n]) => n))
 }
-const assertAdd = (packet, uuid, title) => {
+const assertAdd = (packet, uuid, title, progress = 0) => {
   assert.equal(packet.action, 0)
   assert.equal(packet.entityUUID, uuid)
-  assert.equal(packet.health, 0)
+  assert.equal(packet.health, progress)
   assert.equal(packet.color, 6)
   assert.equal(packet.dividers, 0)
   assert.equal(packet.flags, 0)
@@ -119,6 +119,39 @@ try {
   assertRemove(admin.barEvents[3], freshUuid)
   assertRemove(first.barEvents[3], freshUuid)
   assertRemove(last.barEvents[1], freshUuid)
+  await expect(admin, `/bossbar add ${id} {"text":"Hidden"}`, 'Created boss bar')
+  await expect(admin, `/bossbar set ${id} value 150`, 'display updated')
+  await expect(admin, `/bossbar set ${id} max 200`, 'display updated')
+  await expect(admin, `/bossbar set ${id} name {"text":"Ready bar"}`, 'display updated')
+  await expectCounts([[admin, 4], [first, 4], [last, 2]])
+  await expect(admin, `/bossbar set ${id} players @a`, 'viewers updated')
+  await expectCounts([[admin, 5], [first, 5], [last, 3]])
+  const updateId = admin.barEvents.at(-1).entityUUID
+  for (const c of [admin, first, last]) assertAdd(c.barEvents.at(-1), updateId, 'Ready bar', 0.75)
+  await expect(admin, `/bossbar set ${id} name {"text":"Updated name"}`, 'display updated')
+  await expectCounts([[admin, 6], [first, 6], [last, 4]])
+  for (const c of [admin, first, last]) {
+    const packet = c.barEvents.at(-1)
+    assert.equal(packet.entityUUID, updateId)
+    assert.equal(packet.action, 3)
+    assert(JSON.stringify(packet.title).includes('Updated name'))
+  }
+  await expect(admin, `/bossbar set ${id} value 200`, 'display updated')
+  await expectCounts([[admin, 7], [first, 7], [last, 5]])
+  for (const c of [admin, first, last]) {
+    assert.equal(c.barEvents.at(-1).action, 2)
+    assert.equal(c.barEvents.at(-1).health, 1)
+  }
+  await expect(admin, `/bossbar set ${id} value 250`, 'display updated')
+  await expect(admin, `/bossbar set ${id} max 0`, 'max 1..2147483647')
+  await expectCounts([[admin, 7], [first, 7], [last, 5]])
+  await expect(admin, `/bossbar set ${id} max 500`, 'display updated')
+  await expectCounts([[admin, 8], [first, 8], [last, 6]])
+  for (const c of [admin, first, last]) {
+    assert.equal(c.barEvents.at(-1).action, 2)
+    assert.equal(c.barEvents.at(-1).health, 0.5)
+  }
+  console.log('PASS 1.16.5/1.21.4/1.21.11: hidden updates included in Add, native title/progress updates, saturation deduplication and invalid max rejection.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: operator-only volatile boss bar; exact native ADD/REMOVE target deltas, no duplicates, no reconnect delivery, fresh UUID on recreation.')
 } finally {
   for (const c of clients) if (!c.ended) c.client.end('boss bar test finished')

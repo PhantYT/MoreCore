@@ -20,12 +20,15 @@ pub(super) struct BossBars {
 struct Bar {
     uuid: u128,
     title: Text,
+    value: u32,
+    maximum: u32,
     viewers: BTreeSet<PlayerId>,
 }
 
 pub(super) struct Changes {
     pub uuid: u128,
     pub title: Option<Text>,
+    pub progress: f32,
     pub add: Vec<PlayerId>,
     pub remove: Vec<PlayerId>,
 }
@@ -37,6 +40,27 @@ pub(super) enum Error {
     NotFound,
     TooManyViewers,
     IdSpaceExhausted,
+    InvalidValue,
+}
+
+#[derive(Debug)]
+pub(super) enum Update {
+    Title {
+        uuid: u128,
+        viewers: Vec<PlayerId>,
+        title: Box<Text>,
+    },
+    Progress {
+        uuid: u128,
+        viewers: Vec<PlayerId>,
+        progress: f32,
+    },
+}
+
+impl Bar {
+    fn progress(&self) -> f32 {
+        self.value.min(self.maximum) as f32 / self.maximum as f32
+    }
 }
 
 impl BossBars {
@@ -53,6 +77,8 @@ impl BossBars {
             Bar {
                 uuid: UUID_NAMESPACE | u128::from(self.serial),
                 title,
+                value: 0,
+                maximum: 100,
                 viewers: BTreeSet::new(),
             },
         );
@@ -78,9 +104,49 @@ impl BossBars {
         Ok(Changes {
             uuid: bar.uuid,
             title: (!add.is_empty()).then(|| bar.title.clone()),
+            progress: bar.progress(),
             add,
             remove,
         })
+    }
+
+    pub(super) fn set_title(&mut self, id: &Identifier, title: Text) -> Result<Option<Update>, Error> {
+        let bar = self.bars.get_mut(id).ok_or(Error::NotFound)?;
+        if bar.title == title {
+            return Ok(None);
+        }
+        bar.title = title;
+        Ok((!bar.viewers.is_empty()).then(|| Update::Title {
+            uuid: bar.uuid,
+            viewers: bar.viewers.iter().copied().collect(),
+            title: Box::new(bar.title.clone()),
+        }))
+    }
+
+    pub(super) fn set_progress_bound(
+        &mut self,
+        id: &Identifier,
+        next: u32,
+        update_maximum: bool,
+    ) -> Result<Option<Update>, Error> {
+        if next > i32::MAX as u32 || (update_maximum && next == 0) {
+            return Err(Error::InvalidValue);
+        }
+        let bar = self.bars.get_mut(id).ok_or(Error::NotFound)?;
+        let before = bar.progress();
+        if update_maximum {
+            bar.maximum = next;
+        } else {
+            bar.value = next;
+        }
+        let progress = bar.progress();
+        Ok(
+            (!bar.viewers.is_empty() && progress != before).then(|| Update::Progress {
+                uuid: bar.uuid,
+                viewers: bar.viewers.iter().copied().collect(),
+                progress,
+            }),
+        )
     }
 
     pub(super) fn remove(&mut self, id: &Identifier) -> Result<Changes, Error> {
@@ -88,6 +154,7 @@ impl BossBars {
         Ok(Changes {
             uuid: bar.uuid,
             title: None,
+            progress: 0.0,
             add: Vec::new(),
             remove: bar.viewers.into_iter().collect(),
         })
@@ -154,5 +221,32 @@ mod tests {
             bars.create(bar, Text::literal("overflow")),
             Err(Error::TooManyBars)
         );
+    }
+    #[test]
+    fn boss_hidden_updates_flow_into_add_and_visible_updates_target_current_viewers() {
+        let mut bars = BossBars::default();
+        let k = id("test:bar");
+        bars.create(k.clone(), Text::literal("old")).unwrap();
+        assert!(bars.set_title(&k, Text::literal("new")).unwrap().is_none());
+        assert!(bars.set_progress_bound(&k, 50, false).unwrap().is_none());
+        let add = bars.assign(&k, [20, 10]).unwrap();
+        assert_eq!(add.title.unwrap().to_plain(), "new");
+        assert_eq!(add.progress, 0.5);
+        let renamed = bars.set_title(&k, Text::literal("again")).unwrap().unwrap();
+        assert!(matches!(renamed,Update::Title{uuid,viewers,title}
+            if uuid==add.uuid && viewers==[10,20] && title.to_plain()=="again"));
+        assert!(bars.set_title(&k, Text::literal("again")).unwrap().is_none());
+        bars.forget_viewer(20);
+        for attack in [0, u32::MAX] {
+            assert_eq!(
+                bars.set_progress_bound(&k, attack, true).err(),
+                Some(Error::InvalidValue)
+            );
+        }
+        let progress = bars.set_progress_bound(&k, 25, true).unwrap().unwrap();
+        assert!(matches!(progress,Update::Progress{uuid,viewers,progress}
+            if uuid==add.uuid && viewers==[10] && progress==1.0));
+        assert!(bars.set_progress_bound(&k, 1000, false).unwrap().is_none());
+        assert_eq!(bars.assign(&k, [10, 20]).unwrap().progress, 1.0);
     }
 }

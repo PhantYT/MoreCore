@@ -79,12 +79,17 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["bossbar"],
         level: 2,
-        usage: "/bossbar <add id JSON | remove id | list | set id players [player|@a|@s]>",
+        usage: "/bossbar <add id JSON | remove id | list | set id <players|name|value|max> ...>",
     },
     Command {
         names: &["title"],
         level: 2,
         usage: "/title <player|@a|@s> <title|subtitle|actionbar|clear|reset|times> ...",
+    },
+    Command {
+        names: &["fill"],
+        level: 2,
+        usage: "/fill <x1 y1 z1> <x2 y2 z2> <plain block> [replace|keep] (up to 64 cells)",
     },
     Command {
         names: &["setblock"],
@@ -212,6 +217,14 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let n = t.literal(0, name, false);
                     t.argument(n, "message", greedy, true);
                 }
+                "fill" => {
+                    let root = t.literal(0, name, false);
+                    let from = t.argument(root, "from", Parser::BlockPos, false);
+                    let to = t.argument(from, "to", Parser::BlockPos, false);
+                    let block = t.server_argument(to, "block", Parser::ResourceLocation, true);
+                    t.literal(block, "replace", true);
+                    t.literal(block, "keep", true);
+                }
                 "setblock" => {
                     let root = t.literal(0, name, false);
                     let pos = t.argument(root, "pos", Parser::BlockPos, false);
@@ -288,6 +301,20 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let identifier = t.argument(set, "id", Parser::ResourceLocation, false);
                     let players = t.literal(identifier, "players", true);
                     t.server_argument(players, "targets", word, true);
+                    let title = t.literal(identifier, "name", false);
+                    t.argument(title, "text", greedy, true);
+                    for (field, min) in [("value", 0), ("max", 1)] {
+                        let setter = t.literal(identifier, field, false);
+                        t.argument(
+                            setter,
+                            "amount",
+                            Parser::Integer {
+                                min: Some(min),
+                                max: None,
+                            },
+                            true,
+                        );
+                    }
                 }
                 "title" => {
                     let n = t.literal(0, name, false);
@@ -521,7 +548,7 @@ fn options<'a>(
             return player_names().into_iter().map(str::to_owned).collect();
         }
         ("bossbar", []) => &["add", "remove", "list", "set"],
-        ("bossbar", ["set", _]) => &["players"],
+        ("bossbar", ["set", _]) => &["players", "name", "value", "max"],
         ("bossbar", ["set", _, "players"]) => {
             return player_names()
                 .into_iter()
@@ -530,8 +557,8 @@ fn options<'a>(
                 .collect();
         }
         ("title", [_]) => &["title", "subtitle", "actionbar", "clear", "reset", "times"],
-        ("setblock", [_, _, _]) => SAFE_COMMAND_BLOCKS,
-        ("setblock", [_, _, _, _]) => &["replace", "keep"],
+        ("setblock", [_, _, _]) | ("fill", [_, _, _, _, _, _]) => SAFE_COMMAND_BLOCKS,
+        ("setblock", [_, _, _, _]) | ("fill", [_, _, _, _, _, _, _]) => &["replace", "keep"],
         ("particle", [_, _, _, _, _, _, _, _, _]) => &["normal"],
         ("particle", [_, _, _, _, _, _, _, _, _, "normal"]) => {
             return player_names()
@@ -739,12 +766,88 @@ fn parse_tellraw(input: &str) -> Option<Text> {
 }
 
 fn bossbar_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
-    use super::bossbar::Error as BarError;
+    use super::bossbar::{Error as BarError, Update};
     use morecore_protocol::packets::boss::{BossColor, BossEvent, BossFlags, BossOperation, BossOverlay};
     use morecore_types::Identifier;
 
     let parse_id = |id: &str| (id.len() <= 64).then(|| Identifier::parse(id).ok()).flatten();
     let fail = |g: &mut Game, message: &'static str| error(g, src, Text::literal(message));
+    if let ["set", raw_id, field @ ("name" | "value" | "max"), tail @ ..] = args {
+        let Some(id) = parse_id(raw_id) else {
+            fail(g, "Expected a namespaced boss bar ID up to 64 bytes.");
+            return;
+        };
+        let update = match *field {
+            "name" if !tail.is_empty() => {
+                let rest = rest["set".len()..].trim_start();
+                let rest = rest[raw_id.len()..].trim_start();
+                let Some(title) = parse_tellraw(rest["name".len()..].trim_start()) else {
+                    fail(g, "Expected a supported JSON text component.");
+                    return;
+                };
+                g.boss_bars.set_title(&id, title)
+            }
+            "value" | "max" if tail.len() == 1 => {
+                let Ok(value) = tail[0].parse::<u32>() else {
+                    fail(g, "Expected an integer in the boss bar value range.");
+                    return;
+                };
+                g.boss_bars.set_progress_bound(&id, value, *field == "max")
+            }
+            _ => {
+                fail(g, "Expected a supported boss bar update.");
+                return;
+            }
+        };
+        let update = match update {
+            Ok(update) => update,
+            Err(BarError::InvalidValue) => {
+                fail(g, "Expected value 0..2147483647 or max 1..2147483647.");
+                return;
+            }
+            Err(BarError::NotFound) => {
+                fail(g, "No such boss bar.");
+                return;
+            }
+            Err(_) => unreachable!("updates return only existence or value errors"),
+        };
+        let send = |g: &mut Game, viewers: Vec<PlayerId>, packet: BossEvent<'_>| {
+            for id in viewers {
+                if g.index.contains_key(&id) && !g.player(id).removed {
+                    g.player_mut(id).conn.send(&packet);
+                }
+            }
+        };
+        match update {
+            Some(Update::Title { uuid, viewers, title }) => {
+                send(
+                    g,
+                    viewers,
+                    BossEvent {
+                        uuid,
+                        operation: BossOperation::UpdateTitle(&title),
+                    },
+                );
+            }
+            Some(Update::Progress {
+                uuid,
+                viewers,
+                progress,
+            }) => {
+                send(
+                    g,
+                    viewers,
+                    BossEvent {
+                        uuid,
+                        operation: BossOperation::UpdateProgress(progress),
+                    },
+                );
+            }
+            None => {}
+        }
+        reply(g, src, Text::literal("Boss bar display updated."));
+        return;
+    }
     let changes = match args {
         ["list"] => {
             let ids: Vec<_> = g.boss_bars.ids().map(Identifier::as_str).collect();
@@ -817,7 +920,7 @@ fn bossbar_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
         _ => {
             fail(
                 g,
-                "Usage: /bossbar <add id JSON | remove id | list | set id players [player|@a|@s]>.",
+                "Usage: /bossbar <add id JSON | remove id | list | set id <players|name|value|max> ...>.",
             );
             return;
         }
@@ -848,7 +951,7 @@ fn bossbar_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             uuid: changes.uuid,
             operation: BossOperation::Add {
                 title: &title,
-                progress: 0.0,
+                progress: changes.progress,
                 color: BossColor::White,
                 overlay: BossOverlay::Progress,
                 flags: BossFlags::default(),
@@ -1087,6 +1190,166 @@ fn parse_block_coordinate(raw: &str, origin: f64) -> Option<i32> {
     }
 }
 
+const FILL_LIMIT: i64 = 64;
+
+fn command_block_position(raw: [&str; 3], origin: [f64; 3]) -> Option<morecore_types::BlockPos> {
+    let [x, y, z] = std::array::from_fn(|axis| parse_block_coordinate(raw[axis], origin[axis]));
+    Some(morecore_types::BlockPos::new(x?, y?, z?))
+}
+
+fn command_block_in_border(pos: morecore_types::BlockPos) -> bool {
+    pos.x.unsigned_abs() < 30_000_000 && pos.z.unsigned_abs() < 30_000_000
+}
+
+fn fill_positions(
+    a: morecore_types::BlockPos,
+    b: morecore_types::BlockPos,
+) -> Option<Vec<morecore_types::BlockPos>> {
+    let (a, b) = ([a.x, a.y, a.z], [b.x, b.y, b.z]);
+    let min: [i32; 3] = std::array::from_fn(|i| a[i].min(b[i]));
+    let max: [i32; 3] = std::array::from_fn(|i| a[i].max(b[i]));
+    let cells = (0..3).try_fold(1i64, |cells, i| {
+        let span = i64::from(max[i]) - i64::from(min[i]) + 1;
+        let cells = cells.checked_mul(span)?;
+        (cells <= FILL_LIMIT).then_some(cells)
+    })?;
+    let mut positions = Vec::with_capacity(cells as usize);
+    for x in min[0]..=max[0] {
+        for y in min[1]..=max[1] {
+            for z in min[2]..=max[2] {
+                positions.push(morecore_types::BlockPos::new(x, y, z));
+            }
+        }
+    }
+    Some(positions)
+}
+
+fn change_plain_command_volume(
+    g: &mut Game,
+    dimension: Dimension,
+    positions: &[morecore_types::BlockPos],
+    new: morecore_data::BlockState,
+    keep: bool,
+) -> Result<usize, &'static str> {
+    let world = g.worlds[dimension as usize]
+        .as_mut()
+        .ok_or("World is unavailable.")?;
+    let (min_y, max_y) = (world.info.min_y(), world.info.max_y());
+    let owner = positions
+        .first()
+        .and_then(|pos| {
+            world
+                .regions
+                .owner_of(super::regions::SectionPos::of(pos.chunk()))
+        })
+        .ok_or("Fill requires loaded chunks within one writable region.")?;
+    if positions.iter().any(|pos| {
+        world
+            .regions
+            .owner_of(super::regions::SectionPos::of(pos.chunk()))
+            != Some(owner)
+    }) {
+        return Err("Fill requires loaded chunks within one writable region.");
+    }
+    let region = world
+        .regions
+        .get_mut(owner)
+        .ok_or("Fill region is unavailable.")?;
+    let ctx = super::Shared {
+        config: &g.config,
+        world: &world.info,
+        tick: g.tick,
+        encoder: g.encoder,
+        has_ops: g.net.access.has_operators(),
+        ground_drop_id: None,
+    };
+    let mut changes = Vec::with_capacity(positions.len());
+    // Fully validate every location before the first write. The global phase owns the region
+    // throughout, and the raw edit routine independently preflights the entire changeset.
+    for &pos in positions {
+        if !(min_y..=max_y).contains(&pos.y) {
+            return Err("Fill position is outside this world's build height.");
+        }
+        let old = region
+            .chunks
+            .block(pos)
+            .ok_or("Fill requires loaded chunks within one writable region.")?;
+        if keep && !old.is_air() {
+            continue;
+        }
+        if plain_command_block(old.block().name) != Some(old) {
+            return Err("Fill encountered a non-plain existing block; nothing changed.");
+        }
+        if !region.chunks.can_edit_block(pos, g.config.pregen_only) || !region.can_change_block(pos, &ctx) {
+            return Err("Fill requires loaded chunks within one writable region.");
+        }
+        if old != new {
+            changes.push((pos, new));
+        }
+    }
+    if changes.is_empty() {
+        return Err("No block was changed.");
+    }
+    if !region.change_blocks(&ctx, &changes, None) {
+        return Err("Fill requires loaded chunks within one writable region.");
+    }
+    debug_assert!(
+        changes
+            .iter()
+            .all(|(pos, state)| region.chunks.block(*pos) == Some(*state))
+    );
+    Ok(changes.len())
+}
+
+fn fill_command(g: &mut Game, src: Source, args: &[&str]) {
+    let (from, to, block, keep) = match args {
+        [a, b, c, x, y, z, block] | [a, b, c, x, y, z, block, "replace"] => {
+            ([*a, *b, *c], [*x, *y, *z], block, false)
+        }
+        [a, b, c, x, y, z, block, "keep"] => ([*a, *b, *c], [*x, *y, *z], block, true),
+        _ => {
+            error(
+                g,
+                src,
+                Text::literal("Expected two positions, a plain block and optional replace or keep."),
+            );
+            return;
+        }
+    };
+    let (dimension, origin) = command_source_position(g, src);
+    let (Some(a), Some(b)) = (
+        command_block_position(from, origin),
+        command_block_position(to, origin),
+    ) else {
+        error(
+            g,
+            src,
+            Text::literal("Expected two integer or ~ block coordinates."),
+        );
+        return;
+    };
+    if !command_block_in_border(a) || !command_block_in_border(b) {
+        error(g, src, Text::literal("Fill position is outside the world."));
+        return;
+    }
+    let Some(positions) = fill_positions(a, b) else {
+        error(g, src, Text::literal("Fill is limited to 64 cells."));
+        return;
+    };
+    let Some(state) = plain_command_block(block) else {
+        error(g, src, Text::literal("Expected a supported plain block."));
+        return;
+    };
+    match change_plain_command_volume(g, dimension, &positions, state, keep) {
+        Ok(count) => reply(
+            g,
+            src,
+            tr("commands.fill.success", vec![Text::literal(count.to_string())]),
+        ),
+        Err(message) => error(g, src, Text::literal(message)),
+    }
+}
+
 fn change_plain_command_block(
     g: &mut Game,
     dimension: Dimension,
@@ -1140,8 +1403,8 @@ fn change_plain_command_block(
 
 fn setblock_command(g: &mut Game, src: Source, args: &[&str]) {
     let (raw, block, keep) = match args {
-        [x, y, z, block] | [x, y, z, block, "replace"] => ([x, y, z], block, false),
-        [x, y, z, block, "keep"] => ([x, y, z], block, true),
+        [x, y, z, block] | [x, y, z, block, "replace"] => ([*x, *y, *z], block, false),
+        [x, y, z, block, "keep"] => ([*x, *y, *z], block, true),
         _ => {
             error(
                 g,
@@ -1152,9 +1415,7 @@ fn setblock_command(g: &mut Game, src: Source, args: &[&str]) {
         }
     };
     let (dimension, origin) = command_source_position(g, src);
-    let [Some(x), Some(y), Some(z)] =
-        std::array::from_fn(|axis| parse_block_coordinate(raw[axis], origin[axis]))
-    else {
+    let Some(pos) = command_block_position(raw, origin) else {
         error(
             g,
             src,
@@ -1162,7 +1423,7 @@ fn setblock_command(g: &mut Game, src: Source, args: &[&str]) {
         );
         return;
     };
-    if x.unsigned_abs() >= 30_000_000 || z.unsigned_abs() >= 30_000_000 {
+    if !command_block_in_border(pos) {
         error(g, src, Text::literal("Block position is outside the world."));
         return;
     }
@@ -1170,7 +1431,7 @@ fn setblock_command(g: &mut Game, src: Source, args: &[&str]) {
         error(g, src, Text::literal("Expected a supported plain block."));
         return;
     };
-    let pos = morecore_types::BlockPos::new(x, y, z);
+    let (x, y, z) = (pos.x, pos.y, pos.z);
     match change_plain_command_block(g, dimension, pos, state, keep) {
         Ok(()) => reply(
             g,
@@ -1710,6 +1971,7 @@ pub(super) fn run_measured(
                 error(g, src, tr("argument.entity.notfound.player", Vec::new()));
             }
         }
+        "fill" => fill_command(g, src, &args),
         "setblock" => setblock_command(g, src, &args),
         "bossbar" => bossbar_command(g, src, &args, rest),
         "particle" if !args.is_empty() => particle_command(g, src, args[0], &args[1..]),
@@ -2340,6 +2602,27 @@ mod tests {
             });
             assert_eq!(candidates, if level >= 2 { vec!["get"] } else { Vec::new() });
         }
+    }
+
+    #[test]
+    fn fill_positions_normalize_order_and_reject_large_or_overflowing_boxes() {
+        use morecore_types::BlockPos;
+        let a = BlockPos::new(-1, 60, 2);
+        let b = BlockPos::new(0, 61, 3);
+        let positions = fill_positions(b, a).unwrap();
+        assert_eq!(positions, fill_positions(a, b).unwrap());
+        assert_eq!(positions.len(), 8);
+        assert_eq!(positions[0], a);
+        assert_eq!(positions[7], b);
+        assert_eq!(fill_positions(a, BlockPos::new(62, 60, 2)).unwrap().len(), 64);
+        assert!(fill_positions(a, BlockPos::new(63, 60, 2)).is_none());
+        assert!(
+            fill_positions(
+                BlockPos::new(i32::MIN, i32::MIN, i32::MIN),
+                BlockPos::new(i32::MAX, i32::MAX, i32::MAX)
+            )
+            .is_none()
+        );
     }
 
     #[test]

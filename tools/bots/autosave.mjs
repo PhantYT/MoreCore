@@ -19,7 +19,8 @@ const binary = process.env.MC_AUTOSAVE_BINARY || process.env.MC_STORAGE_BINARY
   ? resolve(process.env.MC_AUTOSAVE_BINARY || process.env.MC_STORAGE_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const setblock = process.env.MC_AUTOSAVE_SETBLOCK === '1'
-const manual = setblock || process.env.MC_AUTOSAVE_MANUAL === '1'
+const fill = process.env.MC_AUTOSAVE_FILL === '1'
+const manual = setblock || fill || process.env.MC_AUTOSAVE_MANUAL === '1'
 const world = join(cwd, 'morecore-world')
 const level = join(world, 'level.dat')
 const lock = join(world, '.morecore-session.lock')
@@ -232,6 +233,48 @@ try {
       commandEdits.set(f.version, pos)
     }
   }
+  const fillEdits = new Map()
+  if (fill) {
+    for (const [i, f] of fixtures.entries()) {
+      const bot = originalClients[i]
+      const origin = bot.entity.position.floored()
+      const cells = [-4, -3, -2].map(x => origin.offset(x, 0, 0))
+      const [first, middle, last] = cells
+      const floor = last.offset(0, -1, 0)
+      const location = pos => [pos.x, pos.y, pos.z].join(' ')
+      await until(() => cells.every(pos => bot.blockAt(pos)?.name === 'air') && bot.blockAt(floor)?.name === 'grass_block',
+        `${f.version}: no writable air row near fill fixture`, () => botError(bot) ?? serverError(server))
+      bot._client.write('block_place', {
+        hand: 0, location: floor, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+        insideBlock: false, worldBorderHit: false, sequence: 39
+      })
+      await until(() => bot.blockAt(last)?.name === 'oak_log',
+        `${f.version}: could not establish non-plain tail cell`, () => botError(bot) ?? serverError(server))
+      const expectRejected = async (command, pattern) => {
+        let marker = false
+        const seen = message => { if (pattern.test(message)) marker = true }
+        bot.on('messagestr', seen)
+        try {
+          bot.chat(command)
+          await until(() => marker, `${f.version}: fill did not explicitly reject ${command}`, () => botError(bot) ?? serverError(server))
+          assert.deepEqual(cells.map(pos => bot.blockAt(pos)?.name), ['air', 'air', 'oak_log'])
+        } finally {
+          bot.off('messagestr', seen)
+        }
+      }
+      await expectRejected(`/fill ${location(first)} ${location(last)} stone replace`, /non-plain existing block/)
+      await expectRejected(`/fill ${location(first)} ${location(first.offset(64, 0, 0))} stone`, /Fill is limited to 64 cells/)
+      await expectRejected(`/fill ${location(first)} ${location(last)} stone destroy`, /optional replace or keep/)
+      bot.chat(`/fill ${location(last)} ${location(first)} glass keep`)
+      await until(() => [first, middle].every(pos => bot.blockAt(pos)?.name === 'glass'),
+        `${f.version}: keep fill did not publish both cells`, () => botError(bot) ?? serverError(server))
+      assert.equal(bot.blockAt(last)?.name, 'oak_log')
+      bot.chat(`/fill ${location(first)} ${location(middle)} granite replace`)
+      await until(() => [first, middle].every(pos => bot.blockAt(pos)?.name === 'granite'),
+        `${f.version}: replace fill did not publish both cells`, () => botError(bot) ?? serverError(server))
+      fillEdits.set(f.version, cells)
+    }
+  }
   let terrainEdit
   if (manual) {
     const bot = originalClients.at(-1)
@@ -327,6 +370,12 @@ try {
       await until(() => bot.blockAt(commandEdits.get(f.version))?.name === 'glass',
         `${f.version}: setblock edit missing after checkpoint and SIGKILL`, () => botError(bot) ?? serverError(server))
       console.log(`PASS ${f.version}: setblock keep/replace packet and checkpoint restore.`)
+    }
+    if (fill) {
+      const [first, middle, last] = fillEdits.get(f.version)
+      await until(() => [first, middle].every(pos => bot.blockAt(pos)?.name === 'granite') && bot.blockAt(last)?.name === 'oak_log',
+        `${f.version}: bounded fill missing after checkpoint and SIGKILL`, () => botError(bot) ?? serverError(server))
+      console.log(`PASS ${f.version}: bounded fill atomic rejection, keep/replace native change and checkpoint restore.`)
     }
     assert.ok(bot.time.time >= recoveredDay && bot.time.time < recoveredDay + 1_000,
       `${f.version}: expected restored world time >= ${recoveredDay}, got ${bot.time.time}`)

@@ -561,6 +561,98 @@ mod tests {
     }
 
     #[test]
+    fn expired_recovery_releases_only_its_own_drop_slot() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let config = ServerConfig::from_parts(Path::new("."), &props, &CoreFile::default()).unwrap();
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        let tick = |tick| Shared {
+            config: &config,
+            world: &world,
+            tick,
+            encoder: FrameEncoder::new(None, 4),
+            has_ops: false,
+            ground_drop_id: None,
+        };
+        let mut regions = Regionizer::<Region>::new(false);
+        let id = regions.create();
+        let source = BlockPos::new(8, 67, 8);
+        let next = BlockPos::new(10, 67, 8);
+        let section = SectionPos::of(source.chunk());
+        regions.get_mut(id).unwrap().sections.add_ref(section);
+        regions.resolve(0);
+        let r = regions.get_mut(id).unwrap();
+        let gravel = BlockState::parse("gravel").unwrap();
+        let slab = BlockState::parse("stone_slab").unwrap();
+        for pos in [source, next] {
+            r.set_block(pos, gravel, &tick(1)).unwrap();
+            r.set_block(
+                pos.relative(morecore_types::Direction::Down),
+                BlockState::AIR,
+                &tick(1),
+            )
+            .unwrap();
+            r.set_block(BlockPos::new(pos.x, pos.y - 2, pos.z), slab, &tick(1))
+                .unwrap();
+        }
+        let first = GravityIntent {
+            source,
+            expected: gravel,
+            due: 2,
+        };
+        assert!(r.admit_falling_block(&tick(2), first, 1, 200));
+        let recovered_at = (3..200)
+            .find(|&time| {
+                r.tick_falling_blocks(&tick(time));
+                r.falling_blocks.is_empty()
+            })
+            .expect("blocked flight must recover before the fixture bound");
+        assert_eq!(r.ground_items.len(), 1);
+        assert_eq!(r.ground_items[0].entity_id, 1);
+        assert_eq!(
+            r.ground_items[0].stack(),
+            Some(ItemStack::new(item_by_name("gravel").unwrap(), 1))
+        );
+        assert_eq!(r.chunks.viewer_count(source.chunk()), 0);
+
+        // These slots have a later birth than the recovery, so none may be
+        // removed when the recovery's exact five-minute lifetime ends.
+        for slot in 0..GROUND_ITEM_ADMISSION - 1 {
+            let item = GroundItem::new(
+                slot as i32 + 100,
+                slot as u128 + 1000,
+                [8.5, 68.125, 8.5],
+                ItemStack::new(item_by_name("stone").unwrap(), 1),
+                recovered_at + 1,
+                world.min_y(),
+                world.max_y(),
+            )
+            .unwrap();
+            r.add_ground_item(item);
+        }
+        let expires_at = recovered_at + 6_000;
+        super::super::tracker::tick_ground_items(r, &tick(expires_at - 1));
+        assert_eq!(r.drop_slot_count(), GROUND_ITEM_ADMISSION);
+        let candidate = GravityIntent {
+            source: next,
+            expected: gravel,
+            due: expires_at - 1,
+        };
+        assert!(!r.admit_falling_block(&tick(expires_at - 1), candidate, 2, 201));
+        assert_eq!(r.chunks.block(next), Some(gravel));
+
+        super::super::tracker::tick_ground_items(r, &tick(expires_at));
+        assert_eq!(r.drop_slot_count(), GROUND_ITEM_ADMISSION - 1);
+        assert!(r.ground_items.iter().all(|item| item.entity_id >= 100));
+        assert_eq!(r.chunks.block(source), Some(BlockState::AIR));
+        assert_eq!(r.chunks.viewer_count(source.chunk()), 0);
+        assert!(r.admit_falling_block(&tick(expires_at), candidate, 2, 201));
+        assert_eq!(r.drop_slot_count(), GROUND_ITEM_ADMISSION);
+        assert_eq!(r.chunks.block(next), Some(BlockState::AIR));
+        assert_eq!(r.chunks.viewer_count(source.chunk()), 1);
+    }
+
+    #[test]
     fn falling_entities_keep_ids_motion_and_viewers_through_section_migration() {
         let make = |id, x| {
             let state = BlockState::parse("red_sand").unwrap();
