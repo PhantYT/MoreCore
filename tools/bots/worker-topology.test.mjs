@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Worker } from 'node:worker_threads'
 import { once } from 'node:events'
-import { createWaveGate, makePlan, verifyClock } from './worker-topology.mjs'
+import { atRelease, checkWaveDispatch, createWaveGate, makePlan, verifyClock } from './worker-topology.mjs'
 
 test('1 and 2 workers preserve 128 identities, three versions, eight groups and 7x16 gates', () => {
   const a = makePlan(128, 1, 16)
@@ -52,4 +52,32 @@ test('actual two-worker shared timeOrigin passes causal monotonic calibration wi
       assert.throws(() => verifyClock(performance.timeOrigin,pings.map(p => ({ ...p, workerAt: p.sentAt - 1 }))), /bracket/)
     } finally { await worker.terminate() }
   }
+})
+
+test('share a deadline while correcting early wakes and allowing cancellation', () => {
+  let now = 15, timer, sent = 0, cleared = 0
+  const scheduled = []
+  const schedule = (fn, delay) => { timer = fn; scheduled.push(delay); return scheduled.length }
+  const cancel = atRelease(20, () => { sent++ }, () => now, schedule, () => { cleared++ })
+  assert.deepEqual(scheduled, [5])
+  now = 18.5; timer()
+  assert.deepEqual(scheduled, [5, 2])
+  assert.equal(sent, 0)
+  now = 20; timer()
+  assert.equal(sent, 1)
+  cancel()
+  assert.equal(cleared, 1)
+  const cancelAgain = atRelease(25, () => { sent++ }, () => now, schedule, () => { cleared++ })
+  cancelAgain()
+  now = 50; timer()
+  assert.equal(sent, 1)
+})
+
+test('actual send stamps gate the comparison, not the scheduler promise', () => {
+  const report = actual => checkWaveDispatch(actual.map(sentAt => ({ sentAt })), 100)
+  assert.deepEqual(report([104, 100, 110]), { earliestDelayMs: 0, latestDelayMs: 10, sendSpanMs: 10, valid: true })
+  assert.equal(report([99, 100]).valid, false)
+  assert.equal(report([160, 161]).valid, false) // tightly grouped, but all missed the deadline
+  assert.equal(report([100, 111]).valid, false)
+  assert.throws(() => report([NaN]), /release timing/)
 })

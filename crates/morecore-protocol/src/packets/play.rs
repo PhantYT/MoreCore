@@ -1358,6 +1358,80 @@ impl Clientbound for BlockDestroyEffect {
     }
 }
 
+/// Only particles whose options have no extra wire fields in any supported version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlainParticleKind {
+    Crit,
+    Flame,
+    HappyVillager,
+    Heart,
+    Note,
+    Smoke,
+}
+
+impl PlainParticleKind {
+    pub const ALL: [Self; 6] = [
+        Self::Crit,
+        Self::Flame,
+        Self::HappyVillager,
+        Self::Heart,
+        Self::Note,
+        Self::Smoke,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Crit => "crit",
+            Self::Flame => "flame",
+            Self::HappyVillager => "happy_villager",
+            Self::Heart => "heart",
+            Self::Note => "note",
+            Self::Smoke => "smoke",
+        }
+    }
+}
+
+/// A single stationary particle with normal client limiter, no options or extra payload.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlainParticle {
+    pub kind: PlainParticleKind,
+    pub pos: [f64; 3],
+}
+
+impl Clientbound for PlainParticle {
+    const NAME: &'static str = "world_particles";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::WorldParticles.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        let kind = morecore_data::registry::id(v, "particle_type", self.kind.name())
+            .ok_or(EncodeError::Unrepresentable("plain particle type", v.name()))?;
+        if !self.pos.iter().all(|coordinate| coordinate.is_finite()) {
+            return Err(EncodeError::Unrepresentable("plain particle position", v.name()));
+        }
+        if v == V1_16_5 {
+            out.write_i32(kind);
+        }
+        out.write_bool(false); // long distance / override limiter
+        if v != V1_16_5 {
+            out.write_bool(false); // always show
+        }
+        for coord in self.pos {
+            out.write_f64(coord);
+        }
+        for _ in 0..4 {
+            out.write_f32(0.0); // three offsets and speed
+        }
+        out.write_i32(0); // native single deterministic particle
+        if v != V1_16_5 {
+            out.write_varint(kind);
+        }
+        Ok(())
+    }
+}
+
 /// Stops selected native sound channels. Categories are intentionally common to all versions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

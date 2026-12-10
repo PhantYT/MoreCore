@@ -409,6 +409,44 @@ fn player_info_remove() {
 }
 
 #[test]
+fn plain_particle_wire_uses_versioned_ids_and_no_option_payload() {
+    let packet = PlainParticle {
+        kind: PlainParticleKind::Smoke,
+        pos: [1.5, 65.0, -0.5],
+    };
+    for (v, id) in [(V1_16_5, 44), (V1_21_4, 58), (V1_21_11, 60)] {
+        let bytes = body(&packet, v);
+        let mut reader = Reader::new(&bytes);
+        if v == V1_16_5 {
+            assert_eq!(reader.i32().unwrap(), id);
+        }
+        assert!(!reader.bool().unwrap());
+        if v != V1_16_5 {
+            assert!(!reader.bool().unwrap());
+        }
+        assert_eq!(
+            [
+                reader.f64().unwrap(),
+                reader.f64().unwrap(),
+                reader.f64().unwrap()
+            ],
+            packet.pos
+        );
+        for _ in 0..4 {
+            assert_eq!(reader.f32().unwrap(), 0.0);
+        }
+        assert_eq!(reader.i32().unwrap(), 0);
+        if v != V1_16_5 {
+            assert_eq!(reader.varint().unwrap(), id);
+        }
+        reader.finish().unwrap();
+        for kind in PlainParticleKind::ALL {
+            assert!(morecore_data::registry::id(v, "particle_type", kind.name()).is_some());
+        }
+    }
+}
+
+#[test]
 fn command_sound_uses_native_position_with_default_volume_and_pitch() {
     let name = morecore_types::Identifier::vanilla("block.note_block.harp");
     let packet = CommandSound {

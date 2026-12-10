@@ -106,6 +106,8 @@ try {
           c.title.push([meta.name, data])
         }
       })
+      c.particles = []
+      c.client.on('world_particles', data => { c.particles.push(data) })
       c.playsound = []
       c.client.on('packet', (data, meta) => {
         if (['sound_effect', 'named_sound_effect'].includes(meta.name) && JSON.stringify(data).includes('block.note_block.harp')) {
@@ -169,6 +171,27 @@ try {
     await complete(guest, '/tellraw ', 9, 0, [])
     await complete(admin, '/tellraw @', 9, 1, ['@a', '@s'])
     await complete(admin, '/tellraw Gu', 9, 2, ['Guest0', 'Guest1', 'Guest2'])
+    assert.match(JSON.stringify(admin.tree), /"particle"/)
+    assert.doesNotMatch(JSON.stringify(guest.tree), /"particle"/)
+    await complete(guest, '/particle s', 10, 1, [])
+    await complete(admin, '/particle s', 10, 1, ['smoke'])
+    const preParticles = new Map(clients.map(c => [c, c.particles.length]))
+    await expectCommand(admin, '/particle minecraft:smoke 1 ~ -1', /commands.particle.success/)
+    await until(() => clients.every(c => c.particles.length === preParticles.get(c) + 1), 'Nearby clients did not receive normal particles')
+    const nativeParticle = guest.particles.at(-1)
+    assert.deepEqual([nativeParticle.x, nativeParticle.z, nativeParticle.longDistance], [1.5, -0.5, false])
+    assert.equal(nativeParticle.particles ?? nativeParticle.amount, 0)
+    if (version === '1.16.5') {
+      assert.equal(nativeParticle.particleId, 44)
+    } else {
+      assert.equal(nativeParticle.particle.type, 'smoke')
+      assert.equal(nativeParticle.alwaysShow, false)
+    }
+    await expectCommand(guest, '/particle smoke', /command.unknown.command/)
+    await expectCommand(admin, '/particle dust', /Expected a supported plain particle/)
+    await expectCommand(admin, '/particle smoke ^ ^ ^', /Expected three absolute or ~ coordinates/)
+    await expectCommand(admin, '/particle smoke 1024 ~ 1024', /commands.particle.failed/)
+    assert.ok(clients.every(c => c.particles.length === preParticles.get(c) + 1))
     assert.match(JSON.stringify(admin.tree), /"playsound"/)
     assert.doesNotMatch(JSON.stringify(guest.tree), /"playsound"/)
     await complete(admin, '/playsound block.note_block.harp music @', 39, 1, ['@a', '@s'])
@@ -329,6 +352,7 @@ try {
     await complete(admin, '/worldborder g', 13, 1, [])
     await complete(admin, '/help se', 6, 2, [])
     await expectCommand(admin, '/help seed', /commands.help.failed/)
+    await complete(admin, '/particle s', 10, 1, [])
     await complete(admin, '/playsound block.note_block.harp music @', 39, 1, [])
     await complete(admin, '/stopsound @', 11, 1, [])
     await complete(admin, '/title @', 7, 1, [])

@@ -82,6 +82,11 @@ const COMMANDS: &[Command] = &[
         usage: "/title <player|@a|@s> <title|subtitle|actionbar|clear|reset|times> ...",
     },
     Command {
+        names: &["particle"],
+        level: 2,
+        usage: "/particle <crit|flame|happy_villager|heart|note|smoke> [x y z]",
+    },
+    Command {
         names: &["playsound"],
         level: 2,
         usage: "/playsound <sound> <source> <player|@a|@s> [x y z [volume [pitch [minVolume]]]]",
@@ -196,6 +201,11 @@ pub fn tree_for(level: u8) -> CommandTree {
                 "me" | "say" => {
                     let n = t.literal(0, name, false);
                     t.argument(n, "message", greedy, true);
+                }
+                "particle" => {
+                    let root = t.literal(0, name, false);
+                    let kind = t.server_argument(root, "particle", Parser::ResourceLocation, true);
+                    t.argument(kind, "pos", Parser::Vec3, true);
                 }
                 "playsound" => {
                     let root = t.literal(0, name, false);
@@ -460,6 +470,12 @@ fn options<'a>(
             return player_names().into_iter().map(str::to_owned).collect();
         }
         ("title", [_]) => &["title", "subtitle", "actionbar", "clear", "reset", "times"],
+        ("particle", []) => {
+            return PlainParticleKind::ALL
+                .into_iter()
+                .map(|kind| kind.name().to_owned())
+                .collect();
+        }
         ("playsound", [_]) => {
             return SOUND_CATEGORIES
                 .iter()
@@ -815,7 +831,75 @@ fn access_command(
     }))
 }
 
-use morecore_protocol::packets::play::SoundCategory;
+use morecore_protocol::packets::play::{PlainParticle, PlainParticleKind, SoundCategory};
+
+fn command_source_position(g: &Game, src: Source) -> (Dimension, [f64; 3]) {
+    match src {
+        Source::Player(id) => (g.dimension_of(id), g.player(id).pos),
+        Source::Console => {
+            let dimension = Dimension::Overworld;
+            let spawn = g.world_for(dimension).spawn;
+            (
+                dimension,
+                [
+                    f64::from(spawn.x) + 0.5,
+                    f64::from(spawn.y),
+                    f64::from(spawn.z) + 0.5,
+                ],
+            )
+        }
+    }
+}
+
+fn particle_reaches(pos: [f64; 3], viewer: [f64; 3]) -> bool {
+    pos.into_iter()
+        .zip(viewer)
+        .map(|(particle, viewer)| (particle - (viewer.floor() + 0.5)).powi(2))
+        .sum::<f64>()
+        < 32.0 * 32.0
+}
+
+fn particle_command(g: &mut Game, src: Source, name: &str, args: &[&str]) {
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    let Some(kind) = PlainParticleKind::ALL
+        .into_iter()
+        .find(|kind| kind.name() == name)
+    else {
+        error(g, src, Text::literal("Expected a supported plain particle."));
+        return;
+    };
+    let (dimension, origin) = command_source_position(g, src);
+    let pos = match args {
+        [] => Some(origin),
+        [_, _, _] => parse_sound_options(origin, args).map(|options| options.source),
+        _ => None,
+    };
+    let Some(pos) = pos else {
+        error(g, src, Text::literal("Expected three absolute or ~ coordinates."));
+        return;
+    };
+    let targets: Vec<_> = g
+        .players()
+        .filter(|player| dimension == g.dimension_of(player.id) && particle_reaches(pos, player.pos))
+        .map(|player| player.id)
+        .collect();
+    if targets.is_empty() {
+        error(g, src, tr("commands.particle.failed", Vec::new()));
+        return;
+    }
+    let packet = PlainParticle { kind, pos };
+    for target in targets {
+        g.player_mut(target).conn.send(&packet);
+    }
+    reply(
+        g,
+        src,
+        tr(
+            "commands.particle.success",
+            vec![Text::literal(format!("minecraft:{name}"))],
+        ),
+    );
+}
 
 const SOUND_CATEGORIES: [(&str, SoundCategory); 10] = [
     ("master", SoundCategory::Master),
@@ -939,21 +1023,7 @@ fn play_sound_command(g: &mut Game, src: Source, sound: &str, category: &str, ta
         );
         return;
     };
-    let (dimension, pos) = match src {
-        Source::Player(id) => (g.dimension_of(id), g.player(id).pos),
-        Source::Console => {
-            let dimension = Dimension::Overworld;
-            let spawn = g.world_for(dimension).spawn;
-            (
-                dimension,
-                [
-                    f64::from(spawn.x) + 0.5,
-                    f64::from(spawn.y),
-                    f64::from(spawn.z) + 0.5,
-                ],
-            )
-        }
-    };
+    let (dimension, pos) = command_source_position(g, src);
     let Some(options) = parse_sound_options(pos, args) else {
         error(
             g,
@@ -1233,6 +1303,7 @@ pub(super) fn run_measured(
                 error(g, src, tr("argument.entity.notfound.player", Vec::new()));
             }
         }
+        "particle" if !args.is_empty() => particle_command(g, src, args[0], &args[1..]),
         "playsound" if args.len() >= 3 => play_sound_command(g, src, args[0], args[1], args[2], &args[3..]),
         "stopsound" if !args.is_empty() => {
             let Some((category, sound)) = parse_stop_sound(&args[1..]) else {
@@ -1860,6 +1931,15 @@ mod tests {
             });
             assert_eq!(candidates, if level >= 2 { vec!["get"] } else { Vec::new() });
         }
+    }
+
+    #[test]
+    fn particle_normal_range_uses_listener_block_center_and_strict_edge() {
+        let viewer = [0.1, 64.9, -0.3];
+        assert!(particle_reaches([32.499, 64.5, -0.5], viewer));
+        assert!(!particle_reaches([32.5, 64.5, -0.5], viewer));
+        assert!(!particle_reaches([0.5, 32.5, -0.5], viewer));
+        assert!(particle_reaches([0.5, 40.0, -0.5], viewer));
     }
 
     #[test]

@@ -1,9 +1,10 @@
 import { Worker } from 'node:worker_threads'
 import { once } from 'node:events'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { createWaveGate, makePlan, verifyClock } from './worker-topology.mjs'
+import { checkWaveDispatch, createWaveGate, makePlan, verifyClock } from './worker-topology.mjs'
 
 const WAIT_MS = 15
+const RELEASE_LEAD_MS = 50
 const CONTROL_MAX_MS = 10_000
 const LIMITS = { timeout: CONTROL_MAX_MS }
 const now = () => performance.now()
@@ -20,6 +21,7 @@ export async function makeDriverPool ({ players, workers, waveSize, port }) {
   const joined = new Set(), moved = new Set()
   let failure
   let gate, waveIndex = -1
+  let armed = new Set(), released = new Set()
   let closing = false
   const stop = async () => {
     closing = true
@@ -57,6 +59,14 @@ export async function makeDriverPool ({ players, workers, waveSize, port }) {
           if (message.type === 'joined') {
             if (plan.cohort[message.id]?.worker !== worker || joined.has(message.id)) throw new Error('Unexpected join')
             joined.add(message.id)
+          } else if (message.type === 'armed') {
+            if (message.waveIndex !== waveIndex || armed.has(worker)) throw new Error('Unexpected arm acknowledgement')
+            armed.add(worker)
+          } else if (message.type === 'released') {
+            if (message.waveIndex !== waveIndex || !armed.has(worker) || released.has(worker)) {
+              throw new Error('Unexpected shared release acknowledgement')
+            }
+            released.add(worker)
           } else if (message.type === 'moved') {
             if (message.waveIndex !== waveIndex || moved.has(message.row.id)) throw new Error('Unexpected wave arrival')
             gate.accept(worker, message.row)
@@ -84,17 +94,25 @@ export async function makeDriverPool ({ players, workers, waveSize, port }) {
       check () { if (failure) throw failure },
       waitJoined (deadline) { return wait(() => joined.size === players, deadline) },
       async transfer (deadline) {
-        const records = []
+        const records = [], dispatchWindows = []
         for (const [index, wave] of plan.waves.entries()) {
           waveIndex = index
           gate = createWaveGate(wave, id => plan.cohort[id].worker)
+          armed = new Set()
+          released = new Set()
           for (const [worker, ids] of wave.byWorker.entries()) {
-            threads[worker].postMessage({ type: 'dispatch', waveIndex, ids })
+            threads[worker].postMessage({ type: 'arm', waveIndex, ids })
           }
-          await wait(() => gate.complete(), deadline)
-          records.push(gate.results())
+          await wait(() => armed.size === workers, deadline)
+          const epoch = now() + RELEASE_LEAD_MS
+          if (epoch >= deadline) throw new Error('No time remaining for a bounded wave release')
+          for (const w of threads) w.postMessage({ type: 'release', waveIndex, epoch })
+          await wait(() => gate.complete() && released.size === workers, deadline)
+          const rows = gate.results()
+          records.push(rows)
+          dispatchWindows.push(checkWaveDispatch(rows, epoch))
         }
-        return records
+        return { records, dispatchWindows }
       },
       stop
     }

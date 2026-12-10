@@ -65,3 +65,33 @@ export function createWaveGate (wave, expectedWorkerFor) {
     }
   }
 }
+
+// Uses actual worker send stamps, never the requested release alone.
+export function checkWaveDispatch (rows, releaseAt, toleranceMs = 10) {
+  if (!Number.isFinite(releaseAt) || !Number.isFinite(toleranceMs) ||
+      toleranceMs <= 0 || !rows.length || rows.some(r => !Number.isFinite(r.sentAt))) {
+    throw new RangeError('Bad wave release timing')
+  }
+  const stamps = rows.map(r => r.sentAt)
+  const earliest = Math.min(...stamps), latest = Math.max(...stamps)
+  return {
+    earliestDelayMs: earliest - releaseAt,
+    latestDelayMs: latest - releaseAt,
+    sendSpanMs: latest - earliest,
+    valid: earliest >= releaseAt && latest - releaseAt <= toleranceMs && latest - earliest <= toleranceMs
+  }
+}
+
+// A host timer can wake early from rounding; never send before the epoch.
+export function atRelease (target, action, clock = () => performance.now(), schedule = setTimeout, cancel = clearTimeout) {
+  let timer
+  let stopped = false
+  const tick = () => {
+    if (stopped) return
+    const left = target - clock()
+    if (left > 0) timer = schedule(tick, Math.max(1, Math.ceil(left)))
+    else action()
+  }
+  tick()
+  return () => { stopped = true; if (timer !== undefined) cancel(timer) }
+}

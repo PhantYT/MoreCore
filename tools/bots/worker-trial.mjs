@@ -19,6 +19,7 @@ const mode = process.env.MC_BENCH_THREAD_MODE ?? 'regions'
 const order = process.env.MC_BENCH_WORKER_ORDER ?? '1,2'
 if (!['1,2','2,1'].includes(order) || !['regions','single'].includes(mode)) throw new Error('Invalid fixed workload mode')
 const { cohort, waves } = makePlan(players, 1, waveSize)
+const PREWARM_MS = 500
 const expectedMoved = waves.reduce((total, w) => total + w.ids.length, 0)
 const hashBinary = async () => {
   const sha=createHash('sha256')
@@ -73,11 +74,13 @@ async function trial (workers) {
       if (id%15===14) await sleep(80)
     }
     await pool.waitJoined(performance.now()+75_000)
+    await sleep(PREWARM_MS)
+    pool.check()
     const clocks=pool.clocks
     const begin=performance.now()
-    const records=await pool.transfer(begin+180_000)
+    const { records, dispatchWindows }=await pool.transfer(begin+180_000)
     const waveSummary=summarizeSpreadWaves(records,begin)
-    const dispatchSpansMs=records.map(list=>Math.round((Math.max(...list.map(r=>r.sentAt))-Math.min(...list.map(r=>r.sentAt)))*100)/100)
+    const dispatchSpansMs=dispatchWindows.map(w=>Math.round(w.sendSpanMs*100)/100)
     await sleep(5000)
     pool.check()
     server.stdin.write('tps\n')
@@ -90,7 +93,7 @@ async function trial (workers) {
     await wait(()=>done,performance.now()+10_000,()=>true)
     if (failure) throw failure
     if (!diagnostic || diagnostic.reserved!==expectedMoved || diagnostic.sampled!==expectedMoved) throw new Error('Incomplete server timing sample')
-    return { driverWorkers:workers,clocks,serverStatus:status,waveSummary,dispatchSpansMs,serverTiming:diagnostic }
+    return { driverWorkers:workers,clocks,serverStatus:status,waveSummary,dispatchSpansMs,dispatchWindows,serverTiming:diagnostic }
   } catch (e) {
     console.error(lines.slice(-2).join('\n'))
     throw e
@@ -113,10 +116,16 @@ for (const workers of order.split(',').map(Number)) {
   attempts.push(result)
 }
 await requireSame()
+const dispatchMatchedWithin10Ms=attempts.every(a=>a.dispatchWindows.every(w=>w.valid))
 console.log(JSON.stringify({
   binarySha256:sha256, mode, players, moved:expectedMoved, waveSizes:waves.map(w=>w.ids.length), order,
   groupCounts:Array.from({length:Math.min(players,8)},(_,g)=>cohort.filter(c=>c.destinationGroup===g).length),
   versions:Object.fromEntries([...new Set(cohort.map(c=>c.version))].map(v=>[v,cohort.filter(c=>c.version===v).length])),
-  dispatchMatchedWithin10Ms:attempts.every(a=>a.dispatchSpansMs.every(ms=>ms<=10)),
+  prewarmMs:PREWARM_MS,
+  dispatchMatchedWithin10Ms,
   attempts
 }))
+if (process.env.MC_BENCH_REQUIRE_MATCH === '1' && !dispatchMatchedWithin10Ms) {
+  console.error('Rejected controlled comparison: at least one wave missed its actual-send timing window.')
+  process.exitCode = 2
+}

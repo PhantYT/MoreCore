@@ -1,6 +1,6 @@
 import { parentPort, workerData } from 'node:worker_threads'
 import { openClient } from './local-client.mjs'
-import { makePlan } from './worker-topology.mjs'
+import { atRelease, makePlan } from './worker-topology.mjs'
 
 const { worker, workers, players, waveSize, port } = workerData
 const { cohort, waves } = makePlan(players, workers, waveSize)
@@ -18,6 +18,8 @@ const reader = (client, onPosition) => {
 }
 let nextWave = 0
 let pending = 0
+let armed
+let cancelRelease
 let closing = false
 const post = (type, payload = {}) => parentPort.postMessage({ type, ...payload })
 
@@ -39,15 +41,14 @@ function open (id) {
   })
 }
 
-function dispatch (waveIndex, ids) {
-  if (waveIndex !== nextWave || pending !== 0) throw new Error('Worker wave ordering invalid')
+function arm (waveIndex, ids) {
+  if (waveIndex !== nextWave || pending !== 0 || armed) throw new Error('Worker wave ordering invalid')
   const ours = waves[waveIndex]?.byWorker[worker]
   if (!ours || ids.length !== ours.length || ids.some((id, i) => id !== ours[i])) throw new Error('Worker wave cohort mismatch')
-  nextWave++
+  const commands = []
   for (const id of ids) {
     const { c, spec, initialReady } = clients.get(id) ?? {}
     if (!initialReady || c.ended) throw new Error('Assigned fixture client is not available')
-    pending++
     const row = { id, sentAt: undefined, positionAt: undefined, readyAt: undefined }
     const stop = reader(c.client, () => {
       if (c.x !== spec.x || row.sentAt === undefined) return
@@ -58,9 +59,34 @@ function dispatch (waveIndex, ids) {
       pending--
       post('moved', { waveIndex, row })
     })
-    row.sentAt = performance.now()
-    c.client.chat(`/tp ${spec.x} 4 0.5`)
+    commands.push(() => {
+      pending++
+      row.sentAt = performance.now()
+      c.client.chat(`/tp ${spec.x} 4 0.5`)
+    })
   }
+  armed = { waveIndex, commands }
+  post('armed', { waveIndex })
+}
+
+function release (waveIndex, epoch) {
+  if (armed?.waveIndex !== waveIndex || cancelRelease || !Number.isFinite(epoch) ||
+      Math.abs(epoch - performance.now()) > 10_000) throw new Error('Invalid shared wave release')
+  let fired = false
+  const cancel = atRelease(epoch, () => {
+    fired = true
+    try {
+      if (closing) return
+      const { commands } = armed
+      armed = undefined
+      nextWave++
+      for (const send of commands) send()
+      post('released', { waveIndex })
+    } catch (e) {
+      post('fatal', { error: String(e.message).slice(0, 100) })
+    } finally { cancelRelease = undefined }
+  })
+  if (!fired) cancelRelease = cancel
 }
 
 parentPort.on('message', message => {
@@ -72,11 +98,15 @@ parentPort.on('message', message => {
       case 'open':
         open(message.id)
         break
-      case 'dispatch':
-        dispatch(message.waveIndex, message.ids)
+      case 'arm':
+        arm(message.waveIndex, message.ids)
+        break
+      case 'release':
+        release(message.waveIndex, message.epoch)
         break
       case 'stop':
         closing = true
+        cancelRelease?.()
         for (const { c } of clients.values()) c.client.end()
         parentPort.close()
         break
