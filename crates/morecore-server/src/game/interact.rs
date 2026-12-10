@@ -584,6 +584,71 @@ impl Region {
         changes: &[(BlockPos, BlockState)],
         broken_by: Option<PlayerId>,
     ) -> bool {
+        if !self.change_blocks_raw(ctx, changes, broken_by) {
+            return false;
+        }
+        if ctx.config.experimental_neighbor_connections {
+            self.refresh_neighbor_connections(ctx, changes);
+        }
+        true
+    }
+
+    fn refresh_neighbor_connections(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
+        const SIDES: [Direction; 4] = [
+            Direction::North,
+            Direction::East,
+            Direction::South,
+            Direction::West,
+        ];
+        // Current placement/break operations are small. Bulk effects are not simulated here.
+        if changed.is_empty() || changed.len() > 32 {
+            return;
+        }
+        let mut candidates = Vec::with_capacity(changed.len() * 5);
+        for &(pos, _) in changed {
+            candidates.push(pos);
+            candidates.extend(SIDES.into_iter().map(|side| pos.relative(side)));
+        }
+        candidates.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
+        candidates.dedup();
+        for pos in candidates {
+            if !self.may_use(pos.chunk()) {
+                continue;
+            }
+            let Some(state) = self.chunks.block(pos) else {
+                continue;
+            };
+            let name = state.block().name;
+            let is_fence = name.ends_with("_fence");
+            let is_pane = name.ends_with("glass_pane") || name == "iron_bars";
+            if !is_fence && !is_pane {
+                continue;
+            }
+            let neighbors = SIDES.map(|direction| {
+                let other = pos.relative(direction);
+                self.may_use(other.chunk())
+                    .then(|| self.chunks.block(other))
+                    .flatten()
+            });
+            let planned = if is_fence {
+                block::fence_connections::connected_fence(state, neighbors)
+            } else {
+                block::pane_connections::connected_pane(state, neighbors)
+            };
+            if let Some(new) = planned.filter(|s| *s != state) {
+                // Topology here depends on neighbor kinds, not reciprocal arm bits. Do
+                // not schedule recursively or fabricate states in unloaded chunks.
+                self.change_blocks_raw(ctx, &[(pos, new)], None);
+            }
+        }
+    }
+
+    fn change_blocks_raw(
+        &mut self,
+        ctx: &Shared<'_>,
+        changes: &[(BlockPos, BlockState)],
+        broken_by: Option<PlayerId>,
+    ) -> bool {
         if changes.iter().any(|(pos, _)| !self.can_change_block(*pos, ctx)) {
             return false;
         }

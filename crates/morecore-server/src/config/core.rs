@@ -142,6 +142,7 @@ impl Default for ChunksSection {
 pub struct WorldSection {
     pub experimental_ground_items: bool,
     pub experimental_block_use: bool,
+    pub experimental_neighbor_connections: bool,
     pub experimental_ground_drops: bool,
     pub experimental_plain_inventory: bool,
     pub experimental_plain_crafting: bool,
@@ -170,6 +171,7 @@ impl Default for WorldSection {
             experimental_survival_mining: false,
             experimental_ground_items: false,
             experimental_block_use: false,
+            experimental_neighbor_connections: false,
             experimental_ground_drops: false,
             experimental_plain_inventory: false,
             experimental_plain_crafting: false,
