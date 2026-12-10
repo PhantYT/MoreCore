@@ -21,6 +21,7 @@ mod chest_storage;
 mod chest_view;
 mod combat_gear;
 pub mod commands;
+mod comparator_power;
 mod end_gateway;
 mod fall;
 mod food;

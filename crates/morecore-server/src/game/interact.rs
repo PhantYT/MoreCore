@@ -6,8 +6,8 @@
 
 use morecore_data::BlockState;
 use morecore_protocol::packets::play::{
-    BlockDestroyEffect, BlockUpdate, Hand, ItemStack, LegacyDiggingAck, PlayerActionKind, SetHeldItem,
-    SystemChat,
+    BlockDestroyEffect, BlockSound, BlockUpdate, Hand, ItemStack, LegacyDiggingAck, PlayerActionKind,
+    SetHeldItem, SystemChat,
 };
 use morecore_text::{NamedColor, Text};
 use morecore_types::{BlockPos, Dimension, Direction, GameMode, ProtocolVersion};
@@ -1128,6 +1128,52 @@ impl Region {
         true
     }
 
+    fn broadcast_placement_sound(
+        &mut self,
+        ctx: &Shared<'_>,
+        actor: PlayerId,
+        pos: BlockPos,
+        state: BlockState,
+    ) {
+        let Some(sound) = block::place_sound::place_sound(state) else {
+            return;
+        };
+        // At unit volume vanilla's ordinary block sound travels 16 blocks.
+        const RADIUS_SQUARED: f64 = 16.0 * 16.0;
+        let center = [pos.x, pos.y, pos.z].map(|coordinate| f64::from(coordinate) + 0.5);
+        let chunk = pos.chunk();
+        let event = BlockSound {
+            sound,
+            pos,
+            volume: 1.0,
+            pitch: 0.8,
+            // A stable per-placement variation input for modern clients.
+            seed: pos.pack() ^ ctx.tick.rotate_left(21) as i64 ^ actor.rotate_left(9) as i64,
+        };
+        let mut frames = Frames::new(&event, ctx.encoder);
+        for observer in &mut self.players {
+            if observer.id == actor
+                || observer.removed
+                || !observer.view.sent.contains(&chunk)
+                || (observer.version == ProtocolVersion::V1_16_5 && !(0..256).contains(&pos.y))
+            {
+                continue;
+            }
+            let distance_squared: f64 = observer
+                .pos
+                .into_iter()
+                .zip(center)
+                .map(|(x, target)| (x - target).powi(2))
+                .sum();
+            if distance_squared >= RADIUS_SQUARED {
+                continue;
+            }
+            if let Some(frame) = frames.get(observer.version) {
+                observer.conn.send_frame(frame);
+            }
+        }
+    }
+
     fn chest_layout(&self, p: &Player, pos: BlockPos, allow_double: bool) -> Option<Option<[BlockPos; 2]>> {
         use block::chest_pair::{adjacent_half, verify_pair};
         if p.removed
@@ -1951,8 +1997,16 @@ impl Region {
         if blocked {
             return false;
         }
+        let old_state = ctx
+            .config
+            .experimental_placement_sound
+            .then(|| self.chunks.block(main_pos))
+            .flatten();
         if !self.change_blocks(ctx, &placement.parts, None) {
             return false;
+        }
+        if let Some(new) = old_state.and_then(|old| self.chunks.block(main_pos).filter(|&new| old != new)) {
+            self.broadcast_placement_sound(ctx, self.players[i].id, main_pos, new);
         }
         if !creative {
             self.players[i].inventory.consume(hand);

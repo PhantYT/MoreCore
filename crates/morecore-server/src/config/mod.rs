@@ -81,6 +81,7 @@ pub struct ServerConfig {
     pub experimental_survival_mining: bool,
     pub experimental_ground_items: bool,
     pub experimental_block_use: bool,
+    pub experimental_placement_sound: bool,
     pub experimental_chests: bool,
     pub experimental_retained_chest_view: bool,
     pub experimental_retained_chest_transfer: bool,
@@ -315,6 +316,7 @@ impl ServerConfig {
             experimental_block_use: core.world.experimental_block_use && !core.world.persistent,
             experimental_retained_chest_view: core.world.experimental_retained_chest_view
                 && core.world.persistent,
+            experimental_placement_sound: core.world.experimental_placement_sound,
             experimental_retained_chest_transfer: core.world.experimental_retained_chest_transfer,
             experimental_chests: core.world.experimental_chests
                 && core.world.experimental_block_use
@@ -748,6 +750,19 @@ mod tests {
                 assert!(!config.experimental_double_chests);
             }
         }
+    }
+
+    #[test]
+    fn placement_sound_is_independent_and_opt_in() {
+        let default: CoreFile = toml::from_str(DEFAULT_FILE).unwrap();
+        assert!(!default.world.experimental_placement_sound);
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let core: CoreFile = toml::from_str("[world]\nexperimental-placement-sound = true\n").unwrap();
+        let server = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+        assert!(server.experimental_placement_sound);
+        assert!(!server.experimental_chests);
+        assert!(!server.experimental_retained_chest_transfer);
     }
 
     #[test]

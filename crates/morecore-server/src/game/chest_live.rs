@@ -175,6 +175,10 @@ impl Game {
             stage: Stage::Drain(Box::new(checkpoint)),
             deadline: self.tick.saturating_add(RESERVATION_TICKS),
         });
+        // Start player checkpoint admission or submit already-drained work in this
+        // same global phase. The normal advancement still polls only bounded
+        // queues and contains all deadline, drain and recovery checks.
+        self.advance_live_chest();
     }
 
     fn close_stale_chest_window(

@@ -42,6 +42,8 @@ tick-threads = 0
 legacy-sends-per-tick = 16
 
 [world]
+# Optional nearby block-placement audio for a small wood/stone/glass whitelist.
+experimental-placement-sound = false
 # Operator test fixtures for static server-created ground items (no drops/physics).
 experimental-ground-items = false
 # Optional, stationary empty-hand mining on a limited whitelist (no loot or tools).
@@ -146,6 +148,7 @@ impl Default for ChunksSection {
 pub struct WorldSection {
     pub experimental_ground_items: bool,
     pub experimental_block_use: bool,
+    pub experimental_placement_sound: bool,
     pub experimental_chests: bool,
     pub experimental_retained_chest_view: bool,
     pub experimental_retained_chest_transfer: bool,
@@ -185,6 +188,7 @@ impl Default for WorldSection {
             experimental_survival_mining: false,
             experimental_ground_items: false,
             experimental_block_use: false,
+            experimental_placement_sound: false,
             experimental_chests: false,
             experimental_retained_chest_view: false,
             experimental_retained_chest_transfer: false,
