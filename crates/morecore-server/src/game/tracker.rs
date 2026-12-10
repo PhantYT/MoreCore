@@ -6,7 +6,8 @@ use morecore_protocol::packets::play::{
     EntityAnimation, EquipmentSlot, ItemEntityAppearance, MoveEntity, RemoveEntities, RotateHead,
     SetEntityData, SetEquipment, SpawnEntity, SpawnKind, TeleportEntity,
 };
-use morecore_types::{GameMode, ProtocolVersion};
+use morecore_types::{ChunkPos, GameMode, ProtocolVersion};
+use rustc_hash::FxHashMap;
 
 use super::broadcast::Frames;
 use super::ground_item::{FallCell, FallStep, GroundItem};
@@ -159,9 +160,8 @@ pub(super) fn forget_ground_item(p: &mut Player, id: i32) {
     p.conn.send(&RemoveEntities { ids: vec![id] });
 }
 
-fn range_blocks(viewer: &Player) -> f64 {
-    let chunks = (viewer.view.radius - 1).clamp(1, PLAYER_RANGE_CHUNKS);
-    f64::from(chunks * 16)
+fn range_chunks(viewer: &Player) -> i32 {
+    (viewer.view.radius - 1).clamp(1, PLAYER_RANGE_CHUNKS)
 }
 
 fn should_see(viewer: &Player, target: &Player) -> bool {
@@ -173,7 +173,7 @@ fn should_see(viewer: &Player, target: &Player) -> bool {
         return false;
     }
     let (dx, dz) = (viewer.pos[0] - target.pos[0], viewer.pos[2] - target.pos[2]);
-    let r = range_blocks(viewer);
+    let r = f64::from(range_chunks(viewer) * 16);
     dx * dx + dz * dz <= r * r
 }
 
@@ -228,9 +228,106 @@ fn spawn_packets(target: &Player, v: ProtocolVersion) -> Option<(SpawnEntity, Se
     Some((spawn, meta, head))
 }
 
+type VisibilityChange = (usize, usize, bool);
+
+struct OccupiedChunks {
+    by_position: FxHashMap<ChunkPos, Vec<usize>>,
+    largest: usize,
+}
+
+impl OccupiedChunks {
+    fn new(players: &[Player]) -> Self {
+        let mut by_position = FxHashMap::<ChunkPos, Vec<usize>>::default();
+        let mut largest = 0;
+        for (i, player) in players.iter().enumerate().filter(|(_, p)| !p.removed) {
+            let entries = by_position.entry(player.chunk()).or_default();
+            entries.push(i);
+            largest = largest.max(entries.len());
+        }
+        Self { by_position, largest }
+    }
+
+    fn is_sparse(&self, players: usize) -> bool {
+        // A shared spawn chunk, or a tight crowd straddling a chunk boundary, is
+        // unlikely to benefit from visiting both occupied chunks and prior viewers.
+        if self.largest > players / 2 {
+            return false;
+        }
+        let (min_x, max_x, min_z, max_z) = self.by_position.keys().fold(
+            (i32::MAX, i32::MIN, i32::MAX, i32::MIN),
+            |(min_x, max_x, min_z, max_z), p| {
+                (min_x.min(p.x), max_x.max(p.x), min_z.min(p.z), max_z.max(p.z))
+            },
+        );
+        min_x.abs_diff(max_x) > 2 || min_z.abs_diff(max_z) > 2
+    }
+
+    fn candidates(&self, viewer: &Player, mut visit: impl FnMut(usize)) {
+        let center = viewer.chunk();
+        let r = range_chunks(viewer);
+        let in_range =
+            |pos: ChunkPos| center.x.abs_diff(pos.x) <= r as u32 && center.z.abs_diff(pos.z) <= r as u32;
+        let mut visit_chunk = |pos: ChunkPos| {
+            if let Some(targets) = self.by_position.get(&pos) {
+                targets.iter().copied().for_each(&mut visit);
+            }
+        };
+        let square = ((2 * r + 1) * (2 * r + 1)) as usize;
+        let sent = &viewer.view.sent;
+        // At most a square of plausible chunks. Iterate whichever existing set or square
+        // is smallest, and let the exact block-distance check reject the corners.
+        if sent.len() <= square && sent.len() <= self.by_position.len() {
+            for &pos in sent.iter().filter(|&&pos| in_range(pos)) {
+                visit_chunk(pos);
+            }
+        } else if self.by_position.len() <= square {
+            for (&pos, targets) in &self.by_position {
+                if in_range(pos) && sent.contains(&pos) {
+                    targets.iter().copied().for_each(&mut visit);
+                }
+            }
+        } else {
+            for x in center.x.saturating_sub(r)..=center.x.saturating_add(r) {
+                for z in center.z.saturating_sub(r)..=center.z.saturating_add(r) {
+                    let pos = ChunkPos::new(x, z);
+                    if sent.contains(&pos) {
+                        visit_chunk(pos);
+                    }
+                }
+            }
+        }
+    }
+
+    fn changes(&self, g: &Region) -> Vec<VisibilityChange> {
+        let mut changes = Vec::new();
+        for (v, viewer) in g.players.iter().enumerate().filter(|(_, p)| !p.removed) {
+            self.candidates(viewer, |t| {
+                let target = &g.players[t];
+                if !target.viewers.contains(&viewer.id) && should_see(viewer, target) {
+                    changes.push((v, t, true));
+                }
+            });
+        }
+        // Previously visible targets can leave any candidate set (teleport, removed player,
+        // forgotten chunk). Resolve their old viewers even if they are now far apart.
+        for (t, target) in g.players.iter().enumerate() {
+            for &viewer in &target.viewers {
+                if let Some(v) = g.player_index(viewer) {
+                    if v != t && !should_see(&g.players[v], target) {
+                        changes.push((v, t, false));
+                    }
+                }
+            }
+        }
+        // Keep the exact old full pass's viewer/target ordering on the wire.
+        changes.sort_unstable_by_key(|&(v, t, _)| (v, t));
+        changes
+    }
+}
+
 fn update_visibility(g: &mut Region, full: bool) {
     let n = g.players.len();
-    let mut changes = Vec::new();
+    let mut changes: Vec<VisibilityChange> = Vec::new();
     let mut check = |v: usize, t: usize| {
         let (viewer, target) = (&g.players[v], &g.players[t]);
         let should = should_see(viewer, target);
@@ -240,9 +337,15 @@ fn update_visibility(g: &mut Region, full: bool) {
     };
     if full {
         // Joins, chunk delivery, teleports and topology changes may affect any pair.
-        for v in 0..n {
-            for t in (0..n).filter(|&t| t != v) {
-                check(v, t);
+        // For small or crowded fixtures, the simple scan avoids hashing every nearby pair twice.
+        let occupied = (n >= 32).then(|| OccupiedChunks::new(&g.players));
+        if let Some(chunks) = occupied.filter(|chunks| chunks.is_sparse(n)) {
+            changes = chunks.changes(g);
+        } else {
+            for v in 0..n {
+                for t in (0..n).filter(|&t| t != v) {
+                    check(v, t);
+                }
             }
         }
     } else {
@@ -496,6 +599,175 @@ fn broadcast_animations(g: &mut Region, ctx: &Shared<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::{
+        game::{inventory::Inventory, region::claim_of, view::ChunkView},
+        net::outbound::{ConnState, PlayerConn},
+        profile::GameProfile,
+    };
+    use morecore_protocol::packets::ClientInformation;
+    use std::{collections::VecDeque, net::Ipv4Addr, sync::Arc, time::Instant};
+    use tokio::sync::mpsc;
+
+    fn player(id: PlayerId, pos: [f64; 3], radius: i32) -> Player {
+        let (tx, _) = mpsc::unbounded_channel();
+        let version = ProtocolVersion::CANONICAL;
+        let center = ChunkPos::from_block_coords(pos[0], pos[2]);
+        Player {
+            id,
+            entity_id: id as i32,
+            profile: GameProfile::offline(&format!("viewer_{id}")),
+            version,
+            conn: PlayerConn::new(tx, Arc::new(ConnState::new()), version, 1 << 20),
+            address: Ipv4Addr::LOCALHOST.into(),
+            info: ClientInformation {
+                locale: "en_us".into(),
+                view_distance: 2,
+                chat_mode: 0,
+                chat_colors: true,
+                skin_parts: 0x7f,
+                main_hand: 1,
+                text_filtering: false,
+                allow_server_listing: true,
+                particle_status: 0,
+            },
+            brand: None,
+            game_mode: GameMode::Survival,
+            op_level: 0,
+            pos,
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: true,
+            sneaking: false,
+            sprinting: false,
+            awaiting_teleport: None,
+            next_teleport_id: 0,
+            dimension_switch_pending: false,
+            portal_timer: Default::default(),
+            mining: Default::default(),
+            pickaxe_mining: Default::default(),
+            mining_face: None,
+            vitals: Default::default(),
+            persist_vitals: false,
+            last_melee_attempt: None,
+            last_attack: None,
+            last_melee_hurt: None,
+            fall: Default::default(),
+            eating: Default::default(),
+            regen: Default::default(),
+            last_sprint_cost: None,
+            view: ChunkView::new(center, radius),
+            viewers: Default::default(),
+            sent: Default::default(),
+            metadata_dirty: false,
+            swings: Vec::new(),
+            inventory: Inventory::default(),
+            rejected_inventory_action: None,
+            open_chest: None,
+            last_chest_window: 0,
+            equipment_sent: Default::default(),
+            block_ack: None,
+            last_crop_harvest_sequence: None,
+            joined_tick: 0,
+            last_activity: Instant::now(),
+            visibility_moved: false,
+            claim: claim_of(center, radius),
+            inbox: VecDeque::new(),
+            removed: false,
+        }
+    }
+
+    fn assert_matches_dense(region: &Region) -> Vec<VisibilityChange> {
+        let mut dense = Vec::new();
+        for (v, viewer) in region.players.iter().enumerate() {
+            for (t, target) in region.players.iter().enumerate().filter(|(t, _)| *t != v) {
+                let show = should_see(viewer, target);
+                if target.viewers.contains(&viewer.id) != show {
+                    dense.push((v, t, show));
+                }
+            }
+        }
+        let chunks = OccupiedChunks::new(&region.players);
+        assert_eq!(chunks.changes(region), dense);
+        dense
+    }
+
+    #[test]
+    fn indexed_visibility_matches_full_scan_for_sparse_players_and_stale_viewers() {
+        let mut region = Region::default();
+        for i in 0..96 {
+            let group = i / 3;
+            let x = f64::from(group) * -160.0;
+            let offset = [0.0, -16.0, -16.001][i as usize % 3];
+            let mut p = player(
+                (i * 3 + 1) as PlayerId,
+                [x + offset, 65.0, -16.0],
+                if i % 4 == 0 { 33 } else { 2 },
+            );
+            let center = p.chunk();
+            p.view.sent.insert(center);
+            if i % 5 != 0 {
+                p.view.sent.insert(ChunkPos::new(center.x + 1, center.z));
+            }
+            if i % 7 == 0 {
+                p.view.sent.insert(ChunkPos::new(center.x - 1, center.z));
+            }
+            // These deliberately stale audiences include far-away, removed and absent viewers.
+            p.viewers.extend([(i * 3 + 1) as PlayerId, 1, 4, 10_000]);
+            p.removed = i % 11 == 0;
+            region.add_player(p);
+        }
+        let chunks = OccupiedChunks::new(&region.players);
+        assert!(chunks.is_sparse(region.players.len()));
+        let mut candidates = 0;
+        for viewer in &region.players {
+            chunks.candidates(viewer, |_| candidates += 1);
+        }
+        assert!(candidates <= region.players.len() * 3);
+        let changes = assert_matches_dense(&region);
+        assert!(changes.iter().any(|&(v, _, show)| v == 0 && !show));
+        assert!(changes.iter().any(|&(_, _, show)| show));
+
+        // One-way visibility exactly at the range boundary, and not across a diagonal.
+        let mut boundary = Region::default();
+        let mut visitor = player(17, [-16.0, 65.0, -16.0], 2);
+        visitor
+            .view
+            .sent
+            .extend([ChunkPos::new(0, -1), ChunkPos::new(0, 0)]);
+        boundary.add_player(visitor);
+        boundary.add_player(player(31, [0.0, 65.0, -16.0], 2));
+        boundary.add_player(player(49, [0.0, 65.0, 0.0], 2));
+        assert_eq!(assert_matches_dense(&boundary), vec![(0, 1, true)]);
+    }
+
+    #[test]
+    fn indexed_visibility_matches_dense_when_every_chunk_search_strategy_is_used() {
+        let mut region = Region::default();
+        // 36 occupied chunks, so 2-chunk viewers with >9 sent chunks use the
+        // small search square; far-view viewers alternate between sent and occupied scans.
+        for x in -3..3 {
+            for z in -3..3 {
+                let id = (x + 3) * 6 + z + 4;
+                let radius = if id % 3 == 0 { 2 } else { 33 };
+                let mut p = player(
+                    id as PlayerId,
+                    [f64::from(16 * x), 64.0, f64::from(16 * z)],
+                    radius,
+                );
+                if id % 3 == 1 {
+                    p.view.sent.insert(ChunkPos::new(x - 1, z));
+                } else {
+                    p.view
+                        .sent
+                        .extend((-3..3).flat_map(|x| (-3..3).map(move |z| ChunkPos::new(x, z))));
+                    p.view.sent.insert(ChunkPos::new(-99, -99));
+                }
+                region.add_player(p);
+            }
+        }
+        assert!(!assert_matches_dense(&region).is_empty());
+    }
 
     #[test]
     fn capped_or_duplicate_ground_viewers_do_not_get_spawn_packets() {
