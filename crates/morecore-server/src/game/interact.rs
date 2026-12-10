@@ -590,8 +590,16 @@ impl Region {
         if ctx.config.experimental_neighbor_connections {
             self.refresh_neighbor_connections(ctx, changes);
         }
+        let wire_changes = if ctx.config.experimental_flat_wire {
+            self.refresh_flat_wire(ctx, changes)
+        } else {
+            Vec::new()
+        };
         if ctx.config.experimental_direct_redstone {
             self.refresh_direct_lamps(ctx, changes);
+            for batch in wire_changes.chunks(32) {
+                self.refresh_direct_lamps(ctx, batch);
+            }
         }
         true
     }
@@ -600,6 +608,7 @@ impl Region {
         &self,
         pos: BlockPos,
         state: BlockState,
+        allow_wire: bool,
     ) -> Option<block::lamp_power::LampAction> {
         let neighbors = Direction::ALL.map(|face| {
             let neighbor = pos.relative(face);
@@ -607,6 +616,19 @@ impl Region {
                 .then(|| self.chunks.block(neighbor))
                 .flatten()
         });
+        if allow_wire
+            && state.block().name == "redstone_lamp"
+            && Direction::ALL.into_iter().zip(neighbors).any(|(face, neighbor)| {
+                face.is_horizontal()
+                    && neighbor
+                        .and_then(block::wire_state::wire_power)
+                        .is_some_and(|p| p > 0)
+            })
+        {
+            return state
+                .with("lit", "true")
+                .map(block::lamp_power::LampAction::Powered);
+        }
         block::lamp_power::lamp_power(state, neighbors)
     }
 
@@ -636,7 +658,7 @@ impl Region {
             if state.block().name != "redstone_lamp" {
                 continue;
             }
-            match self.lamp_action_at(pos, state) {
+            match self.lamp_action_at(pos, state, ctx.config.experimental_flat_wire) {
                 Some(LampAction::Powered(on)) => {
                     // A returning source cancels the existing off timer even though
                     // the still-lit lamp need not be written again.
@@ -651,6 +673,125 @@ impl Region {
                 _ => {}
             }
         }
+    }
+
+    fn refresh_flat_wire(
+        &mut self,
+        ctx: &Shared<'_>,
+        changed: &[(BlockPos, BlockState)],
+    ) -> Vec<(BlockPos, BlockState)> {
+        use rustc_hash::FxHashSet;
+
+        if changed.is_empty() || changed.len() > 32 {
+            return Vec::new();
+        }
+        const SIDES: [Direction; 4] = [
+            Direction::North,
+            Direction::East,
+            Direction::South,
+            Direction::West,
+        ];
+        let mut seeds: Vec<_> = changed
+            .iter()
+            .flat_map(|&(pos, _)| std::iter::once(pos).chain(SIDES.into_iter().map(move |d| pos.relative(d))))
+            .collect();
+        seeds.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
+        seeds.dedup();
+
+        let mut visited = FxHashSet::default();
+        let mut budget = 256usize;
+        let mut all_changes = Vec::new();
+        for seed in seeds {
+            if budget == 0 {
+                break;
+            }
+            if visited.contains(&seed)
+                || !self.may_use(seed.chunk())
+                || !self.chunks.block(seed).is_some_and(block::wire_state::is_wire)
+            {
+                continue;
+            }
+            if let Some(edits) = self.solve_flat_wire(seed, &mut visited, &mut budget) {
+                if !edits.is_empty() && self.change_blocks_raw(ctx, &edits, None) {
+                    all_changes.extend(edits);
+                }
+            }
+        }
+        all_changes
+    }
+
+    fn solve_flat_wire(
+        &self,
+        seed: BlockPos,
+        visited: &mut rustc_hash::FxHashSet<BlockPos>,
+        budget: &mut usize,
+    ) -> Option<Vec<(BlockPos, BlockState)>> {
+        use super::wire_signal::{MAX_NODES, WireNode, solve};
+        use block::wire_state::{direct_source, is_wire, shape_wire};
+        use rustc_hash::FxHashMap;
+        const SIDES: [Direction; 4] = [
+            Direction::North,
+            Direction::East,
+            Direction::South,
+            Direction::West,
+        ];
+
+        let mut positions = vec![seed];
+        let mut indices = FxHashMap::default();
+        indices.insert(seed, 0usize);
+        visited.insert(seed);
+        let mut old = Vec::new();
+        let mut adjacencies = Vec::new();
+        let mut nodes = Vec::new();
+        let mut i = 0;
+        while i < positions.len() {
+            *budget = budget.checked_sub(1)?;
+            let pos = positions[i];
+            old.push(self.chunks.block(pos)?);
+            let mut neighbors = [BlockState::AIR; 4];
+            let mut edges = [None; 4];
+            for (k, side) in SIDES.into_iter().enumerate() {
+                let other = pos.relative(side);
+                if !self.may_use(other.chunk()) {
+                    return None;
+                }
+                let state = self.chunks.block(other)?;
+                if !state.is_valid() {
+                    return None;
+                }
+                neighbors[k] = state;
+                if is_wire(state) {
+                    let index = if let Some(&known) = indices.get(&other) {
+                        known
+                    } else {
+                        if positions.len() >= MAX_NODES {
+                            return None;
+                        }
+                        let next = positions.len();
+                        positions.push(other);
+                        visited.insert(other);
+                        indices.insert(other, next);
+                        next
+                    };
+                    edges[k] = Some(index);
+                }
+            }
+            nodes.push(WireNode {
+                neighbours: edges,
+                direct: neighbors.into_iter().any(direct_source),
+            });
+            adjacencies.push(neighbors);
+            i += 1;
+        }
+        let values = solve(&nodes)?;
+        let mut edits = Vec::new();
+        for (i, &pos) in positions.iter().enumerate() {
+            let state = shape_wire(old[i], adjacencies[i], values[i])?;
+            if state != old[i] {
+                edits.push((pos, state));
+            }
+        }
+        Some(edits)
     }
 
     fn refresh_neighbor_connections(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {

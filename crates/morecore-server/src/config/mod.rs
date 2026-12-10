@@ -82,6 +82,7 @@ pub struct ServerConfig {
     pub experimental_ground_items: bool,
     pub experimental_block_use: bool,
     pub experimental_direct_redstone: bool,
+    pub experimental_flat_wire: bool,
     pub experimental_neighbor_connections: bool,
     pub experimental_ground_drops: bool,
     pub experimental_plain_inventory: bool,
@@ -310,6 +311,10 @@ impl ServerConfig {
             experimental_neighbor_connections: core.world.experimental_neighbor_connections
                 && !core.world.persistent,
             // The test cursor is session-only and is not included in playerdata.
+            experimental_flat_wire: core.world.experimental_flat_wire
+                && core.world.experimental_direct_redstone
+                && core.world.experimental_block_use
+                && !core.world.persistent,
             experimental_plain_inventory: core.world.experimental_plain_inventory && !core.world.persistent,
             experimental_vitals: core.world.experimental_vitals
                 && (!core.world.persistent || core.world.experimental_persistent_vitals),
@@ -647,6 +652,21 @@ mod tests {
                 .unwrap()
                 .experimental_survival_mining
         );
+    }
+
+    #[test]
+    fn level_wire_requires_all_redstone_flags_and_volatile_world() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..16 {
+            core.world.experimental_flat_wire = flags & 1 != 0;
+            core.world.experimental_direct_redstone = flags & 2 != 0;
+            core.world.experimental_block_use = flags & 4 != 0;
+            core.world.persistent = flags & 8 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_flat_wire, flags == 7);
+        }
     }
 
     #[test]

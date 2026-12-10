@@ -35,6 +35,7 @@ pub mod storage_io;
 mod tracker;
 pub mod view;
 mod vitals;
+mod wire_signal;
 pub mod world;
 pub mod world_disk;
 

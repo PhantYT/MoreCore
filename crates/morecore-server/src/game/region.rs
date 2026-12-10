@@ -238,7 +238,7 @@ impl Region {
             if entry.kind == ReleaseKind::Lamp
                 && (!ctx.config.experimental_direct_redstone
                     || !matches!(
-                        self.lamp_action_at(entry.pos, entry.expected),
+                        self.lamp_action_at(entry.pos, entry.expected, ctx.config.experimental_flat_wire),
                         Some(super::block::lamp_power::LampAction::Unpowered(state)) if state == entry.released
                     ))
             {

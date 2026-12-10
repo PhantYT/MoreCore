@@ -16,6 +16,7 @@ mod place;
 pub(super) mod stair_connections;
 pub(super) mod toggle_use;
 pub(super) mod wall_connections;
+pub(super) mod wire_state;
 
 pub use place::{PlaceContext, Placement, place};
 
