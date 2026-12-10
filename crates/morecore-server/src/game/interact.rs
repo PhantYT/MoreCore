@@ -93,9 +93,13 @@ impl Region {
         }
     }
 
-    /// Spawn protection and the world border (vanilla's `mayInteract`).
-    fn may_build_at(&self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
-        if !self.can_change_block(pos, ctx) || pos.x.abs() >= BORDER || pos.z.abs() >= BORDER {
+    /// Spawn protection and the world border (vanilla's `mayInteract`). Read-only support may
+    /// still be clicked to place a block at a different, writable point.
+    fn may_interact_at(&self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
+        if !self.may_use(pos.chunk())
+            || pos.x.unsigned_abs() >= BORDER as u32
+            || pos.z.unsigned_abs() >= BORDER as u32
+        {
             return false;
         }
         let radius = ctx.config.spawn_protection;
@@ -104,6 +108,10 @@ impl Region {
         }
         let spawn = ctx.world.spawn;
         (pos.x - spawn.x).abs().max((pos.z - spawn.z).abs()) > radius
+    }
+
+    fn may_build_at(&self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
+        self.may_interact_at(ctx, i, pos) && self.can_change_block(pos, ctx)
     }
 
     pub(super) fn ack_block_changes(&mut self, i: usize, sequence: i32) {
@@ -338,7 +346,7 @@ impl Region {
         let mut placed = false;
         if pos.y > max_y {
             self.build_too_high(i, max_y);
-        } else if p.awaiting_teleport.is_none() && self.may_build_at(ctx, i, pos) {
+        } else if p.awaiting_teleport.is_none() && self.may_interact_at(ctx, i, pos) {
             placed = self.use_item_on_block(ctx, i, hand, pos, face, cursor);
             let p = &self.players[i];
             let holds_block = p
@@ -499,7 +507,7 @@ impl Region {
             || placement
                 .parts
                 .iter()
-                .any(|(pos, _)| !self.can_change_block(*pos, ctx))
+                .any(|(pos, _)| !self.may_build_at(ctx, i, *pos))
         {
             for &(part, _) in &placement.parts {
                 self.resend_block(ctx, i, part);

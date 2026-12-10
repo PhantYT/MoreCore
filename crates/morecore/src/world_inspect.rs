@@ -281,7 +281,7 @@ fn write_edit_estimate(report: &mut String, name: &str, region: &RegionStats, de
     let unsampled = region.records - deep.examined;
     writeln!(
         report,
-        "{name} terrain edit estimate: {read_only} known read-only inline FULL {:?}; {} inline FULL without detected blocker; {} unknown ({} unassessed payloads, {} unsupported codecs); {} external (read-only if loadable; import rejects); {} known proto not applicable; {} not sampled{}.",
+        "{name} terrain edit estimate: {read_only} restricted inline FULL {:?}; {} inline FULL without detected blocker; {} unknown ({} unassessed payloads, {} unsupported codecs); {} external (read-only if loadable; import rejects); {} known proto not applicable; {} not sampled{}.",
         deep.read_only,
         deep.without_edit_blocker,
         deep.edit_unknown + deep.skipped - deep.external,
@@ -294,7 +294,7 @@ fn write_edit_estimate(report: &mut String, name: &str, region: &RegionStats, de
     ).unwrap();
     writeln!(
         report,
-        "  Estimate checks edit-policy fields only, not complete terrain decoding or import eligibility."
+        "  Estimate checks restrictions on whole-chunk editing only, not complete terrain decoding, individual block positions or import eligibility."
     )
     .unwrap();
 }
@@ -1018,9 +1018,7 @@ mod tests {
         fs::write(&path, &region).unwrap();
         let report = inspect_deep(&root.0).unwrap();
         assert!(
-            report.contains(
-                r#"2 known read-only inline FULL {"block palette metadata": 1, "block_entities": 1}"#
-            )
+            report.contains(r#"2 restricted inline FULL {"block palette metadata": 1, "block_entities": 1}"#)
         );
         assert!(report.contains("1 inline FULL without detected blocker"));
         assert!(report.contains("4 unknown (3 unassessed payloads, 1 unsupported codecs)"));

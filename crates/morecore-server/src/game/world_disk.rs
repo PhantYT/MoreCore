@@ -14,6 +14,7 @@ use std::{
 };
 
 use libdeflater::{CompressionLvl, Compressor, DecompressionError, Decompressor};
+use morecore_data::BlockState;
 use morecore_types::{BlockPos, ChunkPos, Dimension};
 use morecore_world::{
     Chunk,
@@ -86,6 +87,21 @@ impl StoredChunk {
 
     pub(super) fn permits_terrain_edit(&self) -> bool {
         !self.revision.is_some_and(|revision| revision.external) && self.document.permits_terrain_edit()
+    }
+
+    pub(super) fn can_edit_block(&self, pos: BlockPos) -> bool {
+        !self.revision.is_some_and(|revision| revision.external) && self.document.can_edit_block(pos)
+    }
+
+    pub(super) fn blocks_neighbor_edits(&self, pos: BlockPos) -> bool {
+        self.document.blocks_neighbor_edits(pos)
+    }
+
+    pub(super) fn edit_block(&mut self, pos: BlockPos, state: BlockState) -> Option<BlockState> {
+        if self.revision.is_some_and(|revision| revision.external) {
+            return None;
+        }
+        self.document.edit_block(pos, state, true)
     }
 
     /// Shares current terrain with encoders/savers without a deep copy.
@@ -588,6 +604,94 @@ mod tests {
         assert!(region.chunks.prepare_saves(8).is_empty());
         assert!(region.change_blocks(&ctx, &[(writable, stone())], None));
         assert_eq!(region.chunks.prepare_saves(8).len(), 1);
+    }
+
+    #[test]
+    fn scoped_block_ticks_protect_neighboring_chunks_and_keep_atomic_batches_clean() {
+        use crate::game::{
+            Shared,
+            region::Region,
+            regions::{Regionizer, SectionPos},
+            world::WorldInfo,
+        };
+        use morecore_nbt::{List, ReadLimits, read_named, write_named};
+
+        let fixture = Fixture::new();
+        let mut disk = fixture.open();
+        let mut initial = fresh();
+        let leaves = BlockState::parse("oak_leaves").unwrap();
+        initial.chunk_mut().set_block(15, 75, 4, leaves);
+        let source = BlockPos::new(POS.x * 16 + 15, 75, POS.z * 16 + 4);
+        let neighbor = source.relative(morecore_types::Direction::East);
+        let safe = BlockPos::new(source.x - 3, source.y, source.z);
+        let bytes = initial.document.encode().unwrap();
+        let (name, mut root) = read_named(&mut bytes.as_slice(), ReadLimits::default()).unwrap();
+        let ticks = List::Compound(vec![
+            Compound::new()
+                .with("i", "minecraft:oak_leaves")
+                .with("x", source.x)
+                .with("y", source.y)
+                .with("z", source.z)
+                .with("t", 4_i32)
+                .with("p", 0_i32),
+        ]);
+        root.insert("block_ticks", ticks);
+        let mut raw = Vec::new();
+        write_named(&mut raw, &name, &root).unwrap();
+        let mut stored = StoredChunk {
+            document: ChunkNbt::decode(&raw, POS, MIN_Y, HEIGHT, biome()).unwrap(),
+            revision: None,
+        };
+        disk.save_chunk(&mut stored).unwrap();
+        let loaded = load(&mut disk).unwrap().unwrap();
+        assert!(!loaded.permits_terrain_edit());
+        assert!(loaded.can_edit_block(safe));
+        assert!(!loaded.can_edit_block(source));
+        assert!(loaded.blocks_neighbor_edits(neighbor));
+
+        let mut regions = Regionizer::<Region>::new(false);
+        let owner = regions.create();
+        let region = regions.get_mut(owner).unwrap();
+        for p in [POS, neighbor.chunk()] {
+            region.sections.add_ref(SectionPos::of(p));
+        }
+        let world = WorldInfo::flat_overworld(Default::default());
+        assert!(region.chunks.load(neighbor.chunk(), 0, &world));
+        assert!(region.chunks.insert_stored(loaded, 0));
+        regions.resolve(0);
+        let owner = regions.owner_of(SectionPos::of(POS)).unwrap();
+        let region = regions.get_mut(owner).unwrap();
+        assert_eq!(region.chunks.set_block(source, BlockState::AIR), None);
+        assert_eq!(region.chunks.set_block(neighbor, stone()), None);
+        assert!(region.chunks.can_edit_block(safe, true));
+        assert!(!region.chunks.can_edit_block(neighbor, true));
+        let unknown_edge = BlockPos::new(source.x - 15, source.y, source.z);
+        let west = ChunkPos::new(POS.x - 1, POS.z);
+        assert!(region.chunks.can_edit_block(unknown_edge, false));
+        assert!(!region.chunks.can_edit_block(unknown_edge, true));
+        assert!(region.chunks.insert_placeholder(west, 0, &world));
+        assert!(region.chunks.can_edit_block(unknown_edge, true));
+        fs::write(fixture.0.join("eula.txt"), "eula=true\n").unwrap();
+        fs::write(fixture.0.join("morecore.toml"), "[world]\npersistent=true\n").unwrap();
+        let config = crate::config::ServerConfig::load(&fixture.0).unwrap();
+        let ctx = Shared {
+            config: &config,
+            world: &world,
+            tick: 0,
+            encoder: crate::net::play_encoder(&config),
+            has_ops: false,
+        };
+        assert!(!region.change_blocks(&ctx, &[(safe, stone()), (neighbor, stone())], None));
+        assert_eq!(region.chunks.block(safe), Some(BlockState::AIR));
+        assert!(region.chunks.prepare_saves(8).is_empty());
+        assert!(region.change_blocks(&ctx, &[(safe, stone())], None));
+        let mut save = region.chunks.prepare_saves(8).pop().unwrap();
+        disk.save_chunk(&mut save.stored).unwrap();
+        let reread = load(&mut disk).unwrap().unwrap();
+        assert_eq!(reread.chunk().block(safe.x & 15, safe.y, safe.z & 15), stone());
+        let serialized = reread.document.encode().unwrap();
+        let (_, new_root) = read_named(&mut serialized.as_slice(), ReadLimits::default()).unwrap();
+        assert_eq!(new_root.get("block_ticks"), root.get("block_ticks"));
     }
 
     #[cfg(unix)]

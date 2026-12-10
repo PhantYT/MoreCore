@@ -228,12 +228,40 @@ impl Chunks {
         self.map.contains_key(&pos)
     }
 
-    /// Only loaded terrain the disk codec can safely round-trip is writable. Placeholders
-    /// for missing records and unsupported imported metadata remain read-only.
+    /// Whether the loaded record supports unrestricted whole-chunk edits. Per-block changes
+    /// must use `can_edit_block` to admit scoped edits without ignoring scheduled ticks.
     pub fn is_writable(&self, pos: ChunkPos) -> bool {
         self.map
             .get(&pos)
             .is_some_and(|h| !h.placeholder && h.stored.permits_terrain_edit())
+    }
+
+    /// Both the edited point and the face-neighbors of retained block ticks are guarded.
+    /// An imported-only world must know any adjacent chunk on the other side of a boundary;
+    /// a loaded void placeholder is an authoritative absence and has no protected ticks.
+    pub(super) fn can_edit_block(&self, pos: BlockPos, require_neighbors: bool) -> bool {
+        let home = pos.chunk();
+        if !self
+            .map
+            .get(&home)
+            .is_some_and(|h| !h.placeholder && h.stored.can_edit_block(pos))
+        {
+            return false;
+        }
+        let edge = |coord| match coord & 15 {
+            0 => Some(-1),
+            15 => Some(1),
+            _ => None,
+        };
+        let neighbors = [
+            edge(pos.x).map(|dx| ChunkPos::new(home.x + dx, home.z)),
+            edge(pos.z).map(|dz| ChunkPos::new(home.x, home.z + dz)),
+        ];
+        neighbors.into_iter().flatten().all(|neighbor| {
+            self.map.get(&neighbor).map_or(!require_neighbors, |h| {
+                h.placeholder || !h.stored.blocks_neighbor_edits(pos)
+            })
+        })
     }
 
     pub(super) fn insert_placeholder(&mut self, pos: ChunkPos, tick: u64, world: &WorldInfo) -> bool {
@@ -472,20 +500,12 @@ impl Chunks {
     /// Sets a block; returns the previous state, or `None` if the chunk is not loaded or `pos` is
     /// outside the world's height.
     pub fn set_block(&mut self, pos: BlockPos, state: BlockState) -> Option<BlockState> {
-        let h = self
-            .map
-            .get_mut(&pos.chunk())
-            .filter(|h| !h.placeholder && h.stored.permits_terrain_edit())?;
-        let chunk = h.stored.chunk();
-        if !(chunk.min_y()..chunk.min_y() + chunk.height() as i32).contains(&pos.y) {
+        if !self.can_edit_block(pos, false) {
             return None;
         }
-        let (x, z) = (pos.x & 15, pos.z & 15);
-        let old = chunk.block(x, pos.y, z);
+        let h = self.map.get_mut(&pos.chunk())?;
+        let old = h.stored.edit_block(pos, state)?;
         if old != state {
-            h.stored
-                .chunk_mut()
-                .set_block_deferred_light(x, pos.y, z, state)?;
             if NETHER_PORTAL_STATES.contains(&state.0) {
                 h.nether_portals.insert(pos);
             } else if NETHER_PORTAL_STATES.contains(&old.0) {

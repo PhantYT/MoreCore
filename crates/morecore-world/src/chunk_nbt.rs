@@ -1,12 +1,17 @@
 //! Named-NBT payloads for full Java 1.21.11 chunks. File sectors and compression belong to Anvil.
 //!
 //! The original NBT is retained as a template. Editing a chunk recomputes heightmaps and invalidates
-//! vanilla's cached light; block-entity and scheduled-tick chunks cannot be rewritten after editing
-//! until the game can keep those records in sync. Older DataVersions require a separate converter.
+//! vanilla's cached light. Local edits may leave supported retained block ticks untouched;
+//! their cells and face neighbors remain protected. Other unsupported records block all terrain
+//! rewrites. Older DataVersions require a separate converter.
 
-use std::{collections::BTreeMap, fmt, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    sync::Arc,
+};
 
-use morecore_data::{BIOMES, BlockState, biome_by_name};
+use morecore_data::{BIOMES, BlockState, biome_by_name, block::block_by_name};
 use morecore_nbt::{Compound, List, NbtError, ReadLimits, Tag, read_named, write_named};
 use morecore_types::{BlockPos, ChunkPos, Dimension};
 
@@ -247,10 +252,17 @@ fn has_opaque_block_palette_metadata(section: &Compound) -> bool {
         })
 }
 
-fn known_terrain_edit_blocker(document: &Compound, sections: &[Compound]) -> Option<&'static str> {
+fn known_terrain_edit_blocker(
+    document: &Compound,
+    sections: &[Compound],
+    scoped_block_ticks: bool,
+) -> Option<&'static str> {
     ["block_entities", "entities", "block_ticks", "fluid_ticks"]
         .into_iter()
         .find(|key| {
+            if scoped_block_ticks && *key == "block_ticks" {
+                return false;
+            }
             document
                 .get(key)
                 .is_some_and(|tag| !matches!(tag, Tag::List(items) if items.is_empty()))
@@ -271,8 +283,9 @@ fn section_entries(document: &Compound) -> std::result::Result<&[Compound], &'st
     }
 }
 
-/// Screen canonical Java 1.21.11 chunk metadata for the same unsupported edit blockers
-/// used by the decoded runtime document. `Err` means the metadata could not be screened;
+/// Screen canonical Java 1.21.11 chunk metadata for unrestricted terrain edit blockers.
+/// Local block edits may be possible even if this reports retained block ticks.
+/// `Err` means the metadata could not be screened;
 /// `Ok(None)` says nothing about terrain validity, chunk status, or importability.
 pub fn terrain_edit_blocker(document: &Compound) -> std::result::Result<Option<&'static str>, &'static str> {
     if !matches!(document.get("DataVersion"), Some(Tag::Int(DATA_VERSION))) {
@@ -311,7 +324,7 @@ pub fn terrain_edit_blocker(document: &Compound) -> std::result::Result<Option<&
             }
         }
     }
-    Ok(known_terrain_edit_blocker(document, sections))
+    Ok(known_terrain_edit_blocker(document, sections, false))
 }
 
 fn write_section(tag: &mut Compound, section: &Section) -> Result<()> {
@@ -402,14 +415,111 @@ fn exact_gateway_exits(chunk: &Chunk, document: &Compound) -> Option<Arc<Gateway
     (!exits.is_empty()).then(|| Arc::new(exits))
 }
 
+const MAX_RETAINED_BLOCK_TICKS: usize = 4096;
+
+#[derive(Clone, Debug)]
+enum RetainedBlockTicks {
+    Empty,
+    Scoped(Arc<BTreeSet<[i32; 3]>>),
+    Unscoped,
+}
+
+impl RetainedBlockTicks {
+    fn from_canonical_document(document: &Compound, chunk: &Chunk) -> Self {
+        let Some(tag) = document.get("block_ticks") else {
+            return Self::Empty;
+        };
+        // Match the existing guard: any empty list is harmless, independent of list element type.
+        if matches!(tag, Tag::List(items) if items.is_empty()) {
+            return Self::Empty;
+        }
+        let Tag::List(List::Compound(records)) = tag else {
+            return Self::Unscoped;
+        };
+        if records.len() > MAX_RETAINED_BLOCK_TICKS {
+            return Self::Unscoped;
+        }
+        const BORDER: u32 = 29_999_984;
+        let mut positions = BTreeSet::new();
+        for record in records {
+            if record.len() != 6 {
+                return Self::Unscoped;
+            }
+            let (Ok(x), Ok(y), Ok(z), Ok(priority), Ok(_signed_delay), Some(name)) = (
+                int(record, "x"),
+                int(record, "y"),
+                int(record, "z"),
+                int(record, "p"),
+                int(record, "t"),
+                record.get_str("i"),
+            ) else {
+                return Self::Unscoped;
+            };
+            let Some(block_id) = name.strip_prefix("minecraft:").and_then(block_by_name) else {
+                return Self::Unscoped;
+            };
+            let pos = BlockPos::new(x, y, z);
+            if pos.chunk() != chunk.pos()
+                || chunk.section_at(y).is_none()
+                || x.unsigned_abs() >= BORDER
+                || z.unsigned_abs() >= BORDER
+                || !(-3..=3).contains(&priority)
+                || chunk.block(x, y, z).block_id() != block_id
+            {
+                return Self::Unscoped;
+            }
+            // Stale records are legitimate vanilla data but outside this first editable subset.
+            // Keep every original entry; only the internal protection coordinates are deduplicated.
+            positions.insert([x, y, z]);
+        }
+        Self::Scoped(Arc::new(positions))
+    }
+
+    fn protects(&self, pos: BlockPos) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::Unscoped => true,
+            Self::Scoped(positions) => [
+                [0, 0, 0],
+                [1, 0, 0],
+                [-1, 0, 0],
+                [0, 1, 0],
+                [0, -1, 0],
+                [0, 0, 1],
+                [0, 0, -1],
+            ]
+            .into_iter()
+            .any(|[dx, dy, dz]| {
+                if let (Some(x), Some(y), Some(z)) = (
+                    pos.x.checked_add(dx),
+                    pos.y.checked_add(dy),
+                    pos.z.checked_add(dz),
+                ) {
+                    positions.contains(&[x, y, z])
+                } else {
+                    false
+                }
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TerrainDirty {
+    Clean,
+    Tracked,
+    Unrestricted,
+}
+
 #[derive(Clone, Debug)]
 pub struct ChunkNbt {
     chunk: Arc<Chunk>,
     original: Arc<Compound>,
     gateway_exits: Option<Arc<GatewayExits>>,
     terrain_edit_blocker: Option<&'static str>,
+    retained_block_ticks: RetainedBlockTicks,
     name: String,
-    dirty: bool,
+    dirty: TerrainDirty,
 }
 
 impl ChunkNbt {
@@ -419,8 +529,9 @@ impl ChunkNbt {
             original: Arc::new(Compound::new()),
             gateway_exits: None,
             terrain_edit_blocker: None,
+            retained_block_ticks: RetainedBlockTicks::Empty,
             name: String::new(),
-            dirty: true,
+            dirty: TerrainDirty::Tracked,
         }
     }
 
@@ -428,11 +539,54 @@ impl ChunkNbt {
         &self.chunk
     }
 
-    /// Whether this document can rewrite terrain without losing or invalidating unsupported data.
-    /// Check before mutating live terrain; the same precomputed guard still protects encoding.
+    /// Whether the whole document allows unrestricted terrain rewrites.
+    /// Use `can_edit_block` for coordinate-scoped edits in chunks with retained ticks.
     #[inline]
     pub fn permits_terrain_edit(&self) -> bool {
+        self.terrain_edit_blocker.is_none() && matches!(self.retained_block_ticks, RetainedBlockTicks::Empty)
+    }
+
+    /// Whether retained scheduled ticks block an edit at this world position. Callers may check a
+    /// loaded adjacent holder when an edit crosses its face-neighbor radius.
+    #[inline]
+    pub fn blocks_neighbor_edits(&self, pos: BlockPos) -> bool {
+        self.retained_block_ticks.protects(pos)
+    }
+
+    /// Check that a world position belongs to this holder and is safe to mutate.
+    #[inline]
+    pub fn can_edit_block(&self, pos: BlockPos) -> bool {
         self.terrain_edit_blocker.is_none()
+            && (self.dirty != TerrainDirty::Unrestricted || self.permits_terrain_edit())
+            && pos.chunk() == self.chunk.pos()
+            && self.chunk.section_at(pos.y).is_some()
+            && !self.blocks_neighbor_edits(pos)
+    }
+
+    /// Mutate only a checked cell. No-op edits preserve the original document unchanged.
+    pub fn edit_block(
+        &mut self,
+        pos: BlockPos,
+        state: BlockState,
+        deferred_light: bool,
+    ) -> Option<BlockState> {
+        if !self.can_edit_block(pos) || !state.is_valid() {
+            return None;
+        }
+        let old = self.chunk.block(pos.x, pos.y, pos.z);
+        if old == state {
+            return Some(old);
+        }
+        let chunk = Arc::make_mut(&mut self.chunk);
+        let previous = if deferred_light {
+            chunk.set_block_deferred_light(pos.x, pos.y, pos.z, state)
+        } else {
+            chunk.set_block(pos.x, pos.y, pos.z, state)
+        }?;
+        if self.dirty == TerrainDirty::Clean {
+            self.dirty = TerrainDirty::Tracked;
+        }
+        Some(previous)
     }
 
     /// Looks up a retained, exact vanilla 1.21.11 End gateway link without modifying its NBT.
@@ -460,7 +614,7 @@ impl ChunkNbt {
 
     /// Taking a mutable reference marks the saved light and heightmap caches as potentially stale.
     pub fn chunk_mut(&mut self) -> &mut Chunk {
-        self.dirty = true;
+        self.dirty = TerrainDirty::Unrestricted;
         Arc::make_mut(&mut self.chunk)
     }
 
@@ -546,20 +700,26 @@ impl ChunkNbt {
         // Runtime light uses the core's current approximations, not foreign cached light.
         chunk.recalculate_light();
         let gateway_exits = exact_gateway_exits(&chunk, &original);
-        let terrain_edit_blocker = known_terrain_edit_blocker(&original, entries);
+        let retained_block_ticks = RetainedBlockTicks::from_canonical_document(&original, &chunk);
+        let terrain_edit_blocker = known_terrain_edit_blocker(
+            &original,
+            entries,
+            matches!(retained_block_ticks, RetainedBlockTicks::Scoped(_)),
+        );
         Ok(Self {
             chunk: Arc::new(chunk),
             original: Arc::new(original),
             gateway_exits,
             terrain_edit_blocker,
+            retained_block_ticks,
             name,
-            dirty: false,
+            dirty: TerrainDirty::Clean,
         })
     }
 
     pub fn encode(&self) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        if self.dirty {
+        if self.dirty != TerrainDirty::Clean {
             let root = self.updated_root()?;
             write_named(&mut bytes, &self.name, &root)?;
         } else {
@@ -576,6 +736,9 @@ impl ChunkNbt {
         let (bottom, top) = section_bounds(chunk.min_y(), chunk.height())?;
         if let Some(key) = self.terrain_edit_blocker {
             return Err(ChunkNbtError::UnsafeEdit(key));
+        }
+        if self.dirty == TerrainDirty::Unrestricted && !self.permits_terrain_edit() {
+            return Err(ChunkNbtError::UnsafeEdit("block_ticks"));
         }
         let mut root = self.original.as_ref().clone();
         root.insert("DataVersion", DATA_VERSION);
@@ -842,6 +1005,102 @@ mod tests {
         };
         assert_eq!(sections[0].get_i64("foreign_section"), Some(47));
         assert!(sections[0].get("SkyLight").is_none());
+    }
+
+    fn block_tick_fixture() -> (Compound, Compound, BlockPos) {
+        let mut chunk = flat();
+        let pos = BlockPos::new(-33 * 16, 68, 31 * 16);
+        let leaves = BlockState::parse("oak_leaves[distance=3,persistent=true]").unwrap();
+        chunk.set_block(pos.x, pos.y, pos.z, leaves).unwrap();
+        let source = parsed(&ChunkNbt::from_chunk(chunk).encode().unwrap());
+        let tick = Compound::new()
+            .with("i", "minecraft:oak_leaves")
+            .with("p", -3_i32)
+            .with("t", -18_i32)
+            .with("x", pos.x)
+            .with("y", pos.y)
+            .with("z", pos.z);
+        (source, tick, pos)
+    }
+
+    #[test]
+    fn scoped_block_ticks_protect_only_the_cell_and_face_neighbors_and_round_trip() {
+        let (source, tick, pos) = block_tick_fixture();
+        let ticks = List::Compound(vec![tick.clone(), tick.with("t", 2_i32)]);
+        let bytes = serialized(&source.with("block_ticks", ticks.clone()));
+        let mut scoped = decode(&bytes).unwrap();
+        assert!(!scoped.permits_terrain_edit());
+        let stone = BlockState::default_of("stone").unwrap();
+        for [dx, dy, dz] in [
+            [0, 0, 0],
+            [1, 0, 0],
+            [-1, 0, 0],
+            [0, 1, 0],
+            [0, -1, 0],
+            [0, 0, 1],
+            [0, 0, -1],
+        ] {
+            let neighbor = pos.offset(dx, dy, dz);
+            assert!(scoped.blocks_neighbor_edits(neighbor));
+            assert!(!scoped.can_edit_block(neighbor));
+            assert_eq!(scoped.edit_block(neighbor, stone, true), None);
+        }
+        let diagonal = pos.offset(1, 0, 1);
+        assert!(scoped.can_edit_block(diagonal));
+        assert_eq!(
+            scoped.edit_block(diagonal, BlockState::AIR, true),
+            Some(BlockState::AIR)
+        );
+        assert_eq!(scoped.encode().unwrap(), bytes);
+        assert_eq!(scoped.edit_block(diagonal, stone, false), Some(BlockState::AIR));
+        let changed = scoped.encode().unwrap();
+        assert_eq!(parsed(&changed).get("block_ticks"), Some(&Tag::List(ticks)));
+        let restored = decode(&changed).unwrap();
+        assert_eq!(restored.chunk().block(diagonal.x, diagonal.y, diagonal.z), stone);
+        assert!(restored.can_edit_block(diagonal));
+        assert!(!restored.can_edit_block(pos));
+        scoped.chunk_mut().set_block(pos.x, pos.y, pos.z, stone);
+        assert!(matches!(
+            scoped.encode(),
+            Err(ChunkNbtError::UnsafeEdit("block_ticks"))
+        ));
+    }
+
+    #[test]
+    fn stale_malformed_and_other_tick_records_remain_entirely_read_only() {
+        let (source, tick, pos) = block_tick_fixture();
+        let valid = List::Compound(vec![tick.clone()]);
+        let bad_records = [
+            List::Compound(vec![tick.clone().with("i", "minecraft:stone")]), // legitimate stale tick, unsupported
+            List::Compound(vec![tick.clone().with("i", "minecraft:unknown_block")]),
+            List::Compound(vec![tick.clone().with("p", 4_i32)]),
+            List::Compound(vec![tick.clone().with("t", -18_i8)]),
+            List::Compound(vec![tick.clone().with("x", pos.x - 1)]),
+            List::Compound(vec![tick.clone().with("y", -65_i32)]),
+            List::Compound(vec![tick.clone().with("foreign", 1_i32)]),
+            List::Compound(vec![tick; MAX_RETAINED_BLOCK_TICKS + 1]),
+        ];
+        for id in bad_records
+            .into_iter()
+            .map(|list| source.clone().with("block_ticks", list))
+            .chain(
+                ["fluid_ticks", "block_entities", "entities"]
+                    .into_iter()
+                    .map(|key| {
+                        source
+                            .clone()
+                            .with("block_ticks", valid.clone())
+                            .with(key, valid.clone())
+                    }),
+            )
+        {
+            let bytes = serialized(&id);
+            let mut document = decode(&bytes).unwrap();
+            let remote = pos.offset(5, 0, 5);
+            assert!(!document.can_edit_block(remote));
+            assert_eq!(document.edit_block(remote, BlockState::AIR, true), None);
+            assert_eq!(document.encode().unwrap(), bytes);
+        }
     }
 
     #[test]

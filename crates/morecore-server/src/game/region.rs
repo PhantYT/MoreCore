@@ -216,7 +216,7 @@ impl Region {
     pub(super) fn can_change_block(&self, pos: BlockPos, ctx: &Shared<'_>) -> bool {
         (ctx.world.min_y()..=ctx.world.max_y()).contains(&pos.y)
             && self.may_use(pos.chunk())
-            && (self.chunks.is_writable(pos.chunk())
+            && (self.chunks.can_edit_block(pos, ctx.config.pregen_only)
                 || (!ctx.config.persistent_world && !self.chunks.is_loaded(pos.chunk())))
     }
 

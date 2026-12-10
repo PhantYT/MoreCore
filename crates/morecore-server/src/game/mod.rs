@@ -441,7 +441,7 @@ impl WorldRuntime {
         let spawn = self.info.spawn;
         let search = |hint| {
             portal_exit::plan(hint, min, max, |pos| {
-                if !region.chunks.is_writable(pos.chunk())
+                if !region.chunks.can_edit_block(pos, false)
                     || (protected_radius > 0
                         && pos.x.abs_diff(spawn.x).max(pos.z.abs_diff(spawn.z)) <= protected_radius as u32)
                 {
@@ -1390,7 +1390,7 @@ impl Game {
             };
             let safe = plan.blocks.iter().all(|(p, _)| {
                 region.may_use(p.chunk())
-                    && region.chunks.is_writable(p.chunk())
+                    && region.chunks.can_edit_block(*p, ctx.config.pregen_only)
                     && region.chunks.block(*p).is_some_and(|b| b.is_air())
             });
             if !safe || !region.change_blocks(&ctx, &plan.blocks, None) {
