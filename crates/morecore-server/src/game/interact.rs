@@ -128,6 +128,35 @@ fn survival_fertilizer(inventory: &inventory::Inventory, hand: Hand) -> Option<i
         .filter(|plan| is_bone_meal(plan.stack()))
 }
 
+fn is_wheat_seed(stack: ItemStack) -> bool {
+    morecore_data::ITEMS
+        .get(usize::from(stack.item))
+        .is_some_and(|item| item.name == "wheat_seeds")
+}
+
+fn wheat_seed_to_plant(inventory: &inventory::Inventory, hand: Hand) -> Option<inventory::PlainDropPlan> {
+    if hand != Hand::Main {
+        return None;
+    }
+    inventory
+        .plan_plain_drop(false)
+        .filter(|plan| is_wheat_seed(plan.stack()))
+}
+
+fn planted_wheat(soil: Option<BlockState>, above: Option<BlockState>, face: Direction) -> Option<BlockState> {
+    let soil = soil?;
+    let above = above?;
+    if face != Direction::Up
+        || !soil.is_valid()
+        || !above.is_valid()
+        || soil.block().name != "farmland"
+        || !above.is_air()
+    {
+        return None;
+    }
+    BlockState::parse("wheat[age=0]")
+}
+
 /// Whether the player's box overlaps the block cube at `pos`.
 fn overlaps(p: &Player, pos: BlockPos) -> bool {
     let h = if p.sneaking {
@@ -2236,6 +2265,27 @@ impl Region {
         let p = &self.players[i];
         let slot = p.inventory.hand_slot(hand);
         let held = p.inventory.get(slot);
+        if ctx.config.experimental_survival_wheat_planting
+            && p.game_mode == GameMode::Survival
+            && held.is_some_and(is_wheat_seed)
+        {
+            if !self.try_plant_wheat(ctx, i, hand, pos, face) {
+                self.players[i].inventory.sync_slot(slot);
+                // Reject client prediction without loading or inventing terrain.
+                for cell in [pos, pos.relative(face)] {
+                    if !self.may_use(cell.chunk()) || !self.players[i].view.sent.contains(&cell.chunk()) {
+                        continue;
+                    }
+                    if let Some(state) = self.chunks.loaded_terrain_block(cell) {
+                        self.players[i].conn.send(&BlockUpdate {
+                            pos: cell,
+                            state: state.0,
+                        });
+                    }
+                }
+            }
+            return;
+        }
         let fertilize = ctx.config.experimental_crop_fertilization && held.is_some_and(is_bone_meal);
         let till = ctx.config.experimental_farmland_tilling && held.is_some_and(is_hoe);
         if fertilize || till {
@@ -2305,6 +2355,57 @@ impl Region {
             && p.view.sent.contains(&pos.chunk())
             && can_reach(p, pos)
             && self.may_build_at(ctx, player, pos)
+    }
+
+    fn try_plant_wheat(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        hand: Hand,
+        soil: BlockPos,
+        face: Direction,
+    ) -> bool {
+        let p = &self.players[player];
+        let target = soil.relative(Direction::Up);
+        let (min_y, max_y) = self.build_limits(ctx, p);
+        if p.game_mode != GameMode::Survival
+            || !p.vitals.is_alive()
+            || !self.vetted_terrain_item_target(ctx, player, soil)
+            || !(min_y..=max_y).contains(&target.y)
+            || !self.may_build_at(ctx, player, target)
+        {
+            return false;
+        }
+        let Some(plan) = wheat_seed_to_plant(&p.inventory, hand) else {
+            return false;
+        };
+        let Some(wheat) = planted_wheat(
+            self.chunks.loaded_terrain_block(soil),
+            self.chunks.loaded_terrain_block(target),
+            face,
+        ) else {
+            return false;
+        };
+        let change = [(target, wheat)];
+        if !self.can_change_blocks_raw(ctx, &change) {
+            return false;
+        }
+        let Some(old) = self.set_block(target, wheat, ctx).filter(|old| *old != wheat) else {
+            return false;
+        };
+        // This synchronous write cannot change the selected slot. Publish only
+        // after committing the exact authoritative inventory plan.
+        if !self.players[player].inventory.commit_plain_drop(plan) {
+            let restored = self.set_block(target, old, ctx);
+            debug_assert_eq!(restored, Some(wheat));
+            return false;
+        }
+        self.publish_block_change(ctx, target, old, wheat, None);
+        if ctx.config.experimental_placement_sound {
+            self.broadcast_placement_sound(ctx, self.players[player].id, target, wheat);
+        }
+        self.notify_block_changes(ctx, &change);
+        true
     }
 
     fn try_till_farmland(
@@ -2969,6 +3070,61 @@ mod tests {
         let shovel = ItemStack::new(morecore_data::item_by_name("wooden_shovel").unwrap(), 1);
         assert!(!is_hoe(shovel));
         assert!(!usable_creative_hoe(ItemStack::new(u16::MAX, 1)));
+    }
+
+    #[test]
+    fn wheat_planting_requires_known_farmland_air_and_top_face() {
+        let state = |name| BlockState::parse(name);
+        let air = Some(BlockState::AIR);
+        for soil in ["farmland[moisture=0]", "farmland[moisture=7]"] {
+            assert_eq!(
+                planted_wheat(state(soil), air, Direction::Up),
+                state("wheat[age=0]")
+            );
+            for above in [
+                None,
+                state("water"),
+                state("wheat[age=0]"),
+                Some(BlockState(u16::MAX)),
+            ] {
+                assert!(planted_wheat(state(soil), above, Direction::Up).is_none());
+            }
+            for face in Direction::ALL.into_iter().filter(|face| *face != Direction::Up) {
+                assert!(planted_wheat(state(soil), air, face).is_none());
+            }
+        }
+        for soil in [
+            None,
+            state("dirt"),
+            state("grass_block"),
+            Some(BlockState(u16::MAX)),
+        ] {
+            assert!(planted_wheat(soil, air, Direction::Up).is_none());
+        }
+    }
+
+    #[test]
+    fn wheat_planting_consumes_only_a_current_trusted_selected_seed() {
+        let named = |name| ItemStack::new(morecore_data::item_by_name(name).unwrap(), 2);
+        let seed = named("wheat_seeds");
+        let mut inventory = inventory::Inventory::default();
+        let slot = inventory.hand_slot(Hand::Main);
+        inventory.set_known(slot, Some(seed));
+        assert!(wheat_seed_to_plant(&inventory, Hand::Main).is_none());
+        inventory.set(slot, None);
+        assert!(inventory.insert_plain(named("beetroot_seeds")).is_none());
+        assert!(wheat_seed_to_plant(&inventory, Hand::Main).is_none());
+        inventory.set(slot, None);
+        assert!(inventory.insert_plain(seed).is_none());
+        assert!(wheat_seed_to_plant(&inventory, Hand::Off).is_none());
+        let plan = wheat_seed_to_plant(&inventory, Hand::Main).unwrap();
+        assert_eq!(plan.stack().count, 1);
+        assert!(inventory.commit_plain_drop(plan));
+        assert!(!inventory.commit_plain_drop(plan));
+        assert_eq!(inventory.main_hand().unwrap().count, 1);
+        let last = wheat_seed_to_plant(&inventory, Hand::Main).unwrap();
+        assert!(inventory.commit_plain_drop(last));
+        assert!(inventory.main_hand().is_none());
     }
 
     #[test]

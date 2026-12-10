@@ -1,4 +1,4 @@
-// Exercise opt-in wheat harvest and pickup in Survival with real loopback clients.
+// Exercise opt-in wheat harvest, pickup and trusted replants in Survival with real loopback clients.
 // Run: MC_PLAIN_WHEAT_HARVEST_BINARY=/path/to/morecore node tools/bots/plain-wheat-harvest.mjs
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -56,7 +56,7 @@ async function launch (label, experimental) {
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-crop-soil = true\nexperimental-crop-fertilization = true\n' +
     'experimental-ground-items = true\n' +
-    (experimental ? 'experimental-wheat-harvest = true\n' : ''))
+    (experimental ? 'experimental-wheat-harvest = true\nexperimental-survival-wheat-planting = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -196,8 +196,8 @@ async function check (server, actor, viewer, enabled) {
     actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
     select(slot)
   }
-  const use = (support, cursorY = 1) => actor.bot._client.write('block_place', {
-    hand: 0, location: support, direction: 1, cursorX: 0.5, cursorY, cursorZ: 0.5,
+  const use = (support, cursorY = 1, direction = 1, hand = 0) => actor.bot._client.write('block_place', {
+    hand, location: support, direction, cursorX: 0.5, cursorY, cursorZ: 0.5,
     insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
   })
   const dig = (location, status = 0) => actor.bot._client.write('block_dig', {
@@ -239,13 +239,26 @@ async function check (server, actor, viewer, enabled) {
   await sendFence()
   assert.ok(has(unsupported.pos, unsupported.crop) && ageIs(unsupported.pos, 0))
   assert.ok(participants.every(state => at(state, unsupported.pos).length === 0))
+  const prepareUntrustedSeed = async () => {
+    actor.bot.chat('/gamemode creative')
+    await wait(() => actor.bot.game.gameMode === 'creative', 'could not enter Creative again')
+    provision('wheat_seeds', 8)
+    await sendFence()
+    actor.bot.chat('/gamemode survival')
+    await wait(() => actor.bot.game.gameMode === 'survival', 'could not return to Survival')
+    await sendFence()
+  }
   if (!enabled) {
     for (const plot of [mature, immature]) dig(plot.pos)
     await sendFence()
     assert.ok(has(mature.pos, 'wheat') && ageIs(mature.pos, 7) && has(immature.pos, 'wheat') &&
       ageIs(immature.pos, 0), 'unflagged Survival wheat unexpectedly broke')
     assert.ok(participants.every(state => at(state, mature.pos).length === 0 && at(state, immature.pos).length === 0))
-    console.log(`PASS ${actor.version}: Creative unchanged, Survival wheat does not break or drop with harvest flag off.`)
+    await prepareUntrustedSeed()
+    use(creative.soilAt)
+    await wait(() => has(creative.pos, 'wheat') && ageIs(creative.pos, 0),
+      'default generic Survival seed placement unexpectedly changed')
+    console.log(`PASS ${actor.version}: defaults unchanged; existing seed placement works, Survival wheat harvest stays off.`)
     return
   }
 
@@ -300,7 +313,34 @@ async function check (server, actor, viewer, enabled) {
   assert.equal(inventory('wheat'), 1)
   assert.equal(inventory('wheat_seeds'), matureSeeds + immatureSeeds)
   assert.ok(has(unsupported.pos, unsupported.crop))
-  console.log(`PASS ${actor.version}: mature wheat + ${matureSeeds} seeds, immature ${immatureSeeds} seed; exact real entity/pickup once, held-item/unsupported/Creative controls unchanged, observer agrees.`)
+  const seedHand = actor.bot.inventory.items().find(item => item.name === 'wheat_seeds')
+  assert.ok(seedHand && seedHand.slot >= 36 && seedHand.slot < 45)
+  select(seedHand.slot - 36)
+  const totalSeeds = matureSeeds + immatureSeeds
+  use(mature.soilAt, 0.5, 2) // wrong face
+  use(corner.offset(0, -1, -1)) // grass, not farmland
+  use(unsupported.soilAt) // occupied with a carrot
+  await sendFence()
+  assert.equal(inventory('wheat_seeds'), totalSeeds)
+  assert.ok(has(mature.pos, 'air') && has(unsupported.pos, unsupported.crop))
+  use(mature.soilAt)
+  await wait(() => has(mature.pos, 'wheat') && ageIs(mature.pos, 0) &&
+    inventory('wheat_seeds') === totalSeeds - 1, 'trusted picked-up seed did not plant exactly one crop')
+  use(mature.soilAt) // occupied/replayed click
+  await sendFence()
+  assert.equal(inventory('wheat_seeds'), totalSeeds - 1)
+  assert.ok(has(mature.soilAt, 'farmland'))
+
+  // A client-populated Creative stack is visible but is not server-attested.
+  await prepareUntrustedSeed()
+  use(immature.soilAt)
+  await sendFence()
+  assert.ok(has(immature.pos, 'air'), 'untrusted seed was planted through generic placement')
+  await wait(() => {
+    const rejected = actor.bot.inventory.slots[44]
+    return rejected?.name === 'wheat_seeds' && rejected.count === 1
+  }, 'rejected seed was consumed or not synchronized')
+  console.log(`PASS ${actor.version}: mature wheat + ${matureSeeds} seeds, immature ${immatureSeeds} seed; exact real entity/pickup once, held-item/unsupported/Creative controls unchanged, observer agrees. Trusted replant consumed exactly one seed; invalid targets and untrusted stacks rejected.`)
 }
 
 try {
