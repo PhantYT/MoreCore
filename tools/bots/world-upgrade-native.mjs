@@ -1,4 +1,4 @@
-// Shared native acceptance fixture for verified vanilla 1.16.5/1.21.4 flat-world upgrades.
+// Shared native acceptance fixture for verified vanilla 1.16.5/1.21.4 terrain upgrades.
 import assert from 'node:assert/strict'
 import { spawn, execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -17,9 +17,11 @@ const cases = {
   '1.21.4': { jarEnv: 'MC_JAVA_1214_JAR', sha1: '4707d00eb834b446575d89a61a11b5d548d8c001', dataVersion: 4189, markerY: -60, flatPreset: 'minecraft\\:flat' }
 }
 
-export async function testNativeUpgrade (legacy) {
+export async function testNativeUpgrade (legacy, terrain = 'flat') {
   const fixture = cases[legacy]
   assert.ok(fixture, 'Unsupported legacy vanilla fixture version')
+  const nether = terrain === 'nether'
+  assert.ok(terrain === 'flat' || (nether && legacy === '1.16.5'), 'Unsupported legacy terrain fixture')
   const legacyJar = process.env[fixture.jarEnv]
   if (process.env.MC_ACCEPT_EULA !== '1' || !legacyJar || !process.env.MC_JAVA_12111_JAR) {
     throw Error(`Provide verified local Mojang JARs in ${fixture.jarEnv} and MC_JAVA_12111_JAR, and MC_ACCEPT_EULA=1 only if you accept the Minecraft EULA.`)
@@ -38,11 +40,12 @@ export async function testNativeUpgrade (legacy) {
     for await (const chunk of createReadStream(file)) sha.update(chunk)
     assert.equal(sha.digest('hex'), digest, `Unexpected Mojang JAR hash: ${file}`)
   }
-  const dir = await mkdtemp(join(tmpdir(), `mc-local-upgrade-${legacy.replaceAll('.', '')}-`))
+  const dir = await mkdtemp(join(tmpdir(), `mc-local-upgrade-${legacy.replaceAll('.', '')}-${terrain}-`))
   const old = join(dir, 'original')
   const stage = join(dir, 'staging')
   const imported = join(dir, 'imported')
-  const marker = new Vec3(160, fixture.markerY, 160)
+  const marker = nether ? new Vec3(164, 82, 164) : new Vec3(160, fixture.markerY, 160)
+  const floor = new Vec3(162, 81, 162)
   const witness = 'UpgradeWitness'
   const witnessId = createHash('md5').update(`OfflinePlayer:${witness}`).digest()
   witnessId[6] = (witnessId[6] & 15) | 48
@@ -113,11 +116,19 @@ export async function testNativeUpgrade (legacy) {
   }
 
   async function waitForMarker (server, seed) {
-    if (seed) await server.command(`forceload add ${marker.x} ${marker.z}`)
+    const prefix = nether ? 'execute in minecraft:the_nether run ' : ''
+    if (seed) await server.command(prefix + `forceload add ${marker.x} ${marker.z}`)
     await until(server, async () => {
       if (server.log.some(line => line.includes('Test passed'))) return true
-      if (seed) await server.command(`setblock ${marker.x} ${marker.y} ${marker.z} minecraft:diamond_block`)
-      await server.command(`execute if block ${marker.x} ${marker.y} ${marker.z} minecraft:diamond_block`)
+      if (seed) {
+        if (nether) {
+          // A dry enclosed room inside one old Nether chunk; preserves the surrounding noise terrain.
+          await server.command(prefix + 'fill 160 81 160 165 85 165 minecraft:obsidian')
+          await server.command(prefix + 'fill 161 82 161 164 84 164 minecraft:air')
+        }
+        await server.command(prefix + `setblock ${marker.x} ${marker.y} ${marker.z} minecraft:diamond_block`)
+      }
+      await server.command(prefix + `execute if block ${marker.x} ${marker.y} ${marker.z} minecraft:diamond_block`)
       await sleep(250)
       return false
     }, 'Official Java server did not see the remote marker.')
@@ -149,9 +160,16 @@ export async function testNativeUpgrade (legacy) {
       bot.on('error', error => { clientError = error })
       await until(server, () => bot.entity || clientError, 'MoreCore client did not spawn.')
       assert.ifError(clientError)
-      if (firstBoot) assert.ok(bot.entity.position.distanceTo(marker) > 80, 'Marker is not remote from initial spawn')
-      bot.chat(`/tp ${marker.x - 0.5} ${marker.y} ${marker.z - 0.5}`)
-      await until(server, () => bot.entity.position.distanceTo(marker) < 3 && bot.blockAt(marker), 'Teleport or remote chunk did not arrive.')
+      if (nether) {
+        assert.match(bot.game.dimension, /the_nether/)
+        assert.ok(bot.entity.position.distanceTo(floor) < 4, 'Client did not enter at the supplied Nether spawn')
+        await until(server, () => bot.blockAt(marker) && bot.blockAt(floor), 'Nether spawn chunk did not arrive.')
+        assert.equal(bot.blockAt(floor).name, 'obsidian')
+      } else {
+        if (firstBoot) assert.ok(bot.entity.position.distanceTo(marker) > 80, 'Marker is not remote from initial spawn')
+        bot.chat(`/tp ${marker.x - 0.5} ${marker.y} ${marker.z - 0.5}`)
+        await until(server, () => bot.entity.position.distanceTo(marker) < 3 && bot.blockAt(marker), 'Teleport or remote chunk did not arrive.')
+      }
       assert.equal(bot.blockAt(marker).name, 'diamond_block')
       await server.stop()
     } finally {
@@ -162,7 +180,7 @@ export async function testNativeUpgrade (legacy) {
 
   try {
     await mkdir(old)
-    await configure(old, fixture.flatPreset)
+    await configure(old, nether ? 'default' : fixture.flatPreset)
     await official(old, oldJar, legacy, false)
     const source = join(old, 'world')
     const original = await manifest(source)
@@ -170,9 +188,12 @@ export async function testNativeUpgrade (legacy) {
     const inspect = async (world, expected) => {
       const { stdout } = await run(binary, ['world-inspect', '--deep', world], { timeout: 45_000 })
       assert.match(stdout, new RegExp(`DataVersion: ${expected}`))
-      const chunks = stdout.match(/minecraft:overworld.*DataVersions \{(\d+): (\d+)\}/)
+      const dimension = nether ? 'minecraft:the_nether' : 'minecraft:overworld'
+      const chunks = stdout.match(new RegExp(`${dimension}.*DataVersions \\{(\\d+): (\\d+)\\}`))
       assert.ok(chunks && Number(chunks[1]) === expected && Number(chunks[2]) > 0, stdout)
-      return Number(chunks[2])
+      const placeholders = [...stdout.matchAll(/zero-byte placeholders: (\d+)/g)]
+        .reduce((sum, match) => sum + Number(match[1]), 0)
+      return { chunks: Number(chunks[2]), placeholders }
     }
     const oldCount = await inspect(source, fixture.dataVersion)
     const rejectDirect = async (world, suffix, options, reason) => {
@@ -184,10 +205,10 @@ export async function testNativeUpgrade (legacy) {
       await assert.rejects(access(destination), { code: 'ENOENT' })
     }
     const versionRefusal = /only a vanilla Java 1\.21\.11 source is supported/
-    const nether = ['--pregen-only', '--dimension', 'nether', '--spawn', '0', '64', '0']
+    const netherImport = ['--pregen-only', '--dimension', 'nether', '--spawn', String(floor.x), String(floor.y + 1), String(floor.z)]
     await rejectDirect(source, 'legacy-flat', [], versionRefusal)
     await rejectDirect(source, 'legacy-pregen', ['--pregen-only'], versionRefusal)
-    await rejectDirect(source, 'legacy-nether', nether, versionRefusal)
+    await rejectDirect(source, 'legacy-nether', netherImport, versionRefusal)
     assert.deepEqual(await manifest(source), original)
     await run(binary, ['world-upgrade-prepare', source, stage], { timeout: 45_000 })
     const stagedWorld = join(stage, 'world')
@@ -196,20 +217,23 @@ export async function testNativeUpgrade (legacy) {
     for (const file of ['eula.txt', 'server.jar', 'server.properties']) {
       await assert.rejects(access(join(stage, file)), { code: 'ENOENT' })
     }
-    await configure(stage)
+    await configure(stage, nether ? 'minecraft\\:normal' : undefined)
     await official(stage, newJar, '1.21.11', true)
     const canonicalCount = await inspect(stagedWorld, 4671)
     const upgraded = await manifest(stagedWorld)
-    // An official flat upgrade is still not the three stock noise settings required by
-    // isolated pregen dimensions. This fails on metadata, before opening/copying Nether chunks.
-    await rejectDirect(stagedWorld, 'upgraded-flat-nether', nether,
-      /only the three canonical vanilla dimensions with default noise and biome presets are supported/)
+    if (nether) {
+      // The settings check should still stop a noise world on the separate flat route.
+      await rejectDirect(stagedWorld, 'upgraded-noise-flat', [], /only a vanilla flat Overworld is supported/)
+    } else {
+      await rejectDirect(stagedWorld, 'upgraded-flat-nether', netherImport,
+        /only the three canonical vanilla dimensions with default noise and biome presets are supported/)
+    }
     assert.deepEqual(await manifest(stagedWorld), upgraded)
-    const outcome = await run(binary, ['world-import', stagedWorld, imported], { timeout: 45_000 })
-    const importedRecords = outcome.stdout.match(/Imported (\d+) Overworld terrain chunks.*normalized (\d+) legacy flat records/)
+    const outcome = await run(binary, ['world-import', ...(nether ? netherImport : []), stagedWorld, imported], { timeout: 45_000 })
+    const importedRecords = outcome.stdout.match(/Imported (\d+) (?:Overworld|minecraft:the_nether) terrain chunks.*omitted (\d+) known incomplete protochunks; normalized (\d+) legacy flat records/)
     assert.ok(importedRecords && Number(importedRecords[1]) > 0, outcome.stdout)
-    const normalized = Number(importedRecords[2])
-    if (legacy === '1.16.5') {
+    const normalized = Number(importedRecords[3])
+    if (legacy === '1.16.5' && !nether) {
       assert.ok(normalized > 0, 'Legacy fixture did not exercise post-upgrade section-origin normalization')
     }
     await configure(imported)
@@ -218,7 +242,7 @@ export async function testNativeUpgrade (legacy) {
     await core(imported, false)
     assert.deepEqual(await manifest(source), original)
     assert.deepEqual(await manifest(stagedWorld), upgraded)
-    console.log(`Java ${legacy} → 1.21.11 → MoreCore: ${oldCount} legacy / ${canonicalCount} canonical Overworld records inspected, ${importedRecords[1]} imported, ${normalized} section origins normalized; remote diamond survived import and clean restart, direct legacy and upgraded-flat Nether imports refused without destination; SHA-256 manifests unchanged.`)
+    console.log(`Java ${legacy} → 1.21.11 → MoreCore: ${oldCount.chunks} legacy / ${canonicalCount.chunks} canonical ${nether ? 'Nether' : 'Overworld'} records inspected, ${importedRecords[1]} imported, ${importedRecords[2]} protochunks omitted, ${normalized} section origins normalized; zero-byte placeholders (all inspected dimensions) ${oldCount.placeholders}/${canonicalCount.placeholders}; diamond survived import and clean restart, unsuitable routes refused before destination; SHA-256 manifests unchanged.`)
   } finally {
     if (process.env.MC_KEEP_UPGRADE_FIXTURE === '1') console.log(`Fixture saved: ${dir}`)
     else await rm(dir, { recursive: true, force: true })

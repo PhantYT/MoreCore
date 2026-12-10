@@ -5,8 +5,10 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering}
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
+use morecore_data::packets::PlayS2C;
 use morecore_protocol::Write;
 use morecore_protocol::frame::FrameEncoder;
+use morecore_protocol::packets::play::RemoveEntities;
 use morecore_protocol::packets::{Clientbound, encode_into};
 use morecore_types::ProtocolVersion;
 use morecore_world::Chunk;
@@ -21,6 +23,8 @@ pub enum Outbound {
     Packet(Vec<u8>),
     /// Same unframed bytes shared with other connections using this protocol version.
     SharedPacket(Arc<[u8]>),
+    /// One entity removal, unframed and small enough to queue without a heap allocation.
+    InlineRemoveEntity(InlineRemoveEntity),
     /// Complete frame shared with other connections of the same version.
     Frame(Arc<[u8]>),
     /// Chunk column; encoded and compressed on a network thread, once per version.
@@ -37,9 +41,46 @@ impl Outbound {
         match self {
             Self::Packet(p) | Self::Disconnect(p) => p.len(),
             Self::SharedPacket(f) | Self::Frame(f) => f.len(),
+            Self::InlineRemoveEntity(p) => p.as_bytes().len(),
             Self::Chunk(_) => CHUNK_CHARGE,
             Self::Flush => 0,
         }
+    }
+}
+
+/// Exactly the unframed RemoveEntities encoding for a single entity.
+pub struct InlineRemoveEntity {
+    // At most five bytes for each i32 VarInt, plus one byte for the count (always 1).
+    bytes: [u8; 11],
+    len: usize,
+}
+
+impl InlineRemoveEntity {
+    fn new(version: ProtocolVersion, entity_id: i32) -> Option<Self> {
+        let packet_id = PlayS2C::EntityDestroy.id(version)?;
+        let mut packet = Self {
+            bytes: [0; 11],
+            len: 0,
+        };
+        packet.write_varint(packet_id);
+        packet.write_varint(1);
+        packet.write_varint(entity_id);
+        Some(packet)
+    }
+
+    fn write_varint(&mut self, value: i32) {
+        let mut value = value as u32;
+        while value >= 0x80 {
+            self.bytes[self.len] = (value as u8 & 0x7f) | 0x80;
+            self.len += 1;
+            value >>= 7;
+        }
+        self.bytes[self.len] = value as u8;
+        self.len += 1;
+    }
+
+    pub(super) fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
     }
 }
 
@@ -306,6 +347,15 @@ impl PlayerConn {
         self.push(Outbound::Packet(packet));
     }
 
+    pub(crate) fn send_remove_entity(&mut self, entity_id: i32) {
+        if let Some(packet) = InlineRemoveEntity::new(self.version, entity_id) {
+            self.push(Outbound::InlineRemoveEntity(packet));
+        } else {
+            // Same unsupported-version behavior (including diagnostics) as the typed packet.
+            self.send(&RemoveEntities { ids: vec![entity_id] });
+        }
+    }
+
     /// Queues a frame shared with other connections of this version.
     pub fn send_frame(&mut self, frame: &Arc<[u8]>) {
         self.push(Outbound::Frame(Arc::clone(frame)));
@@ -354,7 +404,67 @@ impl PlayerConn {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use morecore_protocol::packets::{encode, play::RemoveEntities};
+    use morecore_protocol::packets::encode;
+
+    #[test]
+    fn inline_entity_removal_matches_typed_packet_for_all_varint_boundaries() {
+        let boundaries = [
+            i32::MIN,
+            -16_384,
+            -128,
+            -1,
+            0,
+            1,
+            127,
+            128,
+            16_383,
+            16_384,
+            2_097_151,
+            2_097_152,
+            268_435_455,
+            268_435_456,
+            i32::MAX,
+        ];
+        for version in ProtocolVersion::ALL {
+            for entity_id in boundaries {
+                let expected = encode(&RemoveEntities { ids: vec![entity_id] }, version).unwrap();
+                let inline = InlineRemoveEntity::new(version, entity_id).unwrap();
+                assert_eq!(inline.as_bytes(), expected, "{version}, entity {entity_id}");
+                assert_eq!(Outbound::InlineRemoveEntity(inline).charge(), expected.len());
+            }
+        }
+    }
+
+    #[test]
+    fn inline_entity_removal_uses_the_same_queue_accounting_and_flush_order() {
+        for version in ProtocolVersion::ALL {
+            let entity_id = 2_097_152;
+            let expected = encode(&RemoveEntities { ids: vec![entity_id] }, version).unwrap();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let state = Arc::new(ConnState::new());
+            let mut conn = PlayerConn::new(tx, Arc::clone(&state), version, expected.len());
+            conn.send_remove_entity(entity_id);
+            assert_eq!(conn.queued(), expected.len());
+            assert!(!conn.overloaded());
+            conn.send_raw(vec![44]);
+            assert_eq!(conn.queued(), expected.len() + 1);
+            assert!(conn.overloaded());
+            conn.flush();
+            conn.flush();
+            let inline = rx.try_recv().unwrap();
+            assert!(matches!(&inline, Outbound::InlineRemoveEntity(p) if p.as_bytes() == expected));
+            state.release(inline.charge());
+            let raw = rx.try_recv().unwrap();
+            assert!(matches!(&raw, Outbound::Packet(p) if p.as_slice() == [44]));
+            state.release(raw.charge());
+            assert!(matches!(rx.try_recv().unwrap(), Outbound::Flush));
+            assert!(rx.try_recv().is_err());
+            assert_eq!(conn.queued(), 0);
+            drop(rx);
+            conn.send_remove_entity(entity_id);
+            assert_eq!(conn.queued(), 0);
+        }
+    }
 
     #[test]
     fn shared_unframed_fanout_preserves_version_bytes_order_and_queue_limits() {

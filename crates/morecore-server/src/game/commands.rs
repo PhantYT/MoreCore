@@ -390,7 +390,8 @@ fn parse_test_item<'a>(args: &[&'a str]) -> Option<(&'a str, i32)> {
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
     ((TEST_ITEM_NAMES.contains(&name)
         || CRAFTING_FIXTURE_NAMES.contains(&name)
-        || FOOD_FIXTURE_NAMES.contains(&name))
+        || FOOD_FIXTURE_NAMES.contains(&name)
+        || name == "bone_meal")
         && (1..=64).contains(&count))
     .then_some((name, count))
 }
@@ -920,9 +921,7 @@ pub fn run(g: &mut Game, src: Source, line: &str) {
                 error(
                     g,
                     src,
-                    Text::literal(
-                        "Usage: /morecore test-item <stone|cobblestone|granite|diorite|andesite> [count 1..64]",
-                    ),
+                    Text::literal("Usage: /morecore test-item <fixture item> [count 1..64]"),
                 );
                 return;
             };

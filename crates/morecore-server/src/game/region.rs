@@ -280,8 +280,7 @@ fn forget_viewers<const MEASURE: bool>(
             }
         });
         if let Some(viewer) = first {
-            // Only pay for the shared encoding path when at least two viewers need it.
-            others[viewer].conn.send(&packet());
+            others[viewer].conn.send_remove_entity(target.entity_id);
         }
         if MEASURE {
             removed += before - target.viewers.len();

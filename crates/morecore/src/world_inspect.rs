@@ -563,6 +563,7 @@ fn write_alt_readiness(
 #[derive(Default, Debug)]
 struct RegionStats {
     files: usize,
+    empty_placeholders: usize,
     records: usize,
     truncated: bool,
     deep: Option<DeepStats>,
@@ -607,6 +608,9 @@ impl fmt::Display for RegionStats {
                 self.records - deep.examined,
                 deep.versions
             )?;
+            if self.empty_placeholders != 0 {
+                write!(out, "; zero-byte placeholders: {}", self.empty_placeholders)?;
+            }
         }
         Ok(())
     }
@@ -634,17 +638,35 @@ fn scan_regions(path: &Path, deep: bool, expected_y_pos: i32) -> io::Result<Opti
             break;
         }
         let path = entry?.path();
-        let Some(coords) = region_coords(&path) else {
+        let parsed = region_coords(&path);
+        if deep
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("mca"))
+        {
+            let canonical = parsed.map(|(x, z)| format!("r.{x}.{z}.mca"));
+            if path.file_name().and_then(|name| name.to_str()) != canonical.as_deref() || canonical.is_none()
+            {
+                return Err(invalid(format!("{path:?}: invalid Anvil region filename")));
+            }
+        }
+        let Some(coords) = parsed else {
             continue;
         };
-        if stats.files >= MAX_REGIONS_PER_DIMENSION {
+        if stats.files + stats.empty_placeholders >= MAX_REGIONS_PER_DIMENSION {
             stats.truncated = true;
             break;
         }
-        let deep = reader.as_mut().zip(stats.deep.as_mut());
-        stats.records +=
-            count_records(&path, coords, deep).map_err(|error| invalid(format!("{path:?}: {error}")))?;
-        stats.files += 1;
+        let deep_scan = reader.as_mut().zip(stats.deep.as_mut());
+        match count_records(&path, coords, deep_scan)
+            .map_err(|error| invalid(format!("{path:?}: {error}")))?
+        {
+            Some(records) => {
+                stats.records += records;
+                stats.files += 1;
+            }
+            None => stats.empty_placeholders += 1,
+        }
     }
     Ok(Some(stats))
 }
@@ -653,9 +675,17 @@ fn count_records(
     path: &Path,
     coords: (i32, i32),
     deep: Option<(&mut DeepReader, &mut DeepStats)>,
-) -> io::Result<usize> {
+) -> io::Result<Option<usize>> {
     let mut file = open_file(path)?;
     let size = file.metadata()?.len();
+    if size == 0 && deep.is_some() {
+        // Old vanilla can leave a zero-sector placeholder for a region never saved.
+        // Confirm EOF after opening a regular no-follow file, never treat a partial header as empty.
+        if file.read(&mut [0])? == 0 {
+            return Ok(None);
+        }
+        return Err(invalid("Anvil placeholder changed while being inspected"));
+    }
     if size < 2 * SECTOR || size % SECTOR != 0 {
         return Err(invalid(
             "invalid Anvil file size (requires a sector-aligned two-sector header)",
@@ -736,7 +766,7 @@ fn count_records(
             }
         }
     }
-    Ok(allocations.len())
+    Ok(Some(allocations.len()))
 }
 
 enum Payload {
@@ -1245,6 +1275,75 @@ mod tests {
         region[start..start + 4].copy_from_slice(&(data.len() as u32 + 1).to_be_bytes());
         region[start + 4] = marker;
         region[start + 5..start + 5 + data.len()].copy_from_slice(data);
+    }
+
+    #[test]
+    fn deep_counts_zero_byte_vanilla_placeholders_separately_and_keeps_real_records() {
+        let root = Temp::new();
+        let original_level = level(&root.0, DATA_VERSION_1_21_11);
+        let dir = root.0.join("region");
+        fs::create_dir(&dir).unwrap();
+        let empty = dir.join("r.0.-1.mca");
+        fs::write(&empty, []).unwrap();
+        let nonempty = dir.join("r.-1.0.mca");
+        let raw = chunk_nbt(DATA_VERSION_1_21_11, -32, 0);
+        let mut region = vec![0; 3 * SECTOR as usize];
+        set_record(&mut region, 0, 2, 3, &raw);
+        fs::write(&nonempty, &region).unwrap();
+
+        let report = inspect_deep(&root.0).unwrap();
+        assert!(report.contains("region headers: 1; chunk records: 1"));
+        assert!(report.contains("DataVersions {4671: 1}; zero-byte placeholders: 1"));
+        assert!(inspect(&root.0).unwrap_err().contains("invalid Anvil file size"));
+        assert_eq!(fs::read(&empty).unwrap(), Vec::<u8>::new());
+        assert_eq!(fs::read(&nonempty).unwrap(), region);
+        assert_eq!(fs::read(root.0.join("level.dat")).unwrap(), original_level);
+    }
+
+    #[test]
+    fn deep_refuses_partial_headers_bad_region_names_and_nonregular_placeholders() {
+        let root = Temp::new();
+        level(&root.0, DATA_VERSION_1_21_11);
+        let dir = root.0.join("region");
+        fs::create_dir(&dir).unwrap();
+        let canonical = dir.join("r.0.0.mca");
+        for size in [1, 4096, 8191] {
+            fs::write(&canonical, vec![0; size]).unwrap();
+            assert!(
+                inspect_deep(&root.0)
+                    .unwrap_err()
+                    .contains("invalid Anvil file size")
+            );
+        }
+        fs::remove_file(&canonical).unwrap();
+        for bad in [
+            "r.+0.0.mca",
+            "r.00.0.mca",
+            "r.-0.0.mca",
+            "map.mca",
+            "r.x.0.mca",
+            "r.0.0.MCA",
+        ] {
+            let path = dir.join(bad);
+            fs::write(&path, []).unwrap();
+            assert!(
+                inspect_deep(&root.0)
+                    .unwrap_err()
+                    .contains("invalid Anvil region filename")
+            );
+            fs::remove_file(path).unwrap();
+        }
+        fs::create_dir(&canonical).unwrap();
+        assert!(inspect_deep(&root.0).unwrap_err().contains("regular file"));
+        fs::remove_dir(&canonical).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let file = root.0.join("zero");
+            fs::write(&file, []).unwrap();
+            symlink(&file, &canonical).unwrap();
+            assert!(inspect_deep(&root.0).unwrap_err().contains("symbolic links"));
+        }
     }
 
     #[test]

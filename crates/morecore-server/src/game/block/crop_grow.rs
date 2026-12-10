@@ -6,30 +6,39 @@ use morecore_data::BlockState;
 const MAX_AGE: usize = 7;
 const AGES: [&str; MAX_AGE + 1] = ["0", "1", "2", "3", "4", "5", "6", "7"];
 
-fn crop_age(state: BlockState) -> Option<usize> {
-    if !state.is_valid() || !matches!(state.block().name, "wheat" | "carrots" | "potatoes") {
+fn fertilizer_age(state: BlockState) -> Option<(usize, usize)> {
+    if !state.is_valid() {
         return None;
     }
+    let max_age = match state.block().name {
+        "wheat" | "carrots" | "potatoes" => MAX_AGE,
+        "beetroots" => 3,
+        _ => return None,
+    };
     let current = state.get("age")?;
-    AGES.iter().position(|&age| age == current)
+    let age = AGES.iter().position(|&age| age == current)?;
+    (age < max_age).then_some((age, max_age))
 }
 
 /// Only a supported immature crop can consume bone meal in this subset.
 pub(in crate::game) fn can_fertilize(state: BlockState) -> bool {
-    crop_age(state).is_some_and(|age| age < MAX_AGE)
+    fertilizer_age(state).is_some()
 }
 
-/// Apply a caller-sampled inclusive 2..5 age increase, clamping to 7.
-/// Mature, malformed and unsupported states must not consume a meal.
-pub(in crate::game) fn fertilize(state: BlockState, increase: u8) -> Option<BlockState> {
-    if !(2..=5).contains(&increase) {
+/// Apply a caller-sampled inclusive 2..5 base increase. Beetroot's
+/// vanilla integer division by three maps 2 to zero and 3..5 to one.
+/// Some(original) is an accepted use without a change, not a refusal.
+pub(in crate::game) fn fertilize(state: BlockState, base_increase: u8) -> Option<BlockState> {
+    if !(2..=5).contains(&base_increase) {
         return None;
     }
-    let age = crop_age(state)?;
-    if age == MAX_AGE {
-        return None;
-    }
-    state.with("age", AGES[(age + usize::from(increase)).min(MAX_AGE)])
+    let (age, max_age) = fertilizer_age(state)?;
+    let increase = if max_age == 3 {
+        base_increase / 3
+    } else {
+        base_increase
+    };
+    state.with("age", AGES[(age + usize::from(increase)).min(max_age)])
 }
 
 /// The next age and whether this crop skips a third of its random ticks.
@@ -123,7 +132,7 @@ mod tests {
             assert_eq!(fertilize(block("wheat"), increase), None);
         }
         for state in [
-            block("beetroots"),
+            block("beetroots[age=3]"),
             block("nether_wart"),
             block("dandelion"),
             block("wheat[age=7]"),
@@ -132,6 +141,24 @@ mod tests {
         ] {
             assert!(!can_fertilize(state));
             assert_eq!(fertilize(state, 5), None);
+        }
+    }
+
+    #[test]
+    fn beetroot_bone_meal_accepts_one_noop_and_three_growth_rolls_at_each_immature_age() {
+        for age in 0..3 {
+            let state = block(&format!("beetroots[age={age}]"));
+            let next = block(&format!("beetroots[age={}]", age + 1));
+            assert!(can_fertilize(state));
+            assert_eq!(fertilize(state, 2), Some(state));
+            for roll in 3..=5 {
+                assert_eq!(fertilize(state, roll), Some(next));
+            }
+        }
+        let mature = block("beetroots[age=3]");
+        assert!(!can_fertilize(mature));
+        for roll in 2..=5 {
+            assert_eq!(fertilize(mature, roll), None);
         }
     }
 
@@ -157,12 +184,11 @@ mod tests {
     }
 
     #[test]
-    fn beetroot_natural_growth_advances_one_to_age_three_but_does_not_change_fertilizer() {
+    fn beetroot_natural_growth_advances_one_to_age_three() {
         let farmland = block("farmland");
         for age in 0..=3 {
             let state = block(&format!("beetroots[age={age}]"));
             assert_eq!(can_grow_naturally(state), age < 3);
-            assert!(!can_fertilize(state));
             let expected = AGES
                 .get(age + 1)
                 .filter(|_| age < 3)

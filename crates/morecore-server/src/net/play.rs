@@ -156,6 +156,7 @@ impl Writer {
         match msg {
             Outbound::Packet(p) => self.encoder.frame(&p, &mut self.buf),
             Outbound::SharedPacket(p) => self.encoder.frame(&p, &mut self.buf),
+            Outbound::InlineRemoveEntity(p) => self.encoder.frame(p.as_bytes(), &mut self.buf),
             Outbound::Frame(f) => self.buf.extend_from_slice(&f),
             Outbound::Chunk(c) => self.buf.extend_from_slice(c.frames(self.version, self.encoder)),
             Outbound::Flush => return After::Write,
@@ -276,6 +277,7 @@ pub async fn write_loop(
 
 #[cfg(test)]
 mod tests {
+    use super::super::outbound::PlayerConn;
     use super::*;
     use morecore_protocol::packets::play::RemoveEntities;
 
@@ -305,6 +307,38 @@ mod tests {
                 assert_eq!(shared.charged, raw.len());
                 assert!(matches!(ordinary.append(Outbound::Flush), After::Write));
                 assert!(matches!(shared.append(Outbound::Flush), After::Write));
+            }
+        }
+    }
+
+    #[test]
+    fn inline_entity_removal_preserves_framing_and_compression() {
+        for version in ProtocolVersion::ALL {
+            let entity_id = 2_097_152;
+            let bytes = encode(&RemoveEntities { ids: vec![entity_id] }, version).unwrap();
+            for threshold in [None, Some(0), Some(256)] {
+                let writer = || Writer {
+                    buf: Vec::new(),
+                    charged: 0,
+                    encoder: FrameEncoder::new(threshold, 4),
+                    version,
+                };
+                let (tx, mut rx) = mpsc::unbounded_channel();
+                let mut conn = PlayerConn::new(tx, Arc::new(ConnState::new()), version, usize::MAX);
+                conn.send_remove_entity(entity_id);
+                let msg = rx.try_recv().unwrap();
+                assert!(matches!(&msg, Outbound::InlineRemoveEntity(_)));
+                let mut ordinary = writer();
+                let mut inline = writer();
+                assert!(matches!(
+                    ordinary.append(Outbound::Packet(bytes.clone())),
+                    After::Continue
+                ));
+                assert!(matches!(inline.append(msg), After::Continue));
+                assert_eq!(ordinary.buf, inline.buf, "{version}, compression {threshold:?}");
+                assert_eq!(ordinary.charged, inline.charged);
+                assert!(matches!(ordinary.append(Outbound::Flush), After::Write));
+                assert!(matches!(inline.append(Outbound::Flush), After::Write));
             }
         }
     }

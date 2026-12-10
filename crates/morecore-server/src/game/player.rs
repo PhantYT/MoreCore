@@ -92,6 +92,7 @@ pub struct Player {
     pub block_ack: Option<i32>,
     /// Last accepted modern instant crop harvest for replay rejection.
     pub(super) last_crop_harvest_sequence: Option<i32>,
+    pub(super) last_beetroot_fertilize_sequence: Option<i32>,
     pub joined_tick: u64,
     pub(super) last_activity: Instant,
     /// Horizontal movement since the last visibility pass (including within a chunk).

@@ -2405,7 +2405,7 @@ impl Region {
         let till = ctx.config.experimental_farmland_tilling && held.is_some_and(is_hoe);
         if fertilize || till {
             let changed = if fertilize {
-                self.try_fertilize_crop(ctx, i, hand, pos)
+                self.try_fertilize_crop(ctx, i, hand, pos, sequence)
             } else {
                 self.try_till_farmland(ctx, i, hand, pos, face)
             };
@@ -2579,7 +2579,14 @@ impl Region {
         true
     }
 
-    fn try_fertilize_crop(&mut self, ctx: &Shared<'_>, player: usize, hand: Hand, pos: BlockPos) -> bool {
+    fn try_fertilize_crop(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        hand: Hand,
+        pos: BlockPos,
+        sequence: i32,
+    ) -> bool {
         if !self.vetted_terrain_item_target(ctx, player, pos) {
             return false;
         }
@@ -2611,6 +2618,17 @@ impl Region {
         else {
             return false;
         };
+        let beetroot = state.block().name == "beetroots";
+        let track_replay = beetroot && p.version != ProtocolVersion::V1_16_5;
+        if beetroot
+            && (!p.vitals.is_alive()
+                || (track_replay
+                    && (sequence < 0
+                        || p.last_beetroot_fertilize_sequence
+                            .is_some_and(|last| sequence <= last))))
+        {
+            return false;
+        }
         let Some(soil) = self.chunks.block(pos.relative(Direction::Down)) else {
             return false;
         };
@@ -2623,16 +2641,34 @@ impl Region {
             return false;
         };
         let change = [(pos, grown)];
-        if !self.change_blocks_raw(ctx, &change, None) {
+        if !self.can_change_blocks_raw(ctx, &change) {
             return false;
         }
+        let old = if grown == state {
+            None // Vanilla accepts an immature beetroot use even when the roll adds zero.
+        } else {
+            let Some(old) = self.set_block(pos, grown, ctx) else {
+                return false;
+            };
+            debug_assert_eq!(old, state);
+            Some(old)
+        };
         if let Some(plan) = consume {
-            // The owned region runs this action synchronously. Between plan
-            // and commit raw block writes touch terrain/tracking, not inventory.
-            let consumed = self.players[player].inventory.commit_plain_drop(plan);
-            debug_assert!(consumed);
+            if !self.players[player].inventory.commit_plain_drop(plan) {
+                if let Some(old) = old {
+                    let restored = self.set_block(pos, old, ctx);
+                    debug_assert_eq!(restored, Some(grown));
+                }
+                return false;
+            }
         }
-        self.notify_block_changes(ctx, &change);
+        if track_replay {
+            self.players[player].last_beetroot_fertilize_sequence = Some(sequence);
+        }
+        if let Some(old) = old {
+            self.publish_block_change(ctx, pos, old, grown, None);
+            self.notify_block_changes(ctx, &change);
+        }
         true
     }
 

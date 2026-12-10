@@ -54,7 +54,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-crop-soil = true\n' +
+  await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-crop-soil = true\nexperimental-ground-items = true\n' +
     (experimental ? 'experimental-crop-fertilization = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -160,7 +160,9 @@ async function check (server, actor, viewer, enabled) {
     { soilAt: corner, soil: 'farmland', item: 'wheat_seeds', crop: 'wheat' },
     { soilAt: corner.offset(1, 0, 0), soil: 'farmland', item: 'carrot', crop: 'carrots' },
     { soilAt: corner.offset(2, 0, 0), soil: 'farmland', item: 'potato', crop: 'potatoes' },
-    { soilAt: corner.offset(3, 0, 0), soil: 'soul_sand', item: 'nether_wart', crop: 'nether_wart' }
+    { soilAt: corner.offset(3, 0, 0), soil: 'soul_sand', item: 'nether_wart', crop: 'nether_wart' },
+    { soilAt: corner.offset(-1, 0, 0), soil: 'farmland', item: 'beetroot_seeds', crop: 'beetroots' },
+    { soilAt: corner.offset(-2, 0, 0), soil: 'farmland', item: 'beetroot_seeds', crop: 'beetroots' }
   ].map(plot => ({ ...plot, pos: plot.soilAt.offset(0, 1, 0) }))
   const Item = prismarineItem(actor.bot.registry)
   const clients = [actor, viewer]
@@ -169,13 +171,13 @@ async function check (server, actor, viewer, enabled) {
   const ageIs = (pos, expected) => clients.every(state => age(state, pos) === expected)
   const select = slotId => actor.bot._client.write('held_item_slot', { slotId })
   const provision = (itemName, slot, count = 1) => {
-    const item = new Item(actor.bot.registry.itemsByName[itemName].id, count)
+    const item = itemName ? new Item(actor.bot.registry.itemsByName[itemName].id, count) : null
     actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
     select(slot)
   }
-  const use = (support, cursorY = 1) => actor.bot._client.write('block_place', {
+  const use = (support, cursorY = 1, sequence = ++actor.sequence) => actor.bot._client.write('block_place', {
     hand: 0, location: support, direction: 1, cursorX: 0.5, cursorY, cursorZ: 0.5,
-    insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
+    insideBlock: false, worldBorderHit: false, sequence
   })
   for (const { soilAt, soil, item, crop, pos } of plots) {
     provision(soil, 0)
@@ -193,6 +195,9 @@ async function check (server, actor, viewer, enabled) {
     for (const { pos } of plots) use(pos, 0.5)
     await sendFence()
     assert.ok(plots.every(({ pos }) => ageIs(pos, 0)), 'default-off bone meal grew a crop')
+    actor.bot.chat('/morecore test-item bone_meal 1')
+    await wait(() => actor.messages.some(text => text.includes('Fixture item unavailable')),
+      'operator bone-meal fixture was available with fertilization off')
     console.log(`PASS ${actor.version}: soil opt-in alone does not enable bone meal.`)
     return
   }
@@ -219,6 +224,17 @@ async function check (server, actor, viewer, enabled) {
   await sendFence()
   assert.ok(ageIs(wheat.pos, 7), 'beyond-max bone meal changed mature wheat')
   assert.ok(ageIs(plots[3].pos, 0), 'bone meal changed nether wart age')
+  const creativeBeet = plots[4].pos
+  const survivalBeet = plots[5].pos
+  for (let attempts = 0; attempts < 24 && !ageIs(creativeBeet, 3); attempts++) {
+    const before = age(actor, creativeBeet)
+    use(creativeBeet, 0.5)
+    await sendFence()
+    const after = age(actor, creativeBeet)
+    assert.ok(after === before || after === before + 1, 'beetroot bonemeal jumped more than one age')
+    assert.ok(ageIs(creativeBeet, after), 'Creative beetroot differs from observer')
+  }
+  assert.ok(ageIs(creativeBeet, 3), 'Creative beetroot did not reach age three')
   // The held stack was introduced by a Creative packet. Do not gain
   // authoritative Survival provenance just by changing game mode.
   const carrots = plots[1].pos
@@ -228,9 +244,63 @@ async function check (server, actor, viewer, enabled) {
   await wait(() => actor.bot.game.gameMode === 'survival', 'could not enter Survival for refusal control')
   await sendFence()
   use(carrots, 0.5)
+  use(survivalBeet, 0.5)
   await sendFence()
   assert.ok(ageIs(carrots, retainedAge), 'untrusted Creative-origin bone meal grew a crop in Survival')
-  console.log(`PASS ${actor.version}: reused one Creative bone meal on wheat/carrots/potatoes, bounded growth/cap 7, mature wheat/nether wart unchanged, untrusted Survival input denied; observer agrees.`)
+  assert.ok(ageIs(survivalBeet, 0), 'untrusted Creative-origin bone meal grew the Survival beetroot')
+
+  actor.bot.chat('/gamemode creative')
+  await wait(() => actor.bot.game.gameMode === 'creative', 'could not clear the client-provided hotbar')
+  for (const slot of [0, 1, 2]) provision(null, slot)
+  select(0)
+  await sendFence()
+  actor.bot.chat('/gamemode survival')
+  await wait(() => actor.bot.game.gameMode === 'survival', 'could not enter Survival for trusted bone meal')
+  await sendFence()
+  actor.bot.chat('/morecore test-item bone_meal 32')
+  await sendFence()
+  positionPacket(actor, [x + 2, 4, 5.5], true)
+  const meal = () => actor.bot.inventory.slots[36]
+  await wait(() => meal()?.name === 'bone_meal' && meal().count === 32,
+    'did not collect the authoritative Bone Meal fixture')
+  positionPacket(actor, anchor, true)
+  await sendFence()
+
+  // An unsupported, already mature, or empty location must spend nothing.
+  use(plots[3].pos, 0.5)
+  use(creativeBeet, 0.5)
+  use(creativeBeet.offset(0, 1, 0), 0.5)
+  await sendFence()
+  assert.equal(meal().count, 32)
+  assert.ok(ageIs(creativeBeet, 3) && ageIs(survivalBeet, 0))
+
+  let noGrowth = 0
+  let accepted = 0
+  for (let attempts = 0; attempts < 24 && !ageIs(survivalBeet, 3); attempts++) {
+    const before = age(actor, survivalBeet)
+    const sequence = ++actor.sequence
+    const count = meal().count
+    use(survivalBeet, 0.5, sequence)
+    await wait(() => meal()?.count === count - 1, 'valid Survival beetroot use did not spend exactly one bone meal')
+    await sendFence()
+    accepted++
+    const after = age(actor, survivalBeet)
+    assert.ok(after === before || after === before + 1, 'Survival beetroot jumped more than one age')
+    assert.ok(ageIs(survivalBeet, after), 'Survival beetroot differs from observer')
+    if (after === before) noGrowth++
+    if (!actor.legacy && attempts === 0) {
+      use(survivalBeet, 0.5, sequence)
+      await sendFence()
+      assert.equal(meal().count, count - 1, 'replayed bone-meal packet spent another item')
+      assert.ok(ageIs(survivalBeet, after), 'replayed bone-meal packet grew the beetroot')
+    }
+  }
+  assert.ok(ageIs(survivalBeet, 3), 'Survival beetroot did not reach age three')
+  use(survivalBeet, 0.5)
+  await sendFence()
+  assert.equal(meal().count, 32 - accepted, 'mature beetroot spent another bone meal')
+  console.log(`PASS ${actor.version}: Creative controls and trusted Survival beetroot age 3; ${accepted} exact uses, ${noGrowth} accepted without growth, no spend on rejection or replay.`)
+
 }
 
 try {
