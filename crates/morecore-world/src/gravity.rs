@@ -101,6 +101,8 @@ fn exact_full_support(state: BlockState) -> bool {
             | "obsidian"
             | "oak_planks"
             | "stone_bricks"
+            | "netherrack"
+            | "end_stone"
     )
 }
 
@@ -396,6 +398,26 @@ mod tests {
             ..flight(10)
         };
         for name in ["bricks", "glass", "obsidian", "oak_planks", "stone_bricks"] {
+            let terrain = |p: BlockPos| Some(if p.y == 7 { block(name) } else { BlockState::AIR });
+            assert!(
+                matches!(
+                    flight.step(0, 100, terrain, |_| true),
+                    GravityStep::Land { target, state, .. }
+                        if target == BlockPos::new(-3, 8, 4) && state == block("red_sand")
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn falling_blocks_land_on_both_default_alternate_dimension_floors() {
+        let flight = GravityFlight {
+            feet: 8.3,
+            velocity_y: -1.5,
+            ..flight(10)
+        };
+        for name in ["netherrack", "end_stone"] {
             let terrain = |p: BlockPos| Some(if p.y == 7 { block(name) } else { BlockState::AIR });
             assert!(
                 matches!(

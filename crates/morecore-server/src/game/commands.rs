@@ -84,7 +84,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["particle"],
         level: 2,
-        usage: "/particle <crit|flame|happy_villager|heart|note|smoke> [x y z [dx dy dz speed count]]",
+        usage: "/particle <crit|flame|happy_villager|heart|note|smoke> [x y z [dx dy dz speed count [normal [player|@a|@s]]]]",
     },
     Command {
         names: &["playsound"],
@@ -216,7 +216,7 @@ pub fn tree_for(level: u8) -> CommandTree {
                         },
                         false,
                     );
-                    t.argument(
+                    let count = t.argument(
                         speed,
                         "count",
                         Parser::Integer {
@@ -225,6 +225,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                         },
                         true,
                     );
+                    let normal = t.literal(count, "normal", true);
+                    t.server_argument(normal, "viewers", word, true);
                 }
                 "playsound" => {
                     let root = t.literal(0, name, false);
@@ -489,6 +491,14 @@ fn options<'a>(
             return player_names().into_iter().map(str::to_owned).collect();
         }
         ("title", [_]) => &["title", "subtitle", "actionbar", "clear", "reset", "times"],
+        ("particle", [_, _, _, _, _, _, _, _, _]) => &["normal"],
+        ("particle", [_, _, _, _, _, _, _, _, _, "normal"]) => {
+            return player_names()
+                .into_iter()
+                .chain(["@a", "@s"])
+                .map(str::to_owned)
+                .collect();
+        }
         ("particle", []) => {
             return PlainParticleKind::ALL
                 .into_iter()
@@ -932,6 +942,19 @@ fn particle_command(g: &mut Game, src: Source, name: &str, args: &[&str]) {
         return;
     };
     let (dimension, origin) = command_source_position(g, src);
+    let (args, viewer) = match args.get(8..) {
+        None | Some([]) => (args, "@a"),
+        Some(["normal"]) => (&args[..8], "@a"),
+        Some(["normal", viewer]) => (&args[..8], *viewer),
+        _ => {
+            error(
+                g,
+                src,
+                Text::literal("Expected count 0..32 with optional normal [viewer]."),
+            );
+            return;
+        }
+    };
     let Some(packet) = parse_particle_options(kind, origin, args) else {
         error(
             g,
@@ -942,9 +965,23 @@ fn particle_command(g: &mut Game, src: Source, name: &str, args: &[&str]) {
         );
         return;
     };
+    let viewer_id = match (viewer, src) {
+        ("@a", _) => None,
+        ("@s", Source::Player(id)) => Some(id),
+        (name, _) if !name.starts_with('@') => g.find_player(name),
+        _ => None,
+    };
+    if viewer != "@a" && viewer_id.is_none() {
+        error(g, src, tr("argument.entity.notfound.player", Vec::new()));
+        return;
+    }
     let targets: Vec<_> = g
         .players()
-        .filter(|player| dimension == g.dimension_of(player.id) && particle_reaches(packet.pos, player.pos))
+        .filter(|player| {
+            viewer_id.is_none_or(|id| id == player.id)
+                && dimension == g.dimension_of(player.id)
+                && particle_reaches(packet.pos, player.pos)
+        })
         .map(|player| player.id)
         .collect();
     if targets.is_empty() {
@@ -1994,6 +2031,23 @@ mod tests {
             });
             assert_eq!(candidates, if level >= 2 { vec!["get"] } else { Vec::new() });
         }
+    }
+
+    #[test]
+    fn particle_view_suggestions_require_operator_and_normal_literal() {
+        let prompt = [
+            "particle", "smoke", "0", "0", "0", "0", "0", "0", "0", "3", "normal",
+        ];
+        let players = || vec!["Example"];
+        assert!(options(0, &prompt, players, |_| Vec::new()).is_empty());
+        assert_eq!(options(2, &prompt[..10], players, |_| Vec::new()), ["normal"]);
+        assert_eq!(
+            options(2, &prompt, players, |_| Vec::new()),
+            ["Example", "@a", "@s"]
+        );
+        let mut bad = prompt;
+        bad[10] = "force";
+        assert!(options(2, &bad, players, |_| Vec::new()).is_empty());
     }
 
     #[test]

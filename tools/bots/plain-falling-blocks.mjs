@@ -43,7 +43,7 @@ async function until (ready, message, fail = () => undefined, timeout = 15_000) 
   }
 }
 
-async function launch (label, experimental, persistent, baseY = 0) {
+async function launch (label, experimental, persistent, baseY = 0, dimension = 'overworld') {
   const cwd = join(root, label)
   await mkdir(cwd)
   await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
@@ -56,7 +56,7 @@ async function launch (label, experimental, persistent, baseY = 0) {
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
     (experimental ? 'experimental-falling-blocks = true\n' : '') +
-    (persistent ? 'persistent = true\n' : '') + `flat-base-y = ${baseY}\n`)
+    (persistent ? 'persistent = true\n' : '') + `flat-base-y = ${baseY}\ndimension = "${dimension}"\n`)
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -457,11 +457,14 @@ async function check (server, actor, viewer, enabled) {
 
 }
 
-async function prepareHeightFixture (server, { label, playerY, targetY }) {
+async function prepareHeightFixture (server, { label, playerY, targetY, ground = 'grass_block', expectedDimension }) {
   const legacy = enter(server, profiles[0])
   const actor = enter(server, profiles[2])
   const modern = enter(server, profiles[5])
   const participants = [legacy, actor, modern]
+  for (const state of participants) state.bot._client.once('login', p => {
+    state.fixtureDimension = p.worldState?.name ?? p.worldName
+  })
   const wait = (ready, message, timeout) => until(ready, label + ": " + message,
     () => participants.map(state => problem(server, state)).find(Boolean), timeout)
   const teleport = async (state, x, z) => {
@@ -470,7 +473,7 @@ async function prepareHeightFixture (server, { label, playerY, targetY }) {
     const at = [x, playerY, z]
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), 'fixture teleport missing')
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), playerY - 1, Math.floor(z)))?.name === 'grass_block',
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), playerY - 1, Math.floor(z)))?.name === ground,
       'ordinary flat terrain not loaded')
     positionPacket(state, at, true)
     const marker = `mcfall_height_${state.name}`
@@ -478,6 +481,7 @@ async function prepareHeightFixture (server, { label, playerY, targetY }) {
     await wait(() => state.messages.some(m => m.includes(marker)), 'teleport fence missing')
   }
   await Promise.all([teleport(actor, 8.5, 5.5), teleport(legacy, 11.5, 5.5), teleport(modern, 11.5, 8.5)])
+  if (expectedDimension) for (const state of participants) assert.equal(state.fixtureDimension, expectedDimension)
   const logs = new Map()
   for (const state of participants) {
     const seen = { flight: [], item: [], moves: [], removes: [], ordered: [], metadata: [] }
@@ -601,6 +605,36 @@ async function checkBottomRecovery (server) {
   console.log('PASS 1.16.5/1.21.4/1.21.11: world-bottom flight recovers once at origin; legacy never receives negative heights.')
 }
 
+async function checkDimensionFloor (server, dimension, ground) {
+  const { actor, participants, wait, logs, target, place } = await prepareHeightFixture(server, {
+    label: dimension + ' floor', playerY: 64, targetY: 64, ground, expectedDimension: dimension
+  })
+  for (const state of participants) {
+    const shapes = state.bot.registry.blockCollisionShapes
+    const id = shapes.blocks[ground]
+    assert.deepEqual(shapes.shapes[id], [[0, 0, 0, 1, 1, 1]])
+    assert.equal(state.bot.blockAt(target.offset(0, -1, 0))?.name, ground)
+  }
+  await place('stone', target)
+  await place('sand', target.offset(0, 1, 0))
+  actor.bot._client.write('block_dig', { status: 0, location: target, face: 1, sequence: ++actor.sequence })
+  await wait(() => participants.every(state => state.bot.blockAt(target)?.name === 'sand'),
+    'ordinary sand did not land on the dimension’s native floor')
+  const baseline = logs.get(actor).flight[0]
+  for (const state of participants) {
+    const seen = logs.get(state)
+    assert.equal(seen.flight.length, 1)
+    assert.equal(seen.flight[0].entityId, baseline.entityId)
+    assert.equal(seen.flight[0].objectUUID, baseline.objectUUID)
+    assert.equal(state.bot.registry.blocksByStateId[seen.flight[0].objectData]?.name, 'sand')
+    assert.equal(seen.removes.filter(id => id === baseline.entityId).length, 1)
+    assert.equal(seen.item.length, 0)
+    assert.equal(state.bot.blockAt(target.offset(0, 1, 0))?.name, 'air')
+    assert.equal(state.bot.blockAt(target.offset(0, -1, 0))?.name, ground)
+  }
+  console.log(`PASS 1.16.5/1.21.4/1.21.11: ${dimension} natively lands sand on ${ground} exactly once.`)
+}
+
 try {
   for (const [label, feature, persistent] of [
     ['default-off', false, false],
@@ -618,6 +652,14 @@ try {
   const bottom = await launch('world-bottom-recovery', true, false)
   await checkBottomRecovery(bottom)
   await stop(bottom, true)
+  for (const [cfg, dimension, floor] of [
+    ['nether', 'minecraft:the_nether', 'netherrack'],
+    ['end', 'minecraft:the_end', 'end_stone']
+  ]) {
+    const server = await launch('default-floor-' + cfg, true, false, 0, cfg)
+    await checkDimensionFloor(server, dimension, floor)
+    await stop(server, true)
+  }
 } catch (error) {
   for (const server of servers) console.error(server.lines.slice(-18).join('\n'))
   throw error

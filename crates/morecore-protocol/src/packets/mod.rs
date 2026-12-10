@@ -3,6 +3,7 @@
 //!
 //! Layout references: `python3 -I tools/protodump.py <state> <toClient|toServer> <packet>`.
 
+pub mod boss;
 pub mod commands;
 pub mod config;
 pub mod handshake;
