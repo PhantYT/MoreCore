@@ -2,6 +2,8 @@
 //   MC_CHUNK_BINARY=/absolute/path/to/morecore node tools/bots/chunk-latency.mjs
 // Optional: MC_CHUNK_SAMPLES (default 5), MC_CHUNK_VIEW (default 2, max 16),
 // MC_CHUNK_ACK (modern chunks/tick, default 8), MC_CHUNK_TIMEOUT_MS (default 30000).
+// Calibration example (pre-generated restart + warm only, one 1.16.5 no-ACK control):
+//   MC_CHUNK_VIEW=10 MC_CHUNK_SAMPLES=3 MC_CHUNK_ACK_SWEEP=8,16,32,64 node tools/bots/chunk-latency.mjs
 // Each protocol/sample: empty persistent world in a new process; pre-generated disk in a
 // separate restarted process; warm reconnect to that process. The OS page cache is not flushed.
 // Metrics include server tick scheduling, loopback and parser overhead, not pure storage I/O.
@@ -27,6 +29,11 @@ function bounded (key, fallback, min, max) {
 const samples = bounded('MC_CHUNK_SAMPLES', 5, 1, 100)
 const radius = bounded('MC_CHUNK_VIEW', 2, 2, 16)
 const ack = bounded('MC_CHUNK_ACK', 8, 1, 64)
+const sweep = env.MC_CHUNK_ACK_SWEEP?.split(',').map(Number)
+if (sweep && (sweep.length < 2 || sweep.length > 8 || new Set(sweep).size !== sweep.length ||
+  sweep.some(value => !Number.isInteger(value) || value < 1 || value > 64))) {
+  throw new Error('MC_CHUNK_ACK_SWEEP needs 2–8 distinct integer rates in 1..=64')
+}
 const timeout = bounded('MC_CHUNK_TIMEOUT_MS', 30_000, 1000, 120_000)
 const binary = env.MC_CHUNK_BINARY
   ? resolve(env.MC_CHUNK_BINARY)
@@ -131,7 +138,7 @@ async function pregen (cwd) {
   await stop(server, true)
 }
 
-function probe (server, version, mode, n) {
+function probe (server, version, mode, n, requested) {
   const username = `Lat${version.replaceAll('.', '')}${n}${mode[0]}`.slice(0, 16)
   const begin = performance.now()
   return new Promise(resolve => {
@@ -140,6 +147,9 @@ function probe (server, version, mode, n) {
     const received = new Set()
     let duplicate = 0
     let outside = 0
+    let batchSize
+    let maxBatch
+    let batches = 0
     let positionSeen = false
     let transportAt
     let joinAt
@@ -156,7 +166,8 @@ function probe (server, version, mode, n) {
       const sinceConnect = at => at === undefined || transportAt === undefined ? undefined : at - transportAt
       const afterJoin = at => at === undefined || joinAt === undefined ? undefined : at - joinAt
       resolve({
-        version, mode, n, complete, error, elapsedMs: now - begin,
+        version, mode, n, requested, complete, error, elapsedMs: now - begin,
+        maxBatch, batches: version === '1.16.5' ? undefined : batches,
         received: received.size, missing: expected.size - received.size, duplicate, outside,
         joinMs: sinceConnect(joinAt), firstMs: sinceConnect(first), centerMs: sinceConnect(center),
         fullMs: complete ? sinceConnect(now) : undefined,
@@ -203,7 +214,15 @@ function probe (server, version, mode, n) {
       positionSeen = true
       check()
     })
+    client.on('chunk_batch_start', () => {
+      batchSize = 0
+      batches++
+    })
     client.on('map_chunk', ({ x, z }) => {
+      if (batchSize !== undefined) {
+        batchSize++
+        maxBatch = Math.max(maxBatch ?? 0, batchSize)
+      }
       const pos = key(x, z)
       if (!expected.has(pos)) {
         outside++
@@ -225,7 +244,8 @@ function probe (server, version, mode, n) {
       check()
     })
     client.on('chunk_batch_finished', () => {
-      if (!completed) client.write('chunk_batch_received', { chunksPerTick: ack })
+      batchSize = undefined
+      if (!completed) client.write('chunk_batch_received', { chunksPerTick: requested })
     })
     client.on('error', error => done(error.message))
     client.on('kick_disconnect', p => done(`kicked: ${JSON.stringify(p.reason)}`))
@@ -244,43 +264,56 @@ const rows = []
 try {
   const persisted = await setup('preadmitted')
   await pregen(persisted)
+  // Rotate sweep order between samples to avoid always giving one rate the warmest host.
+  const ratesFor = version => version === '1.16.5' ? [undefined] : (sweep ?? [ack])
   for (const version of versions) {
     for (let n = 0; n < samples; n++) {
-      const fresh = await setup(`fresh-${version}-${n}`)
-      let server = await start(fresh)
-      rows.push(await probe(server, version, 'generate', n))
-      await stop(server, true)
-      server = await start(persisted)
-      const cold = await probe(server, version, 'restart-disk', n)
-      rows.push(cold)
-      if (cold.complete) rows.push(await probe(server, version, 'warm', n))
-      else rows.push({ version, mode: 'warm', n, complete: false, skipped: true,
-        error: 'warm sample skipped because the preceding restart did not complete' })
-      await stop(server, true)
+      if (!sweep) {
+        const fresh = await setup(`fresh-${version}-${n}`)
+        const server = await start(fresh)
+        rows.push(await probe(server, version, 'generate', n, ratesFor(version)[0]))
+        await stop(server, true)
+      }
+      const rates = ratesFor(version)
+      for (let i = 0; i < rates.length; i++) {
+        const requested = rates[(i + n) % rates.length]
+        const server = await start(persisted)
+        const cold = await probe(server, version, 'restart-disk', n, requested)
+        rows.push(cold)
+        if (cold.complete) rows.push(await probe(server, version, 'warm', n, requested))
+        else rows.push({ version, mode: 'warm', n, requested, complete: false, skipped: true,
+          error: 'warm sample skipped because the preceding restart did not complete' })
+        await stop(server, true)
+      }
     }
   }
-  console.log(`Loopback, persistent flat world; view=${radius}, actual expected positions=${expected.size}; modern ack=${ack}/tick; samples=${samples} per cell.`)
+  console.log(`Loopback, persistent flat world; view=${radius}, actual expected positions=${expected.size}; modern ack=${(sweep ?? [ack]).join(',')}/tick; samples=${samples} per cell.`)
+  if (sweep) console.log('Calibration skips fresh generation; 1.16.5 is a no-ACK control (default legacy quota unchanged).')
   console.log('generate = fresh process + empty terrain; restart-disk = pre-generated Anvil + fresh process (OS cache uncontrolled); warm = reconnect to same process.')
   console.log('Times are TCP connect→decoded packet except explicit Join Game→packet columns. Client setup before TCP is excluded. Nearest-rank sets: n/p50/p95/p99 in milliseconds; failed full views excluded from full percentiles.')
-  console.log('Version | Mode | Full/Attempts | Failed / Skipped | Missing / Duplicate / Outside packets | Join | First | Spawn chunk | Full view | Join Game→First | Join Game→Full' +
-    (expected.size >= 441 ? ' | 441 unique packets' : ''))
+  console.log('Version | Mode | ACK/tick | Full/Attempts | Failed / Skipped | Missing / Duplicate / Outside packets | Join | First | Spawn chunk | Full view | Join Game→First | Join Game→Full' +
+    (expected.size >= 441 ? ' | 441 unique packets' : '') + ' | Max observed batch (chunks) | Batches started')
+  const modes = sweep ? ['restart-disk', 'warm'] : ['generate', 'restart-disk', 'warm']
   for (const version of versions) {
-    for (const mode of ['generate', 'restart-disk', 'warm']) {
-      const cell = rows.filter(r => r.version === version && r.mode === mode)
-      const complete = cell.filter(r => r.complete).length
-      const skipped = cell.filter(r => r.skipped).length
-      const attempts = cell.length - skipped
-      const sum = name => cell.reduce((n, r) => n + (r[name] ?? 0), 0)
-      const fields = ['joinMs', 'firstMs', 'centerMs', 'fullMs', 'firstFromJoinMs', 'fullFromJoinMs']
-      if (expected.size >= 441) fields.push('first441Ms')
-      console.log([version, mode, `${complete}/${attempts}`, `${attempts - complete}/${skipped}`,
-        [sum('missing'), sum('duplicate'), sum('outside')].join('/'),
-        ...fields.map(field => distribution(cell, field))].join(' | '))
+    for (const mode of modes) {
+      for (const requested of ratesFor(version)) {
+        const cell = rows.filter(r => r.version === version && r.mode === mode && r.requested === requested)
+        const complete = cell.filter(r => r.complete).length
+        const skipped = cell.filter(r => r.skipped).length
+        const attempts = cell.length - skipped
+        const sum = name => cell.reduce((n, r) => n + (r[name] ?? 0), 0)
+        const fields = ['joinMs', 'firstMs', 'centerMs', 'fullMs', 'firstFromJoinMs', 'fullFromJoinMs']
+        if (expected.size >= 441) fields.push('first441Ms')
+        fields.push('maxBatch', 'batches')
+        console.log([version, mode, requested ?? 'n/a', `${complete}/${attempts}`, `${attempts - complete}/${skipped}`,
+          [sum('missing'), sum('duplicate'), sum('outside')].join('/'),
+          ...fields.map(field => distribution(cell, field))].join(' | '))
+      }
     }
   }
   for (const row of rows.filter(r => !r.complete)) {
     const detail = row.skipped ? '' : `; missing=${row.missing}`
-    console.error(`${row.skipped ? 'SKIP' : 'FAIL'} ${row.version} ${row.mode} sample ${row.n + 1}: ${row.error}${detail}`)
+    console.error(`${row.skipped ? 'SKIP' : 'FAIL'} ${row.version} ${row.mode} ack=${row.requested ?? "n/a"} sample ${row.n + 1}: ${row.error}${detail}`)
   }
   console.log('TZ §4/M2: this measures protocol join/delivery, not the 8-core storage-throughput KPI, 100 Mbit/s WAN, Paper baseline or a rendering client.')
   if (rows.some(r => !r.complete)) process.exitCode = 1
