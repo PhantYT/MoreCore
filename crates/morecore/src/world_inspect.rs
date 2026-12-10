@@ -1,12 +1,15 @@
 //! Read-only preflight of an offline Java Edition world. No file writes, locks or imports.
 
 use std::{
+    collections::BTreeMap,
     fmt::{self, Write as _},
     fs::{self, File, Metadata, OpenOptions},
-    io::{self, Read},
+    io::{self, Read, Seek, SeekFrom},
     path::{Component, Path, PathBuf},
 };
 
+use libdeflater::{DecompressionError, Decompressor};
+use morecore_nbt::{ReadLimits, Tag, read_named};
 use morecore_server::game::level_data::{
     DATA_VERSION_1_16_5, DATA_VERSION_1_21_4, DATA_VERSION_1_21_11, LevelData,
 };
@@ -15,6 +18,10 @@ const MAX_LEVEL_BYTES: u64 = 8 * 1024 * 1024;
 const SECTOR: u64 = 4096;
 const MAX_REGIONS_PER_DIMENSION: usize = 512;
 const MAX_ENTRIES_PER_DIMENSION: usize = 4096;
+const MAX_DEEP_RECORDS: usize = 2048;
+const MAX_DEEP_BYTES: usize = 256 * 1024 * 1024;
+const MAX_DEEP_INPUT: usize = 64 * 1024 * 1024;
+const MAX_CHUNK_NBT: usize = 16 * 1024 * 1024;
 
 const DIMENSIONS: [(&str, &str); 3] = [
     ("minecraft:overworld", ""),
@@ -23,6 +30,14 @@ const DIMENSIONS: [(&str, &str); 3] = [
 ];
 
 pub fn inspect(root: &Path) -> Result<String, String> {
+    inspect_impl(root, false)
+}
+
+pub fn inspect_deep(root: &Path) -> Result<String, String> {
+    inspect_impl(root, true)
+}
+
+fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
     let root = checked_root(root).map_err(|error| format!("{root:?}: {error}"))?;
     let level_path = root.join("level.dat");
     let level = open_file(&level_path).and_then(|file| {
@@ -105,17 +120,27 @@ pub fn inspect(root: &Path) -> Result<String, String> {
         .unwrap();
     }
 
+    let mut total_versions = BTreeMap::new();
+    let mut incomplete = false;
     for (name, subdir) in DIMENSIONS {
         let dir = root.join(subdir);
         let region_dir = dir.join("region");
         let regions = match checked_directory(&dir) {
-            Ok(true) => scan_regions(&region_dir),
+            Ok(true) => scan_regions(&region_dir, deep),
             Ok(false) => Ok(None),
             Err(error) => Err(error),
         }
         .map_err(|error| format!("{region_dir:?}: {error}"))?;
         match regions {
-            Some(stats) => writeln!(&mut report, "{name} ({region_dir:?}): {stats}"),
+            Some(stats) => {
+                if let Some(deep) = &stats.deep {
+                    incomplete |= deep.examined != stats.records || deep.skipped != 0 || stats.truncated;
+                    for (&version, &count) in &deep.versions {
+                        *total_versions.entry(version).or_insert(0) += count;
+                    }
+                }
+                writeln!(&mut report, "{name} ({region_dir:?}): {stats}")
+            }
             None => writeln!(&mut report, "{name} ({region_dir:?}): directory missing"),
         }
         .unwrap();
@@ -129,7 +154,41 @@ pub fn inspect(root: &Path) -> Result<String, String> {
         )
         .unwrap();
     }
-    writeln!(&mut report, "Limits: counts are header records only; no chunk payloads, external chunk files, entities, POI, player data or datapacks were validated.").unwrap();
+    if deep {
+        let kind = match total_versions.len() {
+            0 => "no readable chunk payloads",
+            1 if total_versions.contains_key(&DATA_VERSION_1_21_11) => "canonical DataVersion",
+            1 if total_versions
+                .keys()
+                .next()
+                .is_some_and(|&v| v < DATA_VERSION_1_21_11) =>
+            {
+                "legacy DataVersion (conversion required)"
+            }
+            1 => "newer DataVersion (conversion or review required)",
+            _ => "mixed DataVersions (conversion or review required)",
+        };
+        let scope = if incomplete {
+            "partial sample"
+        } else {
+            "inspected built-in dimensions"
+        };
+        writeln!(
+            &mut report,
+            "Chunk versions ({scope}): {kind}; by DataVersion: {total_versions:?}"
+        )
+        .unwrap();
+        if version.is_some_and(|level_version| total_versions.keys().any(|&v| v != level_version)) {
+            writeln!(
+                &mut report,
+                "Blocker: one or more sampled chunk versions differ from level.dat."
+            )
+            .unwrap();
+        }
+        writeln!(&mut report, "Limits: at most {MAX_DEEP_RECORDS} records, 64 MiB input and 256 MiB decoded per dimension, 16 MiB decoded per payload. Validates inline gzip/zlib/raw NBT and chunk coordinates, not terrain palettes, entities, POI, player data, datapacks or external chunk files.").unwrap();
+    } else {
+        writeln!(&mut report, "Limits: counts are header records only; no chunk payloads, external chunk files, entities, POI, player data or datapacks were validated.").unwrap();
+    }
     writeln!(&mut report, "Run against a stopped world or an offline copy. This command does not import, convert, repair or start the world.").unwrap();
     Ok(report)
 }
@@ -211,6 +270,16 @@ struct RegionStats {
     files: usize,
     records: usize,
     truncated: bool,
+    deep: Option<DeepStats>,
+}
+
+#[derive(Default, Debug)]
+struct DeepStats {
+    examined: usize,
+    skipped: usize,
+    bytes: usize,
+    input_bytes: usize,
+    versions: BTreeMap<i32, usize>,
 }
 
 impl fmt::Display for RegionStats {
@@ -226,48 +295,62 @@ impl fmt::Display for RegionStats {
                 " (partial: limit of {MAX_REGIONS_PER_DIMENSION} regions or {MAX_ENTRIES_PER_DIMENSION} entries)"
             )?;
         }
+        if let Some(deep) = &self.deep {
+            write!(
+                out,
+                "; deep: {} valid payloads, {} skipped (external or unsupported compression), {} not sampled; DataVersions {:?}",
+                deep.examined - deep.skipped,
+                deep.skipped,
+                self.records - deep.examined,
+                deep.versions
+            )?;
+        }
         Ok(())
     }
 }
 
-fn region_name(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    let Some(coords) = name.strip_prefix("r.").and_then(|n| n.strip_suffix(".mca")) else {
-        return false;
-    };
-    let Some((x, z)) = coords.split_once('.') else {
-        return false;
-    };
-    x.parse::<i32>().is_ok() && z.parse::<i32>().is_ok()
+fn region_coords(path: &Path) -> Option<(i32, i32)> {
+    let name = path.file_name()?.to_str()?;
+    let coords = name.strip_prefix("r.")?.strip_suffix(".mca")?;
+    let (x, z) = coords.split_once('.')?;
+    Some((x.parse().ok()?, z.parse().ok()?))
 }
 
-fn scan_regions(path: &Path) -> io::Result<Option<RegionStats>> {
+fn scan_regions(path: &Path, deep: bool) -> io::Result<Option<RegionStats>> {
     if !checked_directory(path)? {
         return Ok(None);
     }
-    let mut stats = RegionStats::default();
+    let mut stats = RegionStats {
+        deep: deep.then(DeepStats::default),
+        ..RegionStats::default()
+    };
+    let mut reader = deep.then(DeepReader::new);
     for (i, entry) in fs::read_dir(path)?.enumerate() {
         if i >= MAX_ENTRIES_PER_DIMENSION {
             stats.truncated = true;
             break;
         }
         let path = entry?.path();
-        if !region_name(&path) {
+        let Some(coords) = region_coords(&path) else {
             continue;
-        }
+        };
         if stats.files >= MAX_REGIONS_PER_DIMENSION {
             stats.truncated = true;
             break;
         }
-        stats.records += count_records(&path).map_err(|error| invalid(format!("{path:?}: {error}")))?;
+        let deep = reader.as_mut().zip(stats.deep.as_mut());
+        stats.records +=
+            count_records(&path, coords, deep).map_err(|error| invalid(format!("{path:?}: {error}")))?;
         stats.files += 1;
     }
     Ok(Some(stats))
 }
 
-fn count_records(path: &Path) -> io::Result<usize> {
+fn count_records(
+    path: &Path,
+    coords: (i32, i32),
+    deep: Option<(&mut DeepReader, &mut DeepStats)>,
+) -> io::Result<usize> {
     let mut file = open_file(path)?;
     let size = file.metadata()?.len();
     if size < 2 * SECTOR || size % SECTOR != 0 {
@@ -300,7 +383,169 @@ fn count_records(path: &Path) -> io::Result<usize> {
             )));
         }
     }
+    if let Some((reader, deep)) = deep {
+        for &(start, end, slot) in &allocations {
+            if deep.examined >= MAX_DEEP_RECORDS
+                || deep.bytes >= MAX_DEEP_BYTES
+                || deep.input_bytes >= MAX_DEEP_INPUT
+            {
+                break;
+            }
+            let remaining = (MAX_DEEP_BYTES - deep.bytes, MAX_DEEP_INPUT - deep.input_bytes);
+            match reader
+                .read(&mut file, start, end, slot, coords, remaining)
+                .map_err(|error| invalid(format!("chunk slot {slot}: {error}")))?
+            {
+                Payload::Valid(version, bytes, input_bytes) => {
+                    deep.examined += 1;
+                    deep.bytes += bytes;
+                    deep.input_bytes += input_bytes;
+                    *deep.versions.entry(version).or_insert(0) += 1;
+                }
+                Payload::Skipped => {
+                    deep.examined += 1;
+                    deep.skipped += 1;
+                }
+                Payload::Budget => {
+                    deep.bytes = MAX_DEEP_BYTES;
+                    break;
+                }
+            }
+        }
+    }
     Ok(allocations.len())
+}
+
+enum Payload {
+    Valid(i32, usize, usize),
+    Skipped,
+    Budget,
+}
+
+struct DeepReader {
+    inflater: Decompressor,
+    compressed: Vec<u8>,
+    plain: Vec<u8>,
+}
+
+impl DeepReader {
+    fn new() -> Self {
+        Self {
+            inflater: Decompressor::new(),
+            compressed: Vec::new(),
+            plain: Vec::new(),
+        }
+    }
+
+    fn read(
+        &mut self,
+        file: &mut File,
+        start: u64,
+        end: u64,
+        slot: usize,
+        (rx, rz): (i32, i32),
+        (remaining, input_remaining): (usize, usize),
+    ) -> io::Result<Payload> {
+        file.seek(SeekFrom::Start(start * SECTOR))?;
+        let mut header = [0; 5];
+        file.read_exact(&mut header)?;
+        let length = u32::from_be_bytes(header[..4].try_into().expect("fixed record length"));
+        if length == 0 || u64::from(length) + 4 > (end - start) * SECTOR {
+            return Err(invalid("Anvil record length exceeds its sector allocation"));
+        }
+        let marker = header[4];
+        let compression = marker & 0x7f;
+        if !matches!(compression, 1..=4 | 127) {
+            return Err(invalid(format!("unknown Anvil compression marker {compression}")));
+        }
+        if marker & 0x80 != 0 {
+            if length != 1 {
+                return Err(invalid("Anvil external record contains inline payload"));
+            }
+            return Ok(Payload::Skipped);
+        }
+        let payload_len = length as usize - 1;
+        if payload_len == 0 {
+            return Err(invalid("empty Anvil chunk payload"));
+        }
+        if matches!(compression, 4 | 127) {
+            return Ok(Payload::Skipped); // LZ4 and custom codecs are not supported here.
+        }
+        if payload_len > input_remaining || (compression == 3 && payload_len > remaining) {
+            return Ok(Payload::Budget);
+        }
+        self.compressed.resize(payload_len, 0);
+        file.read_exact(&mut self.compressed)?;
+
+        let nbt = match compression {
+            1 | 2 => {
+                let cap = remaining.min(MAX_CHUNK_NBT);
+                self.plain.resize(self.plain.len().max(4096).min(cap), 0);
+                let size = loop {
+                    let result = if compression == 1 {
+                        self.inflater.gzip_decompress(&self.compressed, &mut self.plain)
+                    } else {
+                        self.inflater.zlib_decompress(&self.compressed, &mut self.plain)
+                    };
+                    match result {
+                        Ok(size) => break size,
+                        Err(DecompressionError::BadData) => {
+                            return Err(invalid("invalid Anvil compressed stream"));
+                        }
+                        Err(DecompressionError::InsufficientSpace) if self.plain.len() < cap => {
+                            self.plain.resize((self.plain.len() * 2).min(cap), 0)
+                        }
+                        Err(DecompressionError::InsufficientSpace) if cap < MAX_CHUNK_NBT => {
+                            return Ok(Payload::Budget);
+                        }
+                        Err(DecompressionError::InsufficientSpace) => {
+                            return Err(invalid("decompressed Anvil payload exceeds 16 MiB"));
+                        }
+                    }
+                };
+                &self.plain[..size]
+            }
+            3 => self.compressed.as_slice(),
+            _ => unreachable!("checked above"),
+        };
+        let mut input = nbt;
+        let (_, root) = read_named(
+            &mut input,
+            ReadLimits {
+                max_depth: 64,
+                max_bytes: MAX_CHUNK_NBT,
+            },
+        )
+        .map_err(|error| invalid(format!("invalid chunk NBT: {error}")))?;
+        if !input.is_empty() {
+            return Err(invalid("unexpected bytes after chunk NBT"));
+        }
+        let Some(Tag::Int(version)) = root.get("DataVersion") else {
+            return Err(invalid("missing or non-integer chunk DataVersion"));
+        };
+        if *version <= 0 {
+            return Err(invalid("invalid chunk DataVersion"));
+        }
+        // Old saves (including 1.16.5) put coordinates in the Level compound.
+        let chunk = if *version < 2844 {
+            root.get_compound("Level").unwrap_or(&root)
+        } else {
+            &root
+        };
+        let (Some(Tag::Int(x)), Some(Tag::Int(z))) = (chunk.get("xPos"), chunk.get("zPos")) else {
+            return Err(invalid("missing or non-integer chunk coordinates"));
+        };
+        let expected = (
+            i64::from(rx) * 32 + (slot % 32) as i64,
+            i64::from(rz) * 32 + (slot / 32) as i64,
+        );
+        if (i64::from(*x), i64::from(*z)) != expected {
+            return Err(invalid(format!(
+                "chunk coordinates ({x}, {z}) do not match Anvil slot {expected:?}"
+            )));
+        }
+        Ok(Payload::Valid(*version, nbt.len(), payload_len))
+    }
 }
 
 #[cfg(test)]
@@ -406,6 +651,90 @@ mod tests {
         fs::write(&region, &bytes).unwrap();
         assert!(inspect(&root.0).unwrap_err().contains("invalid Anvil allocation"));
         assert_eq!(fs::read(region).unwrap(), bytes);
+    }
+
+    fn chunk_nbt(version: i32, x: i32, z: i32) -> Vec<u8> {
+        let coords = Compound::new().with("xPos", x).with("zPos", z);
+        let root = if version == DATA_VERSION_1_16_5 {
+            Compound::new().with("Level", coords)
+        } else {
+            coords
+        }
+        .with("DataVersion", version);
+        let mut bytes = Vec::new();
+        morecore_nbt::write_named(&mut bytes, "", &root).unwrap();
+        bytes
+    }
+
+    fn set_record(region: &mut [u8], slot: usize, sector: usize, marker: u8, data: &[u8]) {
+        let location = ((sector as u32) << 8) | 1;
+        region[slot * 4..slot * 4 + 4].copy_from_slice(&location.to_be_bytes());
+        let start = sector * SECTOR as usize;
+        region[start..start + 4].copy_from_slice(&(data.len() as u32 + 1).to_be_bytes());
+        region[start + 4] = marker;
+        region[start + 5..start + 5 + data.len()].copy_from_slice(data);
+    }
+
+    #[test]
+    fn deep_counts_actual_versions_from_zlib_gzip_and_raw_payloads() {
+        let root = Temp::new();
+        let original_level = level(&root.0, DATA_VERSION_1_21_11);
+        fs::create_dir(root.0.join("region")).unwrap();
+        let path = root.0.join("region/r.-1.0.mca");
+        let mut region = vec![0; 6 * SECTOR as usize];
+        let mut codec = libdeflater::Compressor::new(libdeflater::CompressionLvl::default());
+        let mut compressed = vec![0; 4096];
+        let nbt = chunk_nbt(DATA_VERSION_1_21_11, -32, 0);
+        let written = codec.zlib_compress(&nbt, &mut compressed).unwrap();
+        set_record(&mut region, 0, 2, 2, &compressed[..written]);
+        let nbt = chunk_nbt(DATA_VERSION_1_16_5, -31, 0);
+        let written = codec.gzip_compress(&nbt, &mut compressed).unwrap();
+        set_record(&mut region, 1, 3, 1, &compressed[..written]);
+        let raw = chunk_nbt(DATA_VERSION_1_21_4, -30, 0);
+        set_record(&mut region, 2, 4, 3, &raw);
+        set_record(&mut region, 3, 5, 0x82, &[]);
+        fs::write(&path, &region).unwrap();
+        let report = inspect_deep(&root.0).unwrap();
+        assert!(report.contains("mixed DataVersions"));
+        assert!(report.contains("{2586: 1, 4189: 1, 4671: 1}"));
+        assert!(report.contains("partial sample"));
+        assert!(report.contains("1 skipped (external"));
+        assert_eq!(fs::read(path).unwrap(), region);
+        assert_eq!(fs::read(root.0.join("level.dat")).unwrap(), original_level);
+    }
+
+    #[test]
+    fn deep_detects_wrong_coordinates_bad_compression_and_oversize_records() {
+        let root = Temp::new();
+        level(&root.0, DATA_VERSION_1_21_11);
+        fs::create_dir(root.0.join("region")).unwrap();
+        let path = root.0.join("region/r.0.0.mca");
+        let mut region = vec![0; 3 * SECTOR as usize];
+        let wrong_coords = chunk_nbt(DATA_VERSION_1_21_11, 0, 10);
+        set_record(&mut region, 0, 2, 3, &wrong_coords);
+        fs::write(&path, &region).unwrap();
+        assert!(inspect(&root.0).is_ok()); // Cheap mode intentionally reads only the region header.
+        assert!(
+            inspect_deep(&root.0)
+                .unwrap_err()
+                .contains("do not match Anvil slot")
+        );
+        set_record(&mut region, 0, 2, 2, b"not compressed data");
+        fs::write(&path, &region).unwrap();
+        assert!(
+            inspect_deep(&root.0)
+                .unwrap_err()
+                .contains("invalid Anvil compressed stream")
+        );
+        let start = 2 * SECTOR as usize;
+        region[start..start + 4].copy_from_slice(&(SECTOR as u32).to_be_bytes());
+        fs::write(&path, &region).unwrap();
+        assert!(
+            inspect_deep(&root.0)
+                .unwrap_err()
+                .contains("record length exceeds")
+        );
+        assert_eq!(fs::read(path).unwrap(), region);
     }
 
     #[cfg(unix)]

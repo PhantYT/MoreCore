@@ -1,7 +1,7 @@
 //! Coordinates disk work only at tick boundaries. Results are delivered to the *current* region
 //! owner, rather than the region that happened to request them before a merge or split.
 
-use std::{io, path::Path};
+use std::{collections::VecDeque, io, path::Path};
 
 use morecore_types::{ChunkPos, Dimension};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -10,7 +10,7 @@ use super::{
     pregen::Pregen,
     region::Region,
     regions::{Regionizer, SectionPos},
-    storage_io::{Completion, DiskReply, DiskWork, StorageIo, Ticket},
+    storage_io::{Completion, DiskReply, DiskWork, StorageIo, SubmitFailure, Ticket},
     world::{ChunkSaveToken, WorldInfo},
 };
 
@@ -24,9 +24,12 @@ const COMPLETION_BUDGET: usize = 48;
 const PREGEN_ADMIT: usize = 2;
 const PREGEN_OUTSTANDING: usize = 4;
 const PREGEN_SCAN: usize = 8;
+const PORTAL_OUTSTANDING: usize = 4;
+const PORTAL_FAILURES: usize = 128;
 
 enum Pending {
     Load(ChunkPos),
+    PortalLoad(ChunkPos),
     Save(ChunkSaveToken),
     Pregen(ChunkPos),
 }
@@ -35,6 +38,8 @@ pub(super) struct PersistentChunks {
     io: StorageIo,
     pending: FxHashMap<Ticket, Pending>,
     loading: FxHashSet<ChunkPos>,
+    portal_reads: usize,
+    failed_portal_loads: VecDeque<ChunkPos>,
     pub(super) pregen: Pregen,
 }
 
@@ -44,8 +49,45 @@ impl PersistentChunks {
             io: StorageIo::start_in_dimension(root.to_owned(), CAPACITY, dimension)?,
             pending: FxHashMap::default(),
             loading: FxHashSet::default(),
+            portal_reads: 0,
+            failed_portal_loads: VecDeque::new(),
             pregen: Pregen::default(),
         })
+    }
+
+    /// Submit a speculative portal read after normal tick admission. Calls never block.
+    /// The caller holds a section ticket; delivery uses the current owner like an ordinary load.
+    pub fn preload_portal(&mut self, pos: ChunkPos, world: &WorldInfo) -> io::Result<bool> {
+        if self.portal_reads >= PORTAL_OUTSTANDING
+            || self.pending.len() >= CAPACITY - READ_BUDGET - WRITE_BUDGET
+            || self.loading.contains(&pos)
+            || self.portal_load_failed(pos)
+        {
+            return Ok(false);
+        }
+        let ticket = match self.io.submit(DiskWork::LoadChunk {
+            pos,
+            min_y: world.dimension.min_y(),
+            height: world.dimension.height(),
+            default_biome: world.default_biome(),
+        }) {
+            Ok(ticket) => ticket,
+            Err(e) if e.why == SubmitFailure::Busy => return Ok(false),
+            Err(e) => {
+                return Err(io::Error::other(format!(
+                    "could not queue portal chunk {pos:?}: {:?}",
+                    e.why
+                )));
+            }
+        };
+        self.pending.insert(ticket, Pending::PortalLoad(pos));
+        self.loading.insert(pos);
+        self.portal_reads += 1;
+        Ok(true)
+    }
+
+    pub fn portal_load_failed(&self, pos: ChunkPos) -> bool {
+        self.failed_portal_loads.contains(&pos)
     }
 
     pub fn before_tick(
@@ -191,13 +233,25 @@ impl PersistentChunks {
             .remove(&work.ticket)
             .ok_or_else(|| io::Error::other("unknown world IO completion"))?;
         match pending {
-            Pending::Load(pos) => {
+            Pending::Load(pos) | Pending::PortalLoad(pos) => {
+                let portal = matches!(pending, Pending::PortalLoad(_));
+                if portal {
+                    self.portal_reads -= 1;
+                }
                 self.loading.remove(&pos);
                 if closing {
                     return Ok(());
                 }
                 let loaded = match work.result {
                     Ok(DiskReply::Chunk(chunk)) => chunk,
+                    Err(fail) if portal => {
+                        tracing::warn!("portal preload refused chunk {pos:?}: {}", fail.error);
+                        if self.failed_portal_loads.len() == PORTAL_FAILURES {
+                            self.failed_portal_loads.pop_front();
+                        }
+                        self.failed_portal_loads.push_back(pos);
+                        return Ok(());
+                    }
                     Err(fail) => {
                         return Err(io::Error::other(format!(
                             "could not load chunk {pos:?}: {}",
@@ -279,5 +333,94 @@ impl PersistentChunks {
         }
         self.io.finish()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::PathBuf};
+
+    use super::*;
+    use morecore_types::BlockPos;
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            Self(std::env::temp_dir().join(format!("morecore-portal-load-{:032x}", rand::random::<u128>())))
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn portal_loads_deduplicate_apply_to_current_owner_and_respect_shutdown() {
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let mut io = PersistentChunks::start(&f.0, world.dimension).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let pos = ChunkPos::new(0, 0);
+        assert!(io.preload_portal(pos, &world).unwrap());
+        assert!(!io.preload_portal(pos, &world).unwrap());
+        let region = regions.create();
+        let section = SectionPos::of(pos);
+        regions.get_mut(region).unwrap().sections.add_ref(section);
+        regions.resolve(1);
+        let completed = io.io.wait().unwrap();
+        io.apply_result(&mut regions, &world, 1, completed, false)
+            .unwrap();
+        let region = regions.owner_of(section).unwrap();
+        let chunks = &regions.get(region).unwrap().chunks;
+        assert!(chunks.is_loaded(pos));
+        assert!(chunks.block(BlockPos::new(0, 3, 0)).is_some_and(|s| !s.is_air()));
+        let skipped = ChunkPos::new(1, 0);
+        assert!(io.preload_portal(skipped, &world).unwrap());
+        io.finish(&mut regions, &world, 2).unwrap();
+        assert!(!regions.get(region).unwrap().chunks.is_loaded(skipped));
+    }
+
+    #[test]
+    fn corrupt_speculative_read_refuses_retry_without_masking_normal_error() {
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let mut io = PersistentChunks::start(&f.0, world.dimension).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let pos = ChunkPos::new(0, 0);
+        let dir = f.0.join("region");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("r.0.0.mca");
+        fs::write(&path, b"broken header").unwrap();
+
+        assert!(io.preload_portal(pos, &world).unwrap());
+        let completed = io.io.wait().unwrap();
+        io.apply_result(&mut regions, &world, 1, completed, false)
+            .unwrap();
+        assert!(io.portal_load_failed(pos));
+        assert!(!io.preload_portal(pos, &world).unwrap());
+        assert!(io.loading.is_empty());
+        assert_eq!(io.portal_reads, 0);
+
+        let ticket = io
+            .io
+            .submit(DiskWork::LoadChunk {
+                pos,
+                min_y: world.dimension.min_y(),
+                height: world.dimension.height(),
+                default_biome: world.default_biome(),
+            })
+            .map_err(|e| e.why)
+            .unwrap();
+        io.pending.insert(ticket, Pending::Load(pos));
+        io.loading.insert(pos);
+        let completed = io.io.wait().unwrap();
+        assert!(
+            io.apply_result(&mut regions, &world, 2, completed, false)
+                .is_err()
+        );
+        assert_eq!(fs::read(path).unwrap(), b"broken header");
     }
 }

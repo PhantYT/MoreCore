@@ -13,6 +13,7 @@ use morecore_server::net::status::{StatusStatic, load_favicon};
 use morecore_server::net::{NetShared, listen};
 use tokio::sync::watch;
 
+mod world_import;
 mod world_inspect;
 
 #[global_allocator]
@@ -20,18 +21,39 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|arg| arg == "world-inspect") {
-        let path = match (args.next(), args.next()) {
-            (Some(path), None) => path,
-            _ => {
-                eprintln!("Usage: morecore world-inspect <world-directory>");
+    let command = args.next();
+    let result = match command.as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("world-inspect") => {
+            let first = args.next();
+            let deep = first.as_deref() == Some(std::ffi::OsStr::new("--deep"));
+            let path = if deep { args.next() } else { first };
+            let path = path.filter(|_| args.next().is_none()).unwrap_or_else(|| {
+                eprintln!("Usage: morecore world-inspect [--deep] <world-directory>");
                 std::process::exit(2);
-            }
-        };
-        match world_inspect::inspect(Path::new(&path)) {
+            });
+            Some(if deep {
+                world_inspect::inspect_deep(Path::new(&path))
+            } else {
+                world_inspect::inspect(Path::new(&path))
+            })
+        }
+        Some("world-import") => {
+            let (Some(source), Some(destination), None) = (args.next(), args.next(), args.next()) else {
+                eprintln!("Usage: morecore world-import <source-world> <new-destination-directory>");
+                std::process::exit(2);
+            };
+            Some(world_import::import_world(
+                Path::new(&source),
+                Path::new(&destination),
+            ))
+        }
+        _ => None,
+    };
+    if let Some(result) = result {
+        match result {
             Ok(report) => print!("{report}"),
             Err(error) => {
-                eprintln!("World inspection failed: {error}");
+                eprintln!("World operation failed: {error}");
                 std::process::exit(1);
             }
         }

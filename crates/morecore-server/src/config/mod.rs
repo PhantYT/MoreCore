@@ -74,6 +74,7 @@ pub struct ServerConfig {
     pub legacy_chunk_sends_per_tick: u32,
     pub dimension: Dimension,
     pub multiworld: bool,
+    pub portal_preload: bool,
     pub flat: FlatSettings,
     overworld_flat: Option<FlatSettings>,
     pub persistent_world: bool,
@@ -280,6 +281,7 @@ impl ServerConfig {
             legacy_chunk_sends_per_tick: core.chunks.legacy_sends_per_tick.clamp(1, 1024),
             dimension,
             multiworld: core.world.multiworld,
+            portal_preload: core.world.portal_preload,
             flat,
             overworld_flat,
             persistent_world: core.world.persistent,
@@ -413,6 +415,7 @@ mod tests {
         assert_eq!(c.proxy, ProxyMode::None);
         assert_eq!(c.dimension, Dimension::Overworld);
         assert!(!c.multiworld);
+        assert!(!c.portal_preload);
         assert_eq!(c.flat, FlatSettings::default());
         assert!(!c.enforce_secure_profile);
     }
@@ -498,6 +501,16 @@ mod tests {
         ] {
             assert!(!dir.join(name).exists(), "unexpected {name}");
         }
+    }
+
+    #[test]
+    fn world_portal_preload_is_opt_in() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let core: CoreFile =
+            toml::from_str("[world]\nmultiworld = true\npersistent = true\nportal-preload = true\n").unwrap();
+        let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+        assert!(config.portal_preload);
     }
 
     #[test]

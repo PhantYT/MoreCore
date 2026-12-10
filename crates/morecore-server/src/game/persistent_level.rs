@@ -575,6 +575,319 @@ impl Drop for WorldSession {
     }
 }
 
+/// Import stopped vanilla 1.21.11 flat Overworld terrain into a new server instance. This does
+/// not import players, separate entity/POI data, other dimensions, or configuration/data packs.
+/// The destination is exclusively created; a failed write leaves a quarantined partial copy
+/// without an enabled server config. It is never reused on a subsequent invocation.
+pub fn import_flat_overworld(source: &Path, destination: &Path) -> Result<String, String> {
+    use morecore_types::ChunkPos;
+    use morecore_world::{
+        anvil::{ChunkPayload, RegionFile, RegionPos},
+        chunk_nbt::ChunkNbt,
+    };
+
+    use super::world_disk::inflate;
+
+    let fmt = |e: &dyn std::fmt::Display| e.to_string();
+    // Normalize trailing slashes before inspecting each path component for symlinks.
+    let requested: PathBuf = source.components().collect();
+    for ancestor in requested.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+        require_dir(ancestor).map_err(|e| fmt(&e))?;
+    }
+    let source = requested.canonicalize().map_err(|e| fmt(&e))?;
+    let name = destination
+        .file_name()
+        .ok_or("destination must name a new directory")?;
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let parent = parent.canonicalize().map_err(|e| fmt(&e))?;
+    let destination = parent.join(name);
+    if destination.starts_with(&source) {
+        return Err("destination must be outside the vanilla source".into());
+    }
+    let level_path = source.join(LEVEL_FILE);
+    require_file(&level_path).map_err(|e| fmt(&e))?;
+    let original = LevelData::read(&level_path).map_err(|e| fmt(&e))?;
+    let (flat, metadata) = vanilla_flat_profile(&original)?;
+    let source_region_dir = source.join("region");
+    require_dir(&source_region_dir).map_err(|e| fmt(&e))?;
+    let mut regions = Vec::new();
+    let mut bytes = 0u64;
+    for entry in fs::read_dir(&source_region_dir).map_err(|e| fmt(&e))? {
+        let entry = entry.map_err(|e| fmt(&e))?;
+        let file_name = entry.file_name();
+        let file = file_name.to_str().ok_or("non-UTF-8 terrain filename")?;
+        let parts: Vec<_> = file.split('.').collect();
+        let ["r", x, z, "mca"] = parts.as_slice() else {
+            return Err(format!(
+                "unsupported terrain entry {file}; external .mcc chunks are not imported"
+            ));
+        };
+        let pos = RegionPos {
+            x: x.parse().map_err(|_| format!("invalid region name: {file}"))?,
+            z: z.parse().map_err(|_| format!("invalid region name: {file}"))?,
+        };
+        if pos.x.unsigned_abs() > 58_594 || pos.z.unsigned_abs() > 58_594 || pos.file_name() != file {
+            return Err(format!("invalid or out-of-range region: {file}"));
+        }
+        let path = entry.path();
+        require_file(&path).map_err(|e| fmt(&e))?;
+        let len = entry.metadata().map_err(|e| fmt(&e))?.len();
+        bytes = bytes
+            .checked_add(len)
+            .filter(|n| *n <= (8u64 << 30))
+            .ok_or("terrain import exceeds 8 GiB")?;
+        regions.push((pos, path, len));
+        if regions.len() > 4096 {
+            return Err("terrain import exceeds 4,096 regions".into());
+        }
+    }
+    if regions.is_empty() {
+        return Err("source contains no pregenerated terrain regions".into());
+    }
+    regions.sort_by_key(|(pos, _, _)| (pos.z, pos.x));
+    if !create_root(&destination).map_err(|e| fmt(&e))? {
+        return Err("destination already exists; choose an unused directory".into());
+    }
+    // Config is published last, after inspecting copied bytes. Keep destination quarantined on
+    // error; never clean up a path somebody else could concurrently have modified.
+    let result = (|| {
+        let name = original
+            .level_name()
+            .filter(|n| !n.trim().is_empty() && n.len() <= 256)
+            .unwrap_or("Imported flat terrain");
+        let mut managed =
+            PersistentLevel::open(&destination, &flat, name, metadata.game_mode).map_err(|e| fmt(&e))?;
+        managed.save(metadata).map_err(|e| fmt(&e))?;
+        let spawn = original.spawn().ok_or("missing vanilla spawn")?;
+        managed.level.set_spawn(spawn).map_err(|e| fmt(&e))?;
+        managed
+            .level
+            .write_atomic(&managed.world_root().join(LEVEL_FILE))
+            .map_err(|e| fmt(&e))?;
+        let region_dir = managed.world_root().join("region");
+        fs::create_dir(&region_dir).map_err(|e| fmt(&e))?;
+        let mut chunks = 0usize;
+        let mut protochunks = 0usize;
+        for (region_pos, from, expected_size) in regions {
+            let path = region_dir.join(region_pos.file_name());
+            require_file(&from).map_err(|e| fmt(&e))?;
+            let mut input = File::open(&from).map_err(|e| fmt(&e))?.take(expected_size + 1);
+            let mut output = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&path)
+                .map_err(|e| fmt(&e))?;
+            let copied = io::copy(&mut input, &mut output).map_err(|e| fmt(&e))?;
+            if copied != expected_size {
+                return Err(format!("source region changed during import: {}", from.display()));
+            }
+            output.sync_all().map_err(|e| fmt(&e))?;
+            drop(output);
+            let mut region =
+                RegionFile::open(&path, region_pos).map_err(|e| format!("{}: {e}", path.display()))?;
+            let mut proto_slots = Vec::new();
+            for z in 0..32 {
+                for x in 0..32 {
+                    let pos = ChunkPos::new(region_pos.x * 32 + x, region_pos.z * 32 + z);
+                    let Some(record) = region
+                        .read_chunk(pos)
+                        .map_err(|e| format!("{}: {e}", path.display()))?
+                    else {
+                        continue;
+                    };
+                    if !(-1_875_000..1_875_000).contains(&pos.x) || !(-1_875_000..1_875_000).contains(&pos.z)
+                    {
+                        return Err(format!("chunk {}, {} is outside the world border", pos.x, pos.z));
+                    }
+                    let ChunkPayload::Inline(encoded) = record.payload else {
+                        return Err(format!(
+                            "external terrain record at {}, {} is not supported",
+                            pos.x, pos.z
+                        ));
+                    };
+                    let at_chunk = |e: &dyn std::fmt::Display| format!("chunk {}, {}: {e}", pos.x, pos.z);
+                    let raw = inflate(record.compression, encoded).map_err(|e| at_chunk(&e))?;
+                    if !is_full_vanilla_record(&raw, pos).map_err(|e| at_chunk(&e))? {
+                        proto_slots.push((z * 32 + x) as u64);
+                        continue;
+                    }
+                    ChunkNbt::decode(
+                        &raw,
+                        pos,
+                        Dimension::Overworld.min_y(),
+                        Dimension::Overworld.height(),
+                        flat.biome,
+                    )
+                    .map_err(|e| at_chunk(&e))?;
+                    chunks += 1;
+                }
+            }
+            drop(region);
+            if !proto_slots.is_empty() {
+                erase_proto_slots(&path, &proto_slots).map_err(|e| format!("{}: {e}", path.display()))?;
+                // Reopen to assert the filtered header is still valid for subsequent startup.
+                RegionFile::open(&path, region_pos).map_err(|e| format!("{}: {e}", path.display()))?;
+                protochunks += proto_slots.len();
+            }
+        }
+        if chunks == 0 {
+            return Err("source had no fully generated terrain chunks".into());
+        }
+        if LevelData::read(&level_path).map_err(|e| fmt(&e))? != original {
+            return Err("source level.dat changed; stop vanilla before importing".into());
+        }
+        sync_dir(&region_dir);
+        let layers = flat
+            .layers
+            .iter()
+            .map(|l| format!("{}*minecraft:{}", l.height, l.block.block().name))
+            .collect::<Vec<_>>()
+            .join(",");
+        let biome = BIOMES[usize::from(flat.biome)];
+        let config = format!(
+            "[world]\ndimension = \"overworld\"\npersistent = true\nflat-base-y = {}\nflat-layers = \"{}\"\nflat-biome = \"minecraft:{}\"\n",
+            flat.base_y, layers, biome,
+        );
+        create_owned_file(&destination.join("morecore.toml"), config.as_bytes()).map_err(|e| fmt(&e))?;
+        sync_dir(&destination);
+        Ok(format!(
+            "Imported {chunks} Overworld terrain chunks into {}; omitted {protochunks} known incomplete protochunks. Start MoreCore from that directory after manually accepting the EULA. Players, entities/POI and other dimensions were not imported.\n",
+            destination.display()
+        ))
+    })();
+    result.map_err(|e| {
+        format!(
+            "{e}; incomplete copy left at {} (not enabled)",
+            destination.display()
+        )
+    })
+}
+
+/// Validate an exact 1.21.11 record in the expected slot before permitting omission. Arbitrary
+/// spellings, older status registries, malformed NBT and trailing bytes are never discarded.
+fn is_full_vanilla_record(raw: &[u8], pos: morecore_types::ChunkPos) -> Result<bool, String> {
+    use morecore_nbt::{ReadLimits, read_named};
+
+    let mut slice = raw;
+    let (_, root) = read_named(
+        &mut slice,
+        ReadLimits {
+            max_depth: 64,
+            max_bytes: 32 * 1024 * 1024,
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    if !slice.is_empty() {
+        return Err("trailing bytes in terrain NBT".into());
+    }
+    for (field, expected) in [
+        ("DataVersion", DATA_VERSION_1_21_11),
+        ("xPos", pos.x),
+        ("zPos", pos.z),
+        ("yPos", Dimension::Overworld.min_y() / 16),
+    ] {
+        if root.get(field) != Some(&Tag::Int(expected)) {
+            return Err(format!("invalid terrain record {field}"));
+        }
+    }
+    match root.get_str("Status") {
+        Some("minecraft:full" | "full") => Ok(true),
+        Some(
+            "minecraft:empty"
+            | "minecraft:structure_starts"
+            | "minecraft:structure_references"
+            | "minecraft:biomes"
+            | "minecraft:noise"
+            | "minecraft:surface"
+            | "minecraft:carvers"
+            | "minecraft:features"
+            | "minecraft:initialize_light"
+            | "minecraft:light"
+            | "minecraft:spawn",
+        ) => Ok(false),
+        _ => Err("unknown terrain chunk status".into()),
+    }
+}
+
+/// Clear only the selected location and timestamp entries in the *destination* archive. The
+/// abandoned sectors are free to the Anvil allocator, and valid records keep their original bytes.
+fn erase_proto_slots(path: &Path, slots: &[u64]) -> io::Result<()> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = OpenOptions::new().write(true).open(path)?;
+    for &slot in slots {
+        debug_assert!(slot < 1024);
+        for table in [0, 4096] {
+            file.seek(SeekFrom::Start(table + 4 * slot))?;
+            file.write_all(&[0; 4])?;
+        }
+    }
+    file.sync_all()
+}
+
+fn vanilla_flat_profile(level: &LevelData) -> Result<(FlatSettings, WorldMetadata), String> {
+    use morecore_world::FlatLayer;
+
+    if level.data_version() != Some(DATA_VERSION_1_21_11) || level.data().get(META_TAG).is_some() {
+        return Err("only a vanilla Java 1.21.11 source is supported".into());
+    }
+    let worldgen = level
+        .data()
+        .get_compound("WorldGenSettings")
+        .ok_or("missing vanilla WorldGenSettings")?;
+    let settings = worldgen
+        .get_compound("dimensions")
+        .and_then(|s| s.get_compound(Dimension::Overworld.key()))
+        .filter(|s| s.get_str("type") == Some(Dimension::Overworld.key()))
+        .and_then(|s| s.get_compound("generator"))
+        .filter(|s| s.get_str("type") == Some("minecraft:flat"))
+        .and_then(|s| s.get_compound("settings"))
+        .ok_or("only a vanilla flat Overworld is supported")?;
+    let disabled = |key| matches!(settings.get(key), None | Some(Tag::Byte(0)));
+    let no_structures = matches!(worldgen.get("generate_features"), Some(Tag::Byte(0)))
+        || matches!(settings.get("structure_overrides"), Some(Tag::List(names)) if names.is_empty());
+    if !disabled("features") || !disabled("lakes") || !no_structures {
+        return Err(
+            "flat import requires no features/lakes and disabled structures (globally or an explicit empty structure_overrides list)"
+                .into(),
+        );
+    }
+    let biome_name = settings
+        .get_str("biome")
+        .ok_or("flat generator must name a vanilla biome")?;
+    let biome = morecore_data::biome_by_name(biome_name).ok_or("unknown flat biome")?;
+    let Some(Tag::List(List::Compound(layers))) = settings.get("layers") else {
+        return Err("invalid vanilla flat layers".into());
+    };
+    let mut base_y = Dimension::Overworld.min_y();
+    let mut terrain = Vec::new();
+    for layer in layers {
+        let name = layer.get_str("block").ok_or("missing flat layer block")?;
+        let block = BlockState::parse(name).ok_or("unknown flat layer block")?;
+        let height = match layer.get("height") {
+            Some(Tag::Int(h)) if (1..=Dimension::Overworld.height() as i32).contains(h) => *h as u32,
+            _ => return Err("invalid flat layer height".into()),
+        };
+        if block == BlockState::AIR && terrain.is_empty() {
+            base_y = base_y
+                .checked_add(height as i32)
+                .ok_or("flat base height overflow")?;
+        } else {
+            terrain.push(FlatLayer { block, height });
+        }
+    }
+    let flat = FlatSettings {
+        layers: terrain,
+        biome,
+        base_y,
+    };
+    flat_profile(&flat, Dimension::Overworld).map_err(|e| e.to_string())?;
+    let metadata = extract(level, Dimension::Overworld).map_err(|e| e.to_string())?;
+    Ok((flat, metadata))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -605,6 +918,117 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn imports_valid_flat_copy_without_modifying_source_or_accepting_eula() {
+        use crate::game::world_disk::{StoredChunk, WorldDisk};
+        use morecore_types::ChunkPos;
+        use morecore_world::Chunk;
+
+        let server = Fixture::new();
+        let source = Fixture::new();
+        let flat = FlatSettings::default();
+        let level = new_level(
+            &flat,
+            flat_profile(&flat, Dimension::Overworld).unwrap(),
+            "Test import",
+            GameMode::Creative,
+            "fixture-owner",
+            Dimension::Overworld,
+        )
+        .unwrap();
+        let mut data = level.data().clone();
+        data.remove(META_TAG);
+        let vanilla = LevelData::from_root(String::new(), Compound::new().with("Data", data)).unwrap();
+        vanilla.write_atomic(&source.0.join(LEVEL_FILE)).unwrap();
+        let mut disk = WorldDisk::open(&source.0).unwrap();
+        let mut chunk = Chunk::new(ChunkPos::new(0, 0), -64, 384, flat.biome);
+        chunk.set_block(1, 4, 2, BlockState::parse("stone").unwrap());
+        disk.save_chunk(&mut StoredChunk::new(chunk)).unwrap();
+        let snapshot = fs::read(source.0.join("region/r.0.0.mca")).unwrap();
+        let level_snapshot = fs::read(source.0.join(LEVEL_FILE)).unwrap();
+        let destination = server.0.join("imported");
+        assert!(
+            import_flat_overworld(&source.0, &destination)
+                .unwrap()
+                .contains("Imported 1")
+        );
+        assert!(!destination.join("eula.txt").exists());
+        assert!(import_flat_overworld(&source.0, &destination).is_err());
+        assert_eq!(fs::read(source.0.join("region/r.0.0.mca")).unwrap(), snapshot);
+        assert_eq!(fs::read(source.0.join(LEVEL_FILE)).unwrap(), level_snapshot);
+        assert_eq!(
+            fs::read(destination.join("morecore-world/region/r.0.0.mca")).unwrap(),
+            snapshot
+        );
+        let saved = PersistentLevel::open(&destination, &flat, "existing", GameMode::Survival).unwrap();
+        assert_eq!(saved.metadata().game_mode, GameMode::Creative);
+        assert!(import_flat_overworld(&source.0, &source.0.join("nested")).is_err());
+        assert!(!source.0.join("nested").exists());
+
+        let corrupt = b"corrupt region header";
+        fs::write(source.0.join("region/r.0.0.mca"), corrupt).unwrap();
+        let rejected = server.0.join("rejected");
+        assert!(
+            import_flat_overworld(&source.0, &rejected)
+                .unwrap_err()
+                .contains("incomplete copy")
+        );
+        assert!(!rejected.join("morecore.toml").exists());
+        assert!(!rejected.join("eula.txt").exists());
+        assert_eq!(fs::read(source.0.join("region/r.0.0.mca")).unwrap(), corrupt);
+    }
+
+    #[test]
+    fn recognized_proto_record_is_removed_only_from_the_copy() {
+        use morecore_types::ChunkPos;
+        use morecore_world::anvil::{Compression, RegionFile, RegionPos};
+
+        let f = Fixture::new();
+        let pos = ChunkPos::new(1, 0);
+        let mut root = Compound::new()
+            .with("DataVersion", DATA_VERSION_1_21_11)
+            .with("xPos", pos.x)
+            .with("zPos", pos.z)
+            .with("yPos", -4i32)
+            .with("Status", "minecraft:features");
+        let encode = |root: &Compound| {
+            let mut raw = Vec::new();
+            morecore_nbt::write_named(&mut raw, "", root).unwrap();
+            raw
+        };
+        let raw = encode(&root);
+        assert!(matches!(is_full_vanilla_record(&raw, pos), Ok(false)));
+        assert!(is_full_vanilla_record(&raw, ChunkPos::new(0, 0)).is_err());
+        let mut trailing = raw.clone();
+        trailing.push(0);
+        assert!(is_full_vanilla_record(&trailing, pos).is_err());
+        root.insert("Status", "unknown");
+        assert!(is_full_vanilla_record(&encode(&root), pos).is_err());
+        root.insert("Status", "minecraft:features");
+        root.insert("DataVersion", DATA_VERSION_1_21_11 - 1);
+        assert!(is_full_vanilla_record(&encode(&root), pos).is_err());
+
+        let region_pos = RegionPos { x: 0, z: 0 };
+        let from = f.0.join("original.mca");
+        let filtered = f.0.join("copy.mca");
+        let mut source = RegionFile::open_or_create(&from, region_pos).unwrap();
+        source
+            .write_chunk(pos, Compression::Uncompressed, 1, &raw)
+            .unwrap();
+        fs::copy(&from, &filtered).unwrap();
+        erase_proto_slots(&filtered, &[1]).unwrap();
+        let mut reopened = RegionFile::open(&filtered, region_pos).unwrap();
+        assert!(reopened.read_chunk(pos).unwrap().is_none());
+        assert!(source.read_chunk(pos).unwrap().is_some());
+        assert!(
+            RegionFile::open(&from, region_pos)
+                .unwrap()
+                .read_chunk(pos)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]

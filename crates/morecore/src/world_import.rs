@@ -1,0 +1,7 @@
+//! CLI entry for the intentionally limited, read-only vanilla flat terrain importer.
+
+use std::path::Path;
+
+pub(crate) fn import_world(source: &Path, destination: &Path) -> Result<String, String> {
+    morecore_server::game::persistent_level::import_flat_overworld(source, destination)
+}

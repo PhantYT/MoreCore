@@ -330,7 +330,7 @@ fn read_sidecar(path: &Path) -> Result<Vec<u8>, WorldDiskError> {
     Ok(bytes)
 }
 
-fn inflate(format: Compression, encoded: Vec<u8>) -> Result<Vec<u8>, WorldDiskError> {
+pub(super) fn inflate(format: Compression, encoded: Vec<u8>) -> Result<Vec<u8>, WorldDiskError> {
     if encoded.len() > MAX_COMPRESSED {
         return Err(WorldDiskError::CompressedLimit);
     }

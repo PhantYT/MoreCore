@@ -46,6 +46,8 @@ legacy-sends-per-tick = 16
 dimension = "overworld"
 # Run all three flat worlds on the same server.
 multiworld = false
+# Allow bounded background loading for portal exit searches in persistent multiworld mode.
+portal-preload = false
 # Save terrain and player data to disk. Multiworld uses morecore-multiworld.
 # Standalone saves stay in morecore-world, morecore-world-nether, or morecore-world-end.
 # They are not moved into the multiworld save or merged automatically.
@@ -134,6 +136,7 @@ impl Default for ChunksSection {
 pub struct WorldSection {
     pub dimension: String,
     pub multiworld: bool,
+    pub portal_preload: bool,
     pub persistent: bool,
     pub autosave_interval_seconds: u32,
     pub flat_base_y: i32,
@@ -146,6 +149,7 @@ impl Default for WorldSection {
         Self {
             dimension: "overworld".into(),
             multiworld: false,
+            portal_preload: false,
             persistent: false,
             autosave_interval_seconds: 60,
             flat_base_y: 0,

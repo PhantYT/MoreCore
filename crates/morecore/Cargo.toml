@@ -12,6 +12,8 @@ name = "morecore"
 path = "src/main.rs"
 
 [dependencies]
+libdeflater.workspace = true
+morecore-nbt.workspace = true
 morecore-server.workspace = true
 morecore-text.workspace = true
 crossbeam-channel.workspace = true
@@ -25,6 +27,3 @@ workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[dev-dependencies]
-morecore-nbt.workspace = true

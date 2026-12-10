@@ -13,7 +13,7 @@ mod level_io;
 mod light_engine;
 pub mod ops;
 mod persistent_chunks;
-mod persistent_level;
+pub mod persistent_level;
 pub mod persistent_player;
 pub mod player;
 mod player_io;
@@ -59,7 +59,7 @@ use self::player::Player;
 use self::player_io::PlayerIo;
 use self::playerdata::PlayerData;
 use self::region::{GlobalTask, Region, claim_of};
-use self::regions::{RegionId, Regionizer, SectionPos};
+use self::regions::{RegionId, Regionizer, SectionPos, SectionRect};
 use self::view::ChunkView;
 use self::world::WorldInfo;
 use crate::config::ServerConfig;
@@ -176,6 +176,20 @@ struct OnlineRecord {
     checkpoint_at: u64,
 }
 
+const MAX_PORTAL_TICKETS: usize = 8;
+const PORTAL_LOADS_PER_TICK: usize = 2;
+const PORTAL_WAIT_TICKS: u64 = 40;
+
+struct PortalTicket {
+    source: Dimension,
+    target: Dimension,
+    origin: [f64; 3],
+    kind: portal::PortalKind,
+    center: ChunkPos,
+    sections: SectionRect,
+    deadline: u64,
+}
+
 struct WorldRuntime {
     info: WorldInfo,
     regions: Regionizer<Region>,
@@ -263,6 +277,89 @@ impl WorldRuntime {
                 let dz = i64::from(pos.z) - i64::from(center.z);
                 (dx * dx + dy * dy + dz * dz, pos.x, pos.y, pos.z)
             })
+    }
+
+    fn portal_chunks(center: ChunkPos) -> impl Iterator<Item = ChunkPos> {
+        // Center first, then its immediately surrounding columns.
+        std::iter::once(center).chain((-1..=1).flat_map(move |dz| {
+            (-1..=1).filter_map(move |dx| {
+                (dx != 0 || dz != 0).then_some(ChunkPos::new(center.x + dx, center.z + dz))
+            })
+        }))
+    }
+
+    fn has_chunk(&self, pos: ChunkPos) -> bool {
+        self.regions
+            .owner_of(SectionPos::of(pos))
+            .and_then(|id| self.regions.get(id))
+            .is_some_and(|region| region.chunks.is_loaded(pos))
+    }
+
+    fn hold_portal_sections(&mut self, center: ChunkPos) -> SectionRect {
+        let sections = SectionRect::around(center, 1);
+        let seed = self
+            .regions
+            .owner_of(SectionPos::of(center))
+            .unwrap_or_else(|| self.regions.create());
+        for section in sections.iter() {
+            let id = self.regions.owner_of(section).unwrap_or(seed);
+            self.regions
+                .get_mut(id)
+                .expect("live region")
+                .sections
+                .add_ref(section);
+        }
+        sections
+    }
+
+    fn release_portal_sections(&mut self, sections: SectionRect) {
+        for section in sections.iter() {
+            if let Some(region) = self
+                .regions
+                .owner_of(section)
+                .and_then(|id| self.regions.get_mut(id))
+            {
+                region.sections.remove_ref(section);
+            }
+        }
+    }
+
+    fn advance_portal_ticket(
+        &mut self,
+        center: ChunkPos,
+        budget: &mut usize,
+        tick: u64,
+    ) -> std::io::Result<bool> {
+        let mut complete = true;
+        for pos in Self::portal_chunks(center) {
+            if self.has_chunk(pos) {
+                continue;
+            }
+            if *budget == 0 {
+                complete = false;
+                continue;
+            }
+            let section = SectionPos::of(pos);
+            let Some(id) = self.regions.owner_of(section) else {
+                complete = false;
+                continue;
+            };
+            if let Some((store, _)) = &mut self.storage {
+                complete = false;
+                if store.preload_portal(pos, &self.info)? {
+                    *budget -= 1;
+                }
+            } else {
+                let region = self.regions.get_mut(id).expect("owned region");
+                if region.chunks.load(pos, tick, &self.info) {
+                    region.sections.add_ref(section);
+                    *budget -= 1;
+                } else {
+                    complete = false;
+                }
+            }
+        }
+        Ok(complete)
     }
 
     fn plan_nether_exit(
@@ -354,6 +451,7 @@ pub struct Game {
     pub stopping: bool,
     status_dirty: bool,
     portal_build_available: bool,
+    portal_tickets: FxHashMap<PlayerId, PortalTicket>,
 }
 
 impl Game {
@@ -433,6 +531,7 @@ impl Game {
             stopping: false,
             status_dirty: true,
             portal_build_available: true,
+            portal_tickets: FxHashMap::default(),
         })
     }
 
@@ -764,6 +863,7 @@ impl Game {
             }
         }
         self.resolve_regions();
+        self.advance_portal_tickets();
         for world in self.worlds.iter_mut().flatten() {
             world.lighting.step(&mut world.regions, self.encoder);
         }
@@ -851,6 +951,84 @@ impl Game {
         Ok(())
     }
 
+    fn portal_contact_is_current(&self, id: PlayerId, source: Dimension, kind: portal::PortalKind) -> bool {
+        let Some(&(dimension, region)) = self.index.get(&id) else {
+            return false;
+        };
+        if dimension != source {
+            return false;
+        }
+        let p = self.player(id);
+        if p.removed || p.awaiting_teleport.is_some() {
+            return false;
+        }
+        let source_region = self.worlds[source as usize]
+            .as_ref()
+            .and_then(|w| w.regions.get(region))
+            .expect("indexed region exists");
+        portal::detect(p.pos, |pos| source_region.chunks.block(pos)) == Some(kind)
+    }
+
+    fn advance_portal_tickets(&mut self) {
+        if self.portal_tickets.is_empty() {
+            return;
+        }
+        let mut ready = Vec::new();
+        // Sort by connection id for repeatable admission/fairness inside the bounded set.
+        let mut queue: Vec<_> = self.portal_tickets.keys().copied().collect();
+        queue.sort_unstable_by_key(|id| (self.portal_tickets[id].deadline, *id));
+        let mut budget = PORTAL_LOADS_PER_TICK;
+        for id in queue {
+            let ticket = &self.portal_tickets[&id];
+            if !self.portal_contact_is_current(id, ticket.source, ticket.kind)
+                || self
+                    .player(id)
+                    .pos
+                    .iter()
+                    .zip(ticket.origin)
+                    .any(|(a, b)| (a - b).abs() >= 3.0)
+            {
+                ready.push((id, false));
+                continue;
+            }
+            let world = self.worlds[ticket.target as usize]
+                .as_mut()
+                .expect("portal world");
+            let failed = world.storage.as_ref().is_some_and(|(store, _)| {
+                WorldRuntime::portal_chunks(ticket.center)
+                    .any(|pos| !world.has_chunk(pos) && store.portal_load_failed(pos))
+            });
+            if failed || self.tick >= ticket.deadline {
+                // Refuse to read or create anything further; the regular checked-exit/spawn
+                // path remains available without loading unknown terrain synchronously.
+                ready.push((id, true));
+                continue;
+            }
+            match world.advance_portal_ticket(ticket.center, &mut budget, self.tick) {
+                Ok(true) => ready.push((id, true)),
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "could not queue portal preloading");
+                    ready.push((id, true));
+                }
+            }
+        }
+        for (id, should_travel) in ready {
+            let ticket = self
+                .portal_tickets
+                .remove(&id)
+                .expect("queued portal ticket exists");
+            if should_travel {
+                let pos = self.player(id).pos;
+                self.portal_travel_inner(id, ticket.source, pos, ticket.kind, false);
+            }
+            self.worlds[ticket.target as usize]
+                .as_mut()
+                .expect("portal world")
+                .release_portal_sections(ticket.sections);
+        }
+    }
+
     fn portal_travel(
         &mut self,
         id: PlayerId,
@@ -858,10 +1036,20 @@ impl Game {
         observed: [f64; 3],
         kind: portal::PortalKind,
     ) {
-        let Some(&(dimension, region)) = self.index.get(&id) else {
-            return;
-        };
-        if dimension != source || !self.config.multiworld {
+        if !self.portal_tickets.contains_key(&id) {
+            self.portal_travel_inner(id, source, observed, kind, true);
+        }
+    }
+
+    fn portal_travel_inner(
+        &mut self,
+        id: PlayerId,
+        source: Dimension,
+        observed: [f64; 3],
+        kind: portal::PortalKind,
+        may_preload: bool,
+    ) {
+        if !self.config.multiworld || !self.portal_contact_is_current(id, source, kind) {
             return;
         }
         let Some(target) = kind.destination(source) else {
@@ -871,16 +1059,8 @@ impl Game {
             return;
         };
         let p = self.player(id);
-        if p.removed || p.awaiting_teleport.is_some() || p.pos != observed {
-            return;
-        }
-        let source_region = self.worlds[source as usize]
-            .as_ref()
-            .and_then(|w| w.regions.get(region))
-            .expect("indexed region exists");
-        // A preceding command can have moved the player or edited the portal after its region's
-        // tick. Don't send them away based on obsolete source terrain.
-        if portal::detect(observed, |pos| source_region.chunks.block(pos)) != Some(kind) {
+        // Earlier global commands can have moved the player after the original observation.
+        if p.pos != observed {
             return;
         }
         let [x, y, z] = portal::scaled_target(source, target, observed);
@@ -891,6 +1071,29 @@ impl Game {
         let land = is_nether
             .then(|| destination.nether_exit(center, version))
             .flatten();
+        if is_nether
+            && land.is_none()
+            && self.config.portal_preload
+            && may_preload
+            && self.portal_tickets.len() < MAX_PORTAL_TICKETS
+            && WorldRuntime::portal_chunks(center.chunk()).any(|pos| !destination.has_chunk(pos))
+        {
+            let world = self.worlds[target as usize].as_mut().expect("portal world");
+            let sections = world.hold_portal_sections(center.chunk());
+            self.portal_tickets.insert(
+                id,
+                PortalTicket {
+                    source,
+                    target,
+                    origin: observed,
+                    kind,
+                    center: center.chunk(),
+                    sections,
+                    deadline: self.tick.saturating_add(PORTAL_WAIT_TICKS),
+                },
+            );
+            return;
+        }
         let construction = if is_nether && land.is_none() && self.portal_build_available {
             // At most one bounded search per tick, independent of how many players enter.
             self.portal_build_available = false;
@@ -1532,6 +1735,47 @@ fn info_entry(p: &Player) -> PlayerInfoEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_portal_window_respects_budget_and_releases_section_tickets() {
+        let mut world = WorldRuntime {
+            info: WorldInfo::flat_overworld(Default::default()),
+            regions: Regionizer::new(false),
+            lighting: LightEngine::new().unwrap(),
+            storage: None,
+        };
+        // At a section boundary the 3x3 window claims four distinct sections.
+        let center = ChunkPos::new(8, 8);
+        let sections = world.hold_portal_sections(center);
+        assert_eq!(sections.iter().count(), 4);
+        world.regions.resolve(0);
+        let mut budget = 2;
+        assert!(!world.advance_portal_ticket(center, &mut budget, 1).unwrap());
+        assert_eq!(budget, 0);
+        assert_eq!(
+            WorldRuntime::portal_chunks(center)
+                .filter(|p| world.has_chunk(*p))
+                .count(),
+            2
+        );
+        for tick in 2..6 {
+            let mut budget = 2;
+            world.advance_portal_ticket(center, &mut budget, tick).unwrap();
+        }
+        assert!(WorldRuntime::portal_chunks(center).all(|p| world.has_chunk(p)));
+        world.release_portal_sections(sections);
+        for (_, region) in world.regions.iter_mut() {
+            for pos in region.chunks.unload_unused(1_000) {
+                region.sections.remove_ref(SectionPos::of(pos));
+            }
+        }
+        world.regions.resolve(1_000);
+        assert!(
+            sections
+                .iter()
+                .all(|section| world.regions.owner_of(section).is_none())
+        );
+    }
 
     #[test]
     fn tick_percentiles_use_the_last_1200_samples() {
