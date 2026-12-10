@@ -1,0 +1,191 @@
+// End-to-end acceptance of a real Java 1.21.4 flat-world copy, with no downloads.
+import assert from 'node:assert/strict'
+import { spawn, execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { promisify } from 'node:util'
+import mineflayer from 'mineflayer'
+import { Vec3 } from 'vec3'
+
+if (process.env.MC_ACCEPT_EULA !== '1' || !process.env.MC_JAVA_1214_JAR || !process.env.MC_JAVA_12111_JAR) {
+  throw Error('Provide verified local Mojang JARs in MC_JAVA_1214_JAR and MC_JAVA_12111_JAR, and MC_ACCEPT_EULA=1 only if you accept the Minecraft EULA.')
+}
+const oldJar = resolve(process.env.MC_JAVA_1214_JAR)
+const newJar = resolve(process.env.MC_JAVA_12111_JAR)
+const java = process.env.MC_JAVA_BIN ?? 'java'
+const binary = resolve(process.env.MC_UPGRADE_BINARY ?? '../../target/debug/morecore')
+await access(binary)
+// Exact official server-bundler hashes from the matching Mojang version manifests.
+for (const [file, digest] of [
+  [oldJar, '4707d00eb834b446575d89a61a11b5d548d8c001'],
+  [newJar, '64bb6d763bed0a9f1d632ec347938594144943ed']
+]) {
+  const sha = createHash('sha1')
+  for await (const chunk of createReadStream(file)) sha.update(chunk)
+  assert.equal(sha.digest('hex'), digest, `Unexpected Mojang JAR hash: ${file}`)
+}
+const dir = await mkdtemp(join(tmpdir(), 'mc-local-upgrade-1214-'))
+const old = join(dir, 'original')
+const stage = join(dir, 'staging')
+const imported = join(dir, 'imported')
+const marker = new Vec3(160, -60, 160)
+const witness = 'UpgradeWitness'
+const witnessId = createHash('md5').update(`OfflinePlayer:${witness}`).digest()
+witnessId[6] = (witnessId[6] & 15) | 48
+witnessId[8] = (witnessId[8] & 63) | 128
+const witnessUuid = witnessId.toString('hex').replace(/^(........)(....)(....)(....)/, '$1-$2-$3-$4-')
+const run = promisify(execFile)
+
+const properties = 'online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nlevel-name=world\n'
+  + 'view-distance=2\nsimulation-distance=3\nspawn-protection=0\n'
+  + 'enable-query=false\nenable-rcon=false\nenable-command-block=false\n'
+  + 'gamemode=creative\nlevel-type=minecraft\\:flat\nlevel-seed=1\ngenerate-structures=false\n'
+
+async function configure (cwd) {
+  await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
+  await writeFile(join(cwd, 'server.properties'), properties)
+}
+
+async function manifest (cwd, relative = '') {
+  const files = {}
+  for (const entry of (await readdir(join(cwd, relative), { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+    const key = join(relative, entry.name)
+    if (entry.isDirectory()) Object.assign(files, await manifest(cwd, key))
+    else if (entry.isFile()) files[key] = createHash('sha256').update(await readFile(join(cwd, key))).digest('hex')
+    else throw Error(`Fixture unexpectedly contains nonregular file: ${key}`)
+  }
+  return files
+}
+
+function launch (exe, args, cwd) {
+  const child = spawn(exe, args, { cwd, env: { ...process.env, NO_COLOR: '1' }, stdio: ['pipe', 'pipe', 'pipe'] })
+  const log = []
+  let failure
+  const exit = new Promise((resolve) => {
+    child.once('error', error => { failure = error; resolve({ code: null, signal: null }) })
+    child.once('close', (code, signal) => resolve({ code, signal }))
+  })
+  for (const output of [child.stdout, child.stderr]) {
+    createInterface({ input: output }).on('line', line => log.push(line))
+  }
+  child.stdin.on('error', error => { failure = error })
+  const alive = () => !failure && child.exitCode === null && child.signalCode === null
+  return {
+    log,
+    alive,
+    error: () => `${failure ?? ''}\n${log.slice(-30).join('\n')}`,
+    async command (line) {
+      assert.ok(alive(), log.slice(-30).join('\n'))
+      child.stdin.write(`${line}\n`)
+    },
+    async stop () {
+      child.stdin.end('stop\n')
+      const timer = setTimeout(() => child.kill('SIGKILL'), 20_000)
+      try { assert.deepEqual(await exit, { code: 0, signal: null }) } finally { clearTimeout(timer) }
+    },
+    async close () {
+      if (child.pid && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      await exit
+    }
+  }
+}
+
+async function until (server, ready, message, ms = 30_000) {
+  const deadline = performance.now() + ms
+  while (!(await ready())) {
+    if (!server.alive() || performance.now() >= deadline) throw Error(`${message}${server.error()}`)
+    await sleep(50)
+  }
+}
+
+async function waitForMarker (server, seed) {
+  if (seed) await server.command(`forceload add ${marker.x} ${marker.z}`)
+  await until(server, async () => {
+    if (server.log.some(line => line.includes('Test passed'))) return true
+    if (seed) await server.command(`setblock ${marker.x} ${marker.y} ${marker.z} minecraft:diamond_block`)
+    await server.command(`execute if block ${marker.x} ${marker.y} ${marker.z} minecraft:diamond_block`)
+    await sleep(250)
+    return false
+  }, 'Official Java server did not see the remote marker.')
+}
+
+async function official (cwd, jar, version, upgrading) {
+  const server = launch(java, ['-Xms256M', '-Xmx1G', '-XX:ActiveProcessorCount=4', '-jar', jar, '--nogui', ...(upgrading ? ['--forceUpgrade'] : [])], cwd)
+  try {
+    await until(server, () => server.log.some(line => line.includes('Done (')), `Java ${version} did not boot.`, 150_000)
+    assert.ok(server.log.some(line => line.includes(`Starting minecraft server version ${version}`)), server.error())
+    if (upgrading) assert.ok(server.log.some(line => line.includes('Forcing world upgrade!')), server.error())
+    await waitForMarker(server, !upgrading)
+    await server.stop()
+  } finally { await server.close() }
+}
+
+async function core (cwd, firstBoot) {
+  const server = launch(binary, [], cwd)
+  let bot
+  let clientError
+  try {
+    const port = () => Number(server.log.find(line => line.includes('Starting Minecraft server on 127.0.0.1:'))?.match(/:(\d+)$/)?.[1])
+    await until(server, () => port() && server.log.some(line => line.includes('Done (')), 'Imported MoreCore did not boot.')
+    bot = mineflayer.createBot({
+      host: '127.0.0.1', port: port(), username: witness,
+      version: '1.21.11', auth: 'offline', physicsEnabled: false, hideErrors: true
+    })
+    bot.on('error', error => { clientError = error })
+    await until(server, () => bot.entity || clientError, 'MoreCore client did not spawn.')
+    assert.ifError(clientError)
+    if (firstBoot) assert.ok(bot.entity.position.distanceTo(marker) > 80, 'Marker is not remote from initial spawn')
+    bot.chat(`/tp ${marker.x - 0.5} ${marker.y} ${marker.z - 0.5}`)
+    await until(server, () => bot.entity.position.distanceTo(marker) < 3 && bot.blockAt(marker), 'Teleport or remote chunk did not arrive.')
+    assert.equal(bot.blockAt(marker).name, 'diamond_block')
+    await server.stop()
+  } finally {
+    if (bot && !bot._client.ended) bot.quit()
+    await server.close()
+  }
+}
+
+try {
+  await mkdir(old)
+  await configure(old)
+  await official(old, oldJar, '1.21.4', false)
+  const source = join(old, 'world')
+  const original = await manifest(source)
+  assert.ok(original['session.lock'])
+  const inspect = async (world, expected) => {
+    const { stdout } = await run(binary, ['world-inspect', '--deep', world], { timeout: 45_000 })
+    assert.match(stdout, new RegExp(`DataVersion: ${expected}`))
+    const chunks = stdout.match(/minecraft:overworld.*DataVersions \{(\d+): (\d+)\}/)
+    assert.ok(chunks && Number(chunks[1]) === expected && Number(chunks[2]) > 0, stdout)
+    return Number(chunks[2])
+  }
+  const oldCount = await inspect(source, 4189)
+  await run(binary, ['world-upgrade-prepare', source, stage], { timeout: 45_000 })
+  const stagedWorld = join(stage, 'world')
+  const { 'session.lock': _lock, ...data } = original
+  assert.deepEqual(await manifest(stagedWorld), data)
+  for (const file of ['eula.txt', 'server.jar', 'server.properties']) {
+    await assert.rejects(access(join(stage, file)), { code: 'ENOENT' })
+  }
+  await configure(stage)
+  await official(stage, newJar, '1.21.11', true)
+  const canonicalCount = await inspect(stagedWorld, 4671)
+  const upgraded = await manifest(stagedWorld)
+  const outcome = await run(binary, ['world-import', stagedWorld, imported], { timeout: 45_000 })
+  assert.match(outcome.stdout, /Import completed|Imported/i)
+  await configure(imported)
+  await writeFile(join(imported, 'ops.json'), JSON.stringify([{ name: witness, uuid: witnessUuid, level: 3 }]))
+  await core(imported, true)
+  await core(imported, false)
+  assert.deepEqual(await manifest(source), original)
+  assert.deepEqual(await manifest(stagedWorld), upgraded)
+  console.log(`Java 1.21.4 → 1.21.11 → MoreCore: ${oldCount} legacy / ${canonicalCount} canonical Overworld records inspected, remote diamond survived import and clean restart, SHA-256 manifests unchanged.`)
+} finally {
+  if (process.env.MC_KEEP_UPGRADE_FIXTURE === '1') console.log(`Fixture saved: ${dir}`)
+  else await rm(dir, { recursive: true, force: true })
+}
