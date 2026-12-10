@@ -223,17 +223,17 @@ pub(super) struct LightStatus {
 
 // Key order gives deterministic, bounded cursor advancement even in sparse
 // worlds. There is no per-tick scan of loaded chunks or a column's blocks.
-type CropChunkKey = (i32, i32);
-type CropKey = (i32, i32, i32);
-const CROP_CANDIDATES_PER_CHUNK: usize = 256;
+type CandidateChunkKey = (i32, i32);
+type CandidateKey = (i32, i32, i32);
+const TERRAIN_CANDIDATES_PER_CHUNK: usize = 256;
 
 #[derive(Default)]
-struct CropCandidates {
-    positions: BTreeSet<CropKey>,
-    cursor: Option<CropKey>,
+struct ChunkCandidates {
+    positions: BTreeSet<CandidateKey>,
+    cursor: Option<CandidateKey>,
 }
 
-impl CropCandidates {
+impl ChunkCandidates {
     fn next(&mut self) -> Option<BlockPos> {
         let key = self
             .cursor
@@ -245,13 +245,63 @@ impl CropCandidates {
     }
 }
 
+#[derive(Default)]
+struct TerrainCandidates {
+    chunks: BTreeMap<CandidateChunkKey, ChunkCandidates>,
+    cursor: Option<CandidateChunkKey>,
+}
+
+impl TerrainCandidates {
+    fn record(&mut self, pos: BlockPos, candidate: bool) {
+        let chunk = pos.chunk();
+        let key = (chunk.x, chunk.z);
+        let point = (pos.x, pos.y, pos.z);
+        if candidate {
+            let entries = self.chunks.entry(key).or_default();
+            if entries.positions.len() < TERRAIN_CANDIDATES_PER_CHUNK {
+                entries.positions.insert(point);
+            }
+        } else if let Some(entries) = self.chunks.get_mut(&key) {
+            entries.positions.remove(&point);
+            if entries.positions.is_empty() {
+                self.chunks.remove(&key);
+            }
+        }
+    }
+
+    fn next(&mut self) -> Option<BlockPos> {
+        let key = self
+            .cursor
+            .and_then(|cursor| self.chunks.range((Excluded(cursor), Unbounded)).next())
+            .or_else(|| self.chunks.first_key_value())
+            .map(|(key, _)| *key)?;
+        self.cursor = Some(key);
+        self.chunks.get_mut(&key)?.next()
+    }
+
+    fn forget(&mut self, chunk: ChunkPos) {
+        self.chunks.remove(&(chunk.x, chunk.z));
+    }
+
+    fn absorb(&mut self, other: Self) {
+        self.chunks.extend(other.chunks);
+    }
+
+    fn move_chunk(&mut self, chunk: ChunkPos, to: &mut Self) {
+        let key = (chunk.x, chunk.z);
+        if let Some(candidates) = self.chunks.remove(&key) {
+            to.chunks.insert(key, candidates);
+        }
+    }
+}
+
 /// Loaded chunks of one region. A chunk that is not loaded reads as `None`: loading is explicit,
 /// so the region can account for what it holds.
 #[derive(Default)]
 pub struct Chunks {
     map: FxHashMap<ChunkPos, ChunkHolder>,
-    crop_chunks: BTreeMap<CropChunkKey, CropCandidates>,
-    crop_cursor: Option<CropChunkKey>,
+    crops: TerrainCandidates,
+    farmland: TerrainCandidates,
     /// Only dirty holders that have no write in flight. Saving need not scan clean chunks.
     ready: FxHashSet<ChunkPos>,
     pending: usize,
@@ -267,34 +317,37 @@ impl Chunks {
     /// Record only accepted edits in the opt-in volatile world. Full/removed
     /// chunks or mature/broken crops never create unload pins.
     pub(super) fn index_crop_edit(&mut self, pos: BlockPos, state: BlockState) {
-        let chunk = pos.chunk();
-        let key = (chunk.x, chunk.z);
-        let crop = (pos.x, pos.y, pos.z);
-        if super::block::crop_grow::can_fertilize(state) {
-            let entries = self.crop_chunks.entry(key).or_default();
-            if entries.positions.len() < CROP_CANDIDATES_PER_CHUNK {
-                entries.positions.insert(crop);
-            }
-        } else if let Some(entries) = self.crop_chunks.get_mut(&key) {
-            entries.positions.remove(&crop);
-            if entries.positions.is_empty() {
-                self.crop_chunks.remove(&key);
-            }
-        }
+        self.crops
+            .record(pos, super::block::crop_grow::can_fertilize(state));
     }
 
     pub(super) fn has_crop_candidates(&self) -> bool {
-        !self.crop_chunks.is_empty()
+        !self.crops.chunks.is_empty()
     }
 
     pub(super) fn next_crop_candidate(&mut self) -> Option<BlockPos> {
-        let key = self
-            .crop_cursor
-            .and_then(|cursor| self.crop_chunks.range((Excluded(cursor), Unbounded)).next())
-            .or_else(|| self.crop_chunks.first_key_value())
-            .map(|(key, _)| *key)?;
-        self.crop_cursor = Some(key);
-        self.crop_chunks.get_mut(&key)?.next()
+        self.crops.next()
+    }
+
+    /// Keep dry and saturated farmland eligible: neighboring water can change.
+    pub(super) fn index_farmland_edit(&mut self, pos: BlockPos, state: BlockState) {
+        self.farmland
+            .record(pos, super::block::farmland_moisture::is_farmland(state));
+    }
+
+    pub(super) fn has_farmland_candidates(&self) -> bool {
+        !self.farmland.chunks.is_empty()
+    }
+
+    pub(super) fn next_farmland_candidate(&mut self) -> Option<BlockPos> {
+        self.farmland.next()
+    }
+
+    /// A probe never opens or generates another chunk, and placeholders are
+    /// not observations of the terrain they represent.
+    pub(super) fn loaded_terrain_block(&self, pos: BlockPos) -> Option<BlockState> {
+        let holder = self.map.get(&pos.chunk()).filter(|h| !h.placeholder)?;
+        Some(holder.stored.chunk().block(pos.x & 15, pos.y, pos.z & 15))
     }
 
     /// The actual signed terrain heightmap, not potentially delayed wire light.
@@ -657,7 +710,8 @@ impl Chunks {
                 || tick.saturating_sub(h.unused_since) < UNLOAD_DELAY_TICKS;
             if !keep {
                 gone.push(*pos);
-                self.crop_chunks.remove(&(pos.x, pos.z));
+                self.crops.forget(*pos);
+                self.farmland.forget(*pos);
                 if h.may_emit || h.has_block_light || h.sky_nonflat || h.sky_relit {
                     self.light_changes.insert(*pos, true);
                 } else {
@@ -693,7 +747,8 @@ impl Chunks {
             "regions share a loaded chunk"
         );
         self.map.extend(other.map);
-        self.crop_chunks.extend(other.crop_chunks);
+        self.crops.absorb(other.crops);
+        self.farmland.absorb(other.farmland);
         self.ready.extend(other.ready);
         for (pos, adjacent) in other.light_changes {
             self.mark_light(pos, adjacent);
@@ -715,10 +770,8 @@ impl Chunks {
                     moved.pending += 1;
                 }
                 moved.map.insert(pos, h);
-                let key = (pos.x, pos.z);
-                if let Some(crops) = self.crop_chunks.remove(&key) {
-                    moved.crop_chunks.insert(key, crops);
-                }
+                self.crops.move_chunk(pos, &mut moved.crops);
+                self.farmland.move_chunk(pos, &mut moved.farmland);
             }
         }
         moved
@@ -759,6 +812,30 @@ mod tests {
         assert!(gone.contains(&a.chunk()) && gone.contains(&b.chunk()));
         assert!(!chunks.has_crop_candidates());
         assert_eq!(chunks.next_crop_candidate(), None);
+    }
+
+    #[test]
+    fn farmland_index_moves_and_unloads_independently_of_crops() {
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        let mut chunks = Chunks::default();
+        let a = BlockPos::new(-16, 5, -9);
+        let b = BlockPos::new(1, 5, 2);
+        let farmland = BlockState::parse("farmland[moisture=0]").unwrap();
+        for pos in [a, b] {
+            chunks.load(pos.chunk(), 0, &world);
+            chunks.index_farmland_edit(pos, farmland);
+        }
+        assert!(!chunks.has_crop_candidates());
+        let mut other = chunks.split_off(|chunk| chunk == a.chunk());
+        assert_eq!(other.next_farmland_candidate(), Some(a));
+        assert_eq!(chunks.next_farmland_candidate(), Some(b));
+        other.index_farmland_edit(a, BlockState::AIR);
+        assert!(!other.has_farmland_candidates());
+        other.index_farmland_edit(a, farmland);
+        chunks.absorb(other);
+        let gone = chunks.unload_unused(UNLOAD_DELAY_TICKS);
+        assert!(gone.contains(&a.chunk()) && gone.contains(&b.chunk()));
+        assert!(!chunks.has_farmland_candidates());
     }
 
     #[test]

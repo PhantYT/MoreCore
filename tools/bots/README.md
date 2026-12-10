@@ -376,3 +376,8 @@ MC_BENCH_TOPOLOGY=spread MC_BENCH_THREAD_MODE=single node load.mjs
 роста, проверяет последовательность стадий, крышу, почву, отсутствие
 активных игроков, обновление наблюдателя и выключенный флаг.
 Бинарник задаётся через `MC_PLAIN_NATURAL_CROPS_BINARY`.
+
+`node plain-farmland-moisture.mjs` проверяет радиусы 4 и 5 на
+границе чанков и полный спад влажности после удаления воды, с
+наблюдателем и выключенным флагом.
+Бинарник задаётся через `MC_PLAIN_FARMLAND_MOISTURE_BINARY`.

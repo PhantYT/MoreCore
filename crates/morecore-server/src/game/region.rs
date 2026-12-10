@@ -35,6 +35,8 @@ const LEGACY_QUEUE_LIMIT: usize = 512 * 1024;
 const TELEPORT_RESEND_TICKS: u64 = 20;
 /// Unused chunks are looked for this often.
 const UNLOAD_INTERVAL_TICKS: u64 = 200;
+/// Bound per-plot simulation checks in crowded regions.
+const TERRAIN_VIEWERS_PER_PROBE: usize = 32;
 
 /// Work for the global phase, which runs after all regions finished their tick.
 #[derive(Debug)]
@@ -467,6 +469,9 @@ impl Region {
         {
             self.chunks.index_crop_edit(pos, state);
         }
+        if ctx.config.experimental_farmland_moisture && old != state {
+            self.chunks.index_farmland_edit(pos, state);
+        }
         if ctx.config.experimental_comparators {
             self.comparators.invalidate(pos, old, state);
         }
@@ -508,6 +513,11 @@ impl Region {
         if ctx.config.experimental_natural_crop_growth {
             self.tick_natural_crops(ctx);
         }
+        if ctx.config.experimental_farmland_moisture
+            && ctx.tick % ctx.config.farmland_moisture_interval_ticks == 0
+        {
+            self.tick_farmland_moisture(ctx);
+        }
         if !self.ground_items.is_empty() {
             tracker::tick_ground_items(self, ctx);
         }
@@ -526,11 +536,69 @@ impl Region {
         self.last_tick = started.elapsed();
     }
 
+    fn terrain_viewer_start(&self, rng: &mut impl rand::Rng) -> usize {
+        if self.players.len() <= TERRAIN_VIEWERS_PER_PROBE {
+            0
+        } else {
+            rng.gen_range(0..self.players.len())
+        }
+    }
+
+    fn has_active_terrain_viewer(&self, chunk: ChunkPos, range: u32, start: usize) -> bool {
+        let players = self.players.len();
+        (0..players.min(TERRAIN_VIEWERS_PER_PROBE)).any(|offset| {
+            let p = &self.players[(start + offset) % players];
+            let center = p.chunk();
+            !p.removed
+                && p.vitals.is_alive()
+                && p.game_mode != GameMode::Spectator
+                && p.awaiting_teleport.is_none()
+                && !p.dimension_switch_pending
+                && center.x.abs_diff(chunk.x) <= range
+                && center.z.abs_diff(chunk.z) <= range
+                && p.view.sent.contains(&chunk)
+        })
+    }
+
+    fn farmland_moisture_at(&self, pos: BlockPos) -> Option<BlockState> {
+        use super::block::farmland_moisture::{is_farmland, moisture_state, nearby_water};
+
+        let observe = |sample: BlockPos| {
+            self.may_use(sample.chunk())
+                .then(|| self.chunks.loaded_terrain_block(sample))
+                .flatten()
+        };
+        let state = observe(pos).filter(|&state| is_farmland(state))?;
+        moisture_state(state, nearby_water(pos, observe))
+    }
+
+    fn tick_farmland_moisture(&mut self, ctx: &Shared<'_>) {
+        const PROBES: usize = 2;
+        if self.players.is_empty() || !self.chunks.has_farmland_candidates() {
+            return;
+        }
+        let start = self.terrain_viewer_start(&mut rand::thread_rng());
+        let positions: [Option<BlockPos>; PROBES] =
+            std::array::from_fn(|_| self.chunks.next_farmland_candidate());
+        let range = u32::from(ctx.config.simulation_distance);
+        for (i, pos) in positions.into_iter().enumerate() {
+            let Some(pos) = pos.filter(|p| !positions[..i].contains(&Some(*p))) else {
+                continue;
+            };
+            let next = self
+                .has_active_terrain_viewer(pos.chunk(), range, start)
+                .then(|| self.farmland_moisture_at(pos))
+                .flatten();
+            if let Some(next) = next {
+                self.change_blocks(ctx, &[(pos, next)], None);
+            }
+        }
+    }
+
     fn tick_natural_crops(&mut self, ctx: &Shared<'_>) {
         use rand::Rng;
 
         const CROP_PROBES_PER_TICK: usize = 4;
-        const VIEWERS_PER_PROBE: usize = 32;
         // Conservative trusted-light fallback: require uncovered terrain
         // during the daylight part of the only supported sky dimension.
         if self.players.is_empty()
@@ -540,14 +608,9 @@ impl Region {
         {
             return;
         }
-        let players = self.players.len();
         let denominator = ctx.config.natural_crop_growth_chance_denominator;
         let mut rng = rand::thread_rng();
-        let viewer_start = if players <= VIEWERS_PER_PROBE {
-            0
-        } else {
-            rng.gen_range(0..players)
-        };
+        let viewer_start = self.terrain_viewer_start(&mut rng);
         let observed: [Option<BlockPos>; CROP_PROBES_PER_TICK] =
             std::array::from_fn(|_| self.chunks.next_crop_candidate());
         let range = u32::from(ctx.config.simulation_distance);
@@ -559,18 +622,7 @@ impl Region {
             let chunk = pos.chunk();
             if !self.may_use(chunk)
                 || !self.chunks.crop_has_open_sky(pos)
-                || !(0..players.min(VIEWERS_PER_PROBE)).any(|offset| {
-                    let p = &self.players[(viewer_start + offset) % players];
-                    let center = p.chunk();
-                    !p.removed
-                        && p.vitals.is_alive()
-                        && p.game_mode != GameMode::Spectator
-                        && p.awaiting_teleport.is_none()
-                        && !p.dimension_switch_pending
-                        && center.x.abs_diff(chunk.x) <= range
-                        && center.z.abs_diff(chunk.z) <= range
-                        && p.view.sent.contains(&chunk)
-                })
+                || !self.has_active_terrain_viewer(chunk, range, viewer_start)
             {
                 continue;
             }
@@ -1247,6 +1299,68 @@ impl super::block::BlockGetter for Blocks<'_> {
 mod tests {
     use super::*;
     use morecore_protocol::packets::play::ItemStack;
+
+    #[test]
+    fn farmland_moisture_checks_cross_chunk_water_but_never_dries_unknown_terrain() {
+        use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
+        use crate::game::{regions::Regionizer, world::WorldInfo};
+        use morecore_protocol::frame::FrameEncoder;
+        use morecore_world::FlatSettings;
+        use std::path::Path;
+
+        let mut core = CoreFile::default();
+        core.world.experimental_farmland_moisture = true;
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        let tick = |tick| Shared {
+            config: &config,
+            world: &world,
+            tick,
+            encoder: FrameEncoder::new(None, 4),
+            has_ops: false,
+            ground_drop_id: None,
+        };
+        let mut regions = Regionizer::<Region>::new(false);
+        let id = regions.create();
+        let pos = BlockPos::new(15, 4, 8);
+        let local = BlockPos::new(11, 4, 8);
+        let across = BlockPos::new(19, 5, 12);
+        for chunk in [pos.chunk(), across.chunk()] {
+            regions
+                .get_mut(id)
+                .unwrap()
+                .sections
+                .add_ref(SectionPos::of(chunk));
+        }
+        regions.resolve(0);
+        let region = regions.get_mut(id).unwrap();
+        let parse = |text| BlockState::parse(text).unwrap();
+        let saturated = parse("farmland[moisture=7]");
+        let damp = parse("farmland[moisture=6]");
+        let dry = parse("farmland[moisture=0]");
+        let water = parse("water[level=1]");
+        assert!(!region.chunks.is_loaded(across.chunk()));
+        region.set_block(pos, saturated, &tick(1)).unwrap();
+        assert_eq!(region.chunks.next_farmland_candidate(), Some(pos));
+        assert_eq!(region.farmland_moisture_at(pos), None);
+        assert!(!region.chunks.is_loaded(across.chunk()));
+        region.set_block(pos, dry, &tick(1)).unwrap();
+        region.set_block(local, water, &tick(1)).unwrap();
+        assert_eq!(region.farmland_moisture_at(pos), Some(saturated));
+
+        region.set_block(local, BlockState::AIR, &tick(2)).unwrap();
+        region.set_block(across, BlockState::AIR, &tick(2)).unwrap();
+        region.set_block(pos, saturated, &tick(2)).unwrap();
+        assert_eq!(region.farmland_moisture_at(pos), Some(damp));
+
+        region.set_block(pos, dry, &tick(3)).unwrap();
+        region.set_block(across, water, &tick(3)).unwrap();
+        assert_eq!(region.farmland_moisture_at(pos), Some(saturated));
+        region.set_block(pos, BlockState::AIR, &tick(4)).unwrap();
+        assert!(!region.chunks.has_farmland_candidates());
+    }
 
     #[test]
     fn ground_items_move_with_their_sections_through_split_and_merge() {

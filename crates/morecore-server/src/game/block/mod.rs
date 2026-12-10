@@ -12,6 +12,7 @@ pub(super) mod crop_grow;
 pub(super) mod crop_soil;
 pub(super) mod door_use;
 pub(super) mod end_frame;
+pub(super) mod farmland_moisture;
 pub(super) mod fence_connections;
 pub(super) mod lamp_power;
 pub(super) mod nether_frame;

@@ -95,6 +95,8 @@ pub struct ServerConfig {
     pub experimental_crop_fertilization: bool,
     pub experimental_natural_crop_growth: bool,
     pub natural_crop_growth_chance_denominator: u32,
+    pub experimental_farmland_moisture: bool,
+    pub farmland_moisture_interval_ticks: u64,
     pub experimental_repeaters: bool,
     pub experimental_comparators: bool,
     pub experimental_redstone_torches: bool,
@@ -362,6 +364,9 @@ impl ServerConfig {
                 .world
                 .natural_crop_growth_chance_denominator
                 .clamp(1, 120_000),
+            experimental_farmland_moisture: core.world.experimental_farmland_moisture
+                && !core.world.persistent,
+            farmland_moisture_interval_ticks: core.world.farmland_moisture_interval_ticks.clamp(1, 2400),
             experimental_repeaters: core.world.experimental_repeaters
                 && core.world.experimental_flat_wire
                 && core.world.experimental_direct_redstone
@@ -796,6 +801,8 @@ mod tests {
             assert!(!config.experimental_crop_fertilization);
             assert!(!config.experimental_natural_crop_growth);
             assert_eq!(config.natural_crop_growth_chance_denominator, 1200);
+            assert!(!config.experimental_farmland_moisture);
+            assert_eq!(config.farmland_moisture_interval_ticks, 200);
             assert!(!config.experimental_repeaters);
             assert!(!config.experimental_chest_transfer);
         }
@@ -966,6 +973,23 @@ mod tests {
         core.world.persistent = true;
         let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
         assert!(!config.experimental_natural_crop_growth);
+    }
+
+    #[test]
+    fn farmland_moisture_is_volatile_opt_in_with_bounded_interval() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        core.world.experimental_farmland_moisture = true;
+        for (interval, expected) in [(0, 1), (2, 2), (200, 200), (u64::MAX, 2400)] {
+            core.world.farmland_moisture_interval_ticks = interval;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert!(config.experimental_farmland_moisture);
+            assert_eq!(config.farmland_moisture_interval_ticks, expected);
+        }
+        core.world.persistent = true;
+        let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+        assert!(!config.experimental_farmland_moisture);
     }
 
     #[test]

@@ -1,0 +1,147 @@
+//! A bounded farmland tick: plain water supplies moisture, dry farmland
+//! loses one point. No rain, waterlogged blocks, trampling, or dirt conversion.
+
+use morecore_data::BlockState;
+use morecore_types::BlockPos;
+
+const MOISTURE: [&str; 8] = ["0", "1", "2", "3", "4", "5", "6", "7"];
+const MAX_MOISTURE: usize = MOISTURE.len() - 1;
+
+/// Is this a canonical farmland block, regardless of its moisture?
+pub(in crate::game) fn is_farmland(state: BlockState) -> bool {
+    state.is_valid() && state.block().name == "farmland"
+}
+
+/// Return a changed state only. Unknown water presence never dries a block,
+/// and moisture-zero farmland is retained rather than converting to dirt.
+pub(in crate::game) fn moisture_state(state: BlockState, water: Option<bool>) -> Option<BlockState> {
+    let water = water?;
+    if !is_farmland(state) {
+        return None;
+    }
+    let raw = state.get("moisture")?;
+    let old = MOISTURE.iter().position(|&value| value == raw)?;
+    let next = if water {
+        MAX_MOISTURE
+    } else {
+        old.saturating_sub(1)
+    };
+    if old == next {
+        None
+    } else {
+        state.with("moisture", MOISTURE[next])
+    }
+}
+
+/// Search the bounded 9×9 square at the farmland's Y and one Y above.
+/// A known water block wins immediately; a negative result requires every
+/// cell to be observed. Unknown or invalid cells are never assumed dry.
+/// The reader owns chunk/load policy; this method performs at most 162 reads.
+pub(in crate::game) fn nearby_water(
+    pos: BlockPos,
+    mut read: impl FnMut(BlockPos) -> Option<BlockState>,
+) -> Option<bool> {
+    let mut unknown = false;
+    for dy in 0..=1 {
+        for dx in -4..=4 {
+            for dz in -4..=4 {
+                let observed = pos
+                    .x
+                    .checked_add(dx)
+                    .zip(pos.y.checked_add(dy))
+                    .zip(pos.z.checked_add(dz))
+                    .and_then(|((x, y), z)| read(BlockPos::new(x, y, z)))
+                    .filter(|state| state.is_valid());
+                match observed {
+                    Some(state) if state.block().name == "water" => return Some(true),
+                    Some(_) => (),
+                    None => unknown = true,
+                }
+            }
+        }
+    }
+    (!unknown).then_some(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn block(name: &str) -> BlockState {
+        BlockState::parse(name).unwrap()
+    }
+
+    #[test]
+    fn wet_resets_and_dry_decrements_each_exact_state_without_dirt_conversion() {
+        let state = block("farmland");
+        for (old, value) in MOISTURE.into_iter().enumerate() {
+            let at = state.with("moisture", value).unwrap();
+            assert!(is_farmland(at));
+            let wet = (old != MAX_MOISTURE).then(|| state.with("moisture", MOISTURE[MAX_MOISTURE]).unwrap());
+            let dry = old
+                .checked_sub(1)
+                .map(|p| state.with("moisture", MOISTURE[p]).unwrap());
+            assert_eq!(moisture_state(at, Some(true)), wet);
+            assert_eq!(moisture_state(at, Some(false)), dry);
+            assert_eq!(moisture_state(at, None), None);
+        }
+        for state in [block("dirt"), BlockState::AIR, BlockState(u16::MAX)] {
+            assert!(!is_farmland(state));
+            assert_eq!(moisture_state(state, Some(true)), None);
+            assert_eq!(moisture_state(state, Some(false)), None);
+        }
+    }
+
+    #[test]
+    fn water_box_includes_horizontal_diagonals_and_only_two_y_levels() {
+        let pos = BlockPos::new(-16, 40, 15);
+        for (dx, dy, dz, expected) in [
+            (0, 0, 1, true),
+            (4, 0, 4, true),
+            (-4, 1, -4, true),
+            (5, 0, 0, false),
+            (-5, 1, -4, false),
+            (0, 2, 0, false),
+            (0, -1, 0, false),
+        ] {
+            let water = BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz);
+            let observations = Cell::new(0);
+            let actual = nearby_water(pos, |p| {
+                observations.set(observations.get() + 1);
+                Some(if p == water {
+                    block("water[level=7]")
+                } else {
+                    BlockState::AIR
+                })
+            });
+            assert_eq!(actual, Some(expected), "water offset {dx},{dy},{dz}");
+            if expected {
+                assert!(observations.get() <= 162);
+            } else {
+                assert_eq!(observations.get(), 162);
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_cells_fail_dry_closed_but_do_not_hide_known_plain_water() {
+        let pos = BlockPos::new(0, 70, 0);
+        let water = BlockPos::new(4, 71, 4);
+        assert_eq!(
+            nearby_water(pos, |p| (p == water).then(|| block("water"))),
+            Some(true)
+        );
+        assert_eq!(
+            nearby_water(pos, |_| Some(block("oak_slab[waterlogged=true]"))),
+            Some(false)
+        );
+        assert_eq!(nearby_water(pos, |_| Some(block("bubble_column"))), Some(false));
+        assert_eq!(nearby_water(pos, |_| Some(BlockState(u16::MAX))), None);
+        assert_eq!(nearby_water(pos, |_| None), None);
+        assert_eq!(
+            nearby_water(BlockPos::new(i32::MAX, 70, 0), |_| Some(BlockState::AIR)),
+            None
+        );
+    }
+}
