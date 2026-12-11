@@ -38,6 +38,7 @@ pub enum Parser {
     GameProfile,
     BlockPos,
     Vec3,
+    Rotation,
     /// Chat text with selectors.
     Message,
     ResourceLocation,
@@ -54,6 +55,7 @@ impl Parser {
             Self::GameProfile => "minecraft:game_profile",
             Self::BlockPos => "minecraft:block_pos",
             Self::Vec3 => "minecraft:vec3",
+            Self::Rotation => "minecraft:rotation",
             Self::Message => "minecraft:message",
             Self::ResourceLocation => "minecraft:resource_location",
         }
@@ -99,6 +101,7 @@ impl Parser {
             | Self::GameProfile
             | Self::BlockPos
             | Self::Vec3
+            | Self::Rotation
             | Self::Message
             | Self::ResourceLocation => {}
         }

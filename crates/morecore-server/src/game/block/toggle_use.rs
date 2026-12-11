@@ -9,8 +9,20 @@ pub(in super::super) fn toggle_single(state: BlockState) -> Option<BlockState> {
         return None;
     }
     let property = match state.block().name {
-        "oak_trapdoor" | "spruce_trapdoor" | "birch_trapdoor" | "jungle_trapdoor" | "acacia_trapdoor"
-        | "dark_oak_trapdoor" => "open",
+        "oak_trapdoor"
+        | "spruce_trapdoor"
+        | "birch_trapdoor"
+        | "jungle_trapdoor"
+        | "acacia_trapdoor"
+        | "dark_oak_trapdoor"
+        | "copper_trapdoor"
+        | "exposed_copper_trapdoor"
+        | "weathered_copper_trapdoor"
+        | "oxidized_copper_trapdoor"
+        | "waxed_copper_trapdoor"
+        | "waxed_exposed_copper_trapdoor"
+        | "waxed_weathered_copper_trapdoor"
+        | "waxed_oxidized_copper_trapdoor" => "open",
         "lever" => "powered",
         _ => return None,
     };
@@ -93,7 +105,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classic_trapdoors_toggle_open_without_changing_power_water_or_orientation() {
+    fn supported_trapdoors_toggle_open_without_changing_power_water_or_orientation() {
         for name in [
             "oak_trapdoor",
             "spruce_trapdoor",
@@ -101,6 +113,14 @@ mod tests {
             "jungle_trapdoor",
             "acacia_trapdoor",
             "dark_oak_trapdoor",
+            "copper_trapdoor",
+            "exposed_copper_trapdoor",
+            "weathered_copper_trapdoor",
+            "oxidized_copper_trapdoor",
+            "waxed_copper_trapdoor",
+            "waxed_exposed_copper_trapdoor",
+            "waxed_weathered_copper_trapdoor",
+            "waxed_oxidized_copper_trapdoor",
         ] {
             for facing in ["north", "south", "east", "west"] {
                 for half in ["top", "bottom"] {
@@ -250,8 +270,6 @@ mod tests {
             "air",
             "oak_door",
             "iron_trapdoor",
-            "copper_trapdoor",
-            "waxed_oxidized_copper_trapdoor",
             "crimson_trapdoor",
             "mangrove_trapdoor",
             "oak_button",

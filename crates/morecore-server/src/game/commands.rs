@@ -85,7 +85,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["tp", "teleport"],
         level: 2,
-        usage: "/tp <x> <y> <z> | /tp <player> [target]",
+        usage: "/tp <x> <y> <z> [yaw pitch] | /tp <player> [target]",
     },
     Command {
         names: &["say"],
@@ -622,7 +622,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                 }
                 "tp" => {
                     let n = t.literal(0, name, false);
-                    t.argument(n, "location", Parser::Vec3, true);
+                    let location = t.argument(n, "location", Parser::Vec3, true);
+                    t.argument(location, "rotation", Parser::Rotation, true);
                     let target = t.server_argument(n, "destination", word, true);
                     t.server_argument(target, "to", word, true);
                 }
@@ -791,6 +792,7 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "snowball",
     "bone",
     "bone_block",
+    "melon_slice",
 ];
 const TEST_HOES: &[&str] = &[
     "wooden_hoe",
@@ -4230,6 +4232,20 @@ fn parse_coord(s: &str, current: f64) -> Option<f64> {
     value.is_finite().then_some(value)
 }
 
+fn teleport_rotation(raw: [&str; 2], yaw: f32, pitch: f32) -> Option<(f32, f32)> {
+    let wrap = |value: f64| {
+        let positive = value.rem_euclid(360.0);
+        if positive >= 180.0 {
+            positive - 360.0
+        } else {
+            positive
+        }
+    };
+    let yaw = wrap(parse_coord(raw[0], f64::from(yaw))?);
+    let pitch = wrap(parse_coord(raw[1], f64::from(pitch))?).clamp(-90.0, 90.0);
+    Some((yaw as f32, pitch as f32))
+}
+
 fn teleport_command(
     g: &mut Game,
     src: Source,
@@ -4238,7 +4254,7 @@ fn teleport_command(
 ) {
     let not_found = |g: &mut Game| error(g, src, tr("argument.entity.notfound.player", Vec::new()));
     match args.len() {
-        3 => {
+        3 | 5 => {
             let Source::Player(i) = src else {
                 error(
                     g,
@@ -4259,6 +4275,15 @@ fn teleport_command(
                 return;
             }
             let (yaw, pitch) = (g.player(i).yaw, g.player(i).pitch);
+            let (yaw, pitch) = if let [new_yaw, new_pitch] = args[3..] {
+                let Some(rotation) = teleport_rotation([new_yaw, new_pitch], yaw, pitch) else {
+                    error(g, src, Text::literal("Invalid yaw or pitch."));
+                    return;
+                };
+                rotation
+            } else {
+                (yaw, pitch)
+            };
             g.teleport_measured(i, pos, yaw, pitch, stamp.take());
             let name = Text::literal(g.player(i).profile.name.clone());
             let coords: Vec<Text> = pos.iter().map(|c| Text::literal(format!("{c:.2}"))).collect();
@@ -4293,7 +4318,7 @@ fn teleport_command(
         _ => error(
             g,
             src,
-            Text::literal("Usage: /tp <x> <y> <z> | /tp <player> [target]"),
+            Text::literal("Usage: /tp <x> <y> <z> [yaw pitch] | /tp <player> [target]"),
         ),
     }
 }
@@ -5048,6 +5073,16 @@ mod tests {
         ] {
             assert_eq!(parse_pregen(args), None);
         }
+    }
+
+    #[test]
+    fn coordinate_teleport_rotation_resolves_relative_angles_and_rejects_nonfinite() {
+        assert_eq!(teleport_rotation(["450", "-15"], 0.0, 0.0), Some((90.0, -15.0)));
+        assert_eq!(teleport_rotation(["~10", "~"], 175.0, 15.0), Some((-175.0, 15.0)));
+        assert_eq!(teleport_rotation(["~", "~120"], 0.0, 20.0), Some((0.0, 90.0)));
+        assert_eq!(teleport_rotation(["NaN", "0"], 0.0, 0.0), None);
+        assert_eq!(teleport_rotation(["0", "~inf"], 0.0, 0.0), None);
+        assert_eq!(teleport_rotation(["^5", "0"], 0.0, 0.0), None);
     }
 
     #[test]

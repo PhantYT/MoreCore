@@ -423,8 +423,16 @@ async function check (server, state, index, enabled) {
     await act(0, { 0: null, 2: null, cursor: `bone_meal:${amount}` }, 'craft exactly the native meal quantity')
     await act(destination, { [destination]: `bone_meal:${amount}`, cursor: null }, 'store meal')
   }
-  assert.equal(state.drops.length, 19, 'material fixtures should be the only dropped entities')
-  console.log(`PASS ${state.version}: planks, sticks, table, both fuels for torches, wool, sandstone, red sandstone, bricks, stone button and plate, sugar and book, shears and flint and steel, pumpkin pie, white carpet and snow block, bone meal from both inputs; exact consumption, wrong shapes and stale/forged rejection, grid and cursor restitution.`)
+  for (const [ingredient, result, amount, destination] of [['melon_slice', 'melon_seeds', 1, 28],
+    ['pumpkin', 'pumpkin_seeds', 4, 29]]) {
+    const source = await receiveMaterial(ingredient, 1)
+    await act(source, { [source]: null, cursor: `${ingredient}:1` }, 'take ingredient for seeds')
+    await act(2, { 2: `${ingredient}:1`, cursor: null, 0: `${result}:${amount}` }, 'preview seeds')
+    await act(0, { 0: null, 2: null, cursor: `${result}:${amount}` }, 'craft exactly the native seed quantity')
+    await act(destination, { [destination]: `${result}:${amount}`, cursor: null }, 'store seeds')
+  }
+  assert.equal(state.drops.length, 21, 'material fixtures should be the only dropped entities')
+  console.log(`PASS ${state.version}: planks, sticks, table, both fuels for torches, wool, sandstone, red sandstone, bricks, stone button and plate, sugar and book, shears and flint and steel, pumpkin pie, white carpet and snow block, bone meal from both inputs, melon and pumpkin seeds; exact consumption, wrong shapes and stale/forged rejection, grid and cursor restitution.`)
 }
 
 try {

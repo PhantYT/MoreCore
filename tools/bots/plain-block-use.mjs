@@ -188,6 +188,16 @@ async function check (server, actor, viewer, enabled) {
   await place('oak_trapdoor', 1, trapdoor)
   await place('lever', 2, lever)
   await place('iron_door', 3, iron, ironTop)
+  const copperDoor = at(2, 2)
+  const copperTop = copperDoor.offset(0, 1, 0)
+  const copperTrap = at(2, -2)
+  const copperSupported = Boolean(actor.bot.registry.itemsByName.exposed_copper_door)
+  if (copperSupported) {
+    await place('exposed_copper_door', 5, copperDoor, copperTop)
+    await place('waxed_oxidized_copper_trapdoor', 6, copperTrap)
+  } else {
+    assert.equal(actor.version, '1.16.5', 'expected copper door items in supported modern version')
+  }
   select(4)
   actor.bot.chat('/gamemode survival')
   await wait(() => actor.bot.game.gameMode === 'survival', 'missing survival mode after creative fixture setup')
@@ -209,6 +219,13 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(checkDoor(door, doorTop, false), 'default unexpectedly opens oak door')
     assert.ok(checkSingle(trapdoor, 'open', false), 'default unexpectedly opens trapdoor')
     assert.ok(checkSingle(lever, 'powered', false), 'default unexpectedly toggles lever')
+    if (copperSupported) {
+      use(copperTop, 2)
+      use(copperTrap, 4)
+      await sendFence()
+      assert.ok(checkDoor(copperDoor, copperTop, false))
+      assert.ok(checkSingle(copperTrap, 'open', false))
+    }
     console.log(`PASS ${actor.version}: ordinary block interaction stays disabled by default.`)
     return
   }
@@ -222,6 +239,15 @@ async function check (server, actor, viewer, enabled) {
     await wait(() => checkSingle(trapdoor, 'open', expected), 'wrong trapdoor open state')
     use(lever, 3, [0.5, 0.5, 1])
     await wait(() => checkSingle(lever, 'powered', expected), 'wrong lever powered state')
+  }
+  if (copperSupported) {
+    for (const [part, expected] of [[copperTop, true], [copperDoor, false]]) {
+      use(part, 2)
+      await wait(() => checkDoor(copperDoor, copperTop, expected), 'copper door did not toggle both halves')
+      use(copperTrap, 4)
+      await wait(() => checkSingle(copperTrap, 'open', expected), 'waxed copper trapdoor did not toggle')
+    }
+    console.log(`PASS ${actor.version}: copper door and waxed trapdoor toggle by hand.`)
   }
   use(ironTop, 5, [1, 0.5, 0.5])
   use(iron, 5, [1, 0.5, 0.5])

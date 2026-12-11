@@ -83,6 +83,8 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         _ if mask.count_ones() == 1 && materials.contains(&Some("sugar_cane")) => ("sugar", 1),
         _ if mask.count_ones() == 1 && materials.contains(&Some("bone")) => ("bone_meal", 3),
         _ if mask.count_ones() == 1 && materials.contains(&Some("bone_block")) => ("bone_meal", 9),
+        _ if mask.count_ones() == 1 && materials.contains(&Some("melon_slice")) => ("melon_seeds", 1),
+        _ if mask.count_ones() == 1 && materials.contains(&Some("pumpkin")) => ("pumpkin_seeds", 4),
         _ if mask.count_ones() == 1 => (matching_planks?, 4),
         _ => return None,
     };
@@ -254,6 +256,28 @@ mod tests {
             assert_eq!(out.remaining, remaining);
             grid[position] = Some(item("rabbit_hide", 1));
             assert_eq!(plan(grid), None);
+        }
+    }
+
+    #[test]
+    fn one_melon_slice_or_pumpkin_yields_seeds_in_any_grid_cell() {
+        for (material, output, count) in [("melon_slice", "melon_seeds", 1), ("pumpkin", "pumpkin_seeds", 4)]
+        {
+            for i in 0..4 {
+                let mut grid = [None; 4];
+                grid[i] = Some(item(material, 2));
+                let crafted = plan(grid).unwrap();
+                grid[i] = Some(item(material, 1));
+                assert_eq!(crafted.output, item(output, count));
+                assert_eq!(crafted.remaining, grid);
+            }
+            assert_eq!(
+                plan([Some(item(material, 1)), Some(item(material, 1)), None, None]),
+                None
+            );
+        }
+        for other in ["melon", "carved_pumpkin", "jack_o_lantern"] {
+            assert_eq!(plan([None, Some(item(other, 1)), None, None]), None);
         }
     }
 

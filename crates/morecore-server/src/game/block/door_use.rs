@@ -1,4 +1,4 @@
-//! Pure two-block edits for the six classic hand-operated wooden doors.
+//! Pure two-block edits for supported hand-operated wooden and copper doors.
 //! The caller supplies an authoritative clicked state and a read-only loaded-block
 //! lookup, and must preflight and apply both edits atomically.
 
@@ -13,7 +13,20 @@ pub(in crate::game) fn toggle_door(
     if !state.is_valid()
         || !matches!(
             state.block().name,
-            "oak_door" | "spruce_door" | "birch_door" | "jungle_door" | "acacia_door" | "dark_oak_door"
+            "oak_door"
+                | "spruce_door"
+                | "birch_door"
+                | "jungle_door"
+                | "acacia_door"
+                | "dark_oak_door"
+                | "copper_door"
+                | "exposed_copper_door"
+                | "weathered_copper_door"
+                | "oxidized_copper_door"
+                | "waxed_copper_door"
+                | "waxed_exposed_copper_door"
+                | "waxed_weathered_copper_door"
+                | "waxed_oxidized_copper_door"
         )
     {
         return None;
@@ -60,7 +73,7 @@ mod tests {
     }
 
     #[test]
-    fn both_halves_click_and_toggle_only_open_for_all_six_doors() {
+    fn both_halves_click_and_toggle_only_open_for_supported_doors() {
         for name in [
             "oak_door",
             "spruce_door",
@@ -68,6 +81,14 @@ mod tests {
             "jungle_door",
             "acacia_door",
             "dark_oak_door",
+            "copper_door",
+            "exposed_copper_door",
+            "weathered_copper_door",
+            "oxidized_copper_door",
+            "waxed_copper_door",
+            "waxed_exposed_copper_door",
+            "waxed_weathered_copper_door",
+            "waxed_oxidized_copper_door",
         ] {
             let lower = door(name);
             let upper = lower.with("half", "upper").unwrap();
@@ -105,7 +126,7 @@ mod tests {
         ] {
             assert_eq!(toggle_door(LOWER, lower, |_| other), None);
         }
-        for state in [door("iron_door"), door("copper_door"), BlockState(u16::MAX)] {
+        for state in [door("iron_door"), door("cherry_door"), BlockState(u16::MAX)] {
             assert_eq!(toggle_door(LOWER, state, |_| panic!("unexpected lookup")), None);
         }
         for (height, state) in [(i32::MAX, lower), (i32::MIN, upper)] {
