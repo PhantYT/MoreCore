@@ -263,6 +263,8 @@ enum ManualPlant {
     Potato,
     NetherWart,
     Cocoa,
+    MelonStem,
+    PumpkinStem,
 }
 
 impl ManualPlant {
@@ -279,6 +281,10 @@ impl ManualPlant {
             Some(Self::NetherWart)
         } else if config.experimental_survival_cocoa_planting && Self::Cocoa.matches(stack) {
             Some(Self::Cocoa)
+        } else if config.experimental_survival_stem_planting {
+            [Self::MelonStem, Self::PumpkinStem]
+                .into_iter()
+                .find(|plant| plant.matches(stack))
         } else {
             None
         }
@@ -292,6 +298,8 @@ impl ManualPlant {
             Self::Potato => "potato",
             Self::NetherWart => "nether_wart",
             Self::Cocoa => "cocoa_beans",
+            Self::MelonStem => "melon_seeds",
+            Self::PumpkinStem => "pumpkin_seeds",
         }
     }
 
@@ -339,7 +347,12 @@ impl ManualPlant {
             Self::Potato => "potatoes[age=0]",
             Self::NetherWart => "nether_wart[age=0]",
             Self::Cocoa => return None,
+            Self::MelonStem => "melon_stem[age=0]",
+            Self::PumpkinStem => "pumpkin_stem[age=0]",
         })?;
+        if matches!(self, Self::MelonStem | Self::PumpkinStem) {
+            return (soil.block().name == "farmland").then_some(crop);
+        }
         (block::crop_soil::supports(crop, soil) == Some(true)).then_some(crop)
     }
 }
@@ -2503,6 +2516,61 @@ impl Region {
         true
     }
 
+    fn try_tune_harp(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) -> bool {
+        use morecore_protocol::packets::play::{CommandSound, SoundCategory};
+        let Some((tuned, pitch)) = block::toggle_use::tune_harp(state) else {
+            return false;
+        };
+        let Some(below) = self.chunks.loaded_terrain_block(pos.relative(Direction::Down)) else {
+            return false;
+        };
+        if !below.is_valid() || !matches!(below.block().name, "dirt" | "grass_block") {
+            return false;
+        }
+        let clear = self
+            .chunks
+            .loaded_terrain_block(pos.relative(Direction::Up))
+            .is_some_and(|s| s.is_valid() && s.is_air());
+        if !self.change_blocks(ctx, &[(pos, tuned)], None) {
+            return false;
+        }
+        if !clear {
+            return true;
+        }
+        let name = morecore_types::Identifier::parse("minecraft:block.note_block.harp")
+            .expect("static sound identifier");
+        let center = [pos.x, pos.y, pos.z].map(|coordinate| f64::from(coordinate) + 0.5);
+        let event = CommandSound {
+            category: SoundCategory::Record,
+            sound: &name,
+            pos: center,
+            volume: 3.0,
+            pitch,
+            seed: pos.pack() ^ ctx.tick.rotate_left(21) as i64,
+        };
+        let mut frames = Frames::new(&event, ctx.encoder);
+        for listener in &mut self.players {
+            if listener.removed
+                || !listener.view.sent.contains(&pos.chunk())
+                || (listener.version == ProtocolVersion::V1_16_5 && !(0..256).contains(&pos.y))
+            {
+                continue;
+            }
+            let distance_squared: f64 = listener
+                .pos
+                .into_iter()
+                .zip(center)
+                .map(|(coordinate, target)| (coordinate - target).powi(2))
+                .sum();
+            if distance_squared < 48.0 * 48.0 {
+                if let Some(frame) = frames.get(listener.version) {
+                    listener.conn.send_frame(frame);
+                }
+            }
+        }
+        true
+    }
+
     fn try_toggle_block(&mut self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
         let p = &self.players[i];
         let (min, max) = self.build_limits(ctx, p);
@@ -2517,6 +2585,12 @@ impl Region {
         let Some(state) = self.chunks.block(pos) else {
             return false;
         };
+        if state.is_valid() && state.block().name == "note_block" {
+            if p.inventory.main_hand().is_some() || p.inventory.off_hand().is_some() {
+                return false;
+            }
+            return self.try_tune_harp(ctx, pos, state);
+        }
         if let Some(edits) = block::door_use::toggle_door(pos, state, |s| self.chunks.block(s)) {
             return edits.iter().all(|(pos, _)| allowed(*pos)) && self.change_blocks(ctx, &edits, None);
         }
@@ -3491,6 +3565,8 @@ mod tests {
             (ManualPlant::Beetroot, "beetroots[age=0]"),
             (ManualPlant::Potato, "potatoes[age=0]"),
             (ManualPlant::NetherWart, "nether_wart[age=0]"),
+            (ManualPlant::MelonStem, "melon_stem[age=0]"),
+            (ManualPlant::PumpkinStem, "pumpkin_stem[age=0]"),
         ] {
             for soil in ["farmland[moisture=0]", "farmland[moisture=7]", "soul_sand"] {
                 let allowed = (soil == "soul_sand") == matches!(plant, ManualPlant::NetherWart);
@@ -3561,6 +3637,8 @@ mod tests {
             ManualPlant::Potato,
             ManualPlant::NetherWart,
             ManualPlant::Cocoa,
+            ManualPlant::MelonStem,
+            ManualPlant::PumpkinStem,
         ] {
             let seed = named(plant.item_name());
             let mut inventory = inventory::Inventory::default();
@@ -3574,7 +3652,7 @@ mod tests {
                 ManualPlant::Beetroot => ManualPlant::Potato,
                 ManualPlant::Potato => ManualPlant::NetherWart,
                 ManualPlant::NetherWart => ManualPlant::Cocoa,
-                ManualPlant::Cocoa => ManualPlant::Wheat,
+                ManualPlant::Cocoa | ManualPlant::MelonStem | ManualPlant::PumpkinStem => ManualPlant::Wheat,
             };
             assert!(inventory.insert_plain(named(other.item_name())).is_none());
             assert!(plant.consume_plan(&inventory, Hand::Main).is_none());

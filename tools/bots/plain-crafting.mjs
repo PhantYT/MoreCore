@@ -39,7 +39,7 @@ async function until (ready, message, fail = () => undefined, timeout = 15_000) 
   }
 }
 
-async function launch (label, experimental) {
+async function launch (label, experimental, stems) {
   const cwd = join(root, label)
   await mkdir(cwd)
   await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
@@ -53,7 +53,9 @@ async function launch (label, experimental) {
   // Keep the crafting key absent in the control fixture, but enable the test-item source.
   await writeFile(join(cwd, 'morecore.toml'),
     '[world]\nexperimental-ground-items = true\nexperimental-plain-inventory = true\n' +
-    (experimental ? 'experimental-plain-crafting = true\n' : ''))
+    (experimental ? 'experimental-plain-crafting = true\n' : '') +
+    (stems !== undefined ? 'experimental-farmland-tilling = true\nexperimental-survival-farmland-tilling = true\n' : '') +
+    (stems ? 'experimental-survival-stem-planting = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -187,7 +189,7 @@ function click (state, slot, { mouseButton = 0, mode = 0, stateId = state.stateI
   return action
 }
 
-async function check (server, state, index, enabled) {
+async function check (server, state, index, enabled, stems) {
   const x = 5.5 + index * 160
   const fail = () => problem(server, state)
   const wait = (ready, message) => until(ready, state.version + ': ' + message, fail)
@@ -231,6 +233,31 @@ async function check (server, state, index, enabled) {
     await perform(36, {}, true, { cursor: 'stone:1' }, 'plain cursor opt-in still works')
     await perform(1, { forged: true }, false, { cursor: 'stone:1' }, 'crafting slot disabled by default')
     console.log(`PASS ${state.version}: no crafting grid without separate opt-in.`)
+    return
+  }
+
+  // Materials come from the same experimental, server-proven ground-source path.
+  const receiveMaterial = async (item, quantity, expectedTotal = quantity) => {
+    await teleport(server, state, [x, 4, 5.5])
+    const previousDrops = state.drops.length
+    state.bot.chat(`/morecore test-item ${item} ${quantity}`)
+    await wait(() => state.drops.length > previousDrops, `${item}: test ingredient did not spawn`)
+    const drop = state.drops[previousDrops]
+    positionPacket(state, [x + 2, 4, 5.5])
+    const slot = () => Object.keys(liveState()).find(key => liveState()[key] === `${item}:${expectedTotal}`)
+    await wait(() => slot() && state.removals.includes(drop.entityId), `${item}: uncollected test ingredient`)
+    return Number(slot())
+  }
+  const act = async (slot, update, message, options = {}, accepted = true) => {
+    const expected = { ...liveState(), ...update }
+    for (const [key, value] of Object.entries(expected)) if (value === null) delete expected[key]
+    await perform(slot, options, accepted, expected, message)
+  }
+
+  if (stems !== undefined) {
+    await seedRecipes()
+    assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, stems ? 2 : 1, 'seed sources should be the only dropped entities')
+    console.log(`PASS ${state.version}: stem planting ${stems ? 'requires farmland, costs one seed and refuses an occupied stem' : 'default keeps existing placement behavior'}.`)
     return
   }
 
@@ -288,24 +315,6 @@ async function check (server, state, index, enabled) {
   assert.equal(itemName(state.slots[10]), 'crafting_table:1')
   assert.equal(Object.keys(liveState()).length, Object.values(liveState()).includes('oak_planks:2') ? 3 : 4)
   assert.equal(state.drops.length, 1, 'crafting close dropped an item or created a duplicate')
-  // Subsequent materials come from the same experimental, server-proven ground-source path.
-  const receiveMaterial = async (item, quantity, expectedTotal = quantity) => {
-    await teleport(server, state, [x, 4, 5.5])
-    const previousDrops = state.drops.length
-    state.bot.chat(`/morecore test-item ${item} ${quantity}`)
-    await wait(() => state.drops.length > previousDrops, `${item}: test ingredient did not spawn`)
-    const drop = state.drops[previousDrops]
-    positionPacket(state, [x + 2, 4, 5.5])
-    const slot = () => Object.keys(liveState()).find(key => liveState()[key] === `${item}:${expectedTotal}`)
-    await wait(() => slot() && state.removals.includes(drop.entityId), `${item}: uncollected test ingredient`)
-    return Number(slot())
-  }
-  const act = async (slot, update, message, options = {}, accepted = true) => {
-    const expected = { ...liveState(), ...update }
-    for (const [key, value] of Object.entries(expected)) if (value === null) delete expected[key]
-    await perform(slot, options, accepted, expected, message)
-  }
-
   const coal = await receiveMaterial('coal', 1)
   await act(9, { 9: null, cursor: 'stick:4' }, 'take existing crafted sticks')
   await act(1, { 1: 'stick:4', cursor: null }, 'put sticks above an empty lower slot')
@@ -423,22 +432,91 @@ async function check (server, state, index, enabled) {
     await act(0, { 0: null, 2: null, cursor: `bone_meal:${amount}` }, 'craft exactly the native meal quantity')
     await act(destination, { [destination]: `bone_meal:${amount}`, cursor: null }, 'store meal')
   }
-  for (const [ingredient, result, amount, destination] of [['melon_slice', 'melon_seeds', 1, 28],
-    ['pumpkin', 'pumpkin_seeds', 4, 29]]) {
-    const source = await receiveMaterial(ingredient, 1)
-    await act(source, { [source]: null, cursor: `${ingredient}:1` }, 'take ingredient for seeds')
-    await act(2, { 2: `${ingredient}:1`, cursor: null, 0: `${result}:${amount}` }, 'preview seeds')
-    await act(0, { 0: null, 2: null, cursor: `${result}:${amount}` }, 'craft exactly the native seed quantity')
-    await act(destination, { [destination]: `${result}:${amount}`, cursor: null }, 'store seeds')
-  }
+  await seedRecipes()
   assert.equal(state.drops.length, 21, 'material fixtures should be the only dropped entities')
   console.log(`PASS ${state.version}: planks, sticks, table, both fuels for torches, wool, sandstone, red sandstone, bricks, stone button and plate, sugar and book, shears and flint and steel, pumpkin pie, white carpet and snow block, bone meal from both inputs, melon and pumpkin seeds; exact consumption, wrong shapes and stale/forged rejection, grid and cursor restitution.`)
+
+  async function seedRecipes () {
+    const stemPlot = offset => new Vec3(Math.floor(x) + offset, 3, 5)
+    let stemSequence = 0
+    const useStemPlot = location => state.bot._client.write('block_place', {
+      hand: 0, location, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+      insideBlock: false, worldBorderHit: false, sequence: ++stemSequence
+    })
+    if (stems !== undefined) {
+      await teleport(server, state, [x, 4, 5.5])
+      state.bot._client.write('held_item_slot', { slotId: 8 })
+      state.bot.chat('/morecore test-hoe wooden_hoe')
+      await wait(() => itemName(state.slots[44]) === 'wooden_hoe:1', 'trusted fixture hoe not issued')
+      for (const offset of [-1, 1]) {
+        const soil = stemPlot(offset)
+        useStemPlot(soil)
+        await wait(() => state.bot.blockAt(soil)?.name === 'farmland', 'stem plot did not till')
+      }
+    }
+    for (const [ingredient, result, amount, destination] of [['melon_slice', 'melon_seeds', 1, 28],
+      ['pumpkin', 'pumpkin_seeds', 4, 29]]) {
+      const source = await receiveMaterial(ingredient, 1)
+      await act(source, { [source]: null, cursor: `${ingredient}:1` }, 'take ingredient for seeds')
+      await act(2, { 2: `${ingredient}:1`, cursor: null, 0: `${result}:${amount}` }, 'preview seeds')
+      await act(0, { 0: null, 2: null, cursor: `${result}:${amount}` }, 'craft exactly the native seed quantity')
+      const slot = stems === undefined ? destination : 43
+      await act(slot, { [slot]: `${result}:${amount}`, cursor: null }, 'store seeds')
+      if (stems !== undefined) {
+        await teleport(server, state, [x, 4, 5.5])
+        const client = state.bot._client
+        const soil = stemPlot(destination === 28 ? -1 : 1)
+        const grass = soil.offset(0, 0, 1)
+        const crop = destination === 28 ? 'melon_stem' : 'pumpkin_stem'
+        const fence = async label => {
+          const marker = `stem_fence_${state.name}_${destination}_${label}`
+          let fenced = false
+          const onMessage = message => { if (message.includes(marker)) fenced = true }
+          state.bot.on('messagestr', onMessage)
+          state.bot.chat('/me ' + marker)
+          await wait(() => fenced, 'stem packet fence was not observed')
+          state.bot.removeListener('messagestr', onMessage)
+        }
+        client.write('held_item_slot', { slotId: slot - 36 })
+        if (stems) {
+          useStemPlot(grass)
+          await fence('grass')
+          assert.equal(state.bot.blockAt(grass.offset(0, 1, 0))?.name, 'air')
+          assert.equal(count(state.slots[slot]), amount, 'wrong substrate consumed a seed')
+        }
+        useStemPlot(soil)
+        const accepted = soil.offset(0, 1, 0)
+        if (!stems) {
+          // The legacy generic path relies on real client prediction for the
+          // stack decrement. This raw control only observes the server's block.
+          await wait(() => state.bot.blockAt(accepted)?.name === crop, 'baseline crop placement changed')
+          break
+        }
+        await wait(() => state.bot.blockAt(accepted)?.name === crop && count(state.slots[slot]) === amount - 1,
+          crop + ': seed did not plant or did not cost exactly one')
+        assert.equal(Number(state.bot.blockAt(accepted).getProperties().age), 0)
+        if (stems) {
+          useStemPlot(soil)
+          await fence('occupied')
+        }
+        const left = amount - 1
+        assert.equal(count(state.slots[slot]), left, 'occupied planting consumed a seed')
+        if (left > 0) {
+          await act(slot, { [slot]: null, cursor: `${result}:${left}` }, 'remove leftover seeds')
+          await act(destination, { [destination]: `${result}:${left}`, cursor: null }, 'store leftover seeds')
+        }
+      }
+    }
+  }
 }
 
 try {
-  for (const enabled of [false, true]) {
-    const server = await launch(enabled ? 'opt-in' : 'default-off', enabled)
-    await Promise.all(profiles.map((profile, index) => check(server, enter(server, profile), index, enabled)))
+  const cases = process.env.MC_PLAIN_STEM_PLANTING === '1'
+    ? [['stem-off', true, false], ['stem-on', true, true]]
+    : [['default-off', false], ['opt-in', true]]
+  for (const [label, enabled, stems] of cases) {
+    const server = await launch(label, enabled, stems)
+    await Promise.all(profiles.map((profile, index) => check(server, enter(server, profile), index, enabled, stems)))
     await stop(server, true)
   }
 } catch (error) {

@@ -639,6 +639,20 @@ try {
     if (!volatile) await expectCommand(admin, `/gamerule ${dayRule} false`, /requires volatile worlds/)
     await complete(admin, '/tp 12 ', 7, 0, [])
     await complete(admin, '/wrong a', 7, 1, [])
+    const senderX = admin.x
+    const targetX = guest.x
+    await expectCommand(guest, `/tp ${admin.username} 8 ~ ~`, /command.unknown.command/)
+    await expectCommand(admin, '/tp @a 8 ~ ~', /one online player/)
+    await expectCommand(admin, '/tp Absent 8 ~ ~', /argument.entity.notfound.player/)
+    await expectCommand(admin, `/tp ${guest.username} 30000000 ~ ~`, /Coordinates outside the world/)
+    assert.equal(guest.x, targetX, 'Rejected coordinate teleport changed the target')
+    await expectCommand(admin, `/minecraft:teleport ${guest.username} 8 ~ ~`, /commands.teleport.success.location.single/)
+    await until(() => guest.x === 8, 'Named coordinate teleport did not reach target')
+    await expectCommand(admin, `/tp ${guest.username} ~2 ~ ~`, /commands.teleport.success.location.single/)
+    await until(() => guest.x === senderX + 2, 'Relative coordinate teleport was not anchored to the command source')
+    assert.equal(admin.x, senderX, 'Named coordinate teleport moved its sender')
+    await expectCommand(admin, `/tp ${guest.username} ${admin.username}`, /commands.teleport.success.entity.single/)
+    await until(() => guest.x === senderX, 'Old named destination form failed')
     const sessionName = `TagSession${i}`
     const enterTagSession = async () => {
       const session = openClient(port, version, sessionName)

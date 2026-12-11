@@ -85,7 +85,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["tp", "teleport"],
         level: 2,
-        usage: "/tp <x> <y> <z> [yaw pitch] | /tp <player> [target]",
+        usage: "/tp <x y z> [yaw pitch] | /tp <player> [target|x y z]",
     },
     Command {
         names: &["say"],
@@ -626,6 +626,7 @@ pub fn tree_for(level: u8) -> CommandTree {
                     t.argument(location, "rotation", Parser::Rotation, true);
                     let target = t.server_argument(n, "destination", word, true);
                     t.server_argument(target, "to", word, true);
+                    t.argument(target, "targetLocation", Parser::Vec3, true);
                 }
                 "worldborder" => {
                     let root = t.literal(0, name, false);
@@ -4246,6 +4247,22 @@ fn teleport_rotation(raw: [&str; 2], yaw: f32, pitch: f32) -> Option<(f32, f32)>
     Some((yaw as f32, pitch as f32))
 }
 
+fn teleport_coordinates(raw: [&str; 3], origin: [f64; 3]) -> Result<[f64; 3], &'static str> {
+    let [x, y, z] = raw;
+    let [ox, oy, oz] = origin;
+    let Some(pos) = parse_coord(x, ox)
+        .zip(parse_coord(y, oy))
+        .zip(parse_coord(z, oz))
+        .map(|((x, y), z)| [x, y, z])
+    else {
+        return Err("Invalid coordinates");
+    };
+    if pos[0].abs() >= 3.0e7 || pos[2].abs() >= 3.0e7 || pos[1].abs() >= 2.0e7 {
+        return Err("Coordinates outside the world");
+    }
+    Ok(pos)
+}
+
 fn teleport_command(
     g: &mut Game,
     src: Source,
@@ -4253,29 +4270,52 @@ fn teleport_command(
     stamp: &mut Option<super::command_timing::Stamp>,
 ) {
     let not_found = |g: &mut Game| error(g, src, tr("argument.entity.notfound.player", Vec::new()));
-    match args.len() {
-        3 | 5 => {
-            let Source::Player(i) = src else {
-                error(
-                    g,
-                    src,
-                    Text::literal("Only players can teleport themselves to coordinates"),
-                );
-                return;
+    match args {
+        [x, y, z] | [x, y, z, _, _] | [_, x, y, z] => {
+            let (i, origin) = if args.len() == 4 {
+                let target = args[0];
+                if target.starts_with(['@', '~', '^']) || !is_valid_name(target) {
+                    error(
+                        g,
+                        src,
+                        Text::literal("Usage: /tp <player> <x y z> (one online player)"),
+                    );
+                    return;
+                }
+                let Some(i) = exact_player_target(g, src, target).filter(|&id| !g.player(id).removed) else {
+                    not_found(g);
+                    return;
+                };
+                let (dimension, origin) = command_source_position(g, src);
+                if dimension != g.dimension_of(i) {
+                    error(
+                        g,
+                        src,
+                        Text::literal("Coordinate teleport to another dimension is not supported."),
+                    );
+                    return;
+                }
+                (i, origin)
+            } else {
+                let Source::Player(i) = src else {
+                    error(
+                        g,
+                        src,
+                        Text::literal("Console must name a player to teleport to coordinates."),
+                    );
+                    return;
+                };
+                (i, g.player(i).pos)
             };
-            let cur = g.player(i).pos;
-            let parsed: Option<Vec<f64>> = args.iter().zip(cur).map(|(a, c)| parse_coord(a, c)).collect();
-            let Some(pos) = parsed else {
-                error(g, src, Text::literal("Invalid coordinates"));
-                return;
+            let pos = match teleport_coordinates([x, y, z], origin) {
+                Ok(pos) => pos,
+                Err(reason) => {
+                    error(g, src, Text::literal(reason));
+                    return;
+                }
             };
-            let pos = [pos[0], pos[1], pos[2]];
-            if pos[0].abs() >= 3.0e7 || pos[2].abs() >= 3.0e7 || pos[1].abs() >= 2.0e7 {
-                error(g, src, Text::literal("Coordinates outside the world"));
-                return;
-            }
             let (yaw, pitch) = (g.player(i).yaw, g.player(i).pitch);
-            let (yaw, pitch) = if let [new_yaw, new_pitch] = args[3..] {
+            let (yaw, pitch) = if let [_, _, _, new_yaw, new_pitch] = *args {
                 let Some(rotation) = teleport_rotation([new_yaw, new_pitch], yaw, pitch) else {
                     error(g, src, Text::literal("Invalid yaw or pitch."));
                     return;
@@ -4291,7 +4331,7 @@ fn teleport_command(
             targs.extend(coords);
             reply(g, src, tr("commands.teleport.success.location.single", targs));
         }
-        1 | 2 => {
+        [_] | [_, _] => {
             let (who, to) = if args.len() == 1 {
                 let Source::Player(i) = src else {
                     error(g, src, Text::literal("Usage: /tp <player> <target>"));
@@ -4318,7 +4358,7 @@ fn teleport_command(
         _ => error(
             g,
             src,
-            Text::literal("Usage: /tp <x> <y> <z> [yaw pitch] | /tp <player> [target]"),
+            Text::literal("Usage: /tp <x y z> [yaw pitch] | /tp <player> [target|x y z]"),
         ),
     }
 }
@@ -5073,6 +5113,27 @@ mod tests {
         ] {
             assert_eq!(parse_pregen(args), None);
         }
+    }
+
+    #[test]
+    fn coordinate_teleport_resolves_from_the_command_source_and_checks_world_bounds() {
+        let origin = [12.5, 65.0, -3.0];
+        assert_eq!(
+            teleport_coordinates(["~2", "~", "4"], origin),
+            Ok([14.5, 65.0, 4.0])
+        );
+        assert_eq!(
+            teleport_coordinates(["29999999", "~", "~"], origin),
+            Ok([29_999_999.0, 65.0, -3.0])
+        );
+        assert_eq!(
+            teleport_coordinates(["30000000", "~", "~"], origin),
+            Err("Coordinates outside the world")
+        );
+        assert_eq!(
+            teleport_coordinates(["~", "~", "NaN"], origin),
+            Err("Invalid coordinates")
+        );
     }
 
     #[test]

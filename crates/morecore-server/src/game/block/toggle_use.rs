@@ -100,9 +100,41 @@ pub(in super::super) fn press_button(state: BlockState) -> Option<ButtonPress> {
     }
 }
 
+/// Cycle a vanilla harp note, preserving instrument and power.
+pub(in crate::game) fn tune_harp(state: BlockState) -> Option<(BlockState, f32)> {
+    if !state.is_valid() || state.block().name != "note_block" || state.get("instrument") != Some("harp") {
+        return None;
+    }
+    let note: u8 = state.get("note")?.parse().ok()?;
+    if note > 24 {
+        return None;
+    }
+    let next = (note + 1) % 25;
+    let tuned = state.with("note", &next.to_string())?;
+    Some((tuned, 2.0_f64.powf((f64::from(next) - 12.0) / 12.0) as f32))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn harp_notes_wrap_and_keep_other_properties() {
+        for powered in ["false", "true"] {
+            for note in 0..=24 {
+                let state = BlockState::parse(&format!(
+                    "note_block[instrument=harp,note={note},powered={powered}]"
+                ))
+                .unwrap();
+                let (tuned, pitch) = tune_harp(state).unwrap();
+                let next = (note + 1) % 25;
+                assert_eq!(tuned, state.with("note", &next.to_string()).unwrap());
+                assert_eq!(pitch, 2.0_f64.powf((f64::from(next) - 12.0) / 12.0) as f32);
+            }
+        }
+        assert!(tune_harp(BlockState::parse("note_block[instrument=bass]").unwrap()).is_none());
+        assert!(tune_harp(BlockState(u16::MAX)).is_none());
+    }
 
     #[test]
     fn supported_trapdoors_toggle_open_without_changing_power_water_or_orientation() {

@@ -198,6 +198,24 @@ async function check (server, actor, viewer, enabled) {
   } else {
     assert.equal(actor.version, '1.16.5', 'expected copper door items in supported modern version')
   }
+  const openNote = at(-2, 2)
+  const coveredNote = at(-2, -2)
+  await place('note_block', 7, openNote)
+  await place('note_block', 7, coveredNote)
+  const cover = coveredNote.offset(0, 1, 0)
+  actor.bot.chat(`/setblock ${cover.x} ${cover.y} ${cover.z} stone`)
+  await wait(() => both(state => block(state, cover)?.name === 'stone'), 'note cover did not replicate')
+  const harp = states.map(state => {
+    const notes = []
+    for (const packet of ['named_sound_effect', 'sound_effect']) {
+      state.bot._client.on(packet, event => {
+        if ((event.soundName ?? event.sound?.data?.soundName) === 'minecraft:block.note_block.harp') {
+          notes.push(event)
+        }
+      })
+    }
+    return notes
+  })
   select(4)
   actor.bot.chat('/gamemode survival')
   await wait(() => actor.bot.game.gameMode === 'survival', 'missing survival mode after creative fixture setup')
@@ -210,6 +228,28 @@ async function check (server, actor, viewer, enabled) {
   assert.ok(checkDoor(iron, ironTop, false))
   assert.ok(checkSingle(trapdoor, 'open', false))
   assert.ok(checkSingle(lever, 'powered', false))
+
+  assert.ok(checkSingle(openNote, 'note', 0) && checkSingle(coveredNote, 'note', 0))
+  use(openNote, 1)
+  use(coveredNote, 2)
+  if (enabled) {
+    await wait(() => checkSingle(openNote, 'note', 1) && checkSingle(coveredNote, 'note', 1) &&
+      harp.every(notes => notes.length >= 1), 'harp tune did not replicate note and sound')
+  }
+  await sendFence(actor)
+  await sendFence(viewer)
+  assert.ok(checkSingle(openNote, 'note', enabled ? 1 : 0))
+  assert.ok(checkSingle(coveredNote, 'note', enabled ? 1 : 0))
+  for (const notes of harp) {
+    assert.equal(notes.length, enabled ? 1 : 0, 'covered or disabled harp produced audio')
+    if (enabled) {
+      const [heard] = notes
+      assert.equal(heard.soundCategory, actor.legacy ? 2 : 'record')
+      assert.equal(heard.volume, 3)
+      assert.equal(heard.pitch, Math.fround(2 ** (-11 / 12)))
+    }
+  }
+  if (enabled) console.log(`PASS ${actor.version}: harp tuning and exact record sound; blocked cover only suppresses audio.`)
 
   if (!enabled) {
     use(doorTop, 2, [0.5, 0.5, 0])
