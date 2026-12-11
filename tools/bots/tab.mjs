@@ -12,6 +12,7 @@ import { openClient, versions } from './local-client.mjs'
 
 const dir = await mkdtemp(join(tmpdir(), 'mc-local-tab-'))
 const clients = []
+const reconnectClients = []
 let server, port, failure
 const logs = []
 let tx = 400
@@ -327,6 +328,18 @@ try {
     }
     const currentDifficulty = await expectCommand(admin, '/difficulty', /commands.difficulty.query/)
     assert.ok(currentDifficulty.includes(`options.difficulty.${volatile ? 'normal' : difficulty}`))
+    await expectCommand(guest, '/tag @s list', /command.unknown.command/)
+    await expectCommand(admin, `/tag ${guest.username} add zeta`, /Tag added: zeta/)
+    await expectCommand(admin, `/tag ${guest.username.toLowerCase()} add Alpha-1.+`, /Tag added: Alpha-1/)
+    await expectCommand(admin, `/tag ${guest.username} add zeta`, /already present/)
+    await expectCommand(admin, `/tag ${guest.username} add bad\/name`, /Invalid tag/)
+    await expectCommand(admin, '/tag @a list', /Expected one online player or @s/)
+    await expectCommand(admin, `/tag ${guest.username} list`, /Tags: Alpha-1\.\+, zeta/)
+    await expectCommand(admin, '/tag @s list', /No tags/)
+    await expectCommand(admin, `/tag ${guest.username} remove ZETA`, /not present/)
+    await expectCommand(admin, `/tag ${guest.username} remove zeta`, /Tag removed: zeta/)
+    const tagsLeft = await expectCommand(admin, `/tag ${guest.username} list`, /Tags: Alpha-1/)
+    assert.doesNotMatch(tagsLeft, /zeta/)
     assert.match(JSON.stringify(admin.tree), /"worldborder"/)
     assert.doesNotMatch(JSON.stringify(guest.tree), /"worldborder"/)
     assert.equal(admin.diameter, 59_999_968, 'Unexpected initialized diameter')
@@ -383,6 +396,19 @@ try {
     assert.equal(await query('day'), 2, 'Read-only time queries unexpectedly changed the day')
     await complete(admin, '/tp 12 ', 7, 0, [])
     await complete(admin, '/wrong a', 7, 1, [])
+    const sessionName = `TagSession${i}`
+    const enterTagSession = async () => {
+      const session = openClient(port, version, sessionName)
+      reconnectClients.push(session)
+      await until(() => session.centerChunkReady, `${version}: tag fixture session not ready`)
+      return session
+    }
+    const original = await enterTagSession()
+    await expectCommand(admin, `/tag ${sessionName} add before-reconnect`, /Tag added: before-reconnect/)
+    original.client.end('tag fixture reconnect')
+    await until(() => logs.some(line => line.includes(`${sessionName} left the game`)), 'Original tag session still online')
+    await enterTagSession()
+    await expectCommand(admin, `/tag ${sessionName} list`, /No tags/)
     server.stdin.write(`deop ${admin.username}\n`)
     await until(() => !/"(whitelist|ban|banlist|pardon|pardon-ip)"/.test(JSON.stringify(admin.tree)), 'Removed operator still sees ACL commands')
     await complete(admin, '/pardon D', 8, 1, [])
@@ -413,7 +439,7 @@ try {
     console.log('PASS 1.16.5/1.21.4/1.21.11: live difficulty and late join agree.')
   }
 } finally {
-  for (const c of clients) if (!c.ended) c.client.end('tab test finished')
+  for (const c of [...clients, ...reconnectClients]) if (!c.ended) c.client.end('tab test finished')
   if (server?.pid && server.exitCode === null && server.signalCode === null) {
     await new Promise(done => {
       server.once('exit', done)

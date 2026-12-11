@@ -295,6 +295,7 @@ mod tests {
             joined_tick: 0,
             last_activity: Instant::now(),
             visibility_moved: false,
+            tags: Default::default(),
             claim: claim_of(center, 2),
             inbox: VecDeque::new(),
             removed: false,

@@ -82,6 +82,16 @@ const COMMANDS: &[Command] = &[
         usage: "/weather <clear|rain|thunder> [seconds]",
     },
     Command {
+        names: &["tag"],
+        level: 2,
+        usage: "/tag <online player|@s> <add name|remove name|list>",
+    },
+    Command {
+        names: &["team"],
+        level: 2,
+        usage: "/team <add id [JSON] | remove id | list | join id holder | leave holder>",
+    },
+    Command {
         names: &["scoreboard"],
         level: 2,
         usage: "/scoreboard <objectives ... | players set|get|reset holder objective [score]>",
@@ -353,6 +363,29 @@ pub fn tree_for(level: u8) -> CommandTree {
                             true,
                         );
                     }
+                }
+                "tag" => {
+                    let root = t.literal(0, name, false);
+                    let target = t.server_argument(root, "target", word, false);
+                    t.literal(target, "list", true);
+                    for action in ["add", "remove"] {
+                        let action = t.literal(target, action, false);
+                        t.argument(action, "name", word, true);
+                    }
+                }
+                "team" => {
+                    let root = t.literal(0, name, false);
+                    let add = t.literal(root, "add", false);
+                    let id = t.argument(add, "team", word, true);
+                    t.argument(id, "displayName", greedy, true);
+                    let remove = t.literal(root, "remove", false);
+                    t.argument(remove, "team", word, true);
+                    let join = t.literal(root, "join", false);
+                    let id = t.argument(join, "team", word, false);
+                    t.argument(id, "holder", word, true);
+                    let leave = t.literal(root, "leave", false);
+                    t.argument(leave, "holder", word, true);
+                    t.literal(root, "list", true);
                 }
                 "scoreboard" => {
                     let root = t.literal(0, name, false);
@@ -663,6 +696,15 @@ fn options<'a>(
         }
         ("difficulty", []) => DIFFICULTIES,
         ("weather", []) => super::weather::NAMES,
+        ("tag", []) => {
+            return player_names()
+                .into_iter()
+                .chain(["@s"])
+                .map(str::to_owned)
+                .collect();
+        }
+        ("tag", [_]) => &["add", "remove", "list"],
+        ("team", []) => &["add", "remove", "list", "join", "leave"],
         ("scoreboard", []) => &["objectives", "players"],
         ("scoreboard", ["players"]) => &["set", "get", "reset"],
         ("scoreboard", ["objectives"]) => &["add", "remove", "list", "modify", "setdisplay"],
@@ -911,6 +953,65 @@ fn parse_tellraw(input: &str) -> Option<Text> {
 }
 
 const SCORE_SLOTS: &[&str] = &["list", "sidebar", "below_name", "belowName"];
+
+fn team_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
+    use super::team::{Error as TeamError, Wire};
+    let fail = |g: &mut Game, message: &'static str| error(g, src, Text::literal(message));
+    let events = match args {
+        ["list"] => {
+            let ids: Vec<_> = g.teams.ids().collect();
+            let text = if ids.is_empty() {
+                "No teams.".to_owned()
+            } else {
+                format!("Teams: {}", ids.join(", "))
+            };
+            reply(g, src, Text::literal(text));
+            return;
+        }
+        ["add", id, title @ ..] => {
+            let title = if title.is_empty() {
+                Text::literal(*id)
+            } else {
+                let tail = rest["add".len()..].trim_start();
+                let Some(title) = parse_tellraw(tail[id.len()..].trim_start()) else {
+                    fail(g, "Expected a supported JSON display name.");
+                    return;
+                };
+                title
+            };
+            g.teams.create(id, title).map(|event| vec![event])
+        }
+        ["remove", id] => g.teams.remove(id).map(|event| vec![event]),
+        ["join", id, holder] => g.teams.join(id, holder),
+        ["leave", holder] => g.teams.leave(holder).map(|event| vec![event]),
+        _ => {
+            fail(
+                g,
+                "Usage: /team <add id [JSON] | remove id | list | join id holder | leave holder>.",
+            );
+            return;
+        }
+    };
+    match events {
+        Ok(events) => {
+            for event in &events {
+                g.broadcast(&Wire(event));
+            }
+            reply(g, src, Text::literal("Team updated."));
+        }
+        Err(err) => fail(
+            g,
+            match err {
+                TeamError::InvalidName => "Expected a bounded literal team or holder name, not a selector.",
+                TeamError::AlreadyExists => "That team already exists.",
+                TeamError::TooManyTeams => "Team capacity reached (32).",
+                TeamError::UnknownTeam => "No such team.",
+                TeamError::TooManyMembers => "Team member capacity reached (64).",
+                TeamError::Unassigned => "That member is not assigned to a team.",
+            },
+        ),
+    }
+}
 
 fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
     use super::scoreboard::{Error as ScoreError, Wire};
@@ -1608,7 +1709,7 @@ fn kill_command(g: &mut Game, src: Source, args: &[&str]) {
             return;
         }
     };
-    let Some(target) = inventory_command_target(g, src, name) else {
+    let Some(target) = exact_player_target(g, src, name) else {
         error(g, src, tr("argument.entity.notfound.player", Vec::new()));
         return;
     };
@@ -1649,11 +1750,50 @@ fn inventory_command_available(player: &super::player::Player) -> bool {
         && player.rejected_inventory_action.is_none()
 }
 
-fn inventory_command_target(g: &Game, src: Source, name: &str) -> Option<PlayerId> {
+fn exact_player_target(g: &Game, src: Source, name: &str) -> Option<PlayerId> {
     match (name, src) {
         ("@s", Source::Player(id)) => Some(id),
         (name, _) if !name.starts_with('@') => g.find_player(name),
         _ => None,
+    }
+}
+
+fn tag_command(g: &mut Game, src: Source, args: &[&str]) {
+    let Some(target) = args.first().and_then(|name| exact_player_target(g, src, name)) else {
+        error(g, src, Text::literal("Expected one online player or @s."));
+        return;
+    };
+    let tags = &mut g.player_mut(target).tags;
+    let edit = match args {
+        [_, "list"] => {
+            let result = if tags.values().is_empty() {
+                "No tags.".to_owned()
+            } else {
+                format!("Tags: {}", tags.values().join(", "))
+            };
+            reply(g, src, Text::literal(result));
+            return;
+        }
+        [_, "add", name] => tags.add(name).map(|()| format!("Tag added: {name}")),
+        [_, "remove", name] => tags.remove(name).map(|()| format!("Tag removed: {name}")),
+        _ => {
+            error(g, src, Text::literal("Expected tag add, remove, or list."));
+            return;
+        }
+    };
+    use super::player_tags::Error;
+    match edit {
+        Ok(result) => reply(g, src, Text::literal(result)),
+        Err(cause) => error(
+            g,
+            src,
+            Text::literal(match cause {
+                Error::Invalid => "Invalid tag. Use 1–32 ASCII letters, digits, or _ . + -.",
+                Error::Existing => "Tag already present.",
+                Error::Missing => "Tag not present.",
+                Error::Full => "Tag limit reached (32).",
+            }),
+        ),
     }
 }
 
@@ -1680,7 +1820,7 @@ fn clear_command(g: &mut Game, src: Source, args: &[&str]) {
         error(g, src, Text::literal("Expected a supported plain item."));
         return;
     };
-    let Some(target) = inventory_command_target(g, src, target) else {
+    let Some(target) = exact_player_target(g, src, target) else {
         error(g, src, tr("argument.entity.notfound.player", Vec::new()));
         return;
     };
@@ -1763,7 +1903,7 @@ fn give_command(g: &mut Game, src: Source, args: &[&str]) {
         error(g, src, Text::literal("Expected a supported plain item."));
         return;
     };
-    let Some(target) = inventory_command_target(g, src, target) else {
+    let Some(target) = exact_player_target(g, src, target) else {
         error(g, src, tr("argument.entity.notfound.player", Vec::new()));
         return;
     };
@@ -2575,6 +2715,8 @@ pub(super) fn run_measured(
         "give" => give_command(g, src, &args),
         "fill" => fill_command(g, src, &args),
         "setblock" => setblock_command(g, src, &args),
+        "tag" => tag_command(g, src, &args),
+        "team" => team_command(g, src, &args, rest),
         "scoreboard" => scoreboard_command(g, src, &args, rest),
         "bossbar" => bossbar_command(g, src, &args, rest),
         "particle" if !args.is_empty() => particle_command(g, src, args[0], &args[1..]),

@@ -45,6 +45,7 @@ pub mod persistent_level;
 pub mod persistent_player;
 pub mod player;
 mod player_io;
+mod player_tags;
 pub mod playerdata;
 mod portal;
 mod portal_exit;
@@ -53,6 +54,7 @@ mod region;
 mod regions;
 mod scoreboard;
 pub mod storage_io;
+mod team;
 mod tracker;
 pub mod view;
 mod vitals;
@@ -750,6 +752,7 @@ pub struct Game {
     end_gateway_passages: FxHashMap<PlayerId, end_gateway::Passage>,
     boss_bars: bossbar::BossBars,
     scoreboard: scoreboard::Scoreboard,
+    teams: team::Teams,
     weather: weather::State,
     difficulty: u8,
 }
@@ -844,6 +847,7 @@ impl Game {
             end_gateway_passages: FxHashMap::default(),
             boss_bars: bossbar::BossBars::default(),
             scoreboard: scoreboard::Scoreboard::default(),
+            teams: team::Teams::default(),
             weather: weather::State::default(),
         })
     }
@@ -2324,6 +2328,7 @@ impl Game {
             joined_tick: self.tick,
             last_activity: Instant::now(),
             visibility_moved: false,
+            tags: Default::default(),
             claim: claim_of(morecore_types::ChunkPos::from_block_coords(pos[0], pos[2]), 2),
             inbox: VecDeque::new(),
             removed: false,
@@ -2407,6 +2412,9 @@ impl Game {
         }
         for event in &self.scoreboard.snapshot() {
             player.conn.send(&scoreboard::Wire(event));
+        }
+        for event in &self.teams.snapshot() {
+            player.conn.send(&team::Wire(event));
         }
         let name = player.profile.name.clone();
         let player_id = player.id;

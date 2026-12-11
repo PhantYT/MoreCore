@@ -178,12 +178,23 @@ fn has_safe_portal_exit(chunk: &Chunk, pos: BlockPos) -> bool {
         && support.block().name != "magma_block"
 }
 
+/// Owned by one scheduled obligation; move with its region, never clone.
+#[cfg(test)]
+#[derive(Debug)]
+struct SimulationPin {
+    pos: ChunkPos,
+    incarnation: u64,
+    bit: u64,
+}
+
 struct ChunkHolder {
     stored: StoredChunk,
     placeholder: bool,
     nether_portals: FxHashSet<BlockPos>,
     frames: Option<Arc<ChunkFrames>>,
     viewers: u32,
+    #[cfg(test)]
+    simulation_pins: u64,
     unused_since: u64,
     incarnation: u64,
     revision: u64,
@@ -467,6 +478,8 @@ impl Chunks {
             nether_portals,
             frames: None,
             viewers: 0,
+            #[cfg(test)]
+            simulation_pins: 0,
             unused_since: tick,
             incarnation: next_stamp(),
             revision: 0,
@@ -602,6 +615,36 @@ impl Chunks {
         }
     }
 
+    /// Pin only an existing authoritative holder. Its ordinary loaded-section
+    /// ref remains attached until it is actually removed by normal unload.
+    #[cfg(test)]
+    fn pin_simulation(&mut self, pos: ChunkPos) -> Option<SimulationPin> {
+        let h = self.map.get_mut(&pos)?;
+        if h.placeholder {
+            return None;
+        }
+        let bit = 1u64.checked_shl(h.simulation_pins.trailing_ones())?;
+        h.simulation_pins |= bit;
+        Some(SimulationPin {
+            pos,
+            incarnation: h.incarnation,
+            bit,
+        })
+    }
+
+    /// Wrong ownership retains the token; the new owner can still release it.
+    #[cfg(test)]
+    fn release_simulation(&mut self, pin: SimulationPin) -> Result<(), SimulationPin> {
+        let Some(h) = self.map.get_mut(&pin.pos) else {
+            return Err(pin);
+        };
+        if h.incarnation != pin.incarnation || h.simulation_pins & pin.bit == 0 {
+            return Err(pin);
+        }
+        h.simulation_pins &= !pin.bit;
+        Ok(())
+    }
+
     pub fn block(&self, pos: BlockPos) -> Option<BlockState> {
         let h = self.map.get(&pos.chunk())?;
         Some(h.stored.chunk().block(pos.x & 15, pos.y, pos.z & 15))
@@ -732,6 +775,8 @@ impl Chunks {
                 || h.pending.is_some()
                 || h.viewers > 0
                 || tick.saturating_sub(h.unused_since) < UNLOAD_DELAY_TICKS;
+            #[cfg(test)]
+            let keep = keep || h.simulation_pins != 0;
             if !keep {
                 gone.push(*pos);
                 self.crops.forget(*pos);
@@ -808,6 +853,33 @@ impl Chunks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_simulation_pin_stays_with_holder_across_split_and_merge() {
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        let pinned = BlockPos::new(-16, 5, -9).chunk();
+        let other = BlockPos::new(1, 5, 2).chunk();
+        let mut chunks = Chunks::default();
+        assert!(chunks.pin_simulation(pinned).is_none());
+        assert!(chunks.load(pinned, 0, &world));
+        assert!(chunks.load(other, 0, &world));
+        let mut pins: Vec<_> = (0..64).map(|_| chunks.pin_simulation(pinned).unwrap()).collect();
+        assert!(chunks.pin_simulation(pinned).is_none());
+        assert_eq!(chunks.viewer_count(pinned), 0);
+        let mut moved = chunks.split_off(|pos| pos == pinned);
+        let pin = chunks.release_simulation(pins.pop().unwrap()).unwrap_err();
+        assert_eq!(chunks.unload_unused(UNLOAD_DELAY_TICKS), vec![other]);
+        assert!(moved.unload_unused(UNLOAD_DELAY_TICKS).is_empty());
+        moved.release_simulation(pin).unwrap();
+        pins.push(moved.pin_simulation(pinned).unwrap());
+        chunks.absorb(moved);
+        for pin in pins.drain(..63) {
+            chunks.release_simulation(pin).unwrap();
+        }
+        assert!(chunks.unload_unused(UNLOAD_DELAY_TICKS + 1).is_empty());
+        chunks.release_simulation(pins.pop().unwrap()).unwrap();
+        assert_eq!(chunks.unload_unused(UNLOAD_DELAY_TICKS + 1), vec![pinned]);
+    }
 
     #[test]
     fn natural_crop_index_cursors_move_with_chunks_and_never_pin_unloads() {
