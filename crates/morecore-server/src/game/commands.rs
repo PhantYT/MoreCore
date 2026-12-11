@@ -108,6 +108,11 @@ const COMMANDS: &[Command] = &[
         usage: "/setworldspawn <x y z>",
     },
     Command {
+        names: &["execute"],
+        level: 2,
+        usage: "/execute <if|unless> block <x y z> <block id>",
+    },
+    Command {
         names: &["weather"],
         level: 2,
         usage: "/weather <clear|rain|thunder> [seconds|duration t/s/d]",
@@ -351,6 +356,15 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let block = t.server_argument(pos, "block", Parser::ResourceLocation, true);
                     t.literal(block, "replace", true);
                     t.literal(block, "keep", true);
+                }
+                "execute" => {
+                    let root = t.literal(0, name, false);
+                    for condition in ["if", "unless"] {
+                        let branch = t.literal(root, condition, false);
+                        let block = t.literal(branch, "block", false);
+                        let pos = t.argument(block, "pos", Parser::BlockPos, false);
+                        t.server_argument(pos, "id", Parser::ResourceLocation, true);
+                    }
                 }
                 "particle" => {
                     let root = t.literal(0, name, false);
@@ -861,6 +875,9 @@ fn options<'a>(
         ("difficulty", []) => DIFFICULTIES,
         ("gamerule", []) => DAY_RULES,
         ("gamerule", [name]) if DAY_RULES.contains(name) => &["false", "true"],
+        ("execute", []) => &["if", "unless"],
+        ("execute", ["if" | "unless"]) => &["block"],
+        ("execute", ["if" | "unless", "block", _, _, _]) => SAFE_COMMAND_BLOCKS,
         ("weather", []) => super::weather::NAMES,
         ("tag", []) => {
             return player_names()
@@ -2448,6 +2465,58 @@ fn fill_command(g: &mut Game, src: Source, args: &[&str]) {
     }
 }
 
+/// A terminal condition is observational, even when false. Do not use the eager block getter:
+/// an unavailable chunk is not an observation of air (or of any other block).
+fn execute_block(g: &mut Game, src: Source, args: &[&str]) {
+    use super::regions::SectionPos;
+    let [condition @ ("if" | "unless"), "block", x, y, z, name] = *args else {
+        error(
+            g,
+            src,
+            Text::literal("Expected if/unless block <x y z> <block id>."),
+        );
+        return;
+    };
+    let (dimension, origin) = command_source_position(g, src);
+    let Some(pos) = command_block_position([x, y, z], origin).filter(|&p| command_block_in_border(p)) else {
+        error(
+            g,
+            src,
+            Text::literal("Block test position is outside the world or invalid."),
+        );
+        return;
+    };
+    let Some(want) = morecore_data::BlockState::default_of(name.strip_prefix("minecraft:").unwrap_or(name))
+    else {
+        error(
+            g,
+            src,
+            Text::literal("Expected a known block id without a tag, properties or NBT."),
+        );
+        return;
+    };
+    let Some(actual) = g.worlds[dimension as usize].as_ref().and_then(|world| {
+        if !(world.info.min_y()..=world.info.max_y()).contains(&pos.y) {
+            return None;
+        }
+        let owner = world.regions.owner_of(SectionPos::of(pos.chunk()))?;
+        world.regions.get(owner)?.chunks.loaded_terrain_block(pos)
+    }) else {
+        error(
+            g,
+            src,
+            Text::literal("Block test requires loaded terrain within the build height."),
+        );
+        return;
+    };
+    let matched = actual.block_id() == want.block_id();
+    if matched == (condition == "if") {
+        reply(g, src, tr("commands.execute.conditional.pass", Vec::new()));
+    } else {
+        error(g, src, tr("commands.execute.conditional.fail", Vec::new()));
+    }
+}
+
 fn clone_positions(
     low: BlockPos,
     high: BlockPos,
@@ -3440,6 +3509,7 @@ pub(super) fn run_measured(
         "clear" => clear_command(g, src, &args),
         "give" => give_command(g, src, &args),
         "clone" => clone_command(g, src, &args),
+        "execute" => execute_block(g, src, &args),
         "fill" => fill_command(g, src, &args),
         "setblock" => setblock_command(g, src, &args),
         "tag" => tag_command(g, src, &args),

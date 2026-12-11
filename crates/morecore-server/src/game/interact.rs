@@ -242,6 +242,7 @@ enum ManualPlant {
     Beetroot,
     Potato,
     NetherWart,
+    Cocoa,
 }
 
 impl ManualPlant {
@@ -256,6 +257,8 @@ impl ManualPlant {
             Some(Self::Potato)
         } else if config.experimental_survival_nether_wart_planting && Self::NetherWart.matches(stack) {
             Some(Self::NetherWart)
+        } else if config.experimental_survival_cocoa_planting && Self::Cocoa.matches(stack) {
+            Some(Self::Cocoa)
         } else {
             None
         }
@@ -268,6 +271,7 @@ impl ManualPlant {
             Self::Beetroot => "beetroot_seeds",
             Self::Potato => "potato",
             Self::NetherWart => "nether_wart",
+            Self::Cocoa => "cocoa_beans",
         }
     }
 
@@ -294,7 +298,18 @@ impl ManualPlant {
     ) -> Option<BlockState> {
         let soil = soil?;
         let above = above?;
-        if face != Direction::Up || !soil.is_valid() || !above.is_valid() || !above.is_air() {
+        if !soil.is_valid() || !above.is_valid() || !above.is_air() {
+            return None;
+        }
+        if matches!(self, Self::Cocoa) {
+            if !face.is_horizontal() || !morecore_data::block_has_tag(soil.block_id(), "jungle_logs") {
+                return None;
+            }
+            return BlockState::default_of("cocoa")?
+                .with("age", "0")?
+                .with("facing", face.opposite().name());
+        }
+        if face != Direction::Up {
             return None;
         }
         let crop = BlockState::parse(match self {
@@ -303,6 +318,7 @@ impl ManualPlant {
             Self::Beetroot => "beetroots[age=0]",
             Self::Potato => "potatoes[age=0]",
             Self::NetherWart => "nether_wart[age=0]",
+            Self::Cocoa => return None,
         })?;
         (block::crop_soil::supports(crop, soil) == Some(true)).then_some(crop)
     }
@@ -2649,11 +2665,16 @@ impl Region {
     ) -> bool {
         let (soil, face) = hit;
         let p = &self.players[player];
-        let target = soil.relative(Direction::Up);
+        let cocoa = matches!(plant, ManualPlant::Cocoa);
+        let target = soil.relative(if cocoa { face } else { Direction::Up });
         let (min_y, max_y) = self.build_limits(ctx, p);
         if p.game_mode != GameMode::Survival
             || !p.vitals.is_alive()
             || !self.vetted_terrain_item_target(ctx, player, soil)
+            || (cocoa
+                && (!face.is_horizontal()
+                    || !self.may_use(target.chunk())
+                    || !p.view.sent.contains(&target.chunk())))
             || !(min_y..=max_y).contains(&target.y)
             || !self.may_build_at(ctx, player, target)
         {
@@ -3442,6 +3463,40 @@ mod tests {
     }
 
     #[test]
+    fn cocoa_planting_requires_a_clear_side_of_known_jungle_wood() {
+        let parse = |s| BlockState::parse(s).unwrap();
+        let air = Some(BlockState::AIR);
+        for name in [
+            "jungle_log",
+            "jungle_wood",
+            "stripped_jungle_log",
+            "stripped_jungle_wood",
+        ] {
+            let below = Some(parse(name));
+            for face in Direction::ALL {
+                let state = ManualPlant::Cocoa.state(below, air, face);
+                assert_eq!(state.is_some(), face.is_horizontal(), "{name} {face:?}");
+                if let Some(state) = state {
+                    assert_eq!(state.get("age"), Some("0"));
+                    assert_eq!(state.get("facing"), Some(face.opposite().name()));
+                }
+            }
+        }
+        let east = Direction::East;
+        for support in [None, Some(parse("oak_log")), Some(BlockState(u16::MAX))] {
+            assert!(ManualPlant::Cocoa.state(support, air, east).is_none());
+        }
+        let jungle = Some(parse("jungle_log"));
+        for target in [
+            None,
+            Some(parse("water")),
+            Some(parse("cocoa[age=0,facing=west]")),
+        ] {
+            assert!(ManualPlant::Cocoa.state(jungle, target, east).is_none());
+        }
+    }
+
+    #[test]
     fn crop_planting_consumes_only_a_current_trusted_selected_unit() {
         let named = |name| ItemStack::new(morecore_data::item_by_name(name).unwrap(), 2);
         for plant in [
@@ -3450,6 +3505,7 @@ mod tests {
             ManualPlant::Beetroot,
             ManualPlant::Potato,
             ManualPlant::NetherWart,
+            ManualPlant::Cocoa,
         ] {
             let seed = named(plant.item_name());
             let mut inventory = inventory::Inventory::default();
@@ -3462,7 +3518,8 @@ mod tests {
                 ManualPlant::Carrot => ManualPlant::Beetroot,
                 ManualPlant::Beetroot => ManualPlant::Potato,
                 ManualPlant::Potato => ManualPlant::NetherWart,
-                ManualPlant::NetherWart => ManualPlant::Wheat,
+                ManualPlant::NetherWart => ManualPlant::Cocoa,
+                ManualPlant::Cocoa => ManualPlant::Wheat,
             };
             assert!(inventory.insert_plain(named(other.item_name())).is_none());
             assert!(plant.consume_plan(&inventory, Hand::Main).is_none());

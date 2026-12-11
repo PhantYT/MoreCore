@@ -93,6 +93,7 @@ pub struct ServerConfig {
     pub experimental_survival_beetroot_planting: bool,
     pub experimental_survival_potato_planting: bool,
     pub experimental_survival_nether_wart_planting: bool,
+    pub experimental_survival_cocoa_planting: bool,
     pub experimental_block_use: bool,
     pub experimental_placement_sound: bool,
     pub experimental_chests: bool,
@@ -365,6 +366,8 @@ impl ServerConfig {
             experimental_survival_potato_planting: core.world.experimental_survival_potato_planting
                 && !core.world.persistent,
             experimental_survival_nether_wart_planting: core.world.experimental_survival_nether_wart_planting
+                && !core.world.persistent,
+            experimental_survival_cocoa_planting: core.world.experimental_survival_cocoa_planting
                 && !core.world.persistent,
             experimental_ground_items: core.world.experimental_ground_items,
             experimental_block_use: core.world.experimental_block_use && !core.world.persistent,

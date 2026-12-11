@@ -65,7 +65,7 @@ async function launch (label, wheatEnabled, carrotEnabled, carrotPlanting, beetE
     (potatoPlanting ? 'experimental-survival-potato-planting = true\n' : '') +
     (wartEnabled ? 'experimental-nether-wart-harvest = true\n' : '') +
     (wartPlanting ? 'experimental-survival-nether-wart-planting = true\n' : '') +
-    (cocoaEnabled ? 'experimental-cocoa-harvest = true\n' : ''))
+    (cocoaEnabled ? 'experimental-cocoa-harvest = true\nexperimental-survival-cocoa-planting = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -482,6 +482,35 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
         assert.ok(has(plot.pos, 'cocoa') && ageIs(plot.pos, plot.age), 'cocoa harvest was not opt-in')
         assert.ok(participants.every(state => at(state, plot.pos).length === 0))
       }
+    }
+    if (cocoaEnabled) {
+      const [first, second] = cocoaPlots
+      const slot = actor.bot.inventory.items().find(item => item.name === 'cocoa_beans')?.slot
+      assert.ok(slot >= 36 && slot < 44, 'trusted cocoa did not land in a selectable non-fixture slot')
+      assert.equal(inventory('cocoa_beans'), 4)
+      positionPacket(actor, [first.pos.x + 2.5, first.pos.y, first.pos.z + 0.5], true)
+      select(slot - 36)
+      await sendFence()
+      use(first.soilAt, 1, 1)
+      await sendFence()
+      assert.equal(inventory('cocoa_beans'), 4)
+      assert.ok(has(first.soilAt.offset(0, 1, 0), 'air'))
+      use(first.soilAt, 0.5, 5)
+      await wait(() => has(first.pos, 'cocoa') && ageIs(first.pos, 0)
+        && participants.every(state => state.bot.blockAt(first.pos)?.getProperties()?.facing === 'west')
+        && inventory('cocoa_beans') === 3, 'exact trusted planting did not replicate')
+      use(first.soilAt, 0.5, 5)
+      await sendFence()
+      assert.equal(inventory('cocoa_beans'), 3, 'occupied side consumed a second bean')
+      await prepareUntrusted('cocoa_beans')
+      positionPacket(actor, [second.pos.x + 2.5, second.pos.y, second.pos.z + 0.5], true)
+      select(8)
+      await sendFence()
+      use(second.soilAt, 0.5, 5)
+      await sendFence()
+      assert.ok(has(second.pos, 'air'), 'client-provided seed bypassed trusted planting')
+      assert.equal(inventory('cocoa_beans'), 4, 'rejected planting removed client-visible seed')
+      console.log(`PASS ${actor.version}: strict cocoa planting consumes one trusted bean, correct orientation, rejects vertical, occupied and untrusted placements.`)
     }
     console.log(`PASS ${actor.version}: cocoa harvest ${cocoaEnabled ? 'one immature / three mature beans in one stack, exact pickup and no replay' : 'disabled without terrain or drops'}.`)
     return

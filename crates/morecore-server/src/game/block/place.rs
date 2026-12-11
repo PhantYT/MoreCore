@@ -653,6 +653,18 @@ fn supported(world: &mut impl BlockGetter, block: u16, target: BlockPos) -> bool
         let above = world.block(target.relative(Up));
         return sturdy(above) || same_plant(above);
     }
+    if name.ends_with("_pressure_plate") {
+        let below = world.block(target.relative(Down));
+        if below.is_valid()
+            && (is_slab(below)
+                || below.block().name.ends_with("_stairs")
+                || matches!(below.block().name, "chain" | "iron_chain"))
+        {
+            // In these families, the centered upper support also covers every
+            // case where vanilla's alternative rigid upper-face test succeeds.
+            return lantern_support(below, Up);
+        }
+    }
     let needs_floor =
         (!info.has_collision() && !FREE_STANDING.contains(&name)) || needs_floor_despite_collision(name);
     if !needs_floor {
@@ -1030,6 +1042,48 @@ mod soil_tests {
                         assert_eq!(result.parts[0].1.get("hanging"), Some(hanging));
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn pressure_plate_known_partial_support_uses_the_upper_face() {
+        let support = BlockPos::new(8, 4, 8);
+        let mut world = rustc_hash::FxHashMap::default();
+        let ctx = PlaceContext {
+            clicked: support,
+            face: Up,
+            cursor: [0.5, 1.0, 0.5],
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking: false,
+            min_y: 0,
+            max_y: 255,
+        };
+        for name in [
+            "stone_pressure_plate",
+            "oak_pressure_plate",
+            "light_weighted_pressure_plate",
+            "heavy_weighted_pressure_plate",
+        ] {
+            let item = super::super::item_block(item_by_name(name).unwrap()).unwrap();
+            for (base, accepted) in [
+                ("stone", true),
+                ("oak_slab[type=top]", true),
+                ("oak_slab[type=bottom]", false),
+                ("oak_slab[type=double]", true),
+                ("oak_stairs[half=top]", true),
+                ("oak_stairs[half=bottom,shape=inner_left]", false),
+                ("iron_chain[axis=y]", true),
+                ("iron_chain[axis=x]", false),
+                ("iron_chain[axis=z]", false),
+            ] {
+                world.insert(support, BlockState::parse(base).unwrap());
+                assert_eq!(
+                    place(&mut world, item, &ctx).is_some(),
+                    accepted,
+                    "{name} on {base}"
+                );
             }
         }
     }

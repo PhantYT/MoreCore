@@ -257,6 +257,10 @@ async function check (server, actor, viewer, enabled) {
   await sendFence()
   assert.ok(states.every(client => block(client, slab.offset(0, 1, 0))?.name === 'air'),
     'bottom slab accepted a standing torch')
+  ladder(slab, 1, 'stone_pressure_plate')
+  await sendFence()
+  assert.ok(states.every(client => block(client, slab.offset(0, 1, 0))?.name === 'air'),
+    'bottom slab accepted a pressure plate')
   // Clicking the slab top with the same slab merges it into a double.
   const secondSlab = new Item(actor.bot.registry.itemsByName.oak_slab.id, 1)
   actor.bot._client.write('set_creative_slot', { slot: 36, item: Item.toNotch(secondSlab) })
@@ -333,6 +337,20 @@ async function check (server, actor, viewer, enabled) {
   await wait(() => states.every(client => block(client, slabTop)?.name === 'soul_lantern'),
     'standing soul lantern rejected double slab')
   console.log(`PASS ${actor.version}: lanterns distinguish vertical chain, horizontal chain and slab support.`)
+
+  await dig(slabTop)
+  ladder(slab, 1, 'oak_pressure_plate')
+  await wait(() => states.every(client => block(client, slabTop)?.name === 'oak_pressure_plate'),
+    'double slab rejected pressure plate')
+  await dig(uprightChain.offset(0, 1, 0))
+  ladder(uprightChain, 1, 'stone_pressure_plate')
+  await wait(() => states.every(client => block(client, uprightChain.offset(0, 1, 0))?.name === 'stone_pressure_plate'),
+    'vertical chain rejected pressure plate')
+  ladder(slabSide, 1, 'light_weighted_pressure_plate')
+  await sendFence()
+  assert.ok(states.every(client => block(client, slabSide.offset(0, 1, 0))?.name === 'air'),
+    'horizontal chain accepted a weighted pressure plate')
+  console.log(`PASS ${actor.version}: pressure plate placement uses upper support on slabs and chains.`)
 
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {
