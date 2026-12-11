@@ -546,6 +546,74 @@ async function check (server, actor, viewer, enabled) {
     }
   }
   console.log(`PASS ${actor.version}: unsupported wall-side placement and operator support removal start exactly one flight each.`)
+  // Both cases move an actual player into the flight only after it has started.
+  const viewerHome = [x + 3, 4, 8.5]
+  const observedViewerAt = expected => {
+    const target = actor.bot.players[viewer.name]?.entity?.position
+    return target && [target.x, target.y, target.z].every((v, i) => Math.abs(v - expected[i]) < 0.0001)
+  }
+  for (const [pos, sustained] of [[first.offset(-1, 0, 1), false], [first.offset(0, 0, 1), true]]) {
+    for (let dy = 0; dy < 5; dy++) await place('stone', pos.offset(0, dy - 1, 0), pos.offset(0, dy, 0))
+    const source = pos.offset(0, 5, 0)
+    await place('gravel', source.offset(0, -1, 0), source)
+    for (let dy = 4; dy >= 0; dy--) dig(pos.offset(0, dy, 0))
+    await wait(() => participants.every(state => observed(state, 'flight', pos).length === 1), 'no flight before blocker enters')
+    const [active] = observed(actor, 'flight', pos)
+    const id = active.packet.entityId
+    const blocker = [pos.x + 0.5, pos.y, pos.z + 0.5]
+    positionPacket(viewer, blocker, true)
+    await fence(viewer)
+    await wait(() => observedViewerAt(blocker), 'actor never saw the blocker at its reserved test grid')
+    // Standing bounds occupy y4 and y5; predict the last safe step.
+    let feet = source.y
+    let vy = 0
+    let safeSteps = 0
+    while (feet + vy - 0.04 >= pos.y + 2 && safeSteps < 40) {
+      feet += vy - 0.04
+      vy = (vy - 0.04) * 0.98
+      safeSteps++
+    }
+    assert.ok(safeSteps > 1 && safeSteps < 40)
+    await wait(() => participants.every(state => fallingMotion(state, id).length >= safeSteps - 1),
+      'flight did not reach the player-clearance boundary')
+    await sleep(250)
+    for (const state of participants) {
+      assert.equal(fallingMotion(state, id).length, safeSteps - 1, 'flight continued into a live player')
+    }
+    assert.ok(has(pos, 'air') && has(pos.offset(0, 1, 0), 'air'),
+      'falling block intersected the player’s feet or head')
+    if (sustained) {
+      await wait(() => participants.every(state => observed(state, 'item', pos).length === 1),
+        'sustained player obstruction did not recover', 9000)
+      for (const state of participants) {
+        const [item] = observed(state, 'item', pos)
+        assert.equal(item.packet.entityId, id)
+        assert.equal(item.packet.objectUUID, active.packet.objectUUID)
+        assert.equal(item.packet.y, source.y + 0.125)
+        await wait(() => logs.get(state).some(e => e.event === 'metadata' && e.packet.entityId === id &&
+          e.packet.metadata?.some(m => m.key === (state.legacy ? 7 : 8) &&
+            m.value?.itemCount === 1 && state.bot.registry.items[m.value.itemId]?.name === 'gravel')),
+        'blocked player case did not recover exactly one gravel')
+      }
+      assert.ok(has(pos, 'air') && has(pos.offset(0, 1, 0), 'air'))
+    } else {
+      positionPacket(viewer, viewerHome, true)
+      await fence(viewer)
+      await wait(() => observedViewerAt(viewerHome), 'actor never saw the blocker leave its grid')
+      await wait(() => has(pos, 'gravel'), 'flight did not resume once the player left the column')
+      assert.ok(participants.every(state => observed(state, 'item', pos).length === 0))
+    }
+    for (const state of participants) {
+      assert.equal(observed(state, 'flight', pos).length, 1)
+      assert.equal(logs.get(state).filter(e => e.event === 'remove' && e.packet.entityId === id).length, 1)
+      checkMotion(state, observed(state, 'flight', pos)[0].packet, source.y, safeSteps - 1)
+    }
+    assert.ok(has(source, 'air'))
+    positionPacket(viewer, viewerHome, true)
+    await fence(viewer)
+  }
+  console.log(`PASS ${actor.version}: live player clearance pauses flight, resumes on departure, and recovers when obstruction persists.`)
+
 
 
 

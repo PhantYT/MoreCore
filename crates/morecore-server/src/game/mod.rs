@@ -56,6 +56,7 @@ pub mod storage_io;
 mod tracker;
 pub mod view;
 mod vitals;
+mod weather;
 mod wire_signal;
 pub mod world;
 pub mod world_disk;
@@ -749,6 +750,7 @@ pub struct Game {
     end_gateway_passages: FxHashMap<PlayerId, end_gateway::Passage>,
     boss_bars: bossbar::BossBars,
     scoreboard: scoreboard::Scoreboard,
+    weather: weather::State,
 }
 
 impl Game {
@@ -840,6 +842,7 @@ impl Game {
             end_gateway_passages: FxHashMap::default(),
             boss_bars: bossbar::BossBars::default(),
             scoreboard: scoreboard::Scoreboard::default(),
+            weather: weather::State::default(),
         })
     }
 
@@ -1392,6 +1395,9 @@ impl Game {
 
     fn tick_once(&mut self, mut timing: Option<&mut TickTiming>) {
         self.tick += 1;
+        if self.config.experimental_weather && self.weather.expire(self.tick) {
+            self.send_overworld_weather();
+        }
         self.portal_build_available = true;
         if self.live_chest.reservation.is_some() {
             self.advance_live_chest();
@@ -2391,6 +2397,12 @@ impl Game {
             entries: all,
         });
 
+        if self.config.experimental_weather
+            && initial == Dimension::Overworld
+            && self.weather.current() != weather::Kind::Clear
+        {
+            self.weather.current().send(&mut player);
+        }
         for event in &self.scoreboard.snapshot() {
             player.conn.send(&scoreboard::Wire(event));
         }
@@ -2480,6 +2492,25 @@ impl Game {
     pub fn kick(&mut self, id: PlayerId, reason: Text) {
         let plain = reason.to_plain();
         self.remove_player(id, &format!("kicked: {plain}"), Some(reason));
+    }
+
+    fn send_overworld_weather(&mut self) {
+        let Some(world) = &mut self.worlds[Dimension::Overworld as usize] else {
+            return;
+        };
+        for packet in self.weather.current().events() {
+            let mut frames = Frames::new(&packet, self.encoder);
+            for player in world
+                .regions
+                .iter_mut()
+                .flat_map(|(_, region)| region.players.iter_mut())
+                .filter(|player| !player.removed)
+            {
+                if let Some(frame) = frames.get(player.version) {
+                    player.conn.send_frame(frame);
+                }
+            }
+        }
     }
 
     /// Sends a packet to every player, encoding it once per version.
@@ -2734,6 +2765,13 @@ impl Game {
         p.eating.cancel();
         p.regen.reset();
         join::send_dimension_change(&target.info, &mut p);
+        if self.config.experimental_weather && self.weather.current() != weather::Kind::Clear {
+            if dimension == Dimension::Overworld {
+                self.weather.current().send(&mut p);
+            } else if source == Dimension::Overworld {
+                weather::Kind::Clear.send(&mut p);
+            }
+        }
         if self.config.experimental_vitals {
             p.send_vitals();
         }

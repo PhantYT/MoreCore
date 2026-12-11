@@ -5,18 +5,24 @@ use std::collections::BTreeMap;
 use morecore_protocol::error::EncodeError;
 use morecore_protocol::packets::Clientbound;
 use morecore_protocol::packets::scoreboard::{
-    ObjectiveAction, ScoreDisplay, ScoreObjective, ScoreRender, ScoreSlot,
+    ObjectiveAction, ResetScore, ScoreDisplay, ScoreObjective, ScoreRender, ScoreSlot, SetScore,
 };
 use morecore_text::Text;
 use morecore_types::ProtocolVersion;
 
 const MAX_OBJECTIVES: usize = 32;
 const MAX_NAME_UNITS: usize = 16;
+const MAX_HOLDERS: usize = 64;
 const SLOTS: [ScoreSlot; 3] = [ScoreSlot::List, ScoreSlot::Sidebar, ScoreSlot::BelowName];
+
+struct Objective {
+    title: Text,
+    scores: BTreeMap<String, i32>,
+}
 
 #[derive(Default)]
 pub(super) struct Scoreboard {
-    objectives: BTreeMap<String, Text>,
+    objectives: BTreeMap<String, Objective>,
     slots: [Option<String>; 3],
 }
 
@@ -26,6 +32,9 @@ pub(super) enum Error {
     Exists,
     TooManyObjectives,
     NotFound,
+    InvalidHolder,
+    TooManyHolders,
+    MissingScore,
 }
 
 #[derive(Debug, PartialEq)]
@@ -41,6 +50,15 @@ pub(super) enum Event {
     Untrack {
         name: String,
     },
+    Set {
+        objective: String,
+        holder: String,
+        value: i32,
+    },
+    Reset {
+        objective: String,
+        holder: String,
+    },
 }
 
 pub(super) struct Wire<'a>(pub(super) &'a Event);
@@ -50,6 +68,17 @@ impl Clientbound for Wire<'_> {
 
     fn id(&self, version: ProtocolVersion) -> Option<i32> {
         match self.0 {
+            Event::Set {
+                objective,
+                holder,
+                value,
+            } => SetScore {
+                objective,
+                holder,
+                value: *value,
+            }
+            .id(version),
+            Event::Reset { objective, holder } => ResetScore { objective, holder }.id(version),
             Event::Track { name, title } => ScoreObjective {
                 name,
                 action: ObjectiveAction::Add {
@@ -73,6 +102,17 @@ impl Clientbound for Wire<'_> {
 
     fn encode_body(&self, out: &mut Vec<u8>, version: ProtocolVersion) -> Result<(), EncodeError> {
         match self.0 {
+            Event::Set {
+                objective,
+                holder,
+                value,
+            } => SetScore {
+                objective,
+                holder,
+                value: *value,
+            }
+            .encode_body(out, version),
+            Event::Reset { objective, holder } => ResetScore { objective, holder }.encode_body(out, version),
             Event::Track { name, title } => ScoreObjective {
                 name,
                 action: ObjectiveAction::Add {
@@ -109,7 +149,13 @@ impl Scoreboard {
         if self.objectives.len() >= MAX_OBJECTIVES {
             return Err(Error::TooManyObjectives);
         }
-        self.objectives.insert(name.to_owned(), title);
+        self.objectives.insert(
+            name.to_owned(),
+            Objective {
+                title,
+                scores: BTreeMap::new(),
+            },
+        );
         Ok(())
     }
 
@@ -123,12 +169,13 @@ impl Scoreboard {
             return Ok(Vec::new());
         }
         let mut events = Vec::new();
+        let starts_tracking = objective.filter(|name| !self.is_displayed(name));
         if let Some(name) = objective {
             let title = self.objectives.get(name).ok_or(Error::NotFound)?;
             if !self.is_displayed(name) {
                 events.push(Event::Track {
                     name: name.to_owned(),
-                    title: Box::new(title.clone()),
+                    title: Box::new(title.title.clone()),
                 });
             }
         }
@@ -137,10 +184,95 @@ impl Scoreboard {
             slot,
             objective: objective.map(str::to_owned),
         });
+        if let Some(name) = starts_tracking {
+            self.append_scores(name, &mut events);
+        }
         if let Some(name) = old.filter(|name| !self.is_displayed(name)) {
             events.push(Event::Untrack { name });
         }
         Ok(events)
+    }
+
+    fn checked_holder(holder: &str) -> Result<(), Error> {
+        if holder.is_empty()
+            || holder.encode_utf16().count() > 40
+            || holder == "*"
+            || holder.starts_with('@')
+            || holder.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(Error::InvalidHolder);
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_score(
+        &mut self,
+        objective: &str,
+        holder: &str,
+        value: i32,
+    ) -> Result<Vec<Event>, Error> {
+        Self::checked_holder(holder)?;
+        let visible = self.is_displayed(objective);
+        let scores = &mut self.objectives.get_mut(objective).ok_or(Error::NotFound)?.scores;
+        if let Some(previous) = scores.get_mut(holder) {
+            if *previous == value {
+                return Ok(Vec::new());
+            }
+            *previous = value;
+        } else {
+            if scores.len() >= MAX_HOLDERS {
+                return Err(Error::TooManyHolders);
+            }
+            scores.insert(holder.to_owned(), value);
+        }
+        Ok(visible
+            .then(|| Event::Set {
+                objective: objective.to_owned(),
+                holder: holder.to_owned(),
+                value,
+            })
+            .into_iter()
+            .collect())
+    }
+
+    pub(super) fn get_score(&self, objective: &str, holder: &str) -> Result<i32, Error> {
+        Self::checked_holder(holder)?;
+        self.objectives
+            .get(objective)
+            .ok_or(Error::NotFound)?
+            .scores
+            .get(holder)
+            .copied()
+            .ok_or(Error::MissingScore)
+    }
+
+    pub(super) fn reset_score(&mut self, objective: &str, holder: &str) -> Result<Vec<Event>, Error> {
+        Self::checked_holder(holder)?;
+        let visible = self.is_displayed(objective);
+        let _ = self
+            .objectives
+            .get_mut(objective)
+            .ok_or(Error::NotFound)?
+            .scores
+            .remove(holder)
+            .ok_or(Error::MissingScore)?;
+        Ok(visible
+            .then(|| Event::Reset {
+                objective: objective.to_owned(),
+                holder: holder.to_owned(),
+            })
+            .into_iter()
+            .collect())
+    }
+
+    fn append_scores(&self, objective: &str, events: &mut Vec<Event>) {
+        if let Some(state) = self.objectives.get(objective) {
+            events.extend(state.scores.iter().map(|(holder, value)| Event::Set {
+                objective: objective.to_owned(),
+                holder: holder.clone(),
+                value: *value,
+            }));
+        }
     }
 
     pub(super) fn remove(&mut self, name: &str) -> Result<Vec<Event>, Error> {
@@ -180,7 +312,7 @@ impl Scoreboard {
             if let Some(title) = self.objectives.get(name) {
                 events.push(Event::Track {
                     name: name.clone(),
-                    title: Box::new(title.clone()),
+                    title: Box::new(title.title.clone()),
                 });
                 tracked.push(name);
             }
@@ -192,6 +324,9 @@ impl Scoreboard {
                     objective: Some(name.clone()),
                 });
             }
+        }
+        for name in tracked {
+            self.append_scores(name, &mut events);
         }
         events
     }
@@ -288,5 +423,48 @@ mod tests {
             board.create("overflow", Text::literal("count")),
             Err(Error::TooManyObjectives)
         );
+    }
+    #[test]
+    fn scoreboard_scores_are_bounded_signed_and_only_visible_events_escape() {
+        let mut board = Scoreboard::default();
+        for name in ["a", "b"] {
+            board.create(name, Text::literal(name)).unwrap();
+        }
+        assert!(board.set_score("a", "z", i32::MIN).unwrap().is_empty());
+        assert!(board.set_score("a", "a", -7).unwrap().is_empty());
+        assert!(board.set_score("b", "z", i32::MAX).unwrap().is_empty());
+        let shown = board.display(ScoreSlot::Sidebar, Some("a")).unwrap();
+        assert_eq!(
+            shown[2..],
+            [
+                Event::Set {
+                    objective: "a".into(),
+                    holder: "a".into(),
+                    value: -7
+                },
+                Event::Set {
+                    objective: "a".into(),
+                    holder: "z".into(),
+                    value: i32::MIN
+                }
+            ]
+        );
+        assert_eq!(board.snapshot(), shown);
+        assert!(board.set_score("a", "z", i32::MIN).unwrap().is_empty());
+        assert_eq!(
+            board.reset_score("a", "z").unwrap(),
+            [Event::Reset {
+                objective: "a".into(),
+                holder: "z".into()
+            }]
+        );
+        assert_eq!(board.get_score("b", "z"), Ok(i32::MAX));
+        assert_eq!(board.get_score("a", "z"), Err(Error::MissingScore));
+        assert_eq!(board.set_score("a", "@a", 0), Err(Error::InvalidHolder));
+        for n in 1..MAX_HOLDERS {
+            board.set_score("a", &format!("h{n}"), 0).unwrap();
+        }
+        assert_eq!(board.set_score("a", "overflow", 0), Err(Error::TooManyHolders));
+        assert_eq!(board.set_score("a", "a", 9).unwrap().len(), 1);
     }
 }

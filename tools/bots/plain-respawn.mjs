@@ -1,4 +1,4 @@
-// Exercise opt-in opt-in same-world respawn with real protocol clients on private loopback fixtures.
+// Exercise opt-in same-world respawn with real protocol clients on private loopback fixtures.
 // Run: MC_PLAIN_RESPAWN_BINARY=/path/to/morecore node tools/bots/plain-respawn.mjs
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -18,6 +18,10 @@ const binary = process.env.MC_PLAIN_RESPAWN_BINARY
   ? resolve(process.env.MC_PLAIN_RESPAWN_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const commandKill = process.env.MC_PLAIN_RESPAWN_KILL === '1'
+const commandWeather = process.env.MC_PLAIN_RESPAWN_WEATHER === '1'
+const wet = (thunder) => [['start_raining', 0], ['rain_level_change', 1], ['thunder_level_change', thunder]]
+const clearSky = [['stop_raining', 0], ['rain_level_change', 0], ['thunder_level_change', 0]]
+const weatherReasons = new Set([...wet(1), ...clearSky].map(([reason]) => reason))
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainRespawn${index}`, level: 3 }))
@@ -53,7 +57,8 @@ async function launch (label, experimental) {
   }))))
   await writeFile(join(cwd, 'morecore.toml'),
     '[world]\nexperimental-vitals = true\nexperimental-ground-items = true\nexperimental-ground-drops = true\n' +
-    (experimental ? 'experimental-death = true\n' : ''))
+    (experimental ? 'experimental-death = true\n' : '') +
+    (experimental && commandWeather ? 'experimental-weather = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -100,7 +105,7 @@ function problem (server, state) {
 
 function enter (server, profile) {
   const { name, version } = profile
-  const state = { name, version, legacy: version === '1.16.5', positions: 0, health: [], deaths: [], respawns: [], chunks: 0, messages: [], drops: [], removals: [], slots: Array(46).fill(null), fence: 0, sequence: 0 }
+  const state = { name, version, legacy: version === '1.16.5', positions: 0, health: [], deaths: [], respawns: [], chunks: 0, messages: [], drops: [], removals: [], slots: Array(46).fill(null), atmospheric: [], fence: 0, sequence: 0 }
   const bot = state.bot = mineflayer.createBot({
     host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
     logErrors: false, hideErrors: true, physicsEnabled: false, respawn: false
@@ -129,7 +134,13 @@ function enter (server, profile) {
   bot._client.on(state.legacy ? 'combat_event' : 'death_combat_event', p => {
     if (!state.legacy || p.event === 2) state.deaths.push(p)
   })
-  bot._client.on('respawn', p => state.respawns.push(p))
+  bot._client.on('game_state_change', ({ reason, gameMode }) => {
+    if (weatherReasons.has(reason)) state.atmospheric.push([reason, gameMode])
+  })
+  bot._client.on('respawn', p => {
+    state.respawns.push(p)
+    state.atmospheric.push(['respawn'])
+  })
   bot._client.on('map_chunk', () => state.chunks++)
   bot._client.on('update_health', p => state.health.push([p.health, p.food, p.foodSaturation]))
   bot.on('messagestr', text => state.messages.push(text))
@@ -178,6 +189,16 @@ async function check (server, state, index, enabled) {
   const dropWhole = () => state.bot._client.write('block_dig', {
     status: 3, location: { x: 0, y: 0, z: 0 }, face: 0, sequence: ++state.sequence
   })
+
+  if (commandWeather && !enabled) {
+    state.bot.chat('/weather rain 1')
+    await wait(() => state.messages.some(p => p.includes('Experimental weather is disabled')), 'weather did not refuse default mode')
+    await sendFence()
+    assert.deepEqual(state.atmospheric, [])
+  } else if (commandWeather) {
+    await wait(() => state.atmospheric.length >= 3, 'wet-weather join snapshot missing')
+    assert.deepEqual(state.atmospheric, wet(1))
+  }
 
   if (!enabled) {
     await command('damage 20', [1, 20, 5])
@@ -248,6 +269,10 @@ async function check (server, state, index, enabled) {
   await wait(() => state.respawns.length === 1 && state.positions > stillDead.packets &&
     same(state.position, spawn), 'same-world respawn and spawn position not observed')
   await expect(stillDead.health, [20, 20, 5], 'respawn did not reset all vitals')
+  if (commandWeather) {
+    await wait(() => state.atmospheric.length >= 7, 'weather not restored after Respawn')
+    assert.deepEqual(state.atmospheric.slice(3), [['respawn'], ...wet(1)])
+  }
   assert.equal(state.bot.game.dimension, world, 'respawn changed dimension')
   assert.equal(state.bot.entity.id, entityId, 'respawn changed entity identity')
   // An unchanged nearby view can have no new chunk packets on some client
@@ -294,7 +319,22 @@ async function check (server, state, index, enabled) {
 try {
   for (const enabled of [false, true]) {
     const server = await launch(enabled ? 'opt-in' : 'default-off', enabled)
-    await Promise.all(profiles.map((profile, index) => check(server, enter(server, profile), index, enabled)))
+    if (enabled && commandWeather) {
+      // Establish wet state before any login; native joins must receive the snapshot.
+      server.proc.stdin.write('weather thunder 120\n')
+      await until(() => server.lines.some(p => p.includes('Weather updated.')), 'weather setup failed', () => problem(server))
+    }
+    const states = profiles.map(profile => enter(server, profile))
+    await Promise.all(states.map((state, index) => check(server, state, index, enabled)))
+    if (enabled && commandWeather) {
+      const expected = [...wet(1), ['respawn'], ...wet(1), ...wet(0), ...clearSky]
+      server.proc.stdin.write('weather rain 1\n')
+      await until(() => states.every(s => s.atmospheric.length >= expected.length),
+        'rain did not expire to clear', () => problem(server))
+      await sleep(350)
+      for (const state of states) assert.deepEqual(state.atmospheric, expected)
+      console.log('PASS 1.16.5/1.21.4/1.21.11: exact timed weather, native login/respawn snapshots, and one expiration to clear.')
+    }
     await stop(server, true)
   }
 } catch (error) {

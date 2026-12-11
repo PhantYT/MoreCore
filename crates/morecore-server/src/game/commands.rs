@@ -77,9 +77,14 @@ const COMMANDS: &[Command] = &[
         usage: "/say <message>",
     },
     Command {
+        names: &["weather"],
+        level: 2,
+        usage: "/weather <clear|rain|thunder> [seconds]",
+    },
+    Command {
         names: &["scoreboard"],
         level: 2,
-        usage: "/scoreboard objectives <add name dummy [JSON] | remove name | list | setdisplay slot [name]>",
+        usage: "/scoreboard <objectives ... | players set|get|reset holder objective [score]>",
     },
     Command {
         names: &["bossbar"],
@@ -328,8 +333,32 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let any = t.literal(target, "*", false);
                     t.argument(any, "sound", greedy, true);
                 }
+                "weather" => {
+                    let root = t.literal(0, name, false);
+                    for kind in super::weather::NAMES {
+                        let mode = t.literal(root, kind, true);
+                        t.argument(
+                            mode,
+                            "seconds",
+                            Parser::Integer {
+                                min: Some(1),
+                                max: Some(super::weather::MAX_SECONDS),
+                            },
+                            true,
+                        );
+                    }
+                }
                 "scoreboard" => {
                     let root = t.literal(0, name, false);
+                    let players = t.literal(root, "players", false);
+                    for action in ["set", "get", "reset"] {
+                        let action_node = t.literal(players, action, false);
+                        let holder = t.argument(action_node, "holder", word, false);
+                        let objective = t.argument(holder, "objective", word, action != "set");
+                        if action == "set" {
+                            t.argument(objective, "score", Parser::Integer { min: None, max: None }, true);
+                        }
+                    }
                     let objectives = t.literal(root, "objectives", false);
                     let add = t.literal(objectives, "add", false);
                     let objective = t.argument(add, "objective", word, false);
@@ -618,7 +647,9 @@ fn options<'a>(
         ("tp", [who]) if !who.starts_with(['~', '^']) && who.parse::<f64>().is_err() => {
             return player_names().into_iter().map(str::to_owned).collect();
         }
-        ("scoreboard", []) => &["objectives"],
+        ("weather", []) => super::weather::NAMES,
+        ("scoreboard", []) => &["objectives", "players"],
+        ("scoreboard", ["players"]) => &["set", "get", "reset"],
         ("scoreboard", ["objectives"]) => &["add", "remove", "list", "setdisplay"],
         ("scoreboard", ["objectives", "add", _]) => &["dummy"],
         ("scoreboard", ["objectives", "setdisplay"]) => SCORE_SLOTS,
@@ -870,6 +901,27 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
 
     let fail = |g: &mut Game, message: &'static str| error(g, src, Text::literal(message));
     let events = match args {
+        ["players", "set", holder, objective, raw] => {
+            let Ok(value) = raw.parse::<i32>() else {
+                fail(g, "Expected a signed 32-bit scoreboard score.");
+                return;
+            };
+            g.scoreboard.set_score(objective, holder, value)
+        }
+        ["players", "reset", holder, objective] => g.scoreboard.reset_score(objective, holder),
+        ["players", "get", holder, objective] => {
+            match g.scoreboard.get_score(objective, holder) {
+                Ok(value) => reply(g, src, Text::literal(format!("Scoreboard score: {value}"))),
+                Err(ScoreError::InvalidHolder) => {
+                    fail(g, "Expected one literal scoreboard holder, not a selector.")
+                }
+                Err(ScoreError::MissingScore) => fail(g, "No such scoreboard score."),
+                Err(ScoreError::NotFound) => fail(g, "No such scoreboard objective."),
+                Err(_) => unreachable!("read returns only validation or missing errors"),
+            }
+            return;
+        }
+
         ["objectives", "list"] => {
             let ids: Vec<_> = g.scoreboard.ids().collect();
             let message = if ids.is_empty() {
@@ -902,7 +954,7 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
                 Err(ScoreError::InvalidName) => fail(g, "Expected an objective name of 1–16 characters."),
                 Err(ScoreError::Exists) => fail(g, "That scoreboard objective already exists."),
                 Err(ScoreError::TooManyObjectives) => fail(g, "Scoreboard objective capacity reached."),
-                Err(ScoreError::NotFound) => unreachable!("creation does not look up an objective"),
+                Err(_) => unreachable!("creation does not look up scores"),
             }
             return;
         }
@@ -922,7 +974,7 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
         _ => {
             fail(
                 g,
-                "Usage: /scoreboard objectives <add name dummy [JSON] | remove name | list | setdisplay slot [name]>.",
+                "Usage: /scoreboard <objectives ... | players set|get|reset holder objective [score]>.",
             );
             return;
         }
@@ -935,7 +987,10 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             reply(g, src, Text::literal("Scoreboard updated."));
         }
         Err(ScoreError::NotFound) => fail(g, "No such scoreboard objective."),
-        Err(_) => unreachable!("display/removal return only existence errors"),
+        Err(ScoreError::InvalidHolder) => fail(g, "Expected one literal scoreboard holder, not a selector."),
+        Err(ScoreError::TooManyHolders) => fail(g, "Scoreboard holder capacity reached (64)."),
+        Err(ScoreError::MissingScore) => fail(g, "No such scoreboard score."),
+        Err(_) => unreachable!("update returns only existence or bounds errors"),
     }
 }
 
@@ -1456,6 +1511,46 @@ fn plain_command_item(name: &str) -> Option<u16> {
                 && morecore_data::remap::item_from(version, i32::from(client_id)) == Some(item)
         }))
     .then_some(item)
+}
+
+fn weather_command(g: &mut Game, src: Source, args: &[&str]) {
+    use super::weather::{Kind, MAX_SECONDS};
+    if !g.config.experimental_weather {
+        error(g, src, Text::literal("Experimental weather is disabled."));
+        return;
+    }
+    if g.worlds[Dimension::Overworld as usize].is_none()
+        || matches!(src, Source::Player(id) if g.dimension_of(id) != Dimension::Overworld)
+    {
+        error(
+            g,
+            src,
+            Text::literal("Weather is available only in the Overworld."),
+        );
+        return;
+    }
+    let parsed = match args {
+        [kind] => Kind::parse(kind).map(|kind| (kind, 300)),
+        [kind, seconds] => Kind::parse(kind).zip(
+            seconds
+                .parse::<u32>()
+                .ok()
+                .filter(|s| (1..=MAX_SECONDS as u32).contains(s)),
+        ),
+        _ => None,
+    };
+    let Some((kind, seconds)) = parsed else {
+        error(
+            g,
+            src,
+            Text::literal("Expected clear, rain, or thunder and 1–3600 seconds."),
+        );
+        return;
+    };
+    if g.weather.set(kind, g.tick, seconds) {
+        g.send_overworld_weather();
+    }
+    reply(g, src, Text::literal("Weather updated."));
 }
 
 fn kill_command(g: &mut Game, src: Source, args: &[&str]) {
@@ -2436,6 +2531,7 @@ pub(super) fn run_measured(
                 error(g, src, tr("argument.entity.notfound.player", Vec::new()));
             }
         }
+        "weather" => weather_command(g, src, &args),
         "kill" => kill_command(g, src, &args),
         "clear" => clear_command(g, src, &args),
         "give" => give_command(g, src, &args),

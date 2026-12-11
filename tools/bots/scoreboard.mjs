@@ -32,7 +32,7 @@ function open (name, version) {
   c.chatLog = []
   c.scoreEvents = []
   for (const event of ['chat', 'system_chat']) c.client.on(event, p => c.chatLog.push(JSON.stringify(p)))
-  for (const kind of ['scoreboard_objective', 'scoreboard_display_objective']) {
+  for (const kind of ['scoreboard_objective', 'scoreboard_display_objective', 'scoreboard_score', 'reset_score']) {
     c.client.on(kind, packet => c.scoreEvents.push({ kind, ...packet }))
   }
   clients.push(c)
@@ -110,6 +110,49 @@ try {
   await until(() => rejoin.joined && rejoin.chunks > 0, 'Cleared display rejoin did not complete')
   await expect(admin, '/scoreboard objectives remove hidden', 'Scoreboard updated')
   await expectCounts([[admin, 6], [first, 6], [rejoin, 0]])
+  await expect(first, '/scoreboard players set guest missing 1', 'command.unknown.command')
+  await expect(admin, '/scoreboard objectives add scores dummy', 'not displayed')
+  await expect(admin, '/scoreboard objectives add other dummy', 'not displayed')
+  await expect(admin, '/scoreboard players set Zed scores -2147483648', 'Scoreboard updated')
+  await expect(admin, '/scoreboard players set Amy scores 2147483647', 'Scoreboard updated')
+  await expect(admin, '/scoreboard players set Zed other 9', 'Scoreboard updated')
+  await expect(admin, '/scoreboard players set @a scores 0', 'not a selector')
+  await expect(admin, '/scoreboard players set Zed scores 2147483648', 'signed 32-bit')
+  await expectCounts([[admin, 6], [first, 6], [rejoin, 0]])
+  await expect(admin, '/scoreboard objectives setdisplay sidebar scores', 'Scoreboard updated')
+  await expectCounts([[admin, 10], [first, 10], [rejoin, 4]])
+  const signedShape = (c, a) => c.scoreEvents.slice(a).map(p=>[p.kind,p.name ?? p.itemName,p.value])
+  const snapshot = [
+    ['scoreboard_objective','scores',undefined],['scoreboard_display_objective','scores',undefined],
+    ['scoreboard_score','Amy',2147483647],['scoreboard_score','Zed',-2147483648]
+  ]
+  for (const [c, a] of [[admin,6],[first,6],[rejoin,0]]) assert.deepEqual(signedShape(c,a),snapshot)
+  rejoin.client.end('active score rejoin')
+  await until(() => lines.some(line => line.includes('active score rejoin')) || rejoin.ended, 'score session did not finish')
+  await sleep(250)
+  const scored = open('ScoreViewB', versions[2])
+  await until(() => scored.joined && scored.chunks > 0, 'score snapshot rejoin did not complete')
+  await expectCounts([[admin,10],[first,10],[scored,4]])
+  assert.deepEqual(signedShape(scored,0),snapshot)
+  await expect(admin, '/scoreboard players set Zed scores -2147483648', 'Scoreboard updated')
+  await expectCounts([[admin,10],[first,10],[scored,4]])
+  await expect(admin, '/scoreboard players reset Zed scores', 'Scoreboard updated')
+  await expectCounts([[admin,11],[first,11],[scored,5]])
+  const legacyReset=admin.scoreEvents.at(-1)
+  assert.deepEqual([legacyReset.kind,legacyReset.action,legacyReset.itemName,legacyReset.scoreName],
+    ['scoreboard_score',1,'Zed','scores'])
+  for (const c of [first,scored]) {
+    const p=c.scoreEvents.at(-1)
+    assert.deepEqual([p.kind,p.entity_name,p.objective_name],['reset_score','Zed','scores'])
+  }
+  await expect(admin, '/scoreboard players get Zed other', 'Scoreboard score: 9')
+  await expect(admin, '/scoreboard players get Zed scores', 'No such scoreboard score.')
+  for (let n=1;n<64;n++) server.stdin.write(`scoreboard players set h${n} other 1\n`)
+  server.stdin.write('scoreboard players set overflow other 2\n')
+  await until(() => lines.some(line=>line.includes('Scoreboard holder capacity reached (64).')), 'scoreboard cap did not reject overflow')
+  await expect(admin, '/scoreboard players get Zed other', 'Scoreboard score: 9')
+  await expectCounts([[admin,11],[first,11],[scored,5]])
+  console.log('PASS 1.16.5/1.21.4/1.21.11: signed scoreboard values, exact objective reset, sorted active rejoin, and hidden capacity guard.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: operator-only dummy objectives, no default or hidden traffic, active-only deduplicated join snapshot and ordered show/clear/remove.')
 } finally {
   for (const c of clients) if (!c.ended) c.client.end('scoreboard test finished')
