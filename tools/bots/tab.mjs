@@ -465,6 +465,18 @@ try {
     await complete(admin, '/worldborder w', 13, 1, ['warning'])
     await complete(admin, '/worldborder warning ', 21, 0, ['distance', 'time'])
     await expectCommand(guest, '/worldborder warning time 3', /command.unknown.command/)
+    await expectCommand(guest, '/worldborder warning', /command.unknown.command/)
+    const currentDistance = volatile && i > 0 ? 19 + i : 5
+    const currentTime = volatile && i > 0 ? 29 + i : 15
+    const beforeQuery = clients.map(c => c.borderUpdates.length)
+    await expectCommand(admin, '/worldborder warning',
+      new RegExp(`Border warnings: distance ${currentDistance} blocks, time ${currentTime} seconds`))
+    await expectCommand(admin, '/worldborder warning distance',
+      new RegExp(`Border warning distance: ${currentDistance} blocks`))
+    await expectCommand(admin, '/minecraft:worldborder warning time',
+      new RegExp(`Border warning time: ${currentTime} seconds`))
+    await expectCommand(admin, '/worldborder warning height', /Expected warning distance or time/)
+    assert.deepEqual(clients.map(c => c.borderUpdates.length), beforeQuery, 'Read-only inquiry emitted a border packet')
     const handles = clients.map(c => c.borderUpdates.length)
     if (volatile) {
       await expectCommand(admin, '/worldborder warning distance -1', /Expected warning distance/)
@@ -481,6 +493,8 @@ try {
         assert.equal(c.diameter, 59_999_968, 'Warning update changed border geometry')
       }
       await expectCommand(admin, `/worldborder warning time ${seconds}`, /Border warning unchanged/)
+      await expectCommand(admin, '/worldborder warning',
+        new RegExp(`Border warnings: distance ${blocks} blocks, time ${seconds} seconds`))
       assert.deepEqual(clients.map(c => c.borderUpdates.length), handles.map(n => n + 2))
     } else {
       await expectCommand(admin, '/worldborder warning time 4', /only in volatile worlds/)

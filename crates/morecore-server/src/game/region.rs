@@ -17,7 +17,7 @@ use morecore_protocol::packets::play::{
     PlayerCommandAction, RemoveEntities, SetCenterChunk, SyncPlayerPosition, input,
 };
 use morecore_text::Text;
-use morecore_types::{BlockPos, ChunkPos, Dimension, Direction, GameMode};
+use morecore_types::{BlockPos, ChunkPos, Dimension, GameMode};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::button_queue::{ButtonQueue, ButtonRelease, ReleaseKind};
@@ -812,10 +812,10 @@ impl Region {
             if ctx.world.dimension == Dimension::Overworld {
                 self.chunks.index_crop_edit(pos, state);
             }
-            if super::block::nether_wart_harvest::is_wart(old)
-                || super::block::nether_wart_harvest::is_wart(state)
+            if super::block::crop_grow::can_grow_without_daylight(old)
+                || super::block::crop_grow::can_grow_without_daylight(state)
             {
-                self.chunks.index_wart_edit(pos, state);
+                self.chunks.index_lightless_crop_edit(pos, state);
             }
         }
         if ctx.config.experimental_farmland_moisture && old != state {
@@ -955,12 +955,12 @@ impl Region {
 
         const CROP_PROBES_PER_TICK: usize = 4;
         // Preserve the conservative trusted-light fallback for farmland
-        // crops. Wart does not need daylight, sky, or a specific dimension.
+        // crops. Wart and cocoa do not need daylight, sky, or a specific dimension.
         let has_crops = self.chunks.has_crop_candidates()
             && ctx.world.dimension == Dimension::Overworld
             && (0..12_000).contains(&ctx.world.day_time.rem_euclid(24_000));
-        let has_wart = self.chunks.has_wart_candidates();
-        if self.players.is_empty() || (!has_crops && !has_wart) {
+        let has_lightless = self.chunks.has_lightless_crop_candidates();
+        if self.players.is_empty() || (!has_crops && !has_lightless) {
             return;
         }
         let denominator = ctx.config.natural_crop_growth_chance_denominator;
@@ -969,23 +969,23 @@ impl Region {
         // Share the fixed total budget fairly: two probes each when both
         // lists are active, four when only one is. Each keeps its own cursor.
         let observed: [(bool, Option<BlockPos>); CROP_PROBES_PER_TICK] = std::array::from_fn(|i| {
-            let wart = has_wart && (!has_crops || i % 2 == 1);
-            let pos = if wart {
-                self.chunks.next_wart_candidate()
+            let lightless = has_lightless && (!has_crops || i % 2 == 1);
+            let pos = if lightless {
+                self.chunks.next_lightless_crop_candidate()
             } else {
                 self.chunks.next_crop_candidate()
             };
-            (wart, pos)
+            (lightless, pos)
         });
         let range = u32::from(ctx.config.simulation_distance);
         let mut changes = Vec::new();
-        for (i, (wart, pos)) in observed.iter().copied().enumerate() {
+        for (i, (lightless, pos)) in observed.iter().copied().enumerate() {
             let Some(pos) = pos.filter(|p| !observed[..i].iter().any(|(_, other)| *other == Some(*p))) else {
                 continue;
             };
             let chunk = pos.chunk();
             if !self.may_use(chunk)
-                || (!wart && !self.chunks.crop_has_open_sky(pos))
+                || (!lightless && !self.chunks.crop_has_open_sky(pos))
                 || !self.has_active_terrain_viewer(chunk, range, viewer_start)
             {
                 continue;
@@ -993,7 +993,10 @@ impl Region {
             let Some(state) = self.chunks.loaded_terrain_block(pos) else {
                 continue;
             };
-            let Some(soil) = self.chunks.loaded_terrain_block(pos.relative(Direction::Down)) else {
+            let Some(support) = super::block::crop_grow::natural_support(state, pos)
+                .filter(|p| self.may_use(p.chunk()))
+                .and_then(|p| self.chunks.loaded_terrain_block(p))
+            else {
                 continue;
             };
             let Some(bound) = super::block::crop_grow::natural_roll_bound(state, denominator) else {
@@ -1001,8 +1004,8 @@ impl Region {
             };
             if let Some(new) = super::block::crop_grow::grow_naturally(
                 state,
-                soil,
-                (!wart).then_some(15),
+                support,
+                (!lightless).then_some(15),
                 rng.gen_range(0..bound),
                 denominator,
             ) {

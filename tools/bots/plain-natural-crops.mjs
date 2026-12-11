@@ -173,6 +173,9 @@ async function check (server, actor, viewer, enabled, dimension, night) {
     { soilAt: corner.offset(0, 0, -3), soil: 'soul_sand', item: 'nether_wart', crop: 'nether_wart', kind: 'covered' },
     { soilAt: corner.offset(1, 0, -3), soil: 'soul_soil', item: 'nether_wart', crop: 'nether_wart', kind: 'wrong' }
   ].map(plot => ({ ...plot, pos: plot.soilAt.offset(0, 1, 0) }))
+  const cocoaLog = corner.offset(1, 0, 2)
+  const cocoa = cocoaLog.offset(1, 0, 0)
+  plots.push({ soilAt: cocoaLog, soil: 'jungle_log', item: 'cocoa_beans', crop: 'cocoa', pos: cocoa, direction: 5 })
   const Item = prismarineItem(actor.bot.registry)
   const clients = [actor, viewer]
   const has = (pos, name) => clients.every(state => state.bot.blockAt(pos)?.name === name)
@@ -223,10 +226,10 @@ async function check (server, actor, viewer, enabled, dimension, night) {
   })
   // Plant in known light and leave the crop-soil experiment off so that the
   // purposely invalid historical stone placement is a real test specimen.
-  for (const { soilAt, soil, item, crop, pos } of plots) {
+  for (const { soilAt, soil, item, crop, pos, direction = 1 } of plots) {
     await place(soil, soilAt.offset(0, -1, 0), soilAt)
     provision(item, 1)
-    use(soilAt)
+    use(soilAt, direction)
     await wait(() => has(pos, crop), `failed to plant ${crop} on ${soil}`)
   }
   await sendFence()
@@ -239,6 +242,9 @@ async function check (server, actor, viewer, enabled, dimension, night) {
   }
 
   await wait(() => ageIs(wart.pos, 3), 'covered wart did not reach age three on soul sand', 20_000)
+  await wait(() => ageIs(cocoa, 2), 'cocoa did not mature on jungle log', 20_000)
+  for (const history of edges) assert.deepEqual(history[9], [[0, 1], [1, 2]], 'cocoa skipped a stage')
+  console.log(`PASS ${actor.version}: natural cocoa grew on its side support in ${dimension} (night=${night}).`)
   const wartStages = [[0, 1], [1, 2], [2, 3]]
   assert.ok(has(wartHead, 'stone') && has(wart.soilAt, 'soul_sand'))
   assert.ok(ageIs(wrongWart.pos, 0))

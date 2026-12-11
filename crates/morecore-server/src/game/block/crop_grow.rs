@@ -2,6 +2,7 @@
 //! inventory, schedule or world access: callers sample and commit.
 
 use morecore_data::BlockState;
+use morecore_types::{BlockPos, Direction};
 
 const MAX_AGE: usize = 7;
 const AGES: [&str; MAX_AGE + 1] = ["0", "1", "2", "3", "4", "5", "6", "7"];
@@ -47,6 +48,7 @@ enum NaturalCrop {
     Farmland,
     Beetroot,
     NetherWart,
+    Cocoa,
 }
 
 /// The next age and the crop-specific growth rule.
@@ -58,24 +60,41 @@ fn natural_next(state: BlockState) -> Option<(usize, NaturalCrop)> {
         "wheat" | "carrots" | "potatoes" => NaturalCrop::Farmland,
         "beetroots" => NaturalCrop::Beetroot,
         "nether_wart" => NaturalCrop::NetherWart,
+        "cocoa" => NaturalCrop::Cocoa,
         _ => return None,
     };
     let current = state.get("age")?;
     let age = AGES.iter().position(|&age| age == current)?;
-    let max_age = if kind == NaturalCrop::Farmland { MAX_AGE } else { 3 };
+    let max_age = match kind {
+        NaturalCrop::Farmland => MAX_AGE,
+        NaturalCrop::Cocoa => 2,
+        _ => 3,
+    };
     (age < max_age).then_some((age + 1, kind))
 }
 
 pub(in crate::game) fn can_grow_naturally(state: BlockState) -> bool {
-    natural_next(state).is_some_and(|(_, kind)| kind != NaturalCrop::NetherWart)
+    natural_next(state).is_some_and(|(_, kind)| matches!(kind, NaturalCrop::Farmland | NaturalCrop::Beetroot))
 }
 
-pub(in crate::game) fn can_grow_wart_naturally(state: BlockState) -> bool {
-    natural_next(state).is_some_and(|(_, kind)| kind == NaturalCrop::NetherWart)
+pub(in crate::game) fn can_grow_without_daylight(state: BlockState) -> bool {
+    natural_next(state).is_some_and(|(_, kind)| matches!(kind, NaturalCrop::NetherWart | NaturalCrop::Cocoa))
+}
+
+/// Do not load unknown neighbors while checking a natural-growth candidate.
+pub(in crate::game) fn natural_support(state: BlockState, pos: BlockPos) -> Option<BlockPos> {
+    let direction = match natural_next(state)?.1 {
+        NaturalCrop::Cocoa => Direction::ALL
+            .into_iter()
+            .find(|facing| facing.is_horizontal() && state.get("facing") == Some(facing.name()))?,
+        _ => Direction::Down,
+    };
+    Some(pos.relative(direction))
 }
 
 /// Beetroot skips a third of vanilla random ticks before the shared crop
-/// roll. Wart grows on one in ten vanilla ticks without the crop light gate.
+/// roll. Wart and cocoa grow on one in ten and one in five vanilla ticks,
+/// respectively, without the crop light gate.
 /// Fold each independent gate into the existing sampled probe chance D.
 fn natural_draw_rule(kind: NaturalCrop, base_denominator: u32) -> Option<(u32, u32)> {
     if base_denominator == 0 {
@@ -85,6 +104,7 @@ fn natural_draw_rule(kind: NaturalCrop, base_denominator: u32) -> Option<(u32, u
         NaturalCrop::Farmland => Some((base_denominator, 1)),
         NaturalCrop::Beetroot => Some((base_denominator.checked_mul(3)?, 2)),
         NaturalCrop::NetherWart => Some((base_denominator.checked_mul(10)?, 1)),
+        NaturalCrop::Cocoa => Some((base_denominator.checked_mul(5)?, 1)),
     }
 }
 
@@ -98,18 +118,19 @@ pub(in crate::game) fn natural_roll_bound(state: BlockState, base_denominator: u
 /// MoreCore's approximation of vanilla random tick sampling.
 pub(in crate::game) fn grow_naturally(
     state: BlockState,
-    below: BlockState,
+    support: BlockState,
     light: Option<u8>,
     roll: u32,
     chance_denominator: u32,
 ) -> Option<BlockState> {
     let (next_age, kind) = natural_next(state)?;
-    if !below.is_valid() {
+    if !support.is_valid() {
         return None;
     }
     let supported = match kind {
-        NaturalCrop::NetherWart => below.block().name == "soul_sand",
-        _ => below.block().name == "farmland" && matches!(light, Some(9..=15)),
+        NaturalCrop::NetherWart => support.block().name == "soul_sand",
+        NaturalCrop::Cocoa => morecore_data::block_has_tag(support.block_id(), "jungle_logs"),
+        _ => support.block().name == "farmland" && matches!(light, Some(9..=15)),
     };
     let (_, wins) = natural_draw_rule(kind, chance_denominator)?;
     if !supported || roll >= wins {
@@ -124,6 +145,35 @@ mod tests {
 
     fn block(name: &str) -> BlockState {
         BlockState::parse(name).unwrap()
+    }
+
+    #[test]
+    fn cocoa_natural_growth_accepts_wall_logs_and_one_in_five_without_light() {
+        let home = BlockPos::new(0, 4, 0);
+        let jungle = block("jungle_log");
+        for facing in [
+            Direction::North,
+            Direction::South,
+            Direction::East,
+            Direction::West,
+        ] {
+            for age in 0..=2 {
+                let state = block(&format!("cocoa[age={age},facing={}]", facing.name()));
+                let next =
+                    (age < 2).then(|| block(&format!("cocoa[age={},facing={}]", age + 1, facing.name())));
+                assert_eq!(can_grow_without_daylight(state), age < 2);
+                assert!(!can_grow_naturally(state));
+                assert_eq!(
+                    natural_support(state, home),
+                    (age < 2).then_some(home.relative(facing))
+                );
+                assert_eq!(natural_roll_bound(state, 2), (age < 2).then_some(10));
+                assert_eq!(grow_naturally(state, jungle, None, 0, 2), next);
+                assert_eq!(grow_naturally(state, jungle, Some(0), 1, 2), None);
+                assert_eq!(grow_naturally(state, block("oak_log"), None, 0, 2), None);
+                assert_eq!(natural_roll_bound(state, u32::MAX), None);
+            }
+        }
     }
 
     #[test]
@@ -262,7 +312,7 @@ mod tests {
         for age in 0..=3 {
             let state = block(&format!("nether_wart[age={age}]"));
             assert!(!can_grow_naturally(state));
-            assert_eq!(can_grow_wart_naturally(state), age < 3);
+            assert_eq!(can_grow_without_daylight(state), age < 3);
             assert!(!can_fertilize(state));
             let next = if age < 3 {
                 state.with("age", AGES[age + 1])

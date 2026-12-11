@@ -200,7 +200,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["worldborder"],
         level: 2,
-        usage: "/worldborder get | /worldborder warning <distance|time> <value>",
+        usage: "/worldborder get | /worldborder warning [distance|time [value]]",
     },
     Command {
         names: &["time"],
@@ -597,9 +597,9 @@ pub fn tree_for(level: u8) -> CommandTree {
                 "worldborder" => {
                     let root = t.literal(0, name, false);
                     t.literal(root, "get", true);
-                    let warning = t.literal(root, "warning", false);
+                    let warning = t.literal(root, "warning", true);
                     for (name, max) in BORDER_WARNING_LIMITS {
-                        let kind = t.literal(warning, name, false);
+                        let kind = t.literal(warning, name, true);
                         t.argument(
                             kind,
                             "value",
@@ -732,6 +732,8 @@ pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &[
     "potato",
     "cooked_porkchop",
     "pumpkin_pie",
+    "cooked_chicken",
+    "cooked_mutton",
 ];
 pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite", "diorite", "andesite"];
 pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
@@ -1936,6 +1938,32 @@ fn plain_command_item(name: &str) -> Option<u16> {
 }
 
 const BORDER_WARNING_LIMITS: [(&str, i32); 2] = [("distance", 29_999_984), ("time", 86_400)];
+
+/// Read the same fields as native login and dimension-change snapshots.
+fn read_border_warning(g: &mut Game, src: Source, kind: Option<&str>) {
+    let dimension = match src {
+        Source::Console => Dimension::Overworld,
+        Source::Player(id) => g.dimension_of(id),
+    };
+    if g.worlds[dimension as usize].is_none() {
+        error(g, src, Text::literal("World is unavailable."));
+        return;
+    }
+    let border = g.border_for(dimension);
+    let response = match kind {
+        None => format!(
+            "Border warnings: distance {} blocks, time {} seconds.",
+            border.warning_blocks, border.warning_time
+        ),
+        Some("distance") => format!("Border warning distance: {} blocks.", border.warning_blocks),
+        Some("time") => format!("Border warning time: {} seconds.", border.warning_time),
+        _ => {
+            error(g, src, Text::literal("Expected warning distance or time."));
+            return;
+        }
+    };
+    reply(g, src, Text::literal(response));
+}
 
 fn border_warning_command(g: &mut Game, src: Source, kind: &str, value: &str) {
     use morecore_protocol::packets::play::WorldBorderWarning;
@@ -3562,6 +3590,10 @@ pub(super) fn run_measured(
             });
             reply(g, src, tr("commands.difficulty.success", vec![name]));
         }
+        "worldborder" if args.as_slice() == ["warning"] => read_border_warning(g, src, None),
+        "worldborder" if matches!(args.as_slice(), ["warning", _]) => {
+            read_border_warning(g, src, Some(args[1]));
+        }
         "worldborder" if matches!(args.as_slice(), ["warning", _, _]) => {
             border_warning_command(g, src, args[1], args[2]);
         }
@@ -4075,8 +4107,22 @@ mod tests {
                 assert!(leaf.executable && leaf.children.is_empty());
                 let warning = &tree.nodes[*warning as usize];
                 assert!(matches!(&warning.kind, NodeKind::Literal(name) if name == "warning"));
-                assert!(!warning.executable);
+                assert!(warning.executable);
                 assert_eq!(warning.children.len(), 2);
+                for (id, (name, max)) in warning.children.iter().zip(BORDER_WARNING_LIMITS) {
+                    let query = &tree.nodes[*id as usize];
+                    assert!(matches!(&query.kind, NodeKind::Literal(n) if n == name));
+                    assert!(query.executable);
+                    let [value] = query.children.as_slice() else {
+                        panic!("expected setter value leaf after warning kind")
+                    };
+                    assert!(matches!(
+                        &tree.nodes[*value as usize].kind,
+                        NodeKind::Argument { parser: Parser::Integer { min: Some(0), max: Some(m) }, .. }
+                            if *m == max
+                    ));
+                    assert!(tree.nodes[*value as usize].executable);
+                }
             }
             let candidates = options(level, &["worldborder"], Vec::new, |_| {
                 panic!("no access data for border query")
