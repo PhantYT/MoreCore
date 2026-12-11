@@ -648,6 +648,22 @@ pub(in crate::game) fn vertical_bell_uses_support(
         )
 }
 
+/// A single-wall bell faces toward its backing stone. Double-wall bells
+/// use separate state transitions and never enter this direct detach path.
+pub(in crate::game) fn single_wall_bell_uses_support(
+    bell: BlockState,
+    support: BlockState,
+    face: Direction,
+) -> bool {
+    face.is_horizontal()
+        && bell.is_valid()
+        && bell.block().name == "bell"
+        && bell.get("attachment") == Some("single_wall")
+        && bell.get("facing") == Some(face.opposite().name())
+        && support.is_valid()
+        && support.block().name == "stone"
+}
+
 /// A standing torch needs centered support on the face immediately below it.
 /// Restrict detachment to exposed plain and soul torches on known shapes;
 /// wall and redstone torches are separate mechanics.
@@ -1426,6 +1442,38 @@ mod soil_tests {
         for other in ["oak_sign", "oak_wall_hanging_sign[facing=east]", "air"] {
             assert!(!dry_wall_sign_uses_face(block(other), East));
         }
+    }
+
+    #[test]
+    fn only_single_wall_bells_detach_from_their_own_stone_face() {
+        let block = |name: &str| BlockState::parse(name).unwrap();
+        for facing in [North, South, East, West] {
+            for mount in ["single_wall", "double_wall", "floor", "ceiling"] {
+                let bell = block(&format!("bell[attachment={mount},facing={}]", facing.name()));
+                for face in Direction::ALL {
+                    assert_eq!(
+                        single_wall_bell_uses_support(bell, block("stone"), face),
+                        mount == "single_wall" && face == facing.opposite()
+                    );
+                    assert!(!single_wall_bell_uses_support(
+                        bell,
+                        block("oak_slab[type=double]"),
+                        face
+                    ));
+                    assert!(!single_wall_bell_uses_support(bell, BlockState(u16::MAX), face));
+                }
+            }
+        }
+        assert!(!single_wall_bell_uses_support(
+            block("ladder"),
+            block("stone"),
+            East
+        ));
+        assert!(!single_wall_bell_uses_support(
+            BlockState(u16::MAX),
+            block("stone"),
+            West
+        ));
     }
 
     #[test]

@@ -149,6 +149,7 @@ pub(super) enum ManualHarvest {
     SugarCane,
     Torch,
     SmallFlower,
+    Fungus,
 }
 
 impl ManualHarvest {
@@ -163,6 +164,7 @@ impl ManualHarvest {
             || config.experimental_sugar_cane_harvest
             || config.experimental_torch_harvest
             || config.experimental_small_flower_harvest
+            || config.experimental_fungus_harvest
     }
 
     pub(super) fn enabled(config: &crate::config::ServerConfig, state: BlockState) -> Option<Self> {
@@ -186,6 +188,8 @@ impl ManualHarvest {
             Some(Self::Torch)
         } else if config.experimental_small_flower_harvest && block::small_flower_harvest::is_flower(state) {
             Some(Self::SmallFlower)
+        } else if config.experimental_fungus_harvest && block::fungus_harvest::is_fungus(state) {
+            Some(Self::Fungus)
         } else {
             None
         }
@@ -196,7 +200,7 @@ impl ManualHarvest {
             Self::Wheat | Self::Carrot | Self::Potato => "7",
             Self::Beetroot | Self::NetherWart => "3",
             Self::Cocoa => "2",
-            Self::SugarCane | Self::Torch | Self::SmallFlower => return false,
+            Self::SugarCane | Self::Torch | Self::SmallFlower | Self::Fungus => return false,
             Self::Stem => "7",
         };
         state.get("age") == Some(age)
@@ -212,7 +216,8 @@ impl ManualHarvest {
             | Self::Stem
             | Self::SugarCane
             | Self::Torch
-            | Self::SmallFlower => 1,
+            | Self::SmallFlower
+            | Self::Fungus => 1,
         }
     }
 
@@ -231,6 +236,7 @@ impl ManualHarvest {
             Self::SugarCane => Some([Some(block::sugar_cane_harvest::drop(state)?), None]),
             Self::Torch => Some([Some(block::torch_harvest::drop(state)?), None]),
             Self::SmallFlower => Some([Some(block::small_flower_harvest::drop(state)?), None]),
+            Self::Fungus => Some([Some(block::fungus_harvest::drop(state)?), None]),
         }
     }
 }
@@ -1058,6 +1064,7 @@ impl Region {
                         block::wall_torch_uses_face(attachment, face)
                             || block::dry_ladder_uses_face(attachment, face)
                             || block::dry_wall_sign_uses_face(attachment, face)
+                            || block::single_wall_bell_uses_support(attachment, before, face)
                             || block::inactive_switch_uses_face(attachment, face)
                     })
                     && !changes.iter().any(|&(changed, _)| changed == pos)

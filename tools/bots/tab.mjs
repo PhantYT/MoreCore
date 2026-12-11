@@ -363,6 +363,9 @@ try {
     const invisiblePrefix = '/team modify Fixture seeFriendlyInvisibles '
     await complete(admin, invisiblePrefix + 't', invisiblePrefix.length, 1, ['true'])
     await complete(guest, invisiblePrefix + 't', invisiblePrefix.length, 1, [])
+    const numberFormat = '/scoreboard objectives modify Fixture numberformat '
+    await complete(admin, numberFormat + 'b', numberFormat.length, 1, ['blank'])
+    await complete(guest, numberFormat + 'b', numberFormat.length, 1, [])
     const colorSlot = '/scoreboard objectives setdisplay sidebar.team.dark_'
     const colorSlotStart = '/scoreboard objectives setdisplay '.length
     await complete(admin, colorSlot, colorSlotStart, colorSlot.length - colorSlotStart,

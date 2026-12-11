@@ -583,6 +583,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                     for kind in ["integer", "hearts"] {
                         t.literal(render, kind, true);
                     }
+                    let format = t.literal(objective, "numberformat", true);
+                    t.literal(format, "blank", true);
                     t.literal(objectives, "list", true);
                     let set = t.literal(objectives, "setdisplay", false);
                     for slot in score_slot_names() {
@@ -1037,7 +1039,8 @@ fn options<'a>(
         ("scoreboard", []) => &["objectives", "players"],
         ("scoreboard", ["players"]) => &["set", "get", "reset", "add", "remove", "list", "operation"],
         ("scoreboard", ["objectives"]) => &["add", "remove", "list", "modify", "setdisplay"],
-        ("scoreboard", ["objectives", "modify", _]) => &["displayname", "rendertype"],
+        ("scoreboard", ["objectives", "modify", _]) => &["displayname", "numberformat", "rendertype"],
+        ("scoreboard", ["objectives", "modify", _, "numberformat"]) => &["blank"],
         ("scoreboard", ["objectives", "modify", _, "rendertype"]) => &["integer", "hearts"],
         ("scoreboard", ["objectives", "add", _]) => &["dummy"],
         ("scoreboard", ["objectives", "setdisplay"]) => {
@@ -1584,6 +1587,15 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
                 }
             };
             g.scoreboard.modify(name, None, Some(render))
+        }
+        ["objectives", "modify", name, "numberformat"] => g.scoreboard.set_blank_numbers(name, false),
+        ["objectives", "modify", name, "numberformat", "blank"] => g.scoreboard.set_blank_numbers(name, true),
+        ["objectives", "modify", _, "numberformat", ..] => {
+            fail(
+                g,
+                "Expected numberformat blank or no mode to restore the default. Supported by 1.21+ clients.",
+            );
+            return;
         }
         ["objectives", "remove", name] => g.scoreboard.remove(name),
         ["objectives", "setdisplay", slot, objective @ ..] if objective.len() <= 1 => {

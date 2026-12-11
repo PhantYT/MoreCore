@@ -91,6 +91,7 @@ pub enum ObjectiveAction<'a> {
 pub struct ScoreObjective<'a> {
     pub name: &'a str,
     pub action: ObjectiveAction<'a>,
+    pub blank_numbers: bool,
 }
 
 fn check_name(s: &str, max: usize, field: &'static str, v: ProtocolVersion) -> Result<(), EncodeError> {
@@ -130,8 +131,11 @@ impl Clientbound for ScoreObjective<'_> {
             out.write_bytes(&title_bytes);
             out.write_varint(render as i32);
             if v != V1_16_5 {
-                // Optional number format absent. No style NBT follows.
-                out.write_bool(false);
+                out.write_bool(self.blank_numbers);
+                if self.blank_numbers {
+                    // Registry index zero is the payload-less minecraft:blank format.
+                    out.write_varint(0);
+                }
             }
         }
         Ok(())
@@ -284,6 +288,7 @@ mod tests {
                     &ScoreObjective {
                         name: "round",
                         action,
+                        blank_numbers: n == 2,
                     },
                     v,
                 )
@@ -296,7 +301,10 @@ mod tests {
                     title(&mut r, v);
                     assert_eq!(r.varint(), Ok(i32::from(n == 2)));
                     if v != V1_16_5 {
-                        assert_eq!(r.u8(), Ok(0));
+                        assert_eq!(r.u8(), Ok(u8::from(n == 2)));
+                        if n == 2 {
+                            assert_eq!(r.varint(), Ok(0));
+                        }
                     }
                 }
                 r.finish().unwrap();

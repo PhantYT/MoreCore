@@ -17,6 +17,7 @@ const MAX_HOLDERS: usize = 64;
 struct Objective {
     title: Text,
     render: ScoreRender,
+    blank_numbers: bool,
     scores: BTreeMap<String, i32>,
 }
 
@@ -96,11 +97,13 @@ pub(super) enum Event {
         name: String,
         title: Box<Text>,
         render: ScoreRender,
+        blank_numbers: bool,
     },
     Update {
         name: String,
         title: Box<Text>,
         render: ScoreRender,
+        blank_numbers: bool,
     },
     Display {
         slot: ScoreSlot,
@@ -138,8 +141,20 @@ impl Clientbound for Wire<'_> {
             }
             .id(version),
             Event::Reset { objective, holder } => ResetScore { objective, holder }.id(version),
-            Event::Track { name, title, render } | Event::Update { name, title, render } => ScoreObjective {
+            Event::Track {
                 name,
+                title,
+                render,
+                blank_numbers,
+            }
+            | Event::Update {
+                name,
+                title,
+                render,
+                blank_numbers,
+            } => ScoreObjective {
+                name,
+                blank_numbers: *blank_numbers,
                 action: if matches!(self.0, Event::Track { .. }) {
                     ObjectiveAction::Add {
                         title,
@@ -161,6 +176,7 @@ impl Clientbound for Wire<'_> {
             Event::Untrack { name } => ScoreObjective {
                 name,
                 action: ObjectiveAction::Remove,
+                blank_numbers: false,
             }
             .id(version),
         }
@@ -179,8 +195,20 @@ impl Clientbound for Wire<'_> {
             }
             .encode_body(out, version),
             Event::Reset { objective, holder } => ResetScore { objective, holder }.encode_body(out, version),
-            Event::Track { name, title, render } | Event::Update { name, title, render } => ScoreObjective {
+            Event::Track {
                 name,
+                title,
+                render,
+                blank_numbers,
+            }
+            | Event::Update {
+                name,
+                title,
+                render,
+                blank_numbers,
+            } => ScoreObjective {
+                name,
+                blank_numbers: *blank_numbers,
                 action: if matches!(self.0, Event::Track { .. }) {
                     ObjectiveAction::Add {
                         title,
@@ -202,6 +230,7 @@ impl Clientbound for Wire<'_> {
             Event::Untrack { name } => ScoreObjective {
                 name,
                 action: ObjectiveAction::Remove,
+                blank_numbers: false,
             }
             .encode_body(out, version),
         }
@@ -227,6 +256,7 @@ impl Scoreboard {
             Objective {
                 title,
                 render: ScoreRender::Integer,
+                blank_numbers: false,
                 scores: BTreeMap::new(),
             },
         );
@@ -257,6 +287,25 @@ impl Scoreboard {
                 name: name.to_owned(),
                 title: Box::new(objective.title.clone()),
                 render: objective.render,
+                blank_numbers: objective.blank_numbers,
+            })
+            .into_iter()
+            .collect())
+    }
+
+    pub(super) fn set_blank_numbers(&mut self, name: &str, blank: bool) -> Result<Vec<Event>, Error> {
+        let visible = self.is_displayed(name);
+        let objective = self.objectives.get_mut(name).ok_or(Error::NotFound)?;
+        if objective.blank_numbers == blank {
+            return Ok(Vec::new());
+        }
+        objective.blank_numbers = blank;
+        Ok(visible
+            .then(|| Event::Update {
+                name: name.to_owned(),
+                title: Box::new(objective.title.clone()),
+                render: objective.render,
+                blank_numbers: blank,
             })
             .into_iter()
             .collect())
@@ -280,6 +329,7 @@ impl Scoreboard {
                     name: name.to_owned(),
                     title: Box::new(title.title.clone()),
                     render: title.render,
+                    blank_numbers: title.blank_numbers,
                 });
             }
         }
@@ -550,6 +600,7 @@ impl Scoreboard {
                     name: name.clone(),
                     title: Box::new(title.title.clone()),
                     render: title.render,
+                    blank_numbers: title.blank_numbers,
                 });
                 tracked.push(name);
             }
@@ -578,6 +629,7 @@ mod tests {
             name: name.to_owned(),
             title: Box::new(Text::literal(title)),
             render: ScoreRender::Integer,
+            blank_numbers: false,
         }
     }
     fn display(slot: ScoreSlot, name: Option<&str>) -> Event {
@@ -955,7 +1007,8 @@ mod tests {
             Event::Track {
                 name: "a".into(),
                 title: Box::new(Text::literal("new")),
-                render: ScoreRender::Hearts
+                render: ScoreRender::Hearts,
+                blank_numbers: false,
             }
         );
         assert_eq!(
@@ -963,7 +1016,8 @@ mod tests {
             [Event::Update {
                 name: "a".into(),
                 title: Box::new(Text::literal("again")),
-                render: ScoreRender::Hearts
+                render: ScoreRender::Hearts,
+                blank_numbers: false,
             }]
         );
         assert!(
@@ -977,8 +1031,51 @@ mod tests {
             Event::Track {
                 name: "a".into(),
                 title: Box::new(Text::literal("again")),
-                render: ScoreRender::Hearts
+                render: ScoreRender::Hearts,
+                blank_numbers: false,
             }
         );
+    }
+    #[test]
+    fn blank_numbers_persist_in_visible_updates_and_join_without_altering_scores() {
+        let mut board = Scoreboard::default();
+        board.create("a", Text::literal("old")).unwrap();
+        board.set_score("a", "holder", 7).unwrap();
+        assert_eq!(board.set_blank_numbers("missing", true), Err(Error::NotFound));
+        assert!(board.set_blank_numbers("a", true).unwrap().is_empty());
+        assert!(matches!(
+            board.display(ScoreSlot::Sidebar, Some("a")).unwrap()[0],
+            Event::Track {
+                blank_numbers: true,
+                ..
+            }
+        ));
+        assert!(board.set_blank_numbers("a", true).unwrap().is_empty());
+        assert!(matches!(
+            board
+                .modify("a", Some(Text::literal("new")), Some(ScoreRender::Hearts))
+                .unwrap()[0],
+            Event::Update {
+                blank_numbers: true,
+                render: ScoreRender::Hearts,
+                ..
+            }
+        ));
+        assert!(matches!(
+            board.snapshot()[0],
+            Event::Track {
+                blank_numbers: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            board.set_blank_numbers("a", false).unwrap()[0],
+            Event::Update {
+                blank_numbers: false,
+                render: ScoreRender::Hearts,
+                ..
+            }
+        ));
+        assert_eq!(board.get_score("a", "holder"), Ok(7));
     }
 }

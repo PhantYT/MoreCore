@@ -345,6 +345,7 @@ try {
   assert.deepEqual(shape(colorJoin.scoreEvents.filter(e => e.name === 'colored')), [
     objectiveEvent(0, 'colored'), displayEvent(15, 'colored'), displayEvent(18, 'colored')
   ])
+  const colorJoinBeforeRemoval = colorJoin.scoreEvents.length
   await expect(admin, '/scoreboard objectives remove colored', 'Scoreboard updated')
   await expectCounts(coloredBase.map(([c, n]) => [c, n + 3]))
   for (const [c, n] of coloredBase) {
@@ -353,6 +354,33 @@ try {
     ])
   }
   console.log('PASS 1.16.5/1.21.4/1.21.11: native color-sidebars, single tracking, dedup and sorted join/clear.')
+
+  const format = '/minecraft:scoreboard objectives modify styled numberformat'
+  const formatBase = [...coloredBase.map(([c, n]) => [c, n + 3]), [colorJoin, colorJoinBeforeRemoval + 3]]
+  await expectCounts(formatBase)
+  await expect(first, format + ' blank', 'command.unknown.command')
+  await expect(ops[2], format + ' styled', 'Expected numberformat')
+  await expect(ops[2], format, 'Scoreboard updated')
+  await expectCounts(formatBase)
+  await expect(ops[2], format + ' blank', 'Scoreboard updated')
+  await expect(ops[1], format + ' blank', 'Scoreboard updated')
+  await expectCounts(formatBase.map(([c, n]) => [c, n + 1]))
+  function verifyFormat (c, packet, action, blank) {
+    assert.deepEqual([packet.kind, packet.name, packet.action, packet.type],
+      ['scoreboard_objective', 'styled', action, 0])
+    assert.equal(packet.number_format, blank && c.version !== '1.16.5' ? 0 : undefined, c.version)
+  }
+  for (const [c, n] of formatBase) verifyFormat(c, c.scoreEvents[n], 2, true)
+  const blankJoin = open('BlankViewer', versions[2])
+  await until(() => blankJoin.joined && blankJoin.chunks > 0 &&
+    blankJoin.scoreEvents.some(p => p.kind === 'scoreboard_objective' && p.name === 'styled'),
+  'Blank objective snapshot not received')
+  verifyFormat(blankJoin, blankJoin.scoreEvents.find(p => p.kind === 'scoreboard_objective' && p.name === 'styled'), 0, true)
+  await expect(ops[2], format, 'Scoreboard updated')
+  await expectCounts(formatBase.map(([c, n]) => [c, n + 2]))
+  for (const [c, n] of formatBase) verifyFormat(c, c.scoreEvents[n + 1], 2, false)
+  await expect(admin, '/scoreboard players get StyledSwap styled', 'Scoreboard score: -1')
+  console.log('PASS native blank scoreboard number format in 1.21.4/1.21.11, legacy fallback, reset, ACL and snapshot.')
 
   console.log('PASS 1.16.5/1.21.4/1.21.11: exact native score delta, wrapping both ways, zero dedup, capacity and hidden silence.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: coherent native objective title/render, hidden update silence, dedup and current join state.')
