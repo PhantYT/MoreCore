@@ -6,6 +6,7 @@ use morecore_data::BlockState;
 #[derive(Clone, Copy)]
 enum Plant {
     Crop,
+    Stem,
     Wart,
     Flower,
     Sapling,
@@ -18,6 +19,7 @@ fn family(plant: BlockState) -> Option<Plant> {
     }
     match plant.block().name {
         "wheat" | "carrots" | "potatoes" | "beetroots" => Some(Plant::Crop),
+        "melon_stem" | "pumpkin_stem" => Some(Plant::Stem),
         "nether_wart" => Some(Plant::Wart),
         "dandelion" | "poppy" => Some(Plant::Flower),
         "wither_rose" => Some(Plant::WitherRose),
@@ -44,7 +46,8 @@ pub(in crate::game) fn supports(plant: BlockState, below: BlockState) -> Option<
     }
     let soil = below.block().name;
     Some(match kind {
-        Plant::Crop => soil == "farmland",
+        // Java StemBlock.mayPlaceOn requires Blocks.FARMLAND.
+        Plant::Crop | Plant::Stem => soil == "farmland",
         Plant::Wart => soil == "soul_sand",
         Plant::Sapling => ordinary_bush_soil(below),
         Plant::WitherRose => {
@@ -96,6 +99,27 @@ mod tests {
         assert_eq!(supports(wart, block("soul_sand")), Some(true));
         for soil in ["soul_soil", "dirt", "farmland", "netherrack"] {
             assert_eq!(supports(wart, block(soil)), Some(false));
+        }
+    }
+
+    #[test]
+    fn unattached_stems_at_each_age_require_farmland() {
+        for name in ["melon_stem", "pumpkin_stem"] {
+            for age in 0..=7 {
+                let stem = block(name).with("age", &age.to_string()).unwrap();
+                assert!(applies_to(stem));
+                for soil in ["farmland[moisture=0]", "farmland[moisture=7]"] {
+                    assert_eq!(supports(stem, block(soil)), Some(true));
+                }
+                for wrong in ["dirt", "grass_block", "stone", "soul_sand", "air"] {
+                    assert_eq!(supports(stem, block(wrong)), Some(false));
+                }
+                assert_eq!(supports(stem, BlockState(u16::MAX)), Some(false));
+            }
+        }
+        // Fruit attachment transitions have separate rules, beyond this slice.
+        for attached in ["attached_melon_stem", "attached_pumpkin_stem"] {
+            assert_eq!(supports(block(attached), block("farmland")), None);
         }
     }
 

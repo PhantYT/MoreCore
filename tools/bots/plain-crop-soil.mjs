@@ -165,7 +165,9 @@ async function check (server, actor, viewer, enabled) {
     { good: corner.offset(2, 0, 0), bad: corner.offset(3, 0, 0), soil: 'soul_sand', wrong: 'soul_soil', item: 'nether_wart', crop: 'nether_wart' },
     { good: corner.offset(0, 0, 1), bad: corner.offset(1, 0, 1), soil: 'dirt', wrong: 'stone', item: 'poppy', crop: 'poppy' },
     { good: corner.offset(2, 0, 1), bad: corner.offset(3, 0, 1), soil: 'coarse_dirt', wrong: 'stone', item: 'oak_sapling', crop: 'oak_sapling' },
-    { good: corner.offset(0, 0, 2), bad: corner.offset(1, 0, 2), soil: 'soul_soil', wrong: 'stone', item: 'wither_rose', crop: 'wither_rose' }
+    { good: corner.offset(0, 0, 2), bad: corner.offset(1, 0, 2), soil: 'soul_soil', wrong: 'stone', item: 'wither_rose', crop: 'wither_rose' },
+    { good: corner.offset(-2, 0, 0), bad: corner.offset(-1, 0, 0), soil: 'farmland', wrong: 'stone', item: 'melon_seeds', crop: 'melon_stem' },
+    { good: corner.offset(-2, 0, -1), bad: corner.offset(-1, 0, -1), soil: 'farmland', wrong: 'dirt', item: 'pumpkin_seeds', crop: 'pumpkin_stem' }
   ]
   const Item = prismarineItem(actor.bot.registry)
   const has = (pos, name) => [actor, viewer].every(state => state.bot.blockAt(pos)?.name === name)
@@ -273,6 +275,10 @@ async function check (server, actor, viewer, enabled) {
   for (const { good, bad, soil, wrong, item, crop } of plots) {
     place(item, 1, good)
     await wait(() => has(up(good), crop), `${item} did not place ${crop} on ${soil}`)
+    if (crop === 'melon_stem' || crop === 'pumpkin_stem') {
+      assert.ok([actor, viewer].every(state => Number(state.bot.blockAt(up(good))?.getProperties()?.age) === 0),
+        'fresh stem must start at age zero')
+    }
     place(item, 1, bad)
     if (enabled) {
       // The unrelated command proves the raw click has already been processed.
@@ -297,7 +303,7 @@ async function check (server, actor, viewer, enabled) {
     }
   }
   if (enabled) {
-    console.log(`PASS ${actor.version}: wheat/farmland, wart/soul sand, poppy/dirt, oak sapling/coarse dirt and wither rose/soul soil accept; stone/soul soil reject; local support removal clears only its plant on both clients.`)
+    console.log(`PASS ${actor.version}: wheat/farmland, wart/soul sand, poppy/dirt, oak sapling/coarse dirt, wither rose/soul soil and melon/pumpkin stems/farmland accept; wrong substrates reject; local support removal clears only its plant on both clients.`)
   } else {
     console.log(`PASS ${actor.version}: legacy permissive placement and floating plants unchanged without crop-soil flag.`)
   }

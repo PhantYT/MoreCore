@@ -224,6 +224,7 @@ try {
     assert.match(JSON.stringify(admin.tree), /"minecraft:random"/)
     assert.doesNotMatch(JSON.stringify(guest.tree), /"(?:minecraft:)?random"/)
     await complete(admin, '/random va', 8, 2, ['value'])
+    await complete(admin, '/random ro', 8, 2, ['roll'])
     await complete(guest, '/random va', 8, 2, [])
     const leaked = []
     function onRandomGuestPacket (data, meta) {
@@ -241,10 +242,26 @@ try {
     for (const bad of ['1', '3..2', '1..2147483648', '1...', '..1', '1..2..3']) {
       await expectCommand(admin, '/random value ' + bad, /ordered signed 32-bit range/)
     }
-    await expectCommand(admin, '/random roll 1..6', /Usage:.*random value/)
     await expectCommand(admin, '/random value 1..6 extra', /Usage:.*random value/)
     assert.equal(leaked.length, 0, 'Private random result leaked to guest')
     guest.client.off('packet', onRandomGuestPacket)
+    const observedRolls = []
+    const rollText = new RegExp(`${admin.username} rolled (1|2) \\(from 1 to 2\\)`)
+    function onRoll (data, meta) {
+      if (!['chat', 'system_chat'].includes(meta.name)) return
+      const match = JSON.stringify(data).match(rollText)
+      if (match) observedRolls.push(match[1])
+    }
+    guest.client.on('packet', onRoll)
+    await expectCommand(guest, '/random roll 1..2', /command.unknown.command/)
+    await expectCommand(admin, '/random roll 1..1', /Expected an ordered roll range/)
+    await expectCommand(admin, '/random roll 0..2147483647', /Expected an ordered roll range/)
+    await expectCommand(admin, '/random roll 1..2 sequence', /Usage:.*random value/)
+    assert.equal(observedRolls.length, 0, 'Denied roll reached the observer')
+    const roll = await expectCommand(admin, '/minecraft:random roll 1..2', rollText)
+    await until(() => observedRolls.length > 0, 'Public roll did not reach guest')
+    assert.deepEqual(observedRolls, [roll.match(rollText)[1]], 'Recipients saw different rolls')
+    guest.client.off('packet', onRoll)
 
 
     await complete(admin, '/morecore re', 10, 2, ['regions'])

@@ -27,7 +27,9 @@ const variants = new Map([
   ['cooked_chicken', [6, 7.2000003]],
   ['cooked_mutton', [6, 9.6]],
   ['cooked_cod', [5, 6]],
-  ['cooked_salmon', [6, 9.6]]
+  ['cooked_salmon', [6, 9.6]],
+  ['cookie', [2, 0.4]],
+  ['melon_slice', [2, 1.2]]
 ])
 const foodKind = process.env.MC_PLAIN_FOOD_ITEM ?? 'apple'
 assert.ok(variants.has(foodKind), 'unknown food fixture item')
@@ -257,7 +259,7 @@ async function check (server, state, index, enabled) {
   assert.deepEqual(state.health.slice(before), [], 'food restored hunger too soon')
   await expect(before, [20, 20, saturation], 'one food restores expected hunger and saturation')
   assert.ok(performance.now() - started >= 1450, 'use finished earlier than 32 ticks allows')
-  await wait(() => heldCount() === 1, 'server did not consume exactly one apple')
+  await wait(() => heldCount() === 1, 'server did not consume exactly one ' + foodKind)
   await sleep(1750)
   await sendFence()
   assert.equal(heldCount(), 1, 'the same use action consumed a second apple')

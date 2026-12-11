@@ -95,7 +95,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["random"],
         level: 2,
-        usage: "/random value <min..max>",
+        usage: "/random value|roll <min..max>",
     },
     Command {
         names: &["gamerule"],
@@ -317,8 +317,10 @@ pub fn tree_for(level: u8) -> CommandTree {
                 }
                 "random" => {
                     let root = t.literal(0, name, false);
-                    let value = t.literal(root, "value", false);
-                    t.argument(value, "range", word, true);
+                    for mode in ["value", "roll"] {
+                        let branch = t.literal(root, mode, false);
+                        t.argument(branch, "range", word, true);
+                    }
                 }
                 "kill" => {
                     let root = t.literal(0, name, true);
@@ -778,6 +780,8 @@ pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &[
     "cooked_mutton",
     "cooked_cod",
     "cooked_salmon",
+    "cookie",
+    "melon_slice",
 ];
 pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite", "diorite", "andesite"];
 pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
@@ -906,7 +910,7 @@ fn options<'a>(
         ("tp", [who]) if !who.starts_with(['~', '^']) && who.parse::<f64>().is_err() => {
             return player_names().into_iter().map(str::to_owned).collect();
         }
-        ("random", []) => &["value"],
+        ("random", []) => &["roll", "value"],
         ("difficulty", []) => DIFFICULTIES,
         ("gamerule", []) => DAY_RULES,
         ("gamerule", [name]) if DAY_RULES.contains(name) => &["false", "true"],
@@ -3322,6 +3326,14 @@ fn random_value_range(raw: &str) -> Option<std::ops::RangeInclusive<i32>> {
     (min <= max).then_some(min..=max)
 }
 
+fn random_roll_range(raw: &str) -> Option<std::ops::RangeInclusive<i32>> {
+    let range = random_value_range(raw)?;
+    // Vanilla requires at least two results and uses a signed bound for the
+    // inclusive draw. Work in i64 so hostile endpoints cannot overflow.
+    let width = i64::from(*range.end()) - i64::from(*range.start());
+    (0 < width && width < i64::from(i32::MAX)).then_some(range)
+}
+
 fn random_value(range: std::ops::RangeInclusive<i32>) -> i32 {
     use rand::Rng;
 
@@ -3440,6 +3452,22 @@ pub(super) fn run_measured(
         }
         "version" if args.is_empty() => reply(g, src, version_text()),
         "random" => match args.as_slice() {
+            ["roll", raw] => match random_roll_range(raw) {
+                Some(range) => {
+                    let source = source_name(g, src);
+                    let (min, max) = (*range.start(), *range.end());
+                    let result = random_value(range);
+                    // Use a literal also understood by the pre-/random client.
+                    g.broadcast_message(Text::literal(format!(
+                        "{source} rolled {result} (from {min} to {max})"
+                    )));
+                }
+                None => error(
+                    g,
+                    src,
+                    Text::literal("Expected an ordered roll range of 2 to 2147483647 values."),
+                ),
+            },
             ["value", raw] => match random_value_range(raw) {
                 Some(range) => reply(
                     g,
@@ -4781,6 +4809,23 @@ mod tests {
             "-2147483649..0",
         ] {
             assert_eq!(random_value_range(raw), None, "{raw}");
+        }
+    }
+
+    #[test]
+    fn public_roll_requires_two_results_and_a_vanilla_signed_width() {
+        assert_eq!(random_roll_range("-2..-1"), Some(-2..=-1));
+        assert_eq!(random_roll_range("-2147483648..-2"), Some(i32::MIN..=-2));
+        assert_eq!(random_roll_range("1..2147483647"), Some(1..=i32::MAX));
+        for text in [
+            "0..0",
+            "-2147483648..-1",
+            "0..2147483647",
+            "-2147483648..2147483647",
+            "2..1",
+            "1..6..7",
+        ] {
+            assert_eq!(random_roll_range(text), None, "{text}");
         }
     }
 
