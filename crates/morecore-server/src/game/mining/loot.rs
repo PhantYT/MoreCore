@@ -38,7 +38,9 @@ pub fn resolve(
         | "chiseled_stone_bricks"
         | "basalt"
         | "polished_basalt"
-        | "blackstone") => name,
+        | "blackstone"
+        | "end_stone"
+        | "end_stone_bricks") => name,
         _ => return None,
     };
     Some(ItemStack::new(item_by_name(drop)?, 1))
@@ -84,6 +86,8 @@ mod tests {
                 ("basalt", "basalt"),
                 ("polished_basalt", "polished_basalt"),
                 ("blackstone", "blackstone"),
+                ("end_stone", "end_stone"),
+                ("end_stone_bricks", "end_stone_bricks"),
             ] {
                 assert_eq!(
                     resolve(state(block), Some(held), true),
@@ -127,6 +131,7 @@ mod tests {
             "deepslate_diamond_ore",
             "ancient_debris",
             "gilded_blackstone",
+            "purpur_block",
         ] {
             assert_eq!(resolve(state(block), held, true), None, "{block}");
         }

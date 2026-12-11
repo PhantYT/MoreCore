@@ -115,7 +115,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["execute"],
         level: 2,
-        usage: "/execute <if|unless> <block x y z id|blocks x1 y1 z1 x2 y2 z2 x y z all|masked|biome x y z id|dimension id|loaded x y z|entity player|score holder objective ...>",
+        usage: "/execute <if|unless> <block x y z id|blocks x1 y1 z1 x2 y2 z2 x y z all|masked|biome x y z id|dimension id|loaded x y z|entity player|items entity player slot id|score holder objective ...>",
     },
     Command {
         names: &["weather"],
@@ -386,6 +386,13 @@ pub fn tree_for(level: u8) -> CommandTree {
                         t.argument(loaded, "pos", Parser::BlockPos, true);
                         let entity = t.literal(branch, "entity", false);
                         t.server_argument(entity, "target", word, true);
+                        let items = t.literal(branch, "items", false);
+                        let entity = t.literal(items, "entity", false);
+                        let target = t.server_argument(entity, "target", word, false);
+                        for (slot, _) in ITEM_CONDITION_SLOTS {
+                            let slot = t.literal(target, slot, false);
+                            t.argument(slot, "id", Parser::ResourceLocation, true);
+                        }
                         let score = t.literal(branch, "score", false);
                         let holder = t.argument(score, "holder", word, false);
                         let objective = t.argument(holder, "objective", word, false);
@@ -938,11 +945,19 @@ fn options<'a>(
             "blocks",
             "dimension",
             "entity",
+            "items",
             "loaded",
             "score",
         ],
         ("execute", ["if" | "unless", "score", _, _]) => &["<", "<=", "=", ">", ">=", "matches"],
-        ("execute", ["if" | "unless", "entity"]) => {
+        ("execute", ["if" | "unless", "items"]) => &["entity"],
+        ("execute", ["if" | "unless", "items", "entity", _]) => {
+            return ITEM_CONDITION_SLOTS
+                .iter()
+                .map(|(name, _)| (*name).to_owned())
+                .collect();
+        }
+        ("execute", ["if" | "unless", "entity"] | ["if" | "unless", "items", "entity"]) => {
             return player_names()
                 .into_iter()
                 .chain(["@s"])
@@ -2717,6 +2732,82 @@ fn execute_loaded(g: &mut Game, src: Source, args: &[&str]) {
     }
 }
 
+use morecore_protocol::packets::play::EquipmentSlot;
+
+const ITEM_CONDITION_SLOTS: [(&str, EquipmentSlot); 6] = [
+    ("weapon.mainhand", EquipmentSlot::MainHand),
+    ("weapon.offhand", EquipmentSlot::OffHand),
+    ("armor.feet", EquipmentSlot::Feet),
+    ("armor.legs", EquipmentSlot::Legs),
+    ("armor.chest", EquipmentSlot::Chest),
+    ("armor.head", EquipmentSlot::Head),
+];
+
+fn item_condition_slot(name: &str) -> Option<EquipmentSlot> {
+    ITEM_CONDITION_SLOTS
+        .iter()
+        .find(|&(key, _)| *key == name)
+        .map(|&(_, slot)| slot)
+}
+
+fn item_condition_count(stack: Option<morecore_protocol::packets::play::ItemStack>, id: u16) -> i32 {
+    stack
+        .filter(|s| s.item == id && s.count > 0)
+        .map_or(0, |s| s.count)
+}
+
+fn execute_items(g: &mut Game, src: Source, args: &[&str]) {
+    let [condition @ ("if" | "unless"), "items", "entity", name, slot, item] = *args else {
+        error(
+            g,
+            src,
+            Text::literal("Expected if/unless items entity <player> <equipment slot> <item id>."),
+        );
+        return;
+    };
+    if name != "@s" && (name.starts_with('@') || !is_valid_name(name)) {
+        error(g, src, Text::literal("Expected an exact player name or @s."));
+        return;
+    }
+    let Some(slot) = item_condition_slot(slot) else {
+        error(g, src, Text::literal("Expected one exact equipment slot."));
+        return;
+    };
+    let Some(item) = morecore_data::item_by_name(item).filter(|&id| id != morecore_data::AIR_ITEM) else {
+        error(
+            g,
+            src,
+            Text::literal("Expected a known item id without a tag or components."),
+        );
+        return;
+    };
+    let Some(target) = exact_player_target(g, src, name).filter(|&id| !g.player(id).removed) else {
+        error(g, src, tr("argument.entity.notfound.player", Vec::new()));
+        return;
+    };
+    let count = item_condition_count(g.player(target).inventory.equipment(slot), item);
+    match (condition, count) {
+        ("if", 0) => error(g, src, tr("commands.execute.conditional.fail", Vec::new())),
+        ("unless", 0) => reply(g, src, tr("commands.execute.conditional.pass", Vec::new())),
+        ("if", n) => reply(
+            g,
+            src,
+            tr(
+                "commands.execute.conditional.pass_count",
+                vec![Text::literal(n.to_string())],
+            ),
+        ),
+        (_, n) => error(
+            g,
+            src,
+            tr(
+                "commands.execute.conditional.fail_count",
+                vec![Text::literal(n.to_string())],
+            ),
+        ),
+    }
+}
+
 fn dimension_condition_id(args: &[&str]) -> Option<(bool, Dimension)> {
     let [condition @ ("if" | "unless"), "dimension", name] = *args else {
         return None;
@@ -3974,6 +4065,7 @@ pub(super) fn run_measured(
             Some("blocks") => execute_blocks(g, src, &args),
             Some("dimension") => execute_dimension(g, src, &args),
             Some("entity") => execute_online_player(g, src, &args),
+            Some("items") => execute_items(g, src, &args),
             Some("loaded") => execute_loaded(g, src, &args),
             Some("score") => execute_score(g, src, &args),
             _ => execute_block(g, src, &args),
@@ -4817,6 +4909,27 @@ mod tests {
             Ok(Some(2))
         );
         assert_eq!(volume_match_count(&[(pos(0), pos(0))], false, read), Ok(Some(1)));
+    }
+
+    #[test]
+    fn item_conditions_select_exact_equipment_and_compare_stack_ids_and_counts() {
+        use morecore_protocol::packets::play::ItemStack;
+        assert_eq!(
+            item_condition_slot("weapon.mainhand"),
+            Some(EquipmentSlot::MainHand)
+        );
+        assert_eq!(
+            item_condition_slot("weapon.offhand"),
+            Some(EquipmentSlot::OffHand)
+        );
+        assert_eq!(item_condition_slot("armor.chest"), Some(EquipmentSlot::Chest));
+        assert_eq!(item_condition_slot("armor.*"), None);
+        let stone = morecore_data::item_by_name("stone").unwrap();
+        let stick = morecore_data::item_by_name("stick").unwrap();
+        assert_eq!(item_condition_count(None, stone), 0);
+        assert_eq!(item_condition_count(Some(ItemStack::new(stone, 7)), stone), 7);
+        assert_eq!(item_condition_count(Some(ItemStack::new(stone, 7)), stick), 0);
+        assert_eq!(item_condition_count(Some(ItemStack::new(stone, 0)), stone), 0);
     }
 
     #[test]

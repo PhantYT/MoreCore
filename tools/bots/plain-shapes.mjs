@@ -452,6 +452,29 @@ async function check (server, actor, viewer, enabled) {
     'wall torch backing support opt-in/default mismatch')
   console.log(`PASS ${actor.version}: direct wall torch backing support (neighbor flag ${enabled}).`)
 
+  if (!enabled) await dig(uprightLantern)
+  await place(chainItem, 1, uprightChain)
+  await checkProps(uprightChain, { axis: 'y' }, 'vertical chain for pressure plate')
+  ladder(uprightChain, 1, 'oak_pressure_plate')
+  await wait(() => states.every(client => block(client, uprightLantern)?.name === 'oak_pressure_plate'),
+    'oak pressure plate fixture missing on vertical chain')
+  const otherPlate = decoyWall.offset(0, 1, 0)
+  await place('stone', 0, decoyWall)
+  ladder(decoyWall, 1, 'stone_pressure_plate')
+  await wait(() => states.every(client => block(client, otherPlate)?.name === 'stone_pressure_plate'),
+    'independent stone pressure plate fixture missing')
+  await dig(uprightChain)
+  await sendFence()
+  assert.ok(states.every(client =>
+    block(client, uprightLantern)?.name === (enabled ? 'air' : 'oak_pressure_plate') &&
+    block(client, otherPlate)?.name === 'stone_pressure_plate'),
+  'unrelated plate was detached, or chain plate opt-in/default mismatch')
+  await dig(decoyWall)
+  await sendFence()
+  assert.ok(states.every(client => block(client, otherPlate)?.name === (enabled ? 'air' : 'stone_pressure_plate')),
+    'stone pressure plate support opt-in/default mismatch')
+  console.log(`PASS ${actor.version}: direct ordinary pressure plate support (neighbor flag ${enabled}).`)
+
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {
     east: arms, west: arms, north: 'none', south: 'none', up, waterlogged: false

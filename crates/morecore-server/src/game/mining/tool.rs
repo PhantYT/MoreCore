@@ -95,6 +95,8 @@ pub fn is_supported_pickaxe_target(state: BlockState) -> bool {
                 | "basalt"
                 | "polished_basalt"
                 | "blackstone"
+                | "end_stone"
+                | "end_stone_bricks"
         )
         && block_has_tag(state.block_id(), "mineable/pickaxe")
 }
@@ -186,6 +188,28 @@ mod tests {
             }
         }
         assert!(!is_supported_pickaxe_target(rock("gilded_blackstone")));
+    }
+
+    #[test]
+    fn end_stone_and_its_bricks_use_hardness_three_for_all_pickaxes() {
+        for (name, ticks) in [
+            ("wooden_pickaxe", 45),
+            ("stone_pickaxe", 23),
+            ("copper_pickaxe", 18),
+            ("iron_pickaxe", 15),
+            ("golden_pickaxe", 8),
+            ("diamond_pickaxe", 12),
+            ("netherite_pickaxe", 10),
+        ] {
+            for target in ["end_stone", "end_stone_bricks"] {
+                assert_eq!(
+                    pickaxe_break_ticks(rock(target), item(name)),
+                    Some(ticks),
+                    "{name}, {target}",
+                );
+            }
+        }
+        assert!(!is_supported_pickaxe_target(rock("purpur_block")));
     }
 
     #[test]

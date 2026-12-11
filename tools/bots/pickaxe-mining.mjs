@@ -19,12 +19,12 @@ const binary = process.env.MC_PICKAXE_MINING_BINARY
   ? resolve(process.env.MC_PICKAXE_MINING_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const mineTarget = process.env.MC_PICKAXE_MINING_BLOCK ?? 'stone'
-assert.ok(['stone', 'stone_bricks', 'polished_andesite', 'polished_granite', 'polished_diorite', 'cracked_stone_bricks', 'mossy_stone_bricks', 'chiseled_stone_bricks', 'basalt', 'polished_basalt', 'blackstone'].includes(mineTarget), 'unsupported fixture target')
+assert.ok(['stone', 'stone_bricks', 'polished_andesite', 'polished_granite', 'polished_diorite', 'cracked_stone_bricks', 'mossy_stone_bricks', 'chiseled_stone_bricks', 'basalt', 'polished_basalt', 'blackstone', 'end_stone', 'end_stone_bricks'].includes(mineTarget), 'unsupported fixture target')
 const minedDrop = mineTarget === 'stone' ? 'cobblestone' : mineTarget
 const servers = []
 const clients = new Set()
-// Golden pickaxe takes four authoritative ticks on stone, with margin for loopback jitter.
-const toolWaitMs = 700
+// End-stone hardness 3 takes 18 ticks with copper; the loopback fixture allows jitter.
+const toolWaitMs = mineTarget.startsWith('end_stone') ? 1300 : 700
 const requestedTool = process.env.MC_PICKAXE_MINING_TOOL ?? 'golden_pickaxe'
 assert.ok(['golden_pickaxe', 'copper_pickaxe'].includes(requestedTool), 'unsupported fixture tool')
 const toolFor = state => requestedTool === 'copper_pickaxe' && state.version !== '1.21.11' ? 'golden_pickaxe' : requestedTool
@@ -319,7 +319,7 @@ async function checkOptIn (server, state) {
 
   await dig(server, state, first, 0)
   await sleep(toolWaitMs)
-  assert.equal(bot.blockAt(first)?.name, mineTarget, label + 'stone broke before Stop')
+  assert.equal(bot.blockAt(first)?.name, mineTarget, label + 'target broke before Stop')
   await dig(server, state, first, 2, 'air')
   await until(() => itemsAtTarget(state, first).length > 0 &&
     toolSlotUpdates(state, toolSlot).some(p => damage(state, p.item) === 1),
