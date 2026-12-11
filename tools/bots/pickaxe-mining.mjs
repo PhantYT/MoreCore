@@ -24,7 +24,10 @@ const minedDrop = mineTarget === 'stone' ? 'cobblestone' : mineTarget
 const servers = []
 const clients = new Set()
 // Golden pickaxe takes four authoritative ticks on stone, with margin for loopback jitter.
-const toolWaitMs = 450
+const toolWaitMs = 700
+const requestedTool = process.env.MC_PICKAXE_MINING_TOOL ?? 'golden_pickaxe'
+assert.ok(['golden_pickaxe', 'copper_pickaxe'].includes(requestedTool), 'unsupported fixture tool')
+const toolFor = state => requestedTool === 'copper_pickaxe' && state.version !== '1.21.11' ? 'golden_pickaxe' : requestedTool
 const profiles = versions.map((version, index) => ({ version, index, name: `PickTest${index}` }))
   .filter(profile => !process.env.MC_PICKAXE_MINING_VERSION || profile.version === process.env.MC_PICKAXE_MINING_VERSION)
 assert.ok(profiles.length, 'No supported client versions selected')
@@ -176,7 +179,7 @@ async function setup (server, profile) {
   positionPacket(state, anchor)
   const Item = prismarineItem(bot.registry)
   await bot.creative.setInventorySlot(36, new Item(bot.registry.itemsByName.stone.id, 16))
-  await bot.creative.setInventorySlot(39, new Item(bot.registry.itemsByName.golden_pickaxe.id, 1))
+  await bot.creative.setInventorySlot(39, new Item(bot.registry.itemsByName[toolFor(state)].id, 1))
   const place = async (target, item) => {
     bot._client.write('block_place', {
       hand: 0, location: target.offset(0, -1, 0), direction: 1,
@@ -244,8 +247,8 @@ function damage (state, item) {
   return item?.components?.find(component => component.type === 'damage')?.data ?? 0
 }
 
-function goldSlotUpdates (state, slot) {
-  const itemId = state.bot.registry.itemsByName.golden_pickaxe.id
+function toolSlotUpdates (state, slot) {
+  const itemId = state.bot.registry.itemsByName[toolFor(state)].id
   return state.slots.filter(p => p.slot === slot && p.item?.itemId === itemId)
 }
 
@@ -267,7 +270,7 @@ async function switchSlot (state, slot) {
 async function checkUntrusted (server, state) {
   const { bot, first } = state
   await switchSlot(state, 3)
-  assert.equal(bot.heldItem?.name, 'golden_pickaxe', state.version + ': creative fixture did not inject tool')
+  assert.equal(bot.heldItem?.name, toolFor(state), state.version + ': creative fixture did not inject tool')
   const before = state.slots.length
   await dig(server, state, first, 0)
   await sleep(toolWaitMs)
@@ -280,10 +283,10 @@ async function checkUntrusted (server, state) {
 }
 
 async function checkDefault (server, state) {
-  state.bot.chat('/morecore test-pickaxe golden_pickaxe')
+  state.bot.chat('/morecore test-pickaxe ' + toolFor(state))
   await until(() => state.messages.some(text => /pickaxe mining is disabled/i.test(text)),
     state.version + ': default should refuse fixture issuance', () => problem(server, state))
-  assert.equal(goldSlotUpdates(state, 38).length, 0)
+  assert.equal(toolSlotUpdates(state, 38).length, 0)
   assert.equal(state.bot.heldItem, null)
   await checkUntrusted(server, state)
   console.log(`PASS ${state.version}: default denies pickaxe fixture and normal client-supplied tool mining.`)
@@ -295,14 +298,23 @@ async function checkOptIn (server, state) {
   const toolSlot = 38 // Hotbar index 2, empty and selected by setup.
   const label = state.version + ': '
   await checkUntrusted(server, state)
-  state.bot.chat('/morecore test-pickaxe golden_pickaxe')
-  await until(() => goldSlotUpdates(state, toolSlot).length && bot.heldItem?.name === 'golden_pickaxe',
+  if (requestedTool !== toolFor(state)) {
+    const before = state.slots.length
+    state.bot.chat('/morecore test-pickaxe ' + requestedTool)
+    await until(() => state.messages.some(text => /pickaxe supported by your client version/i.test(text)),
+      label + 'incompatible tool was not explicitly rejected', fail)
+    assert.equal(bot.heldItem, null)
+    assert.equal(state.slots.slice(before).filter(packet => packet.slot === toolSlot).length, 0)
+    console.log(`PASS ${state.version}: copper pickaxe denied without touching selected slot.`)
+  }
+  state.bot.chat('/morecore test-pickaxe ' + toolFor(state))
+  await until(() => toolSlotUpdates(state, toolSlot).length && bot.heldItem?.name === toolFor(state),
     label + 'trusted test tool not received', fail)
-  assert.equal(damage(state, goldSlotUpdates(state, toolSlot).at(-1).item), 0)
+  assert.equal(damage(state, toolSlotUpdates(state, toolSlot).at(-1).item), 0)
 
-  const beforeEarly = goldSlotUpdates(state, toolSlot).length
+  const beforeEarly = toolSlotUpdates(state, toolSlot).length
   await dig(server, state, first, 2, mineTarget, true)
-  assert.equal(goldSlotUpdates(state, toolSlot).length, beforeEarly, label + 'early stop caused wear')
+  assert.equal(toolSlotUpdates(state, toolSlot).length, beforeEarly, label + 'early stop caused wear')
   assert.equal(itemsAtTarget(state, first).length, 0, label + 'early stop created a drop')
 
   await dig(server, state, first, 0)
@@ -310,7 +322,7 @@ async function checkOptIn (server, state) {
   assert.equal(bot.blockAt(first)?.name, mineTarget, label + 'stone broke before Stop')
   await dig(server, state, first, 2, 'air')
   await until(() => itemsAtTarget(state, first).length > 0 &&
-    goldSlotUpdates(state, toolSlot).some(p => damage(state, p.item) === 1),
+    toolSlotUpdates(state, toolSlot).some(p => damage(state, p.item) === 1),
   label + 'expected item spawn and authoritative tool damage packet', fail)
   const [spawn] = itemsAtTarget(state, first)
   const itemId = spawn.entityId
@@ -331,7 +343,7 @@ async function checkOptIn (server, state) {
   assert.equal(itemsAtTarget(state, first).length, 1, label + 'duplicate loot spawned')
   assert.equal(state.removals.filter(id => id === itemId).length, 1, label + 'duplicate removal')
   assert.equal(inventoryCount(state, minedDrop), 1, label + 'loot duplicated in inventory')
-  const damages = goldSlotUpdates(state, toolSlot).map(p => damage(state, p.item))
+  const damages = toolSlotUpdates(state, toolSlot).map(p => damage(state, p.item))
   assert.deepEqual(damages, [0, 1], label + 'tool should wear exactly once')
   console.log(`PASS ${state.version}: opt-in trusted pickaxe only, early stop neutral, ${mineTarget} → one ${minedDrop}; durability incremented once, pickup removes entity, replay is harmless.`)
 }

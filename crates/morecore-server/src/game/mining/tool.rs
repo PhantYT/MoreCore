@@ -11,6 +11,7 @@ use morecore_protocol::packets::play::ItemStack;
 enum PickaxeTier {
     Wood,
     Stone,
+    Copper,
     Iron,
     Gold,
     Diamond,
@@ -26,6 +27,7 @@ impl PickaxeTier {
         match item.name {
             "wooden_pickaxe" => Some(Self::Wood),
             "stone_pickaxe" => Some(Self::Stone),
+            "copper_pickaxe" => Some(Self::Copper),
             "iron_pickaxe" => Some(Self::Iron),
             "golden_pickaxe" => Some(Self::Gold),
             "diamond_pickaxe" => Some(Self::Diamond),
@@ -39,6 +41,7 @@ impl PickaxeTier {
         match self {
             Self::Wood => 59,
             Self::Stone => 131,
+            Self::Copper => 190,
             Self::Iron => 250,
             Self::Gold => 32,
             Self::Diamond => 1561,
@@ -52,6 +55,7 @@ impl PickaxeTier {
         match self {
             Self::Wood => 2,
             Self::Stone => 4,
+            Self::Copper => 5,
             Self::Iron => 6,
             Self::Gold => 12,
             Self::Diamond => 8,
@@ -119,10 +123,11 @@ mod tests {
     }
 
     #[test]
-    fn exact_base_tick_budgets_for_all_six_tool_tiers() {
+    fn exact_base_tick_budgets_for_all_supported_tool_tiers() {
         for (name, plain, cobble) in [
             ("wooden_pickaxe", 23, 30),
             ("stone_pickaxe", 12, 15),
+            ("copper_pickaxe", 9, 12),
             ("iron_pickaxe", 8, 10),
             ("golden_pickaxe", 4, 5),
             ("diamond_pickaxe", 6, 8),
@@ -162,6 +167,7 @@ mod tests {
         for (name, cap) in [
             ("wooden_pickaxe", 59),
             ("stone_pickaxe", 131),
+            ("copper_pickaxe", 190),
             ("iron_pickaxe", 250),
             ("golden_pickaxe", 32),
             ("diamond_pickaxe", 1561),

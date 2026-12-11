@@ -205,6 +205,21 @@ async function check (server, actor, viewer, enabled) {
   const cover = coveredNote.offset(0, 1, 0)
   actor.bot.chat(`/setblock ${cover.x} ${cover.y} ${cover.z} stone`)
   await wait(() => both(state => block(state, cover)?.name === 'stone'), 'note cover did not replicate')
+  const drumBase = at(3, 1)
+  const drumNote = drumBase.offset(0, 1, 0)
+  await place('stone', 8, drumBase)
+  await place('note_block', 7, drumNote)
+  const drum = states.map(state => {
+    const notes = []
+    for (const packet of ['named_sound_effect', 'sound_effect']) {
+      state.bot._client.on(packet, event => {
+        if ((event.soundName ?? event.sound?.data?.soundName) === 'minecraft:block.note_block.basedrum') {
+          notes.push(event)
+        }
+      })
+    }
+    return notes
+  })
   const harp = states.map(state => {
     const notes = []
     for (const packet of ['named_sound_effect', 'sound_effect']) {
@@ -249,6 +264,26 @@ async function check (server, actor, viewer, enabled) {
       assert.equal(heard.pitch, Math.fround(2 ** (-11 / 12)))
     }
   }
+  assert.ok(checkSingle(drumNote, 'instrument', enabled ? 'basedrum' : 'harp'))
+  assert.ok(checkSingle(drumNote, 'note', 0))
+  use(drumNote, 1)
+  if (enabled) {
+    await wait(() => checkSingle(drumNote, 'note', 1) && drum.every(notes => notes.length >= 1),
+      'stone drum did not tune or play')
+  }
+  await sendFence(actor)
+  await sendFence(viewer)
+  assert.ok(checkSingle(drumNote, 'note', enabled ? 1 : 0))
+  for (const notes of drum) {
+    assert.equal(notes.length, enabled ? 1 : 0)
+    if (enabled) {
+      assert.equal(notes[0].soundCategory, actor.legacy ? 2 : 'record')
+      assert.equal(notes[0].volume, 3)
+      assert.equal(notes[0].pitch, Math.fround(2 ** (-11 / 12)))
+    }
+  }
+  for (const notes of harp) assert.equal(notes.length, enabled ? 1 : 0, 'stone drum played harp')
+  if (enabled) console.log(`PASS ${actor.version}: stone base selects and plays exact basedrum, not harp.`)
   if (enabled) console.log(`PASS ${actor.version}: harp tuning and exact record sound; blocked cover only suppresses audio.`)
 
   if (!enabled) {

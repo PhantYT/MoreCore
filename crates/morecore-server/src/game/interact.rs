@@ -2516,17 +2516,14 @@ impl Region {
         true
     }
 
-    fn try_tune_harp(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) -> bool {
+    fn try_tune_plain_note(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) -> bool {
         use morecore_protocol::packets::play::{CommandSound, SoundCategory};
-        let Some((tuned, pitch)) = block::toggle_use::tune_harp(state) else {
-            return false;
-        };
         let Some(below) = self.chunks.loaded_terrain_block(pos.relative(Direction::Down)) else {
             return false;
         };
-        if !below.is_valid() || !matches!(below.block().name, "dirt" | "grass_block") {
+        let Some((tuned, pitch, sound)) = block::toggle_use::tune_plain_note(state, below) else {
             return false;
-        }
+        };
         let clear = self
             .chunks
             .loaded_terrain_block(pos.relative(Direction::Up))
@@ -2537,8 +2534,7 @@ impl Region {
         if !clear {
             return true;
         }
-        let name = morecore_types::Identifier::parse("minecraft:block.note_block.harp")
-            .expect("static sound identifier");
+        let name = morecore_types::Identifier::parse(sound).expect("static sound identifier");
         let center = [pos.x, pos.y, pos.z].map(|coordinate| f64::from(coordinate) + 0.5);
         let event = CommandSound {
             category: SoundCategory::Record,
@@ -2589,7 +2585,7 @@ impl Region {
             if p.inventory.main_hand().is_some() || p.inventory.off_hand().is_some() {
                 return false;
             }
-            return self.try_tune_harp(ctx, pos, state);
+            return self.try_tune_plain_note(ctx, pos, state);
         }
         if let Some(edits) = block::door_use::toggle_door(pos, state, |s| self.chunks.block(s)) {
             return edits.iter().all(|(pos, _)| allowed(*pos)) && self.change_blocks(ctx, &edits, None);
@@ -3145,6 +3141,16 @@ impl Region {
                 self.resend_block(ctx, i, part);
             }
             return false;
+        }
+        if ctx.config.experimental_block_use && placement.parts[0].1.block().name == "note_block" {
+            let below = placement.parts[0].0.relative(Direction::Down);
+            if let Some(base) = self.chunks.loaded_terrain_block(below) {
+                if let Some(instrument) = block::toggle_use::plain_note_instrument(base) {
+                    if let Some(adjusted) = placement.parts[0].1.with("instrument", instrument) {
+                        placement.parts[0].1 = adjusted;
+                    }
+                }
+            }
         }
         let (main_pos, main_state) = placement.parts[0];
         if block::is_admin_block(main_state) && !admin {

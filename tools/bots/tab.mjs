@@ -478,6 +478,18 @@ try {
     admin.client.chat(`/tellraw ${guest.username} {"text":"${namedProbe}","color":"gold","bold":true}`)
     await until(() => guest.tellraw.some(p => p.includes(namedProbe)), 'Named tellraw did not reach target')
     assert.ok(guest.tellraw.find(p => p.includes(namedProbe)).includes('gold'))
+    const arrayProbe = `tellraw-probe-array-${i}`
+    admin.client.chat(`/tellraw ${guest.username} [{"text":"${arrayProbe}","color":"gold","extra":[" first-child"]},[" nested"," suffix"],{"text":" final-child","color":"red"}]`)
+    await until(() => guest.tellraw.some(p => p.includes(arrayProbe)), 'Tellraw array did not reach target')
+    const arrayWire = guest.tellraw.find(p => p.includes(arrayProbe))
+    for (const token of ['gold', 'red', 'first-child', 'nested', 'suffix', 'final-child']) {
+      assert.ok(arrayWire.includes(token), `Tellraw array lost ${token}`)
+    }
+    const arrayOrder = ['first-child', 'nested', 'suffix', 'final-child'].map(token => arrayWire.indexOf(token))
+    assert.ok(arrayOrder.every((pos, j) => j === 0 || pos > arrayOrder[j - 1]))
+    assert.ok(clients.filter(c => c !== guest).every(c => !c.tellraw.some(p => p.includes(arrayProbe))))
+    await expectCommand(admin, '/tellraw @a ["tellraw-probe-denied",{"selector":"@a"}]', /Expected a supported JSON text component/)
+    await expectCommand(admin, '/tellraw @a []', /Expected a supported JSON text component/)
     const selfProbe = `tellraw-probe-self-${i}`
     admin.client.chat(`/tellraw @s "${selfProbe}"`)
     await until(() => admin.tellraw.some(p => p.includes(selfProbe)), 'Self tellraw did not reach sender')

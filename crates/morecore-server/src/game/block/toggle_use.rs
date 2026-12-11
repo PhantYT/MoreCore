@@ -100,18 +100,44 @@ pub(in super::super) fn press_button(state: BlockState) -> Option<ButtonPress> {
     }
 }
 
-/// Cycle a vanilla harp note, preserving instrument and power.
-pub(in crate::game) fn tune_harp(state: BlockState) -> Option<(BlockState, f32)> {
-    if !state.is_valid() || state.block().name != "note_block" || state.get("instrument") != Some("harp") {
+/// Verified ordinary note-block base instruments. Other blocks are not guessed.
+pub(in crate::game) fn plain_note_instrument(base: BlockState) -> Option<&'static str> {
+    if !base.is_valid() {
+        return None;
+    }
+    match base.block().name {
+        "dirt" | "grass_block" => Some("harp"),
+        "stone" => Some("basedrum"),
+        _ => None,
+    }
+}
+
+/// Cycle one note and learn the instrument from a supported actual base.
+pub(in crate::game) fn tune_plain_note(
+    state: BlockState,
+    base: BlockState,
+) -> Option<(BlockState, f32, &'static str)> {
+    if !state.is_valid()
+        || state.block().name != "note_block"
+        || !matches!(state.get("instrument"), Some("harp" | "basedrum"))
+    {
         return None;
     }
     let note: u8 = state.get("note")?.parse().ok()?;
     if note > 24 {
         return None;
     }
+    let instrument = plain_note_instrument(base)?;
+    let sound = match instrument {
+        "harp" => "minecraft:block.note_block.harp",
+        "basedrum" => "minecraft:block.note_block.basedrum",
+        _ => return None,
+    };
     let next = (note + 1) % 25;
-    let tuned = state.with("note", &next.to_string())?;
-    Some((tuned, 2.0_f64.powf((f64::from(next) - 12.0) / 12.0) as f32))
+    let tuned = state
+        .with("instrument", instrument)?
+        .with("note", &next.to_string())?;
+    Some((tuned, 2.0_f64.powf((f64::from(next) - 12.0) / 12.0) as f32, sound))
 }
 
 #[cfg(test)]
@@ -119,21 +145,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn harp_notes_wrap_and_keep_other_properties() {
-        for powered in ["false", "true"] {
-            for note in 0..=24 {
-                let state = BlockState::parse(&format!(
-                    "note_block[instrument=harp,note={note},powered={powered}]"
-                ))
-                .unwrap();
-                let (tuned, pitch) = tune_harp(state).unwrap();
-                let next = (note + 1) % 25;
-                assert_eq!(tuned, state.with("note", &next.to_string()).unwrap());
-                assert_eq!(pitch, 2.0_f64.powf((f64::from(next) - 12.0) / 12.0) as f32);
+    fn plain_notes_learn_known_base_wrap_and_keep_power() {
+        let block = |name| BlockState::parse(name).unwrap();
+        for (base, instrument) in [("dirt", "harp"), ("grass_block", "harp"), ("stone", "basedrum")] {
+            assert_eq!(plain_note_instrument(block(base)), Some(instrument));
+            for powered in ["false", "true"] {
+                for note in 0..=24 {
+                    let state = BlockState::from_properties(
+                        "note_block",
+                        [
+                            ("instrument", "harp"),
+                            ("note", &note.to_string()),
+                            ("powered", powered),
+                        ],
+                    )
+                    .unwrap();
+                    let (tuned, pitch, sound) = tune_plain_note(state, block(base)).unwrap();
+                    let next = (note + 1) % 25;
+                    assert_eq!(
+                        tuned,
+                        state
+                            .with("instrument", instrument)
+                            .unwrap()
+                            .with("note", &next.to_string())
+                            .unwrap()
+                    );
+                    assert_eq!(pitch, 2.0_f64.powf((f64::from(next) - 12.0) / 12.0) as f32);
+                    assert_eq!(sound, format!("minecraft:block.note_block.{instrument}"));
+                }
             }
         }
-        assert!(tune_harp(BlockState::parse("note_block[instrument=bass]").unwrap()).is_none());
-        assert!(tune_harp(BlockState(u16::MAX)).is_none());
+        let harp = block("note_block[instrument=harp]");
+        assert!(tune_plain_note(harp, block("sand")).is_none());
+        assert!(tune_plain_note(block("note_block[instrument=bass]"), block("stone")).is_none());
+        assert!(tune_plain_note(harp, BlockState(u16::MAX)).is_none());
     }
 
     #[test]

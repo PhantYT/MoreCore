@@ -1126,6 +1126,9 @@ impl Game {
         }
         let item = morecore_data::item_by_name(name).ok_or("Unknown pickaxe")?;
         let p = self.player_mut(player);
+        if morecore_data::remap::item_substituted(p.version, item) {
+            return Err("Choose a pickaxe supported by your client version.");
+        }
         let slot = p.inventory.selected_slot();
         if !p.inventory.issue_pickaxe(slot, item) {
             return Err("Select an empty hotbar slot and choose an ordinary pickaxe.");

@@ -806,6 +806,7 @@ const TEST_HOES: &[&str] = &[
 ];
 
 const TEST_PICKAXES: &[&str] = &[
+    "copper_pickaxe",
     "wooden_pickaxe",
     "stone_pickaxe",
     "iron_pickaxe",
@@ -1134,6 +1135,19 @@ fn parse_tellraw(input: &str) -> Option<Text> {
         }
         match value {
             Value::String(value) => literal(value),
+            Value::Array(children) => {
+                if children.len() > *budget {
+                    return None;
+                }
+                let mut children = children.into_iter();
+                // Minecraft uses the first component as the parent, including its style and any
+                // preexisting children. Following entries are appended, not emitted separately.
+                let mut text = component(children.next()?, depth + 1, budget)?;
+                for child in children {
+                    text.extra.push(component(child, depth + 1, budget)?);
+                }
+                Some(text)
+            }
             Value::Object(mut object) => {
                 let mut text = match object.remove("text")? {
                     Value::String(value) => literal(value)?,
@@ -4844,7 +4858,9 @@ mod tests {
             r#"{"text":"x","bold":"true"}"#,
             r#"{"text":"x","color":"unknown"}"#,
             r#"{"text":"x","extra":"y"}"#,
-            r#"["unsupported", "array"]"#,
+            r#"[]"#,
+            r#"["valid", {"selector":"@a"}]"#,
+            r#"["valid", {"text":"x","click_event":{"action":"run_command","command":"/stop"}}]"#,
             r#""a\u0000b""#,
         ] {
             assert!(parse_tellraw(invalid).is_none(), "{invalid}");
@@ -4857,6 +4873,26 @@ mod tests {
         let children = vec![r#""x""#; 64].join(",");
         assert!(parse_tellraw(&format!(r#"{{"text":"","extra":[{children}]}}"#)).is_none());
         assert!(parse_tellraw(&format!(r#""{}""#, "x".repeat(4096))).is_none());
+    }
+
+    #[test]
+    fn text_component_arrays_append_siblings_to_the_styled_first_component() {
+        let t = parse_tellraw(r#"[{"text":"root","bold":true,"extra":[" old"]},[" nested", " suffix"],{"text":" final","color":"gold","bold":false}]"#)
+            .expect("bounded literal array");
+        assert_eq!(t.to_plain(), "root old nested suffix final");
+        assert_eq!(t.style.bold, Some(true));
+        assert_eq!(t.extra[1].style.bold, None); // Inherits bold rather than resetting it.
+        assert_eq!(t.extra[1].extra.len(), 1);
+        assert_eq!(t.extra[2].style.bold, Some(false));
+
+        let children = vec![r#""x""#; 63].join(",");
+        assert!(parse_tellraw(&format!("[{children}]")).is_some());
+        assert!(parse_tellraw(&format!(r#"[{children},"x"]"#)).is_none());
+        let mut deep = r#""x""#.to_owned();
+        for _ in 0..9 {
+            deep = format!("[{deep}]");
+        }
+        assert!(parse_tellraw(&deep).is_none());
     }
 
     #[test]
