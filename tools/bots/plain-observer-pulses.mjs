@@ -237,6 +237,44 @@ async function check (server, actor, viewer, enabled) {
   assert.ok(states.every(view => !only(view, 'back').includes('true')))
   console.log(`PASS ${actor.version}: front only, no lamp output, ordered pulse, no stale edge after replacement.`)
 
+  // Both chunks were already streamed to actor and viewer; real commands edit
+  // immediately adjacent cells across x=15/16 in the same owned region.
+  const cross = new Vec3(Math.floor(x / 16) * 16 + 15, 4, 9)
+  const nextChunk = cross.offset(1, 0, 0)
+  const wrongSide = cross.offset(0, 0, 1)
+  await wait(() => [cross, nextChunk].every(p => has(p.offset(0, -1, 0), 'grass_block')),
+    'both seam chunks were not streamed')
+  const cmdSet = (p, value) => actor.bot.chat(`/setblock ${p.x} ${p.y} ${p.z} minecraft:${value}`)
+  const seamActor = [cross.x - 1.5, 4, cross.z + 0.5]
+  const beforeSeam = actor.positions
+  actor.bot.chat('/tp ' + seamActor.join(' '))
+  await wait(() => actor.positions > beforeSeam && equal(actor.position, seamActor), 'seam teleport missing')
+  positionPacket(actor, seamActor, true)
+  actor.bot._client.write('look', { yaw: -90, pitch: 0, ...ground })
+  await fence()
+  await place('observer', cross)
+  assert.ok(prop(cross, 'facing', 'east'), 'seam observer did not face east')
+  const seamEvents = new Map(states.map(view => [view, []]))
+  for (const view of states) {
+    view.bot.on('blockUpdate', (_old, next) => {
+      if (next?.name === 'observer' && next.position.equals(cross)) {
+        seamEvents.get(view).push(String(next.getProperties().powered))
+      }
+    })
+  }
+  cmdSet(wrongSide, 'stone')
+  await wait(() => has(wrongSide, 'stone'), 'seam side edit missing')
+  await sleep(350)
+  assert.ok(states.every(view => seamEvents.get(view).length === 0), 'side edit armed seam observer')
+  cmdSet(nextChunk, 'stone')
+  await wait(() => has(nextChunk, 'stone') && states.every(view => seamEvents.get(view).length >= 2),
+    'cross-chunk front edit did not settle')
+  for (const view of states) assert.deepEqual(seamEvents.get(view), ['true', 'false'])
+  cmdSet(nextChunk, 'stone')
+  await fence()
+  await sleep(350)
+  for (const view of states) assert.deepEqual(seamEvents.get(view), ['true', 'false'])
+  console.log(`PASS ${actor.version}: loaded chunk seam front-only pulse, exact actor/viewer states, no-op suppressed.`)
 }
 
 try {

@@ -263,10 +263,30 @@ impl Scoreboard {
         holder: &str,
         value: i32,
     ) -> Result<Vec<Event>, Error> {
+        self.update_score(objective, holder, |_| value)
+    }
+
+    pub(super) fn add_to_score(
+        &mut self,
+        objective: &str,
+        holder: &str,
+        delta: i32,
+    ) -> Result<Vec<Event>, Error> {
+        self.update_score(objective, holder, |previous| previous.wrapping_add(delta))
+    }
+
+    fn update_score(
+        &mut self,
+        objective: &str,
+        holder: &str,
+        update: impl FnOnce(i32) -> i32,
+    ) -> Result<Vec<Event>, Error> {
         Self::checked_holder(holder)?;
         let visible = self.is_displayed(objective);
         let scores = &mut self.objectives.get_mut(objective).ok_or(Error::NotFound)?.scores;
+        let value;
         if let Some(previous) = scores.get_mut(holder) {
+            value = update(*previous);
             if *previous == value {
                 return Ok(Vec::new());
             }
@@ -275,6 +295,7 @@ impl Scoreboard {
             if scores.len() >= MAX_HOLDERS {
                 return Err(Error::TooManyHolders);
             }
+            value = update(0);
             scores.insert(holder.to_owned(), value);
         }
         Ok(visible
@@ -521,6 +542,28 @@ mod tests {
         assert_eq!(board.set_score("a", "overflow", 0), Err(Error::TooManyHolders));
         assert_eq!(board.set_score("a", "a", 9).unwrap().len(), 1);
     }
+    #[test]
+    fn scoreboard_deltas_wrap_and_zero_creates_only_missing_scores() {
+        let mut board = Scoreboard::default();
+        board.create("a", Text::literal("A")).unwrap();
+        assert_eq!(board.get_score("a", "holder"), Err(Error::MissingScore));
+        assert!(board.add_to_score("a", "holder", 0).unwrap().is_empty());
+        assert_eq!(board.get_score("a", "holder"), Ok(0));
+        board.set_score("a", "holder", i32::MAX).unwrap();
+        board.display(ScoreSlot::Sidebar, Some("a")).unwrap();
+        assert!(board.add_to_score("a", "holder", 0).unwrap().is_empty());
+        assert_eq!(
+            board.add_to_score("a", "holder", 1).unwrap(),
+            [Event::Set {
+                objective: "a".into(),
+                holder: "holder".into(),
+                value: i32::MIN,
+            }]
+        );
+        board.add_to_score("a", "holder", -1).unwrap();
+        assert_eq!(board.get_score("a", "holder"), Ok(i32::MAX));
+    }
+
     #[test]
     fn scoreboard_title_and_render_changes_are_silent_hidden_and_coherent_visible() {
         let mut board = Scoreboard::default();

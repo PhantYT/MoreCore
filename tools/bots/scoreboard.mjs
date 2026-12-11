@@ -184,6 +184,28 @@ try {
   assert.equal(latest.action,0)
   assert.equal(latest.type,0)
   assert(JSON.stringify(latest.displayText).includes('Latest title'))
+  await expect(first, '/scoreboard players add Amy scores 1', 'command.unknown.command')
+  await expect(admin, '/scoreboard players add @a scores 1', 'not a selector')
+  await expect(admin, '/scoreboard players add Amy scores -1', 'nonnegative 32-bit')
+  await expect(admin, '/scoreboard players remove Amy scores 2147483648', 'nonnegative 32-bit')
+  await expect(admin, '/scoreboard players remove overflow other 1', 'capacity reached')
+  await expect(admin, '/scoreboard players add Zed other 2', 'Scoreboard updated')
+  await expect(admin, '/scoreboard players get Zed other', 'Scoreboard score: 11')
+  await expect(admin, '/scoreboard players add Amy scores 0', 'Scoreboard updated')
+  await expectCounts([[admin,15],[first,15],[scored,9],[styledJoin,5]])
+  await expect(admin, '/scoreboard players add Amy scores 1', 'Scoreboard updated')
+  await expect(admin, '/scoreboard players remove Amy scores 1', 'Scoreboard updated')
+  await expect(admin, '/scoreboard players remove NewScore scores 7', 'Scoreboard updated')
+  await expect(admin, '/scoreboard players add ZeroScore scores 0', 'Scoreboard updated')
+  const observers = [[admin,15],[first,15],[scored,9],[styledJoin,5]]
+  await expectCounts(observers.map(([c,n]) => [c,n+4]))
+  for (const [c,n] of observers) {
+    assert.deepEqual(signedShape(c,n),[
+      ['scoreboard_score','Amy',-2147483648],['scoreboard_score','Amy',2147483647],
+      ['scoreboard_score','NewScore',-7],['scoreboard_score','ZeroScore',0]
+    ])
+  }
+  console.log('PASS 1.16.5/1.21.4/1.21.11: exact native score delta, wrapping both ways, zero dedup, capacity and hidden silence.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: coherent native objective title/render, hidden update silence, dedup and current join state.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: signed scoreboard values, exact objective reset, sorted active rejoin, and hidden capacity guard.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: operator-only dummy objectives, no default or hidden traffic, active-only deduplicated join snapshot and ordered show/clear/remove.')

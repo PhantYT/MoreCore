@@ -1654,7 +1654,11 @@ impl Region {
         }
         for side in Direction::ALL {
             let observer = changed.relative(side);
-            if observer.chunk() != changed.chunk() || !self.may_use(observer.chunk()) {
+            // The committed front edit is already authoritative in this
+            // region. A pulse only revalidates the observer itself: its holder
+            // is pinned and carries the debt if ownership subsequently splits.
+            // Never open terrain or deliver to a different region here.
+            if !self.may_use(observer.chunk()) {
                 continue;
             }
             let Some(state) = self.chunks.loaded_terrain_block(observer) else {

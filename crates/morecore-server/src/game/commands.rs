@@ -45,7 +45,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["list"],
         level: 0,
-        usage: "/list",
+        usage: "/list [uuids]",
     },
     Command {
         names: &["tps", "mspt"],
@@ -110,7 +110,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["scoreboard"],
         level: 2,
-        usage: "/scoreboard <objectives ... | players set|get|reset holder objective [score]>",
+        usage: "/scoreboard <objectives ... | players set|get|reset|add|remove holder objective [score]>",
     },
     Command {
         names: &["bossbar"],
@@ -266,7 +266,11 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let root = t.literal(0, name, true);
                     t.server_argument(root, "command", greedy, true);
                 }
-                "list" | "tps" | "save-all" | "seed" | "stop" => {
+                "list" => {
+                    let root = t.literal(0, name, true);
+                    t.literal(root, "uuids", true);
+                }
+                "tps" | "save-all" | "seed" | "stop" => {
                     t.literal(0, name, true);
                 }
                 "me" | "say" => {
@@ -440,12 +444,14 @@ pub fn tree_for(level: u8) -> CommandTree {
                 "scoreboard" => {
                     let root = t.literal(0, name, false);
                     let players = t.literal(root, "players", false);
-                    for action in ["set", "get", "reset"] {
+                    for action in ["set", "get", "reset", "add", "remove"] {
                         let action_node = t.literal(players, action, false);
                         let holder = t.argument(action_node, "holder", word, false);
-                        let objective = t.argument(holder, "objective", word, action != "set");
-                        if action == "set" {
-                            t.argument(objective, "score", Parser::Integer { min: None, max: None }, true);
+                        let takes_score = matches!(action, "set" | "add" | "remove");
+                        let objective = t.argument(holder, "objective", word, !takes_score);
+                        if takes_score {
+                            let min = (action != "set").then_some(0);
+                            t.argument(objective, "score", Parser::Integer { min, max: None }, true);
                         }
                     }
                     let objectives = t.literal(root, "objectives", false);
@@ -732,6 +738,7 @@ fn options<'a>(
                 .collect();
         }
         ("gamemode", []) => &["survival", "creative", "adventure", "spectator"],
+        ("list", []) => &["uuids"],
         ("worldborder", []) => &["get"],
         ("time", []) => &["set", "add", "query"],
         ("time", ["query"]) => &TIME_QUERIES,
@@ -781,7 +788,7 @@ fn options<'a>(
                 .collect();
         }
         ("scoreboard", []) => &["objectives", "players"],
-        ("scoreboard", ["players"]) => &["set", "get", "reset"],
+        ("scoreboard", ["players"]) => &["set", "get", "reset", "add", "remove"],
         ("scoreboard", ["objectives"]) => &["add", "remove", "list", "modify", "setdisplay"],
         ("scoreboard", ["objectives", "modify", _]) => &["displayname", "rendertype"],
         ("scoreboard", ["objectives", "modify", _, "rendertype"]) => &["integer", "hearts"],
@@ -1147,6 +1154,18 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             };
             g.scoreboard.set_score(objective, holder, value)
         }
+        ["players", action @ ("add" | "remove"), holder, objective, raw] => {
+            let Ok(amount) = raw.parse::<i32>() else {
+                fail(g, "Expected a nonnegative 32-bit scoreboard amount.");
+                return;
+            };
+            if amount < 0 {
+                fail(g, "Expected a nonnegative 32-bit scoreboard amount.");
+                return;
+            }
+            let delta = if *action == "add" { amount } else { -amount };
+            g.scoreboard.add_to_score(objective, holder, delta)
+        }
         ["players", "reset", holder, objective] => g.scoreboard.reset_score(objective, holder),
         ["players", "get", holder, objective] => {
             match g.scoreboard.get_score(objective, holder) {
@@ -1234,7 +1253,7 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
         _ => {
             fail(
                 g,
-                "Usage: /scoreboard <objectives ... | players set|get|reset holder objective [score]>.",
+                "Usage: /scoreboard <objectives ... | players set|get|reset|add|remove holder objective [score]>.",
             );
             return;
         }
@@ -2716,8 +2735,19 @@ pub(super) fn run_measured(
                 .collect();
             reply(g, src, Text::literal(lines.join("\n")));
         }
-        "list" => {
-            let names: Vec<String> = g.players().map(|p| p.profile.name.clone()).collect();
+        "list" if matches!(args.as_slice(), [] | ["uuids"]) => {
+            let with_uuids = !args.is_empty();
+            let names: Vec<String> = g
+                .players()
+                .map(|p| {
+                    let profile = &p.profile;
+                    if with_uuids {
+                        format!("{} ({})", profile.name, crate::profile::uuid_string(profile.uuid))
+                    } else {
+                        profile.name.clone()
+                    }
+                })
+                .collect();
             let text = tr(
                 "commands.list.players",
                 vec![
