@@ -390,8 +390,19 @@ async function check (server, state, index, enabled) {
   await act(2, { 2: 'flint:1', 0: 'flint_and_steel:1', cursor: null }, 'shapeless flint and steel preview')
   await act(0, { 0: null, 2: null, 3: null, cursor: 'flint_and_steel:1' }, 'craft exactly one new flint and steel')
   await act(20, { 20: 'flint_and_steel:1', cursor: null }, 'store flint and steel')
-  assert.equal(state.drops.length, 11, 'material fixtures should be the only dropped entities')
-  console.log(`PASS ${state.version}: planks, sticks, table, both fuels for torches, wool, sandstone, stone button and plate, sugar and book, shears and flint and steel; exact consumption, wrong shapes and stale/forged rejection, grid and cursor restitution.`)
+  const pumpkin = await receiveMaterial('pumpkin', 1)
+  const egg = await receiveMaterial('egg', 1)
+  await act(17, { 17: null, cursor: 'sugar:1' }, 'take crafted sugar')
+  await act(1, { 1: 'sugar:1', cursor: null }, 'place sugar for pie')
+  await act(pumpkin, { [pumpkin]: null, cursor: 'pumpkin:1' }, 'take pumpkin')
+  await act(4, { 4: 'pumpkin:1', cursor: null }, 'place pumpkin for pie')
+  await act(0, {}, 'pie cannot craft without the egg', {}, false)
+  await act(egg, { [egg]: null, cursor: 'egg:1' }, 'take egg')
+  await act(3, { 3: 'egg:1', 0: 'pumpkin_pie:1', cursor: null }, 'shapeless pie preview')
+  await act(0, { 0: null, 1: null, 3: null, 4: null, cursor: 'pumpkin_pie:1' }, 'craft exactly one pie')
+  await act(21, { 21: 'pumpkin_pie:1', cursor: null }, 'store pie')
+  assert.equal(state.drops.length, 13, 'material fixtures should be the only dropped entities')
+  console.log(`PASS ${state.version}: planks, sticks, table, both fuels for torches, wool, sandstone, stone button and plate, sugar and book, shears and flint and steel, pumpkin pie; exact consumption, wrong shapes and stale/forged rejection, grid and cursor restitution.`)
 }
 
 try {

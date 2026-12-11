@@ -383,7 +383,7 @@ fn block_state(
         };
         let support = world.block(target.relative(side.opposite()));
         let attached = if name == "ladder" {
-            ladder_support(support, side)
+            full_horizontal_support(support, side)
         } else {
             sturdy(support)
         };
@@ -544,9 +544,9 @@ fn block_state(
     Some(s)
 }
 
-/// Ladder-specific FULL side faces of regular slabs and stairs. Other
+/// FULL side faces of regular slabs and stairs for wall attachments. Other
 /// block families keep their existing support behavior.
-fn ladder_support(support: BlockState, side: Direction) -> bool {
+fn full_horizontal_support(support: BlockState, side: Direction) -> bool {
     if !support.is_valid() || !side.is_horizontal() {
         return false;
     }
@@ -708,22 +708,37 @@ fn standing_or_wall(
     }
     // Heads need nothing to hold them.
     let free = name.ends_with("_skull") || name.ends_with("_head");
+    let full_face = matches!(name, "torch" | "soul_torch" | "redstone_torch");
     match ctx.face {
         Up => block_state(world, standing, ctx, target, existing, None, false),
         side if side.is_horizontal() => {
-            if !free && !sturdy_at(world, target.relative(side.opposite())) {
+            if !free && !variant_wall_support(world, target, side, full_face) {
                 return None;
             }
             block_state(world, wall, ctx, target, existing, Some(side), false)
         }
         _ => {
             let look = ctx.horizontal_direction();
-            if free || sturdy_at(world, target.relative(look)) {
+            if free || variant_wall_support(world, target, look.opposite(), full_face) {
                 block_state(world, wall, ctx, target, existing, Some(look.opposite()), false)
             } else {
                 block_state(world, standing, ctx, target, existing, None, false)
             }
         }
+    }
+}
+
+fn variant_wall_support(
+    world: &mut impl BlockGetter,
+    target: BlockPos,
+    side: Direction,
+    full_face: bool,
+) -> bool {
+    let support = world.block(target.relative(side.opposite()));
+    if full_face {
+        full_horizontal_support(support, side)
+    } else {
+        sturdy(support)
     }
 }
 
@@ -818,10 +833,10 @@ mod soil_tests {
         for face in [North, South, East, West] {
             for slab in ["top", "bottom", "double"] {
                 let state = parse(&format!("oak_slab[type={slab}]"));
-                assert_eq!(ladder_support(state, face), slab == "double");
+                assert_eq!(full_horizontal_support(state, face), slab == "double");
             }
-            assert!(ladder_support(parse("stone"), face));
-            assert!(!ladder_support(BlockState::AIR, face));
+            assert!(full_horizontal_support(parse("stone"), face));
+            assert!(!full_horizontal_support(BlockState::AIR, face));
         }
         for facing in [North, South, East, West] {
             for half in ["top", "bottom"] {
@@ -844,11 +859,48 @@ mod soil_tests {
                                 "inner_right" => side == facing || side == facing.clockwise(),
                                 _ => false,
                             };
-                            assert_eq!(ladder_support(state, side), expected, "{state:?} {side:?}");
+                            assert_eq!(
+                                full_horizontal_support(state, side),
+                                expected,
+                                "{state:?} {side:?}"
+                            );
                         }
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn wall_torch_variants_share_full_face_support_without_changing_standing_placement() {
+        let support = BlockPos::new(8, 4, 8);
+        let mut world = rustc_hash::FxHashMap::default();
+        let mut ctx = PlaceContext {
+            clicked: support,
+            face: East,
+            cursor: [1.0, 0.5, 0.5],
+            yaw: 0.0,
+            pitch: 45.0,
+            sneaking: false,
+            min_y: 0,
+            max_y: 255,
+        };
+        for (item, expected) in [
+            ("torch", "wall_torch"),
+            ("soul_torch", "soul_wall_torch"),
+            ("redstone_torch", "redstone_wall_torch"),
+        ] {
+            let item = super::super::item_block(item_by_name(item).unwrap()).unwrap();
+            world.insert(support, BlockState::parse("oak_slab[type=bottom]").unwrap());
+            assert!(place(&mut world, item, &ctx).is_none());
+            world.insert(support, BlockState::parse("oak_slab[type=double]").unwrap());
+            let actual = place(&mut world, item, &ctx).unwrap();
+            assert_eq!(actual.parts[0].0, support.relative(East));
+            assert_eq!(actual.parts[0].1.block().name, expected);
+            ctx.face = Up;
+            world.insert(support, BlockState::default_of("stone").unwrap());
+            assert!(place(&mut world, item, &ctx).is_some());
+            ctx.face = East;
         }
     }
 

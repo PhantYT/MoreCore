@@ -213,8 +213,8 @@ async function check (server, actor, viewer, enabled) {
   await dig(back)
   await stairShape('straight', 'removing back stair did not restore straight shape')
 
-  const ladder = (support, direction) => {
-    const item = new Item(actor.bot.registry.itemsByName.ladder.id, 1)
+  const ladder = (support, direction, name = 'ladder') => {
+    const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
     actor.bot._client.write('set_creative_slot', { slot: 39, item: Item.toNotch(item) })
     actor.bot._client.write('held_item_slot', { slotId: 3 })
     actor.bot._client.write('block_place', {
@@ -229,6 +229,12 @@ async function check (server, actor, viewer, enabled) {
   ladder(steps, 3)
   await wait(() => states.every(client => block(client, front)?.name === 'ladder'), 'full stair face refused ladder')
   await checkProps(front, { facing: 'south' }, 'ladder on straight stair has wrong facing')
+  await dig(front)
+  ladder(steps, 2, 'torch')
+  await sendFence()
+  assert.ok(states.every(client => block(client, back)?.name === 'air'), 'open stair face accepted torch')
+  ladder(steps, 3, 'torch')
+  await wait(() => states.every(client => block(client, front)?.name === 'wall_torch'), 'full stair face refused torch')
   const slab = at(3, 2)
   const slabSide = slab.offset(1, 0, 0)
   await place('oak_slab', 0, slab)
@@ -236,6 +242,9 @@ async function check (server, actor, viewer, enabled) {
   ladder(slab, 5)
   await sendFence()
   assert.ok(states.every(client => block(client, slabSide)?.name === 'air'), 'half slab side accepted ladder')
+  ladder(slab, 5, 'soul_torch')
+  await sendFence()
+  assert.ok(states.every(client => block(client, slabSide)?.name === 'air'), 'half slab side accepted soul torch')
   // Clicking the slab top with the same slab merges it into a double.
   const secondSlab = new Item(actor.bot.registry.itemsByName.oak_slab.id, 1)
   actor.bot._client.write('set_creative_slot', { slot: 36, item: Item.toNotch(secondSlab) })
@@ -248,6 +257,11 @@ async function check (server, actor, viewer, enabled) {
   ladder(slab, 5)
   await wait(() => states.every(client => block(client, slabSide)?.name === 'ladder'), 'double slab side refused ladder')
   console.log(`PASS ${actor.version}: ladder full stair and double-slab faces, denied partial faces.`)
+  await dig(slabSide)
+  ladder(slab, 5, 'soul_torch')
+  await wait(() => states.every(client => block(client, slabSide)?.name === 'soul_wall_torch'), 'double slab side refused soul torch')
+  await checkProps(slabSide, { facing: 'east' }, 'soul wall torch has wrong facing')
+  console.log(`PASS ${actor.version}: wall torch full stair and double-slab faces, denied partial faces.`)
 
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {

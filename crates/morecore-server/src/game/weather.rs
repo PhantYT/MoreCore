@@ -11,7 +11,8 @@ pub(super) enum Kind {
 }
 
 pub(super) const NAMES: &[&str] = &["clear", "rain", "thunder"];
-pub(super) const MAX_SECONDS: i32 = 3600;
+pub(super) const DEFAULT_TICKS: u32 = 300 * 20;
+pub(super) const MAX_TICKS: u32 = 3600 * 20;
 
 impl Kind {
     pub(super) fn parse(text: &str) -> Option<Self> {
@@ -63,10 +64,10 @@ impl State {
         self.current
     }
 
-    pub(super) fn set(&mut self, kind: Kind, now: u64, seconds: u32) -> bool {
+    pub(super) fn set(&mut self, kind: Kind, now: u64, ticks: u32) -> bool {
         let changed = self.current != kind;
         self.current = kind;
-        self.expires_at = (kind != Kind::Clear).then(|| now.saturating_add(u64::from(seconds) * 20));
+        self.expires_at = (kind != Kind::Clear).then(|| now.saturating_add(u64::from(ticks)));
         changed
     }
 
@@ -83,13 +84,24 @@ mod tests {
     fn same_weather_renews_without_an_update_and_expires_once() {
         let mut state = State::default();
         assert!(!state.expire(100));
-        assert!(state.set(Kind::Rain, 100, 1));
-        assert!(!state.set(Kind::Rain, 115, 2));
+        assert!(state.set(Kind::Rain, 100, 20));
+        assert!(!state.set(Kind::Rain, 115, 40));
         assert!(!state.expire(120));
         assert!(!state.expire(154));
         assert!(state.expire(155));
         assert_eq!(state.current(), Kind::Clear);
         assert!(!state.expire(156));
+    }
+
+    #[test]
+    fn short_expiration_uses_ticks_not_seconds() {
+        let mut state = State::default();
+        assert!(state.set(Kind::Thunder, 100, 3));
+        assert!(!state.expire(102));
+        assert!(state.expire(103));
+        assert!(!state.expire(104));
+        assert!(state.set(Kind::Rain, u64::MAX - 1, 3));
+        assert!(state.expire(u64::MAX));
     }
 
     #[test]

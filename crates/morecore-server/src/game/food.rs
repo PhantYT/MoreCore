@@ -30,6 +30,7 @@ pub(super) fn food(stack: ItemStack) -> Option<Food> {
         "cooked_porkchop" => (8, 12.8),
         "beetroot" => (1, 1.2),
         "potato" => (1, 0.6),
+        "pumpkin_pie" => (8, 4.8),
         _ => return None,
     };
     Some(Food {
@@ -133,6 +134,7 @@ mod tests {
             ("cooked_porkchop", 8, 12.8),
             ("beetroot", 1, 1.2),
             ("potato", 1, 0.6),
+            ("pumpkin_pie", 8, 4.8),
         ] {
             assert_eq!(
                 food(stack(name, 64)),

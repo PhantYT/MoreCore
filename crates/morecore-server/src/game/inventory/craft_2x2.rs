@@ -54,6 +54,13 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         {
             ("flint_and_steel", 1)
         }
+        m if m.count_ones() == 3
+            && ["pumpkin", "sugar", "egg"]
+                .iter()
+                .all(|&item| materials.contains(&Some(item))) =>
+        {
+            ("pumpkin_pie", 1)
+        }
         0b1111 if planks => ("crafting_table", 1),
         0b1111 if materials == [Some("string"); 4] => ("white_wool", 1),
         0b1111 if materials == [Some("sand"); 4] => ("sandstone", 1),
@@ -225,6 +232,33 @@ mod tests {
             grid[position] = Some(item("rabbit_hide", 1));
             assert_eq!(plan(grid), None);
         }
+    }
+
+    #[test]
+    fn pumpkin_pie_requires_three_exact_shapeless_ingredients() {
+        for empty in 0..4 {
+            let mut grid = [None; 4];
+            for (slot, ingredient) in (0..4).filter(|&i| i != empty).zip(["egg", "sugar", "pumpkin"]) {
+                grid[slot] = Some(item(ingredient, 2));
+            }
+            let out = plan(grid).unwrap();
+            assert_eq!(out.output, item("pumpkin_pie", 1));
+            assert_eq!(
+                out.remaining,
+                grid.map(|slot| slot.map(|s| ItemStack::new(s.item, 1)))
+            );
+            grid[empty] = Some(item("sugar", 1));
+            assert_eq!(plan(grid), None);
+        }
+        assert_eq!(
+            plan([
+                Some(item("egg", 1)),
+                Some(item("sugar", 1)),
+                Some(item("carved_pumpkin", 1)),
+                None
+            ]),
+            None
+        );
     }
 
     #[test]

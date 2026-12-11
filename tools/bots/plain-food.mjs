@@ -22,7 +22,8 @@ const variants = new Map([
   ['baked_potato', [5, 6]],
   ['cooked_porkchop', [8, 12.8]],
   ['beetroot', [1, 1.2]],
-  ['potato', [1, 0.6]]
+  ['potato', [1, 0.6]],
+  ['pumpkin_pie', [8, 4.8]]
 ])
 const foodKind = process.env.MC_PLAIN_FOOD_ITEM ?? 'apple'
 assert.ok(variants.has(foodKind), 'unknown food fixture item')

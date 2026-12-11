@@ -110,7 +110,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["weather"],
         level: 2,
-        usage: "/weather <clear|rain|thunder> [seconds]",
+        usage: "/weather <clear|rain|thunder> [seconds|duration t/s/d]",
     },
     Command {
         names: &["tag"],
@@ -422,15 +422,7 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let root = t.literal(0, name, false);
                     for kind in super::weather::NAMES {
                         let mode = t.literal(root, kind, true);
-                        t.argument(
-                            mode,
-                            "seconds",
-                            Parser::Integer {
-                                min: Some(1),
-                                max: Some(super::weather::MAX_SECONDS),
-                            },
-                            true,
-                        );
+                        t.argument(mode, "duration", word, true);
                     }
                 }
                 "tag" => {
@@ -712,6 +704,7 @@ pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &[
     "beetroot",
     "potato",
     "cooked_porkchop",
+    "pumpkin_pie",
 ];
 pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite", "diorite", "andesite"];
 pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
@@ -725,6 +718,8 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "leather",
     "iron_ingot",
     "flint",
+    "pumpkin",
+    "egg",
 ];
 const TEST_HOES: &[&str] = &[
     "wooden_hoe",
@@ -1908,7 +1903,7 @@ fn plain_command_item(name: &str) -> Option<u16> {
 }
 
 fn weather_command(g: &mut Game, src: Source, args: &[&str]) {
-    use super::weather::{Kind, MAX_SECONDS};
+    use super::weather::{DEFAULT_TICKS, Kind};
     if !g.config.experimental_weather {
         error(g, src, Text::literal("Experimental weather is disabled."));
         return;
@@ -1924,24 +1919,21 @@ fn weather_command(g: &mut Game, src: Source, args: &[&str]) {
         return;
     }
     let parsed = match args {
-        [kind] => Kind::parse(kind).map(|kind| (kind, 300)),
-        [kind, seconds] => Kind::parse(kind).zip(
-            seconds
-                .parse::<u32>()
-                .ok()
-                .filter(|s| (1..=MAX_SECONDS as u32).contains(s)),
-        ),
+        [kind] => Kind::parse(kind).map(|kind| (kind, DEFAULT_TICKS)),
+        [kind, duration] => Kind::parse(kind).zip(weather_duration(duration)),
         _ => None,
     };
-    let Some((kind, seconds)) = parsed else {
+    let Some((kind, ticks)) = parsed else {
         error(
             g,
             src,
-            Text::literal("Expected clear, rain, or thunder and 1–3600 seconds."),
+            Text::literal(
+                "Expected clear, rain, or thunder and 1–3600 whole seconds or a t/s/d duration of 1–72000 ticks.",
+            ),
         );
         return;
     };
-    if g.weather.set(kind, g.tick, seconds) {
+    if g.weather.set(kind, g.tick, ticks) {
         g.send_overworld_weather();
     }
     reply(g, src, Text::literal("Weather updated."));
@@ -2775,6 +2767,21 @@ fn clock_time(raw: &str) -> Option<i64> {
     if let Ok(value) = raw.parse::<i64>() {
         return (value >= 0).then_some(value);
     }
+    decimal_tick_duration(raw)
+}
+
+/// Weather historically used whole seconds without a suffix; explicit units
+/// use the same decimal-to-tick conversion as the command clock.
+fn weather_duration(raw: &str) -> Option<u32> {
+    let ticks = if matches!(raw.as_bytes().last(), Some(b't' | b's' | b'd')) {
+        u32::try_from(decimal_tick_duration(raw)?).ok()?
+    } else {
+        raw.parse::<u32>().ok()?.checked_mul(20)?
+    };
+    (1..=super::weather::MAX_TICKS).contains(&ticks).then_some(ticks)
+}
+
+fn decimal_tick_duration(raw: &str) -> Option<i64> {
     let raw = raw.strip_prefix('+').unwrap_or(raw);
     let (number, factor) = match raw.as_bytes().last() {
         Some(b't') => (&raw[..raw.len() - 1], 1),
@@ -4102,6 +4109,43 @@ mod tests {
             assert_eq!(actual.iter().any(|name| name == "seed"), level >= 2);
             assert_eq!(actual.iter().any(|name| name == "op"), level >= 3);
             assert_eq!(actual.iter().any(|name| name == "stop"), level >= 4);
+        }
+    }
+
+    #[test]
+    fn weather_durations_keep_bare_seconds_and_accept_explicit_units() {
+        for (raw, ticks) in [
+            ("1", 20),
+            ("+1", 20),
+            ("3600", 72_000),
+            ("1t", 1),
+            ("2s", 40),
+            ("0.125s", 3),
+            ("0.025s", 1),
+            (".25d", 6000),
+            ("72000t", 72_000),
+            ("3d", 72_000),
+        ] {
+            assert_eq!(weather_duration(raw), Some(ticks), "{raw}");
+        }
+        for raw in [
+            "",
+            "0",
+            "0t",
+            "-2",
+            "1.5",
+            "0.499t",
+            "0.0249s",
+            "3601",
+            "72001t",
+            "3.01d",
+            "4294967295",
+            "9999999999999d",
+            "day",
+            "1S",
+            "1e2s",
+        ] {
+            assert_eq!(weather_duration(raw), None, "{raw}");
         }
     }
 

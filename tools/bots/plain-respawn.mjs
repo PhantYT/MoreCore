@@ -417,13 +417,31 @@ try {
     const states = profiles.map(profile => enter(server, profile))
     await Promise.all(states.map((state, index) => check(server, state, index, enabled)))
     if (enabled && commandWeather) {
-      const expected = [...wet(1), ['respawn'], ...wet(1), ...wet(0), ...clearSky]
-      server.proc.stdin.write('weather rain 1\n')
-      await until(() => states.every(s => s.atmospheric.length >= expected.length),
-        'rain did not expire to clear', () => problem(server))
-      await sleep(350)
-      for (const state of states) assert.deepEqual(state.atmospheric, expected)
-      console.log('PASS 1.16.5/1.21.4/1.21.11: exact timed weather, native login/respawn snapshots, and one expiration to clear.')
+      let before = [...wet(1), ['respawn'], ...wet(1)]
+      const rejected = () => server.lines.filter(line => line.includes('or a t/s/d duration of 1–72000 ticks')).length
+      for (const bad of ['0t', '3.01d', '1.5']) {
+        const previous = rejected()
+        server.proc.stdin.write(`weather rain ${bad}\n`)
+        await until(() => rejected() > previous, `weather accepted invalid duration ${bad}`, () => problem(server))
+      }
+      for (const state of states) assert.deepEqual(state.atmospheric, before)
+      const durations = ['40t', '2s', '0.001666666666666667d']
+      for (const [index, duration] of durations.entries()) {
+        const raining = [...before, ...wet(0)]
+        const expected = [...raining, ...clearSky]
+        const started = performance.now()
+        states[index].bot.chat(`/weather rain ${duration}`)
+        await until(() => states.every(s => s.atmospheric.length >= raining.length),
+          `explicit duration ${duration} did not begin rain`, () => problem(server))
+        for (const state of states) assert.deepEqual(state.atmospheric, raining)
+        await until(() => states.every(s => s.atmospheric.length >= expected.length),
+          `rain did not expire to clear for ${duration}`, () => problem(server), 6500)
+        assert.ok(performance.now() - started >= 1450, `40 ticks expired too soon for ${duration}`)
+        await sleep(150)
+        for (const state of states) assert.deepEqual(state.atmospheric, expected)
+        before = expected
+      }
+      console.log('PASS 1.16.5/1.21.4/1.21.11: legacy unsuffixed weather, native login/respawn snapshots, rejected durations, and explicit tick expiry.')
     }
     await stop(server, true)
   }
