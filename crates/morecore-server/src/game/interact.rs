@@ -1688,7 +1688,9 @@ impl Region {
         for (pos, retired) in std::mem::take(&mut self.observer_retirements) {
             self.release_observer_pin(pos, retired);
         }
+        use super::block::observer_state::{Pulse, facing};
         let mut observers = std::mem::take(&mut self.observers);
+        let mut rises = Vec::new();
         for pos in observers.due(ctx.tick) {
             let loaded = self
                 .may_use(pos.chunk())
@@ -1700,14 +1702,39 @@ impl Region {
                 {
                     return false;
                 }
-                // Ordinary packets without observer discovery, output propagation or recursion.
+                // Do not feed the edge through normal edit discovery: it
+                // would invalidate the source's pending off transition.
                 self.publish_observer_state(ctx, pos, state);
+                if state.get("powered") == Some("true") {
+                    rises.push((pos, expected, state));
+                }
                 true
             }) {
                 self.release_observer_pin(pos, retired);
             }
         }
         self.observers = observers;
+        // Straight, same-facing chains are acyclic. Only the leading edge
+        // arms one new pulse, after the current due batch; no generic power
+        // propagation or terrain loads. The usual admission cap and pin apply.
+        for (pos, old, new) in rises {
+            let Some(direction) = facing(new) else { continue };
+            let rear = pos.relative(direction.opposite());
+            if !self.may_use(rear.chunk()) {
+                continue;
+            }
+            let Some(state) = self.chunks.loaded_terrain_block(rear) else {
+                continue;
+            };
+            if facing(state) != Some(direction) {
+                continue;
+            }
+            if let Some(pulse) = Pulse::on_front_change(rear, state, pos, old, new, ctx.tick) {
+                self.observers.arm(&ctx.world.observer_budget, rear, pulse, || {
+                    self.chunks.pin_simulation(rear.chunk())
+                });
+            }
+        }
     }
 
     fn publish_observer_state(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) {

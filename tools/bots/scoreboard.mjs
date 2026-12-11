@@ -57,7 +57,10 @@ function shape (events) {
 try {
   await writeFile(join(dir, 'eula.txt'), 'eula=true\n')
   await writeFile(join(dir, 'server.properties'), 'online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nview-distance=2\nsimulation-distance=2\nlevel-type=minecraft:flat\n')
-  await writeFile(join(dir, 'ops.json'), JSON.stringify([{ name: 'ScoreOp', uuid: offlineUuid('ScoreOp'), level: 2, bypassesPlayerLimit: false }]))
+  const operatorNames = ['ScoreOp', 'ScoreOpMid', 'ScoreOpNew']
+  await writeFile(join(dir, 'ops.json'), JSON.stringify(operatorNames.map(name => ({
+    name, uuid: offlineUuid(name), level: 2, bypassesPlayerLimit: false
+  }))))
   const binary = resolve(process.env.MC_SCOREBOARD_BINARY ?? '../../target/debug/morecore')
   server = spawn(binary, [], { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' } })
   server.on('error', e => { lines.push(e.message); done = true })
@@ -74,6 +77,9 @@ try {
   await until(() => [admin, first].every(c => c.joined && c.chunks > 0), 'Two scoreboard clients did not join')
   await expectCounts([[admin, 0], [first, 0]])
   await expect(first, '/scoreboard objectives add stolen dummy', 'command.unknown.command')
+  await expect(first, '/scoreboard players list', 'command.unknown.command')
+  await expect(admin, '/scoreboard players list', 'No scoreboard holders.')
+  await expect(admin, '/scoreboard players list nobody', 'No scoreboard scores for nobody.')
   await expect(admin, '/scoreboard objectives list', 'No scoreboard objectives.')
   await expect(admin, '/scoreboard objectives add test dummy {"text":"Visible fixture"}', 'not displayed')
   await expect(admin, '/scoreboard objectives add hidden dummy {"text":"Hidden fixture"}', 'not displayed')
@@ -116,6 +122,10 @@ try {
   await expect(admin, '/scoreboard players set Zed scores -2147483648', 'Scoreboard updated')
   await expect(admin, '/scoreboard players set Amy scores 2147483647', 'Scoreboard updated')
   await expect(admin, '/scoreboard players set Zed other 9', 'Scoreboard updated')
+  await expect(admin, '/scoreboard players list', 'Scoreboard holders (2): Amy, Zed')
+  await expect(admin, '/scoreboard players list Zed', 'Scoreboard scores for Zed: other=9, scores=-2147483648')
+  await expect(admin, '/scoreboard players list @a', 'not a selector')
+  await expect(admin, '/scoreboard players list *', 'not a selector')
   await expect(admin, '/scoreboard players set @a scores 0', 'not a selector')
   await expect(admin, '/scoreboard players set Zed scores 2147483648', 'signed 32-bit')
   await expectCounts([[admin, 6], [first, 6], [rejoin, 0]])
@@ -205,6 +215,20 @@ try {
       ['scoreboard_score','NewScore',-7],['scoreboard_score','ZeroScore',0]
     ])
   }
+  const ops = [admin, open(operatorNames[1], versions[1]), open(operatorNames[2], versions[2])]
+  await until(() => ops.every(c => c.joined && c.chunks > 0), 'Scoreboard list operators did not finish joining')
+  await expectCounts([[ops[1], 7], [ops[2], 7]])
+  const allCounts = [...new Set([...observers.map(([c]) => c), ...ops])].map(c => [c, c.scoreEvents.length])
+  const browseHolders = ['Amy', 'NewScore', 'ZeroScore', 'Zed', ...Array.from({ length: 63 }, (_, i) => 'h' + (i + 1))].sort()
+  for (const op of ops) {
+    await expect(op, '/scoreboard players list Amy', 'Scoreboard scores for Amy: scores=2147483647')
+    await expect(op, '/minecraft:scoreboard players list Zed', 'Scoreboard scores for Zed: other=11')
+    await expect(op, '/scoreboard players list', 'Scoreboard holders (67, showing first 64): ' + browseHolders.slice(0, 64).join(', '))
+  }
+  assert.ok([first, scored, styledJoin].every(c => c.chatLog.every(text => !text.includes('showing first 64'))),
+    'Read-only scoreboard list leaked to a player who did not request it')
+  await expectCounts(allCounts)
+  console.log('PASS 1.16.5/1.21.4/1.21.11: private read-only scoreboard lists, literal holders, stable ordering, precise cap and no scoreboard events.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: exact native score delta, wrapping both ways, zero dedup, capacity and hidden silence.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: coherent native objective title/render, hidden update silence, dedup and current join state.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: signed scoreboard values, exact objective reset, sorted active rejoin, and hidden capacity guard.')

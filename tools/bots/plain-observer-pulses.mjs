@@ -275,6 +275,36 @@ async function check (server, actor, viewer, enabled) {
   await sleep(350)
   for (const view of states) assert.deepEqual(seamEvents.get(view), ['true', 'false'])
   console.log(`PASS ${actor.version}: loaded chunk seam front-only pulse, exact actor/viewer states, no-op suppressed.`)
+  const rear = cross.offset(-1, 0, 0)
+  const perpendicular = cross.offset(0, 0, -1)
+  await place('observer', rear)
+  actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
+  await fence()
+  await place('observer', perpendicular)
+  assert.ok(prop(rear, 'facing', 'east') && prop(perpendicular, 'facing', 'south'))
+  const chain = new Map(states.map(view => [view, []]))
+  for (const view of states) {
+    view.bot.on('blockUpdate', (_old, next) => {
+      if (next?.name !== 'observer') return
+      const position = next.position
+      const part = position.equals(cross) ? 'source' : position.equals(rear) ? 'rear'
+        : position.equals(perpendicular) ? 'side' : undefined
+      if (part) chain.get(view).push([part, String(next.getProperties().powered)])
+    })
+  }
+  cmdSet(nextChunk, 'air')
+  await wait(() => has(nextChunk, 'air') && states.every(view =>
+    chain.get(view).some(([part, powered]) => part === 'rear' && powered === 'false')),
+  'rear observer did not settle')
+  await sleep(350)
+  for (const view of states) {
+    const seen = chain.get(view)
+    assert.deepEqual(seen.filter(([part]) => part === 'source').map(([, p]) => p), ['true', 'false'])
+    assert.deepEqual(seen.filter(([part]) => part === 'rear').map(([, p]) => p), ['true', 'false'])
+    assert.ok(!seen.some(([part]) => part === 'side'))
+    assert.equal(seen[0][0], 'source', 'rear got a pulse before source')
+  }
+  console.log(`PASS ${actor.version}: straight rear observer pulses once; perpendicular observer untouched.`)
 }
 
 try {

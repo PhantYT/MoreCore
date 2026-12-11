@@ -164,6 +164,14 @@ try {
     const [admin, guest] = clients.slice(i * 2, i * 2 + 2)
     assert.match(JSON.stringify(admin.tree), /minecraft:ask_server/, `${version}: missing server suggestion flag`)
     await complete(guest, '/help s', 6, 1, [])
+    await complete(guest, '/ver', 1, 3, ['version'])
+    await complete(admin, '/morecore ver', 10, 3, ['version'])
+    await complete(guest, '/morecore ver', 10, 3, [])
+    const versionReply = /MoreCore [0-9]+\.[0-9]+\.[0-9]+.*Minecraft Java: 1\.16\.5, 1\.21\.4, 1\.21\.11/
+    for (const [client, line] of [[guest, '/version'], [admin, '/morecore version']]) {
+      await expectCommand(client, line, versionReply)
+    }
+    await expectCommand(guest, '/morecore version', /command.unknown.command/)
     await complete(guest, '/list uu', 6, 2, ['uuids'])
     const guestUuid = op(guest.username).uuid
     const listReply = await expectCommand(guest, '/list', /commands.list.players/)

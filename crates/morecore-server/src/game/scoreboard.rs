@@ -1,6 +1,6 @@
 //! Bounded global dummy objectives. Inactive objectives are never announced.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use morecore_protocol::error::EncodeError;
 use morecore_protocol::packets::Clientbound;
@@ -319,6 +319,24 @@ impl Scoreboard {
             .ok_or(Error::MissingScore)
     }
 
+    /// Distinct tracked holders, ordered by literal name. Bounded by MAX_OBJECTIVES * MAX_HOLDERS.
+    pub(super) fn holders(&self) -> BTreeSet<&str> {
+        self.objectives
+            .values()
+            .flat_map(|objective| objective.scores.keys().map(String::as_str))
+            .collect()
+    }
+
+    /// The holder's existing scores, ordered by objective ID, including undisplayed objectives.
+    pub(super) fn holder_scores(&self, holder: &str) -> Result<Vec<(&str, i32)>, Error> {
+        Self::checked_holder(holder)?;
+        Ok(self
+            .objectives
+            .iter()
+            .filter_map(|(name, objective)| Some((name.as_str(), *objective.scores.get(holder)?)))
+            .collect())
+    }
+
     pub(super) fn reset_score(&mut self, objective: &str, holder: &str) -> Result<Vec<Event>, Error> {
         Self::checked_holder(holder)?;
         let visible = self.is_displayed(objective);
@@ -542,6 +560,28 @@ mod tests {
         assert_eq!(board.set_score("a", "overflow", 0), Err(Error::TooManyHolders));
         assert_eq!(board.set_score("a", "a", 9).unwrap().len(), 1);
     }
+    #[test]
+    fn scoreboard_listing_is_ordered_deduplicated_and_read_only() {
+        let mut board = Scoreboard::default();
+        for name in ["z", "a", "empty"] {
+            board.create(name, Text::literal(name)).unwrap();
+        }
+        board.set_score("z", "Same", i32::MIN).unwrap();
+        board.set_score("a", "Same", i32::MAX).unwrap();
+        board.set_score("a", "Amy", 0).unwrap();
+        assert_eq!(board.holders().into_iter().collect::<Vec<_>>(), ["Amy", "Same"]);
+        assert_eq!(
+            board.holder_scores("Same").unwrap(),
+            [("a", i32::MAX), ("z", i32::MIN)]
+        );
+        assert!(board.holder_scores("same").unwrap().is_empty());
+        assert_eq!(board.holder_scores("@a"), Err(Error::InvalidHolder));
+        assert_eq!(board.holder_scores("*"), Err(Error::InvalidHolder));
+        assert!(board.snapshot().is_empty());
+        board.reset_score("a", "Amy").unwrap();
+        assert_eq!(board.holders().into_iter().collect::<Vec<_>>(), ["Same"]);
+    }
+
     #[test]
     fn scoreboard_deltas_wrap_and_zero_creates_only_missing_scores() {
         let mut board = Scoreboard::default();

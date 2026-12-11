@@ -48,6 +48,11 @@ const COMMANDS: &[Command] = &[
         usage: "/list [uuids]",
     },
     Command {
+        names: &["version"],
+        level: 0,
+        usage: "/version",
+    },
+    Command {
         names: &["tps", "mspt"],
         level: 0,
         usage: "/tps",
@@ -110,7 +115,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["scoreboard"],
         level: 2,
-        usage: "/scoreboard <objectives ... | players set|get|reset|add|remove holder objective [score]>",
+        usage: "/scoreboard <objectives ... | players list [holder] | players set|get|reset|add|remove holder objective [score]>",
     },
     Command {
         names: &["bossbar"],
@@ -225,7 +230,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["morecore"],
         level: 3,
-        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage",
+        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version",
     },
     Command {
         names: &["op"],
@@ -251,7 +256,7 @@ const COMMANDS: &[Command] = &[
 
 /// Custom MoreCore commands are not advertised in the vanilla namespace.
 fn has_vanilla_namespace(label: &str) -> bool {
-    !matches!(label, "tps" | "mspt" | "morecore")
+    !matches!(label, "tps" | "mspt" | "morecore" | "version")
 }
 
 /// Command tree for a player with operator `level`.
@@ -270,7 +275,7 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let root = t.literal(0, name, true);
                     t.literal(root, "uuids", true);
                 }
-                "tps" | "save-all" | "seed" | "stop" => {
+                "tps" | "version" | "save-all" | "seed" | "stop" => {
                     t.literal(0, name, true);
                 }
                 "me" | "say" => {
@@ -444,6 +449,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                 "scoreboard" => {
                     let root = t.literal(0, name, false);
                     let players = t.literal(root, "players", false);
+                    let list = t.literal(players, "list", true);
+                    t.argument(list, "holder", word, true);
                     for action in ["set", "get", "reset", "add", "remove"] {
                         let action_node = t.literal(players, action, false);
                         let holder = t.argument(action_node, "holder", word, false);
@@ -604,6 +611,7 @@ pub fn tree_for(level: u8) -> CommandTree {
                 "morecore" => {
                     let root = t.literal(0, name, false);
                     t.literal(root, "storage", true);
+                    t.literal(root, "version", true);
                     let vital = t.literal(root, "test-vitals", false);
                     for name in ["damage", "heal", "exhaust"] {
                         let action = t.literal(vital, name, false);
@@ -748,6 +756,7 @@ fn options<'a>(
             "pregen",
             "dimension",
             "storage",
+            "version",
             "test-item",
             "test-pickaxe",
             "test-hoe",
@@ -788,7 +797,7 @@ fn options<'a>(
                 .collect();
         }
         ("scoreboard", []) => &["objectives", "players"],
-        ("scoreboard", ["players"]) => &["set", "get", "reset", "add", "remove"],
+        ("scoreboard", ["players"]) => &["set", "get", "reset", "add", "remove", "list"],
         ("scoreboard", ["objectives"]) => &["add", "remove", "list", "modify", "setdisplay"],
         ("scoreboard", ["objectives", "modify", _]) => &["displayname", "rendertype"],
         ("scoreboard", ["objectives", "modify", _, "rendertype"]) => &["integer", "hearts"],
@@ -1147,6 +1156,45 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
 
     let fail = |g: &mut Game, message: &'static str| error(g, src, Text::literal(message));
     let events = match args {
+        ["players", "list"] => {
+            const MAX_LISTED_HOLDERS: usize = 64;
+            let holders = g.scoreboard.holders();
+            let count = holders.len();
+            let message = if count == 0 {
+                "No scoreboard holders.".to_owned()
+            } else {
+                let shown = holders
+                    .into_iter()
+                    .take(MAX_LISTED_HOLDERS)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if count > MAX_LISTED_HOLDERS {
+                    format!("Scoreboard holders ({count}, showing first {MAX_LISTED_HOLDERS}): {shown}")
+                } else {
+                    format!("Scoreboard holders ({count}): {shown}")
+                }
+            };
+            reply(g, src, Text::literal(message));
+            return;
+        }
+        ["players", "list", holder] => {
+            let Ok(scores) = g.scoreboard.holder_scores(holder) else {
+                fail(g, "Expected one literal scoreboard holder, not a selector.");
+                return;
+            };
+            let message = if scores.is_empty() {
+                format!("No scoreboard scores for {holder}.")
+            } else {
+                let scores = scores
+                    .into_iter()
+                    .map(|(objective, value)| format!("{objective}={value}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("Scoreboard scores for {holder}: {scores}")
+            };
+            reply(g, src, Text::literal(message));
+            return;
+        }
         ["players", "set", holder, objective, raw] => {
             let Ok(value) = raw.parse::<i32>() else {
                 fail(g, "Expected a signed 32-bit scoreboard score.");
@@ -1253,7 +1301,7 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
         _ => {
             fail(
                 g,
-                "Usage: /scoreboard <objectives ... | players set|get|reset|add|remove holder objective [score]>.",
+                "Usage: /scoreboard <objectives ... | players list [holder] | players set|get|reset|add|remove holder objective [score]>.",
             );
             return;
         }
@@ -2661,6 +2709,18 @@ fn query_time(kind: &str, day_time: i64, age: i64) -> Option<i64> {
     }
 }
 
+fn version_text() -> Text {
+    let clients: Vec<_> = morecore_types::ProtocolVersion::ALL
+        .iter()
+        .map(|v| v.name())
+        .collect();
+    Text::literal(format!(
+        "MoreCore {} | Minecraft Java: {}",
+        env!("CARGO_PKG_VERSION"),
+        clients.join(", ")
+    ))
+}
+
 fn tr(key: &str, args: Vec<Text>) -> Text {
     Text::translatable(key, args)
 }
@@ -2758,6 +2818,7 @@ pub(super) fn run_measured(
             );
             reply(g, src, text);
         }
+        "version" if args.is_empty() => reply(g, src, version_text()),
         "tps" => {
             let (avg, max) = g.stats.mspt();
             let (chunks, bytes) = g.chunk_stats();
@@ -3388,6 +3449,7 @@ pub(super) fn run_measured(
                 Err(message) => error(g, src, Text::literal(message)),
             }
         }
+        "morecore" if args == ["version"] => reply(g, src, version_text()),
         "morecore" if args == ["storage"] => {
             // Game owns all regions here. Count holders, not terrain payloads or disk files.
             let lines: Vec<_> = g
@@ -4061,6 +4123,7 @@ mod tests {
                         "pregen",
                         "dimension",
                         "storage",
+                        "version",
                         "test-item",
                         "test-pickaxe",
                         "test-hoe"
