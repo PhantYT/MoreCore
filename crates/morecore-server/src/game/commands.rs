@@ -83,6 +83,11 @@ const COMMANDS: &[Command] = &[
         usage: "/gamerule <doDaylightCycle|minecraft:advance_time> [true|false]",
     },
     Command {
+        names: &["setworldspawn"],
+        level: 2,
+        usage: "/setworldspawn <x y z>",
+    },
+    Command {
         names: &["weather"],
         level: 2,
         usage: "/weather <clear|rain|thunder> [seconds]",
@@ -362,6 +367,10 @@ pub fn tree_for(level: u8) -> CommandTree {
                         t.argument(rule, "value", Parser::Bool, true);
                     }
                 }
+                "setworldspawn" => {
+                    let root = t.literal(0, name, false);
+                    t.argument(root, "pos", Parser::BlockPos, true);
+                }
                 "weather" => {
                     let root = t.literal(0, name, false);
                     for kind in super::weather::NAMES {
@@ -408,7 +417,10 @@ pub fn tree_for(level: u8) -> CommandTree {
                     for (name, _) in super::team::COLORS {
                         t.literal(color, name, true);
                     }
-                    t.literal(root, "list", true);
+                    let list = t.literal(root, "list", true);
+                    t.argument(list, "team", word, true);
+                    let empty = t.literal(root, "empty", false);
+                    t.argument(empty, "team", word, true);
                 }
                 "scoreboard" => {
                     let root = t.literal(0, name, false);
@@ -729,7 +741,7 @@ fn options<'a>(
                 .collect();
         }
         ("tag", [_]) => &["add", "remove", "list"],
-        ("team", []) => &["add", "remove", "list", "join", "leave", "modify"],
+        ("team", []) => &["add", "remove", "list", "join", "leave", "modify", "empty"],
         ("team", ["modify", _]) => &["displayName", "prefix", "suffix", "color"],
         ("team", ["modify", _, "color"]) => {
             return super::team::COLORS
@@ -1000,6 +1012,25 @@ fn team_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             reply(g, src, Text::literal(text));
             return;
         }
+        ["list", id] => {
+            match g.teams.members(id) {
+                Ok(members) if members.is_empty() => {
+                    reply(g, src, Text::literal(format!("Team {id} has no members.")));
+                }
+                Ok(members) => reply(
+                    g,
+                    src,
+                    Text::literal(format!(
+                        "Team {id} members ({}): {}",
+                        members.len(),
+                        members.join(", ")
+                    )),
+                ),
+                Err(_) => fail(g, "No such team."),
+            }
+            return;
+        }
+        ["empty", id] => g.teams.empty(id).map(|event| event.into_iter().collect()),
         ["add", id, title @ ..] => {
             let title = if title.is_empty() {
                 Text::literal(*id)
@@ -1045,7 +1076,7 @@ fn team_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
         _ => {
             fail(
                 g,
-                "Usage: /team <add id [JSON] | remove id | list | join id holder | leave holder | modify id field value>.",
+                "Usage: /team <add id [JSON] | remove id | list [id] | empty id | join id holder | leave holder | modify id field value>.",
             );
             return;
         }
@@ -2413,7 +2444,9 @@ fn parse_sound_options(origin: [f64; 3], args: &[&str]) -> Option<SoundOptions> 
     if args.is_empty() {
         return Some(options);
     }
-    let [x, y, z, tail @ ..] = args else { return None };
+    let [x, y, z, tail @ ..] = args else {
+        return None;
+    };
     if tail.len() > 3 {
         return None;
     }
@@ -2795,6 +2828,51 @@ pub(super) fn run_measured(
                 src,
                 Text::literal(format!("Time advancement: {}", g.advance_day_time)),
             );
+        }
+        "setworldspawn" => {
+            if matches!(src, Source::Player(id) if g.dimension_of(id) != Dimension::Overworld) {
+                error(
+                    g,
+                    src,
+                    Text::literal("World spawn can only be set in the Overworld."),
+                );
+                return;
+            }
+            let [x, y, z] = args.as_slice() else {
+                error(g, src, Text::literal(cmd.usage));
+                return;
+            };
+            let origin = match src {
+                Source::Player(id) => g.player(id).pos,
+                Source::Console => {
+                    let Some(world) = &g.worlds[Dimension::Overworld as usize] else {
+                        error(g, src, Text::literal("The Overworld is not available."));
+                        return;
+                    };
+                    let pos = world.info.spawn;
+                    [f64::from(pos.x) + 0.5, f64::from(pos.y), f64::from(pos.z) + 0.5]
+                }
+            };
+            let Some(pos) = command_block_position([x, y, z], origin) else {
+                error(
+                    g,
+                    src,
+                    Text::literal("Expected three integer or ~ block coordinates."),
+                );
+                return;
+            };
+            match g.set_overworld_spawn(pos) {
+                Ok(changed) => reply(
+                    g,
+                    src,
+                    Text::literal(if changed {
+                        "World spawn updated."
+                    } else {
+                        "World spawn unchanged."
+                    }),
+                ),
+                Err(reason) => error(g, src, Text::literal(reason)),
+            }
         }
         "weather" => weather_command(g, src, &args),
         "kill" => kill_command(g, src, &args),

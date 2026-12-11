@@ -108,6 +108,10 @@ pub(super) enum Event {
         team: String,
         member: String,
     },
+    Empty {
+        team: String,
+        members: Vec<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,6 +229,26 @@ impl Teams {
             member: member.to_owned(),
         })
     }
+    pub(super) fn members(&self, team: &str) -> Result<Vec<&str>, Error> {
+        let state = self.teams.get(team).ok_or(Error::UnknownTeam)?;
+        Ok(state.members.iter().map(String::as_str).collect())
+    }
+
+    pub(super) fn empty(&mut self, team: &str) -> Result<Option<Event>, Error> {
+        let state = self.teams.get_mut(team).ok_or(Error::UnknownTeam)?;
+        if state.members.is_empty() {
+            return Ok(None);
+        }
+        let members: Vec<_> = std::mem::take(&mut state.members).into_iter().collect();
+        for member in &members {
+            self.ownership.remove(member);
+        }
+        Ok(Some(Event::Empty {
+            team: team.to_owned(),
+            members,
+        }))
+    }
+
     pub(super) fn ids(&self) -> impl Iterator<Item = &str> {
         self.teams.keys().map(String::as_str)
     }
@@ -278,6 +302,13 @@ impl Wire<'_> {
                 team,
                 action: TeamAction::Leave(&[member.as_str()]),
             }),
+            Event::Empty { team, members } => {
+                let members: Vec<_> = members.iter().map(String::as_str).collect();
+                send(TeamPacket {
+                    team,
+                    action: TeamAction::Leave(&members),
+                })
+            }
         }
     }
 }
@@ -299,6 +330,36 @@ impl morecore_protocol::packets::Clientbound for Wire<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn listing_and_empty_use_sorted_members_and_release_ownership() {
+        let mut teams = Teams::default();
+        for team in ["a", "b"] {
+            teams.create(team, Text::literal(team)).unwrap();
+        }
+        for member in ["Zulu", "Alpha"] {
+            teams.join("a", member).unwrap();
+        }
+        assert_eq!(teams.members("a").unwrap(), ["Alpha", "Zulu"]);
+        assert_eq!(teams.empty("missing"), Err(Error::UnknownTeam));
+        assert_eq!(teams.members("a").unwrap(), ["Alpha", "Zulu"]);
+        assert_eq!(
+            teams.empty("a").unwrap(),
+            Some(Event::Empty {
+                team: "a".into(),
+                members: vec!["Alpha".into(), "Zulu".into()],
+            })
+        );
+        assert_eq!(teams.empty("a").unwrap(), None);
+        assert!(teams.members("a").unwrap().is_empty());
+        assert_eq!(
+            teams.join("b", "Alpha").unwrap(),
+            [Event::Join {
+                team: "b".into(),
+                member: "Alpha".into(),
+            }]
+        );
+    }
+
     #[test]
     fn exact_transfer_leave_ownership_and_stable_active_snapshot() {
         let mut teams = Teams::default();

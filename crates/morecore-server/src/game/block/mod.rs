@@ -312,3 +312,6 @@ mod lamp_lease;
 
 #[cfg(test)]
 mod pulse_budget;
+
+#[cfg(test)]
+mod pulse_queue;

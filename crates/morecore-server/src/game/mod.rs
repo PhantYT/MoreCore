@@ -1330,6 +1330,62 @@ impl Game {
         }
     }
 
+    pub(super) fn set_overworld_spawn(&mut self, pos: BlockPos) -> Result<bool, &'static str> {
+        if self.config.persistent_world || self.config.pregen_only {
+            return Err("Changing the world spawn requires a volatile Overworld.");
+        }
+        let world = self.worlds[Dimension::Overworld as usize]
+            .as_mut()
+            .ok_or("The Overworld is not available.")?;
+        if pos.x.unsigned_abs() >= 29_999_984
+            || pos.z.unsigned_abs() >= 29_999_984
+            || !(world.info.min_y().max(0) + 1..world.info.max_y().min(255)).contains(&pos.y)
+        {
+            return Err("Spawn coordinates are outside the supported Overworld bounds.");
+        }
+        let region = world
+            .regions
+            .owner_of(SectionPos::of(pos.chunk()))
+            .and_then(|owner| world.regions.get(owner))
+            .ok_or("Spawn must be in already loaded terrain.")?;
+        let support = BlockPos::new(pos.x, pos.y - 1, pos.z);
+        let head = BlockPos::new(pos.x, pos.y + 1, pos.z);
+        let [Some(floor), Some(feet), Some(head)] =
+            [support, pos, head].map(|cell| region.chunks.loaded_terrain_block(cell))
+        else {
+            return Err("Spawn must be in already loaded terrain.");
+        };
+        if !matches!(floor.block().name, "stone" | "dirt" | "grass_block" | "bedrock")
+            || feet != morecore_data::BlockState::AIR
+            || head != morecore_data::BlockState::AIR
+        {
+            return Err("Spawn needs a safe floor and two clear blocks.");
+        }
+        if world.info.spawn == pos {
+            return Ok(false);
+        }
+
+        world.info.spawn = pos;
+        let packet = morecore_protocol::packets::play::SetDefaultSpawnPosition {
+            dimension: world.info.name,
+            pos,
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        let mut frames = Frames::new(&packet, self.encoder);
+        for player in world
+            .regions
+            .iter_mut()
+            .flat_map(|(_, region)| region.players.iter_mut())
+            .filter(|player| !player.removed)
+        {
+            if let Some(frame) = frames.get(player.version) {
+                player.conn.send_frame(frame);
+            }
+        }
+        Ok(true)
+    }
+
     pub(super) fn set_time(&mut self, dimension: Dimension, is_add: bool, value: i64) -> i64 {
         let world = self.worlds[dimension as usize].as_mut().expect("enabled world");
         world.info.day_time = if is_add {

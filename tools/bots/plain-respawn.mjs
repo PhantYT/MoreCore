@@ -19,6 +19,7 @@ const binary = process.env.MC_PLAIN_RESPAWN_BINARY
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const commandKill = process.env.MC_PLAIN_RESPAWN_KILL === '1'
 const commandWeather = process.env.MC_PLAIN_RESPAWN_WEATHER === '1'
+const commandSpawn = process.env.MC_PLAIN_RESPAWN_SPAWN === '1'
 const wet = (thunder) => [['start_raining', 0], ['rain_level_change', 1], ['thunder_level_change', thunder]]
 const clearSky = [['stop_raining', 0], ['rain_level_change', 0], ['thunder_level_change', 0]]
 const weatherReasons = new Set([...wet(1), ...clearSky].map(([reason]) => reason))
@@ -105,7 +106,7 @@ function problem (server, state) {
 
 function enter (server, profile) {
   const { name, version } = profile
-  const state = { name, version, legacy: version === '1.16.5', positions: 0, health: [], deaths: [], respawns: [], chunks: 0, messages: [], drops: [], removals: [], slots: Array(46).fill(null), atmospheric: [], fence: 0, sequence: 0 }
+  const state = { name, version, legacy: version === '1.16.5', positions: 0, spawnPoints: [], health: [], deaths: [], respawns: [], chunks: 0, messages: [], drops: [], removals: [], slots: Array(46).fill(null), atmospheric: [], fence: 0, sequence: 0 }
   const bot = state.bot = mineflayer.createBot({
     host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
     logErrors: false, hideErrors: true, physicsEnabled: false, respawn: false
@@ -117,6 +118,10 @@ function enter (server, profile) {
   })
   bot.on('error', error => { state.error = error })
   bot.on('kicked', reason => { state.error = new Error(`Kicked ${name}: ${JSON.stringify(reason)}`) })
+  bot._client.on('spawn_position', p => {
+    const { x, y, z } = p.globalPos?.location ?? p.location
+    state.spawnPoints.push([x, y, z])
+  })
   bot._client.on('position', p => {
     state.positions++
     state.position = [p.x, p.y, p.z]
@@ -316,8 +321,53 @@ async function check (server, state, index, enabled) {
   console.log(`PASS ${state.version}: command/fall deaths, dead input gated, same-world respawn resets vitals and preserves inventory, duplicate ignored.`)
 }
 
+async function checkWorldSpawn (server) {
+  const states = profiles.map(profile => enter(server, profile))
+  const wait = (ready, message) => until(ready, message, () => server.error ?? states.find(s => s.error)?.error)
+  await wait(() => states.every(s => s.positions && s.chunks && s.spawnPoints.length === 1), 'World spawn fixture never joined')
+  const baseline = states.map(s => s.positions)
+  const feetY = states[0].spawnPoints[0][1]
+  assert.ok(states.every(s => s.spawnPoints[0][1] === feetY))
+  assert.ok(states.every(s => s.bot.blockAt(new Vec3(0, feetY - 1, 0))), 'Initial center is not yet loaded')
+  const selected = [-2, feetY, 2]
+  await wait(() => states.every(s => s.bot.blockAt(new Vec3(selected[0], feetY - 1, selected[2]))?.name === 'grass_block'),
+    'Destination floor was not resident')
+  async function consoleReply (line, marker) {
+    // All patterns here are distinct. One busy runner may append more than
+    // the rolling log length, so observe text rather than slicing by index.
+    server.proc.stdin.write(line + '\n')
+    await wait(() => server.lines.some(message => message.includes(marker)), `No result for ${line}`)
+  }
+  await consoleReply('setworldspawn 30000000 4 0', 'outside the supported Overworld bounds')
+  await consoleReply(`setworldspawn 300 ${feetY} 300`, 'already loaded terrain')
+  await consoleReply(`setworldspawn 0 ${feetY + 1} 0`, 'safe floor and two clear blocks')
+  assert.ok(states.every(s => s.spawnPoints.length === 1))
+  await consoleReply('setworldspawn ' + selected.join(' '), 'World spawn updated')
+  await wait(() => states.every(s => s.spawnPoints.length === 2), 'Spawn update was not broadcast')
+  for (const [i, state] of states.entries()) {
+    assert.deepEqual(state.spawnPoints.at(-1), selected)
+    assert.equal(state.positions, baseline[i], 'Spawn update moved an existing client')
+  }
+  await consoleReply('setworldspawn ' + selected.join(' '), 'World spawn unchanged')
+  assert.ok(states.every(s => s.spawnPoints.length === 2), 'Unchanged spawn was resent')
+  const centered = [selected[0] + 0.5, selected[1], selected[2] + 0.5]
+  const late = profiles.map(profile => enter(server, { ...profile, name: `SpawnProbe${profile.index}` }))
+  await wait(() => late.every(s => s.spawnPoints.length && same(s.position, centered)), 'New joins missed the selected spawn')
+  for (const state of late) assert.deepEqual(state.spawnPoints[0], selected)
+  for (const state of states) state.bot.chat('/morecore test-vitals damage 20')
+  await wait(() => states.every(s => s.deaths.length === 1), 'Could not start same-world respawn')
+  for (const state of states) state.bot._client.write('client_command', { actionId: 'perform_respawn' })
+  await wait(() => states.every(s => s.respawns.length === 1 && same(s.position, centered)), 'Respawns missed the selected spawn')
+  for (const state of states) assert.deepEqual(state.spawnPoints.at(-1), selected)
+  console.log('PASS 1.16.5/1.21.4/1.21.11: guarded world spawn, current clients stay put, new joins and respawns match.')
+}
+
 try {
-  for (const enabled of [false, true]) {
+  if (commandSpawn) {
+    const server = await launch('setworldspawn', true)
+    await checkWorldSpawn(server)
+    await stop(server, true)
+  } else for (const enabled of [false, true]) {
     const server = await launch(enabled ? 'opt-in' : 'default-off', enabled)
     if (enabled && commandWeather) {
       // Establish wet state before any login; native joins must receive the snapshot.
