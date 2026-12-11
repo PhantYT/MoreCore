@@ -357,8 +357,24 @@ async function check (server, state, index, enabled) {
   await act(2, { 0: 'stone_pressure_plate:1', 2: 'stone:1', cursor: null }, 'horizontal pair previews a plate')
   await act(0, { 0: null, 1: null, 2: null, cursor: 'stone_pressure_plate:1' }, 'craft exactly one stone pressure plate')
   await act(16, { 16: 'stone_pressure_plate:1', cursor: null }, 'store pressure plate')
-  assert.equal(state.drops.length, 6, 'material fixtures should be the only dropped entities')
-  console.log(`PASS ${state.version}: planks, sticks, table, both fuels for torches, wool, sandstone, stone button and plate; exact consumption, wrong shapes and stale/forged rejection, grid and cursor restitution.`)
+  const cane = await receiveMaterial('sugar_cane', 1)
+  await act(cane, { [cane]: null, cursor: 'sugar_cane:1' }, 'take cane')
+  await act(3, { 0: 'sugar:1', 3: 'sugar_cane:1', cursor: null }, 'preview sugar')
+  await act(0, { 0: null, 3: null, cursor: 'sugar:1' }, 'craft exactly one sugar')
+  await act(17, { 17: 'sugar:1', cursor: null }, 'store sugar')
+  const paper = await receiveMaterial('paper', 3)
+  const leather = await receiveMaterial('leather', 1)
+  await act(paper, { [paper]: null, cursor: 'paper:3' }, 'take three paper')
+  for (const [i, slot] of [1, 2, 4].entries()) {
+    await act(slot, { [slot]: 'paper:1', cursor: i === 2 ? null : `paper:${2 - i}` }, 'place paper', { mouseButton: 1 })
+  }
+  await act(0, {}, 'incomplete book cannot craft', {}, false)
+  await act(leather, { [leather]: null, cursor: 'leather:1' }, 'take leather')
+  await act(3, { 0: 'book:1', 3: 'leather:1', cursor: null }, 'finish book ingredients')
+  await act(0, { 0: null, 1: null, 2: null, 3: null, 4: null, cursor: 'book:1' }, 'craft exactly one book')
+  await act(18, { 18: 'book:1', cursor: null }, 'store book')
+  assert.equal(state.drops.length, 9, 'material fixtures should be the only dropped entities')
+  console.log(`PASS ${state.version}: planks, sticks, table, both fuels for torches, wool, sandstone, stone button and plate, sugar and book; exact consumption, wrong shapes and stale/forged rejection, grid and cursor restitution.`)
 }
 
 try {

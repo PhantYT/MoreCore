@@ -46,11 +46,18 @@ use morecore_types::{BlockPos, Direction};
 pub trait BlockGetter {
     /// The block at `pos`; air outside the world.
     fn block(&mut self, pos: BlockPos) -> BlockState;
+    /// An authoritative, already resident block, without loading terrain.
+    fn loaded_block(&self, _pos: BlockPos) -> Option<BlockState> {
+        None
+    }
 }
 
 impl BlockGetter for rustc_hash::FxHashMap<BlockPos, BlockState> {
     fn block(&mut self, pos: BlockPos) -> BlockState {
         self.get(&pos).copied().unwrap_or(BlockState::AIR)
+    }
+    fn loaded_block(&self, pos: BlockPos) -> Option<BlockState> {
+        Some(self.get(&pos).copied().unwrap_or(BlockState::AIR))
     }
 }
 

@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-crop-soil-'))
 const binary = process.env.MC_PLAIN_CROP_SOIL_BINARY
   ? resolve(process.env.MC_PLAIN_CROP_SOIL_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const cane = process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -55,6 +56,7 @@ async function launch (label, experimental) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+    (cane ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water"\n' : '') +
     (experimental ? 'experimental-crop-soil = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -149,7 +151,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === 'grass_block',
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (cane ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -178,6 +180,33 @@ async function check (server, actor, viewer, enabled) {
   async function prepareSoil (pos, name) {
     place(name, 0, pos.offset(0, -1, 0))
     await wait(() => has(pos, name), 'soil placement did not replicate: ' + name)
+  }
+
+  if (cane) {
+    const wet = new Vec3(Math.floor(x), 3, 7)
+    const dry = wet.offset(2, 0, 1)
+    const wrong = wet.offset(0, 0, -1)
+    const sides = [[-1, 0], [1, 0], [0, -1], [0, 1]]
+    for (const [dx, dz] of sides) await prepareSoil(dry.offset(dx, 0, dz), 'stone')
+    await prepareSoil(wet, 'sand')
+    await prepareSoil(dry, 'red_sand')
+    await prepareSoil(wrong, 'stone')
+    assert.ok(has(wet.offset(1, 0, 0), 'water'), 'seam neighbor was not wet')
+    place('sugar_cane', 1, wet)
+    await wait(() => has(up(wet), 'sugar_cane'), 'cane could not use wet sand across chunk seam')
+    place('sugar_cane', 1, up(wet))
+    await wait(() => has(up(up(wet)), 'sugar_cane'), 'cane could not stack')
+    for (const soil of [dry, wrong]) {
+      place('sugar_cane', 1, soil)
+      if (enabled) {
+        await sendFence()
+        assert.ok(has(up(soil), 'air'), 'cane accepted dry or wrong soil')
+      } else {
+        await wait(() => has(up(soil), 'sugar_cane'), 'disabled soil rule altered permissive cane')
+      }
+    }
+    console.log(`PASS ${actor.version}: wet cane base, stacking, dry/wrong soil behavior (soil flag ${enabled}).`)
+    return
   }
 
   for (const { good, bad, soil, wrong } of plots) {

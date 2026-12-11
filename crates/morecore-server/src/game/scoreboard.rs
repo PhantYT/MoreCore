@@ -36,6 +36,57 @@ pub(super) enum Error {
     InvalidHolder,
     TooManyHolders,
     MissingScore,
+    DivisionByZero,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Operation {
+    Assign,
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Modulo,
+    Min,
+    Max,
+}
+
+pub(super) const OPERATIONS: [(&str, Operation); 8] = [
+    ("=", Operation::Assign),
+    ("+=", Operation::Add),
+    ("-=", Operation::Subtract),
+    ("*=", Operation::Multiply),
+    ("/=", Operation::Divide),
+    ("%=", Operation::Modulo),
+    ("<", Operation::Min),
+    (">", Operation::Max),
+];
+
+impl Operation {
+    fn apply(self, target: i32, source: i32) -> Result<i32, Error> {
+        Ok(match self {
+            Self::Assign => source,
+            Self::Add => target.wrapping_add(source),
+            Self::Subtract => target.wrapping_sub(source),
+            Self::Multiply => target.wrapping_mul(source),
+            Self::Min => target.min(source),
+            Self::Max => target.max(source),
+            Self::Divide | Self::Modulo => {
+                if source == 0 {
+                    return Err(Error::DivisionByZero);
+                }
+                // Widen first: MIN / -1 overflows i32; cast the resulting quotient with wrapping.
+                let a = i64::from(target);
+                let b = i64::from(source);
+                let q = a / b - i64::from(a % b != 0 && (a < 0) != (b < 0));
+                if matches!(self, Self::Divide) {
+                    q as i32
+                } else {
+                    (a - q * b) as i32
+                }
+            }
+        })
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -273,6 +324,26 @@ impl Scoreboard {
         delta: i32,
     ) -> Result<Vec<Event>, Error> {
         self.update_score(objective, holder, |previous| previous.wrapping_add(delta))
+    }
+
+    /// Read one exact source before mutating only the exact target. A missing target starts
+    /// at zero, but is created only after validation and arithmetic succeed.
+    pub(super) fn operate(
+        &mut self,
+        target_objective: &str,
+        target_holder: &str,
+        operation: Operation,
+        source_objective: &str,
+        source_holder: &str,
+    ) -> Result<Vec<Event>, Error> {
+        let target = match self.get_score(target_objective, target_holder) {
+            Ok(value) => value,
+            Err(Error::MissingScore) => 0,
+            Err(error) => return Err(error),
+        };
+        let source = self.get_score(source_objective, source_holder)?;
+        let value = operation.apply(target, source)?;
+        self.set_score(target_objective, target_holder, value)
     }
 
     fn update_score(
@@ -643,6 +714,56 @@ mod tests {
         board.set_score("hidden", "HiddenOnly", 3).unwrap();
         assert!(board.reset_holder("HiddenOnly").unwrap().is_empty());
         assert!(board.holder_scores("HiddenOnly").unwrap().is_empty());
+    }
+
+    #[test]
+    fn scoreboard_operations_are_exact_atomic_and_signed() {
+        use Operation::*;
+        let mut board = Scoreboard::default();
+        for name in ["v", "hidden"] {
+            board.create(name, Text::literal(name)).unwrap();
+        }
+        board.set_score("hidden", "rhs", -3).unwrap();
+        board.set_score("hidden", "zero", 0).unwrap();
+        board.display(ScoreSlot::Sidebar, Some("v")).unwrap();
+        assert_eq!(
+            board.operate("v", "absent", Divide, "hidden", "zero"),
+            Err(Error::DivisionByZero)
+        );
+        assert_eq!(
+            board.operate("v", "absent", Assign, "hidden", "missing"),
+            Err(Error::MissingScore)
+        );
+        assert_eq!(
+            board.operate("v", "absent", Assign, "hidden", "@a"),
+            Err(Error::InvalidHolder)
+        );
+        assert_eq!(board.get_score("v", "absent"), Err(Error::MissingScore));
+        assert_eq!(
+            board.operate("v", "absent", Assign, "hidden", "rhs").unwrap(),
+            [Event::Set {
+                objective: "v".into(),
+                holder: "absent".into(),
+                value: -3,
+            }]
+        );
+        assert!(
+            board
+                .operate("v", "absent", Min, "hidden", "zero")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(board.get_score("hidden", "rhs"), Ok(-3));
+        assert_eq!(Divide.apply(7, -3), Ok(-3));
+        assert_eq!(Divide.apply(-7, 3), Ok(-3));
+        assert_eq!(Modulo.apply(7, -3), Ok(-2));
+        assert_eq!(Modulo.apply(-7, 3), Ok(2));
+        assert_eq!(Divide.apply(i32::MIN, -1), Ok(i32::MIN));
+        assert_eq!(Modulo.apply(i32::MIN, -1), Ok(0));
+        assert_eq!(Multiply.apply(i32::MAX, 2), Ok(-2));
+        assert_eq!(Add.apply(i32::MAX, 1), Ok(i32::MIN));
+        assert_eq!(Subtract.apply(i32::MIN, 1), Ok(i32::MAX));
+        assert_eq!(Max.apply(-3, 0), Ok(0));
     }
 
     #[test]

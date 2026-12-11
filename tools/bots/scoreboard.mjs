@@ -262,6 +262,39 @@ try {
   await expectCounts(resetDone)
   console.log('PASS 1.16.5/1.21.4/1.21.11: OP-only exact holder reset across all objectives, duplicate-display dedup, hidden silence and unrelated score preserved.')
 
+  await expect(first, '/scoreboard players operation NewScore scores = ZeroScore scores', 'command.unknown.command')
+  for (const [holder, value] of [['one', 1], ['two', 2], ['three', 3], ['negTwo', -2], ['negThree', -3], ['negOne', -1], ['signedMax', 2147483647]]) {
+    await expect(admin, '/scoreboard players set ' + holder + ' hiddenReset ' + value, 'Scoreboard updated')
+  }
+  await expect(admin, '/scoreboard players operation NotCreated scores /= ZeroScore scores', 'Cannot divide a scoreboard score by zero.')
+  await expect(admin, '/scoreboard players operation NotCreated scores %= ZeroScore scores', 'Cannot divide a scoreboard score by zero.')
+  await expect(admin, '/scoreboard players operation NotCreated scores = Missing hiddenReset', 'No such scoreboard score.')
+  await expect(admin, '/scoreboard players operation NotCreated scores = @a hiddenReset', 'not a selector')
+  await expect(admin, '/scoreboard players operation * scores = one hiddenReset', 'not a selector')
+  await expect(admin, '/scoreboard players operation NotCreated scores >< one hiddenReset', 'Expected scoreboard operation')
+  await expect(admin, '/scoreboard players get NotCreated scores', 'No such scoreboard score.')
+  await expectCounts(resetDone)
+  const arithmetic = [
+    ['/=', 'three', -3], ['%=', 'negTwo', -1], ['=', 'signedMax', 2147483647], ['+=', 'one', -2147483648],
+    ['-=', 'one', 2147483647], ['*=', 'two', -2], ['<', 'negThree', -3], ['>', 'negOne', -1]
+  ]
+  for (const [i, [symbol, source]] of arithmetic.entries()) {
+    await expect(ops[i % ops.length], '/minecraft:scoreboard players operation NewScore scores ' + symbol + ' ' + source + ' hiddenReset', 'Scoreboard updated')
+  }
+  await expect(admin, '/scoreboard players operation NewScore scores > negThree hiddenReset', 'Scoreboard updated')
+  const operationDone = resetDone.map(([c,n]) => [c,n + arithmetic.length])
+  await expectCounts(operationDone)
+  for (const [c, n] of resetDone) {
+    assert.deepEqual(signedShape(c, n), arithmetic.map(([, , value]) => ['scoreboard_score','NewScore',value]))
+  }
+  await expect(admin, '/scoreboard players get signedMax hiddenReset', 'Scoreboard score: 2147483647')
+  await expect(admin, '/scoreboard players get NewScore scores', 'Scoreboard score: -1')
+  await expect(admin, '/scoreboard players operation copied hiddenReset = NewScore scores', 'Scoreboard updated')
+  await expect(admin, '/scoreboard players get copied hiddenReset', 'Scoreboard score: -1')
+  await expectCounts(operationDone)
+  console.log('PASS 1.16.5/1.21.4/1.21.11: exact ordered signed scoreboard operations, source unchanged, bad inputs atomic, hidden and no-op silent.')
+
+
   console.log('PASS 1.16.5/1.21.4/1.21.11: exact native score delta, wrapping both ways, zero dedup, capacity and hidden silence.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: coherent native objective title/render, hidden update silence, dedup and current join state.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: signed scoreboard values, exact objective reset, sorted active rejoin, and hidden capacity guard.')

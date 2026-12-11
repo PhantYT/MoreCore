@@ -1686,6 +1686,13 @@ pub struct Blocks<'a> {
 }
 
 impl super::block::BlockGetter for Blocks<'_> {
+    fn loaded_block(&self, pos: BlockPos) -> Option<BlockState> {
+        self.sections
+            .owns(SectionPos::of(pos.chunk()))
+            .then(|| self.chunks.loaded_terrain_block(pos))
+            .flatten()
+    }
+
     fn block(&mut self, pos: BlockPos) -> BlockState {
         if load(self.chunks, self.sections, pos.chunk(), self.ctx) {
             self.chunks.block(pos).unwrap_or(BlockState::AIR)

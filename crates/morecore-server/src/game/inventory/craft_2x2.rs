@@ -20,7 +20,7 @@ pub(super) struct CraftPlan {
 }
 
 /// Plan one craft from four row-major slots. This is a conservative subset of vanilla:
-/// six old log/plank families plus exact torch, white wool, sandstone and stone recipes.
+/// six old log/plank families plus exact torch, white wool, sandstone, stone, sugar and book recipes.
 pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
     let mut mask = 0u8;
     let mut planks = true;
@@ -50,10 +50,17 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         0b1111 if planks => ("crafting_table", 1),
         0b1111 if materials == [Some("string"); 4] => ("white_wool", 1),
         0b1111 if materials == [Some("sand"); 4] => ("sandstone", 1),
+        0b1111
+            if materials.iter().filter(|&&m| m == Some("paper")).count() == 3
+                && materials.contains(&Some("leather")) =>
+        {
+            ("book", 1)
+        }
         0b0011 | 0b1100 if materials.iter().flatten().all(|&item| item == "stone") => {
             ("stone_pressure_plate", 1)
         }
         _ if mask.count_ones() == 1 && materials.contains(&Some("stone")) => ("stone_button", 1),
+        _ if mask.count_ones() == 1 && materials.contains(&Some("sugar_cane")) => ("sugar", 1),
         _ if mask.count_ones() == 1 => (matching_planks?, 4),
         _ => return None,
     };
@@ -187,6 +194,30 @@ mod tests {
             plan([Some(item("stone", 1)), Some(item("cobblestone", 1)), None, None]),
             None
         );
+    }
+
+    #[test]
+    fn sugar_and_book_accept_only_exact_shapeless_ingredients() {
+        for position in 0..4 {
+            let mut sugar = [None; 4];
+            sugar[position] = Some(item("sugar_cane", 2));
+            let out = plan(sugar).unwrap();
+            sugar[position] = Some(item("sugar_cane", 1));
+            assert_eq!(out.output, item("sugar", 1));
+            assert_eq!(out.remaining, sugar);
+            sugar[(position + 1) % 4] = Some(item("paper", 1));
+            assert_eq!(plan(sugar), None);
+
+            let mut grid = [Some(item("paper", 2)); 4];
+            grid[position] = Some(item("leather", 1));
+            let out = plan(grid).unwrap();
+            let mut remaining = [Some(item("paper", 1)); 4];
+            remaining[position] = None;
+            assert_eq!(out.output, item("book", 1));
+            assert_eq!(out.remaining, remaining);
+            grid[position] = Some(item("rabbit_hide", 1));
+            assert_eq!(plan(grid), None);
+        }
     }
 
     #[test]

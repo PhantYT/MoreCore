@@ -522,6 +522,9 @@ fn block_state(
     let attached = wall.is_some()
         || prop_values(s, "face").contains(&"wall")
         || matches!(name, "ladder" | "tripwire_hook" | "cocoa");
+    if crop_soil && name == "sugar_cane" {
+        return sugar_cane_supported(world, target).then_some(s);
+    }
     if crop_soil && super::crop_soil::applies_to(s) {
         let below = world.block(target.relative(Down));
         return (super::crop_soil::supports(s, below) == Some(true)).then_some(s);
@@ -530,6 +533,23 @@ fn block_state(
         return None;
     }
     Some(s)
+}
+
+/// Sugar cane may stack on itself; a base needs a dirt/sand substrate and
+/// a wet horizontal neighbor at the substrate's height, not at cane height.
+fn sugar_cane_supported(world: &impl BlockGetter, target: BlockPos) -> bool {
+    let base = target.relative(Down);
+    let Some(soil) = world.loaded_block(base).filter(|s| s.is_valid()) else {
+        return false;
+    };
+    soil.block().name == "sugar_cane"
+        || ((morecore_data::block_has_tag(soil.block_id(), "sand")
+            || morecore_data::block_has_tag(soil.block_id(), "dirt"))
+            && [North, South, East, West].into_iter().any(|side| {
+                world.loaded_block(base.relative(side)).is_some_and(|s| {
+                    s.is_valid() && (matches!(s.block().name, "water" | "frosted_ice") || holds_water(s))
+                })
+            }))
 }
 
 /// Whether a block that stands on a floor or hangs from a ceiling has something there.
@@ -741,6 +761,43 @@ fn second_part(
 mod soil_tests {
     use super::*;
     use morecore_data::item_by_name;
+
+    #[test]
+    fn sugar_cane_requires_wet_neighbor_of_loaded_substrate_or_stacks() {
+        let target = BlockPos::new(8, 4, 8);
+        let base = target.relative(Down);
+        let east = base.relative(East);
+        let parse = |s| BlockState::parse(s).unwrap();
+        let mut world = rustc_hash::FxHashMap::default();
+        for dirt in ["sand", "red_sand", "dirt", "grass_block"] {
+            world.insert(base, parse(dirt));
+            for wet in [
+                "water[level=0]",
+                "water[level=3]",
+                "frosted_ice",
+                "oak_slab[waterlogged=true]",
+            ] {
+                world.insert(east, parse(wet));
+                assert!(sugar_cane_supported(&world, target), "{dirt}, {wet}");
+            }
+            world.insert(east, parse("ice"));
+            world.insert(target.relative(East), parse("water[level=0]"));
+            assert!(!sugar_cane_supported(&world, target));
+        }
+        world.insert(east, parse("water[level=0]"));
+        world.insert(base, parse("stone"));
+        assert!(!sugar_cane_supported(&world, target));
+        world.insert(base, parse("sugar_cane"));
+        world.remove(&east);
+        assert!(sugar_cane_supported(&world, target));
+        struct Unloaded;
+        impl BlockGetter for Unloaded {
+            fn block(&mut self, _pos: BlockPos) -> BlockState {
+                panic!("soil query attempted to load unknown data")
+            }
+        }
+        assert!(!sugar_cane_supported(&Unloaded, target));
+    }
 
     #[test]
     fn creative_soil_entry_respects_loaded_farmland_and_keeps_old_placement_separate() {

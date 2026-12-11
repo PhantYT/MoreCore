@@ -125,7 +125,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["scoreboard"],
         level: 2,
-        usage: "/scoreboard <objectives ... | players list [holder] | players reset holder [objective] | players set|get|add|remove holder objective [score]>",
+        usage: "/scoreboard <objectives ... | players list [holder] | players reset holder [objective] | players set|get|add|remove holder objective [score] | players operation target objective op source objective>",
     },
     Command {
         names: &["bossbar"],
@@ -484,6 +484,14 @@ pub fn tree_for(level: u8) -> CommandTree {
                             t.argument(objective, "score", Parser::Integer { min, max: None }, true);
                         }
                     }
+                    let operation = t.literal(players, "operation", false);
+                    let holder = t.argument(operation, "target", word, false);
+                    let objective = t.argument(holder, "targetObjective", word, false);
+                    for (symbol, _) in super::scoreboard::OPERATIONS {
+                        let symbol = t.literal(objective, symbol, false);
+                        let holder = t.argument(symbol, "source", word, false);
+                        t.argument(holder, "sourceObjective", word, true);
+                    }
                     let objectives = t.literal(root, "objectives", false);
                     let add = t.literal(objectives, "add", false);
                     let objective = t.argument(add, "objective", word, false);
@@ -712,7 +720,16 @@ pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &[
     "cooked_porkchop",
 ];
 pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite", "diorite", "andesite"];
-pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &["oak_log", "coal", "charcoal", "string", "sand"];
+pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
+    "oak_log",
+    "coal",
+    "charcoal",
+    "string",
+    "sand",
+    "sugar_cane",
+    "paper",
+    "leather",
+];
 const TEST_HOES: &[&str] = &[
     "wooden_hoe",
     "golden_hoe",
@@ -830,7 +847,7 @@ fn options<'a>(
                 .collect();
         }
         ("scoreboard", []) => &["objectives", "players"],
-        ("scoreboard", ["players"]) => &["set", "get", "reset", "add", "remove", "list"],
+        ("scoreboard", ["players"]) => &["set", "get", "reset", "add", "remove", "list", "operation"],
         ("scoreboard", ["objectives"]) => &["add", "remove", "list", "modify", "setdisplay"],
         ("scoreboard", ["objectives", "modify", _]) => &["displayname", "rendertype"],
         ("scoreboard", ["objectives", "modify", _, "rendertype"]) => &["integer", "hearts"],
@@ -1184,7 +1201,7 @@ fn team_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
 }
 
 fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
-    use super::scoreboard::{Error as ScoreError, Wire};
+    use super::scoreboard::{Error as ScoreError, OPERATIONS, Wire};
     use morecore_protocol::packets::scoreboard::{ScoreRender, ScoreSlot};
 
     let fail = |g: &mut Game, message: &'static str| error(g, src, Text::literal(message));
@@ -1246,6 +1263,22 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             }
             let delta = if *action == "add" { amount } else { -amount };
             g.scoreboard.add_to_score(objective, holder, delta)
+        }
+        [
+            "players",
+            "operation",
+            target,
+            target_objective,
+            symbol,
+            source,
+            source_objective,
+        ] => {
+            let Some((_, operation)) = OPERATIONS.into_iter().find(|&(key, _)| key == *symbol) else {
+                fail(g, "Expected scoreboard operation =, +=, -=, *=, /=, %=, <, or >.");
+                return;
+            };
+            g.scoreboard
+                .operate(target_objective, target, operation, source_objective, source)
         }
         ["players", "reset", holder] => g.scoreboard.reset_holder(holder),
         ["players", "reset", holder, objective] => g.scoreboard.reset_score(objective, holder),
@@ -1335,7 +1368,7 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
         _ => {
             fail(
                 g,
-                "Usage: /scoreboard <objectives ... | players list [holder] | players reset holder [objective] | players set|get|add|remove holder objective [score]>.",
+                "Usage: /scoreboard <objectives ... | players list [holder] | players reset holder [objective] | players set|get|add|remove holder objective [score] | players operation target objective op source objective>.",
             );
             return;
         }
@@ -1351,7 +1384,8 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
         Err(ScoreError::InvalidHolder) => fail(g, "Expected one literal scoreboard holder, not a selector."),
         Err(ScoreError::TooManyHolders) => fail(g, "Scoreboard holder capacity reached (64)."),
         Err(ScoreError::MissingScore) => fail(g, "No such scoreboard score."),
-        Err(_) => unreachable!("update returns only existence or bounds errors"),
+        Err(ScoreError::DivisionByZero) => fail(g, "Cannot divide a scoreboard score by zero."),
+        Err(_) => unreachable!("update returns only existence, arithmetic or bounds errors"),
     }
 }
 
