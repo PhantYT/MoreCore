@@ -642,6 +642,14 @@ fn supported(world: &mut impl BlockGetter, block: u16, target: BlockPos) -> bool
         return true;
     }
     let below = world.block(target.relative(Down));
+    if matches!(name, "torch" | "soul_torch" | "redstone_torch")
+        && below.is_valid()
+        && (is_slab(below) || below.block().name.ends_with("_stairs"))
+    {
+        // For slabs and stairs only, a full upper face and vanilla's centered
+        // torch support agree: even an inner bottom stair lacks a center quadrant.
+        return button_or_lever_support(below, Up);
+    }
     sturdy(below) || same_plant(below)
 }
 
@@ -955,6 +963,17 @@ mod soil_tests {
             ctx.face = Up;
             world.insert(support, BlockState::default_of("stone").unwrap());
             assert!(place(&mut world, item, &ctx).is_some());
+            for (base, accepted) in [
+                ("oak_slab[type=bottom]", false),
+                ("oak_slab[type=top]", true),
+                ("oak_slab[type=double]", true),
+                ("oak_stairs[half=bottom]", false),
+                ("oak_stairs[half=bottom,shape=inner_left]", false),
+                ("oak_stairs[half=top]", true),
+            ] {
+                world.insert(support, BlockState::parse(base).unwrap());
+                assert_eq!(place(&mut world, item, &ctx).is_some(), accepted, "{base}");
+            }
             ctx.face = East;
         }
     }

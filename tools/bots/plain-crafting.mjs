@@ -331,7 +331,7 @@ async function check (server, state, index, enabled) {
   await act(3, { 3: null, cursor: 'stick:2' }, 'remove leftover sticks')
   await act(9, { 9: 'stick:2', cursor: null }, 'store leftover sticks before squares')
 
-  for (const [ingredient, result, destination] of [['string', 'white_wool', 13], ['sand', 'sandstone', 14]]) {
+  for (const [ingredient, result, destination] of [['string', 'white_wool', 13], ['sand', 'sandstone', 14], ['red_sand', 'red_sandstone', 26], ['brick', 'bricks', 27]]) {
     const source = await receiveMaterial(ingredient, 4)
     await act(source, { [source]: null, cursor: `${ingredient}:4` }, `take ${ingredient}`)
     for (let slot = 1; slot <= 4; slot++) {
@@ -423,8 +423,8 @@ async function check (server, state, index, enabled) {
     await act(0, { 0: null, 2: null, cursor: `bone_meal:${amount}` }, 'craft exactly the native meal quantity')
     await act(destination, { [destination]: `bone_meal:${amount}`, cursor: null }, 'store meal')
   }
-  assert.equal(state.drops.length, 17, 'material fixtures should be the only dropped entities')
-  console.log(`PASS ${state.version}: planks, sticks, table, both fuels for torches, wool, sandstone, stone button and plate, sugar and book, shears and flint and steel, pumpkin pie, white carpet and snow block, bone meal from both inputs; exact consumption, wrong shapes and stale/forged rejection, grid and cursor restitution.`)
+  assert.equal(state.drops.length, 19, 'material fixtures should be the only dropped entities')
+  console.log(`PASS ${state.version}: planks, sticks, table, both fuels for torches, wool, sandstone, red sandstone, bricks, stone button and plate, sugar and book, shears and flint and steel, pumpkin pie, white carpet and snow block, bone meal from both inputs; exact consumption, wrong shapes and stale/forged rejection, grid and cursor restitution.`)
 }
 
 try {

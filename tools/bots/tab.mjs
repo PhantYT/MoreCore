@@ -248,6 +248,17 @@ try {
     const ioWorkers = Number(!volatile)
     assert.ok(threads.includes(`mode ${mode}; tick workers: ${tickWorkers}; lighting workers: 2; chunk I/O: ${ioWorkers}; level I/O: ${ioWorkers}; player I/O: ${ioWorkers}`), threads)
     await expectCommand(guest, '/morecore threads', /command.unknown.command/)
+    await complete(admin, '/morecore sta', 10, 3, ['stats'])
+    await complete(guest, '/morecore sta', 10, 3, [])
+    const stats = await expectCommand(admin, '/morecore stats', /MoreCore stats/)
+    const samples = stats.match(/MoreCore stats: (\d+) sampled ticks, (\d+) at or above 50 ms/)
+    assert.ok(samples && +samples[1] > 0 && +samples[1] <= 1200 && +samples[2] <= +samples[1], stats)
+    assert.match(stats, /MSPT avg [0-9.]+, max [0-9.]+, p50 [0-9.]+, p95 [0-9.]+, p99 [0-9.]+/)
+    assert.match(stats, /[1-9][0-9]* loaded chunks/)
+    // Each earlier version leaves one reconnected TagSession on this fixture.
+    const expectedProtocols = versions.map((v, j) => `${v}=${j < i ? 3 : 2}`).join(', ')
+    assert.ok(stats.includes('online by protocol: ' + expectedProtocols), stats)
+    await expectCommand(guest, '/morecore stats', /command.unknown.command/)
     await complete(guest, '/list uu', 6, 2, ['uuids'])
     const guestUuid = op(guest.username).uuid
     const listReply = await expectCommand(guest, '/list', /commands.list.players/)

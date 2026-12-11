@@ -260,6 +260,8 @@ fn reserve_slow_tick_report(remaining: &mut u8, elapsed: Duration) -> bool {
     true
 }
 
+const TICK_STATS_CAPACITY: usize = 1200;
+
 /// Tick time statistics for `/tps`.
 pub struct TickStats {
     /// Durations of the last 1200 ticks (one minute) in microseconds.
@@ -272,7 +274,7 @@ pub struct TickStats {
 impl TickStats {
     fn new() -> Self {
         Self {
-            mspt: Vec::with_capacity(1200),
+            mspt: Vec::with_capacity(TICK_STATS_CAPACITY),
             next: 0,
             started: Instant::now(),
             ticks: 0,
@@ -281,12 +283,12 @@ impl TickStats {
 
     fn record(&mut self, d: Duration) {
         let us = d.as_micros().min(u128::from(u32::MAX)) as u32;
-        if self.mspt.len() < 1200 {
+        if self.mspt.len() < TICK_STATS_CAPACITY {
             self.mspt.push(us);
         } else {
             self.mspt[self.next] = us;
         }
-        self.next = (self.next + 1) % 1200;
+        self.next = (self.next + 1) % TICK_STATS_CAPACITY;
         self.ticks += 1;
     }
 
@@ -314,6 +316,17 @@ impl TickStats {
             let i = (p * samples.len()).div_ceil(100) - 1;
             f64::from(samples[i]) / 1000.0
         })
+    }
+
+    /// Samples currently retained and ticks at or beyond the 50-ms budget;
+    /// reading diagnostics adds no work to recording a tick.
+    fn window_budget(&self) -> (usize, usize) {
+        let over = self
+            .mspt
+            .iter()
+            .filter(|&&micros| u128::from(micros) >= TICK.as_micros())
+            .count();
+        (self.mspt.len(), over)
     }
 
     /// Ticks per second since start, at most 20.
@@ -3573,6 +3586,24 @@ mod tests {
         assert_eq!(timing.micros[TickPhase::Resume as usize], 23);
         assert_eq!(timing.micros[TickPhase::Dequeue as usize], 878);
         assert_eq!(timing.micros[TickPhase::Regions as usize], 0);
+    }
+
+    #[test]
+    fn tick_window_budget_count_respects_boundary_and_ring_eviction() {
+        let mut stats = TickStats::new();
+        assert_eq!(stats.window_budget(), (0, 0));
+        stats.record(Duration::from_micros(49_999));
+        stats.record(Duration::from_micros(50_000));
+        stats.record(Duration::from_secs(8));
+        assert_eq!(stats.window_budget(), (3, 2));
+        for _ in 3..TICK_STATS_CAPACITY {
+            stats.record(Duration::ZERO);
+        }
+        assert_eq!(stats.window_budget(), (TICK_STATS_CAPACITY, 2));
+        for over in [2, 1, 0] {
+            stats.record(Duration::ZERO);
+            assert_eq!(stats.window_budget(), (TICK_STATS_CAPACITY, over));
+        }
     }
 
     #[test]

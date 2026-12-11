@@ -64,6 +64,8 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         0b1111 if planks => ("crafting_table", 1),
         0b1111 if materials == [Some("string"); 4] => ("white_wool", 1),
         0b1111 if materials == [Some("sand"); 4] => ("sandstone", 1),
+        0b1111 if materials == [Some("red_sand"); 4] => ("red_sandstone", 1),
+        0b1111 if materials == [Some("brick"); 4] => ("bricks", 1),
         0b1111 if materials == [Some("snowball"); 4] => ("snow_block", 1),
         0b0011 | 0b1100 if materials.iter().flatten().all(|&item| item == "white_wool") => {
             ("white_carpet", 3)
@@ -167,8 +169,13 @@ mod tests {
     }
 
     #[test]
-    fn string_and_sand_squares_consume_one_from_every_slot() {
-        for (ingredient, output) in [("string", "white_wool"), ("sand", "sandstone")] {
+    fn material_squares_consume_one_from_every_slot() {
+        for (ingredient, output) in [
+            ("string", "white_wool"),
+            ("sand", "sandstone"),
+            ("red_sand", "red_sandstone"),
+            ("brick", "bricks"),
+        ] {
             let grid = [1, 2, 3, 64].map(|count| Some(item(ingredient, count)));
             let crafted = plan(grid).unwrap();
             assert_eq!(crafted.output, item(output, 1));
@@ -182,6 +189,16 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn masonry_squares_do_not_mix_materials_or_accept_partial_grids() {
+        let sand = Some(item("sand", 1));
+        let red = Some(item("red_sand", 1));
+        let brick = Some(item("brick", 1));
+        assert_eq!(plan([sand, red, red, red]), None);
+        assert_eq!(plan([brick, brick, brick, None]), None);
+        assert_eq!(plan([brick, brick, brick, Some(item("bricks", 1))]), None);
     }
 
     #[test]

@@ -253,6 +253,10 @@ async function check (server, actor, viewer, enabled) {
   await sendFence()
   assert.ok(states.every(client => block(client, slabSide)?.name === 'air' &&
     block(client, slab.offset(0, 1, 0))?.name === 'air'), 'half slab accepted a wall or floor button')
+  ladder(slab, 1, 'torch')
+  await sendFence()
+  assert.ok(states.every(client => block(client, slab.offset(0, 1, 0))?.name === 'air'),
+    'bottom slab accepted a standing torch')
   // Clicking the slab top with the same slab merges it into a double.
   const secondSlab = new Item(actor.bot.registry.itemsByName.oak_slab.id, 1)
   actor.bot._client.write('set_creative_slot', { slot: 36, item: Item.toNotch(secondSlab) })
@@ -298,6 +302,16 @@ async function check (server, actor, viewer, enabled) {
   await wait(() => states.every(client => block(client, slabTop)?.name === 'stone_button'), 'double slab top refused button')
   await checkProps(slabTop, { face: 'floor' }, 'floor button attached incorrectly')
   console.log(`PASS ${actor.version}: button and lever full side/top attachment, partial faces refused.`)
+  await dig(slabTop)
+  ladder(slab, 1, 'soul_torch')
+  await wait(() => states.every(client => block(client, slabTop)?.name === 'soul_torch'),
+    'double slab refused a standing soul torch')
+  ladder(steps, 1, 'redstone_torch')
+  await sendFence()
+  assert.ok(states.every(client => block(client, steps.offset(0, 1, 0))?.name === 'air'),
+    'bottom stairs accepted a standing redstone torch')
+  console.log(`PASS ${actor.version}: standing torch centered support on slab/stair geometry.`)
+
 
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {

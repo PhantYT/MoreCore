@@ -245,7 +245,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["morecore"],
         level: 3,
-        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version | /morecore regions | /morecore threads",
+        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version | /morecore regions | /morecore threads | /morecore stats",
     },
     Command {
         names: &["op"],
@@ -655,6 +655,7 @@ pub fn tree_for(level: u8) -> CommandTree {
                     t.literal(root, "version", true);
                     t.literal(root, "regions", true);
                     t.literal(root, "threads", true);
+                    t.literal(root, "stats", true);
                     let vital = t.literal(root, "test-vitals", false);
                     for name in ["damage", "heal", "exhaust"] {
                         let action = t.literal(vital, name, false);
@@ -742,6 +743,8 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "charcoal",
     "string",
     "sand",
+    "red_sand",
+    "brick",
     "sugar_cane",
     "paper",
     "leather",
@@ -832,6 +835,7 @@ fn options<'a>(
             "version",
             "regions",
             "threads",
+            "stats",
             "test-item",
             "test-pickaxe",
             "test-hoe",
@@ -3858,6 +3862,30 @@ pub(super) fn run_measured(
             reply(g, src, Text::literal(answer));
         }
         "morecore" if args == ["threads"] => reply(g, src, Text::literal(g.thread_summary())),
+        "morecore" if args == ["stats"] => {
+            use morecore_types::ProtocolVersion;
+            let (samples, over) = g.stats.window_budget();
+            let (avg, max) = g.stats.mspt();
+            let [p50, p95, p99] = g.stats.mspt_percentiles();
+            let (chunks, bytes) = g.chunk_stats();
+            let mut players = [0usize; ProtocolVersion::ALL.len()];
+            for player in g.players() {
+                players[player.version.index()] += 1;
+            }
+            let users = ProtocolVersion::ALL
+                .iter()
+                .map(|&v| format!("{}={}", v.name(), players[v.index()]))
+                .collect::<Vec<_>>()
+                .join(", ");
+            reply(
+                g,
+                src,
+                Text::literal(format!(
+                    "MoreCore stats: {samples} sampled ticks, {over} at or above 50 ms; MSPT avg {avg:.2}, max {max:.2}, p50 {p50:.2}, p95 {p95:.2}, p99 {p99:.2}; {chunks} loaded chunks (~{} KiB terrain); online by protocol: {users}",
+                    bytes / 1024
+                )),
+            );
+        }
         "morecore" if args == ["storage"] => {
             // Game owns all regions here. Count holders, not terrain payloads or disk files.
             let lines: Vec<_> = g
@@ -4693,6 +4721,7 @@ mod tests {
                         "version",
                         "regions",
                         "threads",
+                        "stats",
                         "test-item",
                         "test-pickaxe",
                         "test-hoe"
@@ -4700,6 +4729,7 @@ mod tests {
                 );
                 assert!(literal(root, "storage").unwrap().1.executable);
                 assert!(literal(root, "threads").unwrap().1.executable);
+                assert!(literal(root, "stats").unwrap().1.executable);
                 assert_eq!(options_at(&["morecore", "dimension"]), DIMENSION_NAMES);
                 let (dimension, dim_node) = literal(root, "dimension").unwrap();
                 assert!(!dim_node.executable);
