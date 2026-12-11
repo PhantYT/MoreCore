@@ -630,6 +630,23 @@ pub(in crate::game) fn dry_lantern_uses_support(
         && lantern_support(support, face)
 }
 
+/// A standing torch needs centered support on the face immediately below it.
+/// Restrict detachment to exposed plain and soul torches on known shapes;
+/// wall and redstone torches are separate mechanics.
+pub(in crate::game) fn standing_torch_uses_support(
+    torch: BlockState,
+    support: BlockState,
+    face: Direction,
+) -> bool {
+    if face != Up || !torch.is_valid() || !support.is_valid() {
+        return false;
+    }
+    let base = support.block().name;
+    matches!(torch.block().name, "torch" | "soul_torch")
+        && (base == "stone" || is_slab(support) || base.ends_with("_stairs"))
+        && button_or_lever_support(support, face)
+}
+
 /// Sugar cane may stack on itself; a base needs a dirt/sand substrate and
 /// a wet horizontal neighbor at the substrate's height, not at cane height.
 fn sugar_cane_supported(world: &impl BlockGetter, target: BlockPos) -> bool {
@@ -1212,6 +1229,29 @@ mod soil_tests {
         ] {
             world.insert(support, BlockState::parse(base).unwrap());
             assert_eq!(place(&mut world, item, &ctx).is_some(), accepted, "{base}");
+        }
+    }
+
+    #[test]
+    fn only_known_upper_faces_detach_plain_standing_torches() {
+        let block = |name| BlockState::parse(name).unwrap();
+        for torch in ["torch", "soul_torch"] {
+            let torch = block(torch);
+            for support in [
+                "stone",
+                "oak_slab[type=double]",
+                "oak_slab[type=top]",
+                "oak_stairs[half=top]",
+            ] {
+                assert!(standing_torch_uses_support(torch, block(support), Up));
+                assert!(!standing_torch_uses_support(torch, block(support), Down));
+            }
+            for support in ["air", "oak_slab[type=bottom]", "oak_stairs[half=bottom]"] {
+                assert!(!standing_torch_uses_support(torch, block(support), Up));
+            }
+        }
+        for unrelated in ["wall_torch", "redstone_torch", "lantern"] {
+            assert!(!standing_torch_uses_support(block(unrelated), block("stone"), Up));
         }
     }
 

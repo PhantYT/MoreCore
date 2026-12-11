@@ -311,7 +311,7 @@ try {
     await expectCommand(admin, '/execute unless block 123456 100 123456 air', /requires loaded terrain/)
     await expectCommand(admin, '/execute if block ~ 100 ~ minecraft:not_a_block', /Expected a known block id/)
     await expectCommand(admin, '/execute if block ~ 100 ~ air run list', /Expected if\/unless block/)
-    await complete(admin, '/execute unless ', 16, 0, ['biome', 'block', 'entity', 'loaded', 'score'])
+    await complete(admin, '/execute unless ', 16, 0, ['biome', 'block', 'dimension', 'entity', 'loaded', 'score'])
     const biomePrefix = '/execute if biome ~ 100 ~ '
     await complete(admin, biomePrefix + 'dese', biomePrefix.length, 4, ['desert'])
     await complete(guest, biomePrefix + 'dese', biomePrefix.length, 4, [])
@@ -325,6 +325,13 @@ try {
     await expectCommand(admin, '/execute unless biome 30000000 100 0 desert', /outside the world or invalid/)
     await expectCommand(admin, biomePrefix + '#minecraft:is_overworld', /Expected a known biome id/)
     await expectCommand(admin, biomePrefix + 'desert run list', /Expected if\/unless biome/)
+    const dimensionPrefix = '/execute if dimension '
+    await complete(admin, dimensionPrefix + 'minecraft:the_', dimensionPrefix.length, 14,
+      ['minecraft:the_end', 'minecraft:the_nether'])
+    await complete(guest, dimensionPrefix + 'minecraft:the_', dimensionPrefix.length, 14, [])
+    await expectCommand(guest, dimensionPrefix + 'overworld', /command.unknown.command/)
+    await expectCommand(admin, dimensionPrefix + 'foreign:overworld', /Expected if\/unless dimension/)
+    await expectCommand(admin, dimensionPrefix + 'overworld run list', /Expected if\/unless dimension/)
     await complete(admin, '/execute if lo', 12, 2, ['loaded'])
     await expectCommand(guest, '/execute if loaded ~ 100 ~', /command.unknown.command/)
     await expectCommand(admin, '/minecraft:execute if loaded ~ 2000 ~', /commands.execute.conditional.pass/)

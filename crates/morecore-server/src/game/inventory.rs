@@ -659,6 +659,28 @@ impl Inventory {
         true
     }
 
+    /// Consuming a trusted non-stackable food with a remainder replaces only
+    /// that exact selected item. Unsupported inputs cannot insert or drop the remainder.
+    pub(super) fn commit_plain_consumption(
+        &mut self,
+        plan: PlainDropPlan,
+        remainder: Option<ItemStack>,
+    ) -> bool {
+        let Some(remainder) = remainder else {
+            return plan.stack.count == 1 && self.commit_plain_drop(plan);
+        };
+        if plan.held.count != 1
+            || self.plan_plain_drop(false) != Some(plan)
+            || ITEMS.get(usize::from(plan.held.item)).map(|item| item.max_stack) != Some(1)
+            || remainder.count != 1
+            || Self::window_stack_limit(remainder).is_none()
+        {
+            return false;
+        }
+        self.set_plain(self.selected_slot(), remainder);
+        true
+    }
+
     pub(super) fn cursor(&self) -> Option<ItemStack> {
         self.plain_cursor.map(|cursor| cursor.stack)
     }

@@ -2,7 +2,7 @@
 //! Inventory provenance, allowed game modes and hunger are checked by the caller;
 //! this timer never mutates inventory or hunger.
 
-use morecore_data::ITEMS;
+use morecore_data::{ITEMS, item_by_name};
 use morecore_protocol::packets::play::ItemStack;
 
 use super::inventory::PlainDropPlan;
@@ -14,6 +14,7 @@ pub(super) struct Food {
     pub nutrition: u8,
     /// Absolute saturation added, not the pre-1.21 modifier.
     pub saturation: f32,
+    pub remainder: Option<ItemStack>,
 }
 
 pub(super) fn food(stack: ItemStack) -> Option<Food> {
@@ -37,11 +38,17 @@ pub(super) fn food(stack: ItemStack) -> Option<Food> {
         "cooked_salmon" => (6, 9.6),
         "cookie" => (2, 0.4),
         "melon_slice" => (2, 1.2),
+        "mushroom_stew" if item.max_stack == 1 => (6, 7.200_000_3),
         _ => return None,
     };
     Some(Food {
         nutrition,
         saturation,
+        remainder: if item.name == "mushroom_stew" {
+            Some(ItemStack::new(item_by_name("bowl")?, 1))
+        } else {
+            None
+        },
     })
 }
 
@@ -152,7 +159,8 @@ mod tests {
                 food(stack(name, 64)),
                 Some(Food {
                     nutrition,
-                    saturation
+                    saturation,
+                    remainder: None,
                 })
             );
         }
@@ -172,6 +180,33 @@ mod tests {
         ] {
             assert_eq!(food(item), None);
         }
+    }
+
+    #[test]
+    fn mushroom_stew_finishes_once_with_a_bowl_in_the_same_hotbar_slot() {
+        let stew = stack("mushroom_stew", 1);
+        let bowl = stack("bowl", 1);
+        assert_eq!(
+            food(stew),
+            Some(Food {
+                nutrition: 6,
+                saturation: 7.200_000_3,
+                remainder: Some(bowl),
+            })
+        );
+        assert_eq!(food(stack("mushroom_stew", 2)), None);
+        let mut inventory = Inventory::default();
+        assert_eq!(inventory.insert_plain(stew), None);
+        let token = inventory.plan_plain_drop(false).unwrap();
+        let mut eat = EatState::default();
+        assert!(eat.start(token, 100));
+        assert_eq!(eat.observe(Some(token), 131), None);
+        let (ready, food) = eat.observe(Some(token), 132).unwrap();
+        assert!(inventory.commit_plain_consumption(ready, food.remainder));
+        assert_eq!(inventory.main_hand(), Some(bowl));
+        assert_eq!(inventory.plan_plain_drop(false).unwrap().stack(), bowl);
+        assert!(!inventory.commit_plain_consumption(ready, food.remainder));
+        assert_eq!(eat.observe(Some(token), 133), None);
     }
 
     #[test]

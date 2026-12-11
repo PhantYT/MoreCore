@@ -27,6 +27,7 @@ const worlds = {
 const clients = new Set()
 const weatherCheck = process.env.MC_MULTIWORLD_WEATHER === '1'
 const borderCheck = process.env.MC_MULTIWORLD_BORDER === '1'
+const dimensionCheck = process.env.MC_MULTIWORLD_EXECUTE_DIMENSION === '1'
 const clearSky = [['stop_raining', 0], ['rain_level_change', 0], ['thunder_level_change', 0]]
 const wetSky = thunder => [['start_raining', 0], ['rain_level_change', 1], ['thunder_level_change', thunder]]
 const weatherReasons = new Set([...clearSky, ...wetSky(1)].map(([reason]) => reason))
@@ -255,6 +256,44 @@ async function checkBorder (server, states) {
   }
 }
 
+async function checkExecuteDimension (server, states) {
+  async function expectCondition (state, line, expected) {
+    const received = []
+    function onPacket (packet, meta) {
+      if (['chat', 'system_chat'].includes(meta.name)) {
+        const payload = JSON.stringify(packet)
+        const match = payload.match(/commands\.execute\.conditional\.(pass|fail)\b/)
+        if (match) received.push(match[1])
+      }
+    }
+    state.bot._client.on('packet', onPacket)
+    try {
+      state.bot.chat(line)
+      await until(() => received.length > 0, `${state.version}: no condition result for ${line}`,
+        () => problem(server, states))
+      assert.deepEqual(received, [expected], `${state.version}: ${line}`)
+    } finally {
+      state.bot._client.off('packet', onPacket)
+    }
+  }
+
+  for (const mover of states) {
+    for (const [dimension, world] of Object.entries(worlds)) {
+      if (dimension !== 'overworld') {
+        await transfer(server, mover, world, () => command(server, `morecore dimension ${dimension} ${mover.name}`))
+      }
+      const other = dimension === 'overworld' ? worlds.nether : worlds.overworld
+      const exact = world.id.slice('minecraft:'.length)
+      await expectCondition(mover, `/minecraft:execute if dimension ${world.id}`, 'pass')
+      await expectCondition(mover, `/execute if dimension ${other.id}`, 'fail')
+      await expectCondition(mover, `/execute unless dimension ${exact}`, 'fail')
+      await expectCondition(mover, `/execute unless dimension ${other.id}`, 'pass')
+    }
+    await transfer(server, mover, worlds.overworld, () => command(server, `morecore dimension overworld ${mover.name}`))
+    console.log(`PASS ${mover.version}: if/unless dimension follows the issuer through all three worlds.`)
+  }
+}
+
 let server
 async function run () {
   await writeFile(join(root, 'eula.txt'), 'eula=true\n')
@@ -274,7 +313,8 @@ async function run () {
   await until(() => states.every(s => s.login && s.loads && groundIs(s, worlds.overworld) &&
     states.every(o => o === s || visible(s, o))),
   'Three clients did not join the same Overworld region', () => problem(server, states))
-  if (weatherCheck || borderCheck) {
+  if (weatherCheck || borderCheck || dimensionCheck) {
+    if (dimensionCheck) await checkExecuteDimension(server, states)
     if (weatherCheck) await checkWeather(server, states)
     if (borderCheck) await checkBorder(server, states)
     await stop(server, true)

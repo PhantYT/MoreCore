@@ -36,6 +36,7 @@ pub(super) mod wire_state;
 pub use place::{PlaceContext, Placement, place};
 pub(super) use place::{
     cactus_loses_substrate, dry_lantern_uses_support, hanging_root_support, place_with_crop_soil,
+    standing_torch_uses_support,
 };
 
 use std::sync::LazyLock;

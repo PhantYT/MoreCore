@@ -29,11 +29,13 @@ const variants = new Map([
   ['cooked_cod', [5, 6]],
   ['cooked_salmon', [6, 9.6]],
   ['cookie', [2, 0.4]],
-  ['melon_slice', [2, 1.2]]
+  ['melon_slice', [2, 1.2]],
+  ['mushroom_stew', [6, 7.2000003, 'bowl']]
 ])
 const foodKind = process.env.MC_PLAIN_FOOD_ITEM ?? 'apple'
 assert.ok(variants.has(foodKind), 'unknown food fixture item')
-const [nutrition, saturation] = variants.get(foodKind)
+const [nutrition, saturation, remainder] = variants.get(foodKind)
+const initialCount = remainder ? 1 : 2
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainFood${index}`, level: 3 }))
@@ -194,7 +196,7 @@ async function check (server, state, index, enabled) {
   await sendFence()
 
   if (!enabled) {
-    state.bot.chat('/morecore test-item ' + foodKind + ' 2')
+    state.bot.chat('/morecore test-item ' + foodKind + ' ' + initialCount)
     await sendFence()
     assert.equal(state.drops.length, 0, 'food fixture must not spawn before opt-in')
     await command('damage 5', [15, 20, 5])
@@ -206,13 +208,16 @@ async function check (server, state, index, enabled) {
     return
   }
 
-  state.bot.chat('/morecore test-item ' + foodKind + ' 2')
+  state.bot.chat('/morecore test-item ' + foodKind + ' ' + initialCount)
   await wait(() => state.drops.length === 1, 'source food not spawned')
   positionPacket(state, [x + 2, 4, z], true)
   const foodId = state.bot.registry.itemsByName[foodKind].id
   const heldCount = () => state.slots[36]?.itemId === foodId ? state.slots[36].itemCount : 0
-  await wait(() => heldCount() === 2 && state.removals.includes(state.drops[0].entityId),
-    'cannot pick up two server-known food items')
+  const finalItem = () => remainder
+    ? state.slots[36]?.itemId === state.bot.registry.itemsByName[remainder].id && state.slots[36].itemCount === 1
+    : heldCount() === initialCount - 1
+  await wait(() => heldCount() === initialCount && state.removals.includes(state.drops[0].entityId),
+    'cannot pick up server-known food items')
   const use = (hand = 0) => state.bot._client.write('use_item', {
     hand, sequence: ++state.sequence, rotation: { x: 0, y: 0 }
   })
@@ -230,7 +235,7 @@ async function check (server, state, index, enabled) {
     }
     await sleep(1800)
     await sendFence()
-    assert.equal(heldCount(), 2, label + ': food count changed')
+    assert.equal(heldCount(), initialCount, label + ': food count changed')
     assert.deepEqual(state.health.slice(before), [], label + ': unexpected health update')
     assert.equal(state.completions, 0, label + ': unexpected completion event')
     release()
@@ -255,14 +260,14 @@ async function check (server, state, index, enabled) {
   const started = performance.now()
   use()
   await sleep(900)
-  assert.equal(heldCount(), 2, 'food disappeared before the use interval elapsed')
+  assert.equal(heldCount(), initialCount, 'food disappeared before the use interval elapsed')
   assert.deepEqual(state.health.slice(before), [], 'food restored hunger too soon')
   await expect(before, [20, 20, saturation], 'one food restores expected hunger and saturation')
   assert.ok(performance.now() - started >= 1450, 'use finished earlier than 32 ticks allows')
-  await wait(() => heldCount() === 1, 'server did not consume exactly one ' + foodKind)
+  await wait(finalItem, 'server did not consume exactly one ' + foodKind + ' or return its remainder')
   await sleep(1750)
   await sendFence()
-  assert.equal(heldCount(), 1, 'the same use action consumed a second apple')
+  assert.ok(finalItem(), 'the same use action changed the selected slot again')
   assert.equal(state.health.length, before + 1, 'the same use action changed vitals again')
   assert.equal(state.completions, 1, 'one native use completion event')
   assert.equal(state.drops.length, 1, 'finished food use must not release a ghost drop')
@@ -275,7 +280,7 @@ async function check (server, state, index, enabled) {
   assert.deepEqual(state.health.slice(afterDamage), [], 'no fast saturation regeneration before the 80-tick period')
   await expect(afterDamage, [16, 20, Math.max(0, saturation - 1)], 'slow regeneration restores one point and charges exhaustion')
   assert.ok(performance.now() - wounded >= 3650, 'regeneration finished before its 80-tick period')
-  console.log(`PASS ${state.version}: timed ${foodKind} consumption, full-hunger refusal, release/hotbar cancellation, no duplicate and slow regeneration.`)
+  console.log(`PASS ${state.version}: timed ${foodKind} consumption${remainder ? ' with selected-slot bowl return' : ''}, full-hunger refusal, release/hotbar cancellation, no duplicate and slow regeneration.`)
 }
 
 try {

@@ -943,7 +943,7 @@ impl Region {
                 changes.push((test, BlockState::AIR));
             }
         }
-        self.append_creative_lantern_removals(ctx, i, &mut changes);
+        self.append_creative_light_removals(ctx, i, &mut changes);
         self.append_creative_crop_removals(ctx, i, &mut changes);
         let actor = self.players[i].id;
         if !self.change_blocks(ctx, &changes, Some(actor)) {
@@ -955,8 +955,8 @@ impl Region {
         true
     }
 
-    /// One-hop dry lantern detachment on known support breaks in Creative.
-    fn append_creative_lantern_removals(
+    /// One-hop detachment of dry lanterns and standing torches on known support breaks in Creative.
+    fn append_creative_light_removals(
         &self,
         ctx: &Shared<'_>,
         player: usize,
@@ -984,8 +984,9 @@ impl Region {
                     continue;
                 };
                 let pos = BlockPos::new(support.x, y, support.z);
-                if let Some(lantern) = self.chunks.loaded_terrain_block(pos) {
-                    if block::dry_lantern_uses_support(lantern, before, face)
+                if let Some(light) = self.chunks.loaded_terrain_block(pos) {
+                    if (block::dry_lantern_uses_support(light, before, face)
+                        || block::standing_torch_uses_support(light, before, face))
                         && !changes.iter().any(|&(changed, _)| changed == pos)
                         && self.may_build_at(ctx, player, pos)
                     {
@@ -3487,7 +3488,7 @@ impl Region {
                 // authoritative inventory token is invalid at commit.
                 let mut after = p.vitals;
                 if after.feed(i32::from(food.nutrition), food.saturation)
-                    && p.inventory.commit_plain_drop(plan)
+                    && p.inventory.commit_plain_consumption(plan, food.remainder)
                 {
                     p.vitals = after;
                     p.conn.send(&EntityEvent {

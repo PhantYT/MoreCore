@@ -413,6 +413,27 @@ async function check (server, actor, viewer, enabled) {
   assert.ok(proveLanterns(), 'default/control dry lantern detachment result differs')
   console.log(`PASS ${actor.version}: dry lantern support break ${enabled ? 'detaches actor + observer' : 'unchanged by default'}.`)
 
+  await dig(slabTop)
+  ladder(slab, 1, 'soul_torch')
+  await wait(() => states.every(client => block(client, slabTop)?.name === 'soul_torch'),
+    'standing soul torch fixture missing on double slab')
+  if (!enabled) await dig(uprightLantern)
+  await place('stone', 0, uprightChain)
+  ladder(uprightChain, 1, 'torch')
+  await wait(() => states.every(client => block(client, uprightLantern)?.name === 'torch'),
+    'standing torch fixture missing on stone')
+  await dig(slab)
+  await sendFence()
+  assert.ok(states.every(client =>
+    block(client, slabTop)?.name === (enabled ? 'air' : 'soul_torch') &&
+    block(client, uprightLantern)?.name === 'torch'),
+  'unrelated torch was detached, or slab torch opt-in/default mismatch')
+  await dig(uprightChain)
+  await sendFence()
+  assert.ok(states.every(client => block(client, uprightLantern)?.name === (enabled ? 'air' : 'torch')),
+    'stone torch opt-in/default mismatch')
+  console.log(`PASS ${actor.version}: direct standing torch support breaks (neighbor flag ${enabled}).`)
+
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {
     east: arms, west: arms, north: 'none', south: 'none', up, waterlogged: false

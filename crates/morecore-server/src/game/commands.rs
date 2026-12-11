@@ -115,7 +115,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["execute"],
         level: 2,
-        usage: "/execute <if|unless> <block x y z id|biome x y z id|loaded x y z|entity player|score holder objective ...>",
+        usage: "/execute <if|unless> <block x y z id|biome x y z id|dimension id|loaded x y z|entity player|score holder objective ...>",
     },
     Command {
         names: &["weather"],
@@ -374,6 +374,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                         let biome = t.literal(branch, "biome", false);
                         let pos = t.argument(biome, "pos", Parser::BlockPos, false);
                         t.server_argument(pos, "id", Parser::ResourceLocation, true);
+                        let dimension = t.literal(branch, "dimension", false);
+                        t.server_argument(dimension, "id", Parser::ResourceLocation, true);
                         let loaded = t.literal(branch, "loaded", false);
                         t.argument(loaded, "pos", Parser::BlockPos, true);
                         let entity = t.literal(branch, "entity", false);
@@ -787,6 +789,7 @@ pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &[
     "cooked_salmon",
     "cookie",
     "melon_slice",
+    "mushroom_stew",
 ];
 pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite", "diorite", "andesite"];
 pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
@@ -921,7 +924,7 @@ fn options<'a>(
         ("gamerule", []) => DAY_RULES,
         ("gamerule", [name]) if DAY_RULES.contains(name) => &["false", "true"],
         ("execute", []) => &["if", "unless"],
-        ("execute", ["if" | "unless"]) => &["biome", "block", "entity", "loaded", "score"],
+        ("execute", ["if" | "unless"]) => &["biome", "block", "dimension", "entity", "loaded", "score"],
         ("execute", ["if" | "unless", "score", _, _]) => &["<", "<=", "=", ">", ">=", "matches"],
         ("execute", ["if" | "unless", "entity"]) => {
             return player_names()
@@ -932,6 +935,12 @@ fn options<'a>(
         }
         ("execute", ["if" | "unless", "block", _, _, _]) => SAFE_COMMAND_BLOCKS,
         ("execute", ["if" | "unless", "biome", _, _, _]) => &morecore_data::BIOMES,
+        ("execute", ["if" | "unless", "dimension"]) => {
+            return Dimension::ALL
+                .iter()
+                .map(|world| world.key().to_owned())
+                .collect();
+        }
         ("weather", []) => super::weather::NAMES,
         ("tag", []) => {
             return player_names()
@@ -2691,6 +2700,40 @@ fn execute_loaded(g: &mut Game, src: Source, args: &[&str]) {
     }
 }
 
+fn dimension_condition_id(args: &[&str]) -> Option<(bool, Dimension)> {
+    let [condition @ ("if" | "unless"), "dimension", name] = *args else {
+        return None;
+    };
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    let dimension = match name {
+        "overworld" => Dimension::Overworld,
+        "the_nether" => Dimension::Nether,
+        "the_end" => Dimension::End,
+        _ => return None,
+    };
+    Some((condition == "if", dimension))
+}
+
+fn execute_dimension(g: &mut Game, src: Source, args: &[&str]) {
+    let Some((expected, want)) = dimension_condition_id(args) else {
+        error(
+            g,
+            src,
+            Text::literal("Expected if/unless dimension <built-in dimension id>."),
+        );
+        return;
+    };
+    let actual = match src {
+        Source::Player(id) => g.dimension_of(id),
+        Source::Console => Dimension::Overworld,
+    };
+    if (actual == want) == expected {
+        reply(g, src, tr("commands.execute.conditional.pass", Vec::new()));
+    } else {
+        error(g, src, tr("commands.execute.conditional.fail", Vec::new()));
+    }
+}
+
 /// Compare the stored biome cell; never generate terrain or treat unavailable terrain as a mismatch.
 fn execute_biome(g: &mut Game, src: Source, args: &[&str]) {
     use super::regions::SectionPos;
@@ -3803,6 +3846,7 @@ pub(super) fn run_measured(
         "clone" => clone_command(g, src, &args),
         "execute" => match args.get(1).copied() {
             Some("biome") => execute_biome(g, src, &args),
+            Some("dimension") => execute_dimension(g, src, &args),
             Some("entity") => execute_online_player(g, src, &args),
             Some("loaded") => execute_loaded(g, src, &args),
             Some("score") => execute_score(g, src, &args),
@@ -4587,6 +4631,31 @@ mod tests {
         assert_eq!(query_time("daytime", 48_006, wrap + 9), Some(6));
         assert_eq!(query_time("gametime", 48_006, wrap + 9), Some(9));
         assert_eq!(query_time("invalid", 0, 0), None);
+    }
+
+    #[test]
+    fn dimension_conditions_accept_only_terminal_builtin_ids() {
+        for dimension in Dimension::ALL {
+            for id in [dimension.key(), dimension.key().split_once(':').unwrap().1] {
+                assert_eq!(
+                    dimension_condition_id(&["if", "dimension", id]),
+                    Some((true, dimension))
+                );
+                assert_eq!(
+                    dimension_condition_id(&["unless", "dimension", id]),
+                    Some((false, dimension))
+                );
+            }
+        }
+        for args in [
+            &["if", "dimension", "nether"][..],
+            &["if", "dimension", "foreign:overworld"][..],
+            &["if", "dimension", "#minecraft:overworld"][..],
+            &["if", "dimension", "overworld", "run", "list"][..],
+            &["if", "dimension"][..],
+        ] {
+            assert_eq!(dimension_condition_id(args), None);
+        }
     }
 
     #[test]
