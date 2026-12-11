@@ -34,7 +34,7 @@ pub(super) mod wheat_harvest;
 pub(super) mod wire_state;
 
 pub use place::{PlaceContext, Placement, place};
-pub(super) use place::{hanging_root_support, place_with_crop_soil};
+pub(super) use place::{dry_lantern_uses_support, hanging_root_support, place_with_crop_soil};
 
 use std::sync::LazyLock;
 

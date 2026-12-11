@@ -442,8 +442,17 @@ async function check (server, state, index, enabled, stems) {
   }
   await act(0, { 0: null, 1: null, 3: null, 4: null, cursor: 'mushroom_stew:1' }, 'craft exactly one stew')
   await act(30, { 30: 'mushroom_stew:1', cursor: null }, 'store mushroom stew')
-  assert.equal(state.drops.length, 24, 'material fixtures should be the only dropped entities')
-  console.log(`PASS ${state.version}: planks, sticks, table, both fuels for torches, wool, sandstone, red sandstone, bricks, stone button and plate, sugar and book, shears and flint and steel, pumpkin pie, white carpet and snow block, bone meal from both inputs, melon and pumpkin seeds, and mushroom stew; exact consumption, wrong shapes and stale/forged rejection, grid and cursor restitution.`)
+  const powder = await receiveMaterial('blaze_powder', 1)
+  await act(powder, { [powder]: null, cursor: 'blaze_powder:1' }, 'take blaze powder')
+  await act(4, { 4: 'blaze_powder:1', cursor: null }, 'put blaze powder in bottom-right slot')
+  await act(0, {}, 'blaze powder alone produces no result', {}, false)
+  const slime = await receiveMaterial('slime_ball', 1)
+  await act(slime, { [slime]: null, cursor: 'slime_ball:1' }, 'take slime ball')
+  await act(1, { 0: 'magma_cream:1', 1: 'slime_ball:1', cursor: null }, 'preview magma cream diagonally')
+  await act(0, { 0: null, 1: null, 4: null, cursor: 'magma_cream:1' }, 'craft exactly one magma cream')
+  await act(31, { 31: 'magma_cream:1', cursor: null }, 'store magma cream')
+  assert.equal(state.drops.length, 26, 'material fixtures should be the only dropped entities')
+  console.log(`PASS ${state.version}: planks, sticks, table, both fuels for torches, wool, sandstone, red sandstone, bricks, stone button and plate, sugar and book, shears and flint and steel, pumpkin pie, white carpet and snow block, bone meal from both inputs, melon and pumpkin seeds, mushroom stew, and magma cream; exact consumption, wrong shapes and stale/forged rejection, grid and cursor restitution.`)
 
   async function seedRecipes () {
     const stemPlot = offset => new Vec3(Math.floor(x) + offset, 3, 5)

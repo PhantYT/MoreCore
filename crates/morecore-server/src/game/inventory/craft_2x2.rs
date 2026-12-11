@@ -68,6 +68,12 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         {
             ("mushroom_stew", 1)
         }
+        m if m.count_ones() == 2
+            && materials.contains(&Some("blaze_powder"))
+            && materials.contains(&Some("slime_ball")) =>
+        {
+            ("magma_cream", 1)
+        }
         0b1111 if planks => ("crafting_table", 1),
         0b1111 if materials == [Some("string"); 4] => ("white_wool", 1),
         0b1111 if materials == [Some("sand"); 4] => ("sandstone", 1),
@@ -292,6 +298,28 @@ mod tests {
             plan([bowl, brown, Some(item("red_mushroom_block", 1)), None]),
             None
         );
+    }
+
+    #[test]
+    fn magma_cream_consumes_exactly_one_of_each_shapeless_ingredient() {
+        let blaze = Some(item("blaze_powder", 2));
+        let slime = Some(item("slime_ball", 3));
+        for powder in 0..4 {
+            for ball in (0..4).filter(|&ball| ball != powder) {
+                let mut grid = [None; 4];
+                grid[powder] = blaze;
+                grid[ball] = slime;
+                let crafted = plan(grid).unwrap();
+                grid[powder] = Some(item("blaze_powder", 1));
+                grid[ball] = Some(item("slime_ball", 2));
+                assert_eq!(crafted.output, item("magma_cream", 1));
+                assert_eq!(crafted.remaining, grid);
+            }
+        }
+        assert_eq!(plan([blaze, None, blaze, None]), None);
+        assert_eq!(plan([slime, None, None, slime]), None);
+        assert_eq!(plan([blaze, Some(item("slime_block", 1)), None, None]), None);
+        assert_eq!(plan([blaze, slime, Some(item("coal", 1)), None]), None);
     }
 
     #[test]

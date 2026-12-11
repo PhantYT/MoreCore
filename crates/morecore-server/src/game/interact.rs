@@ -943,6 +943,7 @@ impl Region {
                 changes.push((test, BlockState::AIR));
             }
         }
+        self.append_creative_lantern_removals(ctx, i, &mut changes);
         self.append_creative_crop_removals(ctx, i, &mut changes);
         let actor = self.players[i].id;
         if !self.change_blocks(ctx, &changes, Some(actor)) {
@@ -952,6 +953,47 @@ impl Region {
             return false;
         }
         true
+    }
+
+    /// One-hop dry lantern detachment on known support breaks in Creative.
+    fn append_creative_lantern_removals(
+        &self,
+        ctx: &Shared<'_>,
+        player: usize,
+        changes: &mut Vec<(BlockPos, BlockState)>,
+    ) {
+        const MAX_DIRECT_EDITS: usize = 32;
+        let original_len = changes.len();
+        if !ctx.config.experimental_neighbor_connections
+            || self.players[player].game_mode != GameMode::Creative
+            || original_len > MAX_DIRECT_EDITS
+        {
+            return;
+        }
+        let (min_y, max_y) = self.build_limits(ctx, &self.players[player]);
+        for i in 0..original_len {
+            let (support, after) = changes[i];
+            if !after.is_air() || !self.may_use(support.chunk()) {
+                continue;
+            }
+            let Some(before) = self.chunks.loaded_terrain_block(support) else {
+                continue;
+            };
+            for (dy, face) in [(1, Direction::Up), (-1, Direction::Down)] {
+                let Some(y) = support.y.checked_add(dy).filter(|y| (min_y..=max_y).contains(y)) else {
+                    continue;
+                };
+                let pos = BlockPos::new(support.x, y, support.z);
+                if let Some(lantern) = self.chunks.loaded_terrain_block(pos) {
+                    if block::dry_lantern_uses_support(lantern, before, face)
+                        && !changes.iter().any(|&(changed, _)| changed == pos)
+                        && self.may_build_at(ctx, player, pos)
+                    {
+                        changes.push((pos, BlockState::AIR));
+                    }
+                }
+            }
+        }
     }
 
     /// One-hop only, for authoritative creative edits to loaded, supported

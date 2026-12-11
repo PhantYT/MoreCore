@@ -85,7 +85,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["tp", "teleport"],
         level: 2,
-        usage: "/tp <x y z> [yaw pitch] | /tp <player> [target|x y z]",
+        usage: "/tp <x y z> [yaw pitch] | /tp <player> [target|x y z [yaw pitch]]",
     },
     Command {
         names: &["say"],
@@ -631,7 +631,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                     t.argument(location, "rotation", Parser::Rotation, true);
                     let target = t.server_argument(n, "destination", word, true);
                     t.server_argument(target, "to", word, true);
-                    t.argument(target, "targetLocation", Parser::Vec3, true);
+                    let target_location = t.argument(target, "targetLocation", Parser::Vec3, true);
+                    t.argument(target_location, "targetRotation", Parser::Rotation, true);
                 }
                 "worldborder" => {
                     let root = t.literal(0, name, false);
@@ -802,6 +803,8 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "bowl",
     "brown_mushroom",
     "red_mushroom",
+    "blaze_powder",
+    "slime_ball",
 ];
 const TEST_HOES: &[&str] = &[
     "wooden_hoe",
@@ -4296,6 +4299,19 @@ fn teleport_coordinates(raw: [&str; 3], origin: [f64; 3]) -> Result<[f64; 3], &'
     Ok(pos)
 }
 
+// An explicit rotation is evaluated at the command source, as are `~` positions.
+// Without a rotation the target's orientation is left alone.
+fn teleport_destination_rotation(
+    raw: Option<[&str; 2]>,
+    source: (f32, f32),
+    previous: (f32, f32),
+) -> Result<(f32, f32), &'static str> {
+    match raw {
+        Some(axes) => teleport_rotation(axes, source.0, source.1).ok_or("Invalid yaw or pitch."),
+        None => Ok(previous),
+    }
+}
+
 fn teleport_command(
     g: &mut Game,
     src: Source,
@@ -4304,14 +4320,14 @@ fn teleport_command(
 ) {
     let not_found = |g: &mut Game| error(g, src, tr("argument.entity.notfound.player", Vec::new()));
     match args {
-        [x, y, z] | [x, y, z, _, _] | [_, x, y, z] => {
-            let (i, origin) = if args.len() == 4 {
+        [x, y, z] | [x, y, z, _, _] | [_, x, y, z] | [_, x, y, z, _, _] => {
+            let (i, origin) = if matches!(args.len(), 4 | 6) {
                 let target = args[0];
                 if target.starts_with(['@', '~', '^']) || !is_valid_name(target) {
                     error(
                         g,
                         src,
-                        Text::literal("Usage: /tp <player> <x y z> (one online player)"),
+                        Text::literal("Usage: /tp <player> <x y z> [yaw pitch] (one online player)"),
                     );
                     return;
                 }
@@ -4347,15 +4363,21 @@ fn teleport_command(
                     return;
                 }
             };
-            let (yaw, pitch) = (g.player(i).yaw, g.player(i).pitch);
-            let (yaw, pitch) = if let [_, _, _, new_yaw, new_pitch] = *args {
-                let Some(rotation) = teleport_rotation([new_yaw, new_pitch], yaw, pitch) else {
-                    error(g, src, Text::literal("Invalid yaw or pitch."));
+            let previous = (g.player(i).yaw, g.player(i).pitch);
+            let source = match src {
+                Source::Player(source) => (g.player(source).yaw, g.player(source).pitch),
+                Source::Console => (0.0, 0.0),
+            };
+            let raw_rotation = match *args {
+                [_, _, _, yaw, pitch] | [_, _, _, _, yaw, pitch] => Some([yaw, pitch]),
+                _ => None,
+            };
+            let (yaw, pitch) = match teleport_destination_rotation(raw_rotation, source, previous) {
+                Ok(rotation) => rotation,
+                Err(reason) => {
+                    error(g, src, Text::literal(reason));
                     return;
-                };
-                rotation
-            } else {
-                (yaw, pitch)
+                }
             };
             g.teleport_measured(i, pos, yaw, pitch, stamp.take());
             let name = Text::literal(g.player(i).profile.name.clone());
@@ -4391,7 +4413,7 @@ fn teleport_command(
         _ => error(
             g,
             src,
-            Text::literal("Usage: /tp <x y z> [yaw pitch] | /tp <player> [target|x y z]"),
+            Text::literal("Usage: /tp <x y z> [yaw pitch] | /tp <player> [target|x y z [yaw pitch]]"),
         ),
     }
 }
@@ -5200,6 +5222,25 @@ mod tests {
         assert_eq!(
             teleport_coordinates(["~", "~", "NaN"], origin),
             Err("Invalid coordinates")
+        );
+    }
+
+    #[test]
+    fn named_teleport_rotation_uses_source_not_target_and_preserves_when_omitted() {
+        let source = (40.0, -25.0);
+        let target = (-160.0, 44.0);
+        assert_eq!(teleport_destination_rotation(None, source, target), Ok(target));
+        assert_eq!(
+            teleport_destination_rotation(Some(["~10", "~5"]), source, target),
+            Ok((50.0, -20.0))
+        );
+        assert_eq!(
+            teleport_destination_rotation(Some(["375", "-100"]), source, target),
+            Ok((15.0, -90.0))
+        );
+        assert_eq!(
+            teleport_destination_rotation(Some(["NaN", "0"]), source, target),
+            Err("Invalid yaw or pitch.")
         );
     }
 

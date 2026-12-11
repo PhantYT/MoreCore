@@ -389,6 +389,30 @@ async function check (server, actor, viewer, enabled) {
     assert.equal(actor.version, '1.16.5', 'expected hanging roots item in supported modern version')
   }
 
+  const uprightLantern = uprightChain.offset(0, 1, 0)
+  await dig(uprightLantern)
+  ladder(uprightChain, 1, 'lantern')
+  await wait(() => states.every(client => block(client, uprightLantern)?.name === 'lantern'),
+    'standing dry lantern failed to set up')
+  const hangingLantern = at(2, -1)
+  const lanternRoof = hangingLantern.offset(0, 1, 0)
+  await place('stone', 0, hangingLantern)
+  await place('stone', 0, lanternRoof)
+  await dig(hangingLantern)
+  ladder(lanternRoof, 0, 'soul_lantern')
+  await wait(() => states.every(client => block(client, hangingLantern)?.name === 'soul_lantern'),
+    'hanging dry soul lantern failed to set up')
+  await checkProps(hangingLantern, { hanging: true, waterlogged: false }, 'soul lantern should hang dry')
+  await dig(uprightChain)
+  await dig(lanternRoof)
+  const proveLanterns = () => states.every(client =>
+    block(client, uprightLantern)?.name === (enabled ? 'air' : 'lantern') &&
+    block(client, hangingLantern)?.name === (enabled ? 'air' : 'soul_lantern'))
+  if (enabled) await wait(proveLanterns, 'dry lanterns remained after creative support break')
+  await sendFence()
+  assert.ok(proveLanterns(), 'default/control dry lantern detachment result differs')
+  console.log(`PASS ${actor.version}: dry lantern support break ${enabled ? 'detaches actor + observer' : 'unchanged by default'}.`)
+
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {
     east: arms, west: arms, north: 'none', south: 'none', up, waterlogged: false

@@ -609,6 +609,27 @@ fn lantern_support(support: BlockState, side: Direction) -> bool {
     sturdy(support)
 }
 
+/// Whether the named dry lantern is held by this known support face.
+pub(in crate::game) fn dry_lantern_uses_support(
+    lantern: BlockState,
+    support: BlockState,
+    face: Direction,
+) -> bool {
+    if !lantern.is_valid() || !support.is_valid() {
+        return false;
+    }
+    let stands_on_face = matches!(
+        (face, lantern.get("hanging")),
+        (Up, Some("false")) | (Down, Some("true"))
+    );
+    let base = support.block().name;
+    stands_on_face
+        && matches!(lantern.block().name, "lantern" | "soul_lantern")
+        && lantern.get("waterlogged") == Some("false")
+        && (matches!(base, "stone" | "chain" | "iron_chain") || is_slab(support) || base.ends_with("_stairs"))
+        && lantern_support(support, face)
+}
+
 /// Sugar cane may stack on itself; a base needs a dirt/sand substrate and
 /// a wet horizontal neighbor at the substrate's height, not at cane height.
 fn sugar_cane_supported(world: &impl BlockGetter, target: BlockPos) -> bool {
@@ -1104,6 +1125,43 @@ mod soil_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn dry_lanterns_attach_only_to_their_own_known_support_face() {
+        let parse = |s| BlockState::parse(s).unwrap();
+        let standing = parse("lantern[hanging=false,waterlogged=false]");
+        let hanging = parse("soul_lantern[hanging=true,waterlogged=false]");
+        let wet = parse("lantern[hanging=false,waterlogged=true]");
+        let stone = parse("stone");
+        assert!(dry_lantern_uses_support(standing, stone, Up));
+        assert!(dry_lantern_uses_support(hanging, stone, Down));
+        assert!(!dry_lantern_uses_support(standing, stone, Down));
+        assert!(!dry_lantern_uses_support(hanging, stone, Up));
+        assert!(!dry_lantern_uses_support(standing, stone, North));
+        assert!(!dry_lantern_uses_support(wet, stone, Up));
+        assert!(dry_lantern_uses_support(
+            hanging,
+            parse("oak_slab[type=bottom]"),
+            Down
+        ));
+        assert!(!dry_lantern_uses_support(
+            hanging,
+            parse("oak_slab[type=top]"),
+            Down
+        ));
+        assert!(dry_lantern_uses_support(
+            standing,
+            parse("iron_chain[axis=y]"),
+            Up
+        ));
+        assert!(!dry_lantern_uses_support(
+            standing,
+            parse("iron_chain[axis=x]"),
+            Up
+        ));
+        assert!(!dry_lantern_uses_support(standing, BlockState::AIR, Up));
+        assert!(!dry_lantern_uses_support(BlockState(u16::MAX), stone, Up));
     }
 
     #[test]

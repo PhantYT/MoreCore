@@ -679,6 +679,22 @@ try {
     await expectCommand(admin, `/tp ${guest.username} ~2 ~ ~`, /commands.teleport.success.location.single/)
     await until(() => guest.x === senderX + 2, 'Relative coordinate teleport was not anchored to the command source')
     assert.equal(admin.x, senderX, 'Named coordinate teleport moved its sender')
+    await expectCommand(admin, '/tp ~ ~ ~ 40 -25', /commands.teleport.success.location.single/)
+    const namedAngles = []
+    const captureNamedAngles = packet => namedAngles.push([packet.yaw, packet.pitch])
+    guest.client.on('position', captureNamedAngles)
+    await expectCommand(guest, `/tp ${admin.username} 8 ~ ~ 375 -30`, /command.unknown.command/)
+    await expectCommand(admin, `/tp ${guest.username} 8 ~ ~ 375 -30`, /commands.teleport.success.location.single/)
+    await until(() => guest.x === 8 && namedAngles.some(([yaw, pitch]) => yaw === 15 && pitch === -30),
+      'Named absolute rotation missing')
+    await expectCommand(admin, `/tp ${guest.username} ~2 ~ ~ ~10 ~5`, /commands.teleport.success.location.single/)
+    await until(() => guest.x === senderX + 2 && namedAngles.some(([yaw, pitch]) => yaw === 50 && pitch === -20),
+      'Named relative rotation was not anchored to the command source')
+    const beforeNamedInvalid = namedAngles.length
+    await expectCommand(admin, `/tp ${guest.username} 8 ~ ~ NaN 0`, /Invalid yaw or pitch/)
+    assert.equal(namedAngles.length, beforeNamedInvalid, 'Invalid named rotation teleported the target')
+    assert.equal(admin.x, senderX, 'Named teleport with rotation moved its sender')
+    guest.client.off('position', captureNamedAngles)
     await expectCommand(admin, `/tp ${guest.username} ${admin.username}`, /commands.teleport.success.entity.single/)
     await until(() => guest.x === senderX, 'Old named destination form failed')
     const sessionName = `TagSession${i}`
