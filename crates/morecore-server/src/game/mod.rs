@@ -51,6 +51,7 @@ mod portal_exit;
 mod pregen;
 mod region;
 mod regions;
+mod scoreboard;
 pub mod storage_io;
 mod tracker;
 pub mod view;
@@ -713,6 +714,13 @@ impl WorldRuntime {
     }
 }
 
+/// Lazy admission totals for one exclusive coordinator phase only.
+#[derive(Default)]
+struct GravityAdmission {
+    world_slots: [Option<usize>; Dimension::ALL.len()],
+    server_flights: Option<usize>,
+}
+
 pub struct Game {
     pub config: Arc<ServerConfig>,
     net: Arc<NetShared>,
@@ -740,6 +748,7 @@ pub struct Game {
     portal_tickets: FxHashMap<PlayerId, PortalTicket>,
     end_gateway_passages: FxHashMap<PlayerId, end_gateway::Passage>,
     boss_bars: bossbar::BossBars,
+    scoreboard: scoreboard::Scoreboard,
 }
 
 impl Game {
@@ -830,6 +839,7 @@ impl Game {
             portal_tickets: FxHashMap::default(),
             end_gateway_passages: FxHashMap::default(),
             boss_bars: bossbar::BossBars::default(),
+            scoreboard: scoreboard::Scoreboard::default(),
         })
     }
 
@@ -909,11 +919,22 @@ impl Game {
         Some(id)
     }
 
-    /// Coordinator-only admission for guarded falling blocks in volatile worlds.
+    #[cfg(test)]
     fn begin_falling_block(
         &mut self,
         dimension: Dimension,
         intent: morecore_world::gravity::GravityIntent,
+    ) -> bool {
+        self.admit_falling_with_budget(dimension, intent, &mut GravityAdmission::default())
+    }
+
+    /// The batch owns all regions until return. No tick, chunk or drop mutation
+    /// occurs between attempts here other than a committed one-for-one start.
+    fn admit_falling_with_budget(
+        &mut self,
+        dimension: Dimension,
+        intent: morecore_world::gravity::GravityIntent,
+        budget: &mut GravityAdmission,
     ) -> bool {
         if self.config.persistent_world || self.config.pregen_only {
             return false;
@@ -927,24 +948,25 @@ impl Game {
         let world = self.worlds[dimension as usize]
             .as_ref()
             .expect("world checked above");
-        if world
-            .regions
-            .iter()
-            .map(|(_, region)| region.drop_slot_count())
-            .sum::<usize>()
-            >= 128
-        {
+        let world_slots = budget.world_slots[dimension as usize].get_or_insert_with(|| {
+            world
+                .regions
+                .iter()
+                .map(|(_, region)| region.drop_slot_count())
+                .sum()
+        });
+        if *world_slots >= 128 {
             return false;
         }
-        if self
-            .worlds
-            .iter()
-            .flatten()
-            .flat_map(|w| w.regions.iter())
-            .map(|(_, region)| region.falling_blocks.len())
-            .sum::<usize>()
-            >= falling_block::FLIGHTS_PER_SERVER
-        {
+        let flights = budget.server_flights.get_or_insert_with(|| {
+            self.worlds
+                .iter()
+                .flatten()
+                .flat_map(|w| w.regions.iter())
+                .map(|(_, region)| region.falling_blocks.len())
+                .sum()
+        });
+        if *flights >= falling_block::FLIGHTS_PER_SERVER {
             return false;
         }
         // A coordinator turn has exclusive access to the shared ID space.
@@ -969,11 +991,14 @@ impl Game {
         });
         if accepted {
             self.next_entity_id = id.checked_add(1).unwrap_or(0);
+            *world_slots += 1;
+            *flights += 1;
         }
         accepted
     }
 
     fn advance_gravity(&mut self) {
+        let mut budget = GravityAdmission::default();
         for dimension in Dimension::ALL {
             let Some(queue) = self.worlds[dimension as usize]
                 .as_mut()
@@ -982,7 +1007,7 @@ impl Game {
                 continue;
             };
             for intent in queue.take_due(self.tick).into_iter().flatten() {
-                self.begin_falling_block(dimension, intent);
+                self.admit_falling_with_budget(dimension, intent, &mut budget);
             }
         }
     }
@@ -2366,6 +2391,9 @@ impl Game {
             entries: all,
         });
 
+        for event in &self.scoreboard.snapshot() {
+            player.conn.send(&scoreboard::Wire(event));
+        }
         let name = player.profile.name.clone();
         let player_id = player.id;
         let id = self.worlds[initial as usize]
@@ -3084,6 +3112,7 @@ mod tests {
         let mut game = Game::new(config, Arc::new(net), events_rx, shutdown, &dir).unwrap();
         let dimension = Dimension::Overworld;
         let source = BlockPos::new(8, 6, 8);
+        let other_source = BlockPos::new(10, 6, 8);
         let sand = BlockState::parse("sand").unwrap();
         let east_sections = [3, 6, 9, 12].map(|x| SectionPos::new(x, 0));
         let (target, owners) = {
@@ -3116,6 +3145,14 @@ mod tests {
                     .get_mut(target)
                     .unwrap()
                     .set_block(source, sand, &ctx)
+                    .is_some()
+            );
+            assert!(
+                world
+                    .regions
+                    .get_mut(target)
+                    .unwrap()
+                    .set_block(other_source, sand, &ctx)
                     .is_some()
             );
             (target, owners)
@@ -3167,9 +3204,30 @@ mod tests {
             world.regions.get_mut(owners[0]).unwrap().remove_ground_item(0);
         }
         assert_eq!(snapshot(&game), (127, 0, Some(sand)));
-        assert!(game.begin_falling_block(dimension, intent));
+        let mut batch = GravityAdmission::default();
+        // Rejected stale cells cannot increment the lazy snapshot.
+        let stale = GravityIntent {
+            source: source.relative(morecore_types::Direction::Up),
+            ..intent
+        };
+        assert!(!game.admit_falling_with_budget(dimension, stale, &mut batch));
+        assert_eq!(batch.world_slots[dimension as usize], Some(127));
+        assert_eq!(batch.server_flights, Some(0));
+        assert!(game.admit_falling_with_budget(dimension, intent, &mut batch));
+        let other = GravityIntent {
+            source: other_source,
+            ..intent
+        };
+        assert!(!game.admit_falling_with_budget(dimension, other, &mut batch));
+        assert_eq!(batch.world_slots[dimension as usize], Some(128));
+        assert_eq!(batch.server_flights, Some(1));
         assert_eq!(game.next_entity_id, before + 1);
         assert_eq!(snapshot(&game), (128, 1, Some(BlockState::AIR)));
+        {
+            let world = game.worlds[dimension as usize].as_ref().unwrap();
+            let region = world.regions.get(target).unwrap();
+            assert_eq!(region.chunks.loaded_terrain_block(other_source), Some(sand));
+        }
         // A replay of the consumed intent cannot duplicate the block even
         // after another slot opens (so the world limit cannot mask it).
         {

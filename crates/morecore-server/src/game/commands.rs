@@ -77,6 +77,11 @@ const COMMANDS: &[Command] = &[
         usage: "/say <message>",
     },
     Command {
+        names: &["scoreboard"],
+        level: 2,
+        usage: "/scoreboard objectives <add name dummy [JSON] | remove name | list | setdisplay slot [name]>",
+    },
+    Command {
         names: &["bossbar"],
         level: 2,
         usage: "/bossbar <add id JSON | remove id | list | get id field | set id field ...>",
@@ -85,6 +90,11 @@ const COMMANDS: &[Command] = &[
         names: &["title"],
         level: 2,
         usage: "/title <player|@a|@s> <title|subtitle|actionbar|clear|reset|times> ...",
+    },
+    Command {
+        names: &["kill"],
+        level: 2,
+        usage: "/kill [online Survival/Adventure player|@s] (experimental death)",
     },
     Command {
         names: &["clear"],
@@ -227,6 +237,10 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let n = t.literal(0, name, false);
                     t.argument(n, "message", greedy, true);
                 }
+                "kill" => {
+                    let root = t.literal(0, name, true);
+                    t.server_argument(root, "target", word, true);
+                }
                 "clear" | "give" => {
                     let root = t.literal(0, name, false);
                     let target = t.server_argument(root, "target", word, false);
@@ -313,6 +327,22 @@ pub fn tree_for(level: u8) -> CommandTree {
                     }
                     let any = t.literal(target, "*", false);
                     t.argument(any, "sound", greedy, true);
+                }
+                "scoreboard" => {
+                    let root = t.literal(0, name, false);
+                    let objectives = t.literal(root, "objectives", false);
+                    let add = t.literal(objectives, "add", false);
+                    let objective = t.argument(add, "objective", word, false);
+                    let dummy = t.literal(objective, "dummy", true);
+                    t.argument(dummy, "displayName", greedy, true);
+                    let remove = t.literal(objectives, "remove", false);
+                    t.argument(remove, "objective", word, true);
+                    t.literal(objectives, "list", true);
+                    let set = t.literal(objectives, "setdisplay", false);
+                    for slot in SCORE_SLOTS {
+                        let slot = t.literal(set, slot, true);
+                        t.argument(slot, "objective", word, true);
+                    }
                 }
                 "bossbar" => {
                     let root = t.literal(0, name, false);
@@ -588,6 +618,10 @@ fn options<'a>(
         ("tp", [who]) if !who.starts_with(['~', '^']) && who.parse::<f64>().is_err() => {
             return player_names().into_iter().map(str::to_owned).collect();
         }
+        ("scoreboard", []) => &["objectives"],
+        ("scoreboard", ["objectives"]) => &["add", "remove", "list", "setdisplay"],
+        ("scoreboard", ["objectives", "add", _]) => &["dummy"],
+        ("scoreboard", ["objectives", "setdisplay"]) => SCORE_SLOTS,
         ("bossbar", []) => &["add", "remove", "list", "get", "set"],
         ("bossbar", ["get", _]) => super::bossbar::QUERIES,
         ("bossbar", ["set", _]) => &["players", "name", "value", "max", "color", "style", "visible"],
@@ -612,7 +646,7 @@ fn options<'a>(
                 .collect();
         }
         ("title", [_]) => &["title", "subtitle", "actionbar", "clear", "reset", "times"],
-        ("clear" | "give", []) => {
+        ("kill" | "clear" | "give", []) => {
             return player_names()
                 .into_iter()
                 .chain(["@s"])
@@ -826,6 +860,83 @@ fn parse_tellraw(input: &str) -> Option<Text> {
         return None;
     }
     component(serde_json::from_str(input).ok()?, 0, &mut 64)
+}
+
+const SCORE_SLOTS: &[&str] = &["list", "sidebar", "below_name", "belowName"];
+
+fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
+    use super::scoreboard::{Error as ScoreError, Wire};
+    use morecore_protocol::packets::scoreboard::ScoreSlot;
+
+    let fail = |g: &mut Game, message: &'static str| error(g, src, Text::literal(message));
+    let events = match args {
+        ["objectives", "list"] => {
+            let ids: Vec<_> = g.scoreboard.ids().collect();
+            let message = if ids.is_empty() {
+                "No scoreboard objectives.".to_owned()
+            } else {
+                format!("Scoreboard objectives: {}", ids.join(", "))
+            };
+            reply(g, src, Text::literal(message));
+            return;
+        }
+        ["objectives", "add", name, "dummy", text @ ..] => {
+            let title = if text.is_empty() {
+                Text::literal(*name)
+            } else {
+                let tail = rest["objectives".len()..].trim_start();
+                let tail = tail["add".len()..].trim_start();
+                let tail = tail[name.len()..].trim_start();
+                let Some(title) = parse_tellraw(tail["dummy".len()..].trim_start()) else {
+                    fail(g, "Expected a supported JSON display name.");
+                    return;
+                };
+                title
+            };
+            match g.scoreboard.create(name, title) {
+                Ok(()) => reply(
+                    g,
+                    src,
+                    Text::literal("Added scoreboard objective (not displayed)."),
+                ),
+                Err(ScoreError::InvalidName) => fail(g, "Expected an objective name of 1–16 characters."),
+                Err(ScoreError::Exists) => fail(g, "That scoreboard objective already exists."),
+                Err(ScoreError::TooManyObjectives) => fail(g, "Scoreboard objective capacity reached."),
+                Err(ScoreError::NotFound) => unreachable!("creation does not look up an objective"),
+            }
+            return;
+        }
+        ["objectives", "remove", name] => g.scoreboard.remove(name),
+        ["objectives", "setdisplay", slot, objective @ ..] if objective.len() <= 1 => {
+            let slot = match *slot {
+                "list" => ScoreSlot::List,
+                "sidebar" => ScoreSlot::Sidebar,
+                "below_name" | "belowName" => ScoreSlot::BelowName,
+                _ => {
+                    fail(g, "Expected scoreboard slot list, sidebar, or below_name.");
+                    return;
+                }
+            };
+            g.scoreboard.display(slot, objective.first().copied())
+        }
+        _ => {
+            fail(
+                g,
+                "Usage: /scoreboard objectives <add name dummy [JSON] | remove name | list | setdisplay slot [name]>.",
+            );
+            return;
+        }
+    };
+    match events {
+        Ok(events) => {
+            for event in &events {
+                g.broadcast(&Wire(event));
+            }
+            reply(g, src, Text::literal("Scoreboard updated."));
+        }
+        Err(ScoreError::NotFound) => fail(g, "No such scoreboard objective."),
+        Err(_) => unreachable!("display/removal return only existence errors"),
+    }
 }
 
 fn bossbar_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
@@ -1345,6 +1456,54 @@ fn plain_command_item(name: &str) -> Option<u16> {
                 && morecore_data::remap::item_from(version, i32::from(client_id)) == Some(item)
         }))
     .then_some(item)
+}
+
+fn kill_command(g: &mut Game, src: Source, args: &[&str]) {
+    if !g.config.experimental_death {
+        error(
+            g,
+            src,
+            Text::literal("Experimental death is disabled in this world."),
+        );
+        return;
+    }
+    let name = match args {
+        [] => "@s",
+        [name] => *name,
+        _ => {
+            error(g, src, Text::literal("Expected one exact online player or @s."));
+            return;
+        }
+    };
+    let Some(target) = inventory_command_target(g, src, name) else {
+        error(g, src, tr("argument.entity.notfound.player", Vec::new()));
+        return;
+    };
+    let player = g.player_mut(target);
+    if !inventory_command_available(player)
+        || !matches!(player.game_mode, GameMode::Survival | GameMode::Adventure)
+    {
+        error(
+            g,
+            src,
+            Text::literal("The target must be an active living Survival or Adventure player."),
+        );
+        return;
+    }
+    if !player.apply_hurt(20.0, true, "Killed by a server command.") {
+        error(
+            g,
+            src,
+            Text::literal("The target could not enter the death state."),
+        );
+        return;
+    }
+    let name = player.profile.name.clone();
+    reply(
+        g,
+        src,
+        tr("commands.kill.success.single", vec![Text::literal(name)]),
+    );
 }
 
 fn inventory_command_available(player: &super::player::Player) -> bool {
@@ -2277,10 +2436,12 @@ pub(super) fn run_measured(
                 error(g, src, tr("argument.entity.notfound.player", Vec::new()));
             }
         }
+        "kill" => kill_command(g, src, &args),
         "clear" => clear_command(g, src, &args),
         "give" => give_command(g, src, &args),
         "fill" => fill_command(g, src, &args),
         "setblock" => setblock_command(g, src, &args),
+        "scoreboard" => scoreboard_command(g, src, &args, rest),
         "bossbar" => bossbar_command(g, src, &args, rest),
         "particle" if !args.is_empty() => particle_command(g, src, args[0], &args[1..]),
         "playsound" if args.len() >= 3 => play_sound_command(g, src, args[0], args[1], args[2], &args[3..]),
@@ -2910,6 +3071,13 @@ mod tests {
             });
             assert_eq!(candidates, if level >= 2 { vec!["get"] } else { Vec::new() });
         }
+    }
+
+    #[test]
+    fn kill_suggestions_never_include_a_mass_selector_and_require_operator() {
+        let players = || vec!["Example"];
+        assert!(options(0, &["kill"], players, |_| Vec::new()).is_empty());
+        assert_eq!(options(2, &["kill"], players, |_| Vec::new()), ["Example", "@s"]);
     }
 
     #[test]

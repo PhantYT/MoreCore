@@ -17,6 +17,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-respawn-'))
 const binary = process.env.MC_PLAIN_RESPAWN_BINARY
   ? resolve(process.env.MC_PLAIN_RESPAWN_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const commandKill = process.env.MC_PLAIN_RESPAWN_KILL === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainRespawn${index}`, level: 3 }))
@@ -181,6 +182,10 @@ async function check (server, state, index, enabled) {
   if (!enabled) {
     await command('damage 20', [1, 20, 5])
     const baseline = state.health.length
+    if (commandKill) {
+      state.bot.chat('/kill')
+      await wait(() => state.messages.some(p => p.includes('Experimental death is disabled')), 'kill did not refuse default mode')
+    }
     respawn()
     await sendFence()
     assert.equal(state.deaths.length, 0, 'nonlethal control unexpectedly sent combat death')
@@ -208,8 +213,19 @@ async function check (server, state, index, enabled) {
     'cannot pick up server-known stack before death')
   await command('exhaust 20', [20, 20, 0])
   await command('exhaust 4', [20, 19, 0])
-  await command('damage 20', [0, 19, 0])
+  if (commandKill) {
+    const before = state.health.length
+    state.bot.chat('/kill @a')
+    await wait(() => state.messages.some(p => /no player|not found|argument.entity.notfound.player/i.test(p)), 'kill did not refuse bulk targets')
+    assert.equal(state.health.length, before, 'bulk kill changed health')
+    if (index === 0) state.bot.chat('/kill')
+    else server.proc.stdin.write(`kill ${state.name}\n`)
+    await expect(before, [0, 19, 0], 'kill did not send exactly one lethal health packet')
+  } else {
+    await command('damage 20', [0, 19, 0])
+  }
   await wait(() => state.deaths.length === 1, 'no combat death event')
+  if (commandKill) assert.match(JSON.stringify(state.deaths[0].message), /Killed by a server command/)
   assert.equal(state.deaths[0].playerId, entityId, 'death event player ID')
   assert.ok(state.deaths[0].message, 'death event has no message')
 
