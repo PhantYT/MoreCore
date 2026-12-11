@@ -175,8 +175,8 @@ async function check (server, actor, viewer, enabled) {
     actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
     select(slot)
   }
-  const use = (support, cursorY = 1, sequence = ++actor.sequence) => actor.bot._client.write('block_place', {
-    hand: 0, location: support, direction: 1, cursorX: 0.5, cursorY, cursorZ: 0.5,
+  const use = (support, cursorY = 1, sequence = ++actor.sequence, direction = 1) => actor.bot._client.write('block_place', {
+    hand: 0, location: support, direction, cursorX: direction === 5 ? 1 : 0.5, cursorY, cursorZ: 0.5,
     insideBlock: false, worldBorderHit: false, sequence
   })
   for (const { soilAt, soil, item, crop, pos } of plots) {
@@ -188,13 +188,24 @@ async function check (server, actor, viewer, enabled) {
     await wait(() => has(pos, crop) && ageIs(pos, 0), `expected newly planted ${crop} to start at age zero`)
   }
 
+  const log = corner.offset(1, 0, 2)
+  const cocoa = log.offset(1, 0, 0)
+  provision('jungle_log', 0)
+  use(log.offset(0, -1, 0))
+  await wait(() => has(log, 'jungle_log'), 'cocoa support log unavailable')
+  provision('cocoa_beans', 1)
+  use(log, 0.5, ++actor.sequence, 5)
+  await wait(() => has(cocoa, 'cocoa') && ageIs(cocoa, 0), 'cocoa seed did not attach')
+  assert.ok(clients.every(client => client.bot.blockAt(cocoa)?.getProperties()?.facing === 'west'))
+
   // Reuse the same single Creative bone meal for every attempt. If used up
   // accidentally, the later positive uses cannot pass.
   provision('bone_meal', 2)
   if (!enabled) {
     for (const { pos } of plots) use(pos, 0.5)
+    use(cocoa, 0.5)
     await sendFence()
-    assert.ok(plots.every(({ pos }) => ageIs(pos, 0)), 'default-off bone meal grew a crop')
+    assert.ok(plots.every(({ pos }) => ageIs(pos, 0)) && ageIs(cocoa, 0), 'default-off bone meal grew a crop')
     actor.bot.chat('/morecore test-item bone_meal 1')
     await wait(() => actor.messages.some(text => text.includes('Fixture item unavailable')),
       'operator bone-meal fixture was available with fertilization off')
@@ -224,6 +235,15 @@ async function check (server, actor, viewer, enabled) {
   await sendFence()
   assert.ok(ageIs(wheat.pos, 7), 'beyond-max bone meal changed mature wheat')
   assert.ok(ageIs(plots[3].pos, 0), 'bone meal changed nether wart age')
+  for (const next of [1, 2]) {
+    use(cocoa, 0.5)
+    await wait(() => ageIs(cocoa, next), 'cocoa did not gain exactly one stage')
+  }
+  use(cocoa, 0.5)
+  await sendFence()
+  assert.ok(ageIs(cocoa, 2) && clients.every(client =>
+    client.bot.blockAt(cocoa)?.getProperties()?.facing === 'west'), 'mature cocoa changed')
+  console.log(`PASS ${actor.version}: cocoa bone meal increments once and preserves facing.`)
   const creativeBeet = plots[4].pos
   const survivalBeet = plots[5].pos
   for (let attempts = 0; attempts < 24 && !ageIs(creativeBeet, 3); attempts++) {

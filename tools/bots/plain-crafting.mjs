@@ -416,8 +416,15 @@ async function check (server, state, index, enabled) {
   }
   await act(0, { 0: null, 1: null, 2: null, 3: null, 4: null, cursor: 'snow_block:1' }, 'craft one snow block')
   await act(23, { 23: 'snow_block:1', cursor: null }, 'store snow block')
-  assert.equal(state.drops.length, 15, 'material fixtures should be the only dropped entities')
-  console.log(`PASS ${state.version}: planks, sticks, table, both fuels for torches, wool, sandstone, stone button and plate, sugar and book, shears and flint and steel, pumpkin pie, white carpet and snow block; exact consumption, wrong shapes and stale/forged rejection, grid and cursor restitution.`)
+  for (const [ingredient, amount, destination] of [['bone', 3, 24], ['bone_block', 9, 25]]) {
+    const source = await receiveMaterial(ingredient, 1)
+    await act(source, { [source]: null, cursor: `${ingredient}:1` }, 'take ingredient for bone meal')
+    await act(2, { 2: `${ingredient}:1`, cursor: null, 0: `bone_meal:${amount}` }, 'inspect by-ingredient output')
+    await act(0, { 0: null, 2: null, cursor: `bone_meal:${amount}` }, 'craft exactly the native meal quantity')
+    await act(destination, { [destination]: `bone_meal:${amount}`, cursor: null }, 'store meal')
+  }
+  assert.equal(state.drops.length, 17, 'material fixtures should be the only dropped entities')
+  console.log(`PASS ${state.version}: planks, sticks, table, both fuels for torches, wool, sandstone, stone button and plate, sugar and book, shears and flint and steel, pumpkin pie, white carpet and snow block, bone meal from both inputs; exact consumption, wrong shapes and stale/forged rejection, grid and cursor restitution.`)
 }
 
 try {

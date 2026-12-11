@@ -782,6 +782,8 @@ pub struct Game {
     scoreboard: scoreboard::Scoreboard,
     teams: team::Teams,
     weather: weather::State,
+    /// Session-only warning values; geometry is fixed by the shared packet default.
+    overworld_border: morecore_protocol::packets::play::InitializeWorldBorder,
     difficulty: u8,
     advance_day_time: bool,
 }
@@ -879,6 +881,7 @@ impl Game {
             scoreboard: scoreboard::Scoreboard::default(),
             teams: team::Teams::default(),
             weather: weather::State::default(),
+            overworld_border: morecore_protocol::packets::play::InitializeWorldBorder::DEFAULT,
         })
     }
 
@@ -2640,6 +2643,44 @@ impl Game {
         self.remove_player(id, &format!("kicked: {plain}"), Some(reason));
     }
 
+    fn border_for(&self, dimension: Dimension) -> morecore_protocol::packets::play::InitializeWorldBorder {
+        if dimension == Dimension::Overworld {
+            self.overworld_border
+        } else {
+            morecore_protocol::packets::play::InitializeWorldBorder::DEFAULT
+        }
+    }
+
+    fn update_border_warning(
+        &mut self,
+        packet: morecore_protocol::packets::play::WorldBorderWarning,
+    ) -> bool {
+        use morecore_protocol::packets::play::WorldBorderWarning;
+        let Some(world) = &mut self.worlds[Dimension::Overworld as usize] else {
+            return false;
+        };
+        let (field, value) = match packet {
+            WorldBorderWarning::Distance(value) => (&mut self.overworld_border.warning_blocks, value),
+            WorldBorderWarning::Time(value) => (&mut self.overworld_border.warning_time, value),
+        };
+        if *field == value {
+            return false;
+        }
+        *field = value;
+        let mut frames = Frames::new(&packet, self.encoder);
+        for player in world
+            .regions
+            .iter_mut()
+            .flat_map(|(_, region)| region.players.iter_mut())
+            .filter(|player| !player.removed)
+        {
+            if let Some(frame) = frames.get(player.version) {
+                player.conn.send_frame(frame);
+            }
+        }
+        true
+    }
+
     fn send_overworld_weather(&mut self) {
         let Some(world) = &mut self.worlds[Dimension::Overworld as usize] else {
             return;
@@ -2907,6 +2948,7 @@ impl Game {
         let radius = p.view_radius(self.config.view_distance);
         p.view = ChunkView::new(p.chunk(), radius);
         p.claim = claim_of(p.chunk(), radius);
+        let border = self.border_for(dimension);
         let target = self.worlds[dimension as usize]
             .as_mut()
             .expect("checked destination");
@@ -2917,7 +2959,7 @@ impl Game {
         p.fall.reset();
         p.eating.cancel();
         p.regen.reset();
-        join::send_dimension_change(&target.info, &mut p, self.advance_day_time);
+        join::send_dimension_change(&target.info, &mut p, self.advance_day_time, border);
         if self.difficulty != self.config.difficulty {
             p.conn.send(&morecore_protocol::packets::play::ChangeDifficulty {
                 difficulty: self.difficulty,

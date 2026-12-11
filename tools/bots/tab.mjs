@@ -88,6 +88,24 @@ async function complete (state, text, start, length, matches) {
   assert.ok(p.matches.every(m => m.tooltip == null))
 }
 
+function borderEvents (state) {
+  state.borderUpdates = []
+  state.client.on('initialize_world_border', data => {
+    state.diameter = data.newDiameter
+    state.borderSnapshot = [data.warningBlocks, data.warningTime]
+  })
+  state.client.on('world_border', data => {
+    if (data.action === 3) {
+      state.diameter = data.new_radius
+      state.borderSnapshot = [data.warning_blocks, data.warning_time]
+    }
+    if (data.action === 4) state.borderUpdates.push(['time', data.warning_time])
+    if (data.action === 5) state.borderUpdates.push(['distance', data.warning_blocks])
+  })
+  state.client.on('world_border_warning_delay', data => state.borderUpdates.push(['time', data.warningTime]))
+  state.client.on('world_border_warning_reach', data => state.borderUpdates.push(['distance', data.warningBlocks]))
+}
+
 try {
   await writeFile(join(dir, 'eula.txt'), 'eula=true\n')
   await writeFile(join(dir, 'server.properties'), `online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nview-distance=2\nlevel-seed=777\ndifficulty=${difficulty}\n`)
@@ -147,8 +165,7 @@ try {
       timeEvents(c)
       c.difficultyEvents = []
       c.client.on('difficulty', data => { c.difficulty = data.difficulty; c.difficultyEvents.push(data) })
-      c.client.on('initialize_world_border', data => { c.diameter = data.newDiameter })
-      c.client.on('world_border', data => { if (data.action === 3) c.diameter = data.new_radius })
+      borderEvents(c)
     }
     clients.push(admin, guest)
   }
@@ -443,6 +460,32 @@ try {
     await expectCommand(admin, '/worldborder set 100', /Usage: \/worldborder get/)
     const unchangedBorder = await expectCommand(admin, '/worldborder get', /commands.worldborder.get/)
     assert.equal(unchangedBorder, borderReply, 'Unsupported set changed the border query')
+    assert.deepEqual(admin.borderSnapshot, [5, 15])
+    assert.deepEqual(guest.borderSnapshot, [5, 15])
+    await complete(admin, '/worldborder w', 13, 1, ['warning'])
+    await complete(admin, '/worldborder warning ', 21, 0, ['distance', 'time'])
+    await expectCommand(guest, '/worldborder warning time 3', /command.unknown.command/)
+    const handles = clients.map(c => c.borderUpdates.length)
+    if (volatile) {
+      await expectCommand(admin, '/worldborder warning distance -1', /Expected warning distance/)
+      await expectCommand(admin, '/worldborder warning time 86401', /Expected warning distance/)
+      assert.deepEqual(clients.map(c => c.borderUpdates.length), handles)
+      const blocks = 20 + i
+      const seconds = 30 + i
+      await expectCommand(admin, `/worldborder warning distance ${blocks}`, /Border warning updated/)
+      await expectCommand(admin, `/worldborder warning time ${seconds}`, /Border warning updated/)
+      await until(() => clients.every((c, j) => c.borderUpdates.length >= handles[j] + 2),
+        'Warning updates did not reach all Overworld clients')
+      for (const [j, c] of clients.entries()) {
+        assert.deepEqual(c.borderUpdates.slice(handles[j]), [['distance', blocks], ['time', seconds]])
+        assert.equal(c.diameter, 59_999_968, 'Warning update changed border geometry')
+      }
+      await expectCommand(admin, `/worldborder warning time ${seconds}`, /Border warning unchanged/)
+      assert.deepEqual(clients.map(c => c.borderUpdates.length), handles.map(n => n + 2))
+    } else {
+      await expectCommand(admin, '/worldborder warning time 4', /only in volatile worlds/)
+      assert.deepEqual(clients.map(c => c.borderUpdates.length), handles)
+    }
     await complete(guest, '/ban', 1, 3, [])
     await complete(guest, '/ban A', 5, 1, [])
     for (const c of [admin, guest]) {
@@ -546,6 +589,7 @@ try {
       const client = openClient(port, version, `LateDifficulty${i}`)
       clients.push(client)
       timeEvents(client)
+      borderEvents(client)
       client.client.on('difficulty', packet => { client.difficultyAtJoin = packet })
       return client
     })
@@ -554,6 +598,13 @@ try {
       assert.deepEqual(client.difficultyAtJoin, { difficulty: 'normal', difficultyLocked: false })
     }
     console.log('PASS 1.16.5/1.21.4/1.21.11: live difficulty and late join agree.')
+    await until(() => rejoined.every(c => c.borderSnapshot), 'Late joiners did not receive current border warnings')
+    for (const client of rejoined) {
+      assert.deepEqual(client.borderSnapshot, [22, 32])
+      assert.equal(client.diameter, 59_999_968)
+      assert.deepEqual(client.borderUpdates, [])
+    }
+    console.log('PASS 1.16.5/1.21.4/1.21.11: dedicated border warning updates and exact late-join snapshot.')
     await until(() => rejoined.every(c => c.times.some(t => t.daytime === 6000 && !t.ticking)),
       'Late joiners did not see frozen daytime')
     const afterDuration = clients.map(c => c.times.length)

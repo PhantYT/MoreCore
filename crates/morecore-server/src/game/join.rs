@@ -103,7 +103,7 @@ pub(super) fn send_join(g: &Game, dimension: Dimension, p: &mut Player) {
         z: center.z,
     });
     // World border, time and spawn point, like vanilla's level info.
-    p.conn.send(&InitializeWorldBorder::DEFAULT);
+    p.conn.send(&g.border_for(dimension));
     p.conn.send(&UpdateTime {
         world_age: world.age,
         time_of_day: world.day_time,
@@ -144,7 +144,12 @@ pub(super) fn send_join(g: &Game, dimension: Dimension, p: &mut Player) {
 
 /// Respawn is also the wire operation for switching worlds. Re-send the world-specific settings
 /// and the current inventory, rather than issuing a new login or changing the tab list.
-pub(super) fn send_dimension_change(world: &WorldInfo, player: &mut Player, ticking: bool) {
+pub(super) fn send_dimension_change(
+    world: &WorldInfo,
+    player: &mut Player,
+    ticking: bool,
+    border: InitializeWorldBorder,
+) {
     player.conn.send(&Respawn {
         dimension_type: world.dimension.key(),
         world_name: world.name,
@@ -171,7 +176,7 @@ pub(super) fn send_dimension_change(world: &WorldInfo, player: &mut Player, tick
         pitch: player.pitch,
         relative: 0,
     });
-    player.conn.send(&InitializeWorldBorder::DEFAULT);
+    player.conn.send(&border);
     player.conn.send(&UpdateTime {
         world_age: world.age,
         time_of_day: world.day_time,

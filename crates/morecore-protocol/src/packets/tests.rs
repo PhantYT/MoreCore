@@ -1298,6 +1298,33 @@ fn world_border_layout() {
 }
 
 #[test]
+fn world_border_warning_updates_only_the_selected_field() {
+    for (p, legacy_kind, modern_kind) in [
+        (
+            WorldBorderWarning::Distance(300),
+            5,
+            PlayS2C::WorldBorderWarningReach,
+        ),
+        (WorldBorderWarning::Time(300), 4, PlayS2C::WorldBorderWarningDelay),
+    ] {
+        for v in [V1_16_5, V1_21_4, V1_21_11] {
+            let legacy = v == V1_16_5;
+            assert_eq!(
+                p.id(v),
+                if legacy { PlayS2C::WorldBorder } else { modern_kind }.id(v)
+            );
+            let bytes = body(&p, v);
+            let mut reader = Reader::new(&bytes);
+            if legacy {
+                assert_eq!(reader.varint().unwrap(), legacy_kind);
+            }
+            assert_eq!(reader.varint().unwrap(), 300);
+            assert!(reader.is_empty());
+        }
+    }
+}
+
+#[test]
 fn server_data_is_modern_only() {
     let p = ServerData {
         motd: Text::literal("A Minecraft Server"),

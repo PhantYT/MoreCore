@@ -200,7 +200,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["worldborder"],
         level: 2,
-        usage: "/worldborder get",
+        usage: "/worldborder get | /worldborder warning <distance|time> <value>",
     },
     Command {
         names: &["time"],
@@ -595,8 +595,21 @@ pub fn tree_for(level: u8) -> CommandTree {
                     t.server_argument(target, "to", word, true);
                 }
                 "worldborder" => {
-                    let n = t.literal(0, name, false);
-                    t.literal(n, "get", true);
+                    let root = t.literal(0, name, false);
+                    t.literal(root, "get", true);
+                    let warning = t.literal(root, "warning", false);
+                    for (name, max) in BORDER_WARNING_LIMITS {
+                        let kind = t.literal(warning, name, false);
+                        t.argument(
+                            kind,
+                            "value",
+                            Parser::Integer {
+                                min: Some(0),
+                                max: Some(max),
+                            },
+                            true,
+                        );
+                    }
                 }
                 "time" => {
                     let n = t.literal(0, name, false);
@@ -736,6 +749,8 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "egg",
     "white_wool",
     "snowball",
+    "bone",
+    "bone_block",
 ];
 const TEST_HOES: &[&str] = &[
     "wooden_hoe",
@@ -802,7 +817,8 @@ fn options<'a>(
         }
         ("gamemode", []) => &["survival", "creative", "adventure", "spectator"],
         ("list", []) => &["uuids"],
-        ("worldborder", []) => &["get"],
+        ("worldborder", []) => &["get", "warning"],
+        ("worldborder", ["warning"]) => &["distance", "time"],
         ("time", []) => &["set", "add", "query"],
         ("time", ["query"]) => &TIME_QUERIES,
         ("time", ["set"]) => &["day", "noon", "night", "midnight"],
@@ -1917,6 +1933,52 @@ fn plain_command_item(name: &str) -> Option<u16> {
                 && morecore_data::remap::item_from(version, i32::from(client_id)) == Some(item)
         }))
     .then_some(item)
+}
+
+const BORDER_WARNING_LIMITS: [(&str, i32); 2] = [("distance", 29_999_984), ("time", 86_400)];
+
+fn border_warning_command(g: &mut Game, src: Source, kind: &str, value: &str) {
+    use morecore_protocol::packets::play::WorldBorderWarning;
+    if g.config.persistent_world {
+        error(
+            g,
+            src,
+            Text::literal("Border warnings can be changed only in volatile worlds."),
+        );
+        return;
+    }
+    if g.worlds[Dimension::Overworld as usize].is_none()
+        || matches!(src, Source::Player(id) if g.dimension_of(id) != Dimension::Overworld)
+    {
+        error(
+            g,
+            src,
+            Text::literal("Border warnings can be changed only in the Overworld."),
+        );
+        return;
+    }
+    let parsed = BORDER_WARNING_LIMITS
+        .into_iter()
+        .find(|&(name, _)| name == kind)
+        .and_then(|(_, max)| value.parse::<i32>().ok().filter(|v| (0..=max).contains(v)));
+    let Some(value) = parsed else {
+        error(
+            g,
+            src,
+            Text::literal("Expected warning distance 0..29999984 or time 0..86400."),
+        );
+        return;
+    };
+    let packet = if kind == "distance" {
+        WorldBorderWarning::Distance(value)
+    } else {
+        WorldBorderWarning::Time(value)
+    };
+    if !g.update_border_warning(packet) {
+        reply(g, src, Text::literal("Border warning unchanged."));
+        return;
+    }
+    reply(g, src, Text::literal("Border warning updated."));
 }
 
 fn weather_command(g: &mut Game, src: Source, args: &[&str]) {
@@ -3500,6 +3562,9 @@ pub(super) fn run_measured(
             });
             reply(g, src, tr("commands.difficulty.success", vec![name]));
         }
+        "worldborder" if matches!(args.as_slice(), ["warning", _, _]) => {
+            border_warning_command(g, src, args[1], args[2]);
+        }
         "worldborder" if args.as_slice() == ["get"] => {
             // Every dimension initializes the same static border at join and dimension changes.
             // Report the diameter clients actually receive, not optional imported NBT metadata.
@@ -3989,7 +4054,7 @@ mod tests {
     }
 
     #[test]
-    fn worldborder_exposes_only_the_read_only_leaf_at_level_two() {
+    fn worldborder_exposes_get_and_warning_only_at_level_two() {
         use morecore_protocol::packets::commands::NodeKind;
 
         for level in 0..=4 {
@@ -4002,17 +4067,28 @@ mod tests {
             assert_eq!(border.is_some(), level >= 2);
             if let Some(node) = border {
                 assert!(!node.executable);
-                let [get] = node.children.as_slice() else {
-                    panic!("expected only get")
+                let [get, warning] = node.children.as_slice() else {
+                    panic!("expected only get and warning")
                 };
                 let leaf = &tree.nodes[*get as usize];
                 assert!(matches!(&leaf.kind, NodeKind::Literal(name) if name == "get"));
                 assert!(leaf.executable && leaf.children.is_empty());
+                let warning = &tree.nodes[*warning as usize];
+                assert!(matches!(&warning.kind, NodeKind::Literal(name) if name == "warning"));
+                assert!(!warning.executable);
+                assert_eq!(warning.children.len(), 2);
             }
             let candidates = options(level, &["worldborder"], Vec::new, |_| {
                 panic!("no access data for border query")
             });
-            assert_eq!(candidates, if level >= 2 { vec!["get"] } else { Vec::new() });
+            assert_eq!(
+                candidates,
+                if level >= 2 {
+                    vec!["get", "warning"]
+                } else {
+                    Vec::new()
+                }
+            );
         }
     }
 

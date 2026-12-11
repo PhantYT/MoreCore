@@ -13,6 +13,7 @@ fn fertilizer_age(state: BlockState) -> Option<(usize, usize)> {
     let max_age = match state.block().name {
         "wheat" | "carrots" | "potatoes" => MAX_AGE,
         "beetroots" => 3,
+        "cocoa" => 2,
         _ => return None,
     };
     let current = state.get("age")?;
@@ -33,10 +34,10 @@ pub(in crate::game) fn fertilize(state: BlockState, base_increase: u8) -> Option
         return None;
     }
     let (age, max_age) = fertilizer_age(state)?;
-    let increase = if max_age == 3 {
-        base_increase / 3
-    } else {
-        base_increase
+    let increase = match state.block().name {
+        "beetroots" => base_increase / 3,
+        "cocoa" => 1,
+        _ => base_increase,
     };
     state.with("age", AGES[(age + usize::from(increase)).min(max_age)])
 }
@@ -158,6 +159,21 @@ mod tests {
             assert!(!can_fertilize(state));
             assert_eq!(fertilize(state, 5), None);
         }
+    }
+
+    #[test]
+    fn cocoa_bone_meal_increases_one_stage_without_changing_facing() {
+        for facing in ["north", "south", "east", "west"] {
+            for age in 0..=2 {
+                let state = block(&format!("cocoa[age={age},facing={facing}]"));
+                for roll in 2..=5 {
+                    let expected =
+                        (age < 2).then(|| block(&format!("cocoa[age={},facing={facing}]", age + 1)));
+                    assert_eq!(fertilize(state, roll), expected);
+                }
+            }
+        }
+        assert_eq!(fertilize(block("cocoa"), 1), None);
     }
 
     #[test]

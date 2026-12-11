@@ -79,6 +79,8 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         }
         _ if mask.count_ones() == 1 && materials.contains(&Some("stone")) => ("stone_button", 1),
         _ if mask.count_ones() == 1 && materials.contains(&Some("sugar_cane")) => ("sugar", 1),
+        _ if mask.count_ones() == 1 && materials.contains(&Some("bone")) => ("bone_meal", 3),
+        _ if mask.count_ones() == 1 && materials.contains(&Some("bone_block")) => ("bone_meal", 9),
         _ if mask.count_ones() == 1 => (matching_planks?, 4),
         _ => return None,
     };
@@ -235,6 +237,22 @@ mod tests {
             assert_eq!(out.remaining, remaining);
             grid[position] = Some(item("rabbit_hide", 1));
             assert_eq!(plan(grid), None);
+        }
+    }
+
+    #[test]
+    fn single_bone_or_bone_block_make_distinct_meal_quantities() {
+        for (material, count) in [("bone", 3), ("bone_block", 9)] {
+            for i in 0..4 {
+                let mut grid = [None; 4];
+                grid[i] = Some(item(material, 2));
+                let out = plan(grid).unwrap();
+                assert_eq!(out.output, item("bone_meal", count));
+                grid[i] = Some(item(material, 1));
+                assert_eq!(out.remaining, grid);
+                grid[(i + 1) % 4] = Some(item("bone", 1));
+                assert_eq!(plan(grid), None);
+            }
         }
     }
 

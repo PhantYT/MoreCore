@@ -26,6 +26,7 @@ const worlds = {
 }
 const clients = new Set()
 const weatherCheck = process.env.MC_MULTIWORLD_WEATHER === '1'
+const borderCheck = process.env.MC_MULTIWORLD_BORDER === '1'
 const clearSky = [['stop_raining', 0], ['rain_level_change', 0], ['thunder_level_change', 0]]
 const wetSky = thunder => [['start_raining', 0], ['rain_level_change', 1], ['thunder_level_change', thunder]]
 const weatherReasons = new Set([...clearSky, ...wetSky(1)].map(([reason]) => reason))
@@ -124,8 +125,19 @@ function enter (server, profile) {
       keep: p.copyMetadata
     })
   })
+  if (borderCheck) {
+    state.border = []
+    bot._client.on('initialize_world_border', p => state.border.push(['init', p.warningBlocks, p.warningTime]))
+    bot._client.on('world_border', p => {
+      if (p.action === 3) state.border.push(['init', p.warning_blocks, p.warning_time])
+      if (p.action === 4) state.border.push(['time', p.warning_time])
+      if (p.action === 5) state.border.push(['distance', p.warning_blocks])
+    })
+    bot._client.on('world_border_warning_delay', p => state.border.push(['time', p.warningTime]))
+    bot._client.on('world_border_warning_reach', p => state.border.push(['distance', p.warningBlocks]))
+  }
+  if (weatherCheck || borderCheck) bot.on('messagestr', text => state.messages.push(text))
   if (weatherCheck) {
-    bot.on('messagestr', text => state.messages.push(text))
     bot._client.on('game_state_change', ({ reason, gameMode }) => {
       if (weatherReasons.has(reason)) state.weather.push([reason, gameMode])
     })
@@ -205,6 +217,44 @@ async function checkWeather (server, states) {
   }
 }
 
+async function checkBorder (server, states) {
+  let seq = 0
+  const transferTo = (state, dimension) => transfer(server, state, worlds[dimension], () =>
+    command(server, `morecore dimension ${dimension} ${state.name}`))
+  const phase = async (label, action, expected) => {
+    const offsets = states.map(s => s.border.length)
+    await action()
+    const fence = `morecore_border_fence_${++seq}`
+    command(server, 'say ' + fence)
+    await until(() => states.every(s => s.messages.some(text => text.includes(fence))),
+      `border fence did not reach all clients: ${label}`, () => problem(server, states))
+    for (const [i, state] of states.entries()) {
+      assert.deepEqual(state.border.slice(offsets[i]), expected(state), `${label}: ${state.version}`)
+    }
+  }
+  for (const [i, mover] of states.entries()) {
+    const blocks = 20 + i
+    const time = 30 + i
+    await phase('change Overworld distance', () => command(server, `worldborder warning distance ${blocks}`),
+      () => [['distance', blocks]])
+    await phase('Nether receives default border', () => transferTo(mover, 'nether'), state =>
+      state === mover ? [['init', 5, 15]] : [])
+    await phase('Nether operator cannot change warning', async () => {
+      const before = mover.messages.length
+      mover.bot.chat('/worldborder warning distance 100')
+      await until(() => mover.messages.slice(before).some(text => text.includes('only in the Overworld')),
+        'Nether /worldborder warning did not reply with denial', () => problem(server, states))
+    }, () => [])
+    await phase('warning time stays in Overworld', () => command(server, `worldborder warning time ${time}`), state =>
+      state === mover ? [] : [['time', time]])
+    await phase('End also receives default border', () => transferTo(mover, 'end'), state =>
+      state === mover ? [['init', 5, 15]] : [])
+    await phase('return receives latest Overworld warnings', () => transferTo(mover, 'overworld'), state =>
+      state === mover ? [['init', blocks, time]] : [])
+    console.log(`PASS ${mover.version}: Overworld border warnings do not leak across dimensions; return restores current warning.`)
+  }
+}
+
 let server
 async function run () {
   await writeFile(join(root, 'eula.txt'), 'eula=true\n')
@@ -224,8 +274,9 @@ async function run () {
   await until(() => states.every(s => s.login && s.loads && groundIs(s, worlds.overworld) &&
     states.every(o => o === s || visible(s, o))),
   'Three clients did not join the same Overworld region', () => problem(server, states))
-  if (weatherCheck) {
-    await checkWeather(server, states)
+  if (weatherCheck || borderCheck) {
+    if (weatherCheck) await checkWeather(server, states)
+    if (borderCheck) await checkBorder(server, states)
     await stop(server, true)
     return
   }

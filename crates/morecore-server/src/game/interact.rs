@@ -2753,10 +2753,24 @@ impl Region {
         {
             return false;
         }
-        let Some(soil) = self.chunks.block(pos.relative(Direction::Down)) else {
-            return false;
+        let supported = if state.block().name == "cocoa" {
+            let Some(facing) = Direction::ALL
+                .into_iter()
+                .find(|facing| facing.is_horizontal() && state.get("facing") == Some(facing.name()))
+            else {
+                return false;
+            };
+            let support = pos.relative(facing);
+            self.may_use(support.chunk())
+                && self.chunks.loaded_terrain_block(support).is_some_and(|log| {
+                    log.is_valid() && morecore_data::block_has_tag(log.block_id(), "jungle_logs")
+                })
+        } else {
+            self.chunks
+                .block(pos.relative(Direction::Down))
+                .is_some_and(|soil| block::crop_soil::supports(state, soil) == Some(true))
         };
-        if block::crop_soil::supports(state, soil) != Some(true) {
+        if !supported {
             return false;
         }
         use rand::Rng;

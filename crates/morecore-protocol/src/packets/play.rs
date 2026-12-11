@@ -1980,6 +1980,40 @@ impl Clientbound for InitializeWorldBorder {
     }
 }
 
+/// Update only a border warning field, without resetting geometry or interpolation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorldBorderWarning {
+    Distance(i32),
+    Time(i32),
+}
+
+impl Clientbound for WorldBorderWarning {
+    const NAME: &'static str = "border_warning";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        if v == V1_16_5 {
+            PlayS2C::WorldBorder.id(v)
+        } else {
+            match self {
+                Self::Distance(_) => PlayS2C::WorldBorderWarningReach.id(v),
+                Self::Time(_) => PlayS2C::WorldBorderWarningDelay.id(v),
+            }
+        }
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        let (legacy_action, value) = match *self {
+            Self::Distance(blocks) => (5, blocks),
+            Self::Time(seconds) => (4, seconds),
+        };
+        if v == V1_16_5 {
+            out.write_varint(legacy_action);
+        }
+        out.write_varint(value);
+        Ok(())
+    }
+}
+
 /// Server Data (1.19+): the MOTD (and icon) the client shows in its server list entry.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServerData {
