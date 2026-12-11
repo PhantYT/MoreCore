@@ -509,6 +509,23 @@ async function check (server, actor, viewer, enabled) {
     'ceiling button opt-in/default mismatch')
   console.log(`PASS ${actor.version}: direct inactive switch support on wall/floor/ceiling (neighbor flag ${enabled}).`)
 
+  if (!enabled) await dig(wallLight)
+  await place('stone', 0, uprightChain)
+  await place('stone', 0, decoyWall)
+  ladder(uprightChain, 5)
+  await wait(() => states.every(client => block(client, wallLight)?.name === 'ladder'),
+    'dry ladder backing fixture missing')
+  await checkProps(wallLight, { facing: 'east', waterlogged: false }, 'dry ladder facing/state')
+  await dig(decoyWall)
+  await sendFence()
+  assert.ok(states.every(client => block(client, wallLight)?.name === 'ladder'),
+    'unrelated side break detached ladder')
+  await dig(uprightChain)
+  await sendFence()
+  assert.ok(states.every(client => block(client, wallLight)?.name === (enabled ? 'air' : 'ladder')),
+    'ladder backing support opt-in/default mismatch')
+  console.log(`PASS ${actor.version}: direct dry ladder support (neighbor flag ${enabled}).`)
+
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {
     east: arms, west: arms, north: 'none', south: 'none', up, waterlogged: false

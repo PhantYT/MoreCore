@@ -345,6 +345,12 @@ try {
     await expectCommand(guest, dimensionPrefix + 'overworld', /command.unknown.command/)
     await expectCommand(admin, dimensionPrefix + 'foreign:overworld', /Expected if\/unless dimension/)
     await expectCommand(admin, dimensionPrefix + 'overworld run list', /Expected if\/unless dimension/)
+    const itemsModes = '/execute if items '
+    await complete(admin, itemsModes, itemsModes.length, 0, ['block', 'entity'])
+    const chestSlotPrefix = itemsModes + 'block ~ ~ ~ '
+    await complete(admin, chestSlotPrefix + 'container.26', chestSlotPrefix.length, 12, ['container.26'])
+    await complete(guest, chestSlotPrefix + 'container.26', chestSlotPrefix.length, 12, [])
+    await expectCommand(guest, chestSlotPrefix + 'container.0 stone', /command.unknown.command/)
     const itemsPrefix = '/execute if items entity '
     const itemsEquipment = itemsPrefix + '@s weapon.'
     await complete(admin, itemsEquipment, itemsPrefix.length + 3, 7, ['weapon.mainhand', 'weapon.offhand'])

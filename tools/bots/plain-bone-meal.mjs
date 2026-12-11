@@ -162,7 +162,9 @@ async function check (server, actor, viewer, enabled) {
     { soilAt: corner.offset(2, 0, 0), soil: 'farmland', item: 'potato', crop: 'potatoes' },
     { soilAt: corner.offset(3, 0, 0), soil: 'soul_sand', item: 'nether_wart', crop: 'nether_wart' },
     { soilAt: corner.offset(-1, 0, 0), soil: 'farmland', item: 'beetroot_seeds', crop: 'beetroots' },
-    { soilAt: corner.offset(-2, 0, 0), soil: 'farmland', item: 'beetroot_seeds', crop: 'beetroots' }
+    { soilAt: corner.offset(-2, 0, 0), soil: 'farmland', item: 'beetroot_seeds', crop: 'beetroots' },
+    { soilAt: corner.offset(-3, 0, 0), soil: 'farmland', item: 'melon_seeds', crop: 'melon_stem' },
+    { soilAt: corner.offset(-2, 0, 1), soil: 'farmland', item: 'pumpkin_seeds', crop: 'pumpkin_stem' }
   ].map(plot => ({ ...plot, pos: plot.soilAt.offset(0, 1, 0) }))
   const Item = prismarineItem(actor.bot.registry)
   const clients = [actor, viewer]
@@ -225,6 +227,10 @@ async function check (server, actor, viewer, enabled) {
     return after
   }
   for (const { pos } of plots.slice(0, 3)) await grow(pos, 0)
+  const stemPlots = plots.slice(6)
+  const melon = stemPlots[0].pos
+  const pumpkin = stemPlots[1].pos
+  await grow(melon, 0)
   const wheat = plots[0]
   for (let attempts = 0; attempts < 3 && !ageIs(wheat.pos, 7); attempts++) {
     await grow(wheat.pos, age(actor, wheat.pos))
@@ -265,7 +271,9 @@ async function check (server, actor, viewer, enabled) {
   await sendFence()
   use(carrots, 0.5)
   use(survivalBeet, 0.5)
+  use(pumpkin, 0.5)
   await sendFence()
+  assert.ok(ageIs(pumpkin, 0), 'untrusted bone meal grew the pumpkin stem')
   assert.ok(ageIs(carrots, retainedAge), 'untrusted Creative-origin bone meal grew a crop in Survival')
   assert.ok(ageIs(survivalBeet, 0), 'untrusted Creative-origin bone meal grew the Survival beetroot')
 
@@ -319,6 +327,20 @@ async function check (server, actor, viewer, enabled) {
   use(survivalBeet, 0.5)
   await sendFence()
   assert.equal(meal().count, 32 - accepted, 'mature beetroot spent another bone meal')
+  let stemUses = 0
+  for (const { crop, pos } of stemPlots) {
+    for (let attempts = 0; attempts < 4 && !ageIs(pos, 7); attempts++) {
+      const before = meal().count
+      await grow(pos, age(actor, pos))
+      await wait(() => meal()?.count === before - 1, 'trusted stem fertilization used the wrong count')
+      stemUses++
+    }
+    assert.ok(has(pos, crop) && ageIs(pos, 7), 'stem failed to mature without changing identity')
+    use(pos, 0.5)
+    await sendFence()
+    assert.equal(meal().count, 32 - accepted - stemUses, 'mature stem consumed bone meal')
+  }
+  console.log(`PASS ${actor.version}: melon and pumpkin stems mature without fruit; trusted bone meal consumed once per use.`)
   console.log(`PASS ${actor.version}: Creative controls and trusted Survival beetroot age 3; ${accepted} exact uses, ${noGrowth} accepted without growth, no spend on rejection or replay.`)
 
 }

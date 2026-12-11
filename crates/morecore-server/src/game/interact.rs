@@ -1014,6 +1014,7 @@ impl Region {
                 if self.may_use(pos.chunk())
                     && self.chunks.loaded_terrain_block(pos).is_some_and(|attachment| {
                         block::wall_torch_uses_face(attachment, face)
+                            || block::dry_ladder_uses_face(attachment, face)
                             || block::inactive_switch_uses_face(attachment, face)
                     })
                     && !changes.iter().any(|&(changed, _)| changed == pos)

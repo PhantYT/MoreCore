@@ -35,9 +35,9 @@ pub(super) mod wire_state;
 
 pub use place::{PlaceContext, Placement, place};
 pub(super) use place::{
-    cactus_loses_substrate, dry_lantern_uses_support, hanging_root_support, inactive_switch_uses_face,
-    known_full_attachment_face, place_with_crop_soil, simple_pressure_plate_uses_support,
-    standing_torch_uses_support, wall_torch_uses_face,
+    cactus_loses_substrate, dry_ladder_uses_face, dry_lantern_uses_support, hanging_root_support,
+    inactive_switch_uses_face, known_full_attachment_face, place_with_crop_soil,
+    simple_pressure_plate_uses_support, standing_torch_uses_support, wall_torch_uses_face,
 };
 
 use std::sync::LazyLock;

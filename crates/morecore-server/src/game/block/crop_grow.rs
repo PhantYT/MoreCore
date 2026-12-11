@@ -12,7 +12,7 @@ fn fertilizer_age(state: BlockState) -> Option<(usize, usize)> {
         return None;
     }
     let max_age = match state.block().name {
-        "wheat" | "carrots" | "potatoes" => MAX_AGE,
+        "wheat" | "carrots" | "potatoes" | "melon_stem" | "pumpkin_stem" => MAX_AGE,
         "beetroots" => 3,
         "cocoa" => 2,
         _ => return None,
@@ -30,6 +30,8 @@ pub(in crate::game) fn can_fertilize(state: BlockState) -> bool {
 /// Apply a caller-sampled inclusive 2..5 base increase. Beetroot's
 /// vanilla integer division by three maps 2 to zero and 3..5 to one.
 /// Some(original) is an accepted use without a change, not a refusal.
+/// Stems use the same Java increment; mature-fruit placement is a separate
+/// world behavior and is not simulated by this age-only calculation.
 pub(in crate::game) fn fertilize(state: BlockState, base_increase: u8) -> Option<BlockState> {
     if !(2..=5).contains(&base_increase) {
         return None;
@@ -145,6 +147,28 @@ mod tests {
 
     fn block(name: &str) -> BlockState {
         BlockState::parse(name).unwrap()
+    }
+
+    #[test]
+    fn both_unattached_stems_receive_two_to_five_stages_bounded_at_seven() {
+        for stem in ["melon_stem", "pumpkin_stem"] {
+            for (age, age_name) in AGES.iter().enumerate() {
+                let state = block(stem).with("age", age_name).unwrap();
+                assert_eq!(can_fertilize(state), age < MAX_AGE);
+                assert!(
+                    !can_grow_naturally(state),
+                    "no fruit or natural growth in this slice"
+                );
+                for increase in 2u8..=5 {
+                    let expected_age = (age + usize::from(increase)).min(MAX_AGE);
+                    let expected = (age < MAX_AGE).then(|| state.with("age", AGES[expected_age]).unwrap());
+                    assert_eq!(fertilize(state, increase), expected);
+                }
+            }
+        }
+        for state in ["attached_melon_stem", "attached_pumpkin_stem", "melon", "pumpkin"] {
+            assert_eq!(fertilize(block(state), 4), None);
+        }
     }
 
     #[test]

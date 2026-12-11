@@ -115,7 +115,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["execute"],
         level: 2,
-        usage: "/execute <if|unless> <block x y z id|blocks x1 y1 z1 x2 y2 z2 x y z all|masked|biome x y z id|dimension id|loaded x y z|entity player|items entity player slot id|score holder objective ...>",
+        usage: "/execute <if|unless> <block x y z id|blocks x1 y1 z1 x2 y2 z2 x y z all|masked|biome x y z id|dimension id|loaded x y z|entity player|items entity player slot id|items block x y z slot id|score holder objective ...>",
     },
     Command {
         names: &["weather"],
@@ -395,6 +395,10 @@ pub fn tree_for(level: u8) -> CommandTree {
                             true,
                         );
                         let items = t.literal(branch, "items", false);
+                        let block = t.literal(items, "block", false);
+                        let pos = t.argument(block, "pos", Parser::BlockPos, false);
+                        let slot = t.server_argument(pos, "slot", word, false);
+                        t.argument(slot, "id", Parser::ResourceLocation, true);
                         let entity = t.literal(items, "entity", false);
                         let target = t.server_argument(entity, "target", word, false);
                         for (slot, _) in ITEM_CONDITION_SLOTS {
@@ -958,7 +962,12 @@ fn options<'a>(
             "score",
         ],
         ("execute", ["if" | "unless", "score", _, _]) => &["<", "<=", "=", ">", ">=", "matches"],
-        ("execute", ["if" | "unless", "items"]) => &["entity"],
+        ("execute", ["if" | "unless", "items"]) => &["block", "entity"],
+        ("execute", ["if" | "unless", "items", "block", _, _, _]) => {
+            return (0..super::chest_storage::CHEST_SLOTS)
+                .map(|slot| format!("container.{slot}"))
+                .collect();
+        }
         ("execute", ["if" | "unless", "items", "entity", _]) => {
             return ITEM_CONDITION_SLOTS
                 .iter()
@@ -2820,12 +2829,107 @@ fn item_condition_count(stack: Option<morecore_protocol::packets::play::ItemStac
         .map_or(0, |s| s.count)
 }
 
+fn item_condition_container_slot(name: &str) -> Option<usize> {
+    let digits = name.strip_prefix("container.")?;
+    if digits.is_empty()
+        || (digits.len() > 1 && digits.starts_with('0'))
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let slot = digits.parse::<usize>().ok()?;
+    (slot < super::chest_storage::CHEST_SLOTS).then_some(slot)
+}
+
+fn execute_items_block(g: &mut Game, src: Source, args: &[&str]) {
+    use super::regions::SectionPos;
+    let [
+        condition @ ("if" | "unless"),
+        "items",
+        "block",
+        x,
+        y,
+        z,
+        slot,
+        item,
+    ] = *args
+    else {
+        error(
+            g,
+            src,
+            Text::literal("Expected if/unless items block <x y z> <container slot> <item id>."),
+        );
+        return;
+    };
+    let Some(slot) = item_condition_container_slot(slot) else {
+        error(
+            g,
+            src,
+            Text::literal("Expected one exact chest slot from container.0 to container.26."),
+        );
+        return;
+    };
+    let Some(item) = morecore_data::item_by_name(item).filter(|&id| id != morecore_data::AIR_ITEM) else {
+        error(
+            g,
+            src,
+            Text::literal("Expected a known item id without a tag or components."),
+        );
+        return;
+    };
+    if !g.config.experimental_chests
+        || !g.config.experimental_chest_transfer
+        || g.config.persistent_world
+        || g.config.pregen_only
+    {
+        error(
+            g,
+            src,
+            Text::literal("Block item test requires experimental chest transfer in a volatile world."),
+        );
+        return;
+    }
+    let (dimension, origin) = command_source_position(g, src);
+    let Some(pos) = command_block_position([x, y, z], origin).filter(|&pos| command_block_in_border(pos))
+    else {
+        error(g, src, Text::literal("Invalid block item test coordinates."));
+        return;
+    };
+    let Some(count) = g.worlds[dimension as usize].as_ref().and_then(|world| {
+        let owner = world.regions.owner_of(SectionPos::of(pos.chunk()))?;
+        let region = world.regions.get(owner)?;
+        let state = region.chunks.loaded_terrain_block(pos)?;
+        if state.block().name != "chest" || state.get("type") != Some("single") {
+            return None;
+        }
+        // An empty experimental chest deliberately has no entry in the storage map.
+        Some(item_condition_count(
+            region.chests.get(&pos).and_then(|chest| chest.get(slot)),
+            item,
+        ))
+    }) else {
+        error(
+            g,
+            src,
+            Text::literal("Block item test requires a loaded ordinary single chest."),
+        );
+        return;
+    };
+    reply_item_condition(g, src, condition, count);
+}
+
 fn execute_items(g: &mut Game, src: Source, args: &[&str]) {
+    if args.get(2) == Some(&"block") {
+        execute_items_block(g, src, args);
+        return;
+    }
     let [condition @ ("if" | "unless"), "items", "entity", name, slot, item] = *args else {
         error(
             g,
             src,
-            Text::literal("Expected if/unless items entity <player> <equipment slot> <item id>."),
+            Text::literal(
+                "Expected if/unless items entity <player> <equipment slot> <item id>, or items block <x y z> <container slot> <item id>.",
+            ),
         );
         return;
     };
@@ -2850,6 +2954,10 @@ fn execute_items(g: &mut Game, src: Source, args: &[&str]) {
         return;
     };
     let count = item_condition_count(g.player(target).inventory.equipment(slot), item);
+    reply_item_condition(g, src, condition, count);
+}
+
+fn reply_item_condition(g: &mut Game, src: Source, condition: &str, count: i32) {
     match (condition, count) {
         ("if", 0) => error(g, src, tr("commands.execute.conditional.fail", Vec::new())),
         ("unless", 0) => reply(g, src, tr("commands.execute.conditional.pass", Vec::new())),
@@ -4994,6 +5102,29 @@ mod tests {
         assert_eq!(item_condition_count(Some(ItemStack::new(stone, 7)), stone), 7);
         assert_eq!(item_condition_count(Some(ItemStack::new(stone, 7)), stick), 0);
         assert_eq!(item_condition_count(Some(ItemStack::new(stone, 0)), stone), 0);
+    }
+
+    #[test]
+    fn block_item_tests_accept_only_canonical_single_chest_slots() {
+        for slot in 0..super::super::chest_storage::CHEST_SLOTS {
+            assert_eq!(
+                item_condition_container_slot(&format!("container.{slot}")),
+                Some(slot)
+            );
+        }
+        for invalid in [
+            "container.",
+            "container.01",
+            "container.-1",
+            "container.+1",
+            "container.27",
+            "container.53",
+            "container.*",
+            "weapon.mainhand",
+            "Container.0",
+        ] {
+            assert_eq!(item_condition_container_slot(invalid), None);
+        }
     }
 
     #[test]

@@ -249,6 +249,34 @@ async function check (server, actor, viewer, enabled) {
     if (!accepted) state.bot._client.write('transaction', { windowId: id, action, accepted: true })
   }
 
+  async function itemCondition (line, expected) {
+    const packets = []
+    function onPacket (body, meta) {
+      if (['chat', 'system_chat'].includes(meta.name)) packets.push(JSON.stringify(body))
+    }
+    viewer.bot._client.on('packet', onPacket)
+    try {
+      viewer.bot.chat(line)
+      await wait(() => packets.some(p => expected.test(p)), 'missing chest item condition result: ' + line, 3500)
+      return packets.find(p => expected.test(p))
+    } finally {
+      viewer.bot._client.off('packet', onPacket)
+    }
+  }
+  const chestCoords = [chest.x, chest.y, chest.z].join(' ')
+  const items = (condition, slot = 'container.0', item = 'stone', coords = chestCoords) =>
+    `/minecraft:execute ${condition} items block ${coords} ${slot} ${item}`
+  if (enabled) {
+    await itemCondition(items('unless'), /commands\.execute\.conditional\.pass\b/)
+    await itemCondition(items('unless', 'container.*'), /Expected one exact chest slot/)
+    await itemCondition(items('unless', 'container.0', 'stone[foo]'), /Expected a known item/)
+    await itemCondition(items('unless', 'container.0', 'stone', '123456 4 123456'), /requires a loaded ordinary single chest/)
+    await itemCondition(items('unless', 'container.0', 'stone', [chest.x, chest.y - 1, chest.z].join(' ')),
+      /requires a loaded ordinary single chest/)
+  } else {
+    await itemCondition(items('unless'), /requires experimental chest transfer in a volatile world/)
+  }
+
   const [send, receive] = await Promise.all([open(actor), open(viewer)])
   snapshot(send, 0, 5, 'initial depositor')
   snapshot(receive, 0, 0, 'initial receiver')
@@ -270,6 +298,12 @@ async function check (server, actor, viewer, enabled) {
   snapshot(contents(actor, sentMark, send.windowId), 5, 0, 'after deposit: actor')
   const observed = contents(viewer, seenMark, receive.windowId)
   snapshot(observed, 5, 0, 'after deposit: viewer')
+  const count = await itemCondition(items('if', 'container.0', 'minecraft:stone'),
+    /commands\.execute\.conditional\.pass_count/)
+  assert.match(count, /"5\\*"/, 'chest condition did not return five matching items')
+  await itemCondition(items('unless'), /commands\.execute\.conditional\.fail_count/)
+  await itemCondition(items('if', 'container.1'), /commands\.execute\.conditional\.fail\b/)
+  await itemCondition(items('if', 'container.0', 'dirt'), /commands\.execute\.conditional\.fail\b/)
 
   const dig = () => actor.bot._client.write('block_dig', {
     status: 0, location: chest, face: 1, sequence: ++actor.sequence
@@ -303,6 +337,7 @@ async function check (server, actor, viewer, enabled) {
   await sendFence(viewer)
   snapshot(contents(viewer, withdrewMark, receive.windowId), 0, 5, 'after withdrawal: viewer')
   snapshot(contents(actor, synchronizedMark, reopened.windowId), 0, 0, 'after withdrawal: actor')
+  await itemCondition(items('unless'), /commands\.execute\.conditional\.pass\b/)
   closeActor(reopened)
   await sendFence()
   await mode(actor, 'creative')

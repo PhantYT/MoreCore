@@ -681,6 +681,15 @@ pub(in crate::game) fn wall_torch_uses_face(torch: BlockState, face: Direction) 
         && torch.get("facing") == Some(face.name())
 }
 
+/// A dry ladder faces away from the single wall face that supports it.
+pub(in crate::game) fn dry_ladder_uses_face(ladder: BlockState, face: Direction) -> bool {
+    ladder.is_valid()
+        && face.is_horizontal()
+        && ladder.block().name == "ladder"
+        && ladder.get("facing") == Some(face.name())
+        && ladder.get("waterlogged") == Some("false")
+}
+
 /// A pressure plate depends on the face immediately below. For these known
 /// shapes, its centered upper support also covers the rigid-face cases.
 pub(in crate::game) fn simple_pressure_plate_uses_support(
@@ -1322,6 +1331,21 @@ mod soil_tests {
         let stairs = block("oak_stairs[facing=east,shape=straight]");
         assert!(known_full_attachment_face(stairs, East));
         assert!(!known_full_attachment_face(stairs, West));
+    }
+
+    #[test]
+    fn dry_ladder_depends_only_on_its_backing_wall() {
+        let block = |name: &str| BlockState::parse(name).unwrap();
+        for facing in [North, South, East, West] {
+            let dry = block(&format!("ladder[facing={},waterlogged=false]", facing.name()));
+            let wet = block(&format!("ladder[facing={},waterlogged=true]", facing.name()));
+            for face in Direction::ALL {
+                assert_eq!(dry_ladder_uses_face(dry, face), face == facing);
+                assert!(!dry_ladder_uses_face(wet, face));
+            }
+        }
+        assert!(!dry_ladder_uses_face(block("tripwire_hook[facing=east]"), East));
+        assert!(!dry_ladder_uses_face(BlockState(u16::MAX), East));
     }
 
     #[test]
