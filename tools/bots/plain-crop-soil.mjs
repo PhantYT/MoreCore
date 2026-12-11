@@ -19,6 +19,8 @@ const binary = process.env.MC_PLAIN_CROP_SOIL_BINARY
   ? resolve(process.env.MC_PLAIN_CROP_SOIL_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const cane = process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
+const cactus = process.env.MC_PLAIN_CROP_SOIL_CACTUS === '1'
+assert.ok(!(cane && cactus), 'choose only one special soil fixture')
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -180,6 +182,34 @@ async function check (server, actor, viewer, enabled) {
   async function prepareSoil (pos, name) {
     place(name, 0, pos.offset(0, -1, 0))
     await wait(() => has(pos, name), 'soil placement did not replicate: ' + name)
+  }
+
+  if (cactus) {
+    const good = corner
+    const blocked = corner.offset(2, 0, 0)
+    const wrong = corner.offset(1, 0, 1)
+    const side = blocked.offset(1, 0, 0)
+    await prepareSoil(good, 'sand')
+    await prepareSoil(blocked, 'red_sand')
+    await prepareSoil(wrong, 'dirt')
+    await prepareSoil(side, 'stone')
+    place('stone', 0, side)
+    await wait(() => has(up(side), 'stone'), 'cactus obstruction missing')
+    place('cactus', 1, good)
+    await wait(() => has(up(good), 'cactus'), 'clear cactus could not be placed')
+    place('cactus', 1, up(good))
+    await wait(() => has(up(up(good)), 'cactus'), 'clear cactus could not stack')
+    for (const soil of [blocked, wrong]) {
+      place('cactus', 1, soil)
+      if (enabled) {
+        await sendFence()
+        assert.ok(has(up(soil), 'air'), 'cactus accepted wrong soil or solid side')
+      } else {
+        await wait(() => has(up(soil), 'cactus'), 'disabled soil rule altered permissive cactus')
+      }
+    }
+    console.log(`PASS ${actor.version}: clear cactus and stacking, side obstruction and soil behavior (soil flag ${enabled}).`)
+    return
   }
 
   if (cane) {

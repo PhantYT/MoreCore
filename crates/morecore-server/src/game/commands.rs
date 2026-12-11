@@ -717,6 +717,8 @@ pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &[
     "carrot",
     "cooked_beef",
     "baked_potato",
+    "beetroot",
+    "potato",
     "cooked_porkchop",
 ];
 pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite", "diorite", "andesite"];
@@ -1274,7 +1276,10 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             source_objective,
         ] => {
             let Some((_, operation)) = OPERATIONS.into_iter().find(|&(key, _)| key == *symbol) else {
-                fail(g, "Expected scoreboard operation =, +=, -=, *=, /=, %=, <, or >.");
+                fail(
+                    g,
+                    "Expected scoreboard operation =, +=, -=, *=, /=, %=, <, >, or ><.",
+                );
                 return;
             };
             g.scoreboard

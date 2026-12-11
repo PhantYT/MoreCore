@@ -20,7 +20,9 @@ const binary = process.env.MC_PLAIN_FOOD_BINARY
 const variants = new Map([
   ['apple', [4, 2.4]],
   ['baked_potato', [5, 6]],
-  ['cooked_porkchop', [8, 12.8]]
+  ['cooked_porkchop', [8, 12.8]],
+  ['beetroot', [1, 1.2]],
+  ['potato', [1, 0.6]]
 ])
 const foodKind = process.env.MC_PLAIN_FOOD_ITEM ?? 'apple'
 assert.ok(variants.has(foodKind), 'unknown food fixture item')
@@ -264,7 +266,7 @@ async function check (server, state, index, enabled) {
   const wounded = performance.now()
   await sleep(2700)
   assert.deepEqual(state.health.slice(afterDamage), [], 'no fast saturation regeneration before the 80-tick period')
-  await expect(afterDamage, [16, 20, saturation - 1], 'slow regeneration restores one point and charges exhaustion')
+  await expect(afterDamage, [16, 20, Math.max(0, saturation - 1)], 'slow regeneration restores one point and charges exhaustion')
   assert.ok(performance.now() - wounded >= 3650, 'regeneration finished before its 80-tick period')
   console.log(`PASS ${state.version}: timed ${foodKind} consumption, full-hunger refusal, release/hotbar cancellation, no duplicate and slow regeneration.`)
 }

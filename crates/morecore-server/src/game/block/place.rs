@@ -522,6 +522,9 @@ fn block_state(
     let attached = wall.is_some()
         || prop_values(s, "face").contains(&"wall")
         || matches!(name, "ladder" | "tripwire_hook" | "cocoa");
+    if crop_soil && name == "cactus" {
+        return cactus_supported(world, target).then_some(s);
+    }
     if crop_soil && name == "sugar_cane" {
         return sugar_cane_supported(world, target).then_some(s);
     }
@@ -550,6 +553,20 @@ fn sugar_cane_supported(world: &impl BlockGetter, target: BlockPos) -> bool {
                     s.is_valid() && (matches!(s.block().name, "water" | "frosted_ice") || holds_water(s))
                 })
             }))
+}
+
+/// Conservative cactus subset: known air overhead and air/water on every
+/// side. Other shapes are deliberately unclassified until exact solidity.
+fn cactus_supported(world: &impl BlockGetter, target: BlockPos) -> bool {
+    let air = |s: BlockState| s.is_valid() && matches!(s.block().name, "air" | "cave_air" | "void_air");
+    world.loaded_block(target.relative(Down)).is_some_and(|s| {
+        s.is_valid() && (s.block().name == "cactus" || morecore_data::block_has_tag(s.block_id(), "sand"))
+    }) && world.loaded_block(target.relative(Up)).is_some_and(air)
+        && [North, South, East, West].into_iter().all(|side| {
+            world
+                .loaded_block(target.relative(side))
+                .is_some_and(|s| air(s) || (s.is_valid() && s.block().name == "water"))
+        })
 }
 
 /// Whether a block that stands on a floor or hangs from a ceiling has something there.
@@ -761,6 +778,35 @@ fn second_part(
 mod soil_tests {
     use super::*;
     use morecore_data::item_by_name;
+
+    #[test]
+    fn cactus_needs_known_clearance_and_sand_or_cactus() {
+        let target = BlockPos::new(8, 4, 8);
+        let mut world = rustc_hash::FxHashMap::default();
+        let base = target.relative(Down);
+        let parse = |s| BlockState::parse(s).unwrap();
+        for soil in ["sand", "red_sand", "cactus"] {
+            world.insert(base, parse(soil));
+            assert!(cactus_supported(&world, target), "{soil}");
+        }
+        world.insert(base, parse("dirt"));
+        assert!(!cactus_supported(&world, target));
+        world.insert(base, parse("sand"));
+        for side in [North, South, East, West] {
+            let neighbor = target.relative(side);
+            for blocked in ["stone", "lava", "cactus"] {
+                world.insert(neighbor, parse(blocked));
+                assert!(!cactus_supported(&world, target));
+            }
+            world.insert(neighbor, parse("water[level=3]"));
+            assert!(cactus_supported(&world, target));
+            world.remove(&neighbor);
+        }
+        world.insert(target.relative(Up), parse("water"));
+        assert!(!cactus_supported(&world, target));
+        world.insert(target.relative(Up), BlockState(u16::MAX));
+        assert!(!cactus_supported(&world, target));
+    }
 
     #[test]
     fn sugar_cane_requires_wet_neighbor_of_loaded_substrate_or_stacks() {

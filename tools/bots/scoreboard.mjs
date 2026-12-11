@@ -271,7 +271,7 @@ try {
   await expect(admin, '/scoreboard players operation NotCreated scores = Missing hiddenReset', 'No such scoreboard score.')
   await expect(admin, '/scoreboard players operation NotCreated scores = @a hiddenReset', 'not a selector')
   await expect(admin, '/scoreboard players operation * scores = one hiddenReset', 'not a selector')
-  await expect(admin, '/scoreboard players operation NotCreated scores >< one hiddenReset', 'Expected scoreboard operation')
+  await expect(admin, '/scoreboard players operation NotCreated scores << one hiddenReset', 'Expected scoreboard operation')
   await expect(admin, '/scoreboard players get NotCreated scores', 'No such scoreboard score.')
   await expectCounts(resetDone)
   const arithmetic = [
@@ -293,6 +293,36 @@ try {
   await expect(admin, '/scoreboard players get copied hiddenReset', 'Scoreboard score: -1')
   await expectCounts(operationDone)
   console.log('PASS 1.16.5/1.21.4/1.21.11: exact ordered signed scoreboard operations, source unchanged, bad inputs atomic, hidden and no-op silent.')
+
+  await expect(first, '/scoreboard players operation NewScore scores >< ZeroScore scores', 'command.unknown.command')
+  await expect(admin, '/scoreboard players operation absentFull other >< NewScore scores', 'capacity reached')
+  await expect(admin, '/scoreboard players operation NewScore scores >< Unknown hiddenReset', 'No such scoreboard score.')
+  await expect(admin, '/scoreboard players operation NewScore scores >< @a hiddenReset', 'not a selector')
+  await expect(admin, '/scoreboard players get NewScore scores', 'Scoreboard score: -1')
+  await expect(admin, '/scoreboard players get absentFull other', 'No such scoreboard score.')
+  await expectCounts(operationDone)
+  await expect(admin, '/scoreboard players set StyledSwap styled 37', 'Scoreboard updated')
+  const swapBase = operationDone.map(([c,n]) => [c,n + 1])
+  await expectCounts(swapBase)
+  await expect(ops[2], '/minecraft:scoreboard players operation NewScore scores >< StyledSwap styled', 'Scoreboard updated')
+  await expect(ops[1], '/scoreboard players operation NewScore scores >< ZeroScore scores', 'Scoreboard updated')
+  await expect(ops[0], '/scoreboard players operation NewScore scores >< NewScore scores', 'Scoreboard updated')
+  await expect(ops[0], '/scoreboard players operation NewSwapScore scores >< negThree hiddenReset', 'Scoreboard updated')
+  const swapDone = swapBase.map(([c,n]) => [c,n + 5])
+  await expectCounts(swapDone)
+  for (const [c, n] of swapBase) {
+    const actual = c.scoreEvents.slice(n).map(p => [p.scoreName, p.itemName, p.value])
+    assert.deepEqual(actual, [
+      ['scores', 'NewScore', 37], ['styled', 'StyledSwap', -1], ['scores', 'NewScore', 0],
+      ['scores', 'ZeroScore', 37], ['scores', 'NewSwapScore', -3]
+    ])
+  }
+  await expect(admin, '/scoreboard players get negThree hiddenReset', 'Scoreboard score: 0')
+  await expect(admin, '/scoreboard players get StyledSwap styled', 'Scoreboard score: -1')
+  await expect(admin, '/scoreboard players get ZeroScore scores', 'Scoreboard score: 37')
+  await expectCounts(swapDone)
+  console.log('PASS 1.16.5/1.21.4/1.21.11: atomic score swap, target-first updates, same-objective and hidden cases, self no-op and full-cap preservation.')
+
 
 
   console.log('PASS 1.16.5/1.21.4/1.21.11: exact native score delta, wrapping both ways, zero dedup, capacity and hidden silence.')

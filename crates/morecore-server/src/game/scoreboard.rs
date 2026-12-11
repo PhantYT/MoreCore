@@ -49,9 +49,10 @@ pub(super) enum Operation {
     Modulo,
     Min,
     Max,
+    Swap,
 }
 
-pub(super) const OPERATIONS: [(&str, Operation); 8] = [
+pub(super) const OPERATIONS: [(&str, Operation); 9] = [
     ("=", Operation::Assign),
     ("+=", Operation::Add),
     ("-=", Operation::Subtract),
@@ -60,12 +61,13 @@ pub(super) const OPERATIONS: [(&str, Operation); 8] = [
     ("%=", Operation::Modulo),
     ("<", Operation::Min),
     (">", Operation::Max),
+    ("><", Operation::Swap),
 ];
 
 impl Operation {
     fn apply(self, target: i32, source: i32) -> Result<i32, Error> {
         Ok(match self {
-            Self::Assign => source,
+            Self::Assign | Self::Swap => source,
             Self::Add => target.wrapping_add(source),
             Self::Subtract => target.wrapping_sub(source),
             Self::Multiply => target.wrapping_mul(source),
@@ -326,8 +328,8 @@ impl Scoreboard {
         self.update_score(objective, holder, |previous| previous.wrapping_add(delta))
     }
 
-    /// Read one exact source before mutating only the exact target. A missing target starts
-    /// at zero, but is created only after validation and arithmetic succeed.
+    /// Read one exact source before mutation; only swap may also update that source.
+    /// A missing target starts at zero and is created only after validation succeeds.
     pub(super) fn operate(
         &mut self,
         target_objective: &str,
@@ -336,6 +338,12 @@ impl Scoreboard {
         source_objective: &str,
         source_holder: &str,
     ) -> Result<Vec<Event>, Error> {
+        if matches!(operation, Operation::Swap) {
+            return self.swap(
+                (target_objective, target_holder),
+                (source_objective, source_holder),
+            );
+        }
         let target = match self.get_score(target_objective, target_holder) {
             Ok(value) => value,
             Err(Error::MissingScore) => 0,
@@ -344,6 +352,49 @@ impl Scoreboard {
         let source = self.get_score(source_objective, source_holder)?;
         let value = operation.apply(target, source)?;
         self.set_score(target_objective, target_holder, value)
+    }
+
+    fn swap(&mut self, target: (&str, &str), source: (&str, &str)) -> Result<Vec<Event>, Error> {
+        Self::checked_holder(target.1)?;
+        let target_scores = &self.objectives.get(target.0).ok_or(Error::NotFound)?.scores;
+        let old_target = target_scores.get(target.1).copied();
+        let old_source = self.get_score(source.0, source.1)?;
+        if old_target.is_none() && target_scores.len() >= MAX_HOLDERS {
+            return Err(Error::TooManyHolders);
+        }
+
+        // All validations are complete. Swapping the same existing score is a no-op;
+        // swapping a new target with an existing zero creates only the target.
+        let new_source = old_target.unwrap_or(0);
+        let target_changed = old_target != Some(old_source);
+        let source_changed = old_source != new_source;
+        if !target_changed && !source_changed {
+            return Ok(Vec::new());
+        }
+        for (objective, state) in &mut self.objectives {
+            // Both writes use already validated distinct keys when a change is needed.
+            if target_changed && objective == target.0 {
+                state.scores.insert(target.1.to_owned(), old_source);
+            }
+            if source_changed && objective == source.0 {
+                state.scores.insert(source.1.to_owned(), new_source);
+            }
+        }
+
+        let mut events = Vec::new();
+        for ((objective, holder), value, changed) in [
+            (target, old_source, target_changed),
+            (source, new_source, source_changed),
+        ] {
+            if changed && self.is_displayed(objective) {
+                events.push(Event::Set {
+                    objective: objective.to_owned(),
+                    holder: holder.to_owned(),
+                    value,
+                });
+            }
+        }
+        Ok(events)
     }
 
     fn update_score(
@@ -764,6 +815,67 @@ mod tests {
         assert_eq!(Add.apply(i32::MAX, 1), Ok(i32::MIN));
         assert_eq!(Subtract.apply(i32::MIN, 1), Ok(i32::MAX));
         assert_eq!(Max.apply(-3, 0), Ok(0));
+    }
+
+    #[test]
+    fn scoreboard_swap_validates_both_entries_before_writing() {
+        let mut board = Scoreboard::default();
+        for name in ["full", "visible", "hidden"] {
+            board.create(name, Text::literal(name)).unwrap();
+        }
+        for i in 0..MAX_HOLDERS {
+            board.set_score("full", &format!("h{i}"), i as i32).unwrap();
+        }
+        board.set_score("visible", "a", -10).unwrap();
+        board.set_score("visible", "b", 20).unwrap();
+        board.set_score("hidden", "rhs", 3).unwrap();
+        board.display(ScoreSlot::Sidebar, Some("visible")).unwrap();
+        board.display(ScoreSlot::BelowName, Some("visible")).unwrap();
+        let before = board.snapshot();
+        assert_eq!(
+            board.operate("full", "new", Operation::Swap, "visible", "a"),
+            Err(Error::TooManyHolders)
+        );
+        assert_eq!(
+            board.operate("visible", "a", Operation::Swap, "hidden", "missing"),
+            Err(Error::MissingScore)
+        );
+        assert_eq!(
+            board.operate("visible", "@a", Operation::Swap, "hidden", "rhs"),
+            Err(Error::InvalidHolder)
+        );
+        assert_eq!(board.snapshot(), before);
+        assert!(
+            board
+                .operate("visible", "a", Operation::Swap, "visible", "a")
+                .unwrap()
+                .is_empty()
+        );
+        let set = |holder: &str, value| Event::Set {
+            objective: "visible".into(),
+            holder: holder.into(),
+            value,
+        };
+        assert_eq!(
+            board
+                .operate("visible", "a", Operation::Swap, "visible", "b")
+                .unwrap(),
+            [set("a", 20), set("b", -10)]
+        );
+        assert_eq!(
+            board
+                .operate("visible", "new", Operation::Swap, "hidden", "rhs")
+                .unwrap(),
+            [set("new", 3)]
+        );
+        assert_eq!(board.get_score("hidden", "rhs"), Ok(0));
+        assert_eq!(
+            board
+                .operate("visible", "newZero", Operation::Swap, "hidden", "rhs")
+                .unwrap(),
+            [set("newZero", 0)]
+        );
+        assert_eq!(board.get_score("hidden", "rhs"), Ok(0));
     }
 
     #[test]
