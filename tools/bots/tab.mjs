@@ -172,6 +172,23 @@ try {
       await expectCommand(client, line, versionReply)
     }
     await expectCommand(guest, '/morecore version', /command.unknown.command/)
+    assert.match(JSON.stringify(admin.tree), /"plugins"/)
+    assert.match(JSON.stringify(admin.tree), /"pl"/)
+    assert.doesNotMatch(JSON.stringify(admin.tree), /"minecraft:(plugins|pl)"/)
+    assert.doesNotMatch(JSON.stringify(guest.tree), /"(plugins|pl)"/)
+    await complete(admin, '/plu', 1, 3, ['plugins'])
+    await complete(guest, '/plu', 1, 3, [])
+    await complete(admin, '/help plu', 6, 3, ['plugins'])
+    await complete(guest, '/help plu', 6, 3, [])
+    const pluginStatus = /Loaded plugins \(0\)\. The Java\/Paper plugin bridge is not implemented/
+    for (const name of ['plugins', 'pl']) {
+      await expectCommand(admin, '/' + name, pluginStatus)
+      await expectCommand(guest, '/' + name, /command.unknown.command/)
+      await expectCommand(admin, '/minecraft:' + name, /command.unknown.command/)
+    }
+    await expectCommand(admin, '/plugins extra', /Usage:.*plugins/)
+    await expectCommand(admin, '/help minecraft:plugins', /commands.help.failed/)
+
     await complete(admin, '/morecore re', 10, 2, ['regions'])
     await complete(guest, '/morecore re', 10, 2, [])
     await expectCommand(admin, '/morecore regions', /MoreCore regions: [1-9][0-9]*; tick workers: [1-9][0-9]*.*Overworld: [1-9][0-9]*, slowest region [0-9.]+ ms/)

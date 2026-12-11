@@ -53,6 +53,11 @@ const COMMANDS: &[Command] = &[
         usage: "/version",
     },
     Command {
+        names: &["plugins", "pl"],
+        level: 2,
+        usage: "/plugins",
+    },
+    Command {
         names: &["tps", "mspt"],
         level: 0,
         usage: "/tps",
@@ -256,7 +261,15 @@ const COMMANDS: &[Command] = &[
 
 /// Custom MoreCore commands are not advertised in the vanilla namespace.
 fn has_vanilla_namespace(label: &str) -> bool {
-    !matches!(label, "tps" | "mspt" | "morecore" | "version")
+    !matches!(label, "tps" | "mspt" | "morecore" | "version" | "plugins" | "pl")
+}
+
+/// Preserve established aliases, but do not add a Mojang namespace for Paper diagnostics.
+fn command_label(label: &str) -> &str {
+    match label.strip_prefix("minecraft:") {
+        Some(unqualified) if !matches!(unqualified, "plugins" | "pl") => unqualified,
+        _ => label,
+    }
 }
 
 /// Command tree for a player with operator `level`.
@@ -275,7 +288,7 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let root = t.literal(0, name, true);
                     t.literal(root, "uuids", true);
                 }
-                "tps" | "version" | "save-all" | "seed" | "stop" => {
+                "tps" | "version" | "plugins" | "save-all" | "seed" | "stop" => {
                     t.literal(0, name, true);
                 }
                 "me" | "say" => {
@@ -680,7 +693,14 @@ pub fn tree_for(level: u8) -> CommandTree {
     t
 }
 
-pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &["apple", "bread", "carrot", "cooked_beef"];
+pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &[
+    "apple",
+    "bread",
+    "carrot",
+    "cooked_beef",
+    "baked_potato",
+    "cooked_porkchop",
+];
 pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite", "diorite", "andesite"];
 pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &["oak_log", "coal", "charcoal", "string", "sand"];
 const TEST_HOES: &[&str] = &[
@@ -730,7 +750,7 @@ fn options<'a>(
             .collect();
     };
     let command = command.to_ascii_lowercase();
-    let command = command.strip_prefix("minecraft:").unwrap_or(&command);
+    let command = command_label(&command);
     let Some(cmd) = COMMANDS
         .iter()
         .find(|c| c.level <= level && c.names.contains(&command))
@@ -2759,10 +2779,10 @@ pub(super) fn run_measured(
     }
     let mut parts = line.splitn(2, ' ');
     let label = parts.next().unwrap_or_default().to_ascii_lowercase();
-    let label = label.strip_prefix("minecraft:").unwrap_or(&label).to_owned();
+    let label = command_label(&label);
     let rest = parts.next().unwrap_or("").trim();
     let args: Vec<&str> = rest.split_whitespace().collect();
-    let Some(cmd) = COMMANDS.iter().find(|c| c.names.contains(&label.as_str())) else {
+    let Some(cmd) = COMMANDS.iter().find(|c| c.names.contains(&label)) else {
         error(g, src, tr("command.unknown.command", Vec::new()));
         return;
     };
@@ -2780,7 +2800,7 @@ pub(super) fn run_measured(
                 .strip_prefix('/')
                 .unwrap_or(requested)
                 .to_ascii_lowercase();
-            let requested = requested.strip_prefix("minecraft:").unwrap_or(&requested);
+            let requested = command_label(&requested);
             let Some(details) = COMMANDS
                 .iter()
                 .find(|c| c.level <= level && c.names.contains(&requested))
@@ -2822,6 +2842,11 @@ pub(super) fn run_measured(
             reply(g, src, text);
         }
         "version" if args.is_empty() => reply(g, src, version_text()),
+        "plugins" if args.is_empty() => reply(
+            g,
+            src,
+            Text::literal("Loaded plugins (0). The Java/Paper plugin bridge is not implemented."),
+        ),
         "tps" => {
             let (avg, max) = g.stats.mspt();
             let (chunks, bytes) = g.chunk_stats();
@@ -3909,6 +3934,21 @@ mod tests {
             assert!(parse_stop_sound(bad).is_none());
         }
         assert!(parse_stop_sound(&["*", &"a".repeat(257)]).is_none());
+    }
+
+    #[test]
+    fn plugin_status_names_require_operator_and_are_not_vanilla() {
+        for name in ["plugins", "pl"] {
+            assert_eq!(command_label(name), name);
+            assert!(!has_vanilla_namespace(name));
+            let qualified = format!("minecraft:{name}");
+            assert_eq!(command_label(&qualified), qualified);
+            for level in 0..=4 {
+                let roots = options(level, &[], Vec::new, |_| Vec::new());
+                assert_eq!(roots.iter().any(|root| root == name), level >= 2);
+            }
+        }
+        assert_eq!(command_label("minecraft:version"), "version");
     }
 
     #[test]

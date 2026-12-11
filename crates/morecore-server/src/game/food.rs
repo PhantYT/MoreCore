@@ -26,6 +26,8 @@ pub(super) fn food(stack: ItemStack) -> Option<Food> {
         "bread" => (5, 6.0),
         "carrot" => (3, 3.600_000_1),
         "cooked_beef" => (8, 12.8),
+        "baked_potato" => (5, 6.0),
+        "cooked_porkchop" => (8, 12.8),
         _ => return None,
     };
     Some(Food {
@@ -125,6 +127,8 @@ mod tests {
             ("bread", 5, 6.0),
             ("carrot", 3, 3.600_000_1),
             ("cooked_beef", 8, 12.8),
+            ("baked_potato", 5, 6.0),
+            ("cooked_porkchop", 8, 12.8),
         ] {
             assert_eq!(
                 food(stack(name, 64)),
@@ -137,6 +141,8 @@ mod tests {
         for item in [
             stack("golden_apple", 1),
             stack("beef", 1),
+            stack("poisonous_potato", 1),
+            stack("porkchop", 1),
             stack("apple", 65),
             stack("apple", 0),
             stack("apple", 1).with_damage(1),

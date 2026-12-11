@@ -8,6 +8,7 @@ enum Plant {
     Crop,
     Wart,
     Flower,
+    Sapling,
 }
 
 fn family(plant: BlockState) -> Option<Plant> {
@@ -18,6 +19,8 @@ fn family(plant: BlockState) -> Option<Plant> {
         "wheat" | "carrots" | "potatoes" | "beetroots" => Some(Plant::Crop),
         "nether_wart" => Some(Plant::Wart),
         "dandelion" | "poppy" => Some(Plant::Flower),
+        "oak_sapling" | "spruce_sapling" | "birch_sapling" | "jungle_sapling" | "acacia_sapling"
+        | "dark_oak_sapling" => Some(Plant::Sapling),
         _ => None,
     }
 }
@@ -41,6 +44,7 @@ pub(in crate::game) fn supports(plant: BlockState, below: BlockState) -> Option<
     Some(match kind {
         Plant::Crop => soil == "farmland",
         Plant::Wart => soil == "soul_sand",
+        Plant::Sapling => soil == "farmland" || morecore_data::block_has_tag(below.block_id(), "dirt"),
         Plant::Flower => matches!(
             soil,
             "dirt"
@@ -111,6 +115,36 @@ mod tests {
             }
             assert_eq!(supports(flower, BlockState(u16::MAX)), Some(false));
             assert_eq!(supports(flower, BlockState::AIR), Some(false));
+        }
+    }
+
+    #[test]
+    fn ordinary_saplings_at_both_stages_use_dirt_tag_and_farmland() {
+        for name in [
+            "oak_sapling",
+            "spruce_sapling",
+            "birch_sapling",
+            "jungle_sapling",
+            "acacia_sapling",
+            "dark_oak_sapling",
+        ] {
+            for stage in ["0", "1"] {
+                let sapling = block(name).with("stage", stage).unwrap();
+                for soil in [
+                    "dirt",
+                    "coarse_dirt",
+                    "grass_block",
+                    "podzol",
+                    "moss_block",
+                    "farmland",
+                ] {
+                    assert_eq!(supports(sapling, block(soil)), Some(true), "{name} on {soil}");
+                }
+                for soil in ["stone", "dirt_path", "netherrack", "sand"] {
+                    assert_eq!(supports(sapling, block(soil)), Some(false), "{name} on {soil}");
+                }
+                assert_eq!(supports(sapling, BlockState(u16::MAX)), Some(false));
+            }
         }
     }
 

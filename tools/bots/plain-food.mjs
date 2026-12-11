@@ -17,6 +17,14 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-food-'))
 const binary = process.env.MC_PLAIN_FOOD_BINARY
   ? resolve(process.env.MC_PLAIN_FOOD_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const variants = new Map([
+  ['apple', [4, 2.4]],
+  ['baked_potato', [5, 6]],
+  ['cooked_porkchop', [8, 12.8]]
+])
+const foodKind = process.env.MC_PLAIN_FOOD_ITEM ?? 'apple'
+assert.ok(variants.has(foodKind), 'unknown food fixture item')
+const [nutrition, saturation] = variants.get(foodKind)
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainFood${index}`, level: 3 }))
@@ -177,7 +185,7 @@ async function check (server, state, index, enabled) {
   await sendFence()
 
   if (!enabled) {
-    state.bot.chat('/morecore test-item apple 2')
+    state.bot.chat('/morecore test-item ' + foodKind + ' 2')
     await sendFence()
     assert.equal(state.drops.length, 0, 'food fixture must not spawn before opt-in')
     await command('damage 5', [15, 20, 5])
@@ -189,13 +197,13 @@ async function check (server, state, index, enabled) {
     return
   }
 
-  state.bot.chat('/morecore test-item apple 2')
-  await wait(() => state.drops.length === 1, 'source apples not spawned')
+  state.bot.chat('/morecore test-item ' + foodKind + ' 2')
+  await wait(() => state.drops.length === 1, 'source food not spawned')
   positionPacket(state, [x + 2, 4, z], true)
-  const apple = state.bot.registry.itemsByName.apple.id
-  const heldCount = () => state.slots[36]?.itemId === apple ? state.slots[36].itemCount : 0
+  const foodId = state.bot.registry.itemsByName[foodKind].id
+  const heldCount = () => state.slots[36]?.itemId === foodId ? state.slots[36].itemCount : 0
   await wait(() => heldCount() === 2 && state.removals.includes(state.drops[0].entityId),
-    'cannot pick up two server-known apples')
+    'cannot pick up two server-known food items')
   const use = (hand = 0) => state.bot._client.write('use_item', {
     hand, sequence: ++state.sequence, rotation: { x: 0, y: 0 }
   })
@@ -213,7 +221,7 @@ async function check (server, state, index, enabled) {
     }
     await sleep(1800)
     await sendFence()
-    assert.equal(heldCount(), 2, label + ': apple count changed')
+    assert.equal(heldCount(), 2, label + ': food count changed')
     assert.deepEqual(state.health.slice(before), [], label + ': unexpected health update')
     assert.equal(state.completions, 0, label + ': unexpected completion event')
     release()
@@ -221,7 +229,12 @@ async function check (server, state, index, enabled) {
 
   await silent('cannot eat when hunger is full')
   await command('exhaust 20', [20, 20, 0])
-  await command('exhaust 16', [20, 16, 0])
+  let lost = 0
+  while (lost < nutrition) {
+    const next = Math.min(5, nutrition - lost)
+    lost += next
+    await command('exhaust ' + (next * 4), [20, 20 - lost, 0])
+  }
   await silent('releasing use early cancels consumption', release)
   await silent('switching hotbar slots cancels consumption', async () => {
     select(1)
@@ -235,7 +248,7 @@ async function check (server, state, index, enabled) {
   await sleep(900)
   assert.equal(heldCount(), 2, 'food disappeared before the use interval elapsed')
   assert.deepEqual(state.health.slice(before), [], 'food restored hunger too soon')
-  await expect(before, [20, 20, 2.4], 'one apple restores 4 food and 2.4 saturation')
+  await expect(before, [20, 20, saturation], 'one food restores expected hunger and saturation')
   assert.ok(performance.now() - started >= 1450, 'use finished earlier than 32 ticks allows')
   await wait(() => heldCount() === 1, 'server did not consume exactly one apple')
   await sleep(1750)
@@ -246,14 +259,14 @@ async function check (server, state, index, enabled) {
   assert.equal(state.drops.length, 1, 'finished food use must not release a ghost drop')
   release()
 
-  await command('damage 5', [15, 20, 2.4])
+  await command('damage 5', [15, 20, saturation])
   const afterDamage = state.health.length
   const wounded = performance.now()
   await sleep(2700)
   assert.deepEqual(state.health.slice(afterDamage), [], 'no fast saturation regeneration before the 80-tick period')
-  await expect(afterDamage, [16, 20, 1.4], 'slow regeneration restores one point and charges exhaustion')
+  await expect(afterDamage, [16, 20, saturation - 1], 'slow regeneration restores one point and charges exhaustion')
   assert.ok(performance.now() - wounded >= 3650, 'regeneration finished before its 80-tick period')
-  console.log(`PASS ${state.version}: timed apple consumption, full-hunger refusal, release/hotbar cancellation, no duplicate and slow regeneration.`)
+  console.log(`PASS ${state.version}: timed ${foodKind} consumption, full-hunger refusal, release/hotbar cancellation, no duplicate and slow regeneration.`)
 }
 
 try {
