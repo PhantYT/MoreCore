@@ -172,6 +172,10 @@ try {
       await expectCommand(client, line, versionReply)
     }
     await expectCommand(guest, '/morecore version', /command.unknown.command/)
+    await complete(admin, '/morecore re', 10, 2, ['regions'])
+    await complete(guest, '/morecore re', 10, 2, [])
+    await expectCommand(admin, '/morecore regions', /MoreCore regions: [1-9][0-9]*; tick workers: [1-9][0-9]*.*Overworld: [1-9][0-9]*, slowest region [0-9.]+ ms/)
+    await expectCommand(guest, '/morecore regions', /command.unknown.command/)
     await complete(guest, '/list uu', 6, 2, ['uuids'])
     const guestUuid = op(guest.username).uuid
     const listReply = await expectCommand(guest, '/list', /commands.list.players/)

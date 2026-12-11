@@ -356,6 +356,30 @@ impl Scoreboard {
             .collect())
     }
 
+    /// Reset the literal holder in all objectives as one bounded, validated command.
+    /// Preserve per-objective reset packets to avoid deleting unrelated client state.
+    pub(super) fn reset_holder(&mut self, holder: &str) -> Result<Vec<Event>, Error> {
+        Self::checked_holder(holder)?;
+        let mut removed = false;
+        let mut events = Vec::new();
+        for (name, objective) in &mut self.objectives {
+            if objective.scores.remove(holder).is_some() {
+                removed = true;
+                if self.slots.iter().flatten().any(|tracked| tracked == name) {
+                    events.push(Event::Reset {
+                        objective: name.clone(),
+                        holder: holder.to_owned(),
+                    });
+                }
+            }
+        }
+        if removed {
+            Ok(events)
+        } else {
+            Err(Error::MissingScore)
+        }
+    }
+
     fn append_scores(&self, objective: &str, events: &mut Vec<Event>) {
         if let Some(state) = self.objectives.get(objective) {
             events.extend(state.scores.iter().map(|(holder, value)| Event::Set {
@@ -580,6 +604,45 @@ mod tests {
         assert!(board.snapshot().is_empty());
         board.reset_score("a", "Amy").unwrap();
         assert_eq!(board.holders().into_iter().collect::<Vec<_>>(), ["Same"]);
+    }
+
+    #[test]
+    fn resetting_one_holder_across_objectives_emits_exact_visible_events() {
+        let mut board = Scoreboard::default();
+        for name in ["z", "a", "hidden"] {
+            board.create(name, Text::literal(name)).unwrap();
+            board.set_score(name, "Drop", 0).unwrap();
+            board.set_score(name, "Keep", -7).unwrap();
+        }
+        board.display(ScoreSlot::Sidebar, Some("z")).unwrap();
+        board.display(ScoreSlot::BelowName, Some("z")).unwrap();
+        board.display(ScoreSlot::List, Some("a")).unwrap();
+        let before = board.snapshot();
+        assert_eq!(board.reset_holder("@a"), Err(Error::InvalidHolder));
+        assert_eq!(board.reset_holder("miss"), Err(Error::MissingScore));
+        assert_eq!(before, board.snapshot());
+        assert_eq!(
+            board.reset_holder("Drop").unwrap(),
+            [
+                Event::Reset {
+                    objective: "a".into(),
+                    holder: "Drop".into()
+                },
+                Event::Reset {
+                    objective: "z".into(),
+                    holder: "Drop".into()
+                },
+            ]
+        );
+        assert!(board.holder_scores("Drop").unwrap().is_empty());
+        assert_eq!(
+            board.holder_scores("Keep").unwrap(),
+            [("a", -7), ("hidden", -7), ("z", -7)]
+        );
+        assert_eq!(board.reset_holder("Drop"), Err(Error::MissingScore));
+        board.set_score("hidden", "HiddenOnly", 3).unwrap();
+        assert!(board.reset_holder("HiddenOnly").unwrap().is_empty());
+        assert!(board.holder_scores("HiddenOnly").unwrap().is_empty());
     }
 
     #[test]

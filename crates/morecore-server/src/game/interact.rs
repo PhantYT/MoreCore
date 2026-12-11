@@ -3533,6 +3533,93 @@ mod tests {
     }
 
     #[test]
+    fn replacing_rear_observer_cancels_stale_chain_without_leaking_pins() {
+        use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
+        use crate::game::{
+            regions::{Regionizer, SectionPos},
+            world::WorldInfo,
+        };
+        use morecore_protocol::frame::FrameEncoder;
+        use morecore_world::FlatSettings;
+        use std::path::Path;
+
+        let mut core = CoreFile::default();
+        core.world.persistent = false;
+        core.world.experimental_observer_pulses = true;
+        let mut properties = Properties::default();
+        properties.fill_defaults();
+        let config = ServerConfig::from_parts(Path::new("."), &properties, &core).unwrap();
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        let tick = |tick| Shared {
+            config: &config,
+            world: &world,
+            tick,
+            encoder: FrameEncoder::new(None, 4),
+            has_ops: false,
+            ground_drop_id: None,
+        };
+        let rear = BlockPos::new(15, 4, 8);
+        let source = rear.relative(Direction::East);
+        let front = source.relative(Direction::East);
+        let off = BlockState::parse("observer[facing=east,powered=false]").unwrap();
+        let on = off.with("powered", "true").unwrap();
+        let stone = BlockState::parse("stone").unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let id = regions.create();
+        let section = SectionPos::of(source.chunk());
+        assert_eq!(section, SectionPos::of(rear.chunk()));
+        assert_ne!(source.chunk(), rear.chunk());
+        regions.get_mut(id).unwrap().sections.add_ref(section);
+        regions.resolve(0);
+        let region = regions.get_mut(id).unwrap();
+        let free_budget = || {
+            (0..64)
+                .filter_map(|_| world.observer_budget.acquire())
+                .collect::<Vec<_>>()
+                .len()
+        };
+        let free_pins = |region: &mut Region, pos: BlockPos| {
+            let pins: Vec<_> = (0..64)
+                .filter_map(|_| region.chunks.pin_simulation(pos.chunk()))
+                .collect();
+            let free = pins.len();
+            for pin in pins {
+                assert!(region.chunks.release_simulation(pin).is_ok());
+            }
+            free
+        };
+
+        assert_eq!(region.set_block(source, off, &tick(0)), Some(BlockState::AIR));
+        assert_eq!(region.set_block(rear, off, &tick(0)), Some(BlockState::AIR));
+        assert!(region.change_blocks_raw(&tick(0), &[(front, stone)], None));
+        region.tick_observer_pulses(&tick(2));
+        assert_eq!(region.chunks.block(source), Some(on));
+        assert_eq!(region.chunks.block(rear), Some(off));
+        assert_eq!(free_budget(), 62);
+        assert_eq!((free_pins(region, source), free_pins(region, rear)), (63, 63));
+
+        assert!(region.change_blocks_raw(&tick(3), &[(rear, BlockState::AIR), (rear, off)], None));
+        assert_eq!(free_budget(), 63);
+        assert_eq!((free_pins(region, source), free_pins(region, rear)), (63, 64));
+        for n in [4, 8] {
+            region.tick_observer_pulses(&tick(n));
+            assert_eq!(region.chunks.block(source), Some(off));
+            assert_eq!(region.chunks.block(rear), Some(off));
+        }
+        assert_eq!(free_budget(), 64);
+        assert_eq!((free_pins(region, source), free_pins(region, rear)), (64, 64));
+
+        assert!(region.change_blocks_raw(&tick(9), &[(front, BlockState::AIR)], None));
+        for (n, src, dst) in [(11, on, off), (13, off, on), (15, off, off)] {
+            region.tick_observer_pulses(&tick(n));
+            assert_eq!(region.chunks.block(source), Some(src));
+            assert_eq!(region.chunks.block(rear), Some(dst));
+        }
+        assert_eq!(free_budget(), 64);
+        assert_eq!((free_pins(region, source), free_pins(region, rear)), (64, 64));
+    }
+
+    #[test]
     fn short_repeater_pulse_keeps_the_rise_and_gets_a_delayed_fall_in_the_region_tick() {
         use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
         use crate::game::{

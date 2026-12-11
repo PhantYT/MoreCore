@@ -115,7 +115,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["scoreboard"],
         level: 2,
-        usage: "/scoreboard <objectives ... | players list [holder] | players set|get|reset|add|remove holder objective [score]>",
+        usage: "/scoreboard <objectives ... | players list [holder] | players reset holder [objective] | players set|get|add|remove holder objective [score]>",
     },
     Command {
         names: &["bossbar"],
@@ -230,7 +230,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["morecore"],
         level: 3,
-        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version",
+        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version | /morecore regions",
     },
     Command {
         names: &["op"],
@@ -453,7 +453,7 @@ pub fn tree_for(level: u8) -> CommandTree {
                     t.argument(list, "holder", word, true);
                     for action in ["set", "get", "reset", "add", "remove"] {
                         let action_node = t.literal(players, action, false);
-                        let holder = t.argument(action_node, "holder", word, false);
+                        let holder = t.argument(action_node, "holder", word, action == "reset");
                         let takes_score = matches!(action, "set" | "add" | "remove");
                         let objective = t.argument(holder, "objective", word, !takes_score);
                         if takes_score {
@@ -612,6 +612,7 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let root = t.literal(0, name, false);
                     t.literal(root, "storage", true);
                     t.literal(root, "version", true);
+                    t.literal(root, "regions", true);
                     let vital = t.literal(root, "test-vitals", false);
                     for name in ["damage", "heal", "exhaust"] {
                         let action = t.literal(vital, name, false);
@@ -757,6 +758,7 @@ fn options<'a>(
             "dimension",
             "storage",
             "version",
+            "regions",
             "test-item",
             "test-pickaxe",
             "test-hoe",
@@ -1214,6 +1216,7 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             let delta = if *action == "add" { amount } else { -amount };
             g.scoreboard.add_to_score(objective, holder, delta)
         }
+        ["players", "reset", holder] => g.scoreboard.reset_holder(holder),
         ["players", "reset", holder, objective] => g.scoreboard.reset_score(objective, holder),
         ["players", "get", holder, objective] => {
             match g.scoreboard.get_score(objective, holder) {
@@ -1301,7 +1304,7 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
         _ => {
             fail(
                 g,
-                "Usage: /scoreboard <objectives ... | players list [holder] | players set|get|reset|add|remove holder objective [score]>.",
+                "Usage: /scoreboard <objectives ... | players list [holder] | players reset holder [objective] | players set|get|add|remove holder objective [score]>.",
             );
             return;
         }
@@ -3450,6 +3453,19 @@ pub(super) fn run_measured(
             }
         }
         "morecore" if args == ["version"] => reply(g, src, version_text()),
+        "morecore" if args == ["regions"] => {
+            let (total, workers, _) = g.region_stats();
+            let mut answer = format!("MoreCore regions: {total}; tick workers: {workers}");
+            for (dimension, count, peak_ms) in g.region_summary() {
+                let name = match dimension {
+                    Dimension::Overworld => "Overworld",
+                    Dimension::Nether => "Nether",
+                    Dimension::End => "End",
+                };
+                answer.push_str(&format!(" | {name}: {count}, slowest region {peak_ms:.2} ms"));
+            }
+            reply(g, src, Text::literal(answer));
+        }
         "morecore" if args == ["storage"] => {
             // Game owns all regions here. Count holders, not terrain payloads or disk files.
             let lines: Vec<_> = g
@@ -4124,6 +4140,7 @@ mod tests {
                         "dimension",
                         "storage",
                         "version",
+                        "regions",
                         "test-item",
                         "test-pickaxe",
                         "test-hoe"

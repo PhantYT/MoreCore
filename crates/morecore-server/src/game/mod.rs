@@ -1331,6 +1331,23 @@ impl Game {
         )
     }
 
+    /// Summary of resident dimensions; does not load or inspect individual chunks.
+    fn region_summary(&self) -> impl Iterator<Item = (Dimension, usize, f64)> + '_ {
+        self.worlds.iter().flatten().map(|world| {
+            let longest = world
+                .regions
+                .iter()
+                .map(|(_, region)| region.last_tick)
+                .max()
+                .unwrap_or_default();
+            (
+                world.info.dimension,
+                world.regions.len(),
+                longest.as_secs_f64() * 1000.0,
+            )
+        })
+    }
+
     /// Rebuild mappings only for regions changed by this boundary. Region IDs are world-local.
     fn resolve_regions(&mut self) {
         let start = self.timing_ownership.as_ref().map(|_| Instant::now());

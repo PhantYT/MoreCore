@@ -229,6 +229,39 @@ try {
     'Read-only scoreboard list leaked to a player who did not request it')
   await expectCounts(allCounts)
   console.log('PASS 1.16.5/1.21.4/1.21.11: private read-only scoreboard lists, literal holders, stable ordering, precise cap and no scoreboard events.')
+
+  await expect(first, '/scoreboard players reset Amy', 'command.unknown.command')
+  await expect(admin, '/scoreboard players reset @a', 'not a selector')
+  await expect(admin, '/scoreboard players reset *', 'not a selector')
+  await expect(admin, '/scoreboard players reset missing', 'No such scoreboard score.')
+  await expectCounts(allCounts)
+  await expect(admin, '/scoreboard players set Amy styled 27', 'Scoreboard updated')
+  await expect(admin, '/scoreboard players set Amy hiddenReset 1', 'No such scoreboard objective.')
+  await expect(admin, '/scoreboard objectives add hiddenReset dummy', 'not displayed')
+  await expect(admin, '/scoreboard players set Amy hiddenReset 1', 'Scoreboard updated')
+  await expect(admin, '/scoreboard objectives setdisplay below_name scores', 'Scoreboard updated')
+  const resetBase = allCounts.map(([c, n]) => [c, n + 2])
+  await expectCounts(resetBase)
+  await expect(ops[2], '/minecraft:scoreboard players reset Amy', 'Scoreboard updated')
+  const resetDone = resetBase.map(([c,n]) => [c,n + 2])
+  await expectCounts(resetDone)
+  for (const [c, n] of resetBase) {
+    const actual = c.scoreEvents.slice(n).map(p => c.version === '1.16.5'
+      ? [p.kind, p.action, p.itemName, p.scoreName]
+      : [p.kind, p.entity_name, p.objective_name])
+    const expected = ['scores', 'styled'].map(objective => c.version === '1.16.5'
+      ? ['scoreboard_score', 1, 'Amy', objective]
+      : ['reset_score', 'Amy', objective])
+    assert.deepEqual(actual, expected)
+  }
+  for (const op of ops) {
+    await expect(op, '/scoreboard players list Amy', 'No scoreboard scores for Amy.')
+    await expect(op, '/scoreboard players get NewScore scores', 'Scoreboard score: -7')
+    await expect(op, '/scoreboard players reset Amy', 'No such scoreboard score.')
+  }
+  await expectCounts(resetDone)
+  console.log('PASS 1.16.5/1.21.4/1.21.11: OP-only exact holder reset across all objectives, duplicate-display dedup, hidden silence and unrelated score preserved.')
+
   console.log('PASS 1.16.5/1.21.4/1.21.11: exact native score delta, wrapping both ways, zero dedup, capacity and hidden silence.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: coherent native objective title/render, hidden update silence, dedup and current join state.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: signed scoreboard values, exact objective reset, sorted active rejoin, and hidden capacity guard.')
