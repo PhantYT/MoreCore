@@ -21,10 +21,11 @@ pub fn resolve(
         return None;
     }
     // Verified against the separate vanilla 1.21.11 block loot tables.
-    // Same outcome on an ordinary pickaxe of any stock tier. Stone's Silk Touch
+    // Same outcome on an ordinary pickaxe of any stock tier. The Silk Touch
     // branch is out of scope; ores and other blocks are deliberately not inferred.
     let drop = match state.block().name {
         "stone" => "cobblestone",
+        "deepslate" => "cobbled_deepslate",
         name @ ("cobblestone"
         | "granite"
         | "diorite"
@@ -40,7 +41,8 @@ pub fn resolve(
         | "polished_basalt"
         | "blackstone"
         | "end_stone"
-        | "end_stone_bricks") => name,
+        | "end_stone_bricks"
+        | "cobbled_deepslate") => name,
         _ => return None,
     };
     Some(ItemStack::new(item_by_name(drop)?, 1))
@@ -88,6 +90,8 @@ mod tests {
                 ("blackstone", "blackstone"),
                 ("end_stone", "end_stone"),
                 ("end_stone_bricks", "end_stone_bricks"),
+                ("deepslate", "cobbled_deepslate"),
+                ("cobbled_deepslate", "cobbled_deepslate"),
             ] {
                 assert_eq!(
                     resolve(state(block), Some(held), true),
@@ -124,7 +128,7 @@ mod tests {
             "air",
             "bedrock",
             "dirt",
-            "deepslate",
+            "deepslate_bricks",
             "smooth_stone",
             "coal_ore",
             "diamond_ore",

@@ -12,18 +12,21 @@ pub(super) enum Error {
     Full,
 }
 
+pub(super) fn valid_tag_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= LIMIT
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'+' | b'-'))
+}
+
 impl PlayerTags {
     pub(super) fn values(&self) -> &[String] {
         &self.0
     }
 
     fn find(&self, name: &str) -> Result<Result<usize, usize>, Error> {
-        if name.is_empty()
-            || name.len() > LIMIT
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'+' | b'-'))
-        {
+        if !valid_tag_name(name) {
             return Err(Error::Invalid);
         }
         Ok(self.0.binary_search_by(|tag| tag.as_str().cmp(name)))

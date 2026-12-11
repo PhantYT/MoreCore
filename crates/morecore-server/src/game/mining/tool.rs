@@ -97,6 +97,8 @@ pub fn is_supported_pickaxe_target(state: BlockState) -> bool {
                 | "blackstone"
                 | "end_stone"
                 | "end_stone_bricks"
+                | "deepslate"
+                | "cobbled_deepslate"
         )
         && block_has_tag(state.block_id(), "mineable/pickaxe")
 }
@@ -213,6 +215,32 @@ mod tests {
     }
 
     #[test]
+    fn deepslate_and_cobbled_deepslate_have_distinct_break_budgets() {
+        for (name, base, cobbled) in [
+            ("wooden_pickaxe", 45, 53),
+            ("stone_pickaxe", 23, 27),
+            ("copper_pickaxe", 18, 21),
+            ("iron_pickaxe", 15, 18),
+            ("golden_pickaxe", 8, 9),
+            ("diamond_pickaxe", 12, 14),
+            ("netherite_pickaxe", 10, 12),
+        ] {
+            let held = item(name);
+            for axis in ["x", "y", "z"] {
+                let state = rock("deepslate").with("axis", axis).unwrap();
+                assert_eq!(pickaxe_break_ticks(state, held), Some(base), "{name}, {axis}");
+            }
+            assert_eq!(
+                pickaxe_break_ticks(rock("cobbled_deepslate"), held),
+                Some(cobbled),
+                "{name}"
+            );
+        }
+        assert!(!is_supported_pickaxe_target(rock("deepslate_bricks")));
+        assert!(!is_supported_pickaxe_target(rock("deepslate_coal_ore")));
+    }
+
+    #[test]
     fn official_pickaxe_durability_bounds_wear_without_changing_timing() {
         for (name, cap) in [
             ("wooden_pickaxe", 59),
@@ -267,7 +295,7 @@ mod tests {
             rock("polished_diorite_stairs"),
             rock("infested_stone_bricks"),
             rock("obsidian"),
-            rock("cobbled_deepslate"),
+            rock("cobbled_deepslate_slab"),
             rock("bedrock"),
             rock("air"),
             BlockState(u16::MAX),

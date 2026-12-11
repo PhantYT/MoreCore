@@ -987,7 +987,9 @@ impl Region {
                 if let Some(attachment) = self.chunks.loaded_terrain_block(pos) {
                     if (block::dry_lantern_uses_support(attachment, before, face)
                         || block::standing_torch_uses_support(attachment, before, face)
-                        || block::simple_pressure_plate_uses_support(attachment, before, face))
+                        || block::simple_pressure_plate_uses_support(attachment, before, face)
+                        || (block::inactive_switch_uses_face(attachment, face)
+                            && block::known_full_attachment_face(before, face)))
                         && !changes.iter().any(|&(changed, _)| changed == pos)
                         && self.may_build_at(ctx, player, pos)
                     {
@@ -1001,7 +1003,7 @@ impl Region {
                 Direction::East,
                 Direction::West,
             ] {
-                if !block::wall_torch_support_face(before, face) {
+                if !block::known_full_attachment_face(before, face) {
                     continue;
                 }
                 let [dx, _, dz] = face.normal();
@@ -1010,10 +1012,10 @@ impl Region {
                 };
                 let pos = BlockPos::new(x, support.y, z);
                 if self.may_use(pos.chunk())
-                    && self
-                        .chunks
-                        .loaded_terrain_block(pos)
-                        .is_some_and(|torch| block::wall_torch_uses_face(torch, face))
+                    && self.chunks.loaded_terrain_block(pos).is_some_and(|attachment| {
+                        block::wall_torch_uses_face(attachment, face)
+                            || block::inactive_switch_uses_face(attachment, face)
+                    })
                     && !changes.iter().any(|&(changed, _)| changed == pos)
                     && self.may_build_at(ctx, player, pos)
                 {

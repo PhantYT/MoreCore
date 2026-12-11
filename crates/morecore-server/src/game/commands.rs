@@ -385,7 +385,15 @@ pub fn tree_for(level: u8) -> CommandTree {
                         let loaded = t.literal(branch, "loaded", false);
                         t.argument(loaded, "pos", Parser::BlockPos, true);
                         let entity = t.literal(branch, "entity", false);
-                        t.server_argument(entity, "target", word, true);
+                        t.server_argument(
+                            entity,
+                            "target",
+                            Parser::Entity {
+                                single: false,
+                                players_only: true,
+                            },
+                            true,
+                        );
                         let items = t.literal(branch, "items", false);
                         let entity = t.literal(items, "entity", false);
                         let target = t.server_argument(entity, "target", word, false);
@@ -957,7 +965,14 @@ fn options<'a>(
                 .map(|(name, _)| (*name).to_owned())
                 .collect();
         }
-        ("execute", ["if" | "unless", "entity"] | ["if" | "unless", "items", "entity"]) => {
+        ("execute", ["if" | "unless", "entity"]) => {
+            return player_names()
+                .into_iter()
+                .chain(["@s", "@a", "@s[tag=", "@a[tag="])
+                .map(str::to_owned)
+                .collect();
+        }
+        ("execute", ["if" | "unless", "items", "entity"]) => {
             return player_names()
                 .into_iter()
                 .chain(["@s"])
@@ -2654,44 +2669,93 @@ fn execute_score(g: &mut Game, src: Source, args: &[&str]) {
     }
 }
 
-/// Exact online names (and the current player) only: missing players are false, unsupported
-/// selectors are errors so an invalid selector can never cause a successful `unless`.
+#[derive(Debug, PartialEq, Eq)]
+enum EntityProbe<'a> {
+    Exact(&'a str),
+    Selector { all: bool, tag: Option<(&'a str, bool)> },
+}
+
+fn parse_entity_probe(raw: &str) -> Option<EntityProbe<'_>> {
+    if !raw.starts_with('@') && !raw.contains(['[', ']']) && is_valid_name(raw) {
+        return Some(EntityProbe::Exact(raw));
+    }
+    let (selector, tag) = if let Some((selector, options)) = raw.split_once('[') {
+        let condition = options.strip_suffix(']')?.strip_prefix("tag=")?;
+        let (tag, present) = condition
+            .strip_prefix('!')
+            .map_or((condition, true), |tag| (tag, false));
+        if !super::player_tags::valid_tag_name(tag) {
+            return None;
+        }
+        (selector, Some((tag, present)))
+    } else {
+        (raw, None)
+    };
+    let all = match selector {
+        "@a" => true,
+        "@s" => false,
+        _ => return None,
+    };
+    Some(EntityProbe::Selector { all, tag })
+}
+
+/// Probe exact names, @s or @a and their optional single session tag. Unsupported selectors are
+/// errors, not an empty match, so malformed expressions cannot satisfy `unless`.
 fn execute_online_player(g: &mut Game, src: Source, args: &[&str]) {
     let [condition @ ("if" | "unless"), "entity", target] = *args else {
         error(
             g,
             src,
-            Text::literal("Expected if/unless entity <online player|@s>."),
+            Text::literal("Expected if/unless entity <online player|@s|@a> with optional selector tag."),
         );
         return;
     };
-    if target != "@s" && (target.starts_with('@') || !is_valid_name(target)) {
-        error(g, src, Text::literal("Expected an exact player name or @s."));
+    let Some(probe) = parse_entity_probe(target) else {
+        error(
+            g,
+            src,
+            Text::literal("Expected an exact player name, @s or @a with optional [tag=name]."),
+        );
         return;
-    }
-    let matched = exact_player_target(g, src, target).is_some_and(|id| !g.player(id).removed);
-    if matched && condition == "if" {
-        reply(
+    };
+    let test = |p: &super::player::Player, tag: Option<(&str, bool)>| {
+        !p.removed
+            && tag.is_none_or(|(name, present)| {
+                p.tags
+                    .values()
+                    .binary_search_by(|tag| tag.as_str().cmp(name))
+                    .is_ok()
+                    == present
+            })
+    };
+    let count = match probe {
+        EntityProbe::Exact(name) => {
+            usize::from(g.find_player(name).is_some_and(|id| test(g.player(id), None)))
+        }
+        EntityProbe::Selector { all: true, tag } => g.players().filter(|p| test(p, tag)).count(),
+        EntityProbe::Selector { all: false, tag } => {
+            usize::from(matches!(src, Source::Player(id) if test(g.player(id), tag)))
+        }
+    };
+    match (condition, count) {
+        ("if", 0) => error(g, src, tr("commands.execute.conditional.fail", Vec::new())),
+        ("unless", 0) => reply(g, src, tr("commands.execute.conditional.pass", Vec::new())),
+        ("if", n) => reply(
             g,
             src,
             tr(
                 "commands.execute.conditional.pass_count",
-                vec![Text::literal("1")],
+                vec![Text::literal(n.to_string())],
             ),
-        );
-    } else if matched {
-        error(
+        ),
+        (_, n) => error(
             g,
             src,
             tr(
                 "commands.execute.conditional.fail_count",
-                vec![Text::literal("1")],
+                vec![Text::literal(n.to_string())],
             ),
-        );
-    } else if condition == "if" {
-        error(g, src, tr("commands.execute.conditional.fail", Vec::new()));
-    } else {
-        reply(g, src, tr("commands.execute.conditional.pass", Vec::new()));
+        ),
     }
 }
 
@@ -4930,6 +4994,44 @@ mod tests {
         assert_eq!(item_condition_count(Some(ItemStack::new(stone, 7)), stone), 7);
         assert_eq!(item_condition_count(Some(ItemStack::new(stone, 7)), stick), 0);
         assert_eq!(item_condition_count(Some(ItemStack::new(stone, 0)), stone), 0);
+    }
+
+    #[test]
+    fn narrow_entity_probes_accept_only_exact_players_and_single_session_tag() {
+        assert_eq!(parse_entity_probe("Guest01"), Some(EntityProbe::Exact("Guest01")));
+        assert_eq!(
+            parse_entity_probe("@a"),
+            Some(EntityProbe::Selector { all: true, tag: None })
+        );
+        assert_eq!(
+            parse_entity_probe("@s[tag=z.2]"),
+            Some(EntityProbe::Selector {
+                all: false,
+                tag: Some(("z.2", true))
+            })
+        );
+        assert_eq!(
+            parse_entity_probe("@a[tag=!Z-1.+]"),
+            Some(EntityProbe::Selector {
+                all: true,
+                tag: Some(("Z-1.+", false))
+            })
+        );
+        for bad in [
+            "@e",
+            "@p",
+            "@r",
+            "@a[tag=]",
+            "@a[tag=!]",
+            "@a[tag=x,tag=y]",
+            "@a[tag=x",
+            "@a[tag=рус]",
+            "@a[tag=z][tag=x]",
+            "Guest[tag=x]",
+            "@s[limit=1]",
+        ] {
+            assert!(parse_entity_probe(bad).is_none(), "{bad}");
+        }
     }
 
     #[test]

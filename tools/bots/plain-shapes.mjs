@@ -475,6 +475,40 @@ async function check (server, actor, viewer, enabled) {
     'stone pressure plate support opt-in/default mismatch')
   console.log(`PASS ${actor.version}: direct ordinary pressure plate support (neighbor flag ${enabled}).`)
 
+  // The earlier wall lever stays inactive throughout; the floor lever below checks
+  // that taking a neighboring support out never detaches a different switch.
+  if (!enabled) await dig(otherPlate)
+  await place('stone', 0, decoyWall)
+  ladder(decoyWall, 1, 'lever')
+  await wait(() => states.every(client => block(client, otherPlate)?.name === 'lever'),
+    'floor lever fixture missing')
+  await checkProps(otherPlate, { face: 'floor', powered: false }, 'floor lever fixture was not inactive')
+  await checkProps(front, { face: 'wall', facing: 'south', powered: false }, 'wall lever fixture was not inactive')
+  await dig(steps)
+  await sendFence()
+  assert.ok(states.every(client =>
+    block(client, front)?.name === (enabled ? 'air' : 'lever') &&
+    block(client, otherPlate)?.name === 'lever'),
+  'unrelated lever was detached, or wall lever opt-in/default mismatch')
+  await dig(decoyWall)
+  await sendFence()
+  assert.ok(states.every(client => block(client, otherPlate)?.name === (enabled ? 'air' : 'lever')),
+    'floor lever opt-in/default mismatch')
+
+  if (!enabled) await dig(slabTop)
+  await place('stone', 0, slab)
+  await place('stone', 0, slabTop)
+  await dig(slab)
+  ladder(slabTop, 0, 'stone_button')
+  await wait(() => states.every(client => block(client, slab)?.name === 'stone_button'),
+    'ceiling button fixture missing')
+  await checkProps(slab, { face: 'ceiling', powered: false }, 'ceiling button fixture was not inactive')
+  await dig(slabTop)
+  await sendFence()
+  assert.ok(states.every(client => block(client, slab)?.name === (enabled ? 'air' : 'stone_button')),
+    'ceiling button opt-in/default mismatch')
+  console.log(`PASS ${actor.version}: direct inactive switch support on wall/floor/ceiling (neighbor flag ${enabled}).`)
+
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {
     east: arms, west: arms, north: 'none', south: 'none', up, waterlogged: false

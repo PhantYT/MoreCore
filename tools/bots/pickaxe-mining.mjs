@@ -19,18 +19,23 @@ const binary = process.env.MC_PICKAXE_MINING_BINARY
   ? resolve(process.env.MC_PICKAXE_MINING_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const mineTarget = process.env.MC_PICKAXE_MINING_BLOCK ?? 'stone'
-assert.ok(['stone', 'stone_bricks', 'polished_andesite', 'polished_granite', 'polished_diorite', 'cracked_stone_bricks', 'mossy_stone_bricks', 'chiseled_stone_bricks', 'basalt', 'polished_basalt', 'blackstone', 'end_stone', 'end_stone_bricks'].includes(mineTarget), 'unsupported fixture target')
-const minedDrop = mineTarget === 'stone' ? 'cobblestone' : mineTarget
+assert.ok(['stone', 'stone_bricks', 'polished_andesite', 'polished_granite', 'polished_diorite', 'cracked_stone_bricks', 'mossy_stone_bricks', 'chiseled_stone_bricks', 'basalt', 'polished_basalt', 'blackstone', 'end_stone', 'end_stone_bricks', 'deepslate', 'cobbled_deepslate'].includes(mineTarget), 'unsupported fixture target')
+const newerRock = ['deepslate', 'cobbled_deepslate'].includes(mineTarget)
+const minedDrop = new Map([
+  ['stone', 'cobblestone'],
+  ['deepslate', 'cobbled_deepslate']
+]).get(mineTarget) ?? mineTarget
 const servers = []
 const clients = new Set()
-// End-stone hardness 3 takes 18 ticks with copper; the loopback fixture allows jitter.
-const toolWaitMs = mineTarget.startsWith('end_stone') ? 1300 : 700
+// These harder rocks can take up to 21 ticks with copper; allow loopback jitter.
+const toolWaitMs = newerRock || mineTarget.startsWith('end_stone') ? 1500 : 700
 const requestedTool = process.env.MC_PICKAXE_MINING_TOOL ?? 'golden_pickaxe'
 assert.ok(['golden_pickaxe', 'copper_pickaxe'].includes(requestedTool), 'unsupported fixture tool')
 const toolFor = state => requestedTool === 'copper_pickaxe' && state.version !== '1.21.11' ? 'golden_pickaxe' : requestedTool
 const profiles = versions.map((version, index) => ({ version, index, name: `PickTest${index}` }))
+  .filter(profile => !newerRock || profile.version !== '1.16.5')
   .filter(profile => !process.env.MC_PICKAXE_MINING_VERSION || profile.version === process.env.MC_PICKAXE_MINING_VERSION)
-assert.ok(profiles.length, 'No supported client versions selected')
+assert.ok(profiles.length, 'No supported client versions selected for this block')
 
 function uuid (name) {
   const b = createHash('md5').update(`OfflinePlayer:${name}`).digest()

@@ -647,15 +647,31 @@ pub(in crate::game) fn standing_torch_uses_support(
         && button_or_lever_support(support, face)
 }
 
-/// A plain wall torch faces away from the face that holds it. Limit this
-/// update subset to known geometry, leaving redstone devices unaffected.
-pub(in crate::game) fn wall_torch_support_face(support: BlockState, face: Direction) -> bool {
-    if !face.is_horizontal() || !support.is_valid() {
+/// Full attachment faces for the subset of well-understood support blocks.
+pub(in crate::game) fn known_full_attachment_face(support: BlockState, face: Direction) -> bool {
+    if !support.is_valid() {
         return false;
     }
     let base = support.block().name;
     (base == "stone" || is_slab(support) || base.ends_with("_stairs"))
-        && full_horizontal_support(support, face)
+        && button_or_lever_support(support, face)
+}
+
+/// Get the outward face supporting an inactive lever or button. Powered
+/// devices and their scheduled updates are deliberately out of scope.
+pub(in crate::game) fn inactive_switch_uses_face(state: BlockState, face: Direction) -> bool {
+    if !state.is_valid()
+        || !matches!(state.block().name, "lever" | "stone_button" | "oak_button")
+        || state.get("powered") != Some("false")
+    {
+        return false;
+    }
+    match state.get("face") {
+        Some("floor") => face == Up,
+        Some("ceiling") => face == Down,
+        Some("wall") => face.is_horizontal() && state.get("facing") == Some(face.name()),
+        _ => false,
+    }
 }
 
 pub(in crate::game) fn wall_torch_uses_face(torch: BlockState, face: Direction) -> bool {
@@ -1300,13 +1316,12 @@ mod soil_tests {
         }
         let redstone = block("redstone_wall_torch").with("facing", "east").unwrap();
         assert!(!wall_torch_uses_face(redstone, East));
-        assert!(wall_torch_support_face(block("stone"), East));
-        assert!(wall_torch_support_face(block("oak_slab[type=double]"), East));
-        assert!(!wall_torch_support_face(block("oak_slab[type=top]"), East));
-        assert!(!wall_torch_support_face(block("stone"), Up));
+        assert!(known_full_attachment_face(block("stone"), East));
+        assert!(known_full_attachment_face(block("oak_slab[type=double]"), East));
+        assert!(!known_full_attachment_face(block("oak_slab[type=top]"), East));
         let stairs = block("oak_stairs[facing=east,shape=straight]");
-        assert!(wall_torch_support_face(stairs, East));
-        assert!(!wall_torch_support_face(stairs, West));
+        assert!(known_full_attachment_face(stairs, East));
+        assert!(!known_full_attachment_face(stairs, West));
     }
 
     #[test]
@@ -1356,6 +1371,26 @@ mod soil_tests {
                 Up
             ));
         }
+    }
+
+    #[test]
+    fn inactive_switch_uses_only_its_attachment_face() {
+        let block = |name: &str| BlockState::parse(name).unwrap();
+        for name in ["lever", "stone_button", "oak_button"] {
+            for (mount, expected) in [("floor", Up), ("ceiling", Down), ("wall", West)] {
+                let inactive = block(&format!("{name}[face={mount},facing=west,powered=false]"));
+                let active = inactive.with("powered", "true").unwrap();
+                for face in Direction::ALL {
+                    assert_eq!(inactive_switch_uses_face(inactive, face), face == expected);
+                    assert!(!inactive_switch_uses_face(active, face));
+                }
+            }
+        }
+        let grindstone = block("grindstone[face=floor,facing=west]");
+        assert!(!inactive_switch_uses_face(grindstone, Up));
+        assert!(known_full_attachment_face(block("oak_slab[type=top]"), Up));
+        assert!(known_full_attachment_face(block("oak_slab[type=bottom]"), Down));
+        assert!(!known_full_attachment_face(block("oak_slab[type=top]"), Down));
     }
 
     #[test]
