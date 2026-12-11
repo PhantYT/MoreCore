@@ -140,9 +140,32 @@ pub(in crate::game) fn tune_plain_note(
     Some((tuned, 2.0_f64.powf((f64::from(next) - 12.0) / 12.0) as f32, sound))
 }
 
+/// Rebind only the instrument; this is also used for silent neighbor edits.
+pub(in crate::game) fn learn_plain_note_base(state: BlockState, base: BlockState) -> Option<BlockState> {
+    if !state.is_valid()
+        || state.block().name != "note_block"
+        || !matches!(state.get("instrument"), Some("harp" | "basedrum"))
+    {
+        return None;
+    }
+    state.with("instrument", plain_note_instrument(base)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn note_base_edit_is_silent_and_preserves_note_and_power() {
+        let drum = BlockState::parse("note_block[instrument=basedrum,note=17,powered=true]").unwrap();
+        let dirt = BlockState::default_of("dirt").unwrap();
+        let stone = BlockState::default_of("stone").unwrap();
+        let harp = drum.with("instrument", "harp").unwrap();
+        assert_eq!(learn_plain_note_base(drum, dirt), Some(harp));
+        assert_eq!(learn_plain_note_base(harp, stone), Some(drum));
+        assert!(learn_plain_note_base(drum, BlockState::AIR).is_none());
+        assert!(learn_plain_note_base(BlockState::AIR, stone).is_none());
+    }
 
     #[test]
     fn plain_notes_learn_known_base_wrap_and_keep_power() {

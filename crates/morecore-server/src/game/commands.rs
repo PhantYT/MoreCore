@@ -115,7 +115,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["execute"],
         level: 2,
-        usage: "/execute <if|unless> <block x y z id|entity player|score holder objective matches range>",
+        usage: "/execute <if|unless> <block x y z id|entity player|score holder objective ...>",
     },
     Command {
         names: &["weather"],
@@ -376,6 +376,11 @@ pub fn tree_for(level: u8) -> CommandTree {
                         let objective = t.argument(holder, "objective", word, false);
                         let matches = t.literal(objective, "matches", false);
                         t.argument(matches, "range", word, true);
+                        for op in SCORE_COMPARISONS {
+                            let op = t.literal(objective, op, false);
+                            let compare_holder = t.argument(op, "compareHolder", word, false);
+                            t.argument(compare_holder, "compareObjective", word, true);
+                        }
                     }
                 }
                 "particle" => {
@@ -794,6 +799,9 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "bone",
     "bone_block",
     "melon_slice",
+    "bowl",
+    "brown_mushroom",
+    "red_mushroom",
 ];
 const TEST_HOES: &[&str] = &[
     "wooden_hoe",
@@ -901,7 +909,7 @@ fn options<'a>(
         ("gamerule", [name]) if DAY_RULES.contains(name) => &["false", "true"],
         ("execute", []) => &["if", "unless"],
         ("execute", ["if" | "unless"]) => &["block", "entity", "score"],
-        ("execute", ["if" | "unless", "score", _, _]) => &["matches"],
+        ("execute", ["if" | "unless", "score", _, _]) => &["<", "<=", "=", ">", ">=", "matches"],
         ("execute", ["if" | "unless", "entity"]) => {
             return player_names()
                 .into_iter()
@@ -2531,52 +2539,63 @@ fn score_range(raw: &str) -> Option<std::ops::RangeInclusive<i32>> {
     (low <= high).then_some(low..=high)
 }
 
+const SCORE_COMPARISONS: [&str; 5] = ["<", "<=", "=", ">", ">="];
+
+fn score_comparison(op: &str, lhs: i32, rhs: i32) -> Option<bool> {
+    Some(match op {
+        "<" => lhs < rhs,
+        "<=" => lhs <= rhs,
+        "=" => lhs == rhs,
+        ">" => lhs > rhs,
+        ">=" => lhs >= rhs,
+        _ => return None,
+    })
+}
+
 fn execute_score(g: &mut Game, src: Source, args: &[&str]) {
     use super::scoreboard::Error;
-    let [
-        condition @ ("if" | "unless"),
-        "score",
-        holder,
-        objective,
-        "matches",
-        raw,
-    ] = *args
-    else {
-        error(
-            g,
-            src,
-            Text::literal("Expected if/unless score <holder> <objective> matches <range>."),
-        );
-        return;
+    let read = |holder: &str, objective: &str| match g.scoreboard.get_score(objective, holder) {
+        Ok(value) => Ok(Some(value)),
+        Err(Error::MissingScore) => Ok(None),
+        Err(Error::NotFound) => Err("No such scoreboard objective."),
+        Err(_) => Err("Expected one literal scoreboard holder, not a selector."),
     };
-    let Some(range) = score_range(raw) else {
-        error(
-            g,
-            src,
-            Text::literal("Expected an ordered signed 32-bit score or range."),
-        );
-        return;
-    };
-    let matched = match g.scoreboard.get_score(objective, holder) {
-        Ok(value) => range.contains(&value),
-        Err(Error::MissingScore) => false,
-        Err(Error::NotFound) => {
-            error(g, src, Text::literal("No such scoreboard objective."));
-            return;
-        }
-        Err(_) => {
-            error(
-                g,
-                src,
-                Text::literal("Expected one literal scoreboard holder, not a selector."),
+    let run = || -> Result<(bool, bool), &'static str> {
+        let [
+            condition @ ("if" | "unless"),
+            "score",
+            holder,
+            objective,
+            tail @ ..,
+        ] = args
+        else {
+            return Err(
+                "Expected if/unless score <holder> <objective> matches <range> or <operator> <holder> <objective>.",
             );
-            return;
-        }
+        };
+        let matched = match tail {
+            ["matches", raw] => {
+                let range = score_range(raw).ok_or("Expected an ordered signed 32-bit score or range.")?;
+                read(holder, objective)?.is_some_and(|value| range.contains(&value))
+            }
+            [op, compare_holder, compare_objective] if SCORE_COMPARISONS.contains(op) => {
+                // Both operands must be valid even when one has no score.
+                let lhs = read(holder, objective)?;
+                let rhs = read(compare_holder, compare_objective)?;
+                lhs.zip(rhs)
+                    .and_then(|(lhs, rhs)| score_comparison(op, lhs, rhs))
+                    .unwrap_or(false)
+            }
+            _ => return Err("Expected matches <range> or <operator> <holder> <objective>."),
+        };
+        Ok((matched, *condition == "if"))
     };
-    if matched == (condition == "if") {
-        reply(g, src, tr("commands.execute.conditional.pass", Vec::new()));
-    } else {
-        error(g, src, tr("commands.execute.conditional.fail", Vec::new()));
+    match run() {
+        Ok((matched, expected)) if matched == expected => {
+            reply(g, src, tr("commands.execute.conditional.pass", Vec::new()));
+        }
+        Ok(_) => error(g, src, tr("commands.execute.conditional.fail", Vec::new())),
+        Err(message) => error(g, src, Text::literal(message)),
     }
 }
 
@@ -4689,6 +4708,18 @@ mod tests {
             assert!(parse_stop_sound(bad).is_none());
         }
         assert!(parse_stop_sound(&["*", &"a".repeat(257)]).is_none());
+    }
+
+    #[test]
+    fn score_comparison_is_signed_and_does_not_subtract_values() {
+        for (lhs, rhs) in [(i32::MIN, i32::MAX), (0, 0), (i32::MAX, i32::MIN)] {
+            let expected = [lhs < rhs, lhs <= rhs, lhs == rhs, lhs > rhs, lhs >= rhs];
+            assert_eq!(
+                SCORE_COMPARISONS.map(|op| score_comparison(op, lhs, rhs)),
+                expected.map(Some)
+            );
+        }
+        assert_eq!(score_comparison("!=", 1, 2), None);
     }
 
     #[test]

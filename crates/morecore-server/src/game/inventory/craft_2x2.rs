@@ -61,6 +61,13 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         {
             ("pumpkin_pie", 1)
         }
+        m if m.count_ones() == 3
+            && ["brown_mushroom", "red_mushroom", "bowl"]
+                .iter()
+                .all(|&item| materials.contains(&Some(item))) =>
+        {
+            ("mushroom_stew", 1)
+        }
         0b1111 if planks => ("crafting_table", 1),
         0b1111 if materials == [Some("string"); 4] => ("white_wool", 1),
         0b1111 if materials == [Some("sand"); 4] => ("sandstone", 1),
@@ -257,6 +264,34 @@ mod tests {
             grid[position] = Some(item("rabbit_hide", 1));
             assert_eq!(plan(grid), None);
         }
+    }
+
+    #[test]
+    fn mushroom_stew_consumes_one_of_each_exact_shapeless_ingredient() {
+        let bowl = Some(item("bowl", 2));
+        let brown = Some(item("brown_mushroom", 1));
+        let red = Some(item("red_mushroom", 1));
+        for b in 0..4 {
+            for m in (0..4).filter(|&m| m != b) {
+                for r in (0..4).filter(|&r| r != b && r != m) {
+                    let mut grid = [None; 4];
+                    grid[b] = bowl;
+                    grid[m] = brown;
+                    grid[r] = red;
+                    let mut remaining = [None; 4];
+                    remaining[b] = Some(item("bowl", 1));
+                    let out = plan(grid).unwrap();
+                    assert_eq!(out.output, item("mushroom_stew", 1));
+                    assert_eq!(out.remaining, remaining);
+                }
+            }
+        }
+        assert_eq!(plan([bowl, brown, brown, None]), None);
+        assert_eq!(plan([bowl, brown, red, Some(item("dandelion", 1))]), None);
+        assert_eq!(
+            plan([bowl, brown, Some(item("red_mushroom_block", 1)), None]),
+            None
+        );
     }
 
     #[test]

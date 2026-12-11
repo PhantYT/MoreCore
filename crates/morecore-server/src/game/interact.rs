@@ -1046,7 +1046,43 @@ impl Region {
         true
     }
 
+    /// Supported note instruments follow authoritative base edits, without
+    /// playing a note or loading/generating a chunk. This is one hop only.
+    fn refresh_plain_note_bases(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
+        const MAX_BASE_EDITS: usize = 64;
+        if changes.len() > MAX_BASE_EDITS {
+            return;
+        }
+        let mut adjustments = Vec::new();
+        for &(base, _) in changes {
+            let Some(y) = base.y.checked_add(1).filter(|&y| y <= ctx.world.max_y()) else {
+                continue;
+            };
+            let pos = BlockPos::new(base.x, y, base.z);
+            if !self.may_use(base.chunk()) || adjustments.iter().any(|&(p, _)| p == pos) {
+                continue;
+            }
+            let (Some(state), Some(support)) = (
+                self.chunks.loaded_terrain_block(pos),
+                self.chunks.loaded_terrain_block(base),
+            ) else {
+                continue;
+            };
+            if let Some(new) = block::toggle_use::learn_plain_note_base(state, support) {
+                if new != state {
+                    adjustments.push((pos, new));
+                }
+            }
+        }
+        if !adjustments.is_empty() {
+            self.change_blocks_raw(ctx, &adjustments, None);
+        }
+    }
+
     fn notify_block_changes(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
+        if ctx.config.experimental_block_use {
+            self.refresh_plain_note_bases(ctx, changes);
+        }
         if ctx.config.gravity_integration && !ctx.config.persistent_world && !ctx.config.pregen_only {
             self.notify_gravity_changes(ctx, changes);
         }

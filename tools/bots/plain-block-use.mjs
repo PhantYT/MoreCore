@@ -286,6 +286,20 @@ async function check (server, actor, viewer, enabled) {
   if (enabled) console.log(`PASS ${actor.version}: stone base selects and plays exact basedrum, not harp.`)
   if (enabled) console.log(`PASS ${actor.version}: harp tuning and exact record sound; blocked cover only suppresses audio.`)
 
+  const baseCoordinates = [drumBase.x, drumBase.y, drumBase.z].join(' ')
+  for (const [material, instrument] of [['dirt', 'harp'], ['stone', 'basedrum']]) {
+    actor.bot.chat(`/setblock ${baseCoordinates} ${material}`)
+    await wait(() => both(state => block(state, drumBase)?.name === material) &&
+      checkSingle(drumNote, 'instrument', enabled ? instrument : 'harp'),
+    'note did not follow edited base instrument')
+    await sendFence(actor)
+    await sendFence(viewer)
+    assert.ok(checkSingle(drumNote, 'note', enabled ? 1 : 0), 'base edit changed the tuned note')
+    assert.ok(harp.every(notes => notes.length === (enabled ? 1 : 0)) &&
+      drum.every(notes => notes.length === (enabled ? 1 : 0)), 'base edit unexpectedly played a sound')
+  }
+  if (enabled) console.log(`PASS ${actor.version}: note instrument follows stone/dirt base edits silently.`)
+
   if (!enabled) {
     use(doorTop, 2, [0.5, 0.5, 0])
     use(trapdoor, 4, [0, 0.5, 0.5])

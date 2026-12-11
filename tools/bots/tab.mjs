@@ -319,6 +319,22 @@ try {
     await expectCommand(admin, '/execute unless score Probe missing matches 0', /No such scoreboard objective/)
     await expectCommand(admin, '/execute unless score @a condition matches 0', /not a selector/)
     await expectCommand(admin, '/execute unless score Probe condition matches 2..1', /Expected an ordered signed/)
+    const cmpPrefix = '/execute if score Probe condition '
+    await complete(admin, cmpPrefix, cmpPrefix.length, 0, ['<', '<=', '=', '>', '>=', 'matches'])
+    await expectCommand(admin, '/scoreboard objectives add comparison dummy', /not displayed/)
+    await expectCommand(admin, '/scoreboard players set Other comparison 9', /Scoreboard updated/)
+    for (const [operator, passes] of [['<', true], ['<=', true], ['=', false], ['>', false], ['>=', false]]) {
+      const expected = passes ? /commands.execute.conditional.pass/ : /commands.execute.conditional.fail/
+      await expectCommand(admin, `/execute if score Probe condition ${operator} Other comparison`, expected)
+    }
+    await expectCommand(admin, '/execute if score Probe condition = Probe condition', /commands.execute.conditional.pass/)
+    await expectCommand(admin, '/execute unless score Probe condition > Other comparison', /commands.execute.conditional.pass/)
+    await expectCommand(admin, '/execute unless score Probe condition = Absent comparison', /commands.execute.conditional.pass/)
+    await expectCommand(admin, '/scoreboard players get Absent comparison', /No such scoreboard score/)
+    await expectCommand(admin, '/execute unless score Absent condition = Other missing', /No such scoreboard objective/)
+    await expectCommand(admin, '/execute unless score Probe condition = @a comparison', /not a selector/)
+    await expectCommand(admin, '/execute if score Probe condition != Other comparison', /Expected matches/)
+    await expectCommand(admin, '/scoreboard objectives remove comparison', /Scoreboard updated/)
     await expectCommand(admin, '/scoreboard objectives remove condition', /Scoreboard updated/)
     await complete(admin, '/help se', 6, 2, ['seed', 'setblock', 'setworldspawn'])
     await complete(guest, '/help te', 6, 2, ['tell'])

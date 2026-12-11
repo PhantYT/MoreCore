@@ -433,8 +433,17 @@ async function check (server, state, index, enabled, stems) {
     await act(destination, { [destination]: `bone_meal:${amount}`, cursor: null }, 'store meal')
   }
   await seedRecipes()
-  assert.equal(state.drops.length, 21, 'material fixtures should be the only dropped entities')
-  console.log(`PASS ${state.version}: planks, sticks, table, both fuels for torches, wool, sandstone, red sandstone, bricks, stone button and plate, sugar and book, shears and flint and steel, pumpkin pie, white carpet and snow block, bone meal from both inputs, melon and pumpkin seeds; exact consumption, wrong shapes and stale/forged rejection, grid and cursor restitution.`)
+  for (const [ingredient, gridSlot] of [['brown_mushroom', 1], ['red_mushroom', 4], ['bowl', 3]]) {
+    const source = await receiveMaterial(ingredient, 1)
+    await act(source, { [source]: null, cursor: `${ingredient}:1` }, 'take stew ingredient')
+    const placed = { [gridSlot]: `${ingredient}:1`, cursor: null }
+    if (ingredient === 'bowl') placed[0] = 'mushroom_stew:1'
+    await act(gridSlot, placed, 'place stew ingredient')
+  }
+  await act(0, { 0: null, 1: null, 3: null, 4: null, cursor: 'mushroom_stew:1' }, 'craft exactly one stew')
+  await act(30, { 30: 'mushroom_stew:1', cursor: null }, 'store mushroom stew')
+  assert.equal(state.drops.length, 24, 'material fixtures should be the only dropped entities')
+  console.log(`PASS ${state.version}: planks, sticks, table, both fuels for torches, wool, sandstone, red sandstone, bricks, stone button and plate, sugar and book, shears and flint and steel, pumpkin pie, white carpet and snow block, bone meal from both inputs, melon and pumpkin seeds, and mushroom stew; exact consumption, wrong shapes and stale/forged rejection, grid and cursor restitution.`)
 
   async function seedRecipes () {
     const stemPlot = offset => new Vec3(Math.floor(x) + offset, 3, 5)
