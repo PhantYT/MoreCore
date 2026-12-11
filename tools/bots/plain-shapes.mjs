@@ -352,6 +352,34 @@ async function check (server, actor, viewer, enabled) {
     'horizontal chain accepted a weighted pressure plate')
   console.log(`PASS ${actor.version}: pressure plate placement uses upper support on slabs and chains.`)
 
+  if (actor.bot.registry.itemsByName.hanging_roots) {
+    const bottomPillar = at(-2, 1)
+    const bottomCeiling = bottomPillar.offset(0, 1, 0)
+    await place('stone', 0, bottomPillar)
+    ladder(bottomPillar, 1, 'oak_slab')
+    await checkProps(bottomCeiling, { type: 'bottom' }, 'bottom slab ceiling')
+    await dig(bottomPillar)
+    ladder(bottomCeiling, 0, 'hanging_roots')
+    await wait(() => states.every(client => block(client, bottomPillar)?.name === 'hanging_roots'),
+      'full bottom slab underside refused roots')
+
+    const topPillar = at(-2, -1)
+    const topCeiling = topPillar.offset(0, 1, 0)
+    const scaffold = topCeiling.offset(0, 1, 0)
+    for (const pos of [topPillar, topCeiling, scaffold]) await place('stone', 0, pos)
+    await dig(topCeiling)
+    ladder(scaffold, 0, 'oak_slab')
+    await checkProps(topCeiling, { type: 'top' }, 'top slab ceiling')
+    await dig(topPillar)
+    ladder(topCeiling, 0, 'hanging_roots')
+    await sendFence()
+    assert.ok(states.every(client => block(client, topPillar)?.name === 'air'),
+      'partial top slab underside accepted roots')
+    console.log(`PASS ${actor.version}: hanging roots require full slab underside.`)
+  } else {
+    assert.equal(actor.version, '1.16.5', 'expected hanging roots item in supported modern version')
+  }
+
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {
     east: arms, west: arms, north: 'none', south: 'none', up, waterlogged: false

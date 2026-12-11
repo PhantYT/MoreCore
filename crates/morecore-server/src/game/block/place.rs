@@ -651,6 +651,14 @@ fn supported(world: &mut impl BlockGetter, block: u16, target: BlockPos) -> bool
     };
     if HANGING.contains(&name) || name.ends_with("_hanging_sign") {
         let above = world.block(target.relative(Up));
+        if name == "hanging_roots" && above.is_valid() {
+            if matches!(above.block().name, "chain" | "iron_chain") {
+                return false;
+            }
+            if is_slab(above) || above.block().name.ends_with("_stairs") {
+                return button_or_lever_support(above, Down);
+            }
+        }
         return sturdy(above) || same_plant(above);
     }
     if name.ends_with("_pressure_plate") {
@@ -1085,6 +1093,37 @@ mod soil_tests {
                     "{name} on {base}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn hanging_roots_require_full_underside_not_merely_center_support() {
+        let support = BlockPos::new(8, 5, 8);
+        let mut world = rustc_hash::FxHashMap::default();
+        let ctx = PlaceContext {
+            clicked: support,
+            face: Down,
+            cursor: [0.5, 0.0, 0.5],
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking: false,
+            min_y: 0,
+            max_y: 255,
+        };
+        let item = super::super::item_block(item_by_name("hanging_roots").unwrap()).unwrap();
+        for (base, accepted) in [
+            ("stone", true),
+            ("oak_slab[type=top]", false),
+            ("oak_slab[type=bottom]", true),
+            ("oak_slab[type=double]", true),
+            ("oak_stairs[half=top,shape=inner_left]", false),
+            ("oak_stairs[half=bottom]", true),
+            ("iron_chain[axis=y]", false),
+            ("iron_chain[axis=x]", false),
+            ("iron_chain[axis=z]", false),
+        ] {
+            world.insert(support, BlockState::parse(base).unwrap());
+            assert_eq!(place(&mut world, item, &ctx).is_some(), accepted, "{base}");
         }
     }
 

@@ -110,7 +110,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["execute"],
         level: 2,
-        usage: "/execute <if|unless> block <x y z> <block id>",
+        usage: "/execute <if|unless> <block x y z id|entity online-player|@s>",
     },
     Command {
         names: &["weather"],
@@ -364,6 +364,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                         let block = t.literal(branch, "block", false);
                         let pos = t.argument(block, "pos", Parser::BlockPos, false);
                         t.server_argument(pos, "id", Parser::ResourceLocation, true);
+                        let entity = t.literal(branch, "entity", false);
+                        t.server_argument(entity, "target", word, true);
                     }
                 }
                 "particle" => {
@@ -750,6 +752,8 @@ pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &[
     "pumpkin_pie",
     "cooked_chicken",
     "cooked_mutton",
+    "cooked_cod",
+    "cooked_salmon",
 ];
 pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite", "diorite", "andesite"];
 pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
@@ -876,7 +880,14 @@ fn options<'a>(
         ("gamerule", []) => DAY_RULES,
         ("gamerule", [name]) if DAY_RULES.contains(name) => &["false", "true"],
         ("execute", []) => &["if", "unless"],
-        ("execute", ["if" | "unless"]) => &["block"],
+        ("execute", ["if" | "unless"]) => &["block", "entity"],
+        ("execute", ["if" | "unless", "entity"]) => {
+            return player_names()
+                .into_iter()
+                .chain(["@s"])
+                .map(str::to_owned)
+                .collect();
+        }
         ("execute", ["if" | "unless", "block", _, _, _]) => SAFE_COMMAND_BLOCKS,
         ("weather", []) => super::weather::NAMES,
         ("tag", []) => {
@@ -2465,6 +2476,47 @@ fn fill_command(g: &mut Game, src: Source, args: &[&str]) {
     }
 }
 
+/// Exact online names (and the current player) only: missing players are false, unsupported
+/// selectors are errors so an invalid selector can never cause a successful `unless`.
+fn execute_online_player(g: &mut Game, src: Source, args: &[&str]) {
+    let [condition @ ("if" | "unless"), "entity", target] = *args else {
+        error(
+            g,
+            src,
+            Text::literal("Expected if/unless entity <online player|@s>."),
+        );
+        return;
+    };
+    if target != "@s" && (target.starts_with('@') || !is_valid_name(target)) {
+        error(g, src, Text::literal("Expected an exact player name or @s."));
+        return;
+    }
+    let matched = exact_player_target(g, src, target).is_some_and(|id| !g.player(id).removed);
+    if matched && condition == "if" {
+        reply(
+            g,
+            src,
+            tr(
+                "commands.execute.conditional.pass_count",
+                vec![Text::literal("1")],
+            ),
+        );
+    } else if matched {
+        error(
+            g,
+            src,
+            tr(
+                "commands.execute.conditional.fail_count",
+                vec![Text::literal("1")],
+            ),
+        );
+    } else if condition == "if" {
+        error(g, src, tr("commands.execute.conditional.fail", Vec::new()));
+    } else {
+        reply(g, src, tr("commands.execute.conditional.pass", Vec::new()));
+    }
+}
+
 /// A terminal condition is observational, even when false. Do not use the eager block getter:
 /// an unavailable chunk is not an observation of air (or of any other block).
 fn execute_block(g: &mut Game, src: Source, args: &[&str]) {
@@ -3509,7 +3561,13 @@ pub(super) fn run_measured(
         "clear" => clear_command(g, src, &args),
         "give" => give_command(g, src, &args),
         "clone" => clone_command(g, src, &args),
-        "execute" => execute_block(g, src, &args),
+        "execute" => {
+            if args.get(1) == Some(&"entity") {
+                execute_online_player(g, src, &args);
+            } else {
+                execute_block(g, src, &args);
+            }
+        }
         "fill" => fill_command(g, src, &args),
         "setblock" => setblock_command(g, src, &args),
         "tag" => tag_command(g, src, &args),
