@@ -647,13 +647,33 @@ fn sugar_cane_supported(world: &impl BlockGetter, target: BlockPos) -> bool {
             }))
 }
 
+fn cactus_substrate(state: BlockState) -> bool {
+    state.is_valid()
+        && (state.block().name == "cactus" || morecore_data::block_has_tag(state.block_id(), "sand"))
+}
+
+/// A known cactus directly above a removed block loses its required substrate.
+/// Java CactusBlock checks sand or another cactus below before it can survive.
+pub(in crate::game) fn cactus_loses_substrate(
+    plant: BlockState,
+    before: BlockState,
+    after: BlockState,
+) -> bool {
+    after.is_valid()
+        && after.is_air()
+        && cactus_substrate(before)
+        && plant.is_valid()
+        && plant.block().name == "cactus"
+}
+
 /// Conservative cactus subset: known air overhead and air/water on every
 /// side. Other shapes are deliberately unclassified until exact solidity.
 fn cactus_supported(world: &impl BlockGetter, target: BlockPos) -> bool {
     let air = |s: BlockState| s.is_valid() && matches!(s.block().name, "air" | "cave_air" | "void_air");
-    world.loaded_block(target.relative(Down)).is_some_and(|s| {
-        s.is_valid() && (s.block().name == "cactus" || morecore_data::block_has_tag(s.block_id(), "sand"))
-    }) && world.loaded_block(target.relative(Up)).is_some_and(air)
+    world
+        .loaded_block(target.relative(Down))
+        .is_some_and(cactus_substrate)
+        && world.loaded_block(target.relative(Up)).is_some_and(air)
         && [North, South, East, West].into_iter().all(|side| {
             world
                 .loaded_block(target.relative(side))
@@ -1193,6 +1213,32 @@ mod soil_tests {
             world.insert(support, BlockState::parse(base).unwrap());
             assert_eq!(place(&mut world, item, &ctx).is_some(), accepted, "{base}");
         }
+    }
+
+    #[test]
+    fn cactus_substrate_loss_is_specific_to_direct_removal() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let cactus = block("cactus[age=7]");
+        for support in ["sand", "red_sand", "cactus"] {
+            assert!(cactus_loses_substrate(cactus, block(support), BlockState::AIR));
+        }
+        assert!(!cactus_loses_substrate(cactus, block("sand"), block("red_sand")));
+        assert!(!cactus_loses_substrate(cactus, block("stone"), BlockState::AIR));
+        assert!(!cactus_loses_substrate(
+            cactus,
+            block("sand"),
+            BlockState(u16::MAX)
+        ));
+        assert!(!cactus_loses_substrate(
+            block("poppy"),
+            block("sand"),
+            BlockState::AIR
+        ));
+        assert!(!cactus_loses_substrate(
+            cactus,
+            BlockState(u16::MAX),
+            BlockState::AIR
+        ));
     }
 
     #[test]

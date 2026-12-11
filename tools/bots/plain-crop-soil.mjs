@@ -239,7 +239,27 @@ async function check (server, actor, viewer, enabled) {
         await wait(() => has(up(soil), 'cactus'), 'disabled soil rule altered permissive cactus')
       }
     }
-    console.log(`PASS ${actor.version}: clear cactus and stacking, side obstruction and soil behavior (soil flag ${enabled}).`)
+    const spare = corner.offset(-2, 0, 0)
+    await prepareSoil(spare, 'red_sand')
+    place('cactus', 1, spare)
+    await wait(() => has(up(spare), 'cactus'), 'independent cactus missing')
+    const dig = async location => {
+      actor.bot._client.write('block_dig', { status: 0, location, face: 1, sequence: ++actor.sequence })
+      await wait(() => has(location, 'air'), 'direct support break did not replicate')
+    }
+    await dig(up(good))
+    if (enabled) {
+      await wait(() => has(up(up(good)), 'air'), 'upper cactus remained after lower cactus was broken')
+      place('cactus', 1, good)
+      await wait(() => has(up(good), 'cactus'), 'cactus could not be replanted')
+      await dig(good)
+      await wait(() => has(up(good), 'air'), 'cactus remained after sand was broken')
+    } else {
+      await sendFence()
+      assert.ok(has(up(up(good)), 'cactus'), 'disabled soil rule detached cactus')
+    }
+    assert.ok(has(up(spare), 'cactus'), 'unrelated cactus detached')
+    console.log(`PASS ${actor.version}: cactus placement, stacking and direct support loss (soil flag ${enabled}).`)
     return
   }
 

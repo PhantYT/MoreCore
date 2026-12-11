@@ -115,7 +115,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["execute"],
         level: 2,
-        usage: "/execute <if|unless> <block x y z id|loaded x y z|entity player|score holder objective ...>",
+        usage: "/execute <if|unless> <block x y z id|biome x y z id|loaded x y z|entity player|score holder objective ...>",
     },
     Command {
         names: &["weather"],
@@ -370,6 +370,9 @@ pub fn tree_for(level: u8) -> CommandTree {
                         let branch = t.literal(root, condition, false);
                         let block = t.literal(branch, "block", false);
                         let pos = t.argument(block, "pos", Parser::BlockPos, false);
+                        t.server_argument(pos, "id", Parser::ResourceLocation, true);
+                        let biome = t.literal(branch, "biome", false);
+                        let pos = t.argument(biome, "pos", Parser::BlockPos, false);
                         t.server_argument(pos, "id", Parser::ResourceLocation, true);
                         let loaded = t.literal(branch, "loaded", false);
                         t.argument(loaded, "pos", Parser::BlockPos, true);
@@ -811,6 +814,7 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "red_mushroom",
     "blaze_powder",
     "slime_ball",
+    "spider_eye",
 ];
 const TEST_HOES: &[&str] = &[
     "wooden_hoe",
@@ -917,7 +921,7 @@ fn options<'a>(
         ("gamerule", []) => DAY_RULES,
         ("gamerule", [name]) if DAY_RULES.contains(name) => &["false", "true"],
         ("execute", []) => &["if", "unless"],
-        ("execute", ["if" | "unless"]) => &["block", "entity", "loaded", "score"],
+        ("execute", ["if" | "unless"]) => &["biome", "block", "entity", "loaded", "score"],
         ("execute", ["if" | "unless", "score", _, _]) => &["<", "<=", "=", ">", ">=", "matches"],
         ("execute", ["if" | "unless", "entity"]) => {
             return player_names()
@@ -927,6 +931,7 @@ fn options<'a>(
                 .collect();
         }
         ("execute", ["if" | "unless", "block", _, _, _]) => SAFE_COMMAND_BLOCKS,
+        ("execute", ["if" | "unless", "biome", _, _, _]) => &morecore_data::BIOMES,
         ("weather", []) => super::weather::NAMES,
         ("tag", []) => {
             return player_names()
@@ -2686,6 +2691,48 @@ fn execute_loaded(g: &mut Game, src: Source, args: &[&str]) {
     }
 }
 
+/// Compare the stored biome cell; never generate terrain or treat unavailable terrain as a mismatch.
+fn execute_biome(g: &mut Game, src: Source, args: &[&str]) {
+    use super::regions::SectionPos;
+    let [condition @ ("if" | "unless"), "biome", x, y, z, name] = *args else {
+        error(
+            g,
+            src,
+            Text::literal("Expected if/unless biome <x y z> <biome id>."),
+        );
+        return;
+    };
+    let (dimension, origin) = command_source_position(g, src);
+    let Some(pos) = command_block_position([x, y, z], origin).filter(|&p| command_block_in_border(p)) else {
+        error(
+            g,
+            src,
+            Text::literal("Biome test position is outside the world or invalid."),
+        );
+        return;
+    };
+    let Some(want) = morecore_data::biome_by_name(name) else {
+        error(g, src, Text::literal("Expected a known biome id without a tag."));
+        return;
+    };
+    let Some(actual) = g.worlds[dimension as usize].as_ref().and_then(|world| {
+        let owner = world.regions.owner_of(SectionPos::of(pos.chunk()))?;
+        world.regions.get(owner)?.chunks.loaded_terrain_biome(pos)
+    }) else {
+        error(
+            g,
+            src,
+            Text::literal("Biome test requires loaded terrain within the build height."),
+        );
+        return;
+    };
+    if (actual == want) == (condition == "if") {
+        reply(g, src, tr("commands.execute.conditional.pass", Vec::new()));
+    } else {
+        error(g, src, tr("commands.execute.conditional.fail", Vec::new()));
+    }
+}
+
 /// A terminal condition is observational, even when false. Do not use the eager block getter:
 /// an unavailable chunk is not an observation of air (or of any other block).
 fn execute_block(g: &mut Game, src: Source, args: &[&str]) {
@@ -3755,6 +3802,7 @@ pub(super) fn run_measured(
         "give" => give_command(g, src, &args),
         "clone" => clone_command(g, src, &args),
         "execute" => match args.get(1).copied() {
+            Some("biome") => execute_biome(g, src, &args),
             Some("entity") => execute_online_player(g, src, &args),
             Some("loaded") => execute_loaded(g, src, &args),
             Some("score") => execute_score(g, src, &args),

@@ -1023,9 +1023,10 @@ impl Region {
             };
             if let Some(y) = support.y.checked_add(1).filter(|y| (min_y..=max_y).contains(y)) {
                 let above = BlockPos::new(support.x, y, support.z);
-                if let Some(plant) = self.chunks.block(above) {
-                    if block::crop_soil::supports(plant, before) == Some(true)
-                        && block::crop_soil::supports(plant, after) == Some(false)
+                if let Some(plant) = self.chunks.loaded_terrain_block(above) {
+                    let lost_soil = block::crop_soil::supports(plant, before) == Some(true)
+                        && block::crop_soil::supports(plant, after) == Some(false);
+                    if (lost_soil || block::cactus_loses_substrate(plant, before, after))
                         && !changes.iter().any(|&(pos, _)| pos == above)
                         && self.may_build_at(ctx, player, above)
                     {

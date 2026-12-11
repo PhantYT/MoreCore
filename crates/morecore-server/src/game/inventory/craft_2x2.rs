@@ -74,6 +74,13 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         {
             ("magma_cream", 1)
         }
+        m if m.count_ones() == 3
+            && ["spider_eye", "brown_mushroom", "sugar"]
+                .iter()
+                .all(|&item| materials.contains(&Some(item))) =>
+        {
+            ("fermented_spider_eye", 1)
+        }
         0b1111 if planks => ("crafting_table", 1),
         0b1111 if materials == [Some("string"); 4] => ("white_wool", 1),
         0b1111 if materials == [Some("sand"); 4] => ("sandstone", 1),
@@ -320,6 +327,33 @@ mod tests {
         assert_eq!(plan([slime, None, None, slime]), None);
         assert_eq!(plan([blaze, Some(item("slime_block", 1)), None, None]), None);
         assert_eq!(plan([blaze, slime, Some(item("coal", 1)), None]), None);
+    }
+
+    #[test]
+    fn fermented_spider_eye_accepts_any_layout_and_takes_one_of_each() {
+        let eye = Some(item("spider_eye", 2));
+        let mushroom = Some(item("brown_mushroom", 3));
+        let sugar = Some(item("sugar", 4));
+        for a in 0..4 {
+            for b in (0..4).filter(|&b| b != a) {
+                for c in (0..4).filter(|&c| c != a && c != b) {
+                    let mut grid = [None; 4];
+                    grid[a] = eye;
+                    grid[b] = mushroom;
+                    grid[c] = sugar;
+                    let crafted = plan(grid).unwrap();
+                    grid[a] = Some(item("spider_eye", 1));
+                    grid[b] = Some(item("brown_mushroom", 2));
+                    grid[c] = Some(item("sugar", 3));
+                    assert_eq!(crafted.output, item("fermented_spider_eye", 1));
+                    assert_eq!(crafted.remaining, grid);
+                }
+            }
+        }
+        assert_eq!(plan([eye, mushroom, None, None]), None);
+        assert_eq!(plan([eye, mushroom, eye, None]), None);
+        assert_eq!(plan([eye, sugar, Some(item("red_mushroom", 1)), None]), None);
+        assert_eq!(plan([eye, mushroom, sugar, eye]), None);
     }
 
     #[test]

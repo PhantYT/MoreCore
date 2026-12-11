@@ -380,6 +380,16 @@ impl Chunks {
         Some(holder.stored.chunk().block(pos.x & 15, pos.y, pos.z & 15))
     }
 
+    /// The stored quart-cell biome, without probing disk or clamping out-of-height positions.
+    pub(super) fn loaded_terrain_biome(&self, pos: BlockPos) -> Option<u16> {
+        let holder = self.map.get(&pos.chunk()).filter(|h| !h.placeholder)?;
+        let chunk = holder.stored.chunk();
+        let top = chunk.min_y() + chunk.height() as i32;
+        (chunk.min_y()..top)
+            .contains(&pos.y)
+            .then(|| chunk.biome(pos.x & 15, pos.y, pos.z & 15))
+    }
+
     /// The actual signed terrain heightmap, not potentially delayed wire light.
     /// Strict fallback: even transparent coverage rejects open-sky growth.
     pub(super) fn crop_has_open_sky(&self, pos: BlockPos) -> bool {
@@ -849,6 +859,39 @@ impl Chunks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loaded_terrain_biomes_are_observed_without_loading_or_clamping() {
+        let desert = morecore_data::biome_by_name("desert").unwrap();
+        let world = WorldInfo::flat_overworld(FlatSettings {
+            biome: desert,
+            ..FlatSettings::default()
+        });
+        let mut chunks = Chunks::default();
+        let lower_edge = BlockPos::new(-16, world.min_y(), -9);
+        let upper_edge = BlockPos::new(-16, world.max_y(), -9);
+        let placeholder = BlockPos::new(0, world.min_y(), 0);
+
+        assert_eq!(chunks.loaded_terrain_biome(lower_edge), None);
+        assert!(chunks.insert_placeholder(placeholder.chunk(), 0, &world));
+        assert_eq!(chunks.loaded_terrain_biome(placeholder), None);
+        assert!(chunks.load(lower_edge.chunk(), 0, &world));
+        assert_eq!(chunks.loaded_terrain_biome(lower_edge), Some(desert));
+        assert_eq!(chunks.loaded_terrain_biome(upper_edge), Some(desert));
+        assert_eq!(
+            chunks.loaded_terrain_biome(BlockPos::new(-17, world.min_y(), -9)),
+            None
+        );
+        assert_eq!(
+            chunks.loaded_terrain_biome(BlockPos::new(-16, world.min_y() - 1, -9)),
+            None
+        );
+        assert_eq!(
+            chunks.loaded_terrain_biome(BlockPos::new(-16, world.max_y() + 1, -9)),
+            None
+        );
+        assert_eq!(chunks.len(), 2);
+    }
 
     #[test]
     fn bounded_simulation_pin_stays_with_holder_across_split_and_merge() {
