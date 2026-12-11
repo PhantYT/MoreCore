@@ -1331,6 +1331,31 @@ impl Game {
         )
     }
 
+    /// Pools and owned workers actually initialized by the game. This excludes
+    /// networking and the access-list worker, which are external to Game.
+    fn thread_summary(&self) -> String {
+        let mode = if self.config.single_region {
+            "single"
+        } else {
+            "regions"
+        };
+        let (tick_count, tick_owner) = self
+            .pool
+            .as_ref()
+            .map_or((1, "main"), |pool| (pool.current_num_threads(), "pool"));
+        let mut light_workers = 0;
+        let mut persistent_worlds = 0;
+        for world in self.worlds.iter().flatten() {
+            light_workers += world.lighting.worker_count();
+            persistent_worlds += usize::from(world.storage.is_some());
+        }
+        let player_io = usize::from(self.player_io.is_some());
+        format!(
+            "MoreCore threads: mode {mode}; tick workers: {tick_count} ({tick_owner}, normalized budget {}); lighting workers: {light_workers}; chunk I/O: {persistent_worlds}; level I/O: {persistent_worlds}; player I/O: {player_io}",
+            self.config.tick_threads
+        )
+    }
+
     /// Summary of resident dimensions; does not load or inspect individual chunks.
     fn region_summary(&self) -> impl Iterator<Item = (Dimension, usize, f64)> + '_ {
         self.worlds.iter().flatten().map(|world| {

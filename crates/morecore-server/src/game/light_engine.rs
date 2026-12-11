@@ -58,6 +58,10 @@ impl LightEngine {
         })
     }
 
+    pub(super) fn worker_count(&self) -> usize {
+        self.pool.current_num_threads()
+    }
+
     fn enqueue(&mut self, pos: ChunkPos) {
         if self.queued.insert(pos) {
             self.ready.push_back(pos);

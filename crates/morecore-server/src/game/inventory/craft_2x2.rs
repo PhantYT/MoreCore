@@ -64,6 +64,10 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         0b1111 if planks => ("crafting_table", 1),
         0b1111 if materials == [Some("string"); 4] => ("white_wool", 1),
         0b1111 if materials == [Some("sand"); 4] => ("sandstone", 1),
+        0b1111 if materials == [Some("snowball"); 4] => ("snow_block", 1),
+        0b0011 | 0b1100 if materials.iter().flatten().all(|&item| item == "white_wool") => {
+            ("white_carpet", 3)
+        }
         0b1111
             if materials.iter().filter(|&&m| m == Some("paper")).count() == 3
                 && materials.contains(&Some("leather")) =>
@@ -232,6 +236,42 @@ mod tests {
             grid[position] = Some(item("rabbit_hide", 1));
             assert_eq!(plan(grid), None);
         }
+    }
+
+    #[test]
+    fn carpet_and_snow_require_exact_rows_and_square() {
+        let white = Some(item("white_wool", 2));
+        for (row, rest) in [
+            (
+                [white, white, None, None],
+                [
+                    Some(item("white_wool", 1)),
+                    Some(item("white_wool", 1)),
+                    None,
+                    None,
+                ],
+            ),
+            (
+                [None, None, white, white],
+                [
+                    None,
+                    None,
+                    Some(item("white_wool", 1)),
+                    Some(item("white_wool", 1)),
+                ],
+            ),
+        ] {
+            let out = plan(row).unwrap();
+            assert_eq!(out.output, item("white_carpet", 3));
+            assert_eq!(out.remaining, rest);
+        }
+        assert_eq!(plan([white, None, white, None]), None);
+        assert_eq!(plan([white, Some(item("gray_wool", 1)), None, None]), None);
+        let snow = Some(item("snowball", 3));
+        let out = plan([snow; 4]).unwrap();
+        assert_eq!(out.output, item("snow_block", 1));
+        assert_eq!(out.remaining, [Some(item("snowball", 2)); 4]);
+        assert_eq!(plan([snow, snow, snow, None]), None);
     }
 
     #[test]

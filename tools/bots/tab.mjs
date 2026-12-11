@@ -17,6 +17,8 @@ let server, port, failure
 const logs = []
 let tx = 400
 const volatile = process.env.MC_TAB_VOLATILE === '1'
+const single = process.env.MC_TAB_SINGLE === '1'
+const mode = single ? 'single' : 'regions'
 const difficulty = volatile ? 'peaceful' : 'hard'
 const asLong = value => Array.isArray(value)
   ? Number(BigInt.asIntN(64, (BigInt(value[0]) << 32n) | BigInt(value[1] >>> 0)))
@@ -89,7 +91,7 @@ async function complete (state, text, start, length, matches) {
 try {
   await writeFile(join(dir, 'eula.txt'), 'eula=true\n')
   await writeFile(join(dir, 'server.properties'), `online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nview-distance=2\nlevel-seed=777\ndifficulty=${difficulty}\n`)
-  await writeFile(join(dir, 'morecore.toml'), `[world]\npersistent = ${!volatile}\n`)
+  await writeFile(join(dir, 'morecore.toml'), `[world]\npersistent = ${!volatile}\n[threading]\nmode = "${mode}"\ntick-threads = 2\n`)
   await writeFile(join(dir, 'ops.json'), JSON.stringify(versions.map((_, i) => op(`Admin${i}`))))
   await writeFile(join(dir, 'whitelist.json'), JSON.stringify([{ name: 'AllowedOffline', uuid: op('AllowedOffline').uuid }]))
   await writeFile(join(dir, 'banned-players.json'), JSON.stringify([
@@ -222,6 +224,13 @@ try {
     await complete(guest, '/morecore re', 10, 2, [])
     await expectCommand(admin, '/morecore regions', /MoreCore regions: [1-9][0-9]*; tick workers: [1-9][0-9]*.*Overworld: [1-9][0-9]*, slowest region [0-9.]+ ms/)
     await expectCommand(guest, '/morecore regions', /command.unknown.command/)
+    await complete(admin, '/morecore th', 10, 2, ['threads'])
+    await complete(guest, '/morecore th', 10, 2, [])
+    const threads = await expectCommand(admin, '/morecore threads', /MoreCore threads/)
+    const tickWorkers = single ? '1 (main, normalized budget 1)' : '2 (pool, normalized budget 2)'
+    const ioWorkers = Number(!volatile)
+    assert.ok(threads.includes(`mode ${mode}; tick workers: ${tickWorkers}; lighting workers: 2; chunk I/O: ${ioWorkers}; level I/O: ${ioWorkers}; player I/O: ${ioWorkers}`), threads)
+    await expectCommand(guest, '/morecore threads', /command.unknown.command/)
     await complete(guest, '/list uu', 6, 2, ['uuids'])
     const guestUuid = op(guest.username).uuid
     const listReply = await expectCommand(guest, '/list', /commands.list.players/)

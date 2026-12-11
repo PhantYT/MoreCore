@@ -369,8 +369,16 @@ fn block_state(
             Down => ("ceiling", player),
             side => ("wall", side),
         };
-        if name != "grindstone" && !sturdy_at(world, target.relative(ctx.face.opposite())) {
-            return None;
+        if name != "grindstone" {
+            let support = world.block(target.relative(ctx.face.opposite()));
+            let attached = if name == "lever" || name.ends_with("_button") {
+                button_or_lever_support(support, ctx.face)
+            } else {
+                sturdy(support)
+            };
+            if !attached {
+                return None;
+            }
         }
         s = set(set(s, "face", face), "facing", facing.name());
     } else if let Some(side) = wall {
@@ -561,6 +569,25 @@ fn full_horizontal_support(support: BlockState, side: Direction) -> bool {
             Some("inner_right") => side == facing || side == facing.clockwise(),
             _ => false,
         };
+    }
+    sturdy(support)
+}
+
+/// The full vertical face of a slab or stair is the solid base half,
+/// regardless of step corner shape or whether the block is waterlogged.
+fn button_or_lever_support(support: BlockState, side: Direction) -> bool {
+    if side.is_horizontal() {
+        return full_horizontal_support(support, side);
+    }
+    if !support.is_valid() {
+        return false;
+    }
+    let half = if side == Up { "top" } else { "bottom" };
+    if is_slab(support) {
+        return matches!(support.get("type"), Some("double")) || support.get("type") == Some(half);
+    }
+    if support.block().name.ends_with("_stairs") {
+        return support.get("half") == Some(half);
     }
     sturdy(support)
 }
@@ -863,6 +890,40 @@ mod soil_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn button_and_lever_require_full_vertical_or_horizontal_face() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        for slab in ["top", "bottom", "double"] {
+            let state = parse(&format!("oak_slab[type={slab}]"));
+            for face in Direction::ALL {
+                let expected =
+                    slab == "double" || (slab == "top" && face == Up) || (slab == "bottom" && face == Down);
+                assert_eq!(button_or_lever_support(state, face), expected, "{slab} {face:?}");
+            }
+        }
+        for half in ["top", "bottom"] {
+            for shape in [
+                "straight",
+                "inner_left",
+                "inner_right",
+                "outer_left",
+                "outer_right",
+            ] {
+                let state = parse(&format!("oak_stairs[half={half},shape={shape}]"));
+                assert_eq!(button_or_lever_support(state, Up), half == "top");
+                assert_eq!(button_or_lever_support(state, Down), half == "bottom");
+                for side in [North, South, East, West] {
+                    assert_eq!(
+                        button_or_lever_support(state, side),
+                        full_horizontal_support(state, side)
+                    );
+                }
+            }
+        }
+        assert!(button_or_lever_support(parse("stone"), Up));
+        assert!(!button_or_lever_support(BlockState::AIR, Down));
     }
 
     #[test]

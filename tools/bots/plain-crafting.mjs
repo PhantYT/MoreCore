@@ -289,14 +289,14 @@ async function check (server, state, index, enabled) {
   assert.equal(Object.keys(liveState()).length, Object.values(liveState()).includes('oak_planks:2') ? 3 : 4)
   assert.equal(state.drops.length, 1, 'crafting close dropped an item or created a duplicate')
   // Subsequent materials come from the same experimental, server-proven ground-source path.
-  const receiveMaterial = async (item, quantity) => {
+  const receiveMaterial = async (item, quantity, expectedTotal = quantity) => {
     await teleport(server, state, [x, 4, 5.5])
     const previousDrops = state.drops.length
     state.bot.chat(`/morecore test-item ${item} ${quantity}`)
     await wait(() => state.drops.length > previousDrops, `${item}: test ingredient did not spawn`)
     const drop = state.drops[previousDrops]
     positionPacket(state, [x + 2, 4, 5.5])
-    const slot = () => Object.keys(liveState()).find(key => liveState()[key] === `${item}:${quantity}`)
+    const slot = () => Object.keys(liveState()).find(key => liveState()[key] === `${item}:${expectedTotal}`)
     await wait(() => slot() && state.removals.includes(drop.entityId), `${item}: uncollected test ingredient`)
     return Number(slot())
   }
@@ -401,8 +401,23 @@ async function check (server, state, index, enabled) {
   await act(3, { 3: 'egg:1', 0: 'pumpkin_pie:1', cursor: null }, 'shapeless pie preview')
   await act(0, { 0: null, 1: null, 3: null, 4: null, cursor: 'pumpkin_pie:1' }, 'craft exactly one pie')
   await act(21, { 21: 'pumpkin_pie:1', cursor: null }, 'store pie')
-  assert.equal(state.drops.length, 13, 'material fixtures should be the only dropped entities')
-  console.log(`PASS ${state.version}: planks, sticks, table, both fuels for torches, wool, sandstone, stone button and plate, sugar and book, shears and flint and steel, pumpkin pie; exact consumption, wrong shapes and stale/forged rejection, grid and cursor restitution.`)
+  const wool = await receiveMaterial('white_wool', 1, 2)
+  await act(wool, { [wool]: null, cursor: 'white_wool:2' }, 'take crafted and collected wool')
+  await act(3, { 3: 'white_wool:1', cursor: 'white_wool:1' }, 'put wool bottom left', { mouseButton: 1 })
+  await act(4, { 4: 'white_wool:1', 0: 'white_carpet:3', cursor: null }, 'bottom row makes three carpets')
+  await act(0, { 0: null, 3: null, 4: null, cursor: 'white_carpet:3' }, 'craft exactly three carpets')
+  await act(22, { 22: 'white_carpet:3', cursor: null }, 'store white carpets')
+  const snow = await receiveMaterial('snowball', 4)
+  await act(snow, { [snow]: null, cursor: 'snowball:4' }, 'take four snowballs')
+  for (let slot = 1; slot <= 4; slot++) {
+    const expected = { [slot]: 'snowball:1', cursor: slot < 4 ? `snowball:${4 - slot}` : null }
+    if (slot === 4) expected[0] = 'snow_block:1'
+    await act(slot, expected, 'place snowball', { mouseButton: 1 })
+  }
+  await act(0, { 0: null, 1: null, 2: null, 3: null, 4: null, cursor: 'snow_block:1' }, 'craft one snow block')
+  await act(23, { 23: 'snow_block:1', cursor: null }, 'store snow block')
+  assert.equal(state.drops.length, 15, 'material fixtures should be the only dropped entities')
+  console.log(`PASS ${state.version}: planks, sticks, table, both fuels for torches, wool, sandstone, stone button and plate, sugar and book, shears and flint and steel, pumpkin pie, white carpet and snow block; exact consumption, wrong shapes and stale/forged rejection, grid and cursor restitution.`)
 }
 
 try {
