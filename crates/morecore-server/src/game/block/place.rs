@@ -640,6 +640,21 @@ fn cactus_supported(world: &impl BlockGetter, target: BlockPos) -> bool {
         })
 }
 
+/// Hanging roots need a full underside, not a center attachment like lanterns.
+pub(in crate::game) fn hanging_root_support(above: BlockState) -> bool {
+    if !above.is_valid() {
+        return false;
+    }
+    let name = above.block().name;
+    if matches!(name, "chain" | "iron_chain") {
+        return false;
+    }
+    if is_slab(above) || name.ends_with("_stairs") {
+        return button_or_lever_support(above, Down);
+    }
+    sturdy(above) || name == "hanging_roots"
+}
+
 /// Whether a block that stands on a floor or hangs from a ceiling has something there.
 fn supported(world: &mut impl BlockGetter, block: u16, target: BlockPos) -> bool {
     let info = &BLOCKS[usize::from(block)];
@@ -651,13 +666,8 @@ fn supported(world: &mut impl BlockGetter, block: u16, target: BlockPos) -> bool
     };
     if HANGING.contains(&name) || name.ends_with("_hanging_sign") {
         let above = world.block(target.relative(Up));
-        if name == "hanging_roots" && above.is_valid() {
-            if matches!(above.block().name, "chain" | "iron_chain") {
-                return false;
-            }
-            if is_slab(above) || above.block().name.ends_with("_stairs") {
-                return button_or_lever_support(above, Down);
-            }
+        if name == "hanging_roots" {
+            return hanging_root_support(above);
         }
         return sturdy(above) || same_plant(above);
     }

@@ -33,8 +33,8 @@ pub(super) mod wall_connections;
 pub(super) mod wheat_harvest;
 pub(super) mod wire_state;
 
-pub(super) use place::place_with_crop_soil;
 pub use place::{PlaceContext, Placement, place};
+pub(super) use place::{hanging_root_support, place_with_crop_soil};
 
 use std::sync::LazyLock;
 

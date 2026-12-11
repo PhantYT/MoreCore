@@ -19,7 +19,7 @@ const binary = process.env.MC_PICKAXE_MINING_BINARY
   ? resolve(process.env.MC_PICKAXE_MINING_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const mineTarget = process.env.MC_PICKAXE_MINING_BLOCK ?? 'stone'
-assert.ok(['stone', 'stone_bricks', 'polished_andesite'].includes(mineTarget), 'unsupported fixture target')
+assert.ok(['stone', 'stone_bricks', 'polished_andesite', 'polished_granite', 'polished_diorite'].includes(mineTarget), 'unsupported fixture target')
 const minedDrop = mineTarget === 'stone' ? 'cobblestone' : mineTarget
 const servers = []
 const clients = new Set()

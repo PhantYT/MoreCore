@@ -946,19 +946,31 @@ impl Region {
             let Some(before) = self.chunks.block(support).filter(|old| *old != after) else {
                 continue;
             };
-            let Some(y) = support.y.checked_add(1).filter(|y| (min_y..=max_y).contains(y)) else {
-                continue;
-            };
-            let above = BlockPos::new(support.x, y, support.z);
-            let Some(plant) = self.chunks.block(above) else {
-                continue;
-            };
-            if block::crop_soil::supports(plant, before) == Some(true)
-                && block::crop_soil::supports(plant, after) == Some(false)
-                && !changes.iter().any(|&(pos, _)| pos == above)
-                && self.may_build_at(ctx, player, above)
-            {
-                changes.push((above, BlockState::AIR));
+            if let Some(y) = support.y.checked_add(1).filter(|y| (min_y..=max_y).contains(y)) {
+                let above = BlockPos::new(support.x, y, support.z);
+                if let Some(plant) = self.chunks.block(above) {
+                    if block::crop_soil::supports(plant, before) == Some(true)
+                        && block::crop_soil::supports(plant, after) == Some(false)
+                        && !changes.iter().any(|&(pos, _)| pos == above)
+                        && self.may_build_at(ctx, player, above)
+                    {
+                        changes.push((above, BlockState::AIR));
+                    }
+                }
+            }
+            if block::hanging_root_support(before) && !block::hanging_root_support(after) {
+                if let Some(y) = support.y.checked_sub(1).filter(|y| (min_y..=max_y).contains(y)) {
+                    let below = BlockPos::new(support.x, y, support.z);
+                    if let Some(plant) = self.chunks.loaded_terrain_block(below) {
+                        if plant.is_valid()
+                            && plant.block().name == "hanging_roots"
+                            && !changes.iter().any(|&(pos, _)| pos == below)
+                            && self.may_build_at(ctx, player, below)
+                        {
+                            changes.push((below, block::remains_of(plant)));
+                        }
+                    }
+                }
             }
         }
     }

@@ -110,7 +110,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["execute"],
         level: 2,
-        usage: "/execute <if|unless> <block x y z id|entity online-player|@s>",
+        usage: "/execute <if|unless> <block x y z id|entity player|score holder objective matches range>",
     },
     Command {
         names: &["weather"],
@@ -366,6 +366,11 @@ pub fn tree_for(level: u8) -> CommandTree {
                         t.server_argument(pos, "id", Parser::ResourceLocation, true);
                         let entity = t.literal(branch, "entity", false);
                         t.server_argument(entity, "target", word, true);
+                        let score = t.literal(branch, "score", false);
+                        let holder = t.argument(score, "holder", word, false);
+                        let objective = t.argument(holder, "objective", word, false);
+                        let matches = t.literal(objective, "matches", false);
+                        t.argument(matches, "range", word, true);
                     }
                 }
                 "particle" => {
@@ -880,7 +885,8 @@ fn options<'a>(
         ("gamerule", []) => DAY_RULES,
         ("gamerule", [name]) if DAY_RULES.contains(name) => &["false", "true"],
         ("execute", []) => &["if", "unless"],
-        ("execute", ["if" | "unless"]) => &["block", "entity"],
+        ("execute", ["if" | "unless"]) => &["block", "entity", "score"],
+        ("execute", ["if" | "unless", "score", _, _]) => &["matches"],
         ("execute", ["if" | "unless", "entity"]) => {
             return player_names()
                 .into_iter()
@@ -2476,6 +2482,76 @@ fn fill_command(g: &mut Game, src: Source, args: &[&str]) {
     }
 }
 
+fn score_range(raw: &str) -> Option<std::ops::RangeInclusive<i32>> {
+    let parse = |value: &str| {
+        let digits = value.strip_prefix('-').unwrap_or(value);
+        (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| value.parse::<i32>().ok())
+            .flatten()
+    };
+    let (low, high) = if let Some((low, high)) = raw.split_once("..") {
+        match (low, high) {
+            ("", "") => return None,
+            ("", high) => (i32::MIN, parse(high)?),
+            (low, "") => (parse(low)?, i32::MAX),
+            (low, high) => (parse(low)?, parse(high)?),
+        }
+    } else {
+        let exact = parse(raw)?;
+        (exact, exact)
+    };
+    (low <= high).then_some(low..=high)
+}
+
+fn execute_score(g: &mut Game, src: Source, args: &[&str]) {
+    use super::scoreboard::Error;
+    let [
+        condition @ ("if" | "unless"),
+        "score",
+        holder,
+        objective,
+        "matches",
+        raw,
+    ] = *args
+    else {
+        error(
+            g,
+            src,
+            Text::literal("Expected if/unless score <holder> <objective> matches <range>."),
+        );
+        return;
+    };
+    let Some(range) = score_range(raw) else {
+        error(
+            g,
+            src,
+            Text::literal("Expected an ordered signed 32-bit score or range."),
+        );
+        return;
+    };
+    let matched = match g.scoreboard.get_score(objective, holder) {
+        Ok(value) => range.contains(&value),
+        Err(Error::MissingScore) => false,
+        Err(Error::NotFound) => {
+            error(g, src, Text::literal("No such scoreboard objective."));
+            return;
+        }
+        Err(_) => {
+            error(
+                g,
+                src,
+                Text::literal("Expected one literal scoreboard holder, not a selector."),
+            );
+            return;
+        }
+    };
+    if matched == (condition == "if") {
+        reply(g, src, tr("commands.execute.conditional.pass", Vec::new()));
+    } else {
+        error(g, src, tr("commands.execute.conditional.fail", Vec::new()));
+    }
+}
+
 /// Exact online names (and the current player) only: missing players are false, unsupported
 /// selectors are errors so an invalid selector can never cause a successful `unless`.
 fn execute_online_player(g: &mut Game, src: Source, args: &[&str]) {
@@ -3561,13 +3637,11 @@ pub(super) fn run_measured(
         "clear" => clear_command(g, src, &args),
         "give" => give_command(g, src, &args),
         "clone" => clone_command(g, src, &args),
-        "execute" => {
-            if args.get(1) == Some(&"entity") {
-                execute_online_player(g, src, &args);
-            } else {
-                execute_block(g, src, &args);
-            }
-        }
+        "execute" => match args.get(1).copied() {
+            Some("entity") => execute_online_player(g, src, &args),
+            Some("score") => execute_score(g, src, &args),
+            _ => execute_block(g, src, &args),
+        },
         "fill" => fill_command(g, src, &args),
         "setblock" => setblock_command(g, src, &args),
         "tag" => tag_command(g, src, &args),
@@ -4501,6 +4575,17 @@ mod tests {
             assert!(parse_stop_sound(bad).is_none());
         }
         assert!(parse_stop_sound(&["*", &"a".repeat(257)]).is_none());
+    }
+
+    #[test]
+    fn score_ranges_are_signed_inclusive_and_never_treat_invalid_as_unbounded() {
+        assert_eq!(score_range("-7"), Some(-7..=-7));
+        assert_eq!(score_range("-7..7"), Some(-7..=7));
+        assert_eq!(score_range("..-2147483648"), Some(i32::MIN..=i32::MIN));
+        assert_eq!(score_range("2147483647.."), Some(i32::MAX..=i32::MAX));
+        for raw in ["", "..", "3..2", "1...2", "+2", "2147483648..", "..-2147483649"] {
+            assert_eq!(score_range(raw), None, "{raw}");
+        }
     }
 
     #[test]

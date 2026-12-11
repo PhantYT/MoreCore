@@ -54,7 +54,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental) await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-neighbor-connections = true\n')
+  if (experimental) await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-neighbor-connections = true\nexperimental-crop-soil = true\n')
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -362,6 +362,15 @@ async function check (server, actor, viewer, enabled) {
     ladder(bottomCeiling, 0, 'hanging_roots')
     await wait(() => states.every(client => block(client, bottomPillar)?.name === 'hanging_roots'),
       'full bottom slab underside refused roots')
+    await dig(bottomCeiling)
+    if (enabled) {
+      await wait(() => states.every(client => block(client, bottomPillar)?.name === 'air'),
+        'hanging roots remained after creative support break')
+    } else {
+      await sendFence()
+      assert.ok(states.every(client => block(client, bottomPillar)?.name === 'hanging_roots'),
+        'default mode unexpectedly removed hanging roots')
+    }
 
     const topPillar = at(-2, -1)
     const topCeiling = topPillar.offset(0, 1, 0)

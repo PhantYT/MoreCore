@@ -25,8 +25,8 @@ pub fn resolve(
     // branch is out of scope; ores and other blocks are deliberately not inferred.
     let drop = match state.block().name {
         "stone" => "cobblestone",
-        name
-        @ ("cobblestone" | "granite" | "diorite" | "andesite" | "stone_bricks" | "polished_andesite") => name,
+        name @ ("cobblestone" | "granite" | "diorite" | "andesite" | "stone_bricks" | "polished_andesite"
+        | "polished_granite" | "polished_diorite") => name,
         _ => return None,
     };
     Some(ItemStack::new(item_by_name(drop)?, 1))
@@ -56,6 +56,8 @@ mod tests {
                 ("andesite", "andesite"),
                 ("stone_bricks", "stone_bricks"),
                 ("polished_andesite", "polished_andesite"),
+                ("polished_granite", "polished_granite"),
+                ("polished_diorite", "polished_diorite"),
             ] {
                 assert_eq!(
                     resolve(state(block), Some(held), true),
