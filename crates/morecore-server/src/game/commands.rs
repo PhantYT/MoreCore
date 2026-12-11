@@ -370,7 +370,7 @@ pub fn tree_for(level: u8) -> CommandTree {
                         let branch = t.literal(root, condition, false);
                         let block = t.literal(branch, "block", false);
                         let pos = t.argument(block, "pos", Parser::BlockPos, false);
-                        t.server_argument(pos, "id", Parser::ResourceLocation, true);
+                        t.server_argument(pos, "predicate", Parser::BlockPredicate, true);
                         let blocks = t.literal(branch, "blocks", false);
                         let low = t.argument(blocks, "start", Parser::BlockPos, false);
                         let high = t.argument(low, "end", Parser::BlockPos, false);
@@ -3056,6 +3056,53 @@ fn execute_biome(g: &mut Game, src: Source, args: &[&str]) {
     }
 }
 
+const MAX_BLOCK_TEST_PROPERTIES: usize = 8;
+
+struct BlockTest<'a> {
+    base: morecore_data::BlockState,
+    properties: [Option<(&'a str, &'a str)>; MAX_BLOCK_TEST_PROPERTIES],
+}
+
+fn parse_block_test(input: &str) -> Option<BlockTest<'_>> {
+    let (name, props) = if let Some((name, tail)) = input.split_once('[') {
+        (name, Some(tail.strip_suffix(']')?))
+    } else {
+        (input, None)
+    };
+    let base = morecore_data::BlockState::default_of(name.strip_prefix("minecraft:").unwrap_or(name))?;
+    let mut properties = [None; MAX_BLOCK_TEST_PROPERTIES];
+    if let Some(props) = props.filter(|props| !props.is_empty()) {
+        for (i, prop) in props.split(',').enumerate() {
+            if i == MAX_BLOCK_TEST_PROPERTIES {
+                return None;
+            }
+            let (key, value) = prop.split_once('=')?;
+            if properties[..i]
+                .iter()
+                .flatten()
+                .any(|&(existing, _)| existing == key)
+                || base.with(key, value).is_none()
+            {
+                return None;
+            }
+            properties[i] = Some((key, value));
+        }
+    }
+    Some(BlockTest { base, properties })
+}
+
+impl BlockTest<'_> {
+    fn matches(&self, observed: morecore_data::BlockState) -> bool {
+        observed.is_valid()
+            && observed.block_id() == self.base.block_id()
+            && self
+                .properties
+                .iter()
+                .flatten()
+                .all(|&(key, value)| observed.get(key) == Some(value))
+    }
+}
+
 /// A terminal condition is observational, even when false. Do not use the eager block getter:
 /// an unavailable chunk is not an observation of air (or of any other block).
 fn execute_block(g: &mut Game, src: Source, args: &[&str]) {
@@ -3077,12 +3124,13 @@ fn execute_block(g: &mut Game, src: Source, args: &[&str]) {
         );
         return;
     };
-    let Some(want) = morecore_data::BlockState::default_of(name.strip_prefix("minecraft:").unwrap_or(name))
-    else {
+    let Some(want) = parse_block_test(name) else {
         error(
             g,
             src,
-            Text::literal("Expected a known block id without a tag, properties or NBT."),
+            Text::literal(
+                "Expected a known block id with up to eight distinct exact properties, without a tag or NBT.",
+            ),
         );
         return;
     };
@@ -3100,7 +3148,7 @@ fn execute_block(g: &mut Game, src: Source, args: &[&str]) {
         );
         return;
     };
-    let matched = actual.block_id() == want.block_id();
+    let matched = want.matches(actual);
     if matched == (condition == "if") {
         reply(g, src, tr("commands.execute.conditional.pass", Vec::new()));
     } else {
@@ -5102,6 +5150,36 @@ mod tests {
         assert_eq!(item_condition_count(Some(ItemStack::new(stone, 7)), stone), 7);
         assert_eq!(item_condition_count(Some(ItemStack::new(stone, 7)), stick), 0);
         assert_eq!(item_condition_count(Some(ItemStack::new(stone, 0)), stone), 0);
+    }
+
+    #[test]
+    fn block_condition_checks_only_explicit_properties() {
+        let block = |name| morecore_data::BlockState::parse(name).unwrap();
+        let top = block("oak_stairs[facing=north,half=top,waterlogged=true]");
+        let bottom = block("oak_stairs[facing=north,half=bottom]");
+        let fresh = block("oak_stairs[facing=west,half=top]");
+        let probe = |name| parse_block_test(name).unwrap();
+        assert!(probe("oak_stairs").matches(top));
+        assert!(probe("oak_stairs[]").matches(top));
+        assert!(probe("minecraft:oak_stairs[half=top,facing=north]").matches(top));
+        assert!(!probe("minecraft:oak_stairs[half=top,facing=north]").matches(bottom));
+        assert!(!probe("minecraft:oak_stairs[half=top,facing=north]").matches(fresh));
+        assert!(!probe("spruce_stairs[half=top]").matches(top));
+        assert!(!probe("air").matches(morecore_data::BlockState(u16::MAX)));
+        for input in [
+            "#minecraft:stairs",
+            "oak_stairs{}",
+            "oak_stairs[half=top]{}",
+            "oak_stairs[half=top,half=bottom]",
+            "oak_stairs[half=top,half=top]",
+            "oak_stairs[half=whatever]",
+            "oak_stairs[unknown=true]",
+            "oak_stairs[half=top,]",
+            "oak_stairs[half]",
+            "oak_stairs[half=top",
+        ] {
+            assert!(parse_block_test(input).is_none(), "{input}");
+        }
     }
 
     #[test]

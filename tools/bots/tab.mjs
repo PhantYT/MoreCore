@@ -194,6 +194,7 @@ try {
   for (const [i, version] of versions.entries()) {
     const [admin, guest] = clients.slice(i * 2, i * 2 + 2)
     assert.match(JSON.stringify(admin.tree), /minecraft:ask_server/, `${version}: missing server suggestion flag`)
+    assert.match(JSON.stringify(admin.tree), /minecraft:block_predicate/, `${version}: missing native block predicate parser`)
     await complete(guest, '/help s', 6, 1, [])
     await complete(guest, '/ver', 1, 3, ['version'])
     await complete(admin, '/morecore ver', 10, 3, ['version'])
@@ -310,6 +311,16 @@ try {
     await expectCommand(admin, '/execute unless block ~ 100 ~ air', /commands.execute.conditional.fail/)
     await expectCommand(admin, '/execute unless block 123456 100 123456 air', /requires loaded terrain/)
     await expectCommand(admin, '/execute if block ~ 100 ~ minecraft:not_a_block', /Expected a known block id/)
+    // The loaded flat terrain is grass_block with snowy=false on all three protocols.
+    const snowy = '/execute if block ~ 3 ~ minecraft:grass_block'
+    await expectCommand(admin, snowy + '[snowy=false]', /commands.execute.conditional.pass/)
+    await expectCommand(admin, snowy + '[snowy=true]', /commands.execute.conditional.fail/)
+    await expectCommand(admin, snowy.replace(' if ', ' unless ') + '[snowy=true]', /commands.execute.conditional.pass/)
+    await expectCommand(guest, snowy + '[snowy=false]', /command.unknown.command/)
+    for (const suffix of ['[snowy=maybe]', '[snowy=false,snowy=true]', '[snowy=false,]', '[snowy=false]{}']) {
+      await expectCommand(admin, snowy + suffix, /Expected a known block id/)
+    }
+    await expectCommand(admin, '/execute unless block 123456 3 123456 grass_block[snowy=false]', /requires loaded terrain/)
     await expectCommand(admin, '/execute if block ~ 100 ~ air run list', /Expected if\/unless block/)
     await complete(admin, '/execute unless ', 16, 0, ['biome', 'block', 'blocks', 'dimension', 'entity', 'items', 'loaded', 'score'])
     const blocksPrefix = '/execute if blocks ~ 100 ~ ~ 100 ~ ~ 100 ~ '

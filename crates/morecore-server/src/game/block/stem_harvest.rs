@@ -1,0 +1,69 @@
+//! Ordinary empty-hand seed loot for an unattached pumpkin or melon stem.
+
+use morecore_data::{BlockState, item_by_name};
+use morecore_protocol::packets::play::ItemStack;
+
+fn species(state: BlockState) -> Option<&'static str> {
+    if !state.is_valid() {
+        return None;
+    }
+    match state.block().name {
+        "melon_stem" => Some("melon_seeds"),
+        "pumpkin_stem" => Some("pumpkin_seeds"),
+        _ => None,
+    }
+}
+
+pub(in crate::game) fn is_stem(state: BlockState) -> bool {
+    species(state).is_some()
+}
+
+/// The Java table samples Binomial(3, (age + 1)/15), without explosion decay.
+/// The outer Option rejects invalid input; an empty inner result is valid
+/// loot and the block must still be removed without spawning an entity.
+pub(in crate::game) fn drops(state: BlockState, rolls: [u8; 3]) -> Option<Option<ItemStack>> {
+    let seeds = item_by_name(species(state)?)?;
+    let age = state.get("age")?.parse::<u8>().ok()?;
+    if age > 7 || rolls.iter().any(|&roll| roll >= 15) {
+        return None;
+    }
+    let count = rolls.into_iter().filter(|&roll| roll <= age).count() as i32;
+    Some((count > 0).then(|| ItemStack::new(seeds, count)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vanilla_binomial_counts_at_all_ages_and_for_both_species() {
+        for (stem, seed) in [("melon_stem", "melon_seeds"), ("pumpkin_stem", "pumpkin_seeds")] {
+            let seed = item_by_name(seed).unwrap();
+            for age in 0..=7 {
+                let state = BlockState::parse(&format!("{stem}[age={age}]")).unwrap();
+                assert!(is_stem(state));
+                assert_eq!(drops(state, [age + 1; 3]), Some(None));
+                for expected in 1..=3 {
+                    let rolls = std::array::from_fn(|i| if i < expected { age } else { age + 1 });
+                    assert_eq!(
+                        drops(state, rolls),
+                        Some(Some(ItemStack::new(seed, expected as i32)))
+                    );
+                }
+                assert_eq!(drops(state, [0, 0, 15]), None);
+            }
+        }
+        for name in [
+            "melon",
+            "pumpkin",
+            "attached_melon_stem",
+            "attached_pumpkin_stem",
+            "wheat",
+        ] {
+            let state = BlockState::default_of(name).unwrap();
+            assert!(!is_stem(state));
+            assert_eq!(drops(state, [0; 3]), None);
+        }
+        assert_eq!(drops(BlockState(u16::MAX), [0; 3]), None);
+    }
+}

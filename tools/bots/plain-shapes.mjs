@@ -526,6 +526,23 @@ async function check (server, actor, viewer, enabled) {
     'ladder backing support opt-in/default mismatch')
   console.log(`PASS ${actor.version}: direct dry ladder support (neighbor flag ${enabled}).`)
 
+  if (!enabled) await dig(wallLight)
+  await place('stone', 0, uprightChain)
+  await place('stone', 0, decoyWall)
+  ladder(uprightChain, 5, 'oak_sign')
+  await wait(() => states.every(client => block(client, wallLight)?.name === 'oak_wall_sign'),
+    'dry wall sign backing fixture missing')
+  await checkProps(wallLight, { facing: 'east', waterlogged: false }, 'dry wall sign facing/state')
+  await dig(decoyWall)
+  await sendFence()
+  assert.ok(states.every(client => block(client, wallLight)?.name === 'oak_wall_sign'),
+    'unrelated side break detached wall sign')
+  await dig(uprightChain)
+  await sendFence()
+  assert.ok(states.every(client => block(client, wallLight)?.name === (enabled ? 'air' : 'oak_wall_sign')),
+    'wall sign backing support opt-in/default mismatch')
+  console.log(`PASS ${actor.version}: direct dry wall sign support (neighbor flag ${enabled}).`)
+
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {
     east: arms, west: arms, north: 'none', south: 'none', up, waterlogged: false

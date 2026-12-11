@@ -145,6 +145,7 @@ pub(super) enum ManualHarvest {
     Potato,
     NetherWart,
     Cocoa,
+    Stem,
 }
 
 impl ManualHarvest {
@@ -155,6 +156,7 @@ impl ManualHarvest {
             || config.experimental_potato_harvest
             || config.experimental_nether_wart_harvest
             || config.experimental_cocoa_harvest
+            || config.experimental_stem_harvest
     }
 
     pub(super) fn enabled(config: &crate::config::ServerConfig, state: BlockState) -> Option<Self> {
@@ -170,6 +172,8 @@ impl ManualHarvest {
             Some(Self::NetherWart)
         } else if config.experimental_cocoa_harvest && is_cocoa(state) {
             Some(Self::Cocoa)
+        } else if config.experimental_stem_harvest && block::stem_harvest::is_stem(state) {
+            Some(Self::Stem)
         } else {
             None
         }
@@ -180,6 +184,7 @@ impl ManualHarvest {
             Self::Wheat | Self::Carrot | Self::Potato => "7",
             Self::Beetroot | Self::NetherWart => "3",
             Self::Cocoa => "2",
+            Self::Stem => "7",
         };
         state.get("age") == Some(age)
     }
@@ -188,7 +193,7 @@ impl ManualHarvest {
         match self {
             // Mature potatoes reserve the optional poison entity before the roll.
             Self::Wheat | Self::Beetroot | Self::Potato => 1 + usize::from(self.is_mature(state)),
-            Self::Carrot | Self::NetherWart | Self::Cocoa => 1,
+            Self::Carrot | Self::NetherWart | Self::Cocoa | Self::Stem => 1,
         }
     }
 
@@ -203,6 +208,7 @@ impl ManualHarvest {
             Self::Potato => block::potato_harvest::drops(state, rolls, poison_roll),
             Self::NetherWart => Some([Some(block::nether_wart_harvest::drops(state, rolls[0])?), None]),
             Self::Cocoa => Some([Some(cocoa_drops(state)?), None]),
+            Self::Stem => Some([block::stem_harvest::drops(state, rolls)?, None]),
         }
     }
 }
@@ -648,7 +654,10 @@ impl Region {
             return false;
         };
         use rand::Rng;
-        let (rolls, poison_roll) = if crop.is_mature(state) && !matches!(crop, ManualHarvest::Cocoa) {
+        let (rolls, poison_roll) = if matches!(crop, ManualHarvest::Stem) {
+            let mut rng = rand::thread_rng();
+            (std::array::from_fn(|_| rng.gen_range(0..15)), 99)
+        } else if crop.is_mature(state) && !matches!(crop, ManualHarvest::Cocoa) {
             let mut rng = rand::thread_rng();
             let rolls = if matches!(crop, ManualHarvest::NetherWart) {
                 [rng.gen_range(0..3), 0, 0]
@@ -669,7 +678,7 @@ impl Region {
         };
         let count = loot.iter().flatten().count();
         if self.drop_slot_count() + count > super::region::GROUND_ITEM_ADMISSION
-            || ids.at(count - 1).is_none()
+            || (count > 0 && ids.at(count - 1).is_none())
             || self.ground_items.try_reserve(count).is_err()
         {
             return false;
@@ -1015,6 +1024,7 @@ impl Region {
                     && self.chunks.loaded_terrain_block(pos).is_some_and(|attachment| {
                         block::wall_torch_uses_face(attachment, face)
                             || block::dry_ladder_uses_face(attachment, face)
+                            || block::dry_wall_sign_uses_face(attachment, face)
                             || block::inactive_switch_uses_face(attachment, face)
                     })
                     && !changes.iter().any(|&(changed, _)| changed == pos)

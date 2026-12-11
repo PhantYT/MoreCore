@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-bone-meal-'))
 const binary = process.env.MC_PLAIN_BONE_MEAL_BINARY
   ? resolve(process.env.MC_PLAIN_BONE_MEAL_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const stemHarvest = process.env.MC_PLAIN_STEM_HARVEST === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -55,7 +56,8 @@ async function launch (label, experimental) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-crop-soil = true\nexperimental-ground-items = true\n' +
-    (experimental ? 'experimental-crop-fertilization = true\n' : ''))
+    (experimental ? 'experimental-crop-fertilization = true\n' : '') +
+    (experimental && stemHarvest ? 'experimental-stem-harvest = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -200,6 +202,37 @@ async function check (server, actor, viewer, enabled) {
   await wait(() => has(cocoa, 'cocoa') && ageIs(cocoa, 0), 'cocoa seed did not attach')
   assert.ok(clients.every(client => client.bot.blockAt(cocoa)?.getProperties()?.facing === 'west'))
 
+  const stemDrops = new Map()
+  if (stemHarvest) {
+    for (const state of clients) {
+      const dropped = []
+      const metadata = []
+      stemDrops.set(state, { dropped, metadata })
+      state.bot._client.on('spawn_entity', p => {
+        if (p.type === state.bot.registry.entitiesByName.item.id) dropped.push(p)
+      })
+      state.bot._client.on('entity_metadata', p => metadata.push(p))
+    }
+  }
+  const dropsAt = (state, pos) => {
+    const { dropped, metadata } = stemDrops.get(state)
+    const observed = dropped.filter(p => Math.abs(p.x - pos.x - 0.375) <= 0.125 &&
+      Math.abs(p.z - pos.z - 0.5) <= 0.125 && Math.abs(p.y - pos.y) <= 0.75)
+    return [...new Set(observed.map(packet => packet.entityId))].map(id => {
+      const key = state.legacy ? 7 : 8
+      const stack = metadata.find(packet => packet.entityId === id &&
+        packet.metadata.some(entry => entry.key === key && entry.value?.itemCount))
+        ?.metadata.find(entry => entry.key === key)?.value
+      return stack && [state.bot.registry.items[stack.itemId]?.name, stack.itemCount]
+    })
+  }
+  const aimAtStem = async pos => {
+    positionPacket(actor, [pos.x + 0.5, 4, pos.z + 2.5], true)
+    await sendFence()
+  }
+  const digStem = location => actor.bot._client.write('block_dig', {
+    status: 0, location, face: 3, sequence: ++actor.sequence
+  })
   // Reuse the same single Creative bone meal for every attempt. If used up
   // accidentally, the later positive uses cannot pass.
   provision('bone_meal', 2)
@@ -211,6 +244,17 @@ async function check (server, actor, viewer, enabled) {
     actor.bot.chat('/morecore test-item bone_meal 1')
     await wait(() => actor.messages.some(text => text.includes('Fixture item unavailable')),
       'operator bone-meal fixture was available with fertilization off')
+    if (stemHarvest) {
+      const { crop, pos } = plots[6]
+      actor.bot.chat('/gamemode survival')
+      await wait(() => actor.bot.game.gameMode === 'survival', 'could not enter Survival for default-off stem')
+      select(8)
+      await aimAtStem(pos)
+      digStem(pos)
+      await sendFence()
+      assert.ok(has(pos, crop) && ageIs(pos, 0), 'stem harvesting was enabled by default')
+      assert.ok(clients.every(state => dropsAt(state, pos).length === 0))
+    }
     console.log(`PASS ${actor.version}: soil opt-in alone does not enable bone meal.`)
     return
   }
@@ -341,6 +385,27 @@ async function check (server, actor, viewer, enabled) {
     assert.equal(meal().count, 32 - accepted - stemUses, 'mature stem consumed bone meal')
   }
   console.log(`PASS ${actor.version}: melon and pumpkin stems mature without fruit; trusted bone meal consumed once per use.`)
+  if (stemHarvest) {
+    for (const { crop, item, pos, soilAt } of stemPlots) {
+      await aimAtStem(pos)
+      select(0) // still holds authoritative bone meal; not an empty main hand
+      await sendFence()
+      digStem(pos)
+      await sendFence()
+      assert.ok(has(pos, crop) && ageIs(pos, 7), 'held item entered the bare-hand stem path')
+      select(8)
+      await sendFence()
+      digStem(pos)
+      await wait(() => has(pos, 'air'), 'accepted stem break did not remove the stem on both clients')
+      await sendFence()
+      assert.ok(has(soilAt, 'farmland'), 'breaking a stem changed its support')
+      const expected = dropsAt(actor, pos)
+      assert.ok(expected.length <= 1 && expected.every(stack => stack && stack[0] === item &&
+        stack[1] >= 1 && stack[1] <= 3), 'stem drop not in the vanilla 0–3 seed range')
+      assert.deepEqual(dropsAt(viewer, pos), expected, 'observer saw different stem loot')
+      console.log(`PASS ${actor.version}: ${crop} left ${expected[0]?.[1] ?? 0} matching seeds after a bare-hand break.`)
+    }
+  }
   console.log(`PASS ${actor.version}: Creative controls and trusted Survival beetroot age 3; ${accepted} exact uses, ${noGrowth} accepted without growth, no spend on rejection or replay.`)
 
 }

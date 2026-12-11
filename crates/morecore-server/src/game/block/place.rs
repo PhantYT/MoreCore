@@ -690,6 +690,16 @@ pub(in crate::game) fn dry_ladder_uses_face(ladder: BlockState, face: Direction)
         && ladder.get("waterlogged") == Some("false")
 }
 
+/// A dry wall sign points away from its backing block. Hanging signs
+/// have separate orientation rules and are intentionally excluded.
+pub(in crate::game) fn dry_wall_sign_uses_face(sign: BlockState, face: Direction) -> bool {
+    sign.is_valid()
+        && face.is_horizontal()
+        && sign.block().name.ends_with("_wall_sign")
+        && sign.get("facing") == Some(face.name())
+        && sign.get("waterlogged") == Some("false")
+}
+
 /// A pressure plate depends on the face immediately below. For these known
 /// shapes, its centered upper support also covers the rigid-face cases.
 pub(in crate::game) fn simple_pressure_plate_uses_support(
@@ -1346,6 +1356,28 @@ mod soil_tests {
         }
         assert!(!dry_ladder_uses_face(block("tripwire_hook[facing=east]"), East));
         assert!(!dry_ladder_uses_face(BlockState(u16::MAX), East));
+    }
+
+    #[test]
+    fn dry_wall_sign_depends_only_on_its_backing_wall() {
+        let block = |name: &str| BlockState::parse(name).unwrap();
+        for wood in ["oak", "spruce", "bamboo"] {
+            for facing in [North, South, East, West] {
+                let dry = block(&format!("{wood}_wall_sign[facing={}]", facing.name()))
+                    .with("waterlogged", "false")
+                    .unwrap();
+                for face in Direction::ALL {
+                    assert_eq!(dry_wall_sign_uses_face(dry, face), face == facing);
+                    assert!(!dry_wall_sign_uses_face(
+                        dry.with("waterlogged", "true").unwrap(),
+                        face
+                    ));
+                }
+            }
+        }
+        for other in ["oak_sign", "oak_wall_hanging_sign[facing=east]", "air"] {
+            assert!(!dry_wall_sign_uses_face(block(other), East));
+        }
     }
 
     #[test]
