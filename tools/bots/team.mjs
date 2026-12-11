@@ -33,6 +33,7 @@ function open (name, version) {
   c.scoreEvents = []
   for (const event of ['chat', 'system_chat']) c.client.on(event, p => c.chatLog.push(JSON.stringify(p)))
   c.client.on('teams', packet => c.scoreEvents.push(packet))
+  c.client.on('declare_commands', data => { c.tree = data })
   clients.push(c)
   return c
 }
@@ -146,6 +147,31 @@ try {
   await expectCounts([[admin,14],[guest,14],[late,11],[latest,3],[emptied,1]])
   assert.deepEqual(shape(emptied.scoreEvents),[[0,'a',[]]])
   checkCosmetic(emptied.scoreEvents[0])
+  const rootLabels = c => {
+    const { nodes, rootIndex } = c.tree
+    return new Map(nodes[rootIndex].children.map(index => {
+      const node = nodes[index]
+      return [node.extraNodeData.name, node]
+    }))
+  }
+  await until(() => [admin,guest,late].every(c => c.tree),'namespace command trees')
+  for (const c of [admin,guest,late]) {
+    const commands = rootLabels(c)
+    assert(commands.has('minecraft:list'))
+    assert.deepEqual(commands.get('minecraft:list').children,commands.get('list').children)
+    assert.equal(commands.get('minecraft:list').flags.has_command,commands.get('list').flags.has_command)
+    assert(!commands.has('minecraft:tps'))
+    assert(!commands.has('minecraft:morecore'))
+    assert(!commands.has('minecraft:stop'))
+    assert.equal(commands.has('minecraft:team'),c===admin)
+    if (c===admin) assert.deepEqual(commands.get('minecraft:team').children,commands.get('team').children)
+    await expect(c,'/minecraft:help list','/list')
+    await expect(c,'/nonexistent:list','command.unknown.command')
+  }
+  await expect(guest,'/minecraft:team list','command.unknown.command')
+  await expect(late,'/minecraft:team list','command.unknown.command')
+  await expect(admin,'/minecraft:team list a','Team a has no members.')
+  console.log('PASS 1.16.5/1.21.4/1.21.11: native command trees share permission-filtered minecraft alias children with matching dispatch.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: one sorted native mode 4 bulk leave; list/duplicate/missing silent on team wire; late snapshot preserves cosmetics.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: exact native cosmetic mode 2, dedup and current Create with explicit members.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: operator-only volatile teams, no default frames, ordered exact literal transfer, current explicit join snapshot, and no gameplay option changes.')

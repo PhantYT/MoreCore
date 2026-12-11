@@ -83,6 +83,11 @@ const COMMANDS: &[Command] = &[
         usage: "/gamerule <doDaylightCycle|minecraft:advance_time> [true|false]",
     },
     Command {
+        names: &["spawnpoint"],
+        level: 2,
+        usage: "/spawnpoint <online player|@s> <x y z>",
+    },
+    Command {
         names: &["setworldspawn"],
         level: 2,
         usage: "/setworldspawn <x y z>",
@@ -244,6 +249,11 @@ const COMMANDS: &[Command] = &[
     },
 ];
 
+/// Custom MoreCore commands are not advertised in the vanilla namespace.
+fn has_vanilla_namespace(label: &str) -> bool {
+    !matches!(label, "tps" | "mspt" | "morecore")
+}
+
 /// Command tree for a player with operator `level`.
 pub fn tree_for(level: u8) -> CommandTree {
     let mut t = CommandTree::new();
@@ -366,6 +376,11 @@ pub fn tree_for(level: u8) -> CommandTree {
                         let rule = t.literal(root, name, true);
                         t.argument(rule, "value", Parser::Bool, true);
                     }
+                }
+                "spawnpoint" => {
+                    let root = t.literal(0, name, false);
+                    let target = t.server_argument(root, "target", word, false);
+                    t.argument(target, "pos", Parser::BlockPos, true);
                 }
                 "setworldspawn" => {
                     let root = t.literal(0, name, false);
@@ -630,6 +645,22 @@ pub fn tree_for(level: u8) -> CommandTree {
                 _ => {}
             }
         }
+    }
+    // Alias nodes reuse the exact child graph and executability of the permission-filtered
+    // unqualified roots. Duplicating only a root avoids cloning expensive subtrees.
+    for index in t.nodes[0].children.clone() {
+        let node = &t.nodes[index as usize];
+        let morecore_protocol::packets::commands::NodeKind::Literal(name) = &node.kind else {
+            continue;
+        };
+        if !has_vanilla_namespace(name) {
+            continue;
+        }
+        let name = format!("minecraft:{name}");
+        let children = node.children.clone();
+        let executable = node.executable;
+        let alias = t.literal(0, &name, executable);
+        t.nodes[alias as usize].children = children;
     }
     t
 }
@@ -914,6 +945,7 @@ pub(super) fn suggest(g: &Game, player: PlayerId, transaction_id: i32, text: &st
             },
         )
         .into_iter()
+        .filter(|option| !namespaced || has_vanilla_namespace(option))
         .map(|option| {
             if namespaced {
                 format!("minecraft:{option}")
@@ -2828,6 +2860,51 @@ pub(super) fn run_measured(
                 src,
                 Text::literal(format!("Time advancement: {}", g.advance_day_time)),
             );
+        }
+        "spawnpoint" => {
+            if matches!(src, Source::Player(id) if g.dimension_of(id) != Dimension::Overworld) {
+                error(
+                    g,
+                    src,
+                    Text::literal("Personal spawn can only be set in the Overworld."),
+                );
+                return;
+            }
+            let [target, x, y, z] = args.as_slice() else {
+                error(g, src, Text::literal(cmd.usage));
+                return;
+            };
+            let Some(player) = exact_player_target(g, src, target) else {
+                error(g, src, Text::literal("Expected one online player or @s."));
+                return;
+            };
+            if g.dimension_of(player) != Dimension::Overworld {
+                error(
+                    g,
+                    src,
+                    Text::literal("The selected player is not in the Overworld."),
+                );
+                return;
+            }
+            let origin = match src {
+                Source::Player(id) => g.player(id).pos,
+                Source::Console => {
+                    let pos = g.world_for(Dimension::Overworld).spawn;
+                    [f64::from(pos.x) + 0.5, f64::from(pos.y), f64::from(pos.z) + 0.5]
+                }
+            };
+            let Some(pos) = command_block_position([x, y, z], origin) else {
+                error(
+                    g,
+                    src,
+                    Text::literal("Expected three integer or ~ block coordinates."),
+                );
+                return;
+            };
+            match g.set_personal_spawn(player, pos) {
+                Ok(()) => reply(g, src, Text::literal("Personal spawn updated for this session.")),
+                Err(reason) => error(g, src, Text::literal(reason)),
+            }
         }
         "setworldspawn" => {
             if matches!(src, Source::Player(id) if g.dimension_of(id) != Dimension::Overworld) {

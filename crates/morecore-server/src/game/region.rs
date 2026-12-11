@@ -89,6 +89,11 @@ pub struct Region {
     pub(super) gravity_notification_budget: (u64, u8),
     pub(super) buttons: ButtonQueue,
     pub(super) comparators: ComparatorRuntime,
+    pub(super) observers: super::block::pulse_queue::PulseQueue<super::world::SimulationPin>,
+    pub(super) observer_retirements: Vec<(
+        BlockPos,
+        super::block::pulse_queue::Retired<super::world::SimulationPin>,
+    )>,
     pub(super) chests: FxHashMap<BlockPos, ChestStorage>,
     index: FxHashMap<PlayerId, usize>,
     pub tasks: Vec<GlobalTask>,
@@ -132,6 +137,8 @@ impl RegionData for Region {
         self.falling_blocks.append(&mut other.falling_blocks);
         self.buttons.absorb(other.buttons);
         self.comparators.absorb(other.comparators);
+        self.observers.absorb(other.observers);
+        self.observer_retirements.append(&mut other.observer_retirements);
         for (pos, storage) in other.chests {
             let previous = self.chests.insert(pos, storage);
             debug_assert!(previous.is_none(), "region chest ownership must be disjoint");
@@ -170,6 +177,12 @@ impl RegionData for Region {
         let falling_blocks = split_ordered(&mut self.falling_blocks, |entity| in_part(entity.chunk()));
         let buttons = self.buttons.split_off(|pos| in_part(pos.chunk()));
         let comparators = self.comparators.split_off(|pos| in_part(pos.chunk()));
+        let observers = self.observers.split_off(|pos| in_part(pos.chunk()));
+        let (observer_retirements, kept_retirements): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.observer_retirements)
+                .into_iter()
+                .partition(|(pos, _)| in_part(pos.chunk()));
+        self.observer_retirements = kept_retirements;
         let (chests, kept_chests) = std::mem::take(&mut self.chests)
             .into_iter()
             .partition(|(pos, _)| in_part(pos.chunk()));
@@ -177,6 +190,8 @@ impl RegionData for Region {
         let mut new = Region {
             buttons,
             comparators,
+            observers,
+            observer_retirements,
             chests,
             chunks,
             players: moved,
@@ -829,6 +844,9 @@ impl Region {
         }
         if ctx.config.experimental_comparators {
             self.tick_comparators(ctx);
+        }
+        if !self.observers.is_empty() || !self.observer_retirements.is_empty() {
+            self.tick_observer_pulses(ctx);
         }
         self.process_inboxes(ctx);
         if ctx.config.experimental_chests || ctx.config.experimental_retained_chest_view {

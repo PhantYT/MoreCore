@@ -35,6 +35,7 @@ pub fn quantize(pos: [f64; 3]) -> [i64; 3] {
 pub struct Player {
     pub(super) claim: SectionRect,
     pub(super) tags: super::player_tags::PlayerTags,
+    pub(super) personal_spawn: Option<morecore_types::BlockPos>,
     pub(super) inbox: VecDeque<super::command_timing::QueuedPacket>,
     pub id: PlayerId,
     pub entity_id: i32,

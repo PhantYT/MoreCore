@@ -682,6 +682,7 @@ mod tests {
             last_activity: Instant::now(),
             visibility_moved: false,
             tags: Default::default(),
+            personal_spawn: None,
             claim: claim_of(center, radius),
             inbox: VecDeque::new(),
             removed: false,

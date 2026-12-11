@@ -1640,6 +1640,89 @@ impl Region {
         })
     }
 
+    fn observe_committed_cell(
+        &mut self,
+        ctx: &Shared<'_>,
+        changed: BlockPos,
+        old: BlockState,
+        new: BlockState,
+    ) {
+        use super::block::observer_state::Pulse;
+
+        if let Some(retired) = self.observers.invalidate(changed, old, new) {
+            self.release_observer_pin(changed, retired);
+        }
+        for side in Direction::ALL {
+            let observer = changed.relative(side);
+            if observer.chunk() != changed.chunk() || !self.may_use(observer.chunk()) {
+                continue;
+            }
+            let Some(state) = self.chunks.loaded_terrain_block(observer) else {
+                continue;
+            };
+            let Some(pulse) = Pulse::on_front_change(observer, state, changed, old, new, ctx.tick) else {
+                continue;
+            };
+            self.observers
+                .arm(&ctx.world.observer_budget, observer, pulse, || {
+                    self.chunks.pin_simulation(observer.chunk())
+                });
+        }
+    }
+
+    fn release_observer_pin(
+        &mut self,
+        pos: BlockPos,
+        retired: super::block::pulse_queue::Retired<super::world::SimulationPin>,
+    ) {
+        if let Err(debt) = retired.release(|pin| self.chunks.release_simulation(pin)) {
+            self.observer_retirements.push((pos, debt));
+        }
+    }
+
+    pub(super) fn tick_observer_pulses(&mut self, ctx: &Shared<'_>) {
+        for (pos, retired) in std::mem::take(&mut self.observer_retirements) {
+            self.release_observer_pin(pos, retired);
+        }
+        let mut observers = std::mem::take(&mut self.observers);
+        for pos in observers.due(ctx.tick) {
+            let loaded = self
+                .may_use(pos.chunk())
+                .then(|| self.chunks.loaded_terrain_block(pos))
+                .flatten();
+            if let Some(retired) = observers.advance(pos, ctx.tick, loaded, |expected, state| {
+                if self.chunks.loaded_terrain_block(pos) != Some(expected)
+                    || self.set_block(pos, state, ctx) != Some(expected)
+                {
+                    return false;
+                }
+                // Ordinary packets without observer discovery, output propagation or recursion.
+                self.publish_observer_state(ctx, pos, state);
+                true
+            }) {
+                self.release_observer_pin(pos, retired);
+            }
+        }
+        self.observers = observers;
+    }
+
+    fn publish_observer_state(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) {
+        let chunk = pos.chunk();
+        let update = BlockUpdate { pos, state: state.0 };
+        let mut frames = Frames::new(&update, ctx.encoder);
+        for p in &mut self.players {
+            if p.removed
+                || !p.view.sent.contains(&chunk)
+                || (p.version == ProtocolVersion::V1_16_5 && !(0..256).contains(&pos.y))
+            {
+                continue;
+            }
+            if let Some(frame) = frames.get(p.version) {
+                p.conn.send_frame(frame);
+            }
+        }
+    }
+
     fn publish_block_change(
         &mut self,
         ctx: &Shared<'_>,
@@ -1679,6 +1762,13 @@ impl Region {
                     p.conn.send_frame(f);
                 }
             }
+        }
+        if ctx.config.experimental_observer_pulses
+            && !ctx.config.persistent_world
+            && ctx.world.dimension == morecore_types::Dimension::Overworld
+            && old != new
+        {
+            self.observe_committed_cell(ctx, pos, old, new);
         }
     }
 

@@ -1,0 +1,260 @@
+// Exercise opt-in observer state pulses (no power output) with real protocol clients on private loopback fixtures.
+// Run: MC_PLAIN_OBSERVERS_BINARY=/path/to/morecore node tools/bots/plain-observers.mjs
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import mineflayer from 'mineflayer'
+import { Vec3 } from 'vec3'
+import prismarineItem from 'prismarine-item'
+import { versions } from './local-client.mjs'
+
+const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-observers-'))
+const binary = process.env.MC_PLAIN_OBSERVERS_BINARY
+  ? resolve(process.env.MC_PLAIN_OBSERVERS_BINARY)
+  : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const servers = []
+const clients = new Set()
+const profiles = versions.flatMap((version, index) => [
+  { version, index, name: `ObsActor${index}`, level: 3 },
+  { version, index, name: `ObsViewer${index}`, level: 3 }
+])
+function uuid (name) {
+  const b = createHash('md5').update(`OfflinePlayer:${name}`).digest()
+  b[6] = (b[6] & 15) | 48
+  b[8] = (b[8] & 63) | 128
+  const h = b.toString('hex')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
+async function until (ready, message, fail = () => undefined, timeout = 15_000) {
+  const end = performance.now() + timeout
+  for (;;) {
+    const error = fail()
+    if (error) throw error
+    if (await ready()) return
+    if (performance.now() > end) throw new Error(message)
+    await sleep(20)
+  }
+}
+
+async function launch (label, experimental, persistent) {
+  const cwd = join(root, label)
+  await mkdir(cwd)
+  await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
+  await writeFile(join(cwd, 'server.properties'), [
+    'online-mode=false', 'server-ip=127.0.0.1', 'server-port=0', 'view-distance=2',
+    'gamemode=creative', 'spawn-protection=0', ''
+  ].join('\n'))
+  await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
+    name, uuid: uuid(name), level, bypassesPlayerLimit: false
+  }))))
+  await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\n' +
+    (experimental ? 'experimental-observer-pulses = true\n' : '') + (persistent ? 'persistent = true\n' : ''))
+  const proc = spawn(binary, [], {
+    cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
+  })
+  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined }
+  servers.push(server)
+  server.closed = new Promise(resolve => {
+    proc.once('close', (code, signal) => {
+      server.done = true
+      resolve({ code, signal })
+    })
+  })
+  proc.once('error', error => { server.error = error })
+  proc.stdin.on('error', error => { server.error ??= error })
+  for (const stream of [proc.stdout, proc.stderr]) {
+    createInterface({ input: stream }).on('line', line => {
+      server.lines.push(line)
+      if (server.lines.length > 100) server.lines.shift()
+      const port = line.match(/127\.0\.0\.1:(\d+)/)
+      if (/server on|Listening on/i.test(line) && port) server.port = Number(port[1])
+      if (line.includes('Done (')) server.ready = true
+    })
+  }
+  await until(() => server.port && server.ready, `${label}: fixture did not bind`, () => problem(server))
+  return server
+}
+
+async function stop (server, graceful) {
+  if (!server.done && !server.error) {
+    if (graceful) server.proc.stdin.end('stop\n')
+    else server.proc.kill()
+  }
+  const timer = setTimeout(() => server.proc.kill('SIGKILL'), 10_000)
+  try {
+    const result = await server.closed
+    if (graceful) assert.deepEqual(result, { code: 0, signal: null })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function problem (server, state) {
+  return state?.error ?? server.error ?? (server.done ? new Error('Observer fixture unexpectedly stopped') : undefined)
+}
+
+function enter (server, profile) {
+  const { name, version } = profile
+  const state = { name, version, legacy: version === '1.16.5', positions: 0, messages: [], fence: 0, sequence: 0 }
+  const bot = state.bot = mineflayer.createBot({
+    host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
+    logErrors: false, hideErrors: true, physicsEnabled: false
+  })
+  clients.add(bot)
+  bot.once('end', reason => {
+    clients.delete(bot)
+    state.error ??= new Error(`${name} ${reason ?? 'disconnected'}`)
+  })
+  bot.on('error', error => { state.error = error })
+  bot.on('kicked', reason => { state.error = new Error(`Kicked ${name}: ${JSON.stringify(reason)}`) })
+  bot._client.on('position', p => {
+    state.positions++
+    state.position = [p.x, p.y, p.z]
+  })
+  bot.on('messagestr', text => state.messages.push(text))
+  return state
+}
+
+function positionPacket (state, at, onGround) {
+  const [x, y, z] = at
+  state.bot.entity.position.set(x, y, z)
+  state.bot.entity.onGround = onGround
+  const flags = state.legacy ? { onGround } : { flags: { onGround, hasHorizontalCollision: false } }
+  state.bot._client.write('position', { x, y, z, ...flags })
+}
+
+const equal = (a, b) => a?.length === b.length && b.every((value, i) => value === a[i])
+
+
+async function check (server, actor, viewer, enabled) {
+  const x = 5.5 + Number(actor.name.at(-1)) * 160
+  const states = [actor, viewer]
+  const wait = (ready, message, timeout) => until(ready, actor.version + ': ' + message,
+    () => problem(server, actor) ?? problem(server, viewer), timeout)
+  const fence = async (client = actor) => {
+    const marker = `mcobserver_${client.name}_${++client.fence}`
+    client.bot.chat('/me ' + marker)
+    await wait(() => client.messages.some(m => m.includes(marker)), 'packet fence missing')
+  }
+  await Promise.all(states.map(async (client, i) => {
+    const at = [x + 3 * i, 4, 5.5 + 2 * i]
+    await wait(() => client.bot.entity && client.positions, 'client did not join')
+    const previous = client.positions
+    client.bot.chat('/tp ' + at.join(' '))
+    await wait(() => client.positions > previous && equal(client.position, at), 'fixture teleport missing')
+    await wait(() => client.bot.blockAt(new Vec3(Math.floor(at[0]), 3, Math.floor(at[2])))?.name === 'grass_block',
+      'flat terrain missing')
+    positionPacket(client, at, true)
+    await fence(client)
+  }))
+  const observer = new Vec3(Math.floor(x), 4, 7)
+  const front = observer.offset(0, 0, 1)
+  const back = observer.offset(0, 0, -1)
+  const side = observer.offset(1, 0, 0)
+  const unrelated = observer.offset(-1, 0, 0)
+  const block = (state, pos) => state.bot.blockAt(pos)
+  const has = (pos, name) => states.every(state => block(state, pos)?.name === name)
+  const prop = (pos, key, expected) => states.every(state =>
+    String(block(state, pos)?.getProperties()?.[key]) === String(expected))
+  const Item = prismarineItem(actor.bot.registry)
+  const use = (item, target) => {
+    actor.bot._client.write('set_creative_slot', { slot: 36, item: Item.toNotch(new Item(actor.bot.registry.itemsByName[item].id, 1)) })
+    actor.bot._client.write('held_item_slot', { slotId: 0 })
+    actor.bot._client.write('block_place', {
+      hand: 0, location: target.offset(0, -1, 0), direction: 1, cursorX: 0.5,
+      cursorY: 1, cursorZ: 0.5, insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
+    })
+  }
+  const place = async (item, target) => {
+    use(item, target)
+    await wait(() => has(target, item), 'placement missing for ' + item)
+  }
+  const dig = location => actor.bot._client.write('block_dig', {
+    status: 0, location, face: 1, sequence: ++actor.sequence
+  })
+  const ground = actor.legacy ? { onGround: true } :
+    { flags: { onGround: true, hasHorizontalCollision: false } }
+  actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
+  await place('redstone_lamp', back)
+  await place('redstone_lamp', side)
+  await place('observer', observer)
+  assert.ok(prop(observer, 'facing', 'south') && prop(observer, 'powered', false))
+  const events = new Map()
+  for (const state of states) {
+    const seen = []
+    events.set(state, seen)
+    state.bot.on('blockUpdate', (_old, next) => {
+      if (!next) return
+      const { position: p } = next
+      const kind = p.equals(observer) && next.name === 'observer' ? 'observer'
+        : p.equals(back) && next.name === 'redstone_lamp' ? 'back'
+        : p.equals(side) && next.name === 'redstone_lamp' ? 'side' : undefined
+      if (kind) seen.push([kind, String(next.getProperties()[kind === 'observer' ? 'powered' : 'lit'])])
+    })
+  }
+  const phase = 'observer'
+  const only = (view, kind) => events.get(view).filter(([seen]) => seen === kind).map(([, value]) => value)
+  const sidesNeverLit = () => states.every(view => !only(view, 'side').includes('true'))
+  await place('stone', unrelated)
+  await sleep(350)
+  assert.ok(states.every(view => only(view, phase).length === 0), 'side edit armed observer')
+  await place('stone', front)
+  if (!enabled) {
+    await sleep(400)
+    assert.ok(states.every(view => only(view, phase).length === 0 && !only(view, 'back').includes('true')))
+    console.log(`PASS ${actor.version}: observer remains dormant when unset or persistent.`)
+    return
+  }
+  await wait(() => states.every(view => only(view, phase).length >= 2),
+    'front placement did not finish one pulse')
+  for (const view of states) {
+    assert.deepEqual(only(view, phase), ['true', 'false'])
+    assert.ok(!only(view, 'back').includes('true'))
+  }
+  assert.ok(sidesNeverLit())
+  // Three packets in one write sequence: front removal arms, observer removal
+  // invalidates, and same-facing replacement must not inherit the stale pulse.
+  dig(front)
+  dig(observer)
+  use('observer', observer)
+  await fence()
+  await wait(() => has(front, 'air') && has(observer, 'observer'), 'ABA setup was not committed')
+  await sleep(400)
+  for (const view of states) {
+    assert.equal(only(view, phase).filter(value => value === 'true').length, 1, 'stale observer pulse fired')
+  }
+  await place('stone', front)
+  await wait(() => states.every(view => only(view, phase).filter(value => value === 'true').length === 2)
+    && prop(observer, 'powered', false), 'observer did not re-arm and settle after replacement')
+  assert.ok(sidesNeverLit())
+  assert.ok(states.every(view => !only(view, 'back').includes('true')))
+  console.log(`PASS ${actor.version}: front only, no lamp output, ordered pulse, no stale edge after replacement.`)
+
+}
+
+try {
+  for (const [label, feature, persistent] of [
+    ['default-off', false, false],
+    ['persistent-guard', true, true],
+    ['volatile-on', true, false]
+  ]) {
+    const server = await launch(label, feature, persistent)
+    await Promise.all(versions.map((_, i) => check(server,
+      enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), feature && !persistent)))
+    await stop(server, true)
+  }
+} catch (error) {
+  for (const server of servers) console.error(server.lines.slice(-18).join('\n'))
+  throw error
+} finally {
+  for (const bot of clients) if (!bot._client.ended) bot.quit()
+  await Promise.all(servers.filter(server => !server.done).map(server => stop(server, false)))
+  await rm(root, { recursive: true, force: true })
+}

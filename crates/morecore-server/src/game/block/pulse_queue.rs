@@ -17,16 +17,16 @@ struct Scheduled<P> {
 }
 
 /// Transfer to the real owner if explicit pin release rejects this holder.
-pub(super) struct Retired<P>(Scheduled<P>);
+pub(in crate::game) struct Retired<P>(Scheduled<P>);
 
 impl<P> Retired<P> {
-    pub(super) fn release(self, release_pin: impl FnOnce(P) -> Result<(), P>) -> Result<(), Self> {
+    pub(in crate::game) fn release(self, release_pin: impl FnOnce(P) -> Result<(), P>) -> Result<(), Self> {
         let Scheduled { pulse, pin, _ticket } = self.0;
         release_pin(pin).map_err(|pin| Self(Scheduled { pulse, pin, _ticket }))
     }
 }
 
-pub(super) struct PulseQueue<P>(HashMap<BlockPos, Scheduled<P>>);
+pub(in crate::game) struct PulseQueue<P>(HashMap<BlockPos, Scheduled<P>>);
 
 impl<P> Default for PulseQueue<P> {
     fn default() -> Self {
@@ -35,9 +35,12 @@ impl<P> Default for PulseQueue<P> {
 }
 
 impl<P> PulseQueue<P> {
+    pub(in crate::game) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
     /// Never calls the pin provider for a duplicate or when the global budget
     /// is exhausted. A failed pin acquisition refunds the provisional ticket.
-    pub(super) fn arm(
+    pub(in crate::game) fn arm(
         &mut self,
         budget: &PulseBudget,
         pos: BlockPos,
@@ -63,7 +66,7 @@ impl<P> PulseQueue<P> {
 
     /// The caller orders all owed falls before fresh admission, then uses
     /// this bounded snapshot; enumeration does not move or unlock debts.
-    pub(super) fn due(&self, now: u64) -> Vec<BlockPos> {
+    pub(in crate::game) fn due(&self, now: u64) -> Vec<BlockPos> {
         let mut due: Vec<_> = self
             .0
             .iter()
@@ -77,7 +80,7 @@ impl<P> PulseQueue<P> {
     /// The adapter must supply an authoritative loaded state and witness
     /// exact committed replacement. On stale authoritative state or exact
     /// terminal write, return its pin to the region for explicit release.
-    pub(super) fn advance(
+    pub(in crate::game) fn advance(
         &mut self,
         pos: BlockPos,
         now: u64,
@@ -106,7 +109,7 @@ impl<P> PulseQueue<P> {
 
     /// Invoke only on actual accepted external mutation, including an
     /// intervening replacement that later puts the same state back.
-    pub(super) fn invalidate(
+    pub(in crate::game) fn invalidate(
         &mut self,
         pos: BlockPos,
         old: BlockState,
@@ -115,7 +118,7 @@ impl<P> PulseQueue<P> {
         (old != new).then(|| self.0.remove(&pos)).flatten().map(Retired)
     }
 
-    pub(super) fn split_off(&mut self, take: impl Fn(BlockPos) -> bool) -> Self {
+    pub(in crate::game) fn split_off(&mut self, take: impl Fn(BlockPos) -> bool) -> Self {
         let positions: Vec<_> = self.0.keys().copied().filter(|&pos| take(pos)).collect();
         Self(
             positions
@@ -125,7 +128,7 @@ impl<P> PulseQueue<P> {
         )
     }
 
-    pub(super) fn absorb(&mut self, other: Self) {
+    pub(in crate::game) fn absorb(&mut self, other: Self) {
         assert!(
             other.0.keys().all(|pos| !self.0.contains_key(pos)),
             "overlapping observer ownership"

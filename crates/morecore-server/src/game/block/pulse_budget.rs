@@ -8,13 +8,13 @@ const LIMIT: usize = 64;
 
 /// Clone only the admission handle across regions and dimensions of one Game.
 #[derive(Clone, Default)]
-pub(super) struct PulseBudget(Arc<AtomicUsize>);
+pub(in crate::game) struct PulseBudget(Arc<AtomicUsize>);
 
 /// The region moves this with its pulse and chunk pin; it cannot clone it.
-pub(super) struct PulseTicket(PulseBudget);
+pub(in crate::game) struct PulseTicket(PulseBudget);
 
 impl PulseBudget {
-    pub(super) fn acquire(&self) -> Option<PulseTicket> {
+    pub(in crate::game) fn acquire(&self) -> Option<PulseTicket> {
         let mut count = self.0.load(Ordering::Relaxed);
         while count < LIMIT {
             match self

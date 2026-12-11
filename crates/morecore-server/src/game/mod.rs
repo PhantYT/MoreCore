@@ -574,6 +574,34 @@ impl WorldRuntime {
         }))
     }
 
+    fn validate_spawn_landing(&self, pos: BlockPos) -> Result<(), &'static str> {
+        if pos.x.unsigned_abs() >= 29_999_984
+            || pos.z.unsigned_abs() >= 29_999_984
+            || !(self.info.min_y().max(0) + 1..self.info.max_y().min(255)).contains(&pos.y)
+        {
+            return Err("Spawn coordinates are outside the supported Overworld bounds.");
+        }
+        let region = self
+            .regions
+            .owner_of(SectionPos::of(pos.chunk()))
+            .and_then(|owner| self.regions.get(owner))
+            .ok_or("Spawn must be in already loaded terrain.")?;
+        let support = BlockPos::new(pos.x, pos.y - 1, pos.z);
+        let head = BlockPos::new(pos.x, pos.y + 1, pos.z);
+        let [Some(floor), Some(feet), Some(head)] =
+            [support, pos, head].map(|cell| region.chunks.loaded_terrain_block(cell))
+        else {
+            return Err("Spawn must be in already loaded terrain.");
+        };
+        if !matches!(floor.block().name, "stone" | "dirt" | "grass_block" | "bedrock")
+            || feet != morecore_data::BlockState::AIR
+            || head != morecore_data::BlockState::AIR
+        {
+            return Err("Spawn needs a safe floor and two clear blocks.");
+        }
+        Ok(())
+    }
+
     fn has_chunk(&self, pos: ChunkPos) -> bool {
         self.regions
             .owner_of(SectionPos::of(pos))
@@ -1337,30 +1365,7 @@ impl Game {
         let world = self.worlds[Dimension::Overworld as usize]
             .as_mut()
             .ok_or("The Overworld is not available.")?;
-        if pos.x.unsigned_abs() >= 29_999_984
-            || pos.z.unsigned_abs() >= 29_999_984
-            || !(world.info.min_y().max(0) + 1..world.info.max_y().min(255)).contains(&pos.y)
-        {
-            return Err("Spawn coordinates are outside the supported Overworld bounds.");
-        }
-        let region = world
-            .regions
-            .owner_of(SectionPos::of(pos.chunk()))
-            .and_then(|owner| world.regions.get(owner))
-            .ok_or("Spawn must be in already loaded terrain.")?;
-        let support = BlockPos::new(pos.x, pos.y - 1, pos.z);
-        let head = BlockPos::new(pos.x, pos.y + 1, pos.z);
-        let [Some(floor), Some(feet), Some(head)] =
-            [support, pos, head].map(|cell| region.chunks.loaded_terrain_block(cell))
-        else {
-            return Err("Spawn must be in already loaded terrain.");
-        };
-        if !matches!(floor.block().name, "stone" | "dirt" | "grass_block" | "bedrock")
-            || feet != morecore_data::BlockState::AIR
-            || head != morecore_data::BlockState::AIR
-        {
-            return Err("Spawn needs a safe floor and two clear blocks.");
-        }
+        world.validate_spawn_landing(pos)?;
         if world.info.spawn == pos {
             return Ok(false);
         }
@@ -1384,6 +1389,25 @@ impl Game {
             }
         }
         Ok(true)
+    }
+
+    pub(super) fn set_personal_spawn(&mut self, player: PlayerId, pos: BlockPos) -> Result<(), &'static str> {
+        if self.config.persistent_world || self.config.pregen_only || !self.config.experimental_death {
+            return Err("Personal spawn requires enabled experimental death in a volatile world.");
+        }
+        let Some(&(dimension, _)) = self.index.get(&player) else {
+            return Err("Expected one online player or @s.");
+        };
+        if dimension != Dimension::Overworld {
+            return Err("Personal spawn is only available to players in the Overworld.");
+        }
+        if !self.player(player).vitals.is_alive() || self.player(player).removed {
+            return Err("The selected player is not available.");
+        }
+        let world = self.worlds[dimension as usize].as_ref().expect("indexed world");
+        world.validate_spawn_landing(pos)?;
+        self.player_mut(player).personal_spawn = Some(pos);
+        Ok(())
     }
 
     pub(super) fn set_time(&mut self, dimension: Dimension, is_add: bool, value: i64) -> i64 {
@@ -2398,6 +2422,7 @@ impl Game {
             last_activity: Instant::now(),
             visibility_moved: false,
             tags: Default::default(),
+            personal_spawn: None,
             claim: claim_of(morecore_types::ChunkPos::from_block_coords(pos[0], pos[2]), 2),
             inbox: VecDeque::new(),
             removed: false,
@@ -2717,7 +2742,14 @@ impl Game {
             return;
         }
         let world = self.worlds[dimension as usize].as_ref().expect("indexed world");
-        let spawn = world.info.spawn;
+        let spawn = if dimension == Dimension::Overworld {
+            self.player(id)
+                .personal_spawn
+                .filter(|&pos| world.validate_spawn_landing(pos).is_ok())
+                .unwrap_or(world.info.spawn)
+        } else {
+            world.info.spawn
+        };
         let pos = [
             f64::from(spawn.x) + 0.5,
             f64::from(spawn.y),

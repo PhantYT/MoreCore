@@ -20,6 +20,7 @@ const binary = process.env.MC_PLAIN_RESPAWN_BINARY
 const commandKill = process.env.MC_PLAIN_RESPAWN_KILL === '1'
 const commandWeather = process.env.MC_PLAIN_RESPAWN_WEATHER === '1'
 const commandSpawn = process.env.MC_PLAIN_RESPAWN_SPAWN === '1'
+const commandPersonal = process.env.MC_PLAIN_RESPAWN_PERSONAL === '1'
 const wet = (thunder) => [['start_raining', 0], ['rain_level_change', 1], ['thunder_level_change', thunder]]
 const clearSky = [['stop_raining', 0], ['rain_level_change', 0], ['thunder_level_change', 0]]
 const weatherReasons = new Set([...wet(1), ...clearSky].map(([reason]) => reason))
@@ -335,8 +336,10 @@ async function checkWorldSpawn (server) {
   async function consoleReply (line, marker) {
     // All patterns here are distinct. One busy runner may append more than
     // the rolling log length, so observe text rather than slicing by index.
+    const count = () => server.lines.filter(message => message.includes(marker)).length
+    const before = count()
     server.proc.stdin.write(line + '\n')
-    await wait(() => server.lines.some(message => message.includes(marker)), `No result for ${line}`)
+    await wait(() => count() > before, `No result for ${line}`)
   }
   await consoleReply('setworldspawn 30000000 4 0', 'outside the supported Overworld bounds')
   await consoleReply(`setworldspawn 300 ${feetY} 300`, 'already loaded terrain')
@@ -354,6 +357,43 @@ async function checkWorldSpawn (server) {
   const late = profiles.map(profile => enter(server, { ...profile, name: `SpawnProbe${profile.index}` }))
   await wait(() => late.every(s => s.spawnPoints.length && same(s.position, centered)), 'New joins missed the selected spawn')
   for (const state of late) assert.deepEqual(state.spawnPoints[0], selected)
+  if (commandPersonal) {
+    const points = states.map((_, i) => [i * 2 + 1, feetY, 3])
+    const center = ([x, y, z]) => [x + 0.5, y, z + 0.5]
+    await consoleReply(`spawnpoint @a 0 ${feetY} 0`, 'Expected one online player or @s')
+    for (const [i, state] of states.entries()) {
+      await wait(() => state.bot.blockAt(new Vec3(points[i][0], feetY - 1, points[i][2]))?.name === 'grass_block',
+        'Personal destination is not resident')
+      await consoleReply(`spawnpoint ${state.name} ${points[i].join(' ')}`, 'Personal spawn updated for this session.')
+      assert.equal(state.positions, baseline[i], 'Personal spawn unexpectedly moved a player')
+    }
+    assert.ok(states.every(s => s.spawnPoints.length === 2), 'Personal spawn changed public spawn packets')
+    async function dieAndRespawn (group, wanted, number) {
+      for (const state of group) state.bot.chat('/morecore test-vitals damage 20')
+      await wait(() => group.every(s => s.deaths.length === number), 'Could not start personal respawn')
+      for (const state of group) state.bot._client.write('client_command', { actionId: 'perform_respawn' })
+      await wait(() => group.every((s, i) => s.respawns.length === number && same(s.position, wanted[i]) &&
+        s.health.at(-1)?.[0] === 20), 'Incorrect personal respawn location or vitals')
+      for (const state of group) assert.deepEqual(state.spawnPoints.at(-1), selected, 'Compass spawn became personal')
+      await sleep(175)
+    }
+    await dieAndRespawn(states, points.map(center), 1)
+    const [x, y, z] = points[0]
+    await consoleReply(`setblock ${x} ${y + 1} ${z} stone`, 'commands.setblock.success')
+    await wait(() => states[0].bot.blockAt(new Vec3(x, y + 1, z))?.name === 'stone', 'Unsafe spawn was not prepared')
+    await dieAndRespawn(states, [centered, ...points.slice(1).map(center)], 2)
+    const previous = states[1]
+    previous.bot.quit('personal spawn fixture reconnect')
+    await until(() => server.lines.some(line => line.includes(`${previous.name} left the game`)), 'Original session did not leave', () => server.error)
+    const replacement = enter(server, profiles[1])
+    // Do not consult the intentionally closed connection in the shared wait helper.
+    states[1] = replacement
+    await wait(() => replacement.health.at(-1)?.[0] === 20 && same(replacement.position, centered) && replacement.chunks,
+      'Replacement session did not reach world spawn')
+    await dieAndRespawn([replacement], [centered], 1)
+    console.log('PASS 1.16.5/1.21.4/1.21.11: private spawnpoints, unsafe fallback and reconnect reset.')
+    return
+  }
   for (const state of states) state.bot.chat('/morecore test-vitals damage 20')
   await wait(() => states.every(s => s.deaths.length === 1), 'Could not start same-world respawn')
   for (const state of states) state.bot._client.write('client_command', { actionId: 'perform_respawn' })
@@ -363,7 +403,7 @@ async function checkWorldSpawn (server) {
 }
 
 try {
-  if (commandSpawn) {
+  if (commandSpawn || commandPersonal) {
     const server = await launch('setworldspawn', true)
     await checkWorldSpawn(server)
     await stop(server, true)

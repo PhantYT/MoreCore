@@ -6,7 +6,7 @@ use morecore_types::{BlockPos, Direction};
 const START_DELAY: u64 = 2;
 const PULSE_WIDTH: u64 = 2;
 
-pub(super) fn facing(state: BlockState) -> Option<Direction> {
+pub(in crate::game) fn facing(state: BlockState) -> Option<Direction> {
     if !state.is_valid() || state.block().name != "observer" {
         return None;
     }
@@ -16,7 +16,8 @@ pub(super) fn facing(state: BlockState) -> Option<Direction> {
 
 /// Direction of signal travel, not the direction argument used by vanilla’s
 /// receiving-cell power query.
-pub(super) fn output(state: BlockState) -> Option<Direction> {
+#[cfg(test)]
+pub(in crate::game) fn output(state: BlockState) -> Option<Direction> {
     let toward = facing(state)?;
     (state.get("powered") == Some("true")).then(|| toward.opposite())
 }
@@ -32,21 +33,21 @@ enum Phase {
 /// orphan a powered observer. Observer edits invalidate this slot, even if an
 /// intervening removal/replacement eventually restores the same block state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Pulse {
+pub(in crate::game) struct Pulse {
     pub due: u64,
     expected: BlockState,
     phase: Phase,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Plan {
+pub(in crate::game) enum Plan {
     Wait,
     Cancel,
     Commit { state: BlockState, then: Option<Pulse> },
 }
 
 impl Pulse {
-    pub(super) fn on_front_change(
+    pub(in crate::game) fn on_front_change(
         observer: BlockPos,
         state: BlockState,
         changed: BlockPos,
@@ -71,7 +72,7 @@ impl Pulse {
         })
     }
 
-    pub(super) fn plan(self, now: u64, loaded: Option<BlockState>) -> Plan {
+    pub(in crate::game) fn plan(self, now: u64, loaded: Option<BlockState>) -> Plan {
         let Some(loaded) = loaded.filter(|_| now >= self.due) else {
             return Plan::Wait;
         };

@@ -38,6 +38,7 @@ pub struct WorldInfo {
     /// Exact saved generation seed, if known. The volatile flat generator has no seed.
     pub seed: Option<i64>,
     pub spawn: BlockPos,
+    pub(super) observer_budget: super::block::pulse_budget::PulseBudget,
 }
 
 impl WorldInfo {
@@ -68,6 +69,7 @@ impl WorldInfo {
             day_time: 6000,
             seed: None,
             spawn,
+            observer_budget: Default::default(),
         }
     }
 
@@ -179,9 +181,8 @@ fn has_safe_portal_exit(chunk: &Chunk, pos: BlockPos) -> bool {
 }
 
 /// Owned by one scheduled obligation; move with its region, never clone.
-#[cfg(test)]
 #[derive(Debug)]
-struct SimulationPin {
+pub(super) struct SimulationPin {
     pos: ChunkPos,
     incarnation: u64,
     bit: u64,
@@ -193,7 +194,6 @@ struct ChunkHolder {
     nether_portals: FxHashSet<BlockPos>,
     frames: Option<Arc<ChunkFrames>>,
     viewers: u32,
-    #[cfg(test)]
     simulation_pins: u64,
     unused_since: u64,
     incarnation: u64,
@@ -478,7 +478,6 @@ impl Chunks {
             nether_portals,
             frames: None,
             viewers: 0,
-            #[cfg(test)]
             simulation_pins: 0,
             unused_since: tick,
             incarnation: next_stamp(),
@@ -617,8 +616,7 @@ impl Chunks {
 
     /// Pin only an existing authoritative holder. Its ordinary loaded-section
     /// ref remains attached until it is actually removed by normal unload.
-    #[cfg(test)]
-    fn pin_simulation(&mut self, pos: ChunkPos) -> Option<SimulationPin> {
+    pub(super) fn pin_simulation(&mut self, pos: ChunkPos) -> Option<SimulationPin> {
         let h = self.map.get_mut(&pos)?;
         if h.placeholder {
             return None;
@@ -633,8 +631,7 @@ impl Chunks {
     }
 
     /// Wrong ownership retains the token; the new owner can still release it.
-    #[cfg(test)]
-    fn release_simulation(&mut self, pin: SimulationPin) -> Result<(), SimulationPin> {
+    pub(super) fn release_simulation(&mut self, pin: SimulationPin) -> Result<(), SimulationPin> {
         let Some(h) = self.map.get_mut(&pin.pos) else {
             return Err(pin);
         };
@@ -775,7 +772,6 @@ impl Chunks {
                 || h.pending.is_some()
                 || h.viewers > 0
                 || tick.saturating_sub(h.unused_since) < UNLOAD_DELAY_TICKS;
-            #[cfg(test)]
             let keep = keep || h.simulation_pins != 0;
             if !keep {
                 gone.push(*pos);

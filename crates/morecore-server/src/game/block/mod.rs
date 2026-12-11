@@ -304,14 +304,11 @@ fn sturdy(state: BlockState) -> bool {
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-mod observer_state;
+pub(super) mod observer_state;
 
 #[cfg(test)]
 mod lamp_lease;
 
-#[cfg(test)]
-mod pulse_budget;
+pub(super) mod pulse_budget;
 
-#[cfg(test)]
-mod pulse_queue;
+pub(super) mod pulse_queue;
