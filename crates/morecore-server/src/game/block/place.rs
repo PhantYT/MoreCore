@@ -700,6 +700,22 @@ pub(in crate::game) fn dry_wall_sign_uses_face(sign: BlockState, face: Direction
         && sign.get("waterlogged") == Some("false")
 }
 
+/// A dry standing sign is supported from below. Keep this detachment
+/// subset on known full upper faces; wall and hanging signs differ.
+pub(in crate::game) fn dry_standing_sign_uses_support(
+    sign: BlockState,
+    support: BlockState,
+    face: Direction,
+) -> bool {
+    face == Up
+        && sign.is_valid()
+        && sign.block().name.ends_with("_sign")
+        && sign.get("rotation").is_some()
+        && sign.get("attached").is_none()
+        && sign.get("waterlogged") == Some("false")
+        && known_full_attachment_face(support, face)
+}
+
 /// A pressure plate depends on the face immediately below. For these known
 /// shapes, its centered upper support also covers the rigid-face cases.
 pub(in crate::game) fn simple_pressure_plate_uses_support(
@@ -1377,6 +1393,35 @@ mod soil_tests {
         }
         for other in ["oak_sign", "oak_wall_hanging_sign[facing=east]", "air"] {
             assert!(!dry_wall_sign_uses_face(block(other), East));
+        }
+    }
+
+    #[test]
+    fn dry_standing_sign_uses_known_upper_support_only() {
+        let block = |name: &str| BlockState::parse(name).unwrap();
+        for kind in ["oak_sign", "spruce_sign", "bamboo_sign"] {
+            let sign = block(kind).with("waterlogged", "false").unwrap();
+            for support in ["stone", "oak_slab[type=double]", "oak_slab[type=top]"] {
+                let base = block(support);
+                for face in Direction::ALL {
+                    assert_eq!(dry_standing_sign_uses_support(sign, base, face), face == Up);
+                }
+            }
+            assert!(!dry_standing_sign_uses_support(
+                sign,
+                block("oak_slab[type=bottom]"),
+                Up
+            ));
+            let wet = sign.with("waterlogged", "true").unwrap();
+            assert!(!dry_standing_sign_uses_support(wet, block("stone"), Up));
+        }
+        for other in [
+            "oak_wall_sign",
+            "oak_hanging_sign",
+            "oak_wall_hanging_sign",
+            "air",
+        ] {
+            assert!(!dry_standing_sign_uses_support(block(other), block("stone"), Up));
         }
     }
 

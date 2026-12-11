@@ -325,6 +325,35 @@ try {
 
 
 
+  await expect(first, '/scoreboard objectives setdisplay sidebar.team.red scores', 'command.unknown.command')
+  await expect(admin, '/scoreboard objectives setdisplay sidebar.team.magenta scores', 'Expected scoreboard slot')
+  await expect(admin, '/scoreboard objectives add colored dummy', 'not displayed')
+  await expectCounts(swapDone)
+  await expect(ops[2], '/minecraft:scoreboard objectives setdisplay sidebar.team.white colored', 'Scoreboard updated')
+  await expect(ops[1], '/scoreboard objectives setdisplay sidebar.team.red colored', 'Scoreboard updated')
+  await expect(admin, '/scoreboard objectives setdisplay sidebar.team.red colored', 'Scoreboard updated')
+  const coloredBase = swapDone.map(([c, n]) => [c, n + 3])
+  await expectCounts(coloredBase)
+  for (const [c, n] of swapDone) {
+    assert.deepEqual(shape(c.scoreEvents.slice(n)), [
+      objectiveEvent(0, 'colored'), displayEvent(18, 'colored'), displayEvent(15, 'colored')
+    ])
+  }
+  const colorJoin = open('ColorViewer', versions[0])
+  await until(() => colorJoin.joined && colorJoin.chunks > 0 &&
+    colorJoin.scoreEvents.filter(e => e.name === 'colored').length >= 3, 'Color slot join not delivered')
+  assert.deepEqual(shape(colorJoin.scoreEvents.filter(e => e.name === 'colored')), [
+    objectiveEvent(0, 'colored'), displayEvent(15, 'colored'), displayEvent(18, 'colored')
+  ])
+  await expect(admin, '/scoreboard objectives remove colored', 'Scoreboard updated')
+  await expectCounts(coloredBase.map(([c, n]) => [c, n + 3]))
+  for (const [c, n] of coloredBase) {
+    assert.deepEqual(shape(c.scoreEvents.slice(n)), [
+      displayEvent(15, ''), displayEvent(18, ''), objectiveEvent(1, 'colored')
+    ])
+  }
+  console.log('PASS 1.16.5/1.21.4/1.21.11: native color-sidebars, single tracking, dedup and sorted join/clear.')
+
   console.log('PASS 1.16.5/1.21.4/1.21.11: exact native score delta, wrapping both ways, zero dedup, capacity and hidden silence.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: coherent native objective title/render, hidden update silence, dedup and current join state.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: signed scoreboard values, exact objective reset, sorted active rejoin, and hidden capacity guard.')

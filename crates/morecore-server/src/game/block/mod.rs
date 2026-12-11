@@ -28,6 +28,7 @@ pub(super) mod potato_harvest;
 pub(super) mod repeater_state;
 pub(super) mod stair_connections;
 pub(super) mod stem_harvest;
+pub(super) mod sugar_cane_harvest;
 pub(super) mod toggle_use;
 pub(super) mod torch_state;
 pub(super) mod wall_connections;
@@ -36,9 +37,10 @@ pub(super) mod wire_state;
 
 pub use place::{PlaceContext, Placement, place};
 pub(super) use place::{
-    cactus_loses_substrate, dry_ladder_uses_face, dry_lantern_uses_support, dry_wall_sign_uses_face,
-    hanging_root_support, inactive_switch_uses_face, known_full_attachment_face, place_with_crop_soil,
-    simple_pressure_plate_uses_support, standing_torch_uses_support, wall_torch_uses_face,
+    cactus_loses_substrate, dry_ladder_uses_face, dry_lantern_uses_support, dry_standing_sign_uses_support,
+    dry_wall_sign_uses_face, hanging_root_support, inactive_switch_uses_face, known_full_attachment_face,
+    place_with_crop_soil, simple_pressure_plate_uses_support, standing_torch_uses_support,
+    wall_torch_uses_face,
 };
 
 use std::sync::LazyLock;

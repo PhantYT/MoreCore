@@ -18,7 +18,8 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-crop-soil-'))
 const binary = process.env.MC_PLAIN_CROP_SOIL_BINARY
   ? resolve(process.env.MC_PLAIN_CROP_SOIL_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
-const cane = process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
+const caneHarvest = process.env.MC_PLAIN_SUGAR_CANE_HARVEST === '1'
+const cane = caneHarvest || process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
 const cactus = process.env.MC_PLAIN_CROP_SOIL_CACTUS === '1'
 assert.ok(!(cane && cactus), 'choose only one special soil fixture')
 const servers = []
@@ -59,7 +60,9 @@ async function launch (label, experimental) {
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
     (cane ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water"\n' : '') +
-    (experimental ? 'experimental-crop-soil = true\n' : ''))
+    (experimental ? 'experimental-crop-soil = true\n' : '') +
+    (caneHarvest ? 'experimental-ground-items = true\n' : '') +
+    (caneHarvest && experimental ? 'experimental-sugar-cane-harvest = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -285,6 +288,69 @@ async function check (server, actor, viewer, enabled) {
       } else {
         await wait(() => has(up(soil), 'sugar_cane'), 'disabled soil rule altered permissive cane')
       }
+    }
+    if (caneHarvest) {
+      const lower = up(wet)
+      const tip = up(lower)
+      const recordings = new Map()
+      for (const state of [actor, viewer]) {
+        const ids = new Set()
+        const stacks = new Map()
+        recordings.set(state, { ids, stacks })
+        state.bot._client.on('spawn_entity', packet => {
+          if (packet.type === state.bot.registry.entitiesByName.item.id &&
+              Math.abs(packet.x - tip.x - 0.375) <= 0.125 &&
+              Math.abs(packet.z - tip.z - 0.5) <= 0.125 && Math.abs(packet.y - tip.y) <= 0.75) {
+            ids.add(packet.entityId)
+          }
+        })
+        state.bot._client.on('entity_metadata', packet => {
+          const key = state.legacy ? 7 : 8
+          const stack = packet.metadata.find(entry => entry.key === key && entry.value?.itemCount)?.value
+          if (stack) stacks.set(packet.entityId, [state.bot.registry.items[stack.itemId]?.name, stack.itemCount])
+        })
+      }
+      const dig = location => actor.bot._client.write('block_dig', {
+        status: 0, location, face: 2, sequence: ++actor.sequence
+      })
+      const select = slotId => actor.bot._client.write('held_item_slot', { slotId })
+      const count = () => actor.bot.inventory.items().filter(item => item.name === 'sugar_cane')
+        .reduce((sum, item) => sum + item.count, 0)
+      actor.bot.chat('/gamemode survival')
+      await wait(() => actor.bot.game.gameMode === 'survival', 'could not enter Survival for harvesting')
+      select(1) // the Creative-provided cane cannot act as a bare hand
+      await sendFence()
+      dig(tip)
+      await sendFence()
+      assert.ok(has(tip, 'sugar_cane'), 'held item entered the bare-hand cane path')
+      select(8)
+      await sendFence()
+      dig(lower)
+      await sendFence()
+      assert.ok(has(lower, 'sugar_cane') && has(tip, 'sugar_cane'), 'lower cane was not preserved')
+      assert.ok([...recordings.values()].every(({ ids }) => ids.size === 0))
+      const before = count()
+      dig(tip)
+      if (enabled) {
+        await wait(() => has(tip, 'air') && [...recordings.values()].every(({ ids, stacks }) =>
+          ids.size === 1 && stacks.has([...ids][0])),
+        'tip was not removed with exactly one observed ground entity')
+        for (const { ids, stacks } of recordings.values()) {
+          assert.deepEqual(stacks.get([...ids][0]), ['sugar_cane', 1])
+        }
+        assert.ok(has(lower, 'sugar_cane') && has(wet, 'sand'), 'harvest disturbed lower cane or sand')
+        assert.equal(count(), before, 'drop was picked up outside the pickup range')
+        positionPacket(actor, [tip.x + 0.375, tip.y, tip.z + 0.5], true)
+        await wait(() => count() === before + 1, 'picked-up cane was not added exactly once')
+        await sendFence()
+        assert.equal(count(), before + 1)
+      } else {
+        await sendFence()
+        assert.ok(has(tip, 'sugar_cane'), 'cane harvest unexpectedly enabled by default')
+        assert.ok([...recordings.values()].every(({ ids }) => ids.size === 0))
+        assert.equal(count(), before)
+      }
+      console.log(`PASS ${actor.version}: bounded cane harvest and exact pickup (harvest flag ${enabled}).`)
     }
     console.log(`PASS ${actor.version}: wet cane base, stacking, dry/wrong soil behavior (soil flag ${enabled}).`)
     return

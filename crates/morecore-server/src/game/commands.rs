@@ -579,7 +579,7 @@ pub fn tree_for(level: u8) -> CommandTree {
                     }
                     t.literal(objectives, "list", true);
                     let set = t.literal(objectives, "setdisplay", false);
-                    for slot in SCORE_SLOTS {
+                    for slot in score_slot_names() {
                         let slot = t.literal(set, slot, true);
                         t.argument(slot, "objective", word, true);
                     }
@@ -1020,7 +1020,9 @@ fn options<'a>(
         ("scoreboard", ["objectives", "modify", _]) => &["displayname", "rendertype"],
         ("scoreboard", ["objectives", "modify", _, "rendertype"]) => &["integer", "hearts"],
         ("scoreboard", ["objectives", "add", _]) => &["dummy"],
-        ("scoreboard", ["objectives", "setdisplay"]) => SCORE_SLOTS,
+        ("scoreboard", ["objectives", "setdisplay"]) => {
+            return score_slot_names().map(str::to_owned).collect();
+        }
         ("bossbar", []) => &["add", "remove", "list", "get", "set"],
         ("bossbar", ["get", _]) => super::bossbar::QUERIES,
         ("bossbar", ["set", _]) => &["players", "name", "value", "max", "color", "style", "visible"],
@@ -1275,7 +1277,12 @@ fn parse_tellraw(input: &str) -> Option<Text> {
     component(serde_json::from_str(input).ok()?, 0, &mut 64)
 }
 
-const SCORE_SLOTS: &[&str] = &["list", "sidebar", "below_name", "belowName"];
+fn score_slot_names() -> impl Iterator<Item = &'static str> {
+    morecore_protocol::packets::scoreboard::ScoreSlot::NAMED
+        .into_iter()
+        .map(|(_, key)| key)
+        .chain(["belowName"])
+}
 
 fn team_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
     use super::team::{COLORS, Cosmetic, Error as TeamError, Wire};
@@ -1538,14 +1545,12 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
         }
         ["objectives", "remove", name] => g.scoreboard.remove(name),
         ["objectives", "setdisplay", slot, objective @ ..] if objective.len() <= 1 => {
-            let slot = match *slot {
-                "list" => ScoreSlot::List,
-                "sidebar" => ScoreSlot::Sidebar,
-                "below_name" | "belowName" => ScoreSlot::BelowName,
-                _ => {
-                    fail(g, "Expected scoreboard slot list, sidebar, or below_name.");
-                    return;
-                }
+            let Some(slot) = ScoreSlot::from_name(slot) else {
+                fail(
+                    g,
+                    "Expected scoreboard slot list, sidebar, below_name, or sidebar.team.<color>.",
+                );
+                return;
             };
             g.scoreboard.display(slot, objective.first().copied())
         }

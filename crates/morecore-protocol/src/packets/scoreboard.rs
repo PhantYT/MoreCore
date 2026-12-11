@@ -22,13 +22,62 @@ pub enum ScoreRender {
     Hearts,
 }
 
-/// Only these three general slots are encoded by this cross-version subset.
+/// Native objective display slots. Team sidebars are chosen by the client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ScoreSlot {
-    List,
-    Sidebar,
-    BelowName,
+    List = 0,
+    Sidebar = 1,
+    BelowName = 2,
+    TeamBlack = 3,
+    TeamDarkBlue = 4,
+    TeamDarkGreen = 5,
+    TeamDarkAqua = 6,
+    TeamDarkRed = 7,
+    TeamDarkPurple = 8,
+    TeamGold = 9,
+    TeamGray = 10,
+    TeamDarkGray = 11,
+    TeamBlue = 12,
+    TeamGreen = 13,
+    TeamAqua = 14,
+    TeamRed = 15,
+    TeamLightPurple = 16,
+    TeamYellow = 17,
+    TeamWhite = 18,
+}
+
+impl ScoreSlot {
+    pub const NAMED: [(Self, &'static str); 19] = [
+        (Self::List, "list"),
+        (Self::Sidebar, "sidebar"),
+        (Self::BelowName, "below_name"),
+        (Self::TeamBlack, "sidebar.team.black"),
+        (Self::TeamDarkBlue, "sidebar.team.dark_blue"),
+        (Self::TeamDarkGreen, "sidebar.team.dark_green"),
+        (Self::TeamDarkAqua, "sidebar.team.dark_aqua"),
+        (Self::TeamDarkRed, "sidebar.team.dark_red"),
+        (Self::TeamDarkPurple, "sidebar.team.dark_purple"),
+        (Self::TeamGold, "sidebar.team.gold"),
+        (Self::TeamGray, "sidebar.team.gray"),
+        (Self::TeamDarkGray, "sidebar.team.dark_gray"),
+        (Self::TeamBlue, "sidebar.team.blue"),
+        (Self::TeamGreen, "sidebar.team.green"),
+        (Self::TeamAqua, "sidebar.team.aqua"),
+        (Self::TeamRed, "sidebar.team.red"),
+        (Self::TeamLightPurple, "sidebar.team.light_purple"),
+        (Self::TeamYellow, "sidebar.team.yellow"),
+        (Self::TeamWhite, "sidebar.team.white"),
+    ];
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        if name == "belowName" {
+            return Some(Self::BelowName);
+        }
+        Self::NAMED
+            .iter()
+            .find_map(|&(slot, key)| (name == key).then_some(slot))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -269,6 +318,34 @@ mod tests {
                 r.finish().unwrap();
             }
         }
+    }
+
+    #[test]
+    fn native_team_display_slot_ids_and_aliases() {
+        for (i, (slot, name)) in ScoreSlot::NAMED.into_iter().enumerate() {
+            assert_eq!(ScoreSlot::from_name(name), Some(slot));
+            for (v, [_, display_id, _, _]) in LAYOUTS {
+                let wire = encode(
+                    &ScoreDisplay {
+                        slot,
+                        objective: Some("team"),
+                    },
+                    v,
+                )
+                .unwrap();
+                let mut r = Reader::new(&wire);
+                assert_eq!(r.varint(), Ok(display_id));
+                if v == V1_16_5 {
+                    assert_eq!(r.u8(), Ok(i as u8));
+                } else {
+                    assert_eq!(r.varint(), Ok(i as i32));
+                }
+                assert_eq!(r.string(16).unwrap(), "team");
+                r.finish().unwrap();
+            }
+        }
+        assert_eq!(ScoreSlot::from_name("belowName"), Some(ScoreSlot::BelowName));
+        assert_eq!(ScoreSlot::from_name("sidebar.team.invalid"), None);
     }
 
     #[test]

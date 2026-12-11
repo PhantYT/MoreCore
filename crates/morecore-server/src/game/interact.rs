@@ -146,6 +146,7 @@ pub(super) enum ManualHarvest {
     NetherWart,
     Cocoa,
     Stem,
+    SugarCane,
 }
 
 impl ManualHarvest {
@@ -157,6 +158,7 @@ impl ManualHarvest {
             || config.experimental_nether_wart_harvest
             || config.experimental_cocoa_harvest
             || config.experimental_stem_harvest
+            || config.experimental_sugar_cane_harvest
     }
 
     pub(super) fn enabled(config: &crate::config::ServerConfig, state: BlockState) -> Option<Self> {
@@ -174,6 +176,8 @@ impl ManualHarvest {
             Some(Self::Cocoa)
         } else if config.experimental_stem_harvest && block::stem_harvest::is_stem(state) {
             Some(Self::Stem)
+        } else if config.experimental_sugar_cane_harvest && block::sugar_cane_harvest::is_cane(state) {
+            Some(Self::SugarCane)
         } else {
             None
         }
@@ -184,6 +188,7 @@ impl ManualHarvest {
             Self::Wheat | Self::Carrot | Self::Potato => "7",
             Self::Beetroot | Self::NetherWart => "3",
             Self::Cocoa => "2",
+            Self::SugarCane => return false,
             Self::Stem => "7",
         };
         state.get("age") == Some(age)
@@ -193,7 +198,7 @@ impl ManualHarvest {
         match self {
             // Mature potatoes reserve the optional poison entity before the roll.
             Self::Wheat | Self::Beetroot | Self::Potato => 1 + usize::from(self.is_mature(state)),
-            Self::Carrot | Self::NetherWart | Self::Cocoa | Self::Stem => 1,
+            Self::Carrot | Self::NetherWart | Self::Cocoa | Self::Stem | Self::SugarCane => 1,
         }
     }
 
@@ -209,6 +214,7 @@ impl ManualHarvest {
             Self::NetherWart => Some([Some(block::nether_wart_harvest::drops(state, rolls[0])?), None]),
             Self::Cocoa => Some([Some(cocoa_drops(state)?), None]),
             Self::Stem => Some([block::stem_harvest::drops(state, rolls)?, None]),
+            Self::SugarCane => Some([Some(block::sugar_cane_harvest::drop(state)?), None]),
         }
     }
 }
@@ -640,6 +646,14 @@ impl Region {
         {
             return false;
         }
+        if matches!(crop, ManualHarvest::SugarCane)
+            && !block::sugar_cane_harvest::is_exposed_tip(
+                self.chunks.loaded_terrain_block(pos.relative(Direction::Up)),
+            )
+        {
+            // Breaking a lower segment needs a separate neighbor/drop transaction.
+            return false;
+        }
         let [x, y, z] = p.pos;
         if !clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
             self.may_use(sample.chunk())
@@ -996,6 +1010,7 @@ impl Region {
                 if let Some(attachment) = self.chunks.loaded_terrain_block(pos) {
                     if (block::dry_lantern_uses_support(attachment, before, face)
                         || block::standing_torch_uses_support(attachment, before, face)
+                        || block::dry_standing_sign_uses_support(attachment, before, face)
                         || block::simple_pressure_plate_uses_support(attachment, before, face)
                         || (block::inactive_switch_uses_face(attachment, face)
                             && block::known_full_attachment_face(before, face)))

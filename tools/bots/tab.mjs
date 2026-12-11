@@ -356,6 +356,12 @@ try {
     await expectCommand(guest, dimensionPrefix + 'overworld', /command.unknown.command/)
     await expectCommand(admin, dimensionPrefix + 'foreign:overworld', /Expected if\/unless dimension/)
     await expectCommand(admin, dimensionPrefix + 'overworld run list', /Expected if\/unless dimension/)
+    const colorSlot = '/scoreboard objectives setdisplay sidebar.team.dark_'
+    const colorSlotStart = '/scoreboard objectives setdisplay '.length
+    await complete(admin, colorSlot, colorSlotStart, colorSlot.length - colorSlotStart,
+      ['sidebar.team.dark_aqua', 'sidebar.team.dark_blue', 'sidebar.team.dark_gray',
+        'sidebar.team.dark_green', 'sidebar.team.dark_purple', 'sidebar.team.dark_red'])
+    await complete(guest, colorSlot, colorSlotStart, colorSlot.length - colorSlotStart, [])
     const itemsModes = '/execute if items '
     await complete(admin, itemsModes, itemsModes.length, 0, ['block', 'entity'])
     const chestSlotPrefix = itemsModes + 'block ~ ~ ~ '

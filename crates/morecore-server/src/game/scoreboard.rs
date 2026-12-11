@@ -13,7 +13,6 @@ use morecore_types::ProtocolVersion;
 const MAX_OBJECTIVES: usize = 32;
 const MAX_NAME_UNITS: usize = 16;
 const MAX_HOLDERS: usize = 64;
-const SLOTS: [ScoreSlot; 3] = [ScoreSlot::List, ScoreSlot::Sidebar, ScoreSlot::BelowName];
 
 struct Objective {
     title: Text,
@@ -24,7 +23,7 @@ struct Objective {
 #[derive(Default)]
 pub(super) struct Scoreboard {
     objectives: BTreeMap<String, Objective>,
-    slots: [Option<String>; 3],
+    slots: [Option<String>; ScoreSlot::NAMED.len()],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -515,7 +514,7 @@ impl Scoreboard {
     pub(super) fn remove(&mut self, name: &str) -> Result<Vec<Event>, Error> {
         self.objectives.remove(name).ok_or(Error::NotFound)?;
         let mut events = Vec::new();
-        for (slot, stored) in SLOTS.into_iter().zip(&mut self.slots) {
+        for ((slot, _), stored) in ScoreSlot::NAMED.into_iter().zip(&mut self.slots) {
             if stored.as_deref() == Some(name) {
                 *stored = None;
                 events.push(Event::Display {
@@ -555,7 +554,7 @@ impl Scoreboard {
                 tracked.push(name);
             }
         }
-        for (slot, name) in SLOTS.into_iter().zip(&self.slots) {
+        for ((slot, _), name) in ScoreSlot::NAMED.into_iter().zip(&self.slots) {
             if let Some(name) = name {
                 events.push(Event::Display {
                     slot,
@@ -591,6 +590,47 @@ mod tests {
         Event::Untrack {
             name: name.to_owned(),
         }
+    }
+
+    #[test]
+    fn color_slots_share_tracking_and_clear_in_wire_order() {
+        let mut board = Scoreboard::default();
+        board.create("red", Text::literal("Red")).unwrap();
+        board.create("general", Text::literal("General")).unwrap();
+        board.display(ScoreSlot::Sidebar, Some("general")).unwrap();
+        assert_eq!(
+            board.display(ScoreSlot::TeamWhite, Some("red")).unwrap(),
+            [track("red", "Red"), display(ScoreSlot::TeamWhite, Some("red"))]
+        );
+        assert_eq!(
+            board.display(ScoreSlot::TeamRed, Some("red")).unwrap(),
+            [display(ScoreSlot::TeamRed, Some("red"))]
+        );
+        assert_eq!(
+            board.snapshot(),
+            [
+                track("general", "General"),
+                track("red", "Red"),
+                display(ScoreSlot::Sidebar, Some("general")),
+                display(ScoreSlot::TeamRed, Some("red")),
+                display(ScoreSlot::TeamWhite, Some("red")),
+            ]
+        );
+        assert_eq!(
+            board.remove("red").unwrap(),
+            [
+                display(ScoreSlot::TeamRed, None),
+                display(ScoreSlot::TeamWhite, None),
+                untrack("red"),
+            ]
+        );
+        assert_eq!(
+            board.snapshot(),
+            [
+                track("general", "General"),
+                display(ScoreSlot::Sidebar, Some("general"))
+            ]
+        );
     }
 
     #[test]
