@@ -534,6 +534,10 @@ pub fn tree_for(level: u8) -> CommandTree {
                     for (name, _) in super::team::COLORS {
                         t.literal(color, name, true);
                     }
+                    let visibility = t.literal(id, "nametagVisibility", false);
+                    for (name, _) in super::team::NAMETAG_VISIBILITY {
+                        t.literal(visibility, name, true);
+                    }
                     let list = t.literal(root, "list", true);
                     t.argument(list, "team", word, true);
                     let empty = t.literal(root, "empty", false);
@@ -1007,9 +1011,15 @@ fn options<'a>(
         }
         ("tag", [_]) => &["add", "remove", "list"],
         ("team", []) => &["add", "remove", "list", "join", "leave", "modify", "empty"],
-        ("team", ["modify", _]) => &["displayName", "prefix", "suffix", "color"],
+        ("team", ["modify", _]) => &["displayName", "prefix", "suffix", "color", "nametagVisibility"],
         ("team", ["modify", _, "color"]) => {
             return super::team::COLORS
+                .iter()
+                .map(|(name, _)| (*name).to_owned())
+                .collect();
+        }
+        ("team", ["modify", _, "nametagVisibility"]) => {
+            return super::team::NAMETAG_VISIBILITY
                 .iter()
                 .map(|(name, _)| (*name).to_owned())
                 .collect();
@@ -1285,7 +1295,7 @@ fn score_slot_names() -> impl Iterator<Item = &'static str> {
 }
 
 fn team_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
-    use super::team::{COLORS, Cosmetic, Error as TeamError, Wire};
+    use super::team::{COLORS, Cosmetic, Error as TeamError, NAMETAG_VISIBILITY, Wire};
     let fail = |g: &mut Game, message: &'static str| error(g, src, Text::literal(message));
     let events = match args {
         ["list"] => {
@@ -1354,6 +1364,19 @@ fn team_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             };
             g.teams
                 .modify(id, Cosmetic::Color(*color))
+                .map(|event| event.into_iter().collect())
+        }
+        ["modify", id, "nametagVisibility", name] => {
+            let Some((_, visibility)) = NAMETAG_VISIBILITY.iter().find(|(candidate, _)| candidate == name)
+            else {
+                fail(
+                    g,
+                    "Expected nametagVisibility always, never, hideForOtherTeams, or hideForOwnTeam.",
+                );
+                return;
+            };
+            g.teams
+                .modify(id, Cosmetic::Visibility(*visibility))
                 .map(|event| event.into_iter().collect())
         }
         ["remove", id] => g.teams.remove(id).map(|event| vec![event]),

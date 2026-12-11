@@ -147,6 +147,7 @@ pub(super) enum ManualHarvest {
     Cocoa,
     Stem,
     SugarCane,
+    Torch,
 }
 
 impl ManualHarvest {
@@ -159,6 +160,7 @@ impl ManualHarvest {
             || config.experimental_cocoa_harvest
             || config.experimental_stem_harvest
             || config.experimental_sugar_cane_harvest
+            || config.experimental_torch_harvest
     }
 
     pub(super) fn enabled(config: &crate::config::ServerConfig, state: BlockState) -> Option<Self> {
@@ -178,6 +180,8 @@ impl ManualHarvest {
             Some(Self::Stem)
         } else if config.experimental_sugar_cane_harvest && block::sugar_cane_harvest::is_cane(state) {
             Some(Self::SugarCane)
+        } else if config.experimental_torch_harvest && block::torch_harvest::is_plain_torch(state) {
+            Some(Self::Torch)
         } else {
             None
         }
@@ -188,7 +192,7 @@ impl ManualHarvest {
             Self::Wheat | Self::Carrot | Self::Potato => "7",
             Self::Beetroot | Self::NetherWart => "3",
             Self::Cocoa => "2",
-            Self::SugarCane => return false,
+            Self::SugarCane | Self::Torch => return false,
             Self::Stem => "7",
         };
         state.get("age") == Some(age)
@@ -198,7 +202,7 @@ impl ManualHarvest {
         match self {
             // Mature potatoes reserve the optional poison entity before the roll.
             Self::Wheat | Self::Beetroot | Self::Potato => 1 + usize::from(self.is_mature(state)),
-            Self::Carrot | Self::NetherWart | Self::Cocoa | Self::Stem | Self::SugarCane => 1,
+            Self::Carrot | Self::NetherWart | Self::Cocoa | Self::Stem | Self::SugarCane | Self::Torch => 1,
         }
     }
 
@@ -215,6 +219,7 @@ impl ManualHarvest {
             Self::Cocoa => Some([Some(cocoa_drops(state)?), None]),
             Self::Stem => Some([block::stem_harvest::drops(state, rolls)?, None]),
             Self::SugarCane => Some([Some(block::sugar_cane_harvest::drop(state)?), None]),
+            Self::Torch => Some([Some(block::torch_harvest::drop(state)?), None]),
         }
     }
 }
@@ -1011,6 +1016,7 @@ impl Region {
                     if (block::dry_lantern_uses_support(attachment, before, face)
                         || block::standing_torch_uses_support(attachment, before, face)
                         || block::dry_standing_sign_uses_support(attachment, before, face)
+                        || block::wool_carpet_uses_support(attachment, before, face)
                         || block::simple_pressure_plate_uses_support(attachment, before, face)
                         || (block::inactive_switch_uses_face(attachment, face)
                             && block::known_full_attachment_face(before, face)))

@@ -24,12 +24,20 @@ pub(super) const COLORS: &[(&str, TeamColor)] = &[
     ("white", TeamColor::White),
 ];
 
+pub(super) const NAMETAG_VISIBILITY: [(&str, NameTagVisibility); 4] = [
+    ("always", NameTagVisibility::Always),
+    ("never", NameTagVisibility::Never),
+    ("hideForOtherTeams", NameTagVisibility::HideForOtherTeams),
+    ("hideForOwnTeam", NameTagVisibility::HideForOwnTeam),
+];
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Appearance {
     title: Text,
     prefix: Text,
     suffix: Text,
     color: TeamColor,
+    visibility: NameTagVisibility,
 }
 
 pub(super) enum Cosmetic {
@@ -37,6 +45,7 @@ pub(super) enum Cosmetic {
     Prefix(Box<Text>),
     Suffix(Box<Text>),
     Color(TeamColor),
+    Visibility(NameTagVisibility),
 }
 
 impl Appearance {
@@ -46,6 +55,7 @@ impl Appearance {
             prefix: Text::literal(""),
             suffix: Text::literal(""),
             color: TeamColor::White,
+            visibility: NameTagVisibility::Always,
         }
     }
     fn parameters(&self) -> TeamParameters<'_> {
@@ -55,7 +65,7 @@ impl Appearance {
             suffix: &self.suffix,
             friendly_fire: true,
             see_friendly_invisible: false,
-            visibility: NameTagVisibility::Always,
+            visibility: self.visibility,
             collision: TeamCollision::Always,
             color: self.color,
         }
@@ -66,6 +76,7 @@ impl Appearance {
             Cosmetic::Prefix(next) if self.prefix != *next => self.prefix = *next,
             Cosmetic::Suffix(next) if self.suffix != *next => self.suffix = *next,
             Cosmetic::Color(next) if self.color != next => self.color = next,
+            Cosmetic::Visibility(next) if self.visibility != next => self.visibility = next,
             _ => return false,
         }
         true
@@ -420,6 +431,32 @@ mod tests {
             }
         );
     }
+    #[test]
+    fn visibility_updates_stay_cosmetic_and_appear_on_join() {
+        let mut teams = Teams::default();
+        teams.create("a", Text::literal("A")).unwrap();
+        teams.join("a", "Alice").unwrap();
+        assert_eq!(
+            teams.modify("a", Cosmetic::Visibility(NameTagVisibility::Always)),
+            Ok(None)
+        );
+        for (_, next) in NAMETAG_VISIBILITY.into_iter().skip(1) {
+            let Some(Event::Change { appearance, .. }) =
+                teams.modify("a", Cosmetic::Visibility(next)).unwrap()
+            else {
+                panic!("expected exactly one appearance update");
+            };
+            assert_eq!(appearance.parameters().visibility, next);
+            assert!(appearance.parameters().friendly_fire);
+            assert!(!appearance.parameters().see_friendly_invisible);
+            assert_eq!(appearance.parameters().collision, TeamCollision::Always);
+            assert_eq!(teams.modify("a", Cosmetic::Visibility(next)), Ok(None));
+            assert!(matches!(&teams.snapshot()[0],
+                Event::Create { appearance: now, members, .. } if *now == appearance && members == &["Alice"]
+            ));
+        }
+    }
+
     #[test]
     fn cosmetic_change_preserves_members_and_is_deduplicated() {
         let mut teams = Teams::default();

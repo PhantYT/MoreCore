@@ -716,6 +716,20 @@ pub(in crate::game) fn dry_standing_sign_uses_support(
         && known_full_attachment_face(support, face)
 }
 
+/// Wool carpets survive on any known non-air block directly beneath them.
+/// Other carpet-like blocks have different neighbor rules.
+pub(in crate::game) fn wool_carpet_uses_support(
+    carpet: BlockState,
+    support: BlockState,
+    face: Direction,
+) -> bool {
+    face == Up
+        && carpet.is_valid()
+        && support.is_valid()
+        && !support.is_air()
+        && morecore_data::block_has_tag(carpet.block_id(), "wool_carpets")
+}
+
 /// A pressure plate depends on the face immediately below. For these known
 /// shapes, its centered upper support also covers the rigid-face cases.
 pub(in crate::game) fn simple_pressure_plate_uses_support(
@@ -1393,6 +1407,25 @@ mod soil_tests {
         }
         for other in ["oak_sign", "oak_wall_hanging_sign[facing=east]", "air"] {
             assert!(!dry_wall_sign_uses_face(block(other), East));
+        }
+    }
+
+    #[test]
+    fn wool_carpet_uses_any_non_air_below_but_not_to_the_side() {
+        let block = |name: &str| BlockState::parse(name).unwrap();
+        for kind in ["white_carpet", "red_carpet", "black_carpet"] {
+            let carpet = block(kind);
+            for support in ["stone", "oak_slab[type=bottom]", "oak_stairs[half=bottom]"] {
+                let base = block(support);
+                for face in Direction::ALL {
+                    assert_eq!(wool_carpet_uses_support(carpet, base, face), face == Up);
+                }
+            }
+            assert!(!wool_carpet_uses_support(carpet, BlockState::AIR, Up));
+            assert!(!wool_carpet_uses_support(carpet, BlockState(u16::MAX), Up));
+        }
+        for other in ["moss_carpet", "pale_moss_carpet", "white_wool", "air"] {
+            assert!(!wool_carpet_uses_support(block(other), block("stone"), Up));
         }
     }
 

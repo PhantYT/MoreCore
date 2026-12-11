@@ -171,6 +171,39 @@ try {
   await expect(guest,'/minecraft:team list','command.unknown.command')
   await expect(late,'/minecraft:team list','command.unknown.command')
   await expect(admin,'/minecraft:team list a','Team a has no members.')
+  const counts = [[admin, 14], [guest, 14], [late, 11], [latest, 3], [emptied, 1]]
+  const visPrefix = '/minecraft:team modify a nametagVisibility '
+  await expect(guest, visPrefix + 'never', 'command.unknown.command')
+  await expect(admin, visPrefix + 'hide_for_other_teams', 'Expected nametagVisibility')
+  await expect(admin, '/team modify missing nametagVisibility never', 'No such team')
+  await expect(admin, visPrefix + 'always', 'Team updated.')
+  await expectCounts(counts)
+  for (const value of ['never', 'hideForOtherTeams', 'hideForOwnTeam', 'always']) {
+    await expect(admin, visPrefix + value, 'Team updated.')
+    await expect(admin, visPrefix + value, 'Team updated.')
+  }
+  await expect(admin, visPrefix + 'hideForOwnTeam', 'Team updated.')
+  await expectCounts(counts.map(([c, n]) => [c, n + 5]))
+  const wireNames = ['never', 'hideForOtherTeams', 'hideForOwnTeam', 'always', 'hideForOwnTeam']
+  const normalize = value => value.replaceAll('_', '').toLowerCase()
+  for (const [c, n] of counts) {
+    const updates = c.scoreEvents.slice(n)
+    assert.deepEqual(shape(updates), wireNames.map(() => [2, 'a', []]))
+    assert.deepEqual(updates.map(p => normalize(p.nameTagVisibility)), wireNames.map(normalize))
+    for (const p of updates) {
+      assert.equal(p.collisionRule, 'always', c.version)
+      assert.equal(p.formatting, 12, c.version)
+      if (c.version === '1.21.11') {
+        assert.equal(p.flags.friendly_fire, true)
+        assert.equal(p.flags.see_friendly_invisible, false)
+      } else assert.equal(p.friendlyFire, 1, c.version)
+    }
+  }
+  const visibleLate = open('TeamNametag', versions[2])
+  await until(() => visibleLate.joined && visibleLate.chunks > 0 && visibleLate.scoreEvents.length === 1, 'nametag snapshot')
+  assert.deepEqual(shape(visibleLate.scoreEvents), [[0, 'a', []]])
+  assert.equal(visibleLate.scoreEvents[0].nameTagVisibility, 'hide_for_own_team')
+  console.log('PASS 1.16.5/1.21.4/1.21.11: native nametag visibility change, no-op dedup, ACL and latest join state.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: native command trees share permission-filtered minecraft alias children with matching dispatch.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: one sorted native mode 4 bulk leave; list/duplicate/missing silent on team wire; late snapshot preserves cosmetics.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: exact native cosmetic mode 2, dedup and current Create with explicit members.')

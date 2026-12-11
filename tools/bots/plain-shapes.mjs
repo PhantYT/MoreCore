@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-shapes-'))
 const binary = process.env.MC_PLAIN_SHAPES_BINARY
   ? resolve(process.env.MC_PLAIN_SHAPES_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const torchHarvest = process.env.MC_PLAIN_TORCH_HARVEST === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -54,7 +55,10 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental) await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-neighbor-connections = true\nexperimental-crop-soil = true\n')
+  if (experimental || torchHarvest) await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+    (experimental ? 'experimental-neighbor-connections = true\nexperimental-crop-soil = true\n' : '') +
+    (torchHarvest ? 'experimental-ground-items = true\n' : '') +
+    (torchHarvest && experimental ? 'experimental-torch-harvest = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -222,6 +226,74 @@ async function check (server, actor, viewer, enabled) {
       cursorZ: direction === 3 ? 1 : direction === 2 ? 0 : 0.5,
       insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
     })
+  }
+  if (torchHarvest) {
+    const fixtures = [
+      { item: 'torch', name: 'torch', support: at(-3, 2), face: 1 },
+      { item: 'soul_torch', name: 'soul_torch', support: at(-2, 2), face: 1 },
+      { item: 'torch', name: 'wall_torch', support: at(2, 3), face: 2 },
+      { item: 'soul_torch', name: 'soul_wall_torch', support: at(3, 3), face: 2 }
+    ]
+    for (const f of fixtures) {
+      f.target = f.face === 1 ? f.support.offset(0, 1, 0) : f.support.offset(0, 0, -1)
+      await place('stone', 0, f.support)
+      if (f.face === 1) await place(f.item, 3, f.target)
+      else {
+        ladder(f.support, f.face, f.item)
+        await wait(() => states.every(client => block(client, f.target)?.name === f.name),
+          'wall mounted torch did not place')
+      }
+    }
+    const seen = new Map()
+    for (const state of states) {
+      const dropped = new Map()
+      const metadata = new Map()
+      seen.set(state, { dropped, metadata })
+      state.bot._client.on('spawn_entity', packet => {
+        if (packet.type === state.bot.registry.entitiesByName.item.id) dropped.set(packet.entityId, packet)
+      })
+      state.bot._client.on('entity_metadata', packet => {
+        const key = state.legacy ? 7 : 8
+        const stack = packet.metadata.find(entry => entry.key === key && entry.value?.itemCount)?.value
+        if (stack) metadata.set(packet.entityId, [state.bot.registry.items[stack.itemId]?.name, stack.itemCount])
+      })
+    }
+    const dropsAt = (state, pos) => {
+      const { dropped, metadata } = seen.get(state)
+      return [...dropped].filter(([, p]) => Math.abs(p.x - pos.x - 0.375) <= 0.125 &&
+        Math.abs(p.z - pos.z - 0.5) <= 0.125 && Math.abs(p.y - pos.y) <= 0.75)
+        .map(([id]) => metadata.get(id))
+    }
+    const select = slotId => actor.bot._client.write('held_item_slot', { slotId })
+    const harvest = location => actor.bot._client.write('block_dig', {
+      status: 0, location, face: 2, sequence: ++actor.sequence
+    })
+    actor.bot.chat('/gamemode survival')
+    await wait(() => actor.bot.game.gameMode === 'survival', 'could not enter Survival for torch harvesting')
+    for (const { item, name, target, support } of fixtures) {
+      positionPacket(actor, [target.x + 0.5, 4, target.z - 1.5], true)
+      select(3)
+      await sendFence()
+      harvest(target)
+      await sendFence()
+      assert.ok(states.every(client => block(client, target)?.name === name), 'held torch entered bare-hand path')
+      select(8)
+      await sendFence()
+      harvest(target)
+      if (enabled) {
+        await wait(() => states.every(state => block(state, target)?.name === 'air' &&
+          dropsAt(state, target).length === 1 && dropsAt(state, target)[0]),
+        'bare-hand torch break did not remove the block and spawn exactly one drop')
+        for (const state of states) assert.deepEqual(dropsAt(state, target), [[item, 1]])
+      } else {
+        await sendFence()
+        assert.ok(states.every(client => block(client, target)?.name === name &&
+          dropsAt(client, target).length === 0), 'bare-hand torch harvest enabled by default')
+      }
+      assert.ok(states.every(client => block(client, support)?.name === 'stone'), 'torch harvest disturbed support')
+    }
+    console.log(`PASS ${actor.version}: all four plain torch types, exact species/drop and intact supports (harvest flag ${enabled}).`)
+    return
   }
   ladder(steps, 2)
   await sendFence()
@@ -566,6 +638,29 @@ async function check (server, actor, viewer, enabled) {
   assert.ok(states.every(client => block(client, uprightLantern)?.name === (enabled ? 'air' : 'oak_sign')),
     'standing sign support opt-in/default mismatch')
   console.log(`PASS ${actor.version}: direct dry standing sign support (neighbor flag ${enabled}).`)
+
+  if (!enabled) {
+    await dig(uprightLantern)
+    await dig(otherPlate)
+  }
+  await place('stone', 0, uprightChain)
+  await place('stone', 0, decoyWall)
+  ladder(uprightChain, 1, 'white_carpet')
+  ladder(decoyWall, 1, 'red_carpet')
+  await wait(() => states.every(client =>
+    block(client, uprightLantern)?.name === 'white_carpet' && block(client, otherPlate)?.name === 'red_carpet'),
+  'wool carpet support fixtures missing')
+  await dig(decoyWall)
+  await sendFence()
+  assert.ok(states.every(client =>
+    block(client, uprightLantern)?.name === 'white_carpet' &&
+    block(client, otherPlate)?.name === (enabled ? 'air' : 'red_carpet')),
+  'other carpet was detached or front carpet opt-in/default mismatch')
+  await dig(uprightChain)
+  await sendFence()
+  assert.ok(states.every(client => block(client, uprightLantern)?.name === (enabled ? 'air' : 'white_carpet')),
+    'wool carpet support opt-in/default mismatch')
+  console.log(`PASS ${actor.version}: direct wool carpet support (neighbor flag ${enabled}).`)
 
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {
