@@ -309,3 +309,6 @@ mod observer_state;
 
 #[cfg(test)]
 mod lamp_lease;
+
+#[cfg(test)]
+mod pulse_budget;

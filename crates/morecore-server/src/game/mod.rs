@@ -755,6 +755,7 @@ pub struct Game {
     teams: team::Teams,
     weather: weather::State,
     difficulty: u8,
+    advance_day_time: bool,
 }
 
 impl Game {
@@ -822,6 +823,7 @@ impl Game {
         Ok(Self {
             encoder: crate::net::play_encoder(&config),
             difficulty: config.difficulty,
+            advance_day_time: true,
             config,
             net,
             events,
@@ -1335,15 +1337,24 @@ impl Game {
         } else {
             value
         };
-        Self::send_time(world, self.encoder);
+        Self::send_time(world, self.encoder, self.advance_day_time);
         world.info.day_time
     }
 
-    fn send_time(world: &mut WorldRuntime, encoder: FrameEncoder) {
+    fn set_day_time_advancing(&mut self, advancing: bool) {
+        if self.advance_day_time != advancing {
+            self.advance_day_time = advancing;
+            for world in self.worlds.iter_mut().flatten() {
+                Self::send_time(world, self.encoder, advancing);
+            }
+        }
+    }
+
+    fn send_time(world: &mut WorldRuntime, encoder: FrameEncoder, ticking: bool) {
         let packet = UpdateTime {
             world_age: world.info.age,
             time_of_day: world.info.day_time,
-            ticking: true,
+            ticking,
         };
         let mut frames = Frames::new(&packet, encoder);
         for p in world
@@ -1461,9 +1472,11 @@ impl Game {
 
         for world in self.worlds.iter_mut().flatten() {
             world.info.age = world.info.age.saturating_add(1);
-            world.info.day_time = world.info.day_time.saturating_add(1);
+            if self.advance_day_time {
+                world.info.day_time = world.info.day_time.saturating_add(1);
+            }
             if self.tick % 20 == 0 && world.regions.len() > 0 {
-                Self::send_time(world, self.encoder);
+                Self::send_time(world, self.encoder, self.advance_day_time);
             }
         }
         TickTiming::advance(&mut timing, TickPhase::OwnershipBefore);
@@ -2774,7 +2787,7 @@ impl Game {
         p.fall.reset();
         p.eating.cancel();
         p.regen.reset();
-        join::send_dimension_change(&target.info, &mut p);
+        join::send_dimension_change(&target.info, &mut p, self.advance_day_time);
         if self.difficulty != self.config.difficulty {
             p.conn.send(&morecore_protocol::packets::play::ChangeDifficulty {
                 difficulty: self.difficulty,

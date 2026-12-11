@@ -32,6 +32,7 @@ struct Command {
     usage: &'static str,
 }
 
+const DAY_RULES: &[&str] = &["doDaylightCycle", "advance_time", "minecraft:advance_time"];
 const PREGEN_MIN_RADIUS: u32 = 1;
 const PREGEN_MAX_RADIUS: u32 = 64;
 
@@ -77,6 +78,11 @@ const COMMANDS: &[Command] = &[
         usage: "/say <message>",
     },
     Command {
+        names: &["gamerule"],
+        level: 2,
+        usage: "/gamerule <doDaylightCycle|minecraft:advance_time> [true|false]",
+    },
+    Command {
         names: &["weather"],
         level: 2,
         usage: "/weather <clear|rain|thunder> [seconds]",
@@ -89,7 +95,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["team"],
         level: 2,
-        usage: "/team <add id [JSON] | remove id | list | join id holder | leave holder>",
+        usage: "/team <add id [JSON] | remove id | list | join id holder | leave holder | modify id field value>",
     },
     Command {
         names: &["scoreboard"],
@@ -349,6 +355,13 @@ pub fn tree_for(level: u8) -> CommandTree {
                         t.literal(root, value, true);
                     }
                 }
+                "gamerule" => {
+                    let root = t.literal(0, name, false);
+                    for name in DAY_RULES {
+                        let rule = t.literal(root, name, true);
+                        t.argument(rule, "value", Parser::Bool, true);
+                    }
+                }
                 "weather" => {
                     let root = t.literal(0, name, false);
                     for kind in super::weather::NAMES {
@@ -385,6 +398,16 @@ pub fn tree_for(level: u8) -> CommandTree {
                     t.argument(id, "holder", word, true);
                     let leave = t.literal(root, "leave", false);
                     t.argument(leave, "holder", word, true);
+                    let modify = t.literal(root, "modify", false);
+                    let id = t.argument(modify, "team", word, false);
+                    for field in ["displayName", "prefix", "suffix"] {
+                        let setter = t.literal(id, field, false);
+                        t.argument(setter, "text", greedy, true);
+                    }
+                    let color = t.literal(id, "color", false);
+                    for (name, _) in super::team::COLORS {
+                        t.literal(color, name, true);
+                    }
                     t.literal(root, "list", true);
                 }
                 "scoreboard" => {
@@ -695,6 +718,8 @@ fn options<'a>(
             return player_names().into_iter().map(str::to_owned).collect();
         }
         ("difficulty", []) => DIFFICULTIES,
+        ("gamerule", []) => DAY_RULES,
+        ("gamerule", [name]) if DAY_RULES.contains(name) => &["false", "true"],
         ("weather", []) => super::weather::NAMES,
         ("tag", []) => {
             return player_names()
@@ -704,7 +729,14 @@ fn options<'a>(
                 .collect();
         }
         ("tag", [_]) => &["add", "remove", "list"],
-        ("team", []) => &["add", "remove", "list", "join", "leave"],
+        ("team", []) => &["add", "remove", "list", "join", "leave", "modify"],
+        ("team", ["modify", _]) => &["displayName", "prefix", "suffix", "color"],
+        ("team", ["modify", _, "color"]) => {
+            return super::team::COLORS
+                .iter()
+                .map(|(name, _)| (*name).to_owned())
+                .collect();
+        }
         ("scoreboard", []) => &["objectives", "players"],
         ("scoreboard", ["players"]) => &["set", "get", "reset"],
         ("scoreboard", ["objectives"]) => &["add", "remove", "list", "modify", "setdisplay"],
@@ -955,7 +987,7 @@ fn parse_tellraw(input: &str) -> Option<Text> {
 const SCORE_SLOTS: &[&str] = &["list", "sidebar", "below_name", "belowName"];
 
 fn team_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
-    use super::team::{Error as TeamError, Wire};
+    use super::team::{COLORS, Cosmetic, Error as TeamError, Wire};
     let fail = |g: &mut Game, message: &'static str| error(g, src, Text::literal(message));
     let events = match args {
         ["list"] => {
@@ -981,13 +1013,39 @@ fn team_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             };
             g.teams.create(id, title).map(|event| vec![event])
         }
+        ["modify", id, field @ ("displayName" | "prefix" | "suffix"), _, ..] => {
+            let tail = rest["modify".len()..].trim_start();
+            let tail = tail[id.len()..].trim_start();
+            let Some(text) = parse_tellraw(tail[field.len()..].trim_start()) else {
+                fail(g, "Expected a supported JSON display name.");
+                return;
+            };
+            let text = Box::new(text);
+            let cosmetic = match *field {
+                "displayName" => Cosmetic::Title(text),
+                "prefix" => Cosmetic::Prefix(text),
+                _ => Cosmetic::Suffix(text),
+            };
+            g.teams
+                .modify(id, cosmetic)
+                .map(|event| event.into_iter().collect())
+        }
+        ["modify", id, "color", name] => {
+            let Some((_, color)) = COLORS.iter().find(|(candidate, _)| candidate == name) else {
+                fail(g, "Expected a supported named team color.");
+                return;
+            };
+            g.teams
+                .modify(id, Cosmetic::Color(*color))
+                .map(|event| event.into_iter().collect())
+        }
         ["remove", id] => g.teams.remove(id).map(|event| vec![event]),
         ["join", id, holder] => g.teams.join(id, holder),
         ["leave", holder] => g.teams.leave(holder).map(|event| vec![event]),
         _ => {
             fail(
                 g,
-                "Usage: /team <add id [JSON] | remove id | list | join id holder | leave holder>.",
+                "Usage: /team <add id [JSON] | remove id | list | join id holder | leave holder | modify id field value>.",
             );
             return;
         }
@@ -2708,6 +2766,35 @@ pub(super) fn run_measured(
             } else {
                 error(g, src, tr("argument.entity.notfound.player", Vec::new()));
             }
+        }
+        "gamerule" => {
+            if !args.first().is_some_and(|name| DAY_RULES.contains(name)) {
+                error(g, src, Text::literal("Only the day-cycle rule is supported."));
+                return;
+            }
+            match args.as_slice() {
+                [_] => {}
+                [_, "true" | "false"] if !g.config.persistent_world && !g.config.pregen_only => {
+                    g.set_day_time_advancing(args[1] == "true");
+                }
+                [_, "true" | "false"] => {
+                    error(
+                        g,
+                        src,
+                        Text::literal("Changing the day cycle requires volatile worlds."),
+                    );
+                    return;
+                }
+                _ => {
+                    error(g, src, Text::literal("Expected true or false."));
+                    return;
+                }
+            }
+            reply(
+                g,
+                src,
+                Text::literal(format!("Time advancement: {}", g.advance_day_time)),
+            );
         }
         "weather" => weather_command(g, src, &args),
         "kill" => kill_command(g, src, &args),

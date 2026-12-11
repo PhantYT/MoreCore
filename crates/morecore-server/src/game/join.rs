@@ -107,7 +107,7 @@ pub(super) fn send_join(g: &Game, dimension: Dimension, p: &mut Player) {
     p.conn.send(&UpdateTime {
         world_age: world.age,
         time_of_day: world.day_time,
-        ticking: true,
+        ticking: g.advance_day_time,
     });
     p.conn.send(&SetDefaultSpawnPosition {
         dimension: world.name,
@@ -144,7 +144,7 @@ pub(super) fn send_join(g: &Game, dimension: Dimension, p: &mut Player) {
 
 /// Respawn is also the wire operation for switching worlds. Re-send the world-specific settings
 /// and the current inventory, rather than issuing a new login or changing the tab list.
-pub(super) fn send_dimension_change(world: &WorldInfo, player: &mut Player) {
+pub(super) fn send_dimension_change(world: &WorldInfo, player: &mut Player, ticking: bool) {
     player.conn.send(&Respawn {
         dimension_type: world.dimension.key(),
         world_name: world.name,
@@ -175,7 +175,7 @@ pub(super) fn send_dimension_change(world: &WorldInfo, player: &mut Player) {
     player.conn.send(&UpdateTime {
         world_age: world.age,
         time_of_day: world.day_time,
-        ticking: true,
+        ticking,
     });
     player.conn.send(&SetDefaultSpawnPosition {
         dimension: world.name,

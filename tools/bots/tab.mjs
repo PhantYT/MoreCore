@@ -18,6 +18,20 @@ const logs = []
 let tx = 400
 const volatile = process.env.MC_TAB_VOLATILE === '1'
 const difficulty = volatile ? 'peaceful' : 'hard'
+const asLong = value => Array.isArray(value)
+  ? Number(BigInt.asIntN(64, (BigInt(value[0]) << 32n) | BigInt(value[1] >>> 0)))
+  : Number(value)
+function timeEvents (state) {
+  state.times = []
+  state.client.on('update_time', packet => {
+    const raw = asLong(packet.time)
+    state.times.push({
+      age: asLong(packet.age),
+      daytime: Math.abs(raw),
+      ticking: state.version === '1.16.5' ? raw >= 0 : packet.tickDayTime
+    })
+  })
+}
 
 async function expectCommand (state, line, pattern) {
   const match = new Promise((resolve, reject) => {
@@ -128,6 +142,7 @@ try {
         const packet = JSON.stringify(data)
         if (packet.includes('tellraw-probe-')) c.tellraw.push(packet)
       })
+      timeEvents(c)
       c.difficultyEvents = []
       c.client.on('difficulty', data => { c.difficulty = data.difficulty; c.difficultyEvents.push(data) })
       c.client.on('initialize_world_border', data => { c.diameter = data.newDiameter })
@@ -394,6 +409,11 @@ try {
     assert.ok(daylight >= 12000 && daylight < 13000, `wrong daylight clock: ${daylight}`)
     assert.ok(age > 0 && age < daylight, `wrong age clock: ${age}`)
     assert.equal(await query('day'), 2, 'Read-only time queries unexpectedly changed the day')
+    const dayRule = version === '1.21.11' ? 'minecraft:advance_time' : 'doDaylightCycle'
+    await expectCommand(guest, `/gamerule ${dayRule} false`, /command.unknown.command/)
+    await expectCommand(admin, `/gamerule ${dayRule}`, /Time advancement: true/)
+    await expectCommand(admin, '/gamerule keepInventory', /Only the day-cycle rule/)
+    if (!volatile) await expectCommand(admin, `/gamerule ${dayRule} false`, /requires volatile worlds/)
     await complete(admin, '/tp 12 ', 7, 0, [])
     await complete(admin, '/wrong a', 7, 1, [])
     const sessionName = `TagSession${i}`
@@ -426,9 +446,17 @@ try {
     console.log(`PASS ${version}: ACL literals, operator-only offline targets, expiry, privilege revocation, world border, time and difficulty queries, bounded tellraw, online names, UTF-16 ranges, and empty replies.`)
   }
   if (volatile) {
+    server.stdin.write('gamerule minecraft:advance_time false\ntime set 6000\n')
+    await until(() => clients.every(c => c.times.filter(t => t.daytime === 6000 && !t.ticking).length >= 2),
+      'Frozen time did not reach all clients twice')
+    for (const client of clients) {
+      const positiveAge = client.times.filter(t => t.daytime === 6000 && !t.ticking).slice(-2)
+      assert.ok(positiveAge[1].age > positiveAge[0].age, 'Freezing daytime must not stop world age')
+    }
     const rejoined = versions.map((version, i) => {
       const client = openClient(port, version, `LateDifficulty${i}`)
       clients.push(client)
+      timeEvents(client)
       client.client.on('difficulty', packet => { client.difficultyAtJoin = packet })
       return client
     })
@@ -437,6 +465,12 @@ try {
       assert.deepEqual(client.difficultyAtJoin, { difficulty: 'normal', difficultyLocked: false })
     }
     console.log('PASS 1.16.5/1.21.4/1.21.11: live difficulty and late join agree.')
+    await until(() => rejoined.every(c => c.times.some(t => t.daytime === 6000 && !t.ticking)),
+      'Late joiners did not see frozen daytime')
+    server.stdin.write('gamerule doDaylightCycle true\n')
+    await until(() => clients.every(c => c.times.some(t => t.ticking && t.daytime > 6000 && t.daytime < 6300)),
+      'Daytime did not resume after changing the rule')
+    console.log('PASS 1.16.5/1.21.4/1.21.11: day-cycle aliases, age growth, manual set, paused join and resume.')
   }
 } finally {
   for (const c of [...clients, ...reconnectClients]) if (!c.ended) c.client.end('tab test finished')

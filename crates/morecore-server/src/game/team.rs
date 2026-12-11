@@ -2,7 +2,75 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use morecore_protocol::packets::team::{NameTagVisibility, TeamCollision, TeamColor, TeamParameters};
 use morecore_text::Text;
+
+pub(super) const COLORS: &[(&str, TeamColor)] = &[
+    ("black", TeamColor::Black),
+    ("dark_blue", TeamColor::DarkBlue),
+    ("dark_green", TeamColor::DarkGreen),
+    ("dark_aqua", TeamColor::DarkAqua),
+    ("dark_red", TeamColor::DarkRed),
+    ("dark_purple", TeamColor::DarkPurple),
+    ("gold", TeamColor::Gold),
+    ("gray", TeamColor::Gray),
+    ("dark_gray", TeamColor::DarkGray),
+    ("blue", TeamColor::Blue),
+    ("green", TeamColor::Green),
+    ("aqua", TeamColor::Aqua),
+    ("red", TeamColor::Red),
+    ("light_purple", TeamColor::LightPurple),
+    ("yellow", TeamColor::Yellow),
+    ("white", TeamColor::White),
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Appearance {
+    title: Text,
+    prefix: Text,
+    suffix: Text,
+    color: TeamColor,
+}
+
+pub(super) enum Cosmetic {
+    Title(Box<Text>),
+    Prefix(Box<Text>),
+    Suffix(Box<Text>),
+    Color(TeamColor),
+}
+
+impl Appearance {
+    fn new(title: Text) -> Self {
+        Self {
+            title,
+            prefix: Text::literal(""),
+            suffix: Text::literal(""),
+            color: TeamColor::White,
+        }
+    }
+    fn parameters(&self) -> TeamParameters<'_> {
+        TeamParameters {
+            display: &self.title,
+            prefix: &self.prefix,
+            suffix: &self.suffix,
+            friendly_fire: true,
+            see_friendly_invisible: false,
+            visibility: NameTagVisibility::Always,
+            collision: TeamCollision::Always,
+            color: self.color,
+        }
+    }
+    fn change(&mut self, cosmetic: Cosmetic) -> bool {
+        match cosmetic {
+            Cosmetic::Title(next) if self.title != *next => self.title = *next,
+            Cosmetic::Prefix(next) if self.prefix != *next => self.prefix = *next,
+            Cosmetic::Suffix(next) if self.suffix != *next => self.suffix = *next,
+            Cosmetic::Color(next) if self.color != next => self.color = next,
+            _ => return false,
+        }
+        true
+    }
+}
 
 const MAX_TEAMS: usize = 32;
 const MAX_MEMBERS: usize = 64;
@@ -14,7 +82,7 @@ pub(super) struct Teams {
 }
 
 struct Team {
-    title: Text,
+    appearance: Appearance,
     members: BTreeSet<String>,
 }
 
@@ -22,11 +90,15 @@ struct Team {
 pub(super) enum Event {
     Create {
         team: String,
-        title: Box<Text>,
+        appearance: Box<Appearance>,
         members: Vec<String>,
     },
     Remove {
         team: String,
+    },
+    Change {
+        team: String,
+        appearance: Box<Appearance>,
     },
     Join {
         team: String,
@@ -67,20 +139,32 @@ impl Teams {
         if self.teams.len() >= MAX_TEAMS {
             return Err(Error::TooManyTeams);
         }
+        let appearance = Appearance::new(title);
         let event = Event::Create {
             team: team.to_owned(),
-            title: Box::new(title.clone()),
+            appearance: Box::new(appearance.clone()),
             members: Vec::new(),
         };
         self.teams.insert(
             team.to_owned(),
             Team {
-                title,
+                appearance,
                 members: BTreeSet::new(),
             },
         );
         Ok(event)
     }
+    pub(super) fn modify(&mut self, team: &str, cosmetic: Cosmetic) -> Result<Option<Event>, Error> {
+        let state = self.teams.get_mut(team).ok_or(Error::UnknownTeam)?;
+        if !state.appearance.change(cosmetic) {
+            return Ok(None);
+        }
+        Ok(Some(Event::Change {
+            team: team.to_owned(),
+            appearance: Box::new(state.appearance.clone()),
+        }))
+    }
+
     pub(super) fn remove(&mut self, team: &str) -> Result<Event, Error> {
         let removed = self.teams.remove(team).ok_or(Error::UnknownTeam)?;
         for member in removed.members {
@@ -151,7 +235,7 @@ impl Teams {
             .iter()
             .map(|(team, state)| Event::Create {
                 team: team.clone(),
-                title: Box::new(state.title.clone()),
+                appearance: Box::new(state.appearance.clone()),
                 members: state.members.iter().cloned().collect(),
             })
             .collect()
@@ -162,30 +246,26 @@ pub(super) struct Wire<'a>(pub(super) &'a Event);
 
 impl Wire<'_> {
     fn with<R>(&self, send: impl FnOnce(morecore_protocol::packets::team::TeamPacket<'_>) -> R) -> R {
-        use morecore_protocol::packets::team::{
-            NameTagVisibility, TeamAction, TeamCollision, TeamColor, TeamPacket, TeamParameters,
-        };
+        use morecore_protocol::packets::team::{TeamAction, TeamPacket};
         match self.0 {
-            Event::Create { team, title, members } => {
-                let plain = Text::literal("");
+            Event::Create {
+                team,
+                appearance,
+                members,
+            } => {
                 let members: Vec<_> = members.iter().map(String::as_str).collect();
                 send(TeamPacket {
                     team,
                     action: TeamAction::Create {
-                        parameters: TeamParameters {
-                            display: title,
-                            prefix: &plain,
-                            suffix: &plain,
-                            friendly_fire: true,
-                            see_friendly_invisible: false,
-                            visibility: NameTagVisibility::Always,
-                            collision: TeamCollision::Always,
-                            color: TeamColor::White,
-                        },
+                        parameters: appearance.parameters(),
                         members: &members,
                     },
                 })
             }
+            Event::Change { team, appearance } => send(TeamPacket {
+                team,
+                action: TeamAction::Change(appearance.parameters()),
+            }),
             Event::Remove { team } => send(TeamPacket {
                 team,
                 action: TeamAction::Remove,
@@ -246,12 +326,12 @@ mod tests {
             [
                 Event::Create {
                     team: "a".into(),
-                    title: Box::new(Text::literal("A")),
+                    appearance: Box::new(Appearance::new(Text::literal("A"))),
                     members: vec![]
                 },
                 Event::Create {
                     team: "b".into(),
-                    title: Box::new(Text::literal("B")),
+                    appearance: Box::new(Appearance::new(Text::literal("B"))),
                     members: vec!["member".into()]
                 },
             ]
@@ -278,5 +358,44 @@ mod tests {
                 member: "member".into()
             }
         );
+    }
+    #[test]
+    fn cosmetic_change_preserves_members_and_is_deduplicated() {
+        let mut teams = Teams::default();
+        teams.create("a", Text::literal("original")).unwrap();
+        teams.join("a", "holder").unwrap();
+        assert!(
+            teams
+                .modify("a", Cosmetic::Prefix(Box::new(Text::literal("P"))))
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            teams
+                .modify("a", Cosmetic::Color(TeamColor::Blue))
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            teams
+                .modify("a", Cosmetic::Color(TeamColor::Blue))
+                .unwrap()
+                .is_none()
+        );
+        let update = teams
+            .modify("a", Cosmetic::Title(Box::new(Text::literal("renamed"))))
+            .unwrap()
+            .unwrap();
+        let Event::Change { appearance, .. } = update else {
+            panic!("expected change");
+        };
+        assert_eq!(appearance.prefix, Text::literal("P"));
+        assert_eq!(appearance.color, TeamColor::Blue);
+        assert!(
+            matches!(&teams.snapshot()[0], Event::Create{appearance:current,members,..}
+            if appearance==*current && members== &["holder"])
+        );
+        assert!(appearance.parameters().friendly_fire);
+        assert_eq!(appearance.parameters().collision, TeamCollision::Always);
     }
 }
