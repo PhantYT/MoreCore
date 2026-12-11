@@ -150,6 +150,7 @@ pub(super) enum ManualHarvest {
     Torch,
     SmallFlower,
     Fungus,
+    NetherRoots,
 }
 
 impl ManualHarvest {
@@ -165,6 +166,7 @@ impl ManualHarvest {
             || config.experimental_torch_harvest
             || config.experimental_small_flower_harvest
             || config.experimental_fungus_harvest
+            || config.experimental_nether_roots_harvest
     }
 
     pub(super) fn enabled(config: &crate::config::ServerConfig, state: BlockState) -> Option<Self> {
@@ -190,6 +192,8 @@ impl ManualHarvest {
             Some(Self::SmallFlower)
         } else if config.experimental_fungus_harvest && block::fungus_harvest::is_fungus(state) {
             Some(Self::Fungus)
+        } else if config.experimental_nether_roots_harvest && block::nether_roots_harvest::is_roots(state) {
+            Some(Self::NetherRoots)
         } else {
             None
         }
@@ -200,7 +204,9 @@ impl ManualHarvest {
             Self::Wheat | Self::Carrot | Self::Potato => "7",
             Self::Beetroot | Self::NetherWart => "3",
             Self::Cocoa => "2",
-            Self::SugarCane | Self::Torch | Self::SmallFlower | Self::Fungus => return false,
+            Self::SugarCane | Self::Torch | Self::SmallFlower | Self::Fungus | Self::NetherRoots => {
+                return false;
+            }
             Self::Stem => "7",
         };
         state.get("age") == Some(age)
@@ -217,7 +223,8 @@ impl ManualHarvest {
             | Self::SugarCane
             | Self::Torch
             | Self::SmallFlower
-            | Self::Fungus => 1,
+            | Self::Fungus
+            | Self::NetherRoots => 1,
         }
     }
 
@@ -237,6 +244,7 @@ impl ManualHarvest {
             Self::Torch => Some([Some(block::torch_harvest::drop(state)?), None]),
             Self::SmallFlower => Some([Some(block::small_flower_harvest::drop(state)?), None]),
             Self::Fungus => Some([Some(block::fungus_harvest::drop(state)?), None]),
+            Self::NetherRoots => Some([Some(block::nether_roots_harvest::drop(state)?), None]),
         }
     }
 }
@@ -988,7 +996,7 @@ impl Region {
                 changes.push((test, BlockState::AIR));
             }
         }
-        self.append_creative_attachment_removals(ctx, i, &mut changes);
+        self.append_creative_attachment_updates(ctx, i, &mut changes);
         self.append_creative_crop_removals(ctx, i, &mut changes);
         let actor = self.players[i].id;
         if !self.change_blocks(ctx, &changes, Some(actor)) {
@@ -1000,8 +1008,8 @@ impl Region {
         true
     }
 
-    /// One-hop detachment of known attachments on direct support breaks in Creative.
-    fn append_creative_attachment_removals(
+    /// One-hop adjustment of known attachments on direct support breaks in Creative.
+    fn append_creative_attachment_updates(
         &self,
         ctx: &Shared<'_>,
         player: usize,
@@ -1059,18 +1067,41 @@ impl Region {
                     continue;
                 };
                 let pos = BlockPos::new(x, support.y, z);
-                if self.may_use(pos.chunk())
-                    && self.chunks.loaded_terrain_block(pos).is_some_and(|attachment| {
-                        block::wall_torch_uses_face(attachment, face)
-                            || block::dry_ladder_uses_face(attachment, face)
-                            || block::dry_wall_sign_uses_face(attachment, face)
-                            || block::single_wall_bell_uses_support(attachment, before, face)
-                            || block::inactive_switch_uses_face(attachment, face)
-                    })
-                    && !changes.iter().any(|&(changed, _)| changed == pos)
-                    && self.may_build_at(ctx, player, pos)
+                if !self.may_use(pos.chunk()) || changes.iter().any(|&(changed, _)| changed == pos) {
+                    continue;
+                }
+                let Some(attachment) = self.chunks.loaded_terrain_block(pos) else {
+                    continue;
+                };
+                let replacement = if block::wall_torch_uses_face(attachment, face)
+                    || block::dry_ladder_uses_face(attachment, face)
+                    || block::dry_wall_sign_uses_face(attachment, face)
+                    || block::single_wall_bell_uses_support(attachment, before, face)
+                    || block::inactive_switch_uses_face(attachment, face)
                 {
-                    changes.push((pos, BlockState::AIR));
+                    Some(BlockState::AIR)
+                } else if attachment.block().name == "bell"
+                    && attachment.get("attachment") == Some("double_wall")
+                {
+                    let remaining = x.checked_add(dx).zip(z.checked_add(dz)).and_then(|(x, z)| {
+                        let backing = BlockPos::new(x, pos.y, z);
+                        if !self.may_use(backing.chunk())
+                            || changes[..original_len]
+                                .iter()
+                                .any(|&(changed, _)| changed == backing)
+                        {
+                            return None;
+                        }
+                        self.chunks.loaded_terrain_block(backing)
+                    });
+                    remaining.and_then(|backing| {
+                        block::double_wall_bell_after_support_loss(attachment, before, backing, face)
+                    })
+                } else {
+                    None
+                };
+                if let Some(state) = replacement.filter(|_| self.may_build_at(ctx, player, pos)) {
+                    changes.push((pos, state));
                 }
             }
         }

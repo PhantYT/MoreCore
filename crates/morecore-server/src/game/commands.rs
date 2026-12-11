@@ -585,6 +585,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                     }
                     let format = t.literal(objective, "numberformat", true);
                     t.literal(format, "blank", true);
+                    let fixed = t.literal(format, "fixed", false);
+                    t.argument(fixed, "contents", greedy, true);
                     t.literal(objectives, "list", true);
                     let set = t.literal(objectives, "setdisplay", false);
                     for slot in score_slot_names() {
@@ -1040,7 +1042,7 @@ fn options<'a>(
         ("scoreboard", ["players"]) => &["set", "get", "reset", "add", "remove", "list", "operation"],
         ("scoreboard", ["objectives"]) => &["add", "remove", "list", "modify", "setdisplay"],
         ("scoreboard", ["objectives", "modify", _]) => &["displayname", "numberformat", "rendertype"],
-        ("scoreboard", ["objectives", "modify", _, "numberformat"]) => &["blank"],
+        ("scoreboard", ["objectives", "modify", _, "numberformat"]) => &["blank", "fixed"],
         ("scoreboard", ["objectives", "modify", _, "rendertype"]) => &["integer", "hearts"],
         ("scoreboard", ["objectives", "add", _]) => &["dummy"],
         ("scoreboard", ["objectives", "setdisplay"]) => {
@@ -1433,8 +1435,25 @@ fn team_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
     }
 }
 
+fn fixed_scoreboard_text(raw: &str) -> Option<Text> {
+    use serde_json::Value;
+    if raw.len() > 1024 {
+        return None;
+    }
+    let literal = match serde_json::from_str::<Value>(raw).ok()? {
+        Value::String(text) => text,
+        Value::Object(mut object) if object.len() == 1 => match object.remove("text")? {
+            Value::String(text) => text,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    (literal.encode_utf16().count() <= 64 && !literal.chars().any(char::is_control))
+        .then(|| Text::literal(literal))
+}
+
 fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
-    use super::scoreboard::{Error as ScoreError, OPERATIONS, Wire};
+    use super::scoreboard::{Error as ScoreError, NumberFormat, OPERATIONS, Wire};
     use morecore_protocol::packets::scoreboard::{ScoreRender, ScoreSlot};
 
     let fail = |g: &mut Game, message: &'static str| error(g, src, Text::literal(message));
@@ -1588,12 +1607,31 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             };
             g.scoreboard.modify(name, None, Some(render))
         }
-        ["objectives", "modify", name, "numberformat"] => g.scoreboard.set_blank_numbers(name, false),
-        ["objectives", "modify", name, "numberformat", "blank"] => g.scoreboard.set_blank_numbers(name, true),
+        ["objectives", "modify", name, "numberformat"] => {
+            g.scoreboard.set_number_format(name, NumberFormat::Default)
+        }
+        ["objectives", "modify", name, "numberformat", "blank"] => {
+            g.scoreboard.set_number_format(name, NumberFormat::Blank)
+        }
+        ["objectives", "modify", name, "numberformat", "fixed", _, ..] => {
+            let mut tail = rest;
+            for token in ["objectives", "modify", name, "numberformat", "fixed"] {
+                tail = tail[token.len()..].trim_start();
+            }
+            let Some(contents) = fixed_scoreboard_text(tail) else {
+                fail(
+                    g,
+                    "Expected fixed numberformat with one plain JSON string or text object, up to 64 UTF-16 units.",
+                );
+                return;
+            };
+            g.scoreboard
+                .set_number_format(name, NumberFormat::Fixed(Box::new(contents)))
+        }
         ["objectives", "modify", _, "numberformat", ..] => {
             fail(
                 g,
-                "Expected numberformat blank or no mode to restore the default. Supported by 1.21+ clients.",
+                "Expected numberformat blank, fixed with plain JSON text, or no mode to restore the default. Supported by 1.21+ clients.",
             );
             return;
         }
@@ -5078,6 +5116,26 @@ fn teleport_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_scoreboard_labels_are_small_plain_json_literals_only() {
+        assert_eq!(
+            fixed_scoreboard_text(r#""Point total""#),
+            Some(Text::literal("Point total"))
+        );
+        assert_eq!(fixed_scoreboard_text(r#"{"text":"✔"}"#), Some(Text::literal("✔")));
+        assert!(fixed_scoreboard_text(&format!(r#""{}""#, "😀".repeat(32))).is_some());
+        assert!(fixed_scoreboard_text(&format!(r#""{}""#, "😀".repeat(33))).is_none());
+        for raw in [
+            r#"{"text":"x","color":"red"}"#,
+            r#"["x"]"#,
+            r#"{"translate":"x"}"#,
+            r#""a\nb""#,
+            r#""a" run list"#,
+        ] {
+            assert!(fixed_scoreboard_text(raw).is_none());
+        }
+    }
     use morecore_protocol::packets::encode;
     use morecore_types::ProtocolVersion;
 

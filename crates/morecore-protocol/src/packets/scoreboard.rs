@@ -88,10 +88,16 @@ pub enum ObjectiveAction<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScoreNumberFormat<'a> {
+    Blank,
+    Fixed(&'a Text),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScoreObjective<'a> {
     pub name: &'a str,
     pub action: ObjectiveAction<'a>,
-    pub blank_numbers: bool,
+    pub number_format: Option<ScoreNumberFormat<'a>>,
 }
 
 fn check_name(s: &str, max: usize, field: &'static str, v: ProtocolVersion) -> Result<(), EncodeError> {
@@ -125,16 +131,32 @@ impl Clientbound for ScoreObjective<'_> {
                 ));
             }
         }
+        let mut fixed_bytes = Vec::new();
+        if let (true, Some(ScoreNumberFormat::Fixed(text))) =
+            (v != V1_16_5 && render.is_some(), self.number_format)
+        {
+            write_text(&mut fixed_bytes, text, v)?;
+            if fixed_bytes.len() > MAX_TITLE_BYTES {
+                return Err(EncodeError::Unrepresentable(
+                    "scoreboard fixed number text length",
+                    v.name(),
+                ));
+            }
+        }
         out.write_string_checked(self.name, MAX_OBJECTIVE)?;
         out.write_u8(action);
         if let Some(render) = render {
             out.write_bytes(&title_bytes);
             out.write_varint(render as i32);
             if v != V1_16_5 {
-                out.write_bool(self.blank_numbers);
-                if self.blank_numbers {
-                    // Registry index zero is the payload-less minecraft:blank format.
-                    out.write_varint(0);
+                out.write_bool(self.number_format.is_some());
+                match self.number_format {
+                    None => {}
+                    Some(ScoreNumberFormat::Blank) => out.write_varint(0),
+                    Some(ScoreNumberFormat::Fixed(_)) => {
+                        out.write_varint(2);
+                        out.write_bytes(&fixed_bytes);
+                    }
                 }
             }
         }
@@ -264,6 +286,37 @@ mod tests {
     }
 
     #[test]
+    fn fixed_number_format_uses_native_component_and_falls_back_on_legacy() {
+        let displayed = Text::literal("Round 一");
+        for (v, [objective_id, ..]) in LAYOUTS {
+            let wire = encode(
+                &ScoreObjective {
+                    name: "round",
+                    action: ObjectiveAction::Update {
+                        title: &displayed,
+                        render: ScoreRender::Integer,
+                    },
+                    number_format: Some(ScoreNumberFormat::Fixed(&displayed)),
+                },
+                v,
+            )
+            .unwrap();
+            let mut r = Reader::new(&wire);
+            assert_eq!(r.varint(), Ok(objective_id));
+            assert_eq!(r.string(16).unwrap(), "round");
+            assert_eq!(r.u8(), Ok(2));
+            title(&mut r, v);
+            assert_eq!(r.varint(), Ok(0));
+            if v != V1_16_5 {
+                assert_eq!(r.u8(), Ok(1));
+                assert_eq!(r.varint(), Ok(2));
+                title(&mut r, v);
+            }
+            r.finish().unwrap();
+        }
+    }
+
+    #[test]
     fn scoreboard_objective_and_display_native_layouts() {
         let displayed = Text::literal("Round 一");
         for (v, [objective_id, display_id, _, _]) in LAYOUTS {
@@ -288,7 +341,7 @@ mod tests {
                     &ScoreObjective {
                         name: "round",
                         action,
-                        blank_numbers: n == 2,
+                        number_format: (n == 2).then_some(ScoreNumberFormat::Blank),
                     },
                     v,
                 )

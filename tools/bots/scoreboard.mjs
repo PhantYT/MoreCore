@@ -380,6 +380,36 @@ try {
   await expectCounts(formatBase.map(([c, n]) => [c, n + 2]))
   for (const [c, n] of formatBase) verifyFormat(c, c.scoreEvents[n + 1], 2, false)
   await expect(admin, '/scoreboard players get StyledSwap styled', 'Scoreboard score: -1')
+  const fixedBase = formatBase.map(([c, n]) => [c, n + 2])
+  await expect(first, format + ' fixed "Ready"', 'command.unknown.command')
+  await expect(ops[2], format + ' fixed {"text":"Ready","bold":true}', 'Expected fixed numberformat')
+  await expect(ops[2], format + ' fixed "with\\nline"', 'Expected fixed numberformat')
+  await expectCounts(fixedBase)
+  await expect(ops[2], format + ' fixed {"text":"Ready 一"}', 'Scoreboard updated')
+  await expect(ops[2], format + ' fixed "Ready 一"', 'Scoreboard updated')
+  await expectCounts(fixedBase.map(([c, n]) => [c, n + 1]))
+  function verifyFixed (c, packet, action) {
+    assert.deepEqual([packet.kind, packet.name, packet.action, packet.type],
+      ['scoreboard_objective', 'styled', action, 0])
+    if (c.version === '1.16.5') {
+      assert.equal(packet.number_format, undefined)
+      assert.equal(packet.styling, undefined)
+    } else {
+      assert.equal(packet.number_format, 2)
+      assert(JSON.stringify(packet.styling).includes('Ready 一'))
+    }
+  }
+  for (const [c, n] of fixedBase) verifyFixed(c, c.scoreEvents[n], 2)
+  const fixedJoin = open('FixedViewer', versions[1])
+  await until(() => fixedJoin.joined && fixedJoin.chunks > 0 &&
+    fixedJoin.scoreEvents.some(p => p.kind === 'scoreboard_objective' && p.name === 'styled'),
+  'Fixed objective snapshot not received')
+  verifyFixed(fixedJoin, fixedJoin.scoreEvents.find(p => p.kind === 'scoreboard_objective' && p.name === 'styled'), 0)
+  await expect(ops[2], format, 'Scoreboard updated')
+  await expectCounts(fixedBase.map(([c, n]) => [c, n + 2]))
+  for (const [c, n] of fixedBase) verifyFormat(c, c.scoreEvents[n + 1], 2, false)
+  await expect(admin, '/scoreboard players get StyledSwap styled', 'Scoreboard score: -1')
+  console.log('PASS native fixed scoreboard text on 1.21.4/1.21.11, legacy fallback, dedup and snapshot.')
   console.log('PASS native blank scoreboard number format in 1.21.4/1.21.11, legacy fallback, reset, ACL and snapshot.')
 
   console.log('PASS 1.16.5/1.21.4/1.21.11: exact native score delta, wrapping both ways, zero dedup, capacity and hidden silence.')

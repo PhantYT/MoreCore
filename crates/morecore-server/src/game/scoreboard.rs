@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use morecore_protocol::error::EncodeError;
 use morecore_protocol::packets::Clientbound;
 use morecore_protocol::packets::scoreboard::{
-    ObjectiveAction, ResetScore, ScoreDisplay, ScoreObjective, ScoreRender, ScoreSlot, SetScore,
+    ObjectiveAction, ResetScore, ScoreDisplay, ScoreNumberFormat, ScoreObjective, ScoreRender, ScoreSlot,
+    SetScore,
 };
 use morecore_text::Text;
 use morecore_types::ProtocolVersion;
@@ -14,10 +15,28 @@ const MAX_OBJECTIVES: usize = 32;
 const MAX_NAME_UNITS: usize = 16;
 const MAX_HOLDERS: usize = 64;
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) enum NumberFormat {
+    #[default]
+    Default,
+    Blank,
+    Fixed(Box<Text>),
+}
+
+impl NumberFormat {
+    fn wire(&self) -> Option<ScoreNumberFormat<'_>> {
+        match self {
+            Self::Default => None,
+            Self::Blank => Some(ScoreNumberFormat::Blank),
+            Self::Fixed(text) => Some(ScoreNumberFormat::Fixed(text)),
+        }
+    }
+}
+
 struct Objective {
     title: Text,
     render: ScoreRender,
-    blank_numbers: bool,
+    number_format: NumberFormat,
     scores: BTreeMap<String, i32>,
 }
 
@@ -97,13 +116,13 @@ pub(super) enum Event {
         name: String,
         title: Box<Text>,
         render: ScoreRender,
-        blank_numbers: bool,
+        number_format: NumberFormat,
     },
     Update {
         name: String,
         title: Box<Text>,
         render: ScoreRender,
-        blank_numbers: bool,
+        number_format: NumberFormat,
     },
     Display {
         slot: ScoreSlot,
@@ -145,16 +164,16 @@ impl Clientbound for Wire<'_> {
                 name,
                 title,
                 render,
-                blank_numbers,
+                number_format,
             }
             | Event::Update {
                 name,
                 title,
                 render,
-                blank_numbers,
+                number_format,
             } => ScoreObjective {
                 name,
-                blank_numbers: *blank_numbers,
+                number_format: number_format.wire(),
                 action: if matches!(self.0, Event::Track { .. }) {
                     ObjectiveAction::Add {
                         title,
@@ -176,7 +195,7 @@ impl Clientbound for Wire<'_> {
             Event::Untrack { name } => ScoreObjective {
                 name,
                 action: ObjectiveAction::Remove,
-                blank_numbers: false,
+                number_format: None,
             }
             .id(version),
         }
@@ -199,16 +218,16 @@ impl Clientbound for Wire<'_> {
                 name,
                 title,
                 render,
-                blank_numbers,
+                number_format,
             }
             | Event::Update {
                 name,
                 title,
                 render,
-                blank_numbers,
+                number_format,
             } => ScoreObjective {
                 name,
-                blank_numbers: *blank_numbers,
+                number_format: number_format.wire(),
                 action: if matches!(self.0, Event::Track { .. }) {
                     ObjectiveAction::Add {
                         title,
@@ -230,7 +249,7 @@ impl Clientbound for Wire<'_> {
             Event::Untrack { name } => ScoreObjective {
                 name,
                 action: ObjectiveAction::Remove,
-                blank_numbers: false,
+                number_format: None,
             }
             .encode_body(out, version),
         }
@@ -256,7 +275,7 @@ impl Scoreboard {
             Objective {
                 title,
                 render: ScoreRender::Integer,
-                blank_numbers: false,
+                number_format: NumberFormat::Default,
                 scores: BTreeMap::new(),
             },
         );
@@ -287,25 +306,29 @@ impl Scoreboard {
                 name: name.to_owned(),
                 title: Box::new(objective.title.clone()),
                 render: objective.render,
-                blank_numbers: objective.blank_numbers,
+                number_format: objective.number_format.clone(),
             })
             .into_iter()
             .collect())
     }
 
-    pub(super) fn set_blank_numbers(&mut self, name: &str, blank: bool) -> Result<Vec<Event>, Error> {
+    pub(super) fn set_number_format(
+        &mut self,
+        name: &str,
+        format: NumberFormat,
+    ) -> Result<Vec<Event>, Error> {
         let visible = self.is_displayed(name);
         let objective = self.objectives.get_mut(name).ok_or(Error::NotFound)?;
-        if objective.blank_numbers == blank {
+        if objective.number_format == format {
             return Ok(Vec::new());
         }
-        objective.blank_numbers = blank;
+        objective.number_format = format;
         Ok(visible
             .then(|| Event::Update {
                 name: name.to_owned(),
                 title: Box::new(objective.title.clone()),
                 render: objective.render,
-                blank_numbers: blank,
+                number_format: objective.number_format.clone(),
             })
             .into_iter()
             .collect())
@@ -329,7 +352,7 @@ impl Scoreboard {
                     name: name.to_owned(),
                     title: Box::new(title.title.clone()),
                     render: title.render,
-                    blank_numbers: title.blank_numbers,
+                    number_format: title.number_format.clone(),
                 });
             }
         }
@@ -600,7 +623,7 @@ impl Scoreboard {
                     name: name.clone(),
                     title: Box::new(title.title.clone()),
                     render: title.render,
-                    blank_numbers: title.blank_numbers,
+                    number_format: title.number_format.clone(),
                 });
                 tracked.push(name);
             }
@@ -629,7 +652,7 @@ mod tests {
             name: name.to_owned(),
             title: Box::new(Text::literal(title)),
             render: ScoreRender::Integer,
-            blank_numbers: false,
+            number_format: NumberFormat::Default,
         }
     }
     fn display(slot: ScoreSlot, name: Option<&str>) -> Event {
@@ -1008,7 +1031,7 @@ mod tests {
                 name: "a".into(),
                 title: Box::new(Text::literal("new")),
                 render: ScoreRender::Hearts,
-                blank_numbers: false,
+                number_format: NumberFormat::Default,
             }
         );
         assert_eq!(
@@ -1017,7 +1040,7 @@ mod tests {
                 name: "a".into(),
                 title: Box::new(Text::literal("again")),
                 render: ScoreRender::Hearts,
-                blank_numbers: false,
+                number_format: NumberFormat::Default,
             }]
         );
         assert!(
@@ -1032,7 +1055,7 @@ mod tests {
                 name: "a".into(),
                 title: Box::new(Text::literal("again")),
                 render: ScoreRender::Hearts,
-                blank_numbers: false,
+                number_format: NumberFormat::Default,
             }
         );
     }
@@ -1041,22 +1064,35 @@ mod tests {
         let mut board = Scoreboard::default();
         board.create("a", Text::literal("old")).unwrap();
         board.set_score("a", "holder", 7).unwrap();
-        assert_eq!(board.set_blank_numbers("missing", true), Err(Error::NotFound));
-        assert!(board.set_blank_numbers("a", true).unwrap().is_empty());
+        assert_eq!(
+            board.set_number_format("missing", NumberFormat::Blank),
+            Err(Error::NotFound)
+        );
+        assert!(
+            board
+                .set_number_format("a", NumberFormat::Blank)
+                .unwrap()
+                .is_empty()
+        );
         assert!(matches!(
             board.display(ScoreSlot::Sidebar, Some("a")).unwrap()[0],
             Event::Track {
-                blank_numbers: true,
+                number_format: NumberFormat::Blank,
                 ..
             }
         ));
-        assert!(board.set_blank_numbers("a", true).unwrap().is_empty());
+        assert!(
+            board
+                .set_number_format("a", NumberFormat::Blank)
+                .unwrap()
+                .is_empty()
+        );
         assert!(matches!(
             board
                 .modify("a", Some(Text::literal("new")), Some(ScoreRender::Hearts))
                 .unwrap()[0],
             Event::Update {
-                blank_numbers: true,
+                number_format: NumberFormat::Blank,
                 render: ScoreRender::Hearts,
                 ..
             }
@@ -1064,18 +1100,24 @@ mod tests {
         assert!(matches!(
             board.snapshot()[0],
             Event::Track {
-                blank_numbers: true,
+                number_format: NumberFormat::Blank,
                 ..
             }
         ));
         assert!(matches!(
-            board.set_blank_numbers("a", false).unwrap()[0],
+            board.set_number_format("a", NumberFormat::Default).unwrap()[0],
             Event::Update {
-                blank_numbers: false,
+                number_format: NumberFormat::Default,
                 render: ScoreRender::Hearts,
                 ..
             }
         ));
+        let fixed = NumberFormat::Fixed(Box::new(Text::literal("Points")));
+        assert!(matches!(board.set_number_format("a", fixed.clone()).unwrap()[0],
+            Event::Update { ref number_format, render: ScoreRender::Hearts, .. } if *number_format == fixed));
+        assert!(board.set_number_format("a", fixed.clone()).unwrap().is_empty());
+        assert!(matches!(board.snapshot()[0],
+            Event::Track { ref number_format, .. } if *number_format == fixed));
         assert_eq!(board.get_score("a", "holder"), Ok(7));
     }
 }

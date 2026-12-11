@@ -664,6 +664,31 @@ pub(in crate::game) fn single_wall_bell_uses_support(
         && support.block().name == "stone"
 }
 
+/// A double-wall bell turns toward the surviving support on its axis.
+/// Only a loaded plain-stone pair is modeled; callers check ownership and
+/// that the opposite support does not change in this same edit.
+pub(in crate::game) fn double_wall_bell_after_support_loss(
+    bell: BlockState,
+    removed: BlockState,
+    remaining: BlockState,
+    face: Direction,
+) -> Option<BlockState> {
+    if !face.is_horizontal()
+        || !bell.is_valid()
+        || bell.block().name != "bell"
+        || bell.get("attachment") != Some("double_wall")
+        || !matches!(bell.get("facing"), Some(dir) if dir == face.name() || dir == face.opposite().name())
+        || !removed.is_valid()
+        || removed.block().name != "stone"
+        || !remaining.is_valid()
+        || remaining.block().name != "stone"
+    {
+        return None;
+    }
+    bell.with("attachment", "single_wall")?
+        .with("facing", face.name())
+}
+
 /// A standing torch needs centered support on the face immediately below it.
 /// Restrict detachment to exposed plain and soul torches on known shapes;
 /// wall and redstone torches are separate mechanics.
@@ -1442,6 +1467,47 @@ mod soil_tests {
         for other in ["oak_sign", "oak_wall_hanging_sign[facing=east]", "air"] {
             assert!(!dry_wall_sign_uses_face(block(other), East));
         }
+    }
+
+    #[test]
+    fn double_wall_bell_turns_to_known_opposite_stone_only_on_its_axis() {
+        let block = |name: &str| BlockState::parse(name).unwrap();
+        let stone = block("stone");
+        for old_facing in [North, South, East, West] {
+            for powered in ["true", "false"] {
+                let bell = block(&format!(
+                    "bell[attachment=double_wall,facing={},powered={powered}]",
+                    old_facing.name()
+                ));
+                for face in Direction::ALL {
+                    let result = double_wall_bell_after_support_loss(bell, stone, stone, face);
+                    if face == old_facing || face == old_facing.opposite() {
+                        assert_eq!(
+                            result,
+                            Some(block(&format!(
+                                "bell[attachment=single_wall,facing={},powered={powered}]",
+                                face.name()
+                            )))
+                        );
+                    } else {
+                        assert_eq!(result, None);
+                    }
+                    assert_eq!(
+                        double_wall_bell_after_support_loss(bell, stone, BlockState::AIR, face),
+                        None
+                    );
+                    assert_eq!(
+                        double_wall_bell_after_support_loss(bell, BlockState(u16::MAX), stone, face),
+                        None
+                    );
+                }
+            }
+        }
+        let single = block("bell[attachment=single_wall,facing=west]");
+        assert_eq!(
+            double_wall_bell_after_support_loss(single, stone, stone, East),
+            None
+        );
     }
 
     #[test]

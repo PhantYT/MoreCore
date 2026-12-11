@@ -21,7 +21,8 @@ const binary = process.env.MC_PLAIN_SHAPES_BINARY
 const torchHarvest = process.env.MC_PLAIN_TORCH_HARVEST === '1'
 const flowerHarvest = process.env.MC_PLAIN_FLOWER_HARVEST === '1'
 const fungusHarvest = process.env.MC_PLAIN_FUNGUS_HARVEST === '1'
-const selectedHarvests = [torchHarvest, flowerHarvest, fungusHarvest].filter(Boolean).length
+const rootsHarvest = process.env.MC_PLAIN_NETHER_ROOTS_HARVEST === '1'
+const selectedHarvests = [torchHarvest, flowerHarvest, fungusHarvest, rootsHarvest].filter(Boolean).length
 if (selectedHarvests > 1) throw new Error('select one harvest fixture at a time')
 const servers = []
 const clients = new Set()
@@ -64,7 +65,8 @@ async function launch (label, experimental) {
     (selectedHarvests ? 'experimental-ground-items = true\n' : '') +
     (torchHarvest && experimental ? 'experimental-torch-harvest = true\n' : '') +
     (flowerHarvest && experimental ? 'experimental-small-flower-harvest = true\n' : '') +
-    (fungusHarvest && experimental ? 'experimental-fungus-harvest = true\n' : ''))
+    (fungusHarvest && experimental ? 'experimental-fungus-harvest = true\n' : '') +
+    (rootsHarvest && experimental ? 'experimental-nether-roots-harvest = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -234,7 +236,8 @@ async function check (server, actor, viewer, enabled) {
     })
   }
   if (selectedHarvests) {
-    const ordinaryPlants = fungusHarvest ? [['brown_mushroom', 'mycelium'], ['red_mushroom', 'podzol'],
+    const ordinaryPlants = rootsHarvest ? [['crimson_roots', 'crimson_nylium'],
+      ['warped_roots', 'warped_nylium']] : fungusHarvest ? [['brown_mushroom', 'mycelium'], ['red_mushroom', 'podzol'],
       ['crimson_fungus', 'crimson_nylium'], ['warped_fungus', 'warped_nylium']] :
       ['dandelion', 'poppy', 'red_tulip', 'wither_rose'].map(item => [item, 'dirt'])
     const fixtures = torchHarvest ? [
@@ -303,7 +306,7 @@ async function check (server, actor, viewer, enabled) {
       }
       assert.ok(states.every(client => block(client, support)?.name === substrate), 'harvest disturbed support')
     }
-    console.log(`PASS ${actor.version}: four ${torchHarvest ? 'plain torch' : fungusHarvest ? 'small fungus' : 'small flower'} types, exact species/drop and intact supports (harvest flag ${enabled}).`)
+    console.log(`PASS ${actor.version}: ${fixtures.length} ${torchHarvest ? 'plain torch' : rootsHarvest ? 'Nether root' : fungusHarvest ? 'small fungus' : 'small flower'} types, exact species/drop and intact supports (harvest flag ${enabled}).`)
     return
   }
   ladder(steps, 2)
@@ -719,6 +722,34 @@ async function check (server, actor, viewer, enabled) {
     block(client, wallLight)?.name === (enabled ? 'air' : 'bell')),
   'single-wall bell backing support opt-in/default mismatch')
   console.log(`PASS ${actor.version}: direct stone support for single-wall bell (neighbor flag ${enabled}).`)
+
+  if (!enabled) await dig(wallLight)
+  const eastBellWall = wallLight.offset(1, 0, 0)
+  await place('stone', 0, uprightChain)
+  await place('stone', 0, eastBellWall)
+  await place('stone', 0, decoyWall)
+  ladder(uprightChain, 5, 'bell')
+  await checkProps(wallLight, { attachment: 'double_wall', facing: 'west', powered: false },
+    'double-wall bell needs both stone walls')
+  await dig(decoyWall)
+  await sendFence()
+  await checkProps(wallLight, { attachment: 'double_wall', facing: 'west' },
+    'unrelated north side changed double-wall bell')
+  await dig(uprightChain)
+  await sendFence()
+  await checkProps(wallLight, {
+    attachment: enabled ? 'single_wall' : 'double_wall',
+    facing: enabled ? 'east' : 'west',
+    powered: false
+  }, 'double-wall bell did not turn toward surviving east wall only when opted in')
+  assert.ok(states.every(client => block(client, eastBellWall)?.name === 'stone'),
+    'east bell backing was changed')
+  await dig(eastBellWall)
+  await sendFence()
+  assert.ok(states.every(client =>
+    block(client, wallLight)?.name === (enabled ? 'air' : 'bell')),
+  'single-wall fallback did not react correctly to loss of its remaining support')
+  console.log(`PASS ${actor.version}: double-wall bell keeps remaining stone support (neighbor flag ${enabled}).`)
 
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {

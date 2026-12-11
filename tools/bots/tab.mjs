@@ -366,6 +366,7 @@ try {
     const numberFormat = '/scoreboard objectives modify Fixture numberformat '
     await complete(admin, numberFormat + 'b', numberFormat.length, 1, ['blank'])
     await complete(guest, numberFormat + 'b', numberFormat.length, 1, [])
+    await complete(admin, numberFormat + 'f', numberFormat.length, 1, ['fixed'])
     const colorSlot = '/scoreboard objectives setdisplay sidebar.team.dark_'
     const colorSlotStart = '/scoreboard objectives setdisplay '.length
     await complete(admin, colorSlot, colorSlotStart, colorSlot.length - colorSlotStart,
