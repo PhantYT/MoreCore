@@ -245,6 +245,9 @@ async function check (server, actor, viewer, enabled) {
   ladder(slab, 5, 'soul_torch')
   await sendFence()
   assert.ok(states.every(client => block(client, slabSide)?.name === 'air'), 'half slab side accepted soul torch')
+  ladder(slab, 5, 'tripwire_hook')
+  await sendFence()
+  assert.ok(states.every(client => block(client, slabSide)?.name === 'air'), 'half slab side accepted tripwire hook')
   // Clicking the slab top with the same slab merges it into a double.
   const secondSlab = new Item(actor.bot.registry.itemsByName.oak_slab.id, 1)
   actor.bot._client.write('set_creative_slot', { slot: 36, item: Item.toNotch(secondSlab) })
@@ -262,6 +265,18 @@ async function check (server, actor, viewer, enabled) {
   await wait(() => states.every(client => block(client, slabSide)?.name === 'soul_wall_torch'), 'double slab side refused soul torch')
   await checkProps(slabSide, { facing: 'east' }, 'soul wall torch has wrong facing')
   console.log(`PASS ${actor.version}: wall torch full stair and double-slab faces, denied partial faces.`)
+  await dig(front)
+  ladder(steps, 2, 'tripwire_hook')
+  await sendFence()
+  assert.ok(states.every(client => block(client, back)?.name === 'air'), 'open stair face accepted tripwire hook')
+  ladder(steps, 3, 'tripwire_hook')
+  await wait(() => states.every(client => block(client, front)?.name === 'tripwire_hook'), 'full stair face refused tripwire hook')
+  await checkProps(front, { facing: 'south' }, 'tripwire hook on stairs has wrong facing')
+  await dig(slabSide)
+  ladder(slab, 5, 'tripwire_hook')
+  await wait(() => states.every(client => block(client, slabSide)?.name === 'tripwire_hook'), 'double slab side refused tripwire hook')
+  await checkProps(slabSide, { facing: 'east' }, 'tripwire hook on double slab has wrong facing')
+  console.log(`PASS ${actor.version}: tripwire hook full stair and double-slab faces, denied partial faces.`)
 
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {

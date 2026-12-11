@@ -381,13 +381,7 @@ fn block_state(
         } else {
             player.opposite()
         };
-        let support = world.block(target.relative(side.opposite()));
-        let attached = if name == "ladder" {
-            full_horizontal_support(support, side)
-        } else {
-            sturdy(support)
-        };
-        if !attached {
+        if !full_horizontal_support(world.block(target.relative(side.opposite())), side) {
             return None;
         }
         s = set(s, "facing", side.name());

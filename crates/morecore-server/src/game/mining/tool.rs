@@ -1,4 +1,4 @@
-//! Base timings for ordinary pickaxes on the five plain stone-family blocks.
+//! Base timings for ordinary pickaxes on a bounded set of plain stone-family blocks.
 //!
 //! The caller must independently verify a stationary, dry, grounded player without modifiers and
 //! that the item has ordinary trusted components (including no enchantments). This module never
@@ -76,7 +76,13 @@ pub fn is_supported_pickaxe_target(state: BlockState) -> bool {
         && state.block().diggable()
         && matches!(
             state.block().name,
-            "stone" | "cobblestone" | "granite" | "diorite" | "andesite"
+            "stone"
+                | "cobblestone"
+                | "granite"
+                | "diorite"
+                | "andesite"
+                | "stone_bricks"
+                | "polished_andesite"
         )
         && block_has_tag(state.block_id(), "mineable/pickaxe")
 }
@@ -119,7 +125,14 @@ mod tests {
         ] {
             let tool = item(name);
             assert!(is_supported_pickaxe(tool), "{name}");
-            for ordinary in ["stone", "granite", "diorite", "andesite"] {
+            for ordinary in [
+                "stone",
+                "granite",
+                "diorite",
+                "andesite",
+                "stone_bricks",
+                "polished_andesite",
+            ] {
                 assert_eq!(
                     pickaxe_break_ticks(rock(ordinary), tool),
                     Some(plain),

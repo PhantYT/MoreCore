@@ -18,6 +18,9 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-pickaxe-mining-'))
 const binary = process.env.MC_PICKAXE_MINING_BINARY
   ? resolve(process.env.MC_PICKAXE_MINING_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const mineTarget = process.env.MC_PICKAXE_MINING_BLOCK ?? 'stone'
+assert.ok(['stone', 'stone_bricks', 'polished_andesite'].includes(mineTarget), 'unsupported fixture target')
+const minedDrop = mineTarget === 'stone' ? 'cobblestone' : mineTarget
 const servers = []
 const clients = new Set()
 // Golden pickaxe takes four authoritative ticks on stone, with margin for loopback jitter.
@@ -183,7 +186,14 @@ async function setup (server, profile) {
     await until(() => bot.blockAt(target)?.name === item, label + ': did not place ' + item, fail)
   }
   bot.setQuickBarSlot(0)
-  for (const pos of [state.first, state.second]) await place(pos, 'stone')
+  if (mineTarget !== 'stone') {
+    await bot.creative.setInventorySlot(36, new Item(bot.registry.itemsByName[mineTarget].id, 1))
+  }
+  await place(state.first, mineTarget)
+  if (mineTarget !== 'stone') {
+    await bot.creative.setInventorySlot(36, new Item(bot.registry.itemsByName.stone.id, 16))
+  }
+  await place(state.second, 'stone')
   bot.setQuickBarSlot(2)
   await gameMode(server, state, 'survival')
   assert.equal(bot.heldItem, null, label + ': mining hand is not empty')
@@ -261,7 +271,7 @@ async function checkUntrusted (server, state) {
   const before = state.slots.length
   await dig(server, state, first, 0)
   await sleep(toolWaitMs)
-  await dig(server, state, first, 2, 'stone')
+  await dig(server, state, first, 2, mineTarget)
   assert.equal(itemsAtTarget(state, first).length, 0, 'Untrusted creative tool created a drop')
   assert.ok(state.slots.slice(before).every(p => damage(state, p.item) === 0),
     'Untrusted creative tool gained wear')
@@ -291,13 +301,13 @@ async function checkOptIn (server, state) {
   assert.equal(damage(state, goldSlotUpdates(state, toolSlot).at(-1).item), 0)
 
   const beforeEarly = goldSlotUpdates(state, toolSlot).length
-  await dig(server, state, first, 2, 'stone', true)
+  await dig(server, state, first, 2, mineTarget, true)
   assert.equal(goldSlotUpdates(state, toolSlot).length, beforeEarly, label + 'early stop caused wear')
   assert.equal(itemsAtTarget(state, first).length, 0, label + 'early stop created a drop')
 
   await dig(server, state, first, 0)
   await sleep(toolWaitMs)
-  assert.equal(bot.blockAt(first)?.name, 'stone', label + 'stone broke before Stop')
+  assert.equal(bot.blockAt(first)?.name, mineTarget, label + 'stone broke before Stop')
   await dig(server, state, first, 2, 'air')
   await until(() => itemsAtTarget(state, first).length > 0 &&
     goldSlotUpdates(state, toolSlot).some(p => damage(state, p.item) === 1),
@@ -306,24 +316,24 @@ async function checkOptIn (server, state) {
   const itemId = spawn.entityId
   await until(() => state.stacks.some(p => p.entityId === itemId &&
     p.metadata.some(entry => entry.key === (state.legacy ? 7 : 8) &&
-      entry.value.itemId === bot.registry.itemsByName.cobblestone.id && entry.value.itemCount === 1)),
-  label + 'expected real cobblestone item stack metadata', fail)
-  assert.equal(inventoryCount(state, 'cobblestone'), 0, label + 'drop reached inventory before pickup')
+      entry.value.itemId === bot.registry.itemsByName[minedDrop].id && entry.value.itemCount === 1)),
+  label + 'expected real matching item stack metadata', fail)
+  assert.equal(inventoryCount(state, minedDrop), 0, label + 'drop reached inventory before pickup')
   assert.equal(state.removals.filter(id => id === itemId).length, 0, label + 'item despawned before pickup')
 
   // Replaying the same target's stop must not recreate loot or charge a second durability point.
   await dig(server, state, first, 2)
   positionPacket(state, [first.x + 0.5, first.y, first.z + 0.5])
-  await until(() => inventoryCount(state, 'cobblestone') === 1 && state.removals.includes(itemId),
-    label + 'picked-up cobblestone did not update inventory and disappear', fail)
+  await until(() => inventoryCount(state, minedDrop) === 1 && state.removals.includes(itemId),
+    label + 'picked-up block drop did not update inventory and disappear', fail)
   await sleep(130)
   assert.equal(bot.blockAt(second)?.name, 'stone', label + 'mining disturbed neighboring target')
   assert.equal(itemsAtTarget(state, first).length, 1, label + 'duplicate loot spawned')
   assert.equal(state.removals.filter(id => id === itemId).length, 1, label + 'duplicate removal')
-  assert.equal(inventoryCount(state, 'cobblestone'), 1, label + 'loot duplicated in inventory')
+  assert.equal(inventoryCount(state, minedDrop), 1, label + 'loot duplicated in inventory')
   const damages = goldSlotUpdates(state, toolSlot).map(p => damage(state, p.item))
   assert.deepEqual(damages, [0, 1], label + 'tool should wear exactly once')
-  console.log(`PASS ${state.version}: opt-in trusted pickaxe only, early stop neutral, stone → one cobblestone; durability incremented once, pickup removes entity, replay is harmless.`)
+  console.log(`PASS ${state.version}: opt-in trusted pickaxe only, early stop neutral, ${mineTarget} → one ${minedDrop}; durability incremented once, pickup removes entity, replay is harmless.`)
 }
 
 async function check (label, enabled) {

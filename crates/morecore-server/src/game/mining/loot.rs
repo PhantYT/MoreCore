@@ -20,12 +20,13 @@ pub fn resolve(
     {
         return None;
     }
-    // Verified against the five separate vanilla 1.21.11 block loot tables.
+    // Verified against the separate vanilla 1.21.11 block loot tables.
     // Same outcome on an ordinary pickaxe of any stock tier. Stone's Silk Touch
     // branch is out of scope; ores and other blocks are deliberately not inferred.
     let drop = match state.block().name {
         "stone" => "cobblestone",
-        name @ ("cobblestone" | "granite" | "diorite" | "andesite") => name,
+        name
+        @ ("cobblestone" | "granite" | "diorite" | "andesite" | "stone_bricks" | "polished_andesite") => name,
         _ => return None,
     };
     Some(ItemStack::new(item_by_name(drop)?, 1))
@@ -53,6 +54,8 @@ mod tests {
                 ("granite", "granite"),
                 ("diorite", "diorite"),
                 ("andesite", "andesite"),
+                ("stone_bricks", "stone_bricks"),
+                ("polished_andesite", "polished_andesite"),
             ] {
                 assert_eq!(
                     resolve(state(block), Some(held), true),

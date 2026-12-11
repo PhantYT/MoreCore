@@ -20,9 +20,10 @@ const binary = process.env.MC_AUTOSAVE_BINARY || process.env.MC_STORAGE_BINARY
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const setblock = process.env.MC_AUTOSAVE_SETBLOCK === '1'
 const fill = process.env.MC_AUTOSAVE_FILL === '1'
+const clone = process.env.MC_AUTOSAVE_CLONE === '1'
 const clear = process.env.MC_AUTOSAVE_CLEAR === '1'
 const give = clear || process.env.MC_AUTOSAVE_GIVE === '1'
-const manual = setblock || fill || give || process.env.MC_AUTOSAVE_MANUAL === '1'
+const manual = setblock || fill || clone || give || process.env.MC_AUTOSAVE_MANUAL === '1'
 const grantCounts = [1, 5, 64]
 const clearCounts = [1, 2, 63]
 const recoveredCounts = clear ? grantCounts.map((count, i) => count - clearCounts[i]) : grantCounts
@@ -260,7 +261,7 @@ try {
         assert.deepEqual(originalClients.map(blocksInInventory), expected)
       }
     }
-    if (!fill && !setblock && !clear) {
+    if (!fill && !setblock && !clone && !clear) {
       server.proc.stdin.write(`deop ${fixtures[0].name}\n`)
       await until(() => server.lines.some(line => line.includes('commands.deop.success') && line.includes(fixtures[0].name)),
         'Could not verify that give operator privilege was revoked', () => serverError(server))
@@ -341,6 +342,50 @@ try {
       await until(() => [first, middle].every(pos => bot.blockAt(pos)?.name === 'granite'),
         `${f.version}: replace fill did not publish both cells`, () => botError(bot) ?? serverError(server))
       fillEdits.set(f.version, cells)
+    }
+  }
+  const cloneEdits = new Map()
+  if (clone) {
+    for (const [i, fixture] of fixtures.entries()) {
+      const bot = originalClients[i]
+      const origin = bot.entity.position.floored()
+      const source = [0, 1, 2].map(x => origin.offset(x, 2, 1))
+      const target = [0, 1, 2].map(x => origin.offset(x, 2, 3))
+      const position = p => [p.x, p.y, p.z].join(' ')
+      const block = p => bot.blockAt(p)?.name
+      const matches = (cells, expected) => cells.every((cell, j) => block(cell) === expected[j])
+      const fail = () => botError(bot) ?? serverError(server)
+      await until(() => [...source, ...target].every(p => block(p) === 'air'),
+        `${fixture.version}: clone fixture needs loaded air rows`, fail)
+      for (const [p, material] of [[source[0], 'glass'], [source[1], 'stone'], [target[2], 'dirt']]) {
+        bot.chat(`/setblock ${position(p)} ${material}`)
+        await until(() => block(p) === material, `could not establish clone fixture at ${p}`, fail)
+      }
+      const baseline = ['air', 'air', 'dirt']
+      const reject = async (command, pattern) => {
+        let marker = false
+        const seen = message => { if (pattern.test(message)) marker = true }
+        bot.on('messagestr', seen)
+        try {
+          bot.chat(command)
+          await until(() => marker, `${fixture.version}: clone did not reject ${command}`, fail)
+          assert.deepEqual(target.map(block), baseline, 'rejected clone partially changed destination')
+        } finally {
+          bot.off('messagestr', seen)
+        }
+      }
+      const command = `/clone ${position(source[2])} ${position(source[0])}`
+      await reject(`${command} ${position(source[1])}`, /may not overlap/)
+      await reject(`${command} 100000 6 100000`, /loaded chunks/)
+      await reject(`${command} ${position(target[0])} replace move`, /optional replace normal/)
+      // Source includes non-plain grass below and plain terrain above; no partial copy.
+      const bottom = origin.offset(0, -1, 1)
+      await reject(`/clone ${position(bottom)} ${position(source[2])} ${position(target[0])}`, /non-plain block/)
+      bot.chat(`${command} ${position(target[0])} replace normal`)
+      const expected = ['glass', 'stone', 'air']
+      await until(() => matches(target, expected), `${fixture.version}: plain clone did not publish exact states`, fail)
+      assert.ok(matches(source, expected), 'clone mutated its source')
+      cloneEdits.set(fixture.version, [target, expected])
     }
   }
   let terrainEdit
@@ -444,6 +489,12 @@ try {
       await until(() => [first, middle].every(pos => bot.blockAt(pos)?.name === 'granite') && bot.blockAt(last)?.name === 'oak_log',
         `${f.version}: bounded fill missing after checkpoint and SIGKILL`, () => botError(bot) ?? serverError(server))
       console.log(`PASS ${f.version}: bounded fill atomic rejection, keep/replace native change and checkpoint restore.`)
+    }
+    if (clone) {
+      const [target, expected] = cloneEdits.get(f.version)
+      await until(() => target.every((p, i) => bot.blockAt(p)?.name === expected[i]),
+        `${f.version}: bounded clone missing after checkpoint and SIGKILL`, () => botError(bot) ?? serverError(server))
+      console.log(`PASS ${f.version}: atomic bounded clone, including air replacement and checkpoint restore.`)
     }
     if (give) {
       assert.equal(blocksInInventory(bot), recoveredCounts[fixtures.indexOf(f)])

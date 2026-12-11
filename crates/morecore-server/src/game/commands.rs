@@ -9,7 +9,7 @@ use morecore_protocol::packets::play::{
     player_info,
 };
 use morecore_text::{NamedColor, Text};
-use morecore_types::{Dimension, GameMode};
+use morecore_types::{BlockPos, Dimension, GameMode};
 
 use super::{Game, PlayerId, info_entry, join};
 use crate::{
@@ -151,6 +151,11 @@ const COMMANDS: &[Command] = &[
         names: &["give"],
         level: 2,
         usage: "/give <online player|@s> <cobblestone|dirt|glass|oak_log|stick|stone|torch> [count 1..64]",
+    },
+    Command {
+        names: &["clone"],
+        level: 2,
+        usage: "/clone <x1 y1 z1> <x2 y2 z2> <x y z> [replace] [normal] (up to 64 cells)",
     },
     Command {
         names: &["fill"],
@@ -323,6 +328,14 @@ pub fn tree_for(level: u8) -> CommandTree {
                         },
                         true,
                     );
+                }
+                "clone" => {
+                    let root = t.literal(0, name, false);
+                    let begin = t.argument(root, "begin", Parser::BlockPos, false);
+                    let end = t.argument(begin, "end", Parser::BlockPos, false);
+                    let dest = t.argument(end, "destination", Parser::BlockPos, true);
+                    let replace = t.literal(dest, "replace", true);
+                    t.literal(replace, "normal", true);
                 }
                 "fill" => {
                     let root = t.literal(0, name, false);
@@ -2335,6 +2348,136 @@ fn fill_command(g: &mut Game, src: Source, args: &[&str]) {
     }
 }
 
+fn clone_positions(
+    low: BlockPos,
+    high: BlockPos,
+    base: BlockPos,
+) -> Result<Vec<(BlockPos, BlockPos)>, &'static str> {
+    let source = fill_positions(low, high).ok_or("Clone is limited to 64 cells.")?;
+    let first = source[0]; // fill_positions emits low corner first.
+    source
+        .iter()
+        .map(|&from| {
+            let translated = |c: i32, initial: i32, base: i32| {
+                i32::try_from(i64::from(c) - i64::from(initial) + i64::from(base)).ok()
+            };
+            let to = translated(from.x, first.x, base.x)
+                .zip(translated(from.y, first.y, base.y))
+                .zip(translated(from.z, first.z, base.z))
+                .map(|((x, y), z)| BlockPos::new(x, y, z))
+                .filter(|&p| command_block_in_border(p))
+                .ok_or("Clone destination is outside the world.")?;
+            if !command_block_in_border(from) {
+                return Err("Clone source is outside the world.");
+            }
+            if source.contains(&to) {
+                return Err("Clone source and destination may not overlap.");
+            }
+            Ok((from, to))
+        })
+        .collect()
+}
+
+fn clone_plain_volume(
+    g: &mut Game,
+    dimension: Dimension,
+    pairs: &[(BlockPos, BlockPos)],
+) -> Result<usize, &'static str> {
+    use super::regions::SectionPos;
+    const UNAVAILABLE: &str = "Clone requires loaded chunks within one writable region.";
+    let world = g.worlds[dimension as usize]
+        .as_mut()
+        .ok_or("World is unavailable.")?;
+    let min_y = world.info.min_y();
+    let max_y = world.info.max_y();
+    let mut positions = pairs.iter().flat_map(|&(from, to)| [from, to]);
+    let first = positions.next().ok_or(UNAVAILABLE)?;
+    let owner = world
+        .regions
+        .owner_of(SectionPos::of(first.chunk()))
+        .ok_or(UNAVAILABLE)?;
+    for pos in std::iter::once(first).chain(positions) {
+        if !(min_y..=max_y).contains(&pos.y) {
+            return Err("Clone position is outside this world's build height.");
+        }
+        if world.regions.owner_of(SectionPos::of(pos.chunk())) != Some(owner) {
+            return Err(UNAVAILABLE);
+        }
+    }
+
+    let region = world.regions.get_mut(owner).ok_or(UNAVAILABLE)?;
+    let ctx = super::Shared {
+        config: &g.config,
+        world: &world.info,
+        tick: g.tick,
+        encoder: g.encoder,
+        has_ops: g.net.access.has_operators(),
+        ground_drop_id: None,
+    };
+    let mut changes = Vec::with_capacity(pairs.len());
+    for &(from, to) in pairs {
+        let new = region.chunks.loaded_terrain_block(from).ok_or(UNAVAILABLE)?;
+        let old = region.chunks.loaded_terrain_block(to).ok_or(UNAVAILABLE)?;
+        if !new.is_valid()
+            || !old.is_valid()
+            || plain_command_block(new.block().name) != Some(new)
+            || plain_command_block(old.block().name) != Some(old)
+        {
+            return Err("Clone encountered a non-plain block; nothing changed.");
+        }
+        if !region.chunks.can_edit_block(to, g.config.pregen_only) || !region.can_change_block(to, &ctx) {
+            return Err(UNAVAILABLE);
+        }
+        if old != new {
+            changes.push((to, new));
+        }
+    }
+    if changes.is_empty() {
+        return Err("No block was changed.");
+    }
+    if !region.change_blocks(&ctx, &changes, None) {
+        return Err(UNAVAILABLE);
+    }
+    Ok(changes.len())
+}
+
+fn clone_command(g: &mut Game, src: Source, args: &[&str]) {
+    let coords = match args {
+        [a, b, c, d, e, f, x, y, z]
+        | [a, b, c, d, e, f, x, y, z, "replace"]
+        | [a, b, c, d, e, f, x, y, z, "replace", "normal"] => ([*a, *b, *c], [*d, *e, *f], [*x, *y, *z]),
+        _ => {
+            error(
+                g,
+                src,
+                Text::literal("Expected three positions and optional replace normal."),
+            );
+            return;
+        }
+    };
+    let (dimension, origin) = command_source_position(g, src);
+    let (Some(a), Some(b), Some(target)) = (
+        command_block_position(coords.0, origin),
+        command_block_position(coords.1, origin),
+        command_block_position(coords.2, origin),
+    ) else {
+        error(
+            g,
+            src,
+            Text::literal("Expected three integer or ~ block coordinates."),
+        );
+        return;
+    };
+    match clone_positions(a, b, target).and_then(|pairs| clone_plain_volume(g, dimension, &pairs)) {
+        Ok(count) => reply(
+            g,
+            src,
+            tr("commands.clone.success", vec![Text::literal(count.to_string())]),
+        ),
+        Err(message) => error(g, src, Text::literal(message)),
+    }
+}
+
 fn change_plain_command_block(
     g: &mut Game,
     dimension: Dimension,
@@ -3196,6 +3339,7 @@ pub(super) fn run_measured(
         "kill" => kill_command(g, src, &args),
         "clear" => clear_command(g, src, &args),
         "give" => give_command(g, src, &args),
+        "clone" => clone_command(g, src, &args),
         "fill" => fill_command(g, src, &args),
         "setblock" => setblock_command(g, src, &args),
         "tag" => tag_command(g, src, &args),
@@ -3897,6 +4041,22 @@ mod tests {
             options(2, &["give", "Someone"], Vec::new, |_| Vec::new()),
             SAFE_COMMAND_ITEMS
         );
+    }
+
+    #[test]
+    fn clone_positions_preserve_shape_and_reject_overlap_border_overflow_and_size() {
+        let a = BlockPos::new(0, 4, 0);
+        let b = BlockPos::new(1, 5, 1);
+        let dest = BlockPos::new(8, 6, 9);
+        let pairs = clone_positions(b, a, dest).unwrap();
+        assert_eq!(pairs, clone_positions(a, b, dest).unwrap());
+        assert_eq!(pairs.len(), 8);
+        assert_eq!(pairs[0], (a, dest));
+        assert_eq!(pairs[7], (b, BlockPos::new(9, 7, 10)));
+        assert!(clone_positions(a, b, BlockPos::new(1, 5, 1)).is_err());
+        assert!(clone_positions(a, b, BlockPos::new(29_999_999, 4, 0)).is_err());
+        assert!(clone_positions(a, b, BlockPos::new(9, i32::MAX, 0)).is_err());
+        assert!(clone_positions(a, BlockPos::new(64, 4, 0), dest).is_err());
     }
 
     #[test]
