@@ -11,6 +11,7 @@ enum Plant {
     Flower,
     Sapling,
     WitherRose,
+    NetherRoots,
 }
 
 fn family(plant: BlockState) -> Option<Plant> {
@@ -23,6 +24,7 @@ fn family(plant: BlockState) -> Option<Plant> {
         "nether_wart" => Some(Plant::Wart),
         "dandelion" | "poppy" => Some(Plant::Flower),
         "wither_rose" => Some(Plant::WitherRose),
+        "crimson_roots" | "warped_roots" => Some(Plant::NetherRoots),
         "oak_sapling" | "spruce_sapling" | "birch_sapling" | "jungle_sapling" | "acacia_sapling"
         | "dark_oak_sapling" => Some(Plant::Sapling),
         _ => None,
@@ -50,6 +52,12 @@ pub(in crate::game) fn supports(plant: BlockState, below: BlockState) -> Option<
         Plant::Crop | Plant::Stem => soil == "farmland",
         Plant::Wart => soil == "soul_sand",
         Plant::Sapling => ordinary_bush_soil(below),
+        // Java RootsBlock adds both nyliums and soul soil to the ordinary vegetation substrate.
+        Plant::NetherRoots => {
+            ordinary_bush_soil(below)
+                || soil == "soul_soil"
+                || morecore_data::block_has_tag(below.block_id(), "nylium")
+        }
         Plant::WitherRose => {
             ordinary_bush_soil(below) || matches!(soil, "netherrack" | "soul_sand" | "soul_soil")
         }
@@ -120,6 +128,28 @@ mod tests {
         // Fruit attachment transitions have separate rules, beyond this slice.
         for attached in ["attached_melon_stem", "attached_pumpkin_stem"] {
             assert_eq!(supports(block(attached), block("farmland")), None);
+        }
+    }
+
+    #[test]
+    fn both_nether_roots_use_nylium_soul_soil_or_ordinary_vegetation_soil() {
+        for name in ["crimson_roots", "warped_roots"] {
+            let roots = block(name);
+            assert!(applies_to(roots));
+            for soil in [
+                "crimson_nylium",
+                "warped_nylium",
+                "soul_soil",
+                "dirt",
+                "farmland",
+                "mud",
+            ] {
+                assert_eq!(supports(roots, block(soil)), Some(true), "{name}: {soil}");
+            }
+            for soil in ["soul_sand", "netherrack", "stone", "sand", "air"] {
+                assert_eq!(supports(roots, block(soil)), Some(false), "{name}: {soil}");
+            }
+            assert_eq!(supports(roots, BlockState(u16::MAX)), Some(false));
         }
     }
 

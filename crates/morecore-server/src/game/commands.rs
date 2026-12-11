@@ -115,7 +115,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["execute"],
         level: 2,
-        usage: "/execute <if|unless> <block x y z id|entity player|score holder objective ...>",
+        usage: "/execute <if|unless> <block x y z id|loaded x y z|entity player|score holder objective ...>",
     },
     Command {
         names: &["weather"],
@@ -371,6 +371,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                         let block = t.literal(branch, "block", false);
                         let pos = t.argument(block, "pos", Parser::BlockPos, false);
                         t.server_argument(pos, "id", Parser::ResourceLocation, true);
+                        let loaded = t.literal(branch, "loaded", false);
+                        t.argument(loaded, "pos", Parser::BlockPos, true);
                         let entity = t.literal(branch, "entity", false);
                         t.server_argument(entity, "target", word, true);
                         let score = t.literal(branch, "score", false);
@@ -915,7 +917,7 @@ fn options<'a>(
         ("gamerule", []) => DAY_RULES,
         ("gamerule", [name]) if DAY_RULES.contains(name) => &["false", "true"],
         ("execute", []) => &["if", "unless"],
-        ("execute", ["if" | "unless"]) => &["block", "entity", "score"],
+        ("execute", ["if" | "unless"]) => &["block", "entity", "loaded", "score"],
         ("execute", ["if" | "unless", "score", _, _]) => &["<", "<=", "=", ">", ">=", "matches"],
         ("execute", ["if" | "unless", "entity"]) => {
             return player_names()
@@ -2647,6 +2649,43 @@ fn execute_online_player(g: &mut Game, src: Source, args: &[&str]) {
     }
 }
 
+fn loaded_condition_position(args: &[&str], origin: [f64; 3]) -> Option<(bool, morecore_types::BlockPos)> {
+    let [condition @ ("if" | "unless"), "loaded", x, y, z] = *args else {
+        return None;
+    };
+    let pos = command_block_position([x, y, z], origin).filter(|&p| command_block_in_border(p))?;
+    Some((condition == "if", pos))
+}
+
+/// Probe the source dimension's existing terrain ownership. Do not generate or open a chunk.
+/// MoreCore has no vanilla entity-ticking ticket levels, so readable terrain is the criterion.
+fn execute_loaded(g: &mut Game, src: Source, args: &[&str]) {
+    use super::regions::SectionPos;
+    let (dimension, origin) = command_source_position(g, src);
+    let Some((expected, pos)) = loaded_condition_position(args, origin) else {
+        error(
+            g,
+            src,
+            Text::literal("Expected if/unless loaded <x y z> within the world border."),
+        );
+        return;
+    };
+    let loaded = g.worlds[dimension as usize]
+        .as_ref()
+        .and_then(|world| {
+            let owner = world.regions.owner_of(SectionPos::of(pos.chunk()))?;
+            // This is a column query: Y is not used, and a placeholder is not loaded terrain.
+            let probe = morecore_types::BlockPos::new(pos.x, world.info.min_y(), pos.z);
+            world.regions.get(owner)?.chunks.loaded_terrain_block(probe)
+        })
+        .is_some();
+    if loaded == expected {
+        reply(g, src, tr("commands.execute.conditional.pass", Vec::new()));
+    } else {
+        error(g, src, tr("commands.execute.conditional.fail", Vec::new()));
+    }
+}
+
 /// A terminal condition is observational, even when false. Do not use the eager block getter:
 /// an unavailable chunk is not an observation of air (or of any other block).
 fn execute_block(g: &mut Game, src: Source, args: &[&str]) {
@@ -3717,6 +3756,7 @@ pub(super) fn run_measured(
         "clone" => clone_command(g, src, &args),
         "execute" => match args.get(1).copied() {
             Some("entity") => execute_online_player(g, src, &args),
+            Some("loaded") => execute_loaded(g, src, &args),
             Some("score") => execute_score(g, src, &args),
             _ => execute_block(g, src, &args),
         },
@@ -4499,6 +4539,26 @@ mod tests {
         assert_eq!(query_time("daytime", 48_006, wrap + 9), Some(6));
         assert_eq!(query_time("gametime", 48_006, wrap + 9), Some(9));
         assert_eq!(query_time("invalid", 0, 0), None);
+    }
+
+    #[test]
+    fn loaded_condition_accepts_only_terminal_in_bounds_queries() {
+        let origin = [-0.5, 65.0, 7.25];
+        let pos = morecore_types::BlockPos::new(-1, 2000, 6);
+        for (condition, expected) in [("if", true), ("unless", false)] {
+            assert_eq!(
+                loaded_condition_position(&[condition, "loaded", "~", "2000", "~-1"], origin),
+                Some((expected, pos))
+            );
+        }
+        for args in [
+            &["if", "loaded", "30000000", "~", "~"][..],
+            &["unless", "loaded", "~", "~"][..],
+            &["unless", "loaded", "^", "^", "^"][..],
+            &["unless", "loaded", "~", "~", "~", "run", "list"][..],
+        ] {
+            assert_eq!(loaded_condition_position(args, origin), None);
+        }
     }
 
     #[test]

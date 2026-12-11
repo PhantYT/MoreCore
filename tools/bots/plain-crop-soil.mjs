@@ -167,7 +167,9 @@ async function check (server, actor, viewer, enabled) {
     { good: corner.offset(2, 0, 1), bad: corner.offset(3, 0, 1), soil: 'coarse_dirt', wrong: 'stone', item: 'oak_sapling', crop: 'oak_sapling' },
     { good: corner.offset(0, 0, 2), bad: corner.offset(1, 0, 2), soil: 'soul_soil', wrong: 'stone', item: 'wither_rose', crop: 'wither_rose' },
     { good: corner.offset(-2, 0, 0), bad: corner.offset(-1, 0, 0), soil: 'farmland', wrong: 'stone', item: 'melon_seeds', crop: 'melon_stem' },
-    { good: corner.offset(-2, 0, -1), bad: corner.offset(-1, 0, -1), soil: 'farmland', wrong: 'dirt', item: 'pumpkin_seeds', crop: 'pumpkin_stem' }
+    { good: corner.offset(-2, 0, -1), bad: corner.offset(-1, 0, -1), soil: 'farmland', wrong: 'dirt', item: 'pumpkin_seeds', crop: 'pumpkin_stem' },
+    { good: corner.offset(-2, 0, 1), bad: corner.offset(-1, 0, 1), soil: 'warped_nylium', wrong: 'soul_sand', item: 'crimson_roots', crop: 'crimson_roots' },
+    { good: corner.offset(-2, 0, 2), bad: corner.offset(-1, 0, 2), soil: 'soul_soil', wrong: 'netherrack', item: 'warped_roots', crop: 'warped_roots' }
   ]
   const Item = prismarineItem(actor.bot.registry)
   const has = (pos, name) => [actor, viewer].every(state => state.bot.blockAt(pos)?.name === name)
@@ -303,7 +305,7 @@ async function check (server, actor, viewer, enabled) {
     }
   }
   if (enabled) {
-    console.log(`PASS ${actor.version}: wheat/farmland, wart/soul sand, poppy/dirt, oak sapling/coarse dirt, wither rose/soul soil and melon/pumpkin stems/farmland accept; wrong substrates reject; local support removal clears only its plant on both clients.`)
+    console.log(`PASS ${actor.version}: wheat/farmland, wart/soul sand, poppy/dirt, oak sapling/coarse dirt, wither rose/soul soil melon/pumpkin stems/farmland, and Nether roots/nylium or soul soil accept; wrong substrates reject; local support removal clears only its plant on both clients.`)
   } else {
     console.log(`PASS ${actor.version}: legacy permissive placement and floating plants unchanged without crop-soil flag.`)
   }

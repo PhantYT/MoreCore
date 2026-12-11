@@ -35,7 +35,10 @@ pub fn resolve(
         | "polished_diorite"
         | "cracked_stone_bricks"
         | "mossy_stone_bricks"
-        | "chiseled_stone_bricks") => name,
+        | "chiseled_stone_bricks"
+        | "basalt"
+        | "polished_basalt"
+        | "blackstone") => name,
         _ => return None,
     };
     Some(ItemStack::new(item_by_name(drop)?, 1))
@@ -55,7 +58,15 @@ mod tests {
 
     #[test]
     fn supported_stone_family_drops_exactly_one_canonical_item() {
-        for tier in ["wooden", "stone", "iron", "golden", "diamond", "netherite"] {
+        for tier in [
+            "wooden",
+            "stone",
+            "copper",
+            "iron",
+            "golden",
+            "diamond",
+            "netherite",
+        ] {
             let held = item(&format!("{tier}_pickaxe"), 1);
             for (block, drop) in [
                 ("stone", "cobblestone"),
@@ -70,6 +81,9 @@ mod tests {
                 ("cracked_stone_bricks", "cracked_stone_bricks"),
                 ("mossy_stone_bricks", "mossy_stone_bricks"),
                 ("chiseled_stone_bricks", "chiseled_stone_bricks"),
+                ("basalt", "basalt"),
+                ("polished_basalt", "polished_basalt"),
+                ("blackstone", "blackstone"),
             ] {
                 assert_eq!(
                     resolve(state(block), Some(held), true),
@@ -112,6 +126,7 @@ mod tests {
             "diamond_ore",
             "deepslate_diamond_ore",
             "ancient_debris",
+            "gilded_blackstone",
         ] {
             assert_eq!(resolve(state(block), held, true), None, "{block}");
         }

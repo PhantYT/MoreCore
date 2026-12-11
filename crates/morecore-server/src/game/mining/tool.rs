@@ -92,6 +92,9 @@ pub fn is_supported_pickaxe_target(state: BlockState) -> bool {
                 | "cracked_stone_bricks"
                 | "mossy_stone_bricks"
                 | "chiseled_stone_bricks"
+                | "basalt"
+                | "polished_basalt"
+                | "blackstone"
         )
         && block_has_tag(state.block_id(), "mineable/pickaxe")
 }
@@ -147,6 +150,7 @@ mod tests {
                 "cracked_stone_bricks",
                 "mossy_stone_bricks",
                 "chiseled_stone_bricks",
+                "blackstone",
             ] {
                 assert_eq!(
                     pickaxe_break_ticks(rock(ordinary), tool),
@@ -160,6 +164,28 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn basalt_uses_its_own_hardness_for_ordinary_pickaxes() {
+        for (name, ticks) in [
+            ("wooden_pickaxe", 19),
+            ("stone_pickaxe", 10),
+            ("copper_pickaxe", 8),
+            ("iron_pickaxe", 7),
+            ("golden_pickaxe", 4),
+            ("diamond_pickaxe", 5),
+            ("netherite_pickaxe", 5),
+        ] {
+            for target in ["basalt", "polished_basalt"] {
+                assert_eq!(
+                    pickaxe_break_ticks(rock(target), item(name)),
+                    Some(ticks),
+                    "{name}, {target}",
+                );
+            }
+        }
+        assert!(!is_supported_pickaxe_target(rock("gilded_blackstone")));
     }
 
     #[test]
