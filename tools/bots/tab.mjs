@@ -127,7 +127,8 @@ try {
         const packet = JSON.stringify(data)
         if (packet.includes('tellraw-probe-')) c.tellraw.push(packet)
       })
-      c.client.on('difficulty', data => { c.difficulty = data.difficulty })
+      c.difficultyEvents = []
+      c.client.on('difficulty', data => { c.difficulty = data.difficulty; c.difficultyEvents.push(data) })
       c.client.on('initialize_world_border', data => { c.diameter = data.newDiameter })
       c.client.on('world_border', data => { if (data.action === 3) c.diameter = data.new_radius })
     }
@@ -147,7 +148,7 @@ try {
     const [admin, guest] = clients.slice(i * 2, i * 2 + 2)
     assert.match(JSON.stringify(admin.tree), /minecraft:ask_server/, `${version}: missing server suggestion flag`)
     await complete(guest, '/help s', 6, 1, [])
-    await complete(admin, '/help se', 6, 2, ['seed'])
+    await complete(admin, '/help se', 6, 2, ['seed', 'setblock'])
     await complete(guest, '/help te', 6, 2, ['tell'])
     await expectCommand(guest, '/help tell', /msg <player> <message>/)
     await expectCommand(guest, '/help seed', /commands.help.failed/)
@@ -165,7 +166,7 @@ try {
     assert.doesNotMatch(JSON.stringify(guest.tree), /"difficulty"/)
     await complete(guest, '/diffic', 1, 6, [])
     await complete(admin, '/diffic', 1, 6, ['difficulty'])
-    await complete(admin, '/difficulty ', 12, 0, [])
+    await complete(admin, '/difficulty ', 12, 0, ['easy', 'hard', 'normal', 'peaceful'])
     assert.match(JSON.stringify(admin.tree), /"tellraw"/)
     assert.doesNotMatch(JSON.stringify(guest.tree), /"tellraw"/)
     await complete(guest, '/tellraw ', 9, 0, [])
@@ -308,9 +309,24 @@ try {
     await expectCommand(guest, '/difficulty', /command.unknown.command/)
     const difficultyReply = await expectCommand(admin, '/difficulty', /commands.difficulty.query/)
     assert.ok(difficultyReply.includes(`options.difficulty.${admin.difficulty}`))
-    await expectCommand(admin, '/difficulty normal', /Usage: \/difficulty/)
-    const unchangedDifficulty = await expectCommand(admin, '/difficulty', /commands.difficulty.query/)
-    assert.ok(unchangedDifficulty.includes(`options.difficulty.${admin.difficulty}`))
+    await expectCommand(guest, '/difficulty normal', /command.unknown.command/)
+    const beforeDifficulty = clients.map(c => c.difficultyEvents.length)
+    if (volatile && i === 0) {
+      await expectCommand(admin, '/difficulty normal', /commands.difficulty.success/)
+      await until(() => clients.every(c => c.difficulty === 'normal'), 'New difficulty did not propagate')
+      for (const [j, c] of clients.entries()) {
+        assert.equal(c.difficultyEvents.length, beforeDifficulty[j] + 1)
+        assert.equal(c.difficultyEvents.at(-1).difficultyLocked, false)
+      }
+    } else if (volatile) {
+      await expectCommand(admin, '/difficulty normal', /commands.difficulty.failure/)
+      assert.deepEqual(clients.map(c => c.difficultyEvents.length), beforeDifficulty)
+    } else {
+      await expectCommand(admin, '/difficulty normal', /volatil/)
+      assert.deepEqual(clients.map(c => c.difficultyEvents.length), beforeDifficulty)
+    }
+    const currentDifficulty = await expectCommand(admin, '/difficulty', /commands.difficulty.query/)
+    assert.ok(currentDifficulty.includes(`options.difficulty.${volatile ? 'normal' : difficulty}`))
     assert.match(JSON.stringify(admin.tree), /"worldborder"/)
     assert.doesNotMatch(JSON.stringify(guest.tree), /"worldborder"/)
     assert.equal(admin.diameter, 59_999_968, 'Unexpected initialized diameter')
@@ -382,6 +398,19 @@ try {
     await complete(admin, '/diffic', 1, 6, [])
     await expectCommand(admin, '/difficulty', /command.unknown.command/)
     console.log(`PASS ${version}: ACL literals, operator-only offline targets, expiry, privilege revocation, world border, time and difficulty queries, bounded tellraw, online names, UTF-16 ranges, and empty replies.`)
+  }
+  if (volatile) {
+    const rejoined = versions.map((version, i) => {
+      const client = openClient(port, version, `LateDifficulty${i}`)
+      clients.push(client)
+      client.client.on('difficulty', packet => { client.difficultyAtJoin = packet })
+      return client
+    })
+    await until(() => rejoined.every(c => c.difficultyAtJoin), 'Late joiners did not receive current difficulty')
+    for (const client of rejoined) {
+      assert.deepEqual(client.difficultyAtJoin, { difficulty: 'normal', difficultyLocked: false })
+    }
+    console.log('PASS 1.16.5/1.21.4/1.21.11: live difficulty and late join agree.')
   }
 } finally {
   for (const c of clients) if (!c.ended) c.client.end('tab test finished')

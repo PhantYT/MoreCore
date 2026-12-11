@@ -306,3 +306,6 @@ mod tests;
 
 #[cfg(test)]
 mod observer_state;
+
+#[cfg(test)]
+mod lamp_lease;

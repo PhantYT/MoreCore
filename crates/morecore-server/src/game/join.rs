@@ -59,7 +59,7 @@ pub(super) fn send_join(g: &Game, dimension: Dimension, p: &mut Player) {
         });
     }
     p.conn.send(&ChangeDifficulty {
-        difficulty: c.difficulty,
+        difficulty: g.difficulty,
         locked: false,
     });
     p.conn.send(&PlayerAbilities {

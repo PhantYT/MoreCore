@@ -751,6 +751,7 @@ pub struct Game {
     boss_bars: bossbar::BossBars,
     scoreboard: scoreboard::Scoreboard,
     weather: weather::State,
+    difficulty: u8,
 }
 
 impl Game {
@@ -817,6 +818,7 @@ impl Game {
         };
         Ok(Self {
             encoder: crate::net::play_encoder(&config),
+            difficulty: config.difficulty,
             config,
             net,
             events,
@@ -2765,6 +2767,12 @@ impl Game {
         p.eating.cancel();
         p.regen.reset();
         join::send_dimension_change(&target.info, &mut p);
+        if self.difficulty != self.config.difficulty {
+            p.conn.send(&morecore_protocol::packets::play::ChangeDifficulty {
+                difficulty: self.difficulty,
+                locked: false,
+            });
+        }
         if self.config.experimental_weather && self.weather.current() != weather::Kind::Clear {
             if dimension == Dimension::Overworld {
                 self.weather.current().send(&mut p);

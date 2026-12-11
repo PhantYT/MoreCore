@@ -11,6 +11,7 @@ pub mod login;
 pub mod play;
 pub mod scoreboard;
 pub mod status;
+pub mod team;
 #[cfg(test)]
 mod tests;
 

@@ -149,7 +149,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["difficulty"],
         level: 2,
-        usage: "/difficulty",
+        usage: "/difficulty [peaceful|easy|normal|hard]",
     },
     Command {
         names: &["worldborder"],
@@ -235,7 +235,7 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let root = t.literal(0, name, true);
                     t.server_argument(root, "command", greedy, true);
                 }
-                "list" | "tps" | "save-all" | "seed" | "difficulty" | "stop" => {
+                "list" | "tps" | "save-all" | "seed" | "stop" => {
                     t.literal(0, name, true);
                 }
                 "me" | "say" => {
@@ -332,6 +332,12 @@ pub fn tree_for(level: u8) -> CommandTree {
                     }
                     let any = t.literal(target, "*", false);
                     t.argument(any, "sound", greedy, true);
+                }
+                "difficulty" => {
+                    let root = t.literal(0, name, true);
+                    for value in DIFFICULTIES {
+                        t.literal(root, value, true);
+                    }
                 }
                 "weather" => {
                     let root = t.literal(0, name, false);
@@ -655,6 +661,7 @@ fn options<'a>(
         ("tp", [who]) if !who.starts_with(['~', '^']) && who.parse::<f64>().is_err() => {
             return player_names().into_iter().map(str::to_owned).collect();
         }
+        ("difficulty", []) => DIFFICULTIES,
         ("weather", []) => super::weather::NAMES,
         ("scoreboard", []) => &["objectives", "players"],
         ("scoreboard", ["players"]) => &["set", "get", "reset"],
@@ -1300,15 +1307,15 @@ fn bossbar_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
     reply(g, src, Text::literal(reply_text));
 }
 
+const DIFFICULTIES: &[&str] = &["peaceful", "easy", "normal", "hard"];
+
+fn difficulty_name(id: u8) -> Text {
+    let name = DIFFICULTIES[usize::from(id)];
+    tr(&format!("options.difficulty.{name}"), Vec::new())
+}
+
 fn difficulty_query(id: u8) -> Text {
-    let key = match id {
-        0 => "options.difficulty.peaceful",
-        1 => "options.difficulty.easy",
-        2 => "options.difficulty.normal",
-        3 => "options.difficulty.hard",
-        _ => unreachable!("server configuration validates difficulty"),
-    };
-    tr("commands.difficulty.query", vec![tr(key, Vec::new())])
+    tr("commands.difficulty.query", vec![difficulty_name(id)])
 }
 
 fn error(g: &mut Game, src: Source, text: Text) {
@@ -2693,10 +2700,32 @@ pub(super) fn run_measured(
                 error(g, src, Text::literal("World seed is not available."));
             }
         }
-        "difficulty" if args.is_empty() => {
-            // The configured difficulty is authoritative and is sent in ChangeDifficulty at join.
-            // Imported level.dat metadata is not the active difficulty, and changing it is unsupported.
-            reply(g, src, difficulty_query(g.config.difficulty));
+        "difficulty" if args.is_empty() => reply(g, src, difficulty_query(g.difficulty)),
+        "difficulty" if args.len() == 1 => {
+            let Some(difficulty) = DIFFICULTIES.iter().position(|name| *name == args[0]) else {
+                error(g, src, Text::literal("Expected peaceful, easy, normal, or hard."));
+                return;
+            };
+            if g.config.persistent_world || g.config.pregen_only || g.config.hardcore {
+                error(
+                    g,
+                    src,
+                    Text::literal("Live difficulty changes require a volatile non-hardcore world."),
+                );
+                return;
+            }
+            let difficulty = difficulty as u8;
+            let name = difficulty_name(difficulty);
+            if g.difficulty == difficulty {
+                error(g, src, tr("commands.difficulty.failure", vec![name]));
+                return;
+            }
+            g.difficulty = difficulty;
+            g.broadcast(&morecore_protocol::packets::play::ChangeDifficulty {
+                difficulty,
+                locked: false,
+            });
+            reply(g, src, tr("commands.difficulty.success", vec![name]));
         }
         "worldborder" if args.as_slice() == ["get"] => {
             // Every dimension initializes the same static border at join and dimension changes.
@@ -3473,7 +3502,7 @@ mod tests {
     }
 
     #[test]
-    fn difficulty_is_read_only_at_level_two_and_names_each_configured_id() {
+    fn difficulty_tree_is_level_two_with_all_four_names() {
         use morecore_protocol::packets::commands::NodeKind;
 
         for level in 0..=4 {
@@ -3485,7 +3514,11 @@ mod tests {
                 .find(|node| matches!(&node.kind, NodeKind::Literal(name) if name == "difficulty"));
             assert_eq!(difficulty.is_some(), level >= 2);
             if let Some(node) = difficulty {
-                assert!(node.executable && node.children.is_empty());
+                assert!(node.executable);
+                let children = node.children.iter().map(|&id| &tree.nodes[id as usize]);
+                assert_eq!(children.filter(|n| n.executable &&
+                    matches!(&n.kind, NodeKind::Literal(name) if DIFFICULTIES.contains(&name.as_str()))
+                ).count(), 4);
             }
             let candidates = options(level, &[], Vec::new, |_| panic!("no access data for roots"));
             assert_eq!(candidates.iter().any(|name| name == "difficulty"), level >= 2);
