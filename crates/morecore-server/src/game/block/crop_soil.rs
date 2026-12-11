@@ -9,6 +9,7 @@ enum Plant {
     Wart,
     Flower,
     Sapling,
+    WitherRose,
 }
 
 fn family(plant: BlockState) -> Option<Plant> {
@@ -19,6 +20,7 @@ fn family(plant: BlockState) -> Option<Plant> {
         "wheat" | "carrots" | "potatoes" | "beetroots" => Some(Plant::Crop),
         "nether_wart" => Some(Plant::Wart),
         "dandelion" | "poppy" => Some(Plant::Flower),
+        "wither_rose" => Some(Plant::WitherRose),
         "oak_sapling" | "spruce_sapling" | "birch_sapling" | "jungle_sapling" | "acacia_sapling"
         | "dark_oak_sapling" => Some(Plant::Sapling),
         _ => None,
@@ -44,7 +46,10 @@ pub(in crate::game) fn supports(plant: BlockState, below: BlockState) -> Option<
     Some(match kind {
         Plant::Crop => soil == "farmland",
         Plant::Wart => soil == "soul_sand",
-        Plant::Sapling => soil == "farmland" || morecore_data::block_has_tag(below.block_id(), "dirt"),
+        Plant::Sapling => ordinary_bush_soil(below),
+        Plant::WitherRose => {
+            ordinary_bush_soil(below) || matches!(soil, "netherrack" | "soul_sand" | "soul_soil")
+        }
         Plant::Flower => matches!(
             soil,
             "dirt"
@@ -60,6 +65,10 @@ pub(in crate::game) fn supports(plant: BlockState, below: BlockState) -> Option<
                 | "muddy_mangrove_roots"
         ),
     })
+}
+
+fn ordinary_bush_soil(below: BlockState) -> bool {
+    below.block().name == "farmland" || morecore_data::block_has_tag(below.block_id(), "dirt")
 }
 
 #[cfg(test)]
@@ -146,6 +155,19 @@ mod tests {
                 assert_eq!(supports(sapling, BlockState(u16::MAX)), Some(false));
             }
         }
+    }
+
+    #[test]
+    fn wither_rose_allows_exact_nether_substrates_beyond_bush_soil() {
+        let rose = block("wither_rose");
+        for soil in ["netherrack", "soul_sand", "soul_soil", "dirt", "farmland"] {
+            assert_eq!(supports(rose, block(soil)), Some(true), "{soil}");
+        }
+        for soil in ["stone", "basalt", "lava", "dirt_path", "air"] {
+            assert_eq!(supports(rose, block(soil)), Some(false), "{soil}");
+        }
+        assert_eq!(supports(rose, BlockState(u16::MAX)), Some(false));
+        assert_eq!(supports(block("poppy"), block("soul_soil")), Some(false));
     }
 
     #[test]

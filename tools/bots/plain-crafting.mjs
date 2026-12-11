@@ -343,8 +343,22 @@ async function check (server, state, index, enabled) {
       `one ${result} consumes all four ingredients`)
     await act(destination, { [destination]: `${result}:1`, cursor: null }, `store ${result}`)
   }
-  assert.equal(state.drops.length, 5, 'material fixtures should be the only dropped entities')
-  console.log(`PASS ${state.version}: planks, sticks, table, both fuels for torches, wool, sandstone; exact consumption, wrong shapes and stale/forged rejection, grid and cursor restitution.`)
+  const stone = await receiveMaterial('stone', 3)
+  await act(stone, { [stone]: null, cursor: 'stone:3' }, 'take three stone')
+  await act(4, { 0: 'stone_button:1', 4: 'stone:1', cursor: 'stone:2' }, 'preview button from one stone', { mouseButton: 1 })
+  await act(stone, { [stone]: 'stone:2', cursor: null }, 'set aside two stone')
+  await act(0, { 0: null, 4: null, cursor: 'stone_button:1' }, 'craft exactly one stone button')
+  await act(15, { 15: 'stone_button:1', cursor: null }, 'store button')
+  await act(stone, { [stone]: null, cursor: 'stone:2' }, 'take remaining stone')
+  await act(1, { 0: 'stone_button:1', 1: 'stone:1', cursor: 'stone:1' }, 'put one stone in top row', { mouseButton: 1 })
+  await act(3, { 0: null, 3: 'stone:1', cursor: null }, 'vertical pair must not craft')
+  await act(0, {}, 'reject taking vertical pair output', {}, false)
+  await act(3, { 0: 'stone_button:1', 3: null, cursor: 'stone:1' }, 'move vertical ingredient')
+  await act(2, { 0: 'stone_pressure_plate:1', 2: 'stone:1', cursor: null }, 'horizontal pair previews a plate')
+  await act(0, { 0: null, 1: null, 2: null, cursor: 'stone_pressure_plate:1' }, 'craft exactly one stone pressure plate')
+  await act(16, { 16: 'stone_pressure_plate:1', cursor: null }, 'store pressure plate')
+  assert.equal(state.drops.length, 6, 'material fixtures should be the only dropped entities')
+  console.log(`PASS ${state.version}: planks, sticks, table, both fuels for torches, wool, sandstone, stone button and plate; exact consumption, wrong shapes and stale/forged rejection, grid and cursor restitution.`)
 }
 
 try {

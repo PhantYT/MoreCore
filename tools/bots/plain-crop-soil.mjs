@@ -160,7 +160,8 @@ async function check (server, actor, viewer, enabled) {
     { good: corner, bad: corner.offset(1, 0, 0), soil: 'farmland', wrong: 'stone', item: 'wheat_seeds', crop: 'wheat' },
     { good: corner.offset(2, 0, 0), bad: corner.offset(3, 0, 0), soil: 'soul_sand', wrong: 'soul_soil', item: 'nether_wart', crop: 'nether_wart' },
     { good: corner.offset(0, 0, 1), bad: corner.offset(1, 0, 1), soil: 'dirt', wrong: 'stone', item: 'poppy', crop: 'poppy' },
-    { good: corner.offset(2, 0, 1), bad: corner.offset(3, 0, 1), soil: 'coarse_dirt', wrong: 'stone', item: 'oak_sapling', crop: 'oak_sapling' }
+    { good: corner.offset(2, 0, 1), bad: corner.offset(3, 0, 1), soil: 'coarse_dirt', wrong: 'stone', item: 'oak_sapling', crop: 'oak_sapling' },
+    { good: corner.offset(0, 0, 2), bad: corner.offset(1, 0, 2), soil: 'soul_soil', wrong: 'stone', item: 'wither_rose', crop: 'wither_rose' }
   ]
   const Item = prismarineItem(actor.bot.registry)
   const has = (pos, name) => [actor, viewer].every(state => state.bot.blockAt(pos)?.name === name)
@@ -210,7 +211,7 @@ async function check (server, actor, viewer, enabled) {
     }
   }
   if (enabled) {
-    console.log(`PASS ${actor.version}: wheat/farmland, wart/soul sand, poppy/dirt, and oak sapling/coarse dirt accept; stone/soul soil reject; local support removal clears only its plant on both clients.`)
+    console.log(`PASS ${actor.version}: wheat/farmland, wart/soul sand, poppy/dirt, oak sapling/coarse dirt and wither rose/soul soil accept; stone/soul soil reject; local support removal clears only its plant on both clients.`)
   } else {
     console.log(`PASS ${actor.version}: legacy permissive placement and floating plants unchanged without crop-soil flag.`)
   }

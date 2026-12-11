@@ -88,6 +88,11 @@ const COMMANDS: &[Command] = &[
         usage: "/say <message>",
     },
     Command {
+        names: &["random"],
+        level: 2,
+        usage: "/random value <min..max>",
+    },
+    Command {
         names: &["gamerule"],
         level: 2,
         usage: "/gamerule <doDaylightCycle|minecraft:advance_time> [true|false]",
@@ -294,6 +299,11 @@ pub fn tree_for(level: u8) -> CommandTree {
                 "me" | "say" => {
                     let n = t.literal(0, name, false);
                     t.argument(n, "message", greedy, true);
+                }
+                "random" => {
+                    let root = t.literal(0, name, false);
+                    let value = t.literal(root, "value", false);
+                    t.argument(value, "range", word, true);
                 }
                 "kill" => {
                     let root = t.literal(0, name, true);
@@ -798,6 +808,7 @@ fn options<'a>(
         ("tp", [who]) if !who.starts_with(['~', '^']) && who.parse::<f64>().is_err() => {
             return player_names().into_iter().map(str::to_owned).collect();
         }
+        ("random", []) => &["value"],
         ("difficulty", []) => DIFFICULTIES,
         ("gamerule", []) => DAY_RULES,
         ("gamerule", [name]) if DAY_RULES.contains(name) => &["false", "true"],
@@ -2732,6 +2743,20 @@ fn query_time(kind: &str, day_time: i64, age: i64) -> Option<i64> {
     }
 }
 
+fn random_value_range(raw: &str) -> Option<std::ops::RangeInclusive<i32>> {
+    let (min, max) = raw.split_once("..")?;
+    let min = min.parse::<i32>().ok()?;
+    let max = max.parse::<i32>().ok()?;
+    (min <= max).then_some(min..=max)
+}
+
+fn random_value(range: std::ops::RangeInclusive<i32>) -> i32 {
+    use rand::Rng;
+
+    // Sampling in i64 preserves the full signed i32 domain without width overflow.
+    rand::thread_rng().gen_range(i64::from(*range.start())..=i64::from(*range.end())) as i32
+}
+
 fn version_text() -> Text {
     let clients: Vec<_> = morecore_types::ProtocolVersion::ALL
         .iter()
@@ -2842,6 +2867,21 @@ pub(super) fn run_measured(
             reply(g, src, text);
         }
         "version" if args.is_empty() => reply(g, src, version_text()),
+        "random" => match args.as_slice() {
+            ["value", raw] => match random_value_range(raw) {
+                Some(range) => reply(
+                    g,
+                    src,
+                    Text::literal(format!("Random value: {}", random_value(range))),
+                ),
+                None => error(
+                    g,
+                    src,
+                    Text::literal("Expected an ordered signed 32-bit range min..max."),
+                ),
+            },
+            _ => error(g, src, Text::literal(format!("Usage: {}", cmd.usage))),
+        },
         "plugins" if args.is_empty() => reply(
             g,
             src,
@@ -3934,6 +3974,35 @@ mod tests {
             assert!(parse_stop_sound(bad).is_none());
         }
         assert!(parse_stop_sound(&["*", &"a".repeat(257)]).is_none());
+    }
+
+    #[test]
+    fn random_value_checks_signed_endpoints_and_uses_inclusive_bounds() {
+        for v in [i32::MIN, -9, 0, 7, i32::MAX] {
+            let raw = format!("{v}..{v}");
+            assert_eq!(random_value(random_value_range(&raw).unwrap()), v);
+        }
+        let full = random_value_range("-2147483648..2147483647").unwrap();
+        assert_eq!(full, i32::MIN..=i32::MAX);
+        let _ = random_value(full);
+        let small = random_value_range("-4..-3").unwrap();
+        for _ in 0..64 {
+            assert!(small.contains(&random_value(small.clone())));
+        }
+        for raw in [
+            "7",
+            "..",
+            "..1",
+            "1..",
+            "2..1",
+            "1...2",
+            "1..2..3",
+            "1..2.0",
+            "1..2147483648",
+            "-2147483649..0",
+        ] {
+            assert_eq!(random_value_range(raw), None, "{raw}");
+        }
     }
 
     #[test]

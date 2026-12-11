@@ -152,6 +152,8 @@ try {
   }
   await until(() => clients.every(c => c.tree && c.centerChunkReady && Number.isFinite(c.diameter)), 'Clients did not receive tree, border and spawn chunks')
   await until(() => clients.every(c => c.difficulty === difficulty), 'Clients did not receive configured difficulty')
+  server.stdin.write('random value -37..-37\n')
+  await until(() => logs.some(line => line.includes('Random value: -37')), 'Console did not receive random value')
   server.stdin.write('difficulty\n')
   await until(() => logs.some(line => line.includes(`commands.difficulty.query options.difficulty.${difficulty}`)), 'Console did not report active difficulty')
   server.stdin.write('worldborder get\n')
@@ -188,6 +190,33 @@ try {
     }
     await expectCommand(admin, '/plugins extra', /Usage:.*plugins/)
     await expectCommand(admin, '/help minecraft:plugins', /commands.help.failed/)
+
+    assert.match(JSON.stringify(admin.tree), /"random"/)
+    assert.match(JSON.stringify(admin.tree), /"minecraft:random"/)
+    assert.doesNotMatch(JSON.stringify(guest.tree), /"(?:minecraft:)?random"/)
+    await complete(admin, '/random va', 8, 2, ['value'])
+    await complete(guest, '/random va', 8, 2, [])
+    const leaked = []
+    function onRandomGuestPacket (data, meta) {
+      if (['chat', 'system_chat'].includes(meta.name) && JSON.stringify(data).includes('Random value:')) leaked.push(data)
+    }
+    guest.client.on('packet', onRandomGuestPacket)
+    await expectCommand(guest, '/random value -2..2', /command.unknown.command/)
+    await expectCommand(admin, '/minecraft:random value -2147483648..-2147483648', /Random value: -2147483648/)
+    await expectCommand(admin, '/random value 2147483647..2147483647', /Random value: 2147483647/)
+    for (let n = 0; n < 3; n++) {
+      const result = await expectCommand(admin, '/random value -3..2', /Random value: -?\d+/)
+      assert.match(result, /Random value: (?:-3|-2|-1|0|1|2)\b/)
+    }
+    await expectCommand(admin, '/random value -2147483648..2147483647', /Random value: -?\d+/)
+    for (const bad of ['1', '3..2', '1..2147483648', '1...', '..1', '1..2..3']) {
+      await expectCommand(admin, '/random value ' + bad, /ordered signed 32-bit range/)
+    }
+    await expectCommand(admin, '/random roll 1..6', /Usage:.*random value/)
+    await expectCommand(admin, '/random value 1..6 extra', /Usage:.*random value/)
+    assert.equal(leaked.length, 0, 'Private random result leaked to guest')
+    guest.client.off('packet', onRandomGuestPacket)
+
 
     await complete(admin, '/morecore re', 10, 2, ['regions'])
     await complete(guest, '/morecore re', 10, 2, [])

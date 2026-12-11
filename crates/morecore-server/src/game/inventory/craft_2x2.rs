@@ -20,7 +20,7 @@ pub(super) struct CraftPlan {
 }
 
 /// Plan one craft from four row-major slots. This is a conservative subset of vanilla:
-/// six old log/plank families and exact torch, white wool and sandstone ingredients.
+/// six old log/plank families plus exact torch, white wool, sandstone and stone recipes.
 pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
     let mut mask = 0u8;
     let mut planks = true;
@@ -50,6 +50,10 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         0b1111 if planks => ("crafting_table", 1),
         0b1111 if materials == [Some("string"); 4] => ("white_wool", 1),
         0b1111 if materials == [Some("sand"); 4] => ("sandstone", 1),
+        0b0011 | 0b1100 if materials.iter().flatten().all(|&item| item == "stone") => {
+            ("stone_pressure_plate", 1)
+        }
+        _ if mask.count_ones() == 1 && materials.contains(&Some("stone")) => ("stone_button", 1),
         _ if mask.count_ones() == 1 => (matching_planks?, 4),
         _ => return None,
     };
@@ -151,6 +155,38 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn stone_buttons_and_plates_use_exact_shape_and_one_per_occupied_slot() {
+        for slot in 0..4 {
+            let mut grid = [None; 4];
+            grid[slot] = Some(item("stone", 2));
+            let crafted = plan(grid).unwrap();
+            grid[slot] = Some(item("stone", 1));
+            assert_eq!(crafted.output, item("stone_button", 1));
+            assert_eq!(crafted.remaining, grid);
+        }
+        for left in [0, 2] {
+            let mut grid = [None; 4];
+            grid[left] = Some(item("stone", 2));
+            grid[left + 1] = Some(item("stone", 1));
+            let crafted = plan(grid).unwrap();
+            grid[left] = Some(item("stone", 1));
+            grid[left + 1] = None;
+            assert_eq!(crafted.output, item("stone_pressure_plate", 1));
+            assert_eq!(crafted.remaining, grid);
+        }
+        for second in [2, 3] {
+            let mut grid = [None; 4];
+            grid[0] = Some(item("stone", 1));
+            grid[second] = Some(item("stone", 1));
+            assert_eq!(plan(grid), None);
+        }
+        assert_eq!(
+            plan([Some(item("stone", 1)), Some(item("cobblestone", 1)), None, None]),
+            None
+        );
     }
 
     #[test]
