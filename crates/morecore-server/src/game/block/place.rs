@@ -630,6 +630,24 @@ pub(in crate::game) fn dry_lantern_uses_support(
         && lantern_support(support, face)
 }
 
+/// Vanilla floor and ceiling bells depend on the block directly below or
+/// above, respectively. Restrict this direct edit to plain stone rather
+/// than guessing the distinctions between rigid and centered support.
+pub(in crate::game) fn vertical_bell_uses_support(
+    bell: BlockState,
+    support: BlockState,
+    face: Direction,
+) -> bool {
+    bell.is_valid()
+        && bell.block().name == "bell"
+        && support.is_valid()
+        && support.block().name == "stone"
+        && matches!(
+            (face, bell.get("attachment")),
+            (Up, Some("floor")) | (Down, Some("ceiling"))
+        )
+}
+
 /// A standing torch needs centered support on the face immediately below it.
 /// Restrict detachment to exposed plain and soul torches on known shapes;
 /// wall and redstone torches are separate mechanics.
@@ -1408,6 +1426,37 @@ mod soil_tests {
         for other in ["oak_sign", "oak_wall_hanging_sign[facing=east]", "air"] {
             assert!(!dry_wall_sign_uses_face(block(other), East));
         }
+    }
+
+    #[test]
+    fn only_vertical_bells_detach_from_their_stone_support_face() {
+        let block = |name: &str| BlockState::parse(name).unwrap();
+        for (mount, facing) in [
+            ("floor", Some(Up)),
+            ("ceiling", Some(Down)),
+            ("single_wall", None),
+            ("double_wall", None),
+        ] {
+            let bell = block(&format!("bell[attachment={mount},facing=north,powered=false]"));
+            for face in Direction::ALL {
+                assert_eq!(
+                    vertical_bell_uses_support(bell, block("stone"), face),
+                    facing == Some(face)
+                );
+                assert!(!vertical_bell_uses_support(
+                    bell,
+                    block("oak_slab[type=top]"),
+                    face
+                ));
+                assert!(!vertical_bell_uses_support(bell, BlockState(u16::MAX), face));
+            }
+        }
+        assert!(!vertical_bell_uses_support(block("lantern"), block("stone"), Up));
+        assert!(!vertical_bell_uses_support(
+            BlockState(u16::MAX),
+            block("stone"),
+            Down
+        ));
     }
 
     #[test]

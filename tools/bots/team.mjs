@@ -204,6 +204,39 @@ try {
   assert.deepEqual(shape(visibleLate.scoreEvents), [[0, 'a', []]])
   assert.equal(visibleLate.scoreEvents[0].nameTagVisibility, 'hide_for_own_team')
   console.log('PASS 1.16.5/1.21.4/1.21.11: native nametag visibility change, no-op dedup, ACL and latest join state.')
+  const flagCounts = [...counts.map(([c, n]) => [c, n + 5]), [visibleLate, 1]]
+  const invisible = '/minecraft:team modify a seeFriendlyInvisibles '
+  await expect(guest, invisible + 'true', 'command.unknown.command')
+  await expect(admin, invisible + 'yes', 'Expected seeFriendlyInvisibles')
+  await expect(admin, '/team modify missing seeFriendlyInvisibles true', 'No such team')
+  await expect(admin, invisible + 'false', 'Team updated.')
+  await expectCounts(flagCounts)
+  await expect(admin, invisible + 'true', 'Team updated.')
+  await expect(admin, invisible + 'true', 'Team updated.')
+  await expectCounts(flagCounts.map(([c, n]) => [c, n + 1]))
+  function checkInvisible (c, packet, enabled) {
+    assert.equal(packet.team, 'a', c.version)
+    assert.equal(packet.collisionRule, 'always', c.version)
+    assert.equal(packet.formatting, 12, c.version)
+    assert.equal(normalize(packet.nameTagVisibility), 'hideforownteam', c.version)
+    if (c.version === '1.21.11') {
+      assert.equal(packet.flags.friendly_fire, true)
+      assert.equal(packet.flags.see_friendly_invisible, enabled)
+    } else assert.equal(packet.friendlyFire, enabled ? 3 : 1, c.version)
+  }
+  for (const [c, n] of flagCounts) {
+    assert.deepEqual(shape(c.scoreEvents.slice(n)), [[2, 'a', []]])
+    checkInvisible(c, c.scoreEvents[n], true)
+  }
+  const invisibleLate = open('TeamInvisible', versions[2])
+  await until(() => invisibleLate.joined && invisibleLate.chunks > 0 && invisibleLate.scoreEvents.length === 1,
+    'friendly invisible snapshot')
+  assert.deepEqual(shape(invisibleLate.scoreEvents), [[0, 'a', []]])
+  checkInvisible(invisibleLate, invisibleLate.scoreEvents[0], true)
+  await expect(admin, invisible + 'false', 'Team updated.')
+  await expectCounts([...flagCounts.map(([c, n]) => [c, n + 2]), [invisibleLate, 2]])
+  for (const [c] of [...flagCounts, [invisibleLate, 2]]) checkInvisible(c, c.scoreEvents.at(-1), false)
+  console.log('PASS 1.16.5/1.21.4/1.21.11: native friendly invisibility flag, ACL, dedup and late snapshot.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: native command trees share permission-filtered minecraft alias children with matching dispatch.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: one sorted native mode 4 bulk leave; list/duplicate/missing silent on team wire; late snapshot preserves cosmetics.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: exact native cosmetic mode 2, dedup and current Create with explicit members.')

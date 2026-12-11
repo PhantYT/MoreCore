@@ -360,6 +360,9 @@ try {
     await complete(admin, nametagPrefix + 'hide', nametagPrefix.length, 4,
       ['hideForOtherTeams', 'hideForOwnTeam'])
     await complete(guest, nametagPrefix + 'hide', nametagPrefix.length, 4, [])
+    const invisiblePrefix = '/team modify Fixture seeFriendlyInvisibles '
+    await complete(admin, invisiblePrefix + 't', invisiblePrefix.length, 1, ['true'])
+    await complete(guest, invisiblePrefix + 't', invisiblePrefix.length, 1, [])
     const colorSlot = '/scoreboard objectives setdisplay sidebar.team.dark_'
     const colorSlotStart = '/scoreboard objectives setdisplay '.length
     await complete(admin, colorSlot, colorSlotStart, colorSlot.length - colorSlotStart,

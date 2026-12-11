@@ -38,6 +38,7 @@ pub(super) struct Appearance {
     suffix: Text,
     color: TeamColor,
     visibility: NameTagVisibility,
+    see_friendly_invisible: bool,
 }
 
 pub(super) enum Cosmetic {
@@ -46,6 +47,7 @@ pub(super) enum Cosmetic {
     Suffix(Box<Text>),
     Color(TeamColor),
     Visibility(NameTagVisibility),
+    SeeFriendlyInvisible(bool),
 }
 
 impl Appearance {
@@ -56,6 +58,7 @@ impl Appearance {
             suffix: Text::literal(""),
             color: TeamColor::White,
             visibility: NameTagVisibility::Always,
+            see_friendly_invisible: false,
         }
     }
     fn parameters(&self) -> TeamParameters<'_> {
@@ -64,7 +67,7 @@ impl Appearance {
             prefix: &self.prefix,
             suffix: &self.suffix,
             friendly_fire: true,
-            see_friendly_invisible: false,
+            see_friendly_invisible: self.see_friendly_invisible,
             visibility: self.visibility,
             collision: TeamCollision::Always,
             color: self.color,
@@ -77,6 +80,9 @@ impl Appearance {
             Cosmetic::Suffix(next) if self.suffix != *next => self.suffix = *next,
             Cosmetic::Color(next) if self.color != next => self.color = next,
             Cosmetic::Visibility(next) if self.visibility != next => self.visibility = next,
+            Cosmetic::SeeFriendlyInvisible(next) if self.see_friendly_invisible != next => {
+                self.see_friendly_invisible = next;
+            }
             _ => return false,
         }
         true
@@ -495,5 +501,28 @@ mod tests {
         );
         assert!(appearance.parameters().friendly_fire);
         assert_eq!(appearance.parameters().collision, TeamCollision::Always);
+    }
+    #[test]
+    fn friendly_invisible_team_flag_is_deduplicated_and_snapshotted() {
+        let mut teams = Teams::default();
+        teams.create("a", Text::literal("A")).unwrap();
+        let change = |allow| Cosmetic::SeeFriendlyInvisible(allow);
+        assert!(teams.modify("a", change(false)).unwrap().is_none());
+        let Some(Event::Change { appearance, .. }) = teams.modify("a", change(true)).unwrap() else {
+            panic!("expected change");
+        };
+        let parameters = appearance.parameters();
+        assert!(parameters.see_friendly_invisible);
+        assert!(parameters.friendly_fire);
+        assert_eq!(parameters.collision, TeamCollision::Always);
+        assert_eq!(parameters.visibility, NameTagVisibility::Always);
+        assert!(teams.modify("a", change(true)).unwrap().is_none());
+        assert!(
+            matches!(&teams.snapshot()[0], Event::Create { appearance, .. } if appearance.parameters().see_friendly_invisible)
+        );
+        assert!(teams.modify("a", change(false)).unwrap().is_some());
+        assert!(
+            matches!(&teams.snapshot()[0], Event::Create { appearance, .. } if !appearance.parameters().see_friendly_invisible)
+        );
     }
 }

@@ -148,6 +148,7 @@ pub(super) enum ManualHarvest {
     Stem,
     SugarCane,
     Torch,
+    SmallFlower,
 }
 
 impl ManualHarvest {
@@ -161,6 +162,7 @@ impl ManualHarvest {
             || config.experimental_stem_harvest
             || config.experimental_sugar_cane_harvest
             || config.experimental_torch_harvest
+            || config.experimental_small_flower_harvest
     }
 
     pub(super) fn enabled(config: &crate::config::ServerConfig, state: BlockState) -> Option<Self> {
@@ -182,6 +184,8 @@ impl ManualHarvest {
             Some(Self::SugarCane)
         } else if config.experimental_torch_harvest && block::torch_harvest::is_plain_torch(state) {
             Some(Self::Torch)
+        } else if config.experimental_small_flower_harvest && block::small_flower_harvest::is_flower(state) {
+            Some(Self::SmallFlower)
         } else {
             None
         }
@@ -192,7 +196,7 @@ impl ManualHarvest {
             Self::Wheat | Self::Carrot | Self::Potato => "7",
             Self::Beetroot | Self::NetherWart => "3",
             Self::Cocoa => "2",
-            Self::SugarCane | Self::Torch => return false,
+            Self::SugarCane | Self::Torch | Self::SmallFlower => return false,
             Self::Stem => "7",
         };
         state.get("age") == Some(age)
@@ -202,7 +206,13 @@ impl ManualHarvest {
         match self {
             // Mature potatoes reserve the optional poison entity before the roll.
             Self::Wheat | Self::Beetroot | Self::Potato => 1 + usize::from(self.is_mature(state)),
-            Self::Carrot | Self::NetherWart | Self::Cocoa | Self::Stem | Self::SugarCane | Self::Torch => 1,
+            Self::Carrot
+            | Self::NetherWart
+            | Self::Cocoa
+            | Self::Stem
+            | Self::SugarCane
+            | Self::Torch
+            | Self::SmallFlower => 1,
         }
     }
 
@@ -220,6 +230,7 @@ impl ManualHarvest {
             Self::Stem => Some([block::stem_harvest::drops(state, rolls)?, None]),
             Self::SugarCane => Some([Some(block::sugar_cane_harvest::drop(state)?), None]),
             Self::Torch => Some([Some(block::torch_harvest::drop(state)?), None]),
+            Self::SmallFlower => Some([Some(block::small_flower_harvest::drop(state)?), None]),
         }
     }
 }
@@ -1017,6 +1028,7 @@ impl Region {
                         || block::standing_torch_uses_support(attachment, before, face)
                         || block::dry_standing_sign_uses_support(attachment, before, face)
                         || block::wool_carpet_uses_support(attachment, before, face)
+                        || block::vertical_bell_uses_support(attachment, before, face)
                         || block::simple_pressure_plate_uses_support(attachment, before, face)
                         || (block::inactive_switch_uses_face(attachment, face)
                             && block::known_full_attachment_face(before, face)))

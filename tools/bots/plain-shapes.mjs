@@ -19,6 +19,8 @@ const binary = process.env.MC_PLAIN_SHAPES_BINARY
   ? resolve(process.env.MC_PLAIN_SHAPES_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const torchHarvest = process.env.MC_PLAIN_TORCH_HARVEST === '1'
+const flowerHarvest = process.env.MC_PLAIN_FLOWER_HARVEST === '1'
+if (torchHarvest && flowerHarvest) throw new Error('select one harvest fixture at a time')
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -57,8 +59,9 @@ async function launch (label, experimental) {
   }))))
   if (experimental || torchHarvest) await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
     (experimental ? 'experimental-neighbor-connections = true\nexperimental-crop-soil = true\n' : '') +
-    (torchHarvest ? 'experimental-ground-items = true\n' : '') +
-    (torchHarvest && experimental ? 'experimental-torch-harvest = true\n' : ''))
+    (torchHarvest || flowerHarvest ? 'experimental-ground-items = true\n' : '') +
+    (torchHarvest && experimental ? 'experimental-torch-harvest = true\n' : '') +
+    (flowerHarvest && experimental ? 'experimental-small-flower-harvest = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -227,8 +230,10 @@ async function check (server, actor, viewer, enabled) {
       insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
     })
   }
-  if (torchHarvest) {
-    const fixtures = [
+  if (torchHarvest || flowerHarvest) {
+    const fixtures = flowerHarvest ? ['dandelion', 'poppy', 'red_tulip', 'wither_rose'].map((item, i) => ({
+      item, name: item, support: at(-3 + 2 * i, 3), face: 1, substrate: 'dirt'
+    })) : [
       { item: 'torch', name: 'torch', support: at(-3, 2), face: 1 },
       { item: 'soul_torch', name: 'soul_torch', support: at(-2, 2), face: 1 },
       { item: 'torch', name: 'wall_torch', support: at(2, 3), face: 2 },
@@ -236,7 +241,7 @@ async function check (server, actor, viewer, enabled) {
     ]
     for (const f of fixtures) {
       f.target = f.face === 1 ? f.support.offset(0, 1, 0) : f.support.offset(0, 0, -1)
-      await place('stone', 0, f.support)
+      await place(f.substrate ?? 'stone', 0, f.support)
       if (f.face === 1) await place(f.item, 3, f.target)
       else {
         ladder(f.support, f.face, f.item)
@@ -270,29 +275,29 @@ async function check (server, actor, viewer, enabled) {
     })
     actor.bot.chat('/gamemode survival')
     await wait(() => actor.bot.game.gameMode === 'survival', 'could not enter Survival for torch harvesting')
-    for (const { item, name, target, support } of fixtures) {
+    for (const { item, name, target, support, substrate = 'stone' } of fixtures) {
       positionPacket(actor, [target.x + 0.5, 4, target.z - 1.5], true)
       select(3)
       await sendFence()
       harvest(target)
       await sendFence()
-      assert.ok(states.every(client => block(client, target)?.name === name), 'held torch entered bare-hand path')
+      assert.ok(states.every(client => block(client, target)?.name === name), 'held item entered bare-hand harvest path')
       select(8)
       await sendFence()
       harvest(target)
       if (enabled) {
         await wait(() => states.every(state => block(state, target)?.name === 'air' &&
           dropsAt(state, target).length === 1 && dropsAt(state, target)[0]),
-        'bare-hand torch break did not remove the block and spawn exactly one drop')
+        'bare-hand harvest did not remove the block and spawn exactly one drop')
         for (const state of states) assert.deepEqual(dropsAt(state, target), [[item, 1]])
       } else {
         await sendFence()
         assert.ok(states.every(client => block(client, target)?.name === name &&
-          dropsAt(client, target).length === 0), 'bare-hand torch harvest enabled by default')
+          dropsAt(client, target).length === 0), 'bare-hand harvest enabled by default')
       }
-      assert.ok(states.every(client => block(client, support)?.name === 'stone'), 'torch harvest disturbed support')
+      assert.ok(states.every(client => block(client, support)?.name === substrate), 'harvest disturbed support')
     }
-    console.log(`PASS ${actor.version}: all four plain torch types, exact species/drop and intact supports (harvest flag ${enabled}).`)
+    console.log(`PASS ${actor.version}: four ${flowerHarvest ? 'small flower' : 'plain torch'} types, exact species/drop and intact supports (harvest flag ${enabled}).`)
     return
   }
   ladder(steps, 2)
@@ -661,6 +666,36 @@ async function check (server, actor, viewer, enabled) {
   assert.ok(states.every(client => block(client, uprightLantern)?.name === (enabled ? 'air' : 'white_carpet')),
     'wool carpet support opt-in/default mismatch')
   console.log(`PASS ${actor.version}: direct wool carpet support (neighbor flag ${enabled}).`)
+
+  if (!enabled) {
+    await dig(uprightLantern)
+    await dig(otherPlate)
+  }
+  await place('stone', 0, uprightChain)
+  await place('stone', 0, decoyWall)
+  await place('stone', 0, otherPlate)
+  const bellCeiling = otherPlate.offset(0, 1, 0)
+  await place('stone', 0, bellCeiling)
+  await dig(otherPlate)
+  ladder(uprightChain, 1, 'bell')
+  ladder(bellCeiling, 0, 'bell')
+  await checkProps(uprightLantern, { attachment: 'floor' }, 'floor bell fixture missing')
+  await checkProps(otherPlate, { attachment: 'ceiling' }, 'ceiling bell fixture missing')
+  await dig(decoyWall)
+  await sendFence()
+  await checkProps(otherPlate, { attachment: 'ceiling' }, 'irrelevant floor detached ceiling bell')
+  await dig(uprightChain)
+  await sendFence()
+  assert.ok(states.every(client =>
+    block(client, uprightLantern)?.name === (enabled ? 'air' : 'bell') &&
+    block(client, otherPlate)?.name === 'bell'),
+  'floor bell support opt-in/default mismatch or unrelated ceiling bell changed')
+  await dig(bellCeiling)
+  await sendFence()
+  assert.ok(states.every(client =>
+    block(client, otherPlate)?.name === (enabled ? 'air' : 'bell')),
+  'ceiling bell support opt-in/default mismatch')
+  console.log(`PASS ${actor.version}: direct stone support for floor and ceiling bells (neighbor flag ${enabled}).`)
 
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {
