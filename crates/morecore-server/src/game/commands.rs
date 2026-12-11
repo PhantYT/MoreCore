@@ -200,7 +200,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["time"],
         level: 2,
-        usage: "/time set <day|noon|night|midnight|ticks> | /time add <ticks> | /time query <day|daytime|gametime>",
+        usage: "/time set <day|noon|night|midnight|duration> | /time add <duration> | /time query <day|daytime|gametime>",
     },
     Command {
         names: &["kick"],
@@ -602,15 +602,7 @@ pub fn tree_for(level: u8) -> CommandTree {
                         t.literal(query, value, true);
                     }
                     let add = t.literal(n, "add", false);
-                    t.argument(
-                        add,
-                        "time",
-                        Parser::Integer {
-                            min: Some(0),
-                            max: None,
-                        },
-                        true,
-                    );
+                    t.argument(add, "time", word, true);
                 }
                 "kick" | "ban" => {
                     let n = t.literal(0, name, false);
@@ -731,6 +723,8 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "sugar_cane",
     "paper",
     "leather",
+    "iron_ingot",
+    "flint",
 ];
 const TEST_HOES: &[&str] = &[
     "wooden_hoe",
@@ -2768,6 +2762,48 @@ fn title_time(value: &str) -> Option<i32> {
     (0.0..=72_000.0).contains(&ticks).then_some(ticks as i32)
 }
 
+/// Parse command-clock durations with exact decimal half-up rounding.
+fn clock_time(raw: &str) -> Option<i64> {
+    match raw {
+        "day" => return Some(1000),
+        "noon" => return Some(6000),
+        "night" => return Some(13000),
+        "midnight" => return Some(18000),
+        _ => {}
+    }
+    // Preserve all previously accepted nonnegative integer ticks, including leading plus.
+    if let Ok(value) = raw.parse::<i64>() {
+        return (value >= 0).then_some(value);
+    }
+    let raw = raw.strip_prefix('+').unwrap_or(raw);
+    let (number, factor) = match raw.as_bytes().last() {
+        Some(b't') => (&raw[..raw.len() - 1], 1),
+        Some(b's') => (&raw[..raw.len() - 1], 20),
+        Some(b'd') => (&raw[..raw.len() - 1], 24_000),
+        _ => (raw, 1),
+    };
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+    // The fractional term stays in u128 (18 decimal places * at most 24,000).
+    if (whole.is_empty() && fraction.is_empty())
+        || fraction.len() > 18
+        || !whole.bytes().chain(fraction.bytes()).all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let whole = if whole.is_empty() {
+        0
+    } else {
+        whole.parse::<i64>().ok()?
+    };
+    let ticks = whole.checked_mul(factor)?;
+    if fraction.is_empty() {
+        return Some(ticks);
+    }
+    let denominator = 10u128.pow(fraction.len() as u32);
+    let numerator = fraction.parse::<u128>().ok()? * (factor as u128);
+    ticks.checked_add(((numerator + denominator / 2) / denominator) as i64)
+}
+
 const TIME_QUERIES: [&str; 3] = ["day", "daytime", "gametime"];
 
 fn query_time(kind: &str, day_time: i64, age: i64) -> Option<i64> {
@@ -3347,15 +3383,14 @@ pub(super) fn run_measured(
                     return;
                 }
             };
-            let value = match args[1] {
-                "day" => Some(1000),
-                "noon" => Some(6000),
-                "night" => Some(13000),
-                "midnight" => Some(18000),
-                n => n.parse::<i64>().ok().filter(|n| *n >= 0),
-            };
-            let Some(value) = value else {
-                error(g, src, Text::literal(cmd.usage));
+            let Some(value) = clock_time(args[1]) else {
+                error(
+                    g,
+                    src,
+                    Text::literal(
+                        "Expected day/noon/night/midnight or a nonnegative duration in ticks, t, s, or d.",
+                    ),
+                );
                 return;
             };
             let shown = g.set_time(dimension, is_add, value).rem_euclid(24000);
@@ -4067,6 +4102,43 @@ mod tests {
             assert_eq!(actual.iter().any(|name| name == "seed"), level >= 2);
             assert_eq!(actual.iter().any(|name| name == "op"), level >= 3);
             assert_eq!(actual.iter().any(|name| name == "stop"), level >= 4);
+        }
+    }
+
+    #[test]
+    fn clock_duration_exact_decimal_rounding_and_i64_bound() {
+        for (raw, ticks) in [
+            ("0", 0),
+            ("+12", 12),
+            ("noon", 6000),
+            ("20t", 20),
+            ("3s", 60),
+            (".25d", 6000),
+            ("0.125s", 3),
+            ("0.124999999999999999s", 2),
+            ("1.5", 2),
+            ("0.499t", 0),
+            ("9223372036854775807", i64::MAX),
+            ("9223372036854775807.49t", i64::MAX),
+        ] {
+            assert_eq!(clock_time(raw), Some(ticks), "{raw}");
+        }
+        for raw in [
+            "",
+            ".",
+            "s",
+            "-1",
+            "-0.1t",
+            "1.2.3s",
+            "1e2s",
+            "2S",
+            "9223372036854775807.5t",
+            "9223372036854775808",
+            "9223372036854775807d",
+            ".0000000000000000001s",
+            "1ms",
+        ] {
+            assert_eq!(clock_time(raw), None, "{raw}");
         }
     }
 

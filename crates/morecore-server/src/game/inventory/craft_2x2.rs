@@ -47,6 +47,13 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         {
             ("torch", 4)
         }
+        0b0110 | 0b1001 if materials.iter().flatten().all(|&item| item == "iron_ingot") => ("shears", 1),
+        m if m.count_ones() == 2
+            && materials.contains(&Some("iron_ingot"))
+            && materials.contains(&Some("flint")) =>
+        {
+            ("flint_and_steel", 1)
+        }
         0b1111 if planks => ("crafting_table", 1),
         0b1111 if materials == [Some("string"); 4] => ("white_wool", 1),
         0b1111 if materials == [Some("sand"); 4] => ("sandstone", 1),
@@ -218,6 +225,34 @@ mod tests {
             grid[position] = Some(item("rabbit_hide", 1));
             assert_eq!(plan(grid), None);
         }
+    }
+
+    #[test]
+    fn iron_tools_use_valid_patterns_and_craft_at_full_durability() {
+        for (a, b) in [(0, 3), (1, 2)] {
+            let mut grid = [None; 4];
+            grid[a] = Some(item("iron_ingot", 2));
+            grid[b] = Some(item("iron_ingot", 1));
+            let out = plan(grid).unwrap();
+            assert_eq!(out.output, item("shears", 1));
+            grid[a] = Some(item("iron_ingot", 1));
+            grid[b] = None;
+            assert_eq!(out.remaining, grid);
+        }
+        for a in 0..4 {
+            for b in (0..4).filter(|b| *b != a) {
+                let mut grid = [None; 4];
+                grid[a] = Some(item("iron_ingot", 1));
+                grid[b] = Some(item("flint", 1));
+                assert_eq!(
+                    plan(grid).map(|p| (p.output, p.remaining)),
+                    Some((item("flint_and_steel", 1), [None; 4]))
+                );
+            }
+        }
+        let iron = Some(item("iron_ingot", 1));
+        assert_eq!(plan([iron, iron, None, None]), None);
+        assert_eq!(plan([iron, None, None, Some(item("iron_nugget", 1))]), None);
     }
 
     #[test]

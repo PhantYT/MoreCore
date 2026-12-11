@@ -474,6 +474,20 @@ try {
     const age = await query('gametime')
     assert.ok(daylight >= 12000 && daylight < 13000, `wrong daylight clock: ${daylight}`)
     assert.ok(age > 0 && age < daylight, `wrong age clock: ${age}`)
+    await expectCommand(guest, '/time set 0.125s', /command.unknown.command/)
+    const setClock = async (command, ticks) => {
+      const result = await expectCommand(admin, command, /commands.time.set/)
+      const integer = result.replaceAll('\\', '').match(/"(-?\d+)"/)
+      assert.equal(Number(integer?.[1]), ticks, command + ': ' + result)
+    }
+    await setClock('/minecraft:time set 0.125s', 3)
+    await setClock('/time set .25d', 6000)
+    await setClock('/time set 18000t', 18000)
+    for (const bad of ['-2s', '1e2s', '2h', '9223372036854775807d']) {
+      await expectCommand(admin, '/time add ' + bad, /nonnegative duration/)
+    }
+    await setClock('/time set 60000', 12000)
+
     assert.equal(await query('day'), 2, 'Read-only time queries unexpectedly changed the day')
     const dayRule = version === '1.21.11' ? 'minecraft:advance_time' : 'doDaylightCycle'
     await expectCommand(guest, `/gamerule ${dayRule} false`, /command.unknown.command/)
@@ -533,6 +547,15 @@ try {
     console.log('PASS 1.16.5/1.21.4/1.21.11: live difficulty and late join agree.')
     await until(() => rejoined.every(c => c.times.some(t => t.daytime === 6000 && !t.ticking)),
       'Late joiners did not see frozen daytime')
+    const afterDuration = clients.map(c => c.times.length)
+    server.stdin.write('time add 3s\n')
+    await until(() => clients.every((c, i) => c.times.slice(afterDuration[i]).some(t => t.daytime === 6060 && !t.ticking)),
+      'Adding 3 seconds to paused time did not advance exactly 60 ticks')
+    const afterThird = clients.map(c => c.times.length)
+    server.stdin.write('time add 0.125s\n')
+    await until(() => clients.every((c, i) => c.times.slice(afterThird[i]).some(t => t.daytime === 6063 && !t.ticking)),
+      'Fractional day-time addition did not round half up')
+    console.log('PASS 1.16.5/1.21.4/1.21.11: clock command duration units, exact paused additions, and signed range validation.')
     server.stdin.write('gamerule doDaylightCycle true\n')
     await until(() => clients.every(c => c.times.some(t => t.ticking && t.daytime > 6000 && t.daytime < 6300)),
       'Daytime did not resume after changing the rule')

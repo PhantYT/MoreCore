@@ -213,6 +213,42 @@ async function check (server, actor, viewer, enabled) {
   await dig(back)
   await stairShape('straight', 'removing back stair did not restore straight shape')
 
+  const ladder = (support, direction) => {
+    const item = new Item(actor.bot.registry.itemsByName.ladder.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 39, item: Item.toNotch(item) })
+    actor.bot._client.write('held_item_slot', { slotId: 3 })
+    actor.bot._client.write('block_place', {
+      hand: 0, location: support, direction, cursorX: 0.5, cursorY: 0.5,
+      cursorZ: direction === 3 ? 1 : direction === 2 ? 0 : 0.5,
+      insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
+    })
+  }
+  ladder(steps, 2)
+  await sendFence()
+  assert.ok(states.every(client => block(client, back)?.name === 'air'), 'open stair face accepted ladder')
+  ladder(steps, 3)
+  await wait(() => states.every(client => block(client, front)?.name === 'ladder'), 'full stair face refused ladder')
+  await checkProps(front, { facing: 'south' }, 'ladder on straight stair has wrong facing')
+  const slab = at(3, 2)
+  const slabSide = slab.offset(1, 0, 0)
+  await place('oak_slab', 0, slab)
+  await checkProps(slab, { type: 'bottom' }, 'fixture bottom slab missing')
+  ladder(slab, 5)
+  await sendFence()
+  assert.ok(states.every(client => block(client, slabSide)?.name === 'air'), 'half slab side accepted ladder')
+  // Clicking the slab top with the same slab merges it into a double.
+  const secondSlab = new Item(actor.bot.registry.itemsByName.oak_slab.id, 1)
+  actor.bot._client.write('set_creative_slot', { slot: 36, item: Item.toNotch(secondSlab) })
+  actor.bot._client.write('held_item_slot', { slotId: 0 })
+  actor.bot._client.write('block_place', {
+    hand: 0, location: slab, direction: 1, cursorX: 0.5, cursorY: 0.5, cursorZ: 0.5,
+    insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
+  })
+  await checkProps(slab, { type: 'double' }, 'second slab did not merge')
+  ladder(slab, 5)
+  await wait(() => states.every(client => block(client, slabSide)?.name === 'ladder'), 'double slab side refused ladder')
+  console.log(`PASS ${actor.version}: ladder full stair and double-slab faces, denied partial faces.`)
+
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {
     east: arms, west: arms, north: 'none', south: 'none', up, waterlogged: false

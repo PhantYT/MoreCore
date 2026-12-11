@@ -381,7 +381,13 @@ fn block_state(
         } else {
             player.opposite()
         };
-        if !sturdy_at(world, target.relative(side.opposite())) {
+        let support = world.block(target.relative(side.opposite()));
+        let attached = if name == "ladder" {
+            ladder_support(support, side)
+        } else {
+            sturdy(support)
+        };
+        if !attached {
             return None;
         }
         s = set(s, "facing", side.name());
@@ -536,6 +542,33 @@ fn block_state(
         return None;
     }
     Some(s)
+}
+
+/// Ladder-specific FULL side faces of regular slabs and stairs. Other
+/// block families keep their existing support behavior.
+fn ladder_support(support: BlockState, side: Direction) -> bool {
+    if !support.is_valid() || !side.is_horizontal() {
+        return false;
+    }
+    if is_slab(support) {
+        return support.get("type") == Some("double");
+    }
+    if support.block().name.ends_with("_stairs") {
+        let facing = support.get("facing");
+        let Some(facing) = [North, South, East, West]
+            .into_iter()
+            .find(|d| Some(d.name()) == facing)
+        else {
+            return false;
+        };
+        return match support.get("shape") {
+            Some("straight") => side == facing,
+            Some("inner_left") => side == facing || side == facing.clockwise().opposite(),
+            Some("inner_right") => side == facing || side == facing.clockwise(),
+            _ => false,
+        };
+    }
+    sturdy(support)
 }
 
 /// Sugar cane may stack on itself; a base needs a dirt/sand substrate and
@@ -778,6 +811,46 @@ fn second_part(
 mod soil_tests {
     use super::*;
     use morecore_data::item_by_name;
+
+    #[test]
+    fn ladder_uses_full_slab_and_stair_side_faces_only() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        for face in [North, South, East, West] {
+            for slab in ["top", "bottom", "double"] {
+                let state = parse(&format!("oak_slab[type={slab}]"));
+                assert_eq!(ladder_support(state, face), slab == "double");
+            }
+            assert!(ladder_support(parse("stone"), face));
+            assert!(!ladder_support(BlockState::AIR, face));
+        }
+        for facing in [North, South, East, West] {
+            for half in ["top", "bottom"] {
+                for waterlogged in ["true", "false"] {
+                    for shape in [
+                        "straight",
+                        "inner_left",
+                        "inner_right",
+                        "outer_left",
+                        "outer_right",
+                    ] {
+                        let state = parse(&format!(
+                            "oak_stairs[facing={},half={half},shape={shape},waterlogged={waterlogged}]",
+                            facing.name()
+                        ));
+                        for side in [North, South, East, West] {
+                            let expected = match shape {
+                                "straight" => side == facing,
+                                "inner_left" => side == facing || side == facing.clockwise().opposite(),
+                                "inner_right" => side == facing || side == facing.clockwise(),
+                                _ => false,
+                            };
+                            assert_eq!(ladder_support(state, side), expected, "{state:?} {side:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn cactus_needs_known_clearance_and_sand_or_cactus() {
