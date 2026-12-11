@@ -303,3 +303,6 @@ fn sturdy(state: BlockState) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod observer_state;

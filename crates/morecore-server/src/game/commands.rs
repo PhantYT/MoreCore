@@ -366,6 +366,14 @@ pub fn tree_for(level: u8) -> CommandTree {
                     t.argument(dummy, "displayName", greedy, true);
                     let remove = t.literal(objectives, "remove", false);
                     t.argument(remove, "objective", word, true);
+                    let modify = t.literal(objectives, "modify", false);
+                    let objective = t.argument(modify, "objective", word, false);
+                    let display_name = t.literal(objective, "displayname", false);
+                    t.argument(display_name, "displayName", greedy, true);
+                    let render = t.literal(objective, "rendertype", false);
+                    for kind in ["integer", "hearts"] {
+                        t.literal(render, kind, true);
+                    }
                     t.literal(objectives, "list", true);
                     let set = t.literal(objectives, "setdisplay", false);
                     for slot in SCORE_SLOTS {
@@ -650,7 +658,9 @@ fn options<'a>(
         ("weather", []) => super::weather::NAMES,
         ("scoreboard", []) => &["objectives", "players"],
         ("scoreboard", ["players"]) => &["set", "get", "reset"],
-        ("scoreboard", ["objectives"]) => &["add", "remove", "list", "setdisplay"],
+        ("scoreboard", ["objectives"]) => &["add", "remove", "list", "modify", "setdisplay"],
+        ("scoreboard", ["objectives", "modify", _]) => &["displayname", "rendertype"],
+        ("scoreboard", ["objectives", "modify", _, "rendertype"]) => &["integer", "hearts"],
         ("scoreboard", ["objectives", "add", _]) => &["dummy"],
         ("scoreboard", ["objectives", "setdisplay"]) => SCORE_SLOTS,
         ("bossbar", []) => &["add", "remove", "list", "get", "set"],
@@ -897,7 +907,7 @@ const SCORE_SLOTS: &[&str] = &["list", "sidebar", "below_name", "belowName"];
 
 fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
     use super::scoreboard::{Error as ScoreError, Wire};
-    use morecore_protocol::packets::scoreboard::ScoreSlot;
+    use morecore_protocol::packets::scoreboard::{ScoreRender, ScoreSlot};
 
     let fail = |g: &mut Game, message: &'static str| error(g, src, Text::literal(message));
     let events = match args {
@@ -957,6 +967,27 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
                 Err(_) => unreachable!("creation does not look up scores"),
             }
             return;
+        }
+        ["objectives", "modify", name, "displayname", _, ..] => {
+            let tail = rest["objectives".len()..].trim_start();
+            let tail = tail["modify".len()..].trim_start();
+            let tail = tail[name.len()..].trim_start();
+            let Some(title) = parse_tellraw(tail["displayname".len()..].trim_start()) else {
+                fail(g, "Expected a supported JSON display name.");
+                return;
+            };
+            g.scoreboard.modify(name, Some(title), None)
+        }
+        ["objectives", "modify", name, "rendertype", raw] => {
+            let render = match *raw {
+                "integer" => ScoreRender::Integer,
+                "hearts" => ScoreRender::Hearts,
+                _ => {
+                    fail(g, "Expected scoreboard render type integer or hearts.");
+                    return;
+                }
+            };
+            g.scoreboard.modify(name, None, Some(render))
         }
         ["objectives", "remove", name] => g.scoreboard.remove(name),
         ["objectives", "setdisplay", slot, objective @ ..] if objective.len() <= 1 => {

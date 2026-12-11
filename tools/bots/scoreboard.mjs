@@ -152,6 +152,39 @@ try {
   await until(() => lines.some(line=>line.includes('Scoreboard holder capacity reached (64).')), 'scoreboard cap did not reject overflow')
   await expect(admin, '/scoreboard players get Zed other', 'Scoreboard score: 9')
   await expectCounts([[admin,11],[first,11],[scored,5]])
+  await expect(first, '/scoreboard objectives modify scores rendertype hearts', 'command.unknown.command')
+  await expect(admin, '/scoreboard objectives add styled dummy', 'not displayed')
+  await expect(admin, '/scoreboard objectives modify styled displayname {"text":"Hidden title"}', 'Scoreboard updated')
+  await expect(admin, '/scoreboard objectives modify styled rendertype hearts', 'Scoreboard updated')
+  await expectCounts([[admin,11],[first,11],[scored,5]])
+  await expect(admin, '/scoreboard objectives setdisplay list styled', 'Scoreboard updated')
+  await expectCounts([[admin,13],[first,13],[scored,7]])
+  for (const c of [admin,first,scored]) {
+    const p=c.scoreEvents.at(-2)
+    assert.deepEqual([p.kind,p.name,p.action,p.type],['scoreboard_objective','styled',0,1])
+    assert(JSON.stringify(p.displayText).includes('Hidden title'))
+  }
+  await expect(admin, '/scoreboard objectives modify styled displayname {"text":"Latest title"}', 'Scoreboard updated')
+  await expect(admin, '/scoreboard objectives modify styled rendertype integer', 'Scoreboard updated')
+  await expectCounts([[admin,15],[first,15],[scored,9]])
+  for (const c of [admin,first,scored]) {
+    for (const [j,render] of [[-2,1],[-1,0]]) {
+      const p=c.scoreEvents.at(j)
+      assert.deepEqual([p.kind,p.name,p.action,p.type],['scoreboard_objective','styled',2,render])
+      assert(JSON.stringify(p.displayText).includes('Latest title'))
+    }
+  }
+  await expect(admin, '/scoreboard objectives modify styled rendertype integer', 'Scoreboard updated')
+  await expect(admin, '/scoreboard objectives modify styled rendertype invalid', 'Expected scoreboard render type')
+  await expectCounts([[admin,15],[first,15],[scored,9]])
+  const styledJoin = open('ScoreStyled', versions[2])
+  await until(() => styledJoin.joined && styledJoin.chunks > 0, 'styled objective join did not complete')
+  await expectCounts([[admin,15],[first,15],[scored,9],[styledJoin,5]])
+  const latest = styledJoin.scoreEvents.find(p => p.kind === 'scoreboard_objective' && p.name === 'styled')
+  assert.equal(latest.action,0)
+  assert.equal(latest.type,0)
+  assert(JSON.stringify(latest.displayText).includes('Latest title'))
+  console.log('PASS 1.16.5/1.21.4/1.21.11: coherent native objective title/render, hidden update silence, dedup and current join state.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: signed scoreboard values, exact objective reset, sorted active rejoin, and hidden capacity guard.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: operator-only dummy objectives, no default or hidden traffic, active-only deduplicated join snapshot and ordered show/clear/remove.')
 } finally {

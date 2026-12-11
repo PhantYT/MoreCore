@@ -25,6 +25,10 @@ const worlds = {
   end: { id: 'minecraft:the_end', ground: 'end_stone', y: 64 }
 }
 const clients = new Set()
+const weatherCheck = process.env.MC_MULTIWORLD_WEATHER === '1'
+const clearSky = [['stop_raining', 0], ['rain_level_change', 0], ['thunder_level_change', 0]]
+const wetSky = thunder => [['start_raining', 0], ['rain_level_change', 1], ['thunder_level_change', thunder]]
+const weatherReasons = new Set([...clearSky, ...wetSky(1)].map(([reason]) => reason))
 
 function uuid (name) {
   const b = createHash('md5').update(`OfflinePlayer:${name}`).digest()
@@ -91,7 +95,7 @@ function problem (server, states = []) {
 
 function enter (server, profile) {
   const { name, version } = profile
-  const state = { name, version, respawns: [], dimensions: [], loads: 0, connections: 0 }
+  const state = { name, version, respawns: [], dimensions: [], loads: 0, connections: 0, weather: [], messages: [] }
   const bot = state.bot = mineflayer.createBot({
     host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
     logErrors: false, hideErrors: true
@@ -120,6 +124,13 @@ function enter (server, profile) {
       keep: p.copyMetadata
     })
   })
+  if (weatherCheck) {
+    bot.on('messagestr', text => state.messages.push(text))
+    bot._client.on('game_state_change', ({ reason, gameMode }) => {
+      if (weatherReasons.has(reason)) state.weather.push([reason, gameMode])
+    })
+    bot._client.on('respawn', () => state.weather.push(['respawn', state.respawns.at(-1)?.key]))
+  }
   bot._client.on('map_chunk', p => {
     if (p.x === 0 && p.z === 0) state.loads++
   })
@@ -158,11 +169,48 @@ async function inject (state, slot, name, count) {
   await state.bot.creative.setInventorySlot(slot, new Item(state.bot.registry.itemsByName[name].id, count))
 }
 
+async function checkWeather (server, states) {
+  let seq = 0
+  const transferTo = (state, dimension) => transfer(server, state, worlds[dimension], () =>
+    command(server, `morecore dimension ${dimension} ${state.name}`))
+  const phase = async (label, action, expected) => {
+    const offsets = states.map(s => s.weather.length)
+    await action()
+    const fence = `morecore_weather_fence_${++seq}`
+    command(server, 'say ' + fence)
+    await until(() => states.every(s => s.messages.some(text => text.includes(fence))),
+      `weather fence did not reach all clients: ${label}`, () => problem(server, states))
+    for (const [i, state] of states.entries()) {
+      assert.deepEqual(state.weather.slice(offsets[i]), expected(state), `${label}: ${state.version}`)
+    }
+  }
+  for (const mover of states) {
+    await phase('wet Overworld', () => command(server, 'weather rain 120'), () => wetSky(0))
+    await phase('leave wet Overworld', () => transferTo(mover, 'nether'), state =>
+      state === mover ? [['respawn', worlds.nether.id], ...clearSky] : [])
+    await phase('Nether operator cannot change climate', async () => {
+      const before = mover.messages.length
+      mover.bot.chat('/weather clear')
+      await until(() => mover.messages.slice(before).some(text => text.includes('only in the Overworld')),
+        'Nether /weather did not reply with denial', () => problem(server, states))
+    }, () => [])
+    await phase('wet update stays in Overworld', () => command(server, 'weather thunder 120'), state =>
+      state === mover ? [] : wetSky(1))
+    await phase('Nether to End', () => transferTo(mover, 'end'), state =>
+      state === mover ? [['respawn', worlds.end.id]] : [])
+    await phase('restore current Overworld weather', () => transferTo(mover, 'overworld'), state =>
+      state === mover ? [['respawn', worlds.overworld.id], ...wetSky(1)] : [])
+    await phase('reset all in Overworld', () => command(server, 'weather clear'), () => clearSky)
+    console.log(`PASS ${mover.version}: weather isolation for Nether and End; returns get current Overworld state.`)
+  }
+}
+
 let server
-try {
+async function run () {
   await writeFile(join(root, 'eula.txt'), 'eula=true\n')
   await writeFile(join(root, 'morecore.toml'),
-    '[threading]\ntick-threads = 2\n[world]\ndimension = "overworld"\nmultiworld = true\npersistent = false\n')
+    '[threading]\ntick-threads = 2\n[world]\ndimension = "overworld"\nmultiworld = true\npersistent = false\n' +
+    (weatherCheck ? 'experimental-weather = true\n' : ''))
   await writeFile(join(root, 'server.properties'), [
     'online-mode=false', 'server-ip=127.0.0.1', 'server-port=0', 'view-distance=2',
     'gamemode=creative', 'spawn-protection=0', ''
@@ -176,6 +224,11 @@ try {
   await until(() => states.every(s => s.login && s.loads && groundIs(s, worlds.overworld) &&
     states.every(o => o === s || visible(s, o))),
   'Three clients did not join the same Overworld region', () => problem(server, states))
+  if (weatherCheck) {
+    await checkWeather(server, states)
+    await stop(server, true)
+    return
+  }
   for (const state of states) {
     assert.deepEqual([...state.login.worldNames].sort(), Object.values(worlds).map(w => w.id).sort())
     await inject(state, 37, 'apple', 7)
@@ -225,6 +278,10 @@ try {
   assert.equal(c.respawns.length, 3)
   console.log('PASS cross-dimension /tp follows its target without moving the third player.')
   await stop(server, true)
+}
+
+try {
+  await run()
 } catch (error) {
   if (server) console.error(server.lines.slice(-18).join('\n'))
   throw error

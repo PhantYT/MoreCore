@@ -17,6 +17,7 @@ const SLOTS: [ScoreSlot; 3] = [ScoreSlot::List, ScoreSlot::Sidebar, ScoreSlot::B
 
 struct Objective {
     title: Text,
+    render: ScoreRender,
     scores: BTreeMap<String, i32>,
 }
 
@@ -42,6 +43,12 @@ pub(super) enum Event {
     Track {
         name: String,
         title: Box<Text>,
+        render: ScoreRender,
+    },
+    Update {
+        name: String,
+        title: Box<Text>,
+        render: ScoreRender,
     },
     Display {
         slot: ScoreSlot,
@@ -79,11 +86,18 @@ impl Clientbound for Wire<'_> {
             }
             .id(version),
             Event::Reset { objective, holder } => ResetScore { objective, holder }.id(version),
-            Event::Track { name, title } => ScoreObjective {
+            Event::Track { name, title, render } | Event::Update { name, title, render } => ScoreObjective {
                 name,
-                action: ObjectiveAction::Add {
-                    title,
-                    render: ScoreRender::Integer,
+                action: if matches!(self.0, Event::Track { .. }) {
+                    ObjectiveAction::Add {
+                        title,
+                        render: *render,
+                    }
+                } else {
+                    ObjectiveAction::Update {
+                        title,
+                        render: *render,
+                    }
                 },
             }
             .id(version),
@@ -113,11 +127,18 @@ impl Clientbound for Wire<'_> {
             }
             .encode_body(out, version),
             Event::Reset { objective, holder } => ResetScore { objective, holder }.encode_body(out, version),
-            Event::Track { name, title } => ScoreObjective {
+            Event::Track { name, title, render } | Event::Update { name, title, render } => ScoreObjective {
                 name,
-                action: ObjectiveAction::Add {
-                    title,
-                    render: ScoreRender::Integer,
+                action: if matches!(self.0, Event::Track { .. }) {
+                    ObjectiveAction::Add {
+                        title,
+                        render: *render,
+                    }
+                } else {
+                    ObjectiveAction::Update {
+                        title,
+                        render: *render,
+                    }
                 },
             }
             .encode_body(out, version),
@@ -153,10 +174,40 @@ impl Scoreboard {
             name.to_owned(),
             Objective {
                 title,
+                render: ScoreRender::Integer,
                 scores: BTreeMap::new(),
             },
         );
         Ok(())
+    }
+
+    pub(super) fn modify(
+        &mut self,
+        name: &str,
+        title: Option<Text>,
+        render: Option<ScoreRender>,
+    ) -> Result<Vec<Event>, Error> {
+        let visible = self.is_displayed(name);
+        let objective = self.objectives.get_mut(name).ok_or(Error::NotFound)?;
+        let changed = title.as_ref().is_some_and(|title| *title != objective.title)
+            || render.is_some_and(|render| render != objective.render);
+        if !changed {
+            return Ok(Vec::new());
+        }
+        if let Some(title) = title {
+            objective.title = title;
+        }
+        if let Some(render) = render {
+            objective.render = render;
+        }
+        Ok(visible
+            .then(|| Event::Update {
+                name: name.to_owned(),
+                title: Box::new(objective.title.clone()),
+                render: objective.render,
+            })
+            .into_iter()
+            .collect())
     }
 
     fn is_displayed(&self, name: &str) -> bool {
@@ -176,6 +227,7 @@ impl Scoreboard {
                 events.push(Event::Track {
                     name: name.to_owned(),
                     title: Box::new(title.title.clone()),
+                    render: title.render,
                 });
             }
         }
@@ -313,6 +365,7 @@ impl Scoreboard {
                 events.push(Event::Track {
                     name: name.clone(),
                     title: Box::new(title.title.clone()),
+                    render: title.render,
                 });
                 tracked.push(name);
             }
@@ -340,6 +393,7 @@ mod tests {
         Event::Track {
             name: name.to_owned(),
             title: Box::new(Text::literal(title)),
+            render: ScoreRender::Integer,
         }
     }
     fn display(slot: ScoreSlot, name: Option<&str>) -> Event {
@@ -466,5 +520,46 @@ mod tests {
         }
         assert_eq!(board.set_score("a", "overflow", 0), Err(Error::TooManyHolders));
         assert_eq!(board.set_score("a", "a", 9).unwrap().len(), 1);
+    }
+    #[test]
+    fn scoreboard_title_and_render_changes_are_silent_hidden_and_coherent_visible() {
+        let mut board = Scoreboard::default();
+        board.create("a", Text::literal("old")).unwrap();
+        assert!(
+            board
+                .modify("a", Some(Text::literal("new")), Some(ScoreRender::Hearts))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            board.display(ScoreSlot::Sidebar, Some("a")).unwrap()[0],
+            Event::Track {
+                name: "a".into(),
+                title: Box::new(Text::literal("new")),
+                render: ScoreRender::Hearts
+            }
+        );
+        assert_eq!(
+            board.modify("a", Some(Text::literal("again")), None).unwrap(),
+            [Event::Update {
+                name: "a".into(),
+                title: Box::new(Text::literal("again")),
+                render: ScoreRender::Hearts
+            }]
+        );
+        assert!(
+            board
+                .modify("a", Some(Text::literal("again")), Some(ScoreRender::Hearts))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            board.snapshot()[0],
+            Event::Track {
+                name: "a".into(),
+                title: Box::new(Text::literal("again")),
+                render: ScoreRender::Hearts
+            }
+        );
     }
 }
