@@ -1372,6 +1372,34 @@ impl Game {
         )
     }
 
+    /// Instantaneous queue occupancies, not rates. Read in the coordinator
+    /// without probing terrain; outbound counters can drain concurrently.
+    fn queue_summary(&self) -> String {
+        let mut pending = 0usize;
+        let mut unacked = 0u64;
+        let mut inbox = 0usize;
+        let mut outbound = 0usize;
+        let mut players = 0usize;
+        for player in self.players() {
+            let (chunks, acks) = player.view.queue_depth();
+            pending += chunks;
+            unacked += u64::from(acks);
+            inbox += player.inbox.len();
+            outbound = outbound.saturating_add(player.conn.queued());
+            players += 1;
+        }
+        let (mut light_queued, mut light_in_flight) = (0usize, 0usize);
+        for world in self.worlds.iter().flatten() {
+            let (queued, in_flight) = world.lighting.queue_depth();
+            light_queued += queued;
+            light_in_flight += in_flight;
+        }
+        let events = self.events.len();
+        format!(
+            "MoreCore queues: {players} players; chunk views pending: {pending}, batches awaiting acknowledgement: {unacked}; lighting queued: {light_queued}, in flight: {light_in_flight}; ingress events: {events}, player inbox packets: {inbox}; outbound bytes: {outbound}"
+        )
+    }
+
     /// Summary of resident dimensions; does not load or inspect individual chunks.
     fn region_summary(&self) -> impl Iterator<Item = (Dimension, usize, f64)> + '_ {
         self.worlds.iter().flatten().map(|world| {

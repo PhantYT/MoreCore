@@ -103,6 +103,26 @@ fn clear_mining_ray(
     false
 }
 
+#[cfg(test)]
+mod cocoa_harvest_tests {
+    use super::*;
+
+    #[test]
+    fn cocoa_manual_harvest_has_one_exact_stack_and_one_reserved_entity() {
+        let crop = ManualHarvest::Cocoa;
+        let bean = morecore_data::item_by_name("cocoa_beans").unwrap();
+        for (age, count) in [(0, 1), (1, 1), (2, 3)] {
+            let state = BlockState::parse(&format!("cocoa[age={age},facing=east]")).unwrap();
+            assert_eq!(crop.required_ground_ids(state), 1);
+            assert_eq!(
+                crop.drops(state, [6; 3], 0),
+                Some([Some(ItemStack::new(bean, count)), None])
+            );
+        }
+        assert_eq!(crop.drops(BlockState::AIR, [0; 3], 99), None);
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum ManualHarvest {
     Wheat,
@@ -110,6 +130,7 @@ pub(super) enum ManualHarvest {
     Beetroot,
     Potato,
     NetherWart,
+    Cocoa,
 }
 
 impl ManualHarvest {
@@ -119,6 +140,7 @@ impl ManualHarvest {
             || config.experimental_beetroot_harvest
             || config.experimental_potato_harvest
             || config.experimental_nether_wart_harvest
+            || config.experimental_cocoa_harvest
     }
 
     pub(super) fn enabled(config: &crate::config::ServerConfig, state: BlockState) -> Option<Self> {
@@ -132,6 +154,8 @@ impl ManualHarvest {
             Some(Self::Potato)
         } else if config.experimental_nether_wart_harvest && block::nether_wart_harvest::is_wart(state) {
             Some(Self::NetherWart)
+        } else if config.experimental_cocoa_harvest && is_cocoa(state) {
+            Some(Self::Cocoa)
         } else {
             None
         }
@@ -141,6 +165,7 @@ impl ManualHarvest {
         let age = match self {
             Self::Wheat | Self::Carrot | Self::Potato => "7",
             Self::Beetroot | Self::NetherWart => "3",
+            Self::Cocoa => "2",
         };
         state.get("age") == Some(age)
     }
@@ -149,7 +174,7 @@ impl ManualHarvest {
         match self {
             // Mature potatoes reserve the optional poison entity before the roll.
             Self::Wheat | Self::Beetroot | Self::Potato => 1 + usize::from(self.is_mature(state)),
-            Self::Carrot | Self::NetherWart => 1,
+            Self::Carrot | Self::NetherWart | Self::Cocoa => 1,
         }
     }
 
@@ -163,8 +188,26 @@ impl ManualHarvest {
             Self::Beetroot => block::beetroot_harvest::drops(state, rolls),
             Self::Potato => block::potato_harvest::drops(state, rolls, poison_roll),
             Self::NetherWart => Some([Some(block::nether_wart_harvest::drops(state, rolls[0])?), None]),
+            Self::Cocoa => Some([Some(cocoa_drops(state)?), None]),
         }
     }
+}
+
+fn is_cocoa(state: BlockState) -> bool {
+    state.is_valid() && state.block().name == "cocoa"
+}
+
+/// Vanilla Java manual cocoa harvest, excluding explosion decay.
+fn cocoa_drops(state: BlockState) -> Option<ItemStack> {
+    if !is_cocoa(state) {
+        return None;
+    }
+    let count = match state.get("age")? {
+        "0" | "1" => 1,
+        "2" => 3,
+        _ => return None,
+    };
+    Some(ItemStack::new(morecore_data::item_by_name("cocoa_beans")?, count))
 }
 
 fn is_bone_meal(stack: ItemStack) -> bool {
@@ -556,7 +599,7 @@ impl Region {
             return false;
         };
         use rand::Rng;
-        let (rolls, poison_roll) = if crop.is_mature(state) {
+        let (rolls, poison_roll) = if crop.is_mature(state) && !matches!(crop, ManualHarvest::Cocoa) {
             let mut rng = rand::thread_rng();
             let rolls = if matches!(crop, ManualHarvest::NetherWart) {
                 [rng.gen_range(0..3), 0, 0]

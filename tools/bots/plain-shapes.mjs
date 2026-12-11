@@ -313,6 +313,27 @@ async function check (server, actor, viewer, enabled) {
   console.log(`PASS ${actor.version}: standing torch centered support on slab/stair geometry.`)
 
 
+  const chainItem = actor.bot.registry.itemsByName.iron_chain ? 'iron_chain' : 'chain'
+  const uprightChain = at(2, 1)
+  await place(chainItem, 1, uprightChain)
+  await checkProps(uprightChain, { axis: 'y' }, 'vertical chain fixture')
+  ladder(uprightChain, 1, 'lantern')
+  await wait(() => states.every(client => block(client, uprightChain.offset(0, 1, 0))?.name === 'lantern'),
+    'standing lantern rejected vertical chain')
+  await checkProps(uprightChain.offset(0, 1, 0), { hanging: false }, 'vertical chain lantern orientation')
+  await dig(slabSide)
+  ladder(slab, 5, chainItem)
+  await checkProps(slabSide, { axis: 'x' }, 'horizontal chain fixture')
+  ladder(slabSide, 1, 'soul_lantern')
+  await sendFence()
+  assert.ok(states.every(client => block(client, slabSide.offset(0, 1, 0))?.name === 'air'),
+    'standing soul lantern accepted a horizontal chain')
+  await dig(slabTop)
+  ladder(slab, 1, 'soul_lantern')
+  await wait(() => states.every(client => block(client, slabTop)?.name === 'soul_lantern'),
+    'standing soul lantern rejected double slab')
+  console.log(`PASS ${actor.version}: lanterns distinguish vertical chain, horizontal chain and slab support.`)
+
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {
     east: arms, west: arms, north: 'none', south: 'none', up, waterlogged: false

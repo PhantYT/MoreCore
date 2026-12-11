@@ -103,6 +103,11 @@ impl ChunkView {
         !self.pending.is_empty()
     }
 
+    /// Outstanding chunk entries and sent batch acknowledgements, respectively.
+    pub(super) fn queue_depth(&self) -> (usize, u32) {
+        (self.pending.len(), self.unacked)
+    }
+
     /// Read-ahead in exactly the order chunks will be sent, without committing any to the client.
     pub(super) fn next_pending(&self, n: usize) -> impl Iterator<Item = ChunkPos> + '_ {
         self.pending.iter().rev().take(n).copied()
@@ -214,11 +219,15 @@ mod tests {
         assert!(v.sent.is_empty());
         assert!(v.has_pending());
         assert_eq!(v.unacked, 0);
+        let (initial, outstanding) = v.queue_depth();
+        assert_eq!(outstanding, 0);
         let batch = v.next_batch(|pos| pos == center);
         assert_eq!(batch, [center]);
+        assert_eq!(v.queue_depth(), (initial - 1, 1));
         assert_eq!(v.unacked, 1);
         assert_eq!(v.sent.len(), 1);
         v.batch_received(9.0);
+        assert_eq!(v.queue_depth(), (initial - 1, 0));
         assert!(!v.next_batch(|_| true).is_empty());
 
         let mut legacy = ChunkView::new(center, 3);

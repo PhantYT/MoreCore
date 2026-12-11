@@ -518,8 +518,9 @@ fn block_state(
             _ => ctx.pitch < 0.0,
         };
         s = set(s, "hanging", if hanging { "true" } else { "false" });
-        let support = target.relative(if hanging { Up } else { Down });
-        return sturdy_at(world, support).then_some(s);
+        let side = if hanging { Down } else { Up };
+        let support = world.block(target.relative(side.opposite()));
+        return lantern_support(support, side).then_some(s);
     }
     if is_multiface(s) {
         return multiface_state(world, s, ctx, target);
@@ -588,6 +589,22 @@ fn button_or_lever_support(support: BlockState, side: Direction) -> bool {
     }
     if support.block().name.ends_with("_stairs") {
         return support.get("half") == Some(half);
+    }
+    sturdy(support)
+}
+
+/// Center support for lanterns on known partial blocks. A vertical chain
+/// reaches both faces with its center; horizontal chains reach neither.
+fn lantern_support(support: BlockState, side: Direction) -> bool {
+    if !support.is_valid() {
+        return false;
+    }
+    let name = support.block().name;
+    if matches!(name, "chain" | "iron_chain") {
+        return support.get("axis") == Some("y");
+    }
+    if is_slab(support) || name.ends_with("_stairs") {
+        return button_or_lever_support(support, side);
     }
     sturdy(support)
 }
@@ -975,6 +992,45 @@ mod soil_tests {
                 assert_eq!(place(&mut world, item, &ctx).is_some(), accepted, "{base}");
             }
             ctx.face = East;
+        }
+    }
+
+    #[test]
+    fn lanterns_require_vertical_center_support_on_partial_blocks() {
+        let support = BlockPos::new(8, 4, 8);
+        let mut world = rustc_hash::FxHashMap::default();
+        for name in ["lantern", "soul_lantern"] {
+            let item = super::super::item_block(item_by_name(name).unwrap()).unwrap();
+            for (base, up, down) in [
+                ("oak_slab[type=top]", true, false),
+                ("oak_slab[type=bottom]", false, true),
+                ("oak_slab[type=double]", true, true),
+                ("oak_stairs[half=top,shape=inner_left]", true, false),
+                ("oak_stairs[half=bottom,shape=outer_right]", false, true),
+                ("iron_chain[axis=y]", true, true),
+                ("iron_chain[axis=x]", false, false),
+                ("iron_chain[axis=z]", false, false),
+            ] {
+                world.insert(support, BlockState::parse(base).unwrap());
+                for (face, accepted, hanging) in [(Up, up, "false"), (Down, down, "true")] {
+                    let ctx = PlaceContext {
+                        clicked: support,
+                        face,
+                        cursor: [0.5, 0.5, 0.5],
+                        yaw: 0.0,
+                        pitch: 0.0,
+                        sneaking: false,
+                        min_y: 0,
+                        max_y: 255,
+                    };
+                    let result = place(&mut world, item, &ctx);
+                    assert_eq!(result.is_some(), accepted, "{name} on {base} {face:?}");
+                    if let Some(result) = result {
+                        assert_eq!(result.parts[0].0, support.relative(face));
+                        assert_eq!(result.parts[0].1.get("hanging"), Some(hanging));
+                    }
+                }
+            }
         }
     }
 

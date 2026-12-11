@@ -62,6 +62,12 @@ impl LightEngine {
         self.pool.current_num_threads()
     }
 
+    /// Distinct queued chunk positions and submitted jobs awaiting adoption.
+    /// The same position can be present in both after a new invalidation.
+    pub(super) fn queue_depth(&self) -> (usize, usize) {
+        (self.queued.len(), self.in_flight.len())
+    }
+
     fn enqueue(&mut self, pos: ChunkPos) {
         if self.queued.insert(pos) {
             self.ready.push_back(pos);

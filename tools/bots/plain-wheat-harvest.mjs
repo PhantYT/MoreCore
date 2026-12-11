@@ -43,7 +43,7 @@ async function until (ready, message, fail = () => undefined, timeout = 15_000) 
   }
 }
 
-async function launch (label, wheatEnabled, carrotEnabled, carrotPlanting, beetEnabled, beetPlanting, potatoEnabled, potatoPlanting, wartEnabled, wartPlanting) {
+async function launch (label, wheatEnabled, carrotEnabled, carrotPlanting, beetEnabled, beetPlanting, potatoEnabled, potatoPlanting, wartEnabled, wartPlanting, cocoaEnabled) {
   const cwd = join(root, label)
   await mkdir(cwd)
   await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
@@ -64,7 +64,8 @@ async function launch (label, wheatEnabled, carrotEnabled, carrotPlanting, beetE
     (potatoEnabled ? 'experimental-potato-harvest = true\n' : '') +
     (potatoPlanting ? 'experimental-survival-potato-planting = true\n' : '') +
     (wartEnabled ? 'experimental-nether-wart-harvest = true\n' : '') +
-    (wartPlanting ? 'experimental-survival-nether-wart-planting = true\n' : ''))
+    (wartPlanting ? 'experimental-survival-nether-wart-planting = true\n' : '') +
+    (cocoaEnabled ? 'experimental-cocoa-harvest = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -141,7 +142,7 @@ function positionPacket (state, at, onGround) {
 
 const equal = (a, b) => a?.length === b.length && b.every((value, i) => value === a[i])
 
-async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrotPlanting, beetEnabled, beetPlanting, potatoEnabled, potatoPlanting, wartEnabled, wartPlanting) {
+async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrotPlanting, beetEnabled, beetPlanting, potatoEnabled, potatoPlanting, wartEnabled, wartPlanting, cocoaEnabled) {
   const x = 15.5 + Number(actor.name.at(-1)) * 160
   const anchor = [x, 6, 5.5]
   const wait = (ready, message, timeout) => until(ready, actor.version + ': ' + message,
@@ -261,6 +262,27 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
         'bone meal did not finish setup')
     }
     assert.ok(ageIs(plot.pos, maxAge), 'fixture crop never matured')
+  }
+  const cocoaPlots = []
+  if (cocoaEnabled !== undefined) {
+    for (const z of [5, 6]) {
+      const soilAt = new Vec3(Math.floor(x) - 2, 6, z)
+      const pos = soilAt.offset(1, 0, 0)
+      provision('jungle_log', 0)
+      use(soilAt.offset(0, -1, 0))
+      await wait(() => has(soilAt, 'jungle_log'), 'cocoa support did not replicate')
+      provision('cocoa_beans', 1)
+      use(soilAt, 0.5, 5)
+      await wait(() => has(pos, 'cocoa') && ageIs(pos, 0), 'fresh cocoa did not replicate')
+      cocoaPlots.push({ pos, soilAt, soil: 'jungle_log', age: 0 })
+    }
+    provision('bone_meal', 2)
+    for (const stage of [1, 2]) {
+      use(cocoaPlots[1].pos, 0.5, 5)
+      await wait(() => ageIs(cocoaPlots[1].pos, stage), 'mature cocoa fixture did not advance')
+    }
+    cocoaPlots[1].age = 2
+    provision('stick', 6)
   }
   for (const slot of [0, 1, 2]) provision(null, slot)
   select(7)
@@ -439,6 +461,30 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
     positionPacket(actor, anchor, true)
     await sendFence()
     return { sequence, count, poisoned: !!bonus }
+  }
+
+  if (cocoaEnabled !== undefined) {
+    for (const plot of cocoaPlots) {
+      positionPacket(actor, [plot.pos.x + 2.5, plot.pos.y, plot.pos.z + 0.5], true)
+      select(6)
+      await sendFence()
+      dig(plot.pos, 0, ++actor.sequence, 5)
+      await sendFence()
+      assert.ok(has(plot.pos, 'cocoa') && ageIs(plot.pos, plot.age), 'held item entered empty-hand harvest')
+      assert.ok(participants.every(state => at(state, plot.pos).length === 0))
+      if (cocoaEnabled) {
+        const exact = plot.age === 2 ? 3 : 1
+        await takeRootCrop(plot, 'cocoa_beans', exact, exact, 5)
+      } else {
+        selectEmpty()
+        dig(plot.pos, 0, ++actor.sequence, 5)
+        await sendFence()
+        assert.ok(has(plot.pos, 'cocoa') && ageIs(plot.pos, plot.age), 'cocoa harvest was not opt-in')
+        assert.ok(participants.every(state => at(state, plot.pos).length === 0))
+      }
+    }
+    console.log(`PASS ${actor.version}: cocoa harvest ${cocoaEnabled ? 'one immature / three mature beans in one stack, exact pickup and no replay' : 'disabled without terrain or drops'}.`)
+    return
   }
 
   positionPacket(actor, wartAnchor, true)
@@ -688,7 +734,7 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
 }
 
 try {
-  for (const [label, wheat, carrot, carrotPlanting, beet, beetPlanting, potato, potatoPlanting, wart, wartPlanting] of [
+  const vanillaCases = [
     ['default-off', false, false, false, false, false, false, false, false, false],
     ['wheat-only', true, false, false, false, false, false, false, false, false],
     ['carrot-harvest-only', false, true, false, false, false, false, false, false, false],
@@ -700,12 +746,17 @@ try {
     ['nether-wart-harvest-only', false, false, false, false, false, false, false, true, false],
     ['nether-wart-planting-only', false, false, false, false, false, false, false, false, true],
     ['all-enabled', true, true, true, true, true, true, true, true, true]
-  ]) {
+  ]
+  const cases = process.env.MC_PLAIN_COCOA_HARVEST === '1' ? [
+    ['cocoa-off', ...Array(9).fill(false), false],
+    ['cocoa-on', ...Array(9).fill(false), true]
+  ] : vanillaCases
+  for (const [label, wheat, carrot, carrotPlanting, beet, beetPlanting, potato, potatoPlanting, wart, wartPlanting, cocoa] of cases) {
     const server = await launch(label, wheat, carrot, carrotPlanting, beet, beetPlanting, potato, potatoPlanting, wart,
-      wartPlanting)
+      wartPlanting, cocoa)
     await Promise.all(versions.map((_, i) => check(server,
       enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), wheat, carrot, carrotPlanting, beet,
-      beetPlanting, potato, potatoPlanting, wart, wartPlanting)))
+      beetPlanting, potato, potatoPlanting, wart, wartPlanting, cocoa)))
     await stop(server, true)
   }
 } catch (error) {

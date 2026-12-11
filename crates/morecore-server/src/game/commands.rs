@@ -245,7 +245,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["morecore"],
         level: 3,
-        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version | /morecore regions | /morecore threads | /morecore stats",
+        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version | /morecore regions | /morecore threads | /morecore stats [queues]",
     },
     Command {
         names: &["op"],
@@ -655,7 +655,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                     t.literal(root, "version", true);
                     t.literal(root, "regions", true);
                     t.literal(root, "threads", true);
-                    t.literal(root, "stats", true);
+                    let stats = t.literal(root, "stats", true);
+                    t.literal(stats, "queues", true);
                     let vital = t.literal(root, "test-vitals", false);
                     for name in ["damage", "heal", "exhaust"] {
                         let action = t.literal(vital, name, false);
@@ -840,6 +841,7 @@ fn options<'a>(
             "test-pickaxe",
             "test-hoe",
         ],
+        ("morecore", ["stats"]) => &["queues"],
         ("morecore", ["test-pickaxe"]) => TEST_PICKAXES,
         ("morecore", ["test-hoe"]) => TEST_HOES,
         ("morecore", ["test-item"]) => TEST_ITEM_NAMES,
@@ -3862,6 +3864,7 @@ pub(super) fn run_measured(
             reply(g, src, Text::literal(answer));
         }
         "morecore" if args == ["threads"] => reply(g, src, Text::literal(g.thread_summary())),
+        "morecore" if args == ["stats", "queues"] => reply(g, src, Text::literal(g.queue_summary())),
         "morecore" if args == ["stats"] => {
             use morecore_types::ProtocolVersion;
             let (samples, over) = g.stats.window_budget();
@@ -4729,7 +4732,10 @@ mod tests {
                 );
                 assert!(literal(root, "storage").unwrap().1.executable);
                 assert!(literal(root, "threads").unwrap().1.executable);
-                assert!(literal(root, "stats").unwrap().1.executable);
+                let (stats, stats_node) = literal(root, "stats").unwrap();
+                assert!(stats_node.executable);
+                assert!(literal(stats, "queues").unwrap().1.executable);
+                assert_eq!(options_at(&["morecore", "stats"]), ["queues"]);
                 assert_eq!(options_at(&["morecore", "dimension"]), DIMENSION_NAMES);
                 let (dimension, dim_node) = literal(root, "dimension").unwrap();
                 assert!(!dim_node.executable);

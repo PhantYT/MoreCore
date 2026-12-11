@@ -133,6 +133,7 @@ try {
   for (const [i, version] of versions.entries()) {
     const admin = openClient(port, version, `Admin${i}`)
     const guest = openClient(port, version, `Guest${i}`)
+    if (version !== '1.16.5') guest.holdChunkAcks = true
     for (const c of [admin, guest]) {
       c.client.on('declare_commands', data => { c.tree = data })
       c.title = []
@@ -171,6 +172,15 @@ try {
   }
   await until(() => clients.every(c => c.tree && c.centerChunkReady && Number.isFinite(c.diameter)), 'Clients did not receive tree, border and spawn chunks')
   await until(() => clients.every(c => c.difficulty === difficulty), 'Clients did not receive configured difficulty')
+  const holding = clients.filter(c => c.holdChunkAcks)
+  await until(() => holding.every(c => c.heldChunkAcks === 1), 'Modern guests did not hold exactly one chunk batch')
+  const congested = await expectCommand(clients[0], '/morecore stats queues', /MoreCore queues/)
+  const depth = congested.match(/chunk views pending: (\d+), batches awaiting acknowledgement: (\d+)/)
+  assert.ok(depth && +depth[1] >= 2 && +depth[2] >= 2, congested)
+  for (const client of holding) {
+    client.holdChunkAcks = false
+    client.client.write('chunk_batch_received', { chunksPerTick: 8 })
+  }
   server.stdin.write('random value -37..-37\n')
   await until(() => logs.some(line => line.includes('Random value: -37')), 'Console did not receive random value')
   server.stdin.write('difficulty\n')
@@ -259,6 +269,12 @@ try {
     const expectedProtocols = versions.map((v, j) => `${v}=${j < i ? 3 : 2}`).join(', ')
     assert.ok(stats.includes('online by protocol: ' + expectedProtocols), stats)
     await expectCommand(guest, '/morecore stats', /command.unknown.command/)
+    await complete(admin, '/morecore stats q', 16, 1, ['queues'])
+    await complete(guest, '/morecore stats q', 16, 1, [])
+    const queues = await expectCommand(admin, '/morecore stats queues', /MoreCore queues/)
+    assert.match(queues, /MoreCore queues: [6-8] players; chunk views pending: [0-9]+, batches awaiting acknowledgement: [0-9]+; lighting queued: [0-9]+, in flight: [0-9]+; ingress events: [0-9]+, player inbox packets: [0-9]+; outbound bytes: [0-9]+/)
+    assert.ok(queues.includes(`MoreCore queues: ${6 + i} players;`), queues)
+    await expectCommand(guest, '/morecore stats queues', /command.unknown.command/)
     await complete(guest, '/list uu', 6, 2, ['uuids'])
     const guestUuid = op(guest.username).uuid
     const listReply = await expectCommand(guest, '/list', /commands.list.players/)

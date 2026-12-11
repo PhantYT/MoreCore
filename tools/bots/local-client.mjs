@@ -48,7 +48,10 @@ export function openClient (port, version, username, source = '127.0.0.1') {
     received.delete(chunk)
     if (chunk === centerKey()) state.centerChunkReady = false
   })
-  client.on('chunk_batch_finished', () => client.write('chunk_batch_received', { chunksPerTick: 8 }))
+  client.on('chunk_batch_finished', () => {
+    if (state.holdChunkAcks) state.heldChunkAcks = (state.heldChunkAcks ?? 0) + 1
+    else client.write('chunk_batch_received', { chunksPerTick: 8 })
+  })
   client.on('error', e => { state.error = e.message })
   client.on('kick_disconnect', p => { state.error = JSON.stringify(p.reason) })
   client.on('disconnect', p => { state.error = JSON.stringify(p.reason) })
