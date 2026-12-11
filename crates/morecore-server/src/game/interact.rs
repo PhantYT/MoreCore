@@ -955,7 +955,7 @@ impl Region {
         true
     }
 
-    /// One-hop detachment of dry lanterns and standing torches on known support breaks in Creative.
+    /// One-hop detachment of dry lanterns and ordinary torches on known support breaks in Creative.
     fn append_creative_light_removals(
         &self,
         ctx: &Shared<'_>,
@@ -992,6 +992,31 @@ impl Region {
                     {
                         changes.push((pos, BlockState::AIR));
                     }
+                }
+            }
+            for face in [
+                Direction::North,
+                Direction::South,
+                Direction::East,
+                Direction::West,
+            ] {
+                if !block::wall_torch_support_face(before, face) {
+                    continue;
+                }
+                let [dx, _, dz] = face.normal();
+                let (Some(x), Some(z)) = (support.x.checked_add(dx), support.z.checked_add(dz)) else {
+                    continue;
+                };
+                let pos = BlockPos::new(x, support.y, z);
+                if self.may_use(pos.chunk())
+                    && self
+                        .chunks
+                        .loaded_terrain_block(pos)
+                        .is_some_and(|torch| block::wall_torch_uses_face(torch, face))
+                    && !changes.iter().any(|&(changed, _)| changed == pos)
+                    && self.may_build_at(ctx, player, pos)
+                {
+                    changes.push((pos, BlockState::AIR));
                 }
             }
         }

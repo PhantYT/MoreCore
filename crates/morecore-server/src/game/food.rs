@@ -39,12 +39,14 @@ pub(super) fn food(stack: ItemStack) -> Option<Food> {
         "cookie" => (2, 0.4),
         "melon_slice" => (2, 1.2),
         "mushroom_stew" if item.max_stack == 1 => (6, 7.200_000_3),
+        "rabbit_stew" if item.max_stack == 1 => (10, 12.0),
+        "golden_carrot" => (6, 14.400_001),
         _ => return None,
     };
     Some(Food {
         nutrition,
         saturation,
-        remainder: if item.name == "mushroom_stew" {
+        remainder: if matches!(item.name, "mushroom_stew" | "rabbit_stew") {
             Some(ItemStack::new(item_by_name("bowl")?, 1))
         } else {
             None
@@ -154,6 +156,7 @@ mod tests {
             ("cooked_salmon", 6, 9.6),
             ("cookie", 2, 0.4),
             ("melon_slice", 2, 1.2),
+            ("golden_carrot", 6, 14.400_001),
         ] {
             assert_eq!(
                 food(stack(name, 64)),
@@ -183,30 +186,49 @@ mod tests {
     }
 
     #[test]
-    fn mushroom_stew_finishes_once_with_a_bowl_in_the_same_hotbar_slot() {
-        let stew = stack("mushroom_stew", 1);
+    fn both_stews_finish_once_with_a_bowl_in_the_same_hotbar_slot() {
         let bowl = stack("bowl", 1);
-        assert_eq!(
-            food(stew),
-            Some(Food {
-                nutrition: 6,
-                saturation: 7.200_000_3,
-                remainder: Some(bowl),
-            })
-        );
-        assert_eq!(food(stack("mushroom_stew", 2)), None);
+        for (name, nutrition, saturation) in [("mushroom_stew", 6, 7.200_000_3), ("rabbit_stew", 10, 12.0)] {
+            let stew = stack(name, 1);
+            assert_eq!(
+                food(stew),
+                Some(Food {
+                    nutrition,
+                    saturation,
+                    remainder: Some(bowl),
+                })
+            );
+            assert_eq!(food(stack(name, 2)), None);
+            let mut inventory = Inventory::default();
+            assert_eq!(inventory.insert_plain(stew), None);
+            let token = inventory.plan_plain_drop(false).unwrap();
+            let mut eat = EatState::default();
+            assert!(eat.start(token, 100));
+            assert_eq!(eat.observe(Some(token), 131), None);
+            let (ready, food) = eat.observe(Some(token), 132).unwrap();
+            assert!(inventory.commit_plain_consumption(ready, food.remainder));
+            assert_eq!(inventory.main_hand(), Some(bowl));
+            assert_eq!(inventory.plan_plain_drop(false).unwrap().stack(), bowl);
+            assert!(!inventory.commit_plain_consumption(ready, food.remainder));
+            assert_eq!(eat.observe(Some(token), 133), None);
+        }
+    }
+
+    #[test]
+    fn golden_carrot_consumes_one_without_granting_a_remainder() {
         let mut inventory = Inventory::default();
-        assert_eq!(inventory.insert_plain(stew), None);
+        assert_eq!(inventory.insert_plain(stack("golden_carrot", 2)), None);
         let token = inventory.plan_plain_drop(false).unwrap();
         let mut eat = EatState::default();
-        assert!(eat.start(token, 100));
-        assert_eq!(eat.observe(Some(token), 131), None);
-        let (ready, food) = eat.observe(Some(token), 132).unwrap();
+        assert!(eat.start(token, 80));
+        let (ready, food) = eat.observe(Some(token), 112).unwrap();
+        assert_eq!(
+            (food.nutrition, food.saturation, food.remainder),
+            (6, 14.400_001, None)
+        );
         assert!(inventory.commit_plain_consumption(ready, food.remainder));
-        assert_eq!(inventory.main_hand(), Some(bowl));
-        assert_eq!(inventory.plan_plain_drop(false).unwrap().stack(), bowl);
+        assert_eq!(inventory.main_hand(), Some(stack("golden_carrot", 1)));
         assert!(!inventory.commit_plain_consumption(ready, food.remainder));
-        assert_eq!(eat.observe(Some(token), 133), None);
     }
 
     #[test]

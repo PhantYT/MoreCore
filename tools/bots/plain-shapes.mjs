@@ -434,6 +434,24 @@ async function check (server, actor, viewer, enabled) {
     'stone torch opt-in/default mismatch')
   console.log(`PASS ${actor.version}: direct standing torch support breaks (neighbor flag ${enabled}).`)
 
+  const wallLight = uprightChain.offset(1, 0, 0)
+  const decoyWall = wallLight.offset(0, 0, -1)
+  await place('stone', 0, uprightChain)
+  await place('stone', 0, decoyWall)
+  ladder(uprightChain, 5, 'soul_torch')
+  await wait(() => states.every(client => block(client, wallLight)?.name === 'soul_wall_torch'),
+    'wall soul torch fixture missing on stone')
+  await checkProps(wallLight, { facing: 'east' }, 'wall torch fixture points away from wrong backing')
+  await dig(decoyWall)
+  await sendFence()
+  assert.ok(states.every(client => block(client, wallLight)?.name === 'soul_wall_torch'),
+    'unrelated side break detached wall torch')
+  await dig(uprightChain)
+  await sendFence()
+  assert.ok(states.every(client => block(client, wallLight)?.name === (enabled ? 'air' : 'soul_wall_torch')),
+    'wall torch backing support opt-in/default mismatch')
+  console.log(`PASS ${actor.version}: direct wall torch backing support (neighbor flag ${enabled}).`)
+
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {
     east: arms, west: arms, north: 'none', south: 'none', up, waterlogged: false

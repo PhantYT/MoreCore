@@ -647,6 +647,24 @@ pub(in crate::game) fn standing_torch_uses_support(
         && button_or_lever_support(support, face)
 }
 
+/// A plain wall torch faces away from the face that holds it. Limit this
+/// update subset to known geometry, leaving redstone devices unaffected.
+pub(in crate::game) fn wall_torch_support_face(support: BlockState, face: Direction) -> bool {
+    if !face.is_horizontal() || !support.is_valid() {
+        return false;
+    }
+    let base = support.block().name;
+    (base == "stone" || is_slab(support) || base.ends_with("_stairs"))
+        && full_horizontal_support(support, face)
+}
+
+pub(in crate::game) fn wall_torch_uses_face(torch: BlockState, face: Direction) -> bool {
+    torch.is_valid()
+        && face.is_horizontal()
+        && matches!(torch.block().name, "wall_torch" | "soul_wall_torch")
+        && torch.get("facing") == Some(face.name())
+}
+
 /// Sugar cane may stack on itself; a base needs a dirt/sand substrate and
 /// a wet horizontal neighbor at the substrate's height, not at cane height.
 fn sugar_cane_supported(world: &impl BlockGetter, target: BlockPos) -> bool {
@@ -1253,6 +1271,27 @@ mod soil_tests {
         for unrelated in ["wall_torch", "redstone_torch", "lantern"] {
             assert!(!standing_torch_uses_support(block(unrelated), block("stone"), Up));
         }
+    }
+
+    #[test]
+    fn wall_torch_uses_full_face_and_only_backing_direction() {
+        let block = |name| BlockState::parse(name).unwrap();
+        for name in ["wall_torch", "soul_wall_torch"] {
+            let torch = block(name).with("facing", "east").unwrap();
+            assert!(wall_torch_uses_face(torch, East));
+            for face in [North, South, West, Up, Down] {
+                assert!(!wall_torch_uses_face(torch, face));
+            }
+        }
+        let redstone = block("redstone_wall_torch").with("facing", "east").unwrap();
+        assert!(!wall_torch_uses_face(redstone, East));
+        assert!(wall_torch_support_face(block("stone"), East));
+        assert!(wall_torch_support_face(block("oak_slab[type=double]"), East));
+        assert!(!wall_torch_support_face(block("oak_slab[type=top]"), East));
+        assert!(!wall_torch_support_face(block("stone"), Up));
+        let stairs = block("oak_stairs[facing=east,shape=straight]");
+        assert!(wall_torch_support_face(stairs, East));
+        assert!(!wall_torch_support_face(stairs, West));
     }
 
     #[test]

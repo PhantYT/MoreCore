@@ -115,7 +115,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["execute"],
         level: 2,
-        usage: "/execute <if|unless> <block x y z id|biome x y z id|dimension id|loaded x y z|entity player|score holder objective ...>",
+        usage: "/execute <if|unless> <block x y z id|blocks x1 y1 z1 x2 y2 z2 x y z all|masked|biome x y z id|dimension id|loaded x y z|entity player|score holder objective ...>",
     },
     Command {
         names: &["weather"],
@@ -371,6 +371,12 @@ pub fn tree_for(level: u8) -> CommandTree {
                         let block = t.literal(branch, "block", false);
                         let pos = t.argument(block, "pos", Parser::BlockPos, false);
                         t.server_argument(pos, "id", Parser::ResourceLocation, true);
+                        let blocks = t.literal(branch, "blocks", false);
+                        let low = t.argument(blocks, "start", Parser::BlockPos, false);
+                        let high = t.argument(low, "end", Parser::BlockPos, false);
+                        let dest = t.argument(high, "destination", Parser::BlockPos, false);
+                        t.literal(dest, "all", true);
+                        t.literal(dest, "masked", true);
                         let biome = t.literal(branch, "biome", false);
                         let pos = t.argument(biome, "pos", Parser::BlockPos, false);
                         t.server_argument(pos, "id", Parser::ResourceLocation, true);
@@ -790,6 +796,8 @@ pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &[
     "cookie",
     "melon_slice",
     "mushroom_stew",
+    "rabbit_stew",
+    "golden_carrot",
 ];
 pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite", "diorite", "andesite"];
 pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
@@ -924,7 +932,15 @@ fn options<'a>(
         ("gamerule", []) => DAY_RULES,
         ("gamerule", [name]) if DAY_RULES.contains(name) => &["false", "true"],
         ("execute", []) => &["if", "unless"],
-        ("execute", ["if" | "unless"]) => &["biome", "block", "dimension", "entity", "loaded", "score"],
+        ("execute", ["if" | "unless"]) => &[
+            "biome",
+            "block",
+            "blocks",
+            "dimension",
+            "entity",
+            "loaded",
+            "score",
+        ],
         ("execute", ["if" | "unless", "score", _, _]) => &["<", "<=", "=", ">", ">=", "matches"],
         ("execute", ["if" | "unless", "entity"]) => {
             return player_names()
@@ -934,6 +950,7 @@ fn options<'a>(
                 .collect();
         }
         ("execute", ["if" | "unless", "block", _, _, _]) => SAFE_COMMAND_BLOCKS,
+        ("execute", ["if" | "unless", "blocks", _, _, _, _, _, _, _, _, _]) => &["all", "masked"],
         ("execute", ["if" | "unless", "biome", _, _, _]) => &morecore_data::BIOMES,
         ("execute", ["if" | "unless", "dimension"]) => {
             return Dimension::ALL
@@ -2828,6 +2845,114 @@ fn execute_block(g: &mut Game, src: Source, args: &[&str]) {
     }
 }
 
+const BLOCK_TEST_UNAVAILABLE: &str = "Volume test requires loaded terrain within the build height.";
+const BLOCK_TEST_NON_PLAIN: &str = "Volume test encountered a block outside the supported plain palette.";
+
+fn volume_match_count(
+    pairs: &[(BlockPos, BlockPos)],
+    masked: bool,
+    block: impl Fn(BlockPos) -> Option<morecore_data::BlockState>,
+) -> Result<Option<usize>, &'static str> {
+    let mut matched = true;
+    let mut count = 0;
+    for &(source, destination) in pairs {
+        // Check both volumes for availability, even in masked cells or after a mismatch.
+        let a = block(source).ok_or(BLOCK_TEST_UNAVAILABLE)?;
+        let b = block(destination).ok_or(BLOCK_TEST_UNAVAILABLE)?;
+        if !a.is_valid() || !b.is_valid() {
+            return Err(BLOCK_TEST_NON_PLAIN);
+        }
+        if masked && a.is_air() {
+            continue;
+        }
+        // Block entity data isn't compared. Exclude all but the audited plain palette rather
+        // than reporting a false match for, e.g., two chests with different contents.
+        if plain_command_block(a.block().name) != Some(a) || plain_command_block(b.block().name) != Some(b) {
+            return Err(BLOCK_TEST_NON_PLAIN);
+        }
+        matched &= a == b;
+        count += 1;
+    }
+    Ok(matched.then_some(count))
+}
+
+fn execute_blocks(g: &mut Game, src: Source, args: &[&str]) {
+    use super::regions::SectionPos;
+    let [
+        condition @ ("if" | "unless"),
+        "blocks",
+        ax,
+        ay,
+        az,
+        bx,
+        by,
+        bz,
+        dx,
+        dy,
+        dz,
+        mode @ ("all" | "masked"),
+    ] = *args
+    else {
+        error(
+            g,
+            src,
+            Text::literal("Expected if/unless blocks <start> <end> <destination> <all|masked>."),
+        );
+        return;
+    };
+    let (dimension, origin) = command_source_position(g, src);
+    let pos = |xyz| command_block_position(xyz, origin);
+    let (Some(a), Some(b), Some(d)) = (pos([ax, ay, az]), pos([bx, by, bz]), pos([dx, dy, dz])) else {
+        error(g, src, Text::literal("Invalid volume test coordinates."));
+        return;
+    };
+    let Some(cells) = fill_positions(a, b) else {
+        error(g, src, Text::literal("Volume test is limited to 64 cells."));
+        return;
+    };
+    let low = cells[0]; // Same minimum corner for either source argument order.
+    let pairs = cells
+        .into_iter()
+        .map(|from| {
+            let at = |v, min, origin| i32::try_from(i64::from(v) - i64::from(min) + i64::from(origin)).ok();
+            let to = BlockPos::new(
+                at(from.x, low.x, d.x)?,
+                at(from.y, low.y, d.y)?,
+                at(from.z, low.z, d.z)?,
+            );
+            (command_block_in_border(from) && command_block_in_border(to)).then_some((from, to))
+        })
+        .collect::<Option<Vec<_>>>();
+    let Some(pairs) = pairs else {
+        error(g, src, Text::literal("Volume test is outside the world border."));
+        return;
+    };
+    let result = volume_match_count(&pairs, mode == "masked", |pos| {
+        let world = g.worlds[dimension as usize].as_ref()?;
+        if !(world.info.min_y()..=world.info.max_y()).contains(&pos.y) {
+            return None;
+        }
+        let owner = world.regions.owner_of(SectionPos::of(pos.chunk()))?;
+        world.regions.get(owner)?.chunks.loaded_terrain_block(pos)
+    });
+    let count_text = |n: usize| vec![Text::literal(n.to_string())];
+    match (result, condition) {
+        (Ok(Some(n)), "if") => reply(
+            g,
+            src,
+            tr("commands.execute.conditional.pass_count", count_text(n)),
+        ),
+        (Ok(Some(n)), _) => error(
+            g,
+            src,
+            tr("commands.execute.conditional.fail_count", count_text(n)),
+        ),
+        (Ok(None), "if") => error(g, src, tr("commands.execute.conditional.fail", Vec::new())),
+        (Ok(None), _) => reply(g, src, tr("commands.execute.conditional.pass", Vec::new())),
+        (Err(reason), _) => error(g, src, Text::literal(reason)),
+    }
+}
+
 fn clone_positions(
     low: BlockPos,
     high: BlockPos,
@@ -3846,6 +3971,7 @@ pub(super) fn run_measured(
         "clone" => clone_command(g, src, &args),
         "execute" => match args.get(1).copied() {
             Some("biome") => execute_biome(g, src, &args),
+            Some("blocks") => execute_blocks(g, src, &args),
             Some("dimension") => execute_dimension(g, src, &args),
             Some("entity") => execute_online_player(g, src, &args),
             Some("loaded") => execute_loaded(g, src, &args),
@@ -4656,6 +4782,41 @@ mod tests {
         ] {
             assert_eq!(dimension_condition_id(args), None);
         }
+    }
+
+    #[test]
+    fn bounded_volume_test_counts_only_selected_cells_and_refuses_missing_data() {
+        use morecore_data::BlockState;
+        let pos = |x| BlockPos::new(x, 100, 0);
+        let pairs = [(pos(0), pos(4)), (pos(1), pos(5))];
+        let stone = BlockState::default_of("stone").unwrap();
+        let granite = BlockState::default_of("granite").unwrap();
+        let chest = BlockState::default_of("chest").unwrap();
+        let read = |p: BlockPos| match p.x {
+            0 | 4 => Some(stone),
+            1 => Some(BlockState::AIR),
+            5 => Some(granite),
+            _ => None,
+        };
+        assert_eq!(volume_match_count(&pairs, false, read), Ok(None));
+        assert_eq!(volume_match_count(&pairs, true, read), Ok(Some(1)));
+        assert_eq!(
+            volume_match_count(&pairs, true, |p| if p.x == 5 { None } else { read(p) }),
+            Err(BLOCK_TEST_UNAVAILABLE)
+        );
+        assert_eq!(
+            volume_match_count(&pairs, false, |p| if p.x == 0 { Some(chest) } else { read(p) }),
+            Err(BLOCK_TEST_NON_PLAIN)
+        );
+        assert_eq!(
+            volume_match_count(&pairs, false, |p| if p.x == 5 {
+                Some(BlockState::AIR)
+            } else {
+                read(p)
+            }),
+            Ok(Some(2))
+        );
+        assert_eq!(volume_match_count(&[(pos(0), pos(0))], false, read), Ok(Some(1)));
     }
 
     #[test]
