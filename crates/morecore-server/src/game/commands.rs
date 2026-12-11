@@ -78,6 +78,11 @@ const COMMANDS: &[Command] = &[
         usage: "/gamemode <mode> [player]",
     },
     Command {
+        names: &["defaultgamemode"],
+        level: 2,
+        usage: "/defaultgamemode <survival|creative|adventure|spectator>",
+    },
+    Command {
         names: &["tp", "teleport"],
         level: 2,
         usage: "/tp <x> <y> <z> | /tp <player> [target]",
@@ -602,6 +607,12 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let target = t.server_argument(n, "targets", word, false);
                     t.argument(target, "message", greedy, true);
                 }
+                "defaultgamemode" => {
+                    let root = t.literal(0, name, false);
+                    for mode in ["survival", "creative", "adventure", "spectator"] {
+                        t.literal(root, mode, true);
+                    }
+                }
                 "gamemode" => {
                     let n = t.literal(0, name, false);
                     for mode in ["survival", "creative", "adventure", "spectator"] {
@@ -844,7 +855,7 @@ fn options<'a>(
                 .map(str::to_owned)
                 .collect();
         }
-        ("gamemode", []) => &["survival", "creative", "adventure", "spectator"],
+        ("gamemode" | "defaultgamemode", []) => &["survival", "creative", "adventure", "spectator"],
         ("list", []) => &["uuids"],
         ("worldborder", []) => &["get", "warning"],
         ("worldborder", ["warning"]) => &["distance", "time"],
@@ -3727,6 +3738,30 @@ pub(super) fn run_measured(
             .color(NamedColor::Gray)
             .italic(true);
             reply(g, src, outgoing);
+        }
+        "defaultgamemode" => {
+            let [raw @ ("survival" | "creative" | "adventure" | "spectator")] = args.as_slice() else {
+                error(g, src, Text::literal(cmd.usage));
+                return;
+            };
+            if g.config.persistent_world || g.config.pregen_only || g.config.hardcore {
+                error(
+                    g,
+                    src,
+                    Text::literal("Changing default game mode requires a volatile non-hardcore world."),
+                );
+                return;
+            }
+            let mode = GameMode::from_name(raw).expect("known game mode literal");
+            g.join_game_mode = mode;
+            reply(
+                g,
+                src,
+                tr(
+                    "commands.defaultgamemode.success",
+                    vec![tr(&format!("gameMode.{}", mode.name()), Vec::new())],
+                ),
+            );
         }
         "gamemode" if !args.is_empty() => {
             let Some(mode) = GameMode::from_name(args[0]) else {

@@ -108,6 +108,20 @@ mod cocoa_harvest_tests {
     use super::*;
 
     #[test]
+    fn cocoa_uses_the_specific_facing_side_as_its_support() {
+        for side in Direction::ALL.into_iter().filter(|d| d.is_horizontal()) {
+            let state = BlockState::parse(&format!("cocoa[age=2,facing={}]", side.name())).unwrap();
+            for support_side in Direction::ALL {
+                assert_eq!(
+                    cocoa_attached_to(state, support_side),
+                    support_side == side.opposite()
+                );
+                assert!(!cocoa_attached_to(BlockState::AIR, support_side));
+            }
+        }
+    }
+
+    #[test]
     fn cocoa_manual_harvest_has_one_exact_stack_and_one_reserved_entity() {
         let crop = ManualHarvest::Cocoa;
         let bean = morecore_data::item_by_name("cocoa_beans").unwrap();
@@ -195,6 +209,12 @@ impl ManualHarvest {
 
 fn is_cocoa(state: BlockState) -> bool {
     state.is_valid() && state.block().name == "cocoa"
+}
+
+fn cocoa_attached_to(state: BlockState, side_of_support: Direction) -> bool {
+    side_of_support.is_horizontal()
+        && is_cocoa(state)
+        && state.get("facing") == Some(side_of_support.opposite().name())
 }
 
 /// Vanilla Java manual cocoa harvest, excluding explosion decay.
@@ -955,6 +975,29 @@ impl Region {
                         && self.may_build_at(ctx, player, above)
                     {
                         changes.push((above, BlockState::AIR));
+                    }
+                }
+            }
+            let jungle_support = |state: BlockState| {
+                state.is_valid() && morecore_data::block_has_tag(state.block_id(), "jungle_logs")
+            };
+            if jungle_support(before) && !jungle_support(after) {
+                for side in Direction::ALL.into_iter().filter(|d| d.is_horizontal()) {
+                    let [dx, _, dz] = side.normal();
+                    let (Some(x), Some(z)) = (support.x.checked_add(dx), support.z.checked_add(dz)) else {
+                        continue;
+                    };
+                    let pos = BlockPos::new(x, support.y, z);
+                    if !self.may_use(pos.chunk()) || !(min_y..=max_y).contains(&pos.y) {
+                        continue;
+                    }
+                    if let Some(plant) = self.chunks.loaded_terrain_block(pos) {
+                        if cocoa_attached_to(plant, side)
+                            && !changes.iter().any(|&(changed, _)| changed == pos)
+                            && self.may_build_at(ctx, player, pos)
+                        {
+                            changes.push((pos, block::remains_of(plant)));
+                        }
                     }
                 }
             }

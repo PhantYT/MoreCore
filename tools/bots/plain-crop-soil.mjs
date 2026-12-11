@@ -169,12 +169,12 @@ async function check (server, actor, viewer, enabled) {
   ]
   const Item = prismarineItem(actor.bot.registry)
   const has = (pos, name) => [actor, viewer].every(state => state.bot.blockAt(pos)?.name === name)
-  const place = (itemName, slot, support) => {
+  const place = (itemName, slot, support, direction = 1) => {
     const item = new Item(actor.bot.registry.itemsByName[itemName].id, 1)
     actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
     actor.bot._client.write('held_item_slot', { slotId: slot })
     actor.bot._client.write('block_place', {
-      hand: 0, location: support, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+      hand: 0, location: support, direction, cursorX: direction === 5 ? 1 : 0.5, cursorY: direction === 1 ? 1 : 0.5, cursorZ: 0.5,
       insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
     })
   }
@@ -182,6 +182,33 @@ async function check (server, actor, viewer, enabled) {
   async function prepareSoil (pos, name) {
     place(name, 0, pos.offset(0, -1, 0))
     await wait(() => has(pos, name), 'soil placement did not replicate: ' + name)
+  }
+
+  if (!cactus && !cane) {
+    // At x=15/16 this also exercises a loaded chunk seam.
+    const backing = corner.offset(0, 0, -4)
+    const pod = backing.offset(1, 0, 0)
+    const unrelated = pod.offset(0, 0, 1)
+    await prepareSoil(backing, 'jungle_log')
+    await prepareSoil(unrelated, 'jungle_log')
+    place('cocoa_beans', 1, backing, 5)
+    await wait(() => has(pod, 'cocoa'), 'facing cocoa did not replicate')
+    assert.ok([actor, viewer].every(state => state.bot.blockAt(pod)?.getProperties()?.facing === 'west'))
+    const breakSupport = async location => {
+      actor.bot._client.write('block_dig', { status: 0, location, face: 1, sequence: ++actor.sequence })
+      await wait(() => has(location, 'air'), 'cocoa support did not break')
+    }
+    await breakSupport(unrelated)
+    await sendFence()
+    assert.ok(has(pod, 'cocoa'), 'unrelated log detached the cocoa')
+    await breakSupport(backing)
+    if (enabled) {
+      await wait(() => has(pod, 'air'), 'cocoa remained after backing log was removed')
+    } else {
+      await sendFence()
+      assert.ok(has(pod, 'cocoa'), 'disabled soil rule detached cocoa')
+    }
+    console.log(`PASS ${actor.version}: cocoa depends on its facing log across a loaded seam (soil flag ${enabled}).`)
   }
 
   if (cactus) {

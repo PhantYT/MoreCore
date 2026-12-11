@@ -798,6 +798,8 @@ pub struct Game {
     /// Session-only warning values; geometry is fixed by the shared packet default.
     overworld_border: morecore_protocol::packets::play::InitializeWorldBorder,
     difficulty: u8,
+    /// Initial mode of future sessions, settable only when no world is saved.
+    join_game_mode: morecore_types::GameMode,
     advance_day_time: bool,
 }
 
@@ -866,6 +868,7 @@ impl Game {
         Ok(Self {
             encoder: crate::net::play_encoder(&config),
             difficulty: config.difficulty,
+            join_game_mode: config.game_mode,
             advance_day_time: true,
             config,
             net,
@@ -2467,7 +2470,7 @@ impl Game {
             address: req.address,
             info: req.info,
             brand: req.brand,
-            game_mode: self.config.game_mode,
+            game_mode: self.join_game_mode,
             op_level,
             pos,
             yaw: 0.0,

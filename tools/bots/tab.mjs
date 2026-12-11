@@ -639,6 +639,34 @@ try {
     await until(() => logs.some(line => line.includes(`${sessionName} left the game`)), 'Original tag session still online')
     await enterTagSession()
     await expectCommand(admin, `/tag ${sessionName} list`, /No tags/)
+    await complete(admin, '/defaultgamemode ', 17, 0, ['adventure', 'creative', 'spectator', 'survival'])
+    await complete(guest, '/defaultgamemode ', 17, 0, [])
+    await expectCommand(guest, '/defaultgamemode adventure', /command.unknown.command/)
+    await expectCommand(admin, '/defaultgamemode 2', /\/defaultgamemode/)
+    if (!volatile) {
+      await expectCommand(admin, '/defaultgamemode adventure', /requires a volatile non-hardcore world/)
+    } else {
+      const modeEvents = []
+      const track = packet => { if (packet.reason === 'change_game_mode') modeEvents.push(packet.gameMode) }
+      guest.client.on('game_state_change', track)
+      const modeAtNextJoin = async (label, expected) => {
+        const session = openClient(port, version, `Mode${label}${i}`)
+        reconnectClients.push(session)
+        const [packet] = await once(session.client, 'login', { signal: AbortSignal.timeout(6000) })
+        assert.equal(version === '1.16.5' ? packet.gameMode : packet.worldState.gamemode,
+          version === '1.16.5' ? { adventure: 2, survival: 0 }[expected] : expected)
+        await until(() => session.centerChunkReady, 'Default gamemode fixture had no spawn chunk')
+        session.client.end('default gamemode fixture')
+        await until(() => logs.some(line => line.includes(`${session.username} left the game`)),
+          'Default gamemode fixture client is still online')
+      }
+      await expectCommand(admin, '/minecraft:defaultgamemode adventure', /commands.defaultgamemode.success/)
+      await modeAtNextJoin('New', 'adventure')
+      await expectCommand(admin, '/defaultgamemode survival', /commands.defaultgamemode.success/)
+      await modeAtNextJoin('Reset', 'survival')
+      guest.client.off('game_state_change', track)
+      assert.deepEqual(modeEvents, [], 'Default changes must not change existing players')
+    }
     server.stdin.write(`deop ${admin.username}\n`)
     await until(() => !/"(whitelist|ban|banlist|pardon|pardon-ip)"/.test(JSON.stringify(admin.tree)), 'Removed operator still sees ACL commands')
     await complete(admin, '/pardon D', 8, 1, [])

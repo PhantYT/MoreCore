@@ -85,6 +85,9 @@ pub fn is_supported_pickaxe_target(state: BlockState) -> bool {
                 | "polished_andesite"
                 | "polished_granite"
                 | "polished_diorite"
+                | "cracked_stone_bricks"
+                | "mossy_stone_bricks"
+                | "chiseled_stone_bricks"
         )
         && block_has_tag(state.block_id(), "mineable/pickaxe")
 }
@@ -136,6 +139,9 @@ mod tests {
                 "polished_andesite",
                 "polished_granite",
                 "polished_diorite",
+                "cracked_stone_bricks",
+                "mossy_stone_bricks",
+                "chiseled_stone_bricks",
             ] {
                 assert_eq!(
                     pickaxe_break_ticks(rock(ordinary), tool),
