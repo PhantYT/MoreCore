@@ -2,7 +2,7 @@ package morecore.bridgefixture;
 
 /** Owned fixture for the isolated native probe, never used by the game server. */
 public final class FixedJniCallback {
-    private static int phase;
+    private static volatile int phase;
 
     private FixedJniCallback() {}
 

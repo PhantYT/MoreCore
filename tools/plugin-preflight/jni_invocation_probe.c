@@ -3,12 +3,15 @@
 #include <inttypes.h>
 #include <jni.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef jint (JNICALL *create_vm)(JavaVM **, void **, void *);
 typedef jint (JNICALL *list_vms)(JavaVM **, jsize, jsize *);
 
 #ifdef MC_JNI_CALLBACK_FIXTURE
+#include <pthread.h>
+
 #include "fixed_jni_fixture_bytes.h"
 
 /* The fixture is single-threaded and may bind only this fixed callback. */
@@ -112,7 +115,72 @@ cleanup:
     return ok;
 }
 
-static int fixed_callback(JNIEnv *env) {
+typedef struct {
+    JavaVM *vm;
+    jclass global_fixture;
+    jmethodID advance;
+    int passed;
+} thread_fixture;
+
+static void *run_attached_fixture(void *input) {
+    thread_fixture *fixture = input;
+    JavaVM *vm = fixture->vm;
+    void *unattached = NULL;
+    if ((*vm)->GetEnv(vm, &unattached, JNI_VERSION_24) != JNI_EDETACHED) {
+        return NULL;
+    }
+    void *raw = NULL;
+    if ((*vm)->AttachCurrentThread(vm, &raw, NULL) != JNI_OK) {
+        return NULL;
+    }
+    JNIEnv *env = raw;
+    void *current = NULL;
+    int passed = env != NULL &&
+        (*vm)->GetEnv(vm, &current, JNI_VERSION_24) == JNI_OK && current == raw;
+    if (passed) {
+        jvalue args[] = {{.i = 8}, {.i = 13}};
+        jint result = (*env)->CallStaticIntMethodA(env, fixture->global_fixture, fixture->advance, args);
+        passed = result == 13 && !(*env)->ExceptionCheck(env);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+        }
+    }
+    if ((*vm)->DetachCurrentThread(vm) != JNI_OK) {
+        return NULL;
+    }
+    current = NULL;
+    fixture->passed = passed && (*vm)->GetEnv(vm, &current, JNI_VERSION_24) == JNI_EDETACHED;
+    return NULL;
+}
+
+static int fixed_thread(JavaVM *vm, JNIEnv *env, jclass fixture, jmethodID advance) {
+    jclass shared = (*env)->NewGlobalRef(env, fixture);
+    if (shared == NULL) {
+        return 0;
+    }
+    thread_fixture data = {.vm = vm, .global_fixture = shared, .advance = advance, .passed = 0};
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, run_attached_fixture, &data) != 0) {
+        (*env)->DeleteGlobalRef(env, shared);
+        return 0;
+    }
+    // A created joinable thread must join here. If the OS cannot join it,
+    // the isolated probe cannot safely return while it holds this stack state.
+    if (pthread_join(thread, NULL) != 0) {
+        fputs("Could not join the owned JNI fixture thread.\n", stderr);
+        _Exit(1);
+    }
+    (*env)->DeleteGlobalRef(env, shared);
+    if (!data.passed) {
+        return 0;
+    }
+    // The main thread sees the worker's published Java phase after it has detached.
+    jvalue args[] = {{.i = 13}, {.i = 21}};
+    jint result = (*env)->CallStaticIntMethodA(env, fixture, advance, args);
+    return result == 21 && !(*env)->ExceptionCheck(env);
+}
+
+static int fixed_callback(JavaVM *vm, JNIEnv *env) {
     /* Exactly the repository-owned fixture compiled by the runner; no runtime classpath. */
     jclass fixture = (*env)->DefineClass(env, "morecore/bridgefixture/FixedJniCallback",
                                         NULL, owned_fixture, (jsize)sizeof owned_fixture);
@@ -147,12 +215,13 @@ static int fixed_callback(JNIEnv *env) {
         return 0;
     }
     jint finished = (*env)->CallStaticIntMethod(env, fixture, advance, (jint)3, (jint)8);
-    int ok = !(*env)->ExceptionCheck(env) && finished == 8 && fixed_upcall(env, fixture);
+    int ok = !(*env)->ExceptionCheck(env) && finished == 8 && fixed_upcall(env, fixture) && fixed_thread(vm, env, fixture, advance);
     (*env)->DeleteLocalRef(env, fixture);
     return ok;
 }
 #else
-static int fixed_callback(JNIEnv *env) {
+static int fixed_callback(JavaVM *vm, JNIEnv *env) {
+    (void)vm;
     (void)env;
     return 0;
 }
@@ -213,7 +282,7 @@ int main(int argc, char **argv) {
     jsize live = -1;
     seen = NULL;
     int live_ok = list(&seen, 1, &live) == JNI_OK && live == 1 && seen == vm;
-    int callback_ok = !callback || (env != NULL && fixed_callback(env));
+    int callback_ok = !callback || (env != NULL && fixed_callback(vm, env));
     if (env != NULL && (*env)->ExceptionCheck(env)) {
         (*env)->ExceptionClear(env);
         callback_ok = 0;
@@ -239,6 +308,7 @@ int main(int argc, char **argv) {
     if (callback) {
         puts("JNI fixture: phase 0 -> 3 -> 8; invalid transition exception caught and cleared");
         puts("JNI owned upcall: 0,75,86,0; 4 calls; unregistered");
+        puts("JNI worker attachment: detached -> attached -> detached; phase 8 -> 13 -> 21");
     }
     return 0;
 }

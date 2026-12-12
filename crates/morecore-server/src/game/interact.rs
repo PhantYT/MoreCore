@@ -7422,7 +7422,7 @@ impl Region {
         }
         if creative && ctx.config.experimental_campfire_hay_signal {
             let (at, state) = placement.parts[0];
-            if block::campfire_signal::is_dry_campfire(state)
+            if matches!(state.block().name, "campfire" | "soul_campfire")
                 && self.may_use(at.chunk())
                 && let Some(signaled) = block::campfire_signal::update(
                     state,

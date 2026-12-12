@@ -58,7 +58,8 @@ const snowyGroundFixture = process.env.MC_PLAIN_SNOWY_GROUND === '1'
 const pathCoverFixture = process.env.MC_PLAIN_DIRT_PATH_COVER === '1'
 const farmlandCoverFixture = process.env.MC_PLAIN_FARMLAND_STONE_COVER === '1'
 const campfireHayFixture = process.env.MC_PLAIN_CAMPFIRE_HAY_SIGNAL === '1'
-const campfireWetFixture = process.env.MC_PLAIN_WET_CAMPFIRE_PLACEMENT === '1'
+const wetCampfireHayFixture = process.env.MC_PLAIN_WET_CAMPFIRE_HAY_SIGNAL === '1'
+const campfireWetFixture = wetCampfireHayFixture || process.env.MC_PLAIN_WET_CAMPFIRE_PLACEMENT === '1'
 const campfireFlowing = process.env.MC_PLAIN_CAMPFIRE_FLOWING === '1'
 const ironDoorPowerFixture = process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
 const woodenDoorPowerFixture = process.env.MC_PLAIN_WOOD_DOOR_POWER === '1'
@@ -183,8 +184,8 @@ async function launch (label, experimental) {
       (ironDoorPowerFixture && experimental ? 'experimental-direct-iron-doors = true\n' : '') +
       (woodenDoorPowerFixture && experimental ? 'experimental-direct-wooden-doors = true\n' : '') +
       (campfireWetFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${campfireFlowing ? 3 : 0}]"\n` : '') +
-      (campfireWetFixture && experimental ? 'experimental-wet-campfire-placement = true\n' : '') +
-      (campfireHayFixture && experimental ? 'experimental-campfire-hay-signal = true\n' : '') +
+      ((campfireWetFixture && experimental) || wetCampfireHayFixture ? 'experimental-wet-campfire-placement = true\n' : '') +
+      ((campfireHayFixture || wetCampfireHayFixture) && experimental ? 'experimental-campfire-hay-signal = true\n' : '') +
       (pathCoverFixture && experimental ? 'experimental-dirt-path-cover = true\n' : '') +
       (farmlandCoverFixture ? 'experimental-farmland-tilling = true\n' : '') +
       (farmlandCoverFixture && experimental ? 'experimental-farmland-stone-cover = true\n' : '') +
@@ -1262,6 +1263,43 @@ async function check (server, actor, viewer, enabled) {
     actor.bot._client.write('look', { yaw: 90, pitch: 0, ...ground })
     for (const pos of [ordinary, soul]) {
       assert.ok(have(pos, 'water') && prop(pos, 'level', campfireFlowing ? 3 : 0))
+    }
+    if (wetCampfireHayFixture) {
+      const each = (name, pos, signal) => have(pos, name) && prop(pos, 'signal_fire', signal) &&
+        prop(pos, 'facing', 'west') && prop(pos, 'waterlogged', true) && prop(pos, 'lit', false)
+      const breakBlock = async pos => {
+        select(4)
+        actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+        await wait(() => have(pos, 'air'), 'could not directly break support for fixture')
+      }
+      const ordinaryBase = ordinary.offset(0, -1, 0)
+      const soulBase = soul.offset(0, -1, 0)
+      const side = ordinary.offset(1, 0, 0)
+      await place('hay_block', 0, dry.offset(0, -1, 0))
+      await place('campfire', 1, dry)
+      await wait(() => prop(dry, 'signal_fire', enabled) && prop(dry, 'lit', true) &&
+        prop(dry, 'waterlogged', false), 'dry hay control did not match signal flag')
+      await place('campfire', 2, ordinary)
+      assert.ok(each('campfire', ordinary, false), 'ordinary campfire did not start wet and unlit')
+      await place('hay_block', 0, side)
+      await sendFence()
+      assert.ok(each('campfire', ordinary, false), 'side hay altered waterlogged campfire signal')
+      await breakBlock(ordinaryBase)
+      await place('hay_block', 0, ordinaryBase)
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: direct hay placed under an actual wet unlit campfire; dry hay control matched flag.`)
+      await wait(() => each('campfire', ordinary, enabled), 'hay gain did not update only signal on wet ordinary campfire')
+      await breakBlock(ordinaryBase)
+      await wait(() => each('campfire', ordinary, false), 'hay loss did not clear only signal on wet ordinary campfire')
+      await breakBlock(soulBase)
+      await place('hay_block', 0, soulBase)
+      await place('soul_campfire', 3, soul)
+      await wait(() => each('soul_campfire', soul, enabled), 'placement over hay did not set signal on wet soul campfire')
+      await breakBlock(soulBase)
+      await wait(() => each('soul_campfire', soul, false), 'hay loss did not clear only signal on wet soul campfire')
+      assert.ok(have(side, 'hay_block') && prop(dry, 'signal_fire', enabled), 'independent hay signal altered')
+      console.log(`PASS ${actor.version}: existing/placed wet campfires preserve their water, flame and facing as direct hay updates signal (flag ${enabled}).`)
+      return
     }
     await place('stone', 0, dry.offset(0, -1, 0))
     await place('campfire', 1, dry)

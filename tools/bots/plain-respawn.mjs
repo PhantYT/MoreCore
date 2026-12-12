@@ -21,6 +21,7 @@ const commandKill = process.env.MC_PLAIN_RESPAWN_KILL === '1'
 const testDeathWorkbench = process.env.MC_PLAIN_RESPAWN_WORKBENCH === '1'
 const commandWeather = process.env.MC_PLAIN_RESPAWN_WEATHER === '1'
 const commandSpawn = process.env.MC_PLAIN_RESPAWN_SPAWN === '1'
+const testObstructedSpawn = process.env.MC_PLAIN_RESPAWN_OBSTRUCTED_SPAWN === '1'
 const commandPersonal = process.env.MC_PLAIN_RESPAWN_PERSONAL === '1'
 const commandImplicitSpawn = process.env.MC_PLAIN_RESPAWN_IMPLICIT_SPAWN === '1'
 const wet = (thunder) => [['start_raining', 0], ['rain_level_change', 1], ['thunder_level_change', thunder]]
@@ -438,6 +439,29 @@ async function checkWorldSpawn (server) {
   }
   await consoleReply('setworldspawn ' + selected.join(' '), 'World spawn unchanged')
   assert.ok(states.every(s => s.spawnPoints.length === 2), 'Unchanged spawn was resent')
+  if (testObstructedSpawn) {
+    const [x, y, z] = selected
+    await consoleReply(`setblock ${x} ${y + 1} ${z} stone`, 'commands.setblock.success')
+    await consoleReply(`setblock ${x - 1} ${y} ${z} stone`, 'commands.setblock.success')
+    await wait(() => states.every(s =>
+      s.bot.blockAt(new Vec3(x, y + 1, z))?.name === 'stone' &&
+      s.bot.blockAt(new Vec3(x - 1, y, z))?.name === 'stone' &&
+      s.bot.blockAt(new Vec3(x + 1, y - 1, z))?.name === 'grass_block'),
+    'configured spawn and first neighbor were not genuinely obstructed')
+    for (const state of states) state.bot.chat('/morecore test-vitals damage 20')
+    await wait(() => states.every(s => s.deaths.length === 1), 'Could not start obstructed-spawn death')
+    for (const state of states) state.bot._client.write('client_command', { actionId: 'perform_respawn' })
+    const positions = states.map(s => s.positions)
+    await wait(() => states.every((s, i) => s.respawns.length === 1 && s.positions > positions[i] && s.health.at(-1)?.[0] === 20),
+      'No living respawn received')
+    for (const state of states) {
+      assert.deepEqual(state.position, [x + 1.5, y, z + 0.5],
+        state.version + ': respawn ignored the first proven safe adjacent feet position')
+      assert.deepEqual(state.spawnPoints.at(-1), selected, 'fallback unexpectedly changed configured spawn')
+    }
+    console.log('PASS 1.16.5/1.21.4/1.21.11: obstructed world spawn uses first known clear adjacent landing without moving public spawn.')
+    return
+  }
   const centered = [selected[0] + 0.5, selected[1], selected[2] + 0.5]
   const late = profiles.map(profile => enter(server, { ...profile, name: `SpawnProbe${profile.index}` }))
   await wait(() => late.every(s => s.spawnPoints.length && same(s.position, centered)), 'New joins missed the selected spawn')
@@ -488,7 +512,7 @@ async function checkWorldSpawn (server) {
 }
 
 try {
-  if (commandSpawn || commandPersonal || commandImplicitSpawn) {
+  if (commandSpawn || commandPersonal || commandImplicitSpawn || testObstructedSpawn) {
     const server = await launch('setworldspawn', true)
     await checkWorldSpawn(server)
     await stop(server, true)

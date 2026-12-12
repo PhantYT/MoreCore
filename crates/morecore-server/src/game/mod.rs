@@ -55,6 +55,7 @@ mod portal_exit;
 mod pregen;
 mod region;
 mod regions;
+mod respawn;
 mod scoreboard;
 mod stand_fixture;
 pub mod storage_io;
@@ -613,6 +614,24 @@ impl WorldRuntime {
                 (dx != 0 || dz != 0).then_some(ChunkPos::new(center.x + dx, center.z + dz))
             })
         }))
+    }
+
+    /// Look for a known obstruction only. Missing terrain does not justify
+    /// generation, movement of the configured spawn, or an inferred collision.
+    fn known_obstructed_spawn(&self, pos: BlockPos) -> bool {
+        let Some(region) = self
+            .regions
+            .owner_of(SectionPos::of(pos.chunk()))
+            .and_then(|owner| self.regions.get(owner))
+        else {
+            return false;
+        };
+        let [Some(feet), Some(head)] =
+            [pos, pos.offset(0, 1, 0)].map(|cell| region.chunks.loaded_terrain_block(cell))
+        else {
+            return false;
+        };
+        !feet.is_air() || !head.is_air()
     }
 
     fn validate_spawn_landing(&self, pos: BlockPos) -> Result<(), &'static str> {
@@ -3261,7 +3280,15 @@ impl Game {
             self.player(id)
                 .personal_spawn
                 .filter(|&pos| world.validate_spawn_landing(pos).is_ok())
-                .unwrap_or(world.info.spawn)
+                .unwrap_or_else(|| {
+                    let configured = world.info.spawn;
+                    if world.known_obstructed_spawn(configured) {
+                        respawn::adjacent_landing(configured, |pos| world.validate_spawn_landing(pos).is_ok())
+                            .unwrap_or(configured)
+                    } else {
+                        configured
+                    }
+                })
         } else {
             world.info.spawn
         };

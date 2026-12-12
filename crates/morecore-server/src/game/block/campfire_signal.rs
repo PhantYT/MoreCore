@@ -1,15 +1,9 @@
-//! A dry campfire signals only over a known direct hay bale.
+//! Campfire signal state follows a known direct hay bale, regardless of flame and water.
 
 use morecore_data::BlockState;
 
-pub fn is_dry_campfire(state: BlockState) -> bool {
-    state.is_valid()
-        && matches!(state.block().name, "campfire" | "soul_campfire")
-        && state.get("waterlogged") == Some("false")
-}
-
 pub fn update(state: BlockState, floor: Option<BlockState>) -> Option<BlockState> {
-    if !is_dry_campfire(state) {
+    if !state.is_valid() || !matches!(state.block().name, "campfire" | "soul_campfire") {
         return None;
     }
     let floor = floor.filter(|s| s.is_valid())?;
@@ -27,7 +21,7 @@ pub fn update(state: BlockState, floor: Option<BlockState>) -> Option<BlockState
 mod tests {
     use super::*;
     #[test]
-    fn exact_hay_sets_only_signal_and_unknown_or_wet_keeps_original_state() {
+    fn exact_hay_sets_only_signal_even_when_waterlogged_and_ignores_unknown() {
         let hay = BlockState::parse("hay_block[axis=x]");
         let vertical_hay = BlockState::parse("hay_block[axis=y]");
         for name in ["campfire", "soul_campfire"] {
@@ -40,7 +34,10 @@ mod tests {
             assert_eq!(update(base, vertical_hay), signaled);
             assert_eq!(update(signaled.unwrap(), Some(BlockState::AIR)), Some(base));
             assert_eq!(update(signaled.unwrap(), None), None);
-            assert_eq!(update(base.with("waterlogged", "true").unwrap(), hay), None);
+            let wet = base.with("waterlogged", "true").unwrap();
+            let wet_signaled = wet.with("signal_fire", "true");
+            assert_eq!(update(wet, hay), wet_signaled);
+            assert_eq!(update(wet_signaled.unwrap(), Some(BlockState::AIR)), Some(wet));
             assert_eq!(update(signaled.unwrap(), Some(BlockState(u16::MAX))), None);
         }
         assert_eq!(update(BlockState::AIR, hay), None);
