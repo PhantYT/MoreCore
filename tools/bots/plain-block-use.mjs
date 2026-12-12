@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const pathFixture = process.env.MC_PLAIN_SHOVEL_PATH === '1'
 const carveFixture = process.env.MC_PLAIN_CARVE_PUMPKIN === '1'
 const stripFixture = process.env.MC_PLAIN_STRIP_PILLARS === '1'
 const copperFixture = process.env.MC_PLAIN_COPPER_USE === '1'
@@ -192,6 +193,34 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (pathFixture) {
+    const grass = at(0, 1)
+    const dirt = at(1, 0)
+    const covered = at(0, -2)
+    await place('grass_block', 0, grass)
+    await place('coarse_dirt', 0, dirt)
+    await place('grass_block', 0, covered)
+    const cover = covered.offset(0, 1, 0)
+    await place('glass', 0, cover)
+    const shovel = new Item(actor.bot.registry.itemsByName.wooden_shovel.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 42, item: Item.toNotch(shovel) })
+    select(6)
+    const path = actor.legacy ? 'grass_path' : 'dirt_path'
+    const exact = (pos, name) => both(state => block(state, pos)?.name === name)
+    for (const [pos, old] of [[grass, 'grass_block'], [dirt, 'coarse_dirt']]) {
+      use(pos, 1, [0.5, 1, 0.5])
+      await sendFence()
+      await wait(() => exact(pos, enabled ? path : old), 'shovel did not flatten exposed ' + old)
+      use(pos, 1, [0.5, 1, 0.5])
+      await sendFence()
+      assert.ok(exact(pos, enabled ? path : old), 'repeated shovel use changed the path')
+    }
+    use(covered, 3, [0.5, 0.5, 1])
+    await sendFence()
+    assert.ok(exact(covered, 'grass_block') && exact(cover, 'glass'), 'shovel changed covered dirt')
+    console.log(`PASS ${actor.version}: shovel flattens exposed grass/coarse dirt, not glass-covered grass (flag ${enabled}).`)
+    return
   }
   if (carveFixture) {
     const side = at(0, 2)

@@ -281,6 +281,40 @@ async function boundaryStorage (lz4 = false) {
     : 'PASS Anvil boundary rewrite: all three clients read four signed region/slot combinations and both sections; only the edited region changed.')
 }
 
+async function emptyRegionStorage () {
+  const cwd = await setup('empty-region', true)
+  let server = await start(cwd)
+  await stop(server)
+  const region = join(cwd, worldDir, 'region')
+  await mkdir(region, { recursive: true })
+  const file = join(region, 'r.-1.0.mca')
+  await writeFile(file, Buffer.alloc(0), { flag: 'wx' })
+
+  server = await start(cwd)
+  for (const [i, version] of versions.entries()) {
+    const bot = await joinPlayer(server, version, `EmptyRegion${i}`)
+    await until(() => bot.blockAt(spot)?.name === 'air', `${version}: empty region did not generate normal terrain`,
+      () => bot.storageError)
+    assert.equal((await stat(file)).size, 0, 'Viewing an empty placeholder must not initialize its file')
+    if (i !== versions.length - 1) bot.quit()
+  }
+  server.proc.stdin.write(`setblock ${spot.x} ${spot.y} ${spot.z} glass\n`)
+  await stop(server)
+  const edited = await readFile(file)
+  assert.equal(regionRecord(edited, 31).marker, 2, 'A real edit initializes the zero-byte Anvil placeholder')
+
+  server = await start(cwd)
+  for (const [i, version] of versions.entries()) {
+    const bot = await joinPlayer(server, version, `ReopenEmpty${i}`)
+    await until(() => bot.blockAt(spot)?.name === 'glass', `${version}: initializer did not persist`,
+      () => bot.storageError)
+    bot.quit()
+  }
+  await stop(server)
+  assert.deepEqual(await readFile(file), edited, 'Read-only reopen changed the edited region')
+  console.log('PASS empty region: reads leave its zero-byte file unchanged; real edit creates one record all three clients can reopen.')
+}
+
 async function verticalStorage () {
   const cwd = await setup('vertical', true)
   let server = await start(cwd)
@@ -379,6 +413,7 @@ try {
   if (process.env.MC_STORAGE_BOUNDARIES === '1') await boundaryStorage()
   if (process.env.MC_STORAGE_LZ4 === '1') await boundaryStorage(true)
   if (process.env.MC_STORAGE_VERTICAL_BOUNDS === '1') await verticalStorage()
+  if (process.env.MC_STORAGE_EMPTY_REGION === '1') await emptyRegionStorage()
 } catch (error) {
   if (running) console.error(running.lines.slice(-18).join('\n'))
   throw error

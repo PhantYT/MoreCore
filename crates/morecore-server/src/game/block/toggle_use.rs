@@ -166,6 +166,23 @@ pub(in super::super) fn fill_water_cauldron(state: BlockState) -> Option<BlockSt
     BlockState::parse("water_cauldron[level=3]")
 }
 
+/// Flatten known exposed dirt-family terrain, not the bottom face or a covered block.
+pub(in super::super) fn flatten_dirt_path(
+    state: BlockState,
+    above: BlockState,
+    face: Direction,
+) -> Option<BlockState> {
+    if !state.is_valid() || !above.is_valid() || !above.is_air() || face == Direction::Down {
+        return None;
+    }
+    match state.block().name {
+        "grass_block" | "dirt" | "podzol" | "coarse_dirt" | "mycelium" | "rooted_dirt" => {
+            BlockState::default_of("dirt_path")
+        }
+        _ => None,
+    }
+}
+
 /// Remove one layer of cauldron water without creating an inventory item.
 pub(in super::super) fn bottle_water_cauldron(state: BlockState) -> Option<BlockState> {
     if !state.is_valid() || state.block().name != "water_cauldron" {
@@ -436,6 +453,32 @@ mod tests {
         assert_eq!(strip_pillar(BlockState::default_of("oak_planks").unwrap()), None);
         assert_eq!(
             strip_pillar(BlockState::default_of("quartz_pillar").unwrap()),
+            None
+        );
+    }
+
+    #[test]
+    fn shovel_flattens_only_exposed_dirt_family_and_not_the_bottom_face() {
+        let path = BlockState::default_of("dirt_path");
+        for name in [
+            "grass_block",
+            "dirt",
+            "podzol",
+            "coarse_dirt",
+            "mycelium",
+            "rooted_dirt",
+        ] {
+            let dirt = BlockState::default_of(name).unwrap();
+            assert_eq!(flatten_dirt_path(dirt, BlockState::AIR, Direction::Up), path);
+            assert_eq!(flatten_dirt_path(dirt, BlockState::AIR, Direction::North), path);
+            assert_eq!(flatten_dirt_path(dirt, BlockState::AIR, Direction::Down), None);
+            let above = BlockState::default_of("glass").unwrap();
+            assert_eq!(flatten_dirt_path(dirt, above, Direction::Up), None);
+        }
+        let stone = BlockState::default_of("stone").unwrap();
+        assert_eq!(flatten_dirt_path(stone, BlockState::AIR, Direction::Up), None);
+        assert_eq!(
+            flatten_dirt_path(path.unwrap(), BlockState::AIR, Direction::Up),
             None
         );
     }

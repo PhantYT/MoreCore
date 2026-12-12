@@ -629,7 +629,9 @@ fn validate_region_directory(metadata: fs::Metadata) -> Result<(), WorldDiskErro
 
 fn region_file_exists(path: &Path) -> Result<bool, WorldDiskError> {
     match path.symlink_metadata() {
-        Ok(meta) if meta.is_file() && meta.len() >= 8192 => Ok(true),
+        // A zero-byte canonical file is an empty Anvil placeholder, just as in the
+        // read-only world inspector. Nonempty partial headers still indicate damage.
+        Ok(meta) if meta.is_file() && (meta.len() == 0 || meta.len() >= 8192) => Ok(true),
         Ok(_) => {
             Err(io::Error::new(io::ErrorKind::InvalidData, "invalid Anvil file or missing header").into())
         }
@@ -1663,7 +1665,7 @@ mod tests {
     fn corrupt_and_unsupported_existing_records_are_not_missing() {
         let f = Fixture::new();
         let (region, path) = f.region(POS);
-        fs::write(&path, []).unwrap();
+        fs::write(&path, [1]).unwrap();
         let mut disk = f.open();
         assert!(
             matches!(load(&mut disk), Err(WorldDiskError::Io(e)) if e.kind() == io::ErrorKind::InvalidData)
@@ -1671,7 +1673,8 @@ mod tests {
         assert!(
             matches!(disk.save_chunk(&mut fresh()), Err(WorldDiskError::Io(e)) if e.kind() == io::ErrorKind::InvalidData)
         );
-        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+        assert_eq!(fs::read(&path).unwrap(), [1]);
+        fs::remove_file(&path).unwrap();
 
         let mut region = RegionFile::open_or_create(&path, region).unwrap();
         region.write_chunk(POS, Compression::Zlib, 0, &[0, 1, 2]).unwrap();
@@ -1750,6 +1753,33 @@ mod tests {
             inflate(Compression::Zlib, encoded),
             Err(WorldDiskError::InflatedLimit)
         ));
+    }
+
+    #[test]
+    fn reads_empty_region_placeholder_without_initializing_until_a_real_save() {
+        let f = Fixture::new();
+        let mut disk = f.open();
+        let dir = disk.region_dir(true).unwrap();
+        let path = dir.join(RegionPos::from_chunk(POS).file_name());
+        fs::write(&path, []).unwrap();
+        assert!(load(&mut disk).unwrap().is_none());
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+
+        let mut stored = fresh();
+        disk.save_chunk(&mut stored).unwrap();
+        assert!(fs::metadata(&path).unwrap().len() > 8192);
+        let mut reopened = f.open();
+        assert_eq!(load(&mut reopened).unwrap().unwrap().chunk().pos(), POS);
+
+        // A single nonzero byte is not the same as a canonical empty file.
+        fs::write(&path, [1]).unwrap();
+        assert!(
+            matches!(load(&mut reopened), Err(WorldDiskError::Io(e)) if e.kind() == io::ErrorKind::InvalidData)
+        );
+        assert!(
+            matches!(reopened.save_chunk(&mut fresh()), Err(WorldDiskError::Io(e)) if e.kind() == io::ErrorKind::InvalidData)
+        );
+        assert_eq!(fs::read(path).unwrap(), [1]);
     }
 
     #[test]

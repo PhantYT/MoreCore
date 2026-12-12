@@ -1158,7 +1158,29 @@ impl Inventory {
         Self::window_click_slot(slot).is_some_and(|slot| self.swap_plain_window_slots(slot, OFFHAND))
     }
 
-    /// Number key or F over one real ingredient slot. The result is derived and cannot swap.
+    /// Number key or F over the derived output takes exactly one recipe into
+    /// an empty endpoint. It never writes an inventory item into the result slot.
+    pub(super) fn take_crafting_output_into(&mut self, key: i8) -> bool {
+        let target = match key {
+            0..=8 => HOTBAR_START + key as usize,
+            40 => OFFHAND,
+            _ => return false,
+        };
+        if self.plain_cursor.is_some() || self.get(target).is_some() {
+            return false;
+        }
+        let Some(plan) = self.craft_plan() else {
+            return false;
+        };
+        if Self::window_stack_limit(plan.output).is_none() {
+            return false;
+        }
+        self.set_plain(target, plan.output);
+        self.apply_crafting_grid(plan.remaining);
+        true
+    }
+
+    /// Number key or F over one real ingredient slot, excluding the derived result.
     pub(super) fn click_plain_crafting_swap(&mut self, slot: i16, key: i8) -> bool {
         let Ok(slot) = usize::try_from(slot) else {
             return false;
@@ -1509,6 +1531,32 @@ mod tests {
         assert!(!inv.click_plain_crafting(CRAFT_RESULT as i16, true));
         assert!(inv.close_plain_crafting());
         assert_eq!(inv.main_hand(), Some(named("oak_planks", 8)));
+    }
+
+    #[test]
+    fn crafting_output_number_and_f_take_one_recipe_each_only_into_empty_slots() {
+        let mut inv = Inventory::default();
+        inv.set_plain(CRAFT_START, named("oak_log", 3));
+        inv.set(OFFHAND, Some(named("stone", 1)));
+        assert!(!inv.take_crafting_output_into(40));
+        assert_eq!(inv.get(CRAFT_START), Some(named("oak_log", 3)));
+        assert!(inv.take_crafting_output_into(8));
+        assert_eq!(inv.get(HOTBAR_START + 8), Some(named("oak_planks", 4)));
+        assert_eq!(inv.get(CRAFT_START), Some(named("oak_log", 2)));
+        assert!(!inv.take_crafting_output_into(8));
+        assert!(!inv.take_crafting_output_into(9));
+        inv.set(OFFHAND, None);
+        assert!(inv.click_plain_left((HOTBAR_START + 8) as i16));
+        assert!(!inv.take_crafting_output_into(40));
+        assert!(inv.close_plain_cursor());
+        assert!(inv.take_crafting_output_into(40));
+        assert_eq!(inv.get(OFFHAND), Some(named("oak_planks", 4)));
+        assert_eq!(inv.get(CRAFT_START), Some(named("oak_log", 1)));
+        assert_eq!(inv.get(CRAFT_RESULT), Some(named("oak_planks", 4)));
+        assert!(inv.take_crafting_output_into(7));
+        assert_eq!(inv.get(CRAFT_RESULT), None);
+        assert!(!inv.take_crafting_output_into(6));
+        assert_eq!(inv.cursor(), None);
     }
 
     #[test]

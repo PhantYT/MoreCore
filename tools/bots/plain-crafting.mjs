@@ -284,6 +284,36 @@ async function check (server, state, index, enabled, stems) {
     return
   }
 
+  if (process.env.MC_PLAIN_CRAFTING_OUTPUT_KEY === '1') {
+    const log = await receiveMaterial('oak_log', 3)
+    const key = log - 36
+    assert.ok(key >= 0 && key <= 8)
+    const result = (button, update, description, accepted = true, stateId = state.stateId) =>
+      act(0, update, description, { mouseButton: button, mode: 2, forged: true, stateId }, accepted)
+    await act(log, { [log]: null, cursor: 'oak_log:3' }, 'lift trusted logs')
+    await act(1, { 0: 'oak_planks:4', 1: 'oak_log:3', cursor: null }, 'set up result')
+    const blocker = await receiveMaterial('stone', 1)
+    assert.equal(blocker, log)
+    await result(key, {}, 'occupied target rejects result', false)
+    await act(blocker, { [blocker]: null, cursor: 'stone:1' }, 'occupy cursor')
+    await result(40, {}, 'result refuses to craft with occupied cursor', false)
+    await act(9, { 9: 'stone:1', cursor: null }, 'free cursor and hotbar')
+    if (!state.legacy) {
+      await result(key, {}, 'stale result click rejected', false, (state.stateId + 1) & 32767)
+    }
+    await result(key, { [log]: 'oak_planks:4', 1: 'oak_log:2' }, 'craft once directly into hotbar')
+    await result(key, {}, 'matching but occupied target may not consume more inputs', false)
+    await result(40, { 45: 'oak_planks:4', 1: 'oak_log:1' }, 'craft once directly into offhand')
+    state.bot._client.write('close_window', { windowId: 0 })
+    await wait(() => !state.cursor?.itemCount && !state.slots[0]?.itemCount &&
+      !state.slots[1]?.itemCount && Object.values(liveState()).includes('oak_log:1'),
+    'closing did not refund remaining ingredient')
+    assert.deepEqual(Object.values(liveState()).sort(), ['oak_log:1', 'oak_planks:4', 'oak_planks:4', 'stone:1'])
+    assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, 2, 'output swaps emitted extra drops')
+    console.log(`PASS ${state.version}: output number/F crafts once into empty target; refused clicks do not consume ingredients.`)
+    return
+  }
+
   if (process.env.MC_PLAIN_CRAFTING_SWAP === '1') {
     const log = await receiveMaterial('oak_log', 3)
     const key = log - 36
@@ -291,8 +321,8 @@ async function check (server, state, index, enabled, stems) {
     const swap = (slot, button, update, description, accepted = true, stateId = state.stateId) =>
       act(slot, update, description, { mouseButton: button, mode: 2, forged: true, stateId }, accepted)
     await swap(4, key, { [log]: null, 0: 'oak_planks:4', 4: 'oak_log:3' }, 'put logs into grid via number key')
-    await swap(0, key, {}, 'derived result cannot number-swap', false)
     const stone = await receiveMaterial('stone', 5)
+    await swap(0, key, {}, 'derived result cannot exchange with an occupied target', false)
     await act(stone, { [stone]: null, cursor: 'stone:5' }, 'hold cursor stack')
     await swap(4, key, {}, 'ingredient cannot swap with held cursor', false)
     await act(stone, { [stone]: 'stone:5', cursor: null }, 'return cursor stack')

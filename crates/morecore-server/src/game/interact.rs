@@ -3452,6 +3452,16 @@ impl Region {
         let after = match item.name {
             "water_bucket" => block::toggle_use::fill_water_cauldron(before),
             "glass_bottle" => block::toggle_use::bottle_water_cauldron(before),
+            "wooden_shovel" | "stone_shovel" | "iron_shovel" | "golden_shovel" | "diamond_shovel"
+            | "netherite_shovel" | "copper_shovel" => {
+                let above = pos
+                    .y
+                    .checked_add(1)
+                    .filter(|y| *y <= ctx.world.max_y())
+                    .and_then(|y| self.chunks.loaded_terrain_block(BlockPos::new(pos.x, y, pos.z)));
+                above.and_then(|above| block::toggle_use::flatten_dirt_path(before, above, face))
+            }
+
             "glowstone" => block::toggle_use::charge_respawn_anchor(before),
             "shears" => block::toggle_use::carve_plain_pumpkin(before, face, horizontal_facing(p.yaw)),
             _ => None,
@@ -4610,6 +4620,9 @@ impl Region {
                     p.inventory.shift_crafting_input(click.slot)
                 }
                 (1, 0 | 1) => p.inventory.click_plain_shift(click.slot),
+                (2, 0..=8 | 40) if crafting && click.slot == 0 => {
+                    p.inventory.take_crafting_output_into(click.button)
+                }
                 (2, 0..=8 | 40) if crafting && (1..5).contains(&click.slot) => {
                     p.inventory.click_plain_crafting_swap(click.slot, click.button)
                 }
