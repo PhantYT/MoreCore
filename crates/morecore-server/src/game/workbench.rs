@@ -17,6 +17,9 @@ const BUCKET_LOWER: u16 = BUCKET_UPPER << 3;
 const TRIPWIRE_COLUMN: u16 = (1 << 0) | (1 << 3) | (1 << 6);
 const TRIPWIRE_MIDDLE: u16 = TRIPWIRE_COLUMN << 1;
 const TRIPWIRE_RIGHT: u16 = TRIPWIRE_COLUMN << 2;
+const ROW_TOP: u16 = 0b111;
+const ROW_MIDDLE: u16 = ROW_TOP << 3;
+const ROW_BOTTOM: u16 = ROW_TOP << 6;
 const IRON_BARS_UPPER: u16 = (1 << 6) - 1;
 const IRON_BARS_LOWER: u16 = IRON_BARS_UPPER << 3;
 const REPEATER: [Ingredient; 6] = [
@@ -41,6 +44,7 @@ enum Ingredient {
     RedstoneTorch,
     Stone,
     Glass,
+    Sandstone,
     Chest,
     TripwireHook,
 }
@@ -56,6 +60,7 @@ impl Ingredient {
             "redstone_torch" => Some(Self::RedstoneTorch),
             "stone" => Some(Self::Stone),
             "glass" => Some(Self::Glass),
+            "sandstone" => Some(Self::Sandstone),
             "chest" => Some(Self::Chest),
             "tripwire_hook" => Some(Self::TripwireHook),
             // These canonical plank blocks share names with the matching vanilla
@@ -150,6 +155,7 @@ impl Workbench {
                 ("dropper", 1)
             }
             LADDER_H if uniform(Stick) => ("ladder", 3),
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::Sandstone) => ("sandstone_slab", 6),
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Iron) => ("iron_bars", 16),
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::Glass) => ("glass_pane", 16),
             IRON_BARS_UPPER | IRON_BARS_LOWER
@@ -1000,6 +1006,33 @@ mod tests {
         assert_eq!(bench.backpack[29], Some(item("redstone", 1)));
         assert_eq!(bench.backpack[31], Some(item("note_block", 1)));
         assert!(bench.result().is_none());
+    }
+
+    #[test]
+    fn sandstone_slab_requires_one_complete_horizontal_row_of_plain_sandstone() {
+        for offset in [0_i16, 3, 6] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("sandstone", 4));
+            backpack[28] = Some(item("redstone", 1));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for cell in [1, 2] {
+                assert!(bench.pickup(cell + offset, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(3 + offset, 0));
+            assert!(bench.result().is_none());
+            assert!(bench.shift_return_grid(3 + offset));
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(3 + offset, 1));
+            assert!(bench.pickup(37, 0));
+            assert_eq!(bench.result(), Some(item("sandstone_slab", 6)));
+            let plan = bench.craft_plan(false).unwrap();
+            assert_eq!(plan.backpack[27], Some(item("sandstone", 1)));
+            assert_eq!(plan.backpack[28], Some(item("redstone", 1)));
+            assert_eq!(plan.backpack[35], Some(item("sandstone_slab", 6)));
+        }
     }
 
     #[test]

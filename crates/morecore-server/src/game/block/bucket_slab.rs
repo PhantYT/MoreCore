@@ -1,4 +1,4 @@
-//! A narrowly authenticated vertical full-water-bucket hit on one stone slab.
+//! A narrowly authenticated vertical bucket hit on one stone slab.
 
 use morecore_data::BlockState;
 use morecore_types::BlockPos;
@@ -6,6 +6,23 @@ use morecore_types::BlockPos;
 pub fn aimed_dry_slab(
     eye: [f64; 3],
     pitch: f32,
+    loaded: impl FnMut(BlockPos) -> Option<BlockState>,
+) -> Option<(BlockPos, BlockState)> {
+    aimed_slab_transition(eye, pitch, true, loaded)
+}
+
+pub fn aimed_wet_slab(
+    eye: [f64; 3],
+    pitch: f32,
+    loaded: impl FnMut(BlockPos) -> Option<BlockState>,
+) -> Option<(BlockPos, BlockState)> {
+    aimed_slab_transition(eye, pitch, false, loaded)
+}
+
+fn aimed_slab_transition(
+    eye: [f64; 3],
+    pitch: f32,
+    fill: bool,
     mut loaded: impl FnMut(BlockPos) -> Option<BlockState>,
 ) -> Option<(BlockPos, BlockState)> {
     if pitch != 90.0
@@ -25,7 +42,9 @@ pub fn aimed_dry_slab(
         if slab.is_air() {
             continue;
         }
-        if slab.block().name != "stone_slab" || slab.get("waterlogged") != Some("false") {
+        if slab.block().name != "stone_slab"
+            || slab.get("waterlogged") != Some(if fill { "false" } else { "true" })
+        {
             return None;
         }
         let top = match slab.get("type") {
@@ -36,7 +55,10 @@ pub fn aimed_dry_slab(
         let distance = y - (f64::from(cy) + top);
         return (0.0..=5.0)
             .contains(&distance)
-            .then(|| slab.with("waterlogged", "true").map(|wet| (pos, wet)))
+            .then(|| {
+                slab.with("waterlogged", if fill { "true" } else { "false" })
+                    .map(|next| (pos, next))
+            })
             .flatten();
     }
     None
@@ -45,6 +67,28 @@ pub fn aimed_dry_slab(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn extracting_contained_water_keeps_the_exact_slab_half() {
+        let p = BlockPos::new(4, 3, 5);
+        let eye = [4.5, 6.0, 5.5];
+        for half in ["bottom", "top"] {
+            let wet = BlockState::parse(&format!("stone_slab[type={half},waterlogged=true]")).unwrap();
+            let dry = wet.with("waterlogged", "false").unwrap();
+            assert_eq!(
+                aimed_wet_slab(eye, 90.0, |q| Some(if q == p { wet } else { BlockState::AIR })),
+                Some((p, dry))
+            );
+            assert_eq!(
+                aimed_wet_slab(eye, 90.0, |q| Some(if q == p { dry } else { BlockState::AIR })),
+                None
+            );
+            assert_eq!(
+                aimed_wet_slab(eye, 0.0, |q| Some(if q == p { wet } else { BlockState::AIR })),
+                None
+            );
+        }
+    }
+
     #[test]
     fn vertical_use_preserves_half_and_refuses_double_wet_unknown_and_occluded() {
         let p = BlockPos::new(4, 3, 5);

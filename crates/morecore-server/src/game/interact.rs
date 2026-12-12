@@ -5174,6 +5174,54 @@ impl Region {
         self.change_blocks(ctx, &[(pos, next)], None)
     }
 
+    pub(super) fn try_drain_plain_stone_slab(&mut self, ctx: &Shared<'_>, player: usize, hand: Hand) -> bool {
+        let p = &self.players[player];
+        if hand != Hand::Main
+            || p.game_mode != GameMode::Creative
+            || p.sneaking
+            || p.inventory.off_hand().is_some()
+            || p.open_furnace.is_some()
+            || p.open_workbench.is_some()
+            || p.inventory.cursor().is_some()
+            || !p.inventory.main_hand().is_some_and(|held| {
+                held.count == 1
+                    && held.damage == 0
+                    && morecore_data::ITEMS
+                        .get(usize::from(held.item))
+                        .is_some_and(|item| item.name == "bucket")
+            })
+        {
+            return false;
+        }
+        let eye = [p.pos[0], p.pos[1] + eye_height(p), p.pos[2]];
+        let Some((pos, dry)) = block::bucket_slab::aimed_wet_slab(eye, p.pitch, |pos| {
+            ((ctx.world.min_y()..=ctx.world.max_y()).contains(&pos.y)
+                && self.may_use(pos.chunk())
+                && p.view.sent.contains(&pos.chunk()))
+            .then(|| self.chunks.loaded_terrain_block(pos))
+            .flatten()
+        }) else {
+            return true;
+        };
+        let Some(water_bucket) = morecore_data::item_by_name("water_bucket") else {
+            return true;
+        };
+        if self.vetted_terrain_item_target(ctx, player, pos) && self.change_blocks(ctx, &[(pos, dry)], None) {
+            let inventory = &mut self.players[player].inventory;
+            inventory.sync_slot(inventory.hand_slot(hand));
+            // Creative use retains the empty bucket. It only acquires one
+            // filled bucket if none is already present and ordinary slots allow it.
+            if !(5..=inventory::OFFHAND).any(|slot| {
+                inventory
+                    .get(slot)
+                    .is_some_and(|stack| stack.item == water_bucket)
+            }) {
+                inventory.insert_plain_exact(ItemStack::new(water_bucket, 1));
+            }
+        }
+        true
+    }
+
     pub(super) fn try_fill_plain_stone_slab(&mut self, ctx: &Shared<'_>, player: usize, hand: Hand) -> bool {
         let p = &self.players[player];
         if hand != Hand::Main

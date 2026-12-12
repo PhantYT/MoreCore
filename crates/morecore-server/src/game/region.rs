@@ -1832,6 +1832,8 @@ impl Region {
             PlayPacket::UseItem { hand, sequence } => {
                 let placed = (ctx.config.experimental_water_bucket_slab
                     && self.try_fill_plain_stone_slab(ctx, i, hand))
+                    || (ctx.config.experimental_empty_bucket_slab
+                        && self.try_drain_plain_stone_slab(ctx, i, hand))
                     || (ctx.config.experimental_lily_pad_surface
                         && self.try_place_plain_lily_pad(ctx, i, hand));
                 if ctx.config.experimental_food && !placed {

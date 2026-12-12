@@ -848,6 +848,35 @@ fn create_owned_file(path: &Path, contents: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// A configuration is the last import step. Do not expose a writable prefix
+/// under its final name, or overwrite a file left by another operation.
+fn publish_import_config(path: &Path, contents: &[u8]) -> io::Result<()> {
+    publish_import_config_with(path, contents, |stage, destination| {
+        fs::hard_link(stage, destination)
+    })
+}
+
+fn publish_import_config_with(
+    path: &Path,
+    contents: &[u8],
+    install: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("configuration has no parent directory"))?;
+    let stage = dir.join(format!(
+        ".morecore-import-config-{:032x}.tmp",
+        rand::random::<u128>()
+    ));
+    create_owned_file(&stage, contents)?;
+    let result = install(&stage, path);
+    if let Err(error) = fs::remove_file(&stage) {
+        // If link creation succeeded, the complete configuration is already visible.
+        tracing::warn!(%error, stage = %stage.display(), "could not clean up temporary import configuration");
+    }
+    result
+}
+
 fn sync_dir(path: &Path) {
     #[cfg(unix)]
     if let Err(error) = File::open(path).and_then(|dir| dir.sync_all()) {
@@ -1129,7 +1158,7 @@ pub fn import_pregen_group(
         let manifest = pregen_group_manifest(&group).map_err(|e| fmt(&e))?;
         create_owned_file(&group.join(PREGEN_GROUP_MARKER), manifest.as_bytes()).map_err(|e| fmt(&e))?;
         sync_dir(&group);
-        create_owned_file(&destination.join("morecore.toml"),
+        publish_import_config(&destination.join("morecore.toml"),
             b"[world]\ndimension = \"overworld\"\nmultiworld = true\npersistent = true\ngenerator = \"pregen-only\"\n",
         ).map_err(|e| fmt(&e))?;
         sync_dir(&destination);
@@ -1416,7 +1445,8 @@ fn import_selected(
             )
         };
         if publish_config {
-            create_owned_file(&destination.join("morecore.toml"), config.as_bytes()).map_err(|e| fmt(&e))?;
+            publish_import_config(&destination.join("morecore.toml"), config.as_bytes())
+                .map_err(|e| fmt(&e))?;
         }
         sync_dir(&destination);
         drop(managed_flat);
@@ -1692,6 +1722,59 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn import_configuration_is_hidden_until_complete_and_never_clobbers_a_destination() {
+        let f = Fixture::new();
+        let final_path = f.0.join("morecore.toml");
+        let body = b"[world]\ndimension = \"overworld\"\npersistent = true\ngenerator = \"pregen-only\"\n";
+        let result = publish_import_config_with(&final_path, body, |stage, final_name| {
+            assert_eq!(stage.parent(), final_name.parent());
+            assert!(matches!(final_name.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound));
+            assert_eq!(fs::read(stage)?, body);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                assert_eq!(stage.metadata()?.permissions().mode() & 0o777, 0o600);
+            }
+            Err(io::Error::other("injected final link failure"))
+        });
+        assert!(matches!(result, Err(error) if error.to_string() == "injected final link failure"));
+        assert!(!final_path.exists());
+        assert_eq!(fs::read_dir(&f.0).unwrap().count(), 0);
+
+        let foreign = b"existing configuration belongs to another operation";
+        let result = publish_import_config_with(&final_path, body, |stage, final_name| {
+            assert!(!final_name.exists());
+            assert_eq!(fs::read(stage)?, body);
+            create_owned_file(final_name, foreign)?;
+            fs::hard_link(stage, final_name)
+        });
+        assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::AlreadyExists));
+        assert_eq!(fs::read(&final_path).unwrap(), foreign);
+        assert_eq!(fs::read_dir(&f.0).unwrap().count(), 1);
+        fs::remove_file(&final_path).unwrap();
+
+        publish_import_config(&final_path, body).unwrap();
+        assert_eq!(fs::read(&final_path).unwrap(), body);
+        assert_eq!(fs::read_dir(&f.0).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_configuration_does_not_follow_or_replace_destination_symlink() {
+        let f = Fixture::new();
+        let final_path = f.0.join("morecore.toml");
+        let unrelated = f.0.join("untouched.toml");
+        fs::write(&unrelated, b"old configuration").unwrap();
+        std::os::unix::fs::symlink(&unrelated, &final_path).unwrap();
+        assert!(
+            matches!(publish_import_config(&final_path, b"new"), Err(e) if e.kind() == io::ErrorKind::AlreadyExists)
+        );
+        assert!(final_path.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(fs::read(unrelated).unwrap(), b"old configuration");
+        assert_eq!(fs::read_dir(&f.0).unwrap().count(), 2);
     }
 
     #[test]

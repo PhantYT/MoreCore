@@ -41,6 +41,7 @@ const spongeFixture = process.env.MC_PLAIN_SPONGE_POCKETS === '1'
 const lilyFixture = process.env.MC_PLAIN_LILY_PADS === '1'
 const lilyIceFixture = process.env.MC_PLAIN_LILY_PADS_ICE === '1'
 const stoneSlabBucketFixture = process.env.MC_PLAIN_WATER_BUCKET_SLAB === '1'
+const slabDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_SLAB === '1'
 const lilyFlowing = process.env.MC_PLAIN_LILY_FLOWING === '1'
 const tallFlowerFertilizer = process.env.MC_PLAIN_TALL_FLOWER_FERTILIZER === '1'
 const tallFlowerSoilFixture = process.env.MC_PLAIN_TALL_FLOWER_SOIL === '1'
@@ -135,7 +136,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || slabDrainFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -173,6 +174,8 @@ async function launch (label, experimental) {
       ((lilyFixture || lilyIceFixture) && experimental ? 'experimental-lily-pad-surface = true\n' : '') +
       (lilyIceFixture && experimental ? 'experimental-lily-pad-ice = true\n' : '') +
       (stoneSlabBucketFixture && experimental ? 'experimental-water-bucket-slab = true\n' : '') +
+      (slabDrainFixture ? 'flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:stone,minecraft:stone_slab[waterlogged=true]"\n' : '') +
+      (slabDrainFixture && experimental ? 'experimental-empty-bucket-slab = true\n' : '') +
       (spongeFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
       (spongeFixture && experimental ? 'experimental-sponge-source-pockets = true\n' : '') +
       (composterFixture && experimental ? 'experimental-plain-composters = true\nexperimental-ground-items = true\n' : '') +
@@ -309,7 +312,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : slabDrainFixture ? 'stone_slab' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -1532,6 +1535,69 @@ async function check (server, actor, viewer, enabled) {
       'red concrete acted as wool, or caused unexpected sound or pitch reset')
     }
     console.log(`PASS ${actor.version}: ${enabled ? 'six exact known bases rebind silently and play at the preserved pitch' : 'extended note bases remain disabled'}.`)
+    return
+  }
+  if (slabDrainFixture) {
+    const slab = at(0, 2).offset(0, -1, 0)
+    const second = at(0, -2).offset(0, -1, 0)
+    const cover = slab.offset(0, 1, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const exact = (pos, wet) => have(pos, 'stone_slab') && prop(pos, 'type', 'bottom') && prop(pos, 'waterlogged', wet)
+    assert.ok(exact(slab, true) && exact(second, true), 'waterlogged fallback stone slabs did not load exactly')
+    actor.bot.chat(`/setblock ${cover.x} ${cover.y} ${cover.z} stone`)
+    await wait(() => have(cover, 'stone'), 'bucket drain obstruction fixture did not appear')
+    const bucket = new Item(actor.bot.registry.itemsByName.bucket.id, 1)
+    // Modern Creative clients insert their own stack locally; the server
+    // deliberately only echoes the creative-slot request on legacy.
+    actor.bot.inventory.updateSlot(38, bucket)
+    actor.bot._client.write('set_creative_slot', { slot: 38, item: Item.toNotch(bucket) })
+    select(2)
+    const filled = () => actor.bot.inventory.slots.slice(5, 46)
+      .reduce((n, item) => n + (item?.name === 'water_bucket' ? item.count : 0), 0)
+    const empty = () => actor.bot.inventory.slots[38]?.name === 'bucket' && actor.bot.inventory.slots[38]?.count === 1
+    const flags = actor.legacy ? { onGround: false } :
+      { flags: { onGround: false, hasHorizontalCollision: false } }
+    const look = pitch => actor.bot._client.write('look', { yaw: 0, pitch, ...flags })
+    const trigger = () => actor.bot._client.write('use_item', {
+      hand: 0, sequence: ++actor.sequence, rotation: { x: 0, y: 90 }
+    })
+    const moveHigh = async support => {
+      const sky = [support.x + 0.5, 6, support.z + 0.5]
+      const before = actor.positions
+      actor.bot.chat('/tp ' + sky.join(' '))
+      await wait(() => actor.positions > before && equal(actor.position, sky), 'missing slab extraction eye-column teleport')
+      positionPacket(actor, sky, false)
+    }
+    await moveHigh(slab)
+    look(90)
+    trigger()
+    await sendFence()
+    assert.ok(exact(slab, true) && filled() === 0, 'bucket drained slab through a solid obstruction')
+    actor.bot._client.write('block_dig', { status: 0, location: cover, face: 1, sequence: ++actor.sequence })
+    await wait(() => have(cover, 'air'), 'solid cover did not break')
+    look(0)
+    trigger()
+    await sendFence()
+    assert.ok(exact(slab, true) && filled() === 0, 'horizontal look drained a slab')
+    let authoritativeEmptySync = 0
+    actor.bot._client.on('set_slot', packet => {
+      if (packet.slot === 38) authoritativeEmptySync++
+    })
+    look(90)
+    trigger()
+    await wait(() => exact(slab, !enabled) && filled() === Number(enabled) && empty() &&
+      (!enabled || authoritativeEmptySync > 0),
+      'real downward empty bucket did not drain one slab and retain the correct Creative inventory')
+    trigger()
+    await sendFence()
+    assert.ok(exact(slab, !enabled) && filled() === Number(enabled), 'repeat on one slab created an extra filled bucket')
+    await moveHigh(second)
+    look(90)
+    trigger()
+    await wait(() => exact(second, !enabled) && filled() === Number(enabled) && empty(),
+      'second distinct slab extraction created an extra filled bucket or lost the empty one')
+    console.log(`PASS ${actor.version}: ${enabled ? 'actual downward use drains exact stone slabs and retains one each of empty/full buckets' : 'stone slab bucket extraction remains disabled'}.`)
     return
   }
   if (stoneSlabBucketFixture) {
