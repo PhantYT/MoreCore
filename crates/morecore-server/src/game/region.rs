@@ -2114,18 +2114,28 @@ impl Region {
         let chunk = feet.chunk();
         let air = |pos| self.chunks.block(pos).is_some_and(BlockState::is_air);
         let owned = self.sections.owns(SectionPos::of(chunk)) && p.view.sent.contains(&chunk);
-        let honey_floor = owned
+        let straight = previous[0].floor() == x.floor() && previous[2].floor() == z.floor();
+        let partial_floor = if owned
             && on_ground
-            && previous[0].floor() == x.floor()
-            && previous[2].floor() == z.floor()
-            && super::fall::honey_landing_height(x, y, z)
-            && self
-                .chunks
-                .loaded_terrain_block(feet)
-                .is_some_and(|floor| floor.block().name == "honey_block")
+            && straight
             && air(feet.relative(Direction::Up))
-            && air(feet.relative(Direction::Up).relative(Direction::Up));
-        let loaded = owned && (honey_floor || air(feet)) && air(feet.relative(Direction::Up));
+            && air(feet.relative(Direction::Up).relative(Direction::Up))
+        {
+            self.chunks.loaded_terrain_block(feet).and_then(|floor| {
+                let name = floor.block().name;
+                let (height, surface) = if name == "honey_block" {
+                    (15.0 / 16.0, FallSurface::ReducedDamage)
+                } else if name.ends_with("_bed") && matches!(floor.get("part"), Some("head" | "foot")) {
+                    (9.0 / 16.0, FallSurface::Bed)
+                } else {
+                    return None;
+                };
+                super::fall::partial_landing_height(x, y, z, height).then_some(surface)
+            })
+        } else {
+            None
+        };
+        let loaded = owned && (partial_floor.is_some() || air(feet)) && air(feet.relative(Direction::Up));
         let dry_full_floor = |pos: BlockPos| {
             self.chunks.block(pos.relative(Direction::Down)).filter(|floor| {
                 let info = morecore_world::state::StateInfo::of(floor.0);
@@ -2135,12 +2145,13 @@ impl Region {
         let floor = (loaded && (y - y.round()).abs() < 0.001)
             .then(|| dry_full_floor(feet))
             .flatten();
-        let straight = previous[0].floor() == x.floor() && previous[2].floor() == z.floor();
         let clear_column = loaded
             && if straight {
                 let from = previous[1].floor() as i32;
                 let (low, high) = (feet.y.min(from), feet.y.max(from));
-                (low..=high).all(|fy| (honey_floor && fy == feet.y) || air(BlockPos::new(feet.x, fy, feet.z)))
+                (low..=high).all(|fy| {
+                    (partial_floor.is_some() && fy == feet.y) || air(BlockPos::new(feet.x, fy, feet.z))
+                })
             } else {
                 let from = BlockPos::new(
                     previous[0].floor() as i32,
@@ -2153,8 +2164,8 @@ impl Region {
             FallSurface::Unknown
         } else if !on_ground {
             FallSurface::Air
-        } else if honey_floor {
-            FallSurface::ReducedDamage
+        } else if let Some(partial) = partial_floor {
+            partial
         } else {
             match floor {
                 Some(floor) if floor.block().name == "hay_block" => FallSurface::ReducedDamage,

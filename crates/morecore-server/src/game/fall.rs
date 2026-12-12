@@ -36,10 +36,10 @@ pub(super) fn clear_cardinal_fall_span(
     (to.y..=top).all(|y| air(BlockPos::new(from.x, y, from.z)) && air(BlockPos::new(to.x, y, to.z)))
 }
 
-/// Sample only the stable middle of honey's inset 15/16-high collision surface.
-pub(super) fn honey_landing_height(x: f64, y: f64, z: f64) -> bool {
+/// Only the stable middle of a known fractional-height landing surface.
+pub(super) fn partial_landing_height(x: f64, y: f64, z: f64, height: f64) -> bool {
     let center = |axis: f64| (0.25..=0.75).contains(&(axis - axis.floor()));
-    center(x) && center(z) && ((y - y.floor()) - 15.0 / 16.0).abs() < 0.001
+    center(x) && center(z) && ((y - y.floor()) - height).abs() < 0.001
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,6 +47,7 @@ pub(super) enum FallSurface {
     Air,
     Landed,
     ReducedDamage,
+    Bed,
     Cushioned,
     Unknown,
 }
@@ -133,13 +134,17 @@ impl FallTracker {
                 });
                 None
             }
-            FallSurface::Landed | FallSurface::ReducedDamage => {
+            FallSurface::Landed | FallSurface::ReducedDamage | FallSurface::Bed => {
                 let trace = prior?;
                 let distance = trace.peak_y - next_y;
                 let damage = if surface == FallSurface::ReducedDamage {
                     // Vanilla 1.21.11 HayBlock and LivingEntity: safe-distance epsilon,
                     // multiply by the promoted float constant, then floor.
                     ((distance + 1.0e-6 - SAFE_DISTANCE) * f64::from(0.2_f32)).floor()
+                } else if surface == FallSurface::Bed {
+                    // BedBlock halves the fall distance before the living
+                    // entity's normal three-block allowance is applied.
+                    (distance * 0.5 - SAFE_DISTANCE).ceil()
                 } else {
                     (distance - SAFE_DISTANCE).ceil()
                 };
@@ -234,14 +239,32 @@ mod tests {
     #[test]
     fn exact_honey_landing_surface_samples_center_height_and_consumes_trace_once() {
         let landing = 4.0 + 15.0 / 16.0;
-        assert!(honey_landing_height(-4.5, landing, 5.5));
-        assert!(!honey_landing_height(-4.9, landing, 5.5));
-        assert!(!honey_landing_height(-4.5, landing + 0.015, 5.5));
-        assert!(!honey_landing_height(-4.5, landing.ceil(), 5.5));
+        assert!(partial_landing_height(-4.5, landing, 5.5, 15.0 / 16.0));
+        assert!(!partial_landing_height(-4.9, landing, 5.5, 15.0 / 16.0));
+        assert!(!partial_landing_height(-4.5, landing + 0.015, 5.5, 15.0 / 16.0));
+        assert!(!partial_landing_height(-4.5, landing.ceil(), 5.5, 15.0 / 16.0));
         let mut fall = FallTracker::default();
         assert_eq!(fall.observe(landing + 8.0, landing + 3.0, Air, 10), None);
         assert_eq!(fall.observe(landing + 3.0, landing, ReducedDamage, 11), Some(1.0));
         assert_eq!(fall.observe(landing, landing, ReducedDamage, 12), None);
+    }
+
+    #[test]
+    fn exact_bed_landing_halves_distance_before_safe_allowance() {
+        let landing = 4.0 + 9.0 / 16.0;
+        assert!(partial_landing_height(-4.5, landing, 5.5, 9.0 / 16.0));
+        assert!(!partial_landing_height(-4.5, landing, 5.5, 15.0 / 16.0));
+        for (height, expected) in [
+            (6.0, None),
+            (6.25, Some(1.0)),
+            (8.0, Some(1.0)),
+            (10.0, Some(2.0)),
+        ] {
+            let mut fall = FallTracker::default();
+            assert_eq!(fall.observe(landing + height, landing + 3.0, Air, 10), None);
+            assert_eq!(fall.observe(landing + 3.0, landing, Bed, 11), expected);
+            assert_eq!(fall.observe(landing, landing, Bed, 12), None);
+        }
     }
 
     #[test]

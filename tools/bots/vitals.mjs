@@ -22,6 +22,7 @@ const testPeacefulSaturation = process.env.MC_VITALS_PEACEFUL_SATURATION === '1'
 const testPeaceful = process.env.MC_VITALS_PEACEFUL === '1'
 const testStarvation = process.env.MC_VITALS_STARVATION === '1'
 const testEnvironmentalHurt = process.env.MC_VITALS_ENVIRONMENT_HURT === '1'
+const testBedFall = process.env.MC_VITALS_BED_FALL === '1'
 const testHoneyFall = process.env.MC_VITALS_HONEY_FALL === '1'
 const testHayFall = process.env.MC_VITALS_HAY_FALL === '1'
 const testSlimeFall = process.env.MC_VITALS_SLIME_FALL === '1'
@@ -696,6 +697,40 @@ async function check (server, state, index, enabled) {
     await sendFence()
     expectUnchanged(after, 'repeated landing cannot charge a second fall')
     console.log(`PASS ${state.version}: known dry cardinal crossing ${enabled ? 'keeps one exact fall trace, not diagonal' : 'keeps fall damage disabled'}.`)
+    return
+  }
+
+  if (testBedFall) {
+    await mode('creative')
+    await tele(6)
+    const Item = prismarineItem(state.bot.registry)
+    const bed = new Item(state.bot.registry.itemsByName.red_bed.id, 1)
+    state.bot._client.write('set_creative_slot', { slot: 36, item: Item.toNotch(bed) })
+    state.bot._client.write('held_item_slot', { slotId: 0 })
+    const ground = new Vec3(Math.floor(x), 3, Math.floor(z))
+    state.bot._client.write('block_place', {
+      hand: 0, location: ground, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+      insideBlock: false, worldBorderHit: false, sequence: 1
+    })
+    await wait(() => state.bot.blockAt(ground.offset(0, 1, 0))?.name === 'red_bed', 'fixture bed not placed')
+    await mode('survival')
+    const landing = 4 + 9 / 16
+    const peak = landing + 6.5
+    const land = async y => {
+      await tele(peak - 0.5)
+      // The exact peak must be an airborne movement sample, not the teleport.
+      await trip([[peak, false], [11, false], [10, false], [8, false], [6, false], [y, true]])
+    }
+    const before = state.health.length
+    await land(landing + 0.015)
+    expectUnchanged(before, 'grounded packet above the collision top should not land')
+    await land(landing)
+    if (enabled) await expectLast([19, 20, 5], 'bed should charge one damage point at the exact collision top', before)
+    else expectUnchanged(before, 'bed fall damage remains opt-in')
+    const after = state.health.length
+    await trip([[landing, true], [landing, true]])
+    expectUnchanged(after, 'bed landing may not repeat damage')
+    console.log(`PASS ${state.version}: valid centered bed landing ${enabled ? 'charges one reduced damage hit' : 'keeps damage disabled'}.`)
     return
   }
 

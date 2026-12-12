@@ -121,6 +121,7 @@ const stripFixture = process.env.MC_PLAIN_STRIP_PILLARS === '1'
 const copperFixture = process.env.MC_PLAIN_COPPER_USE === '1'
 const woodFixture = process.env.MC_PLAIN_WOOD_USE === '1'
 const cakeHeldFixture = process.env.MC_PLAIN_CAKE_HELD_FOOD === '1'
+const candleBucketFixture = process.env.MC_PLAIN_CANDLE_WATER_BUCKET === '1'
 const cakeFixture = cakeHeldFixture || process.env.MC_PLAIN_CAKE_USE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-block-use-'))
 const binary = process.env.MC_PLAIN_BLOCK_USE_BINARY
@@ -4133,6 +4134,66 @@ async function check (server, actor, viewer, enabled) {
       }
     }
     console.log(`PASS ${actor.version}: new wood doors, trapdoors and gates honor opt-in; manual iron still refused (block-use flag ${enabled}).`)
+    return
+  }
+  if (candleBucketFixture) {
+    const cauldron = at(0, -2)
+    const cake = at(-1, 0)
+    const pots = [['red_candle', at(0, 2), 2], ['candle', at(2, 0), 1]]
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const equip = (name, slot) => {
+      const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
+      select(slot)
+    }
+    await place('cauldron', 0, cauldron)
+    equip('water_bucket', 6)
+    use(cauldron, 1, [0.5, 1, 0.5])
+    await sendFence()
+    const cauldronName = actor.legacy || !enabled ? 'cauldron' : 'water_cauldron'
+    await wait(() => have(cauldron, cauldronName) &&
+      (enabled ? prop(cauldron, 'level', 3) : !actor.legacy || prop(cauldron, 'level', 0)),
+    'ordinary bucket/cauldron control did not match block-use setting')
+    if (actor.legacy) {
+      assert.ok(!actor.bot.registry.itemsByName.candle, 'later candle is not a legacy item')
+      console.log(`PASS 1.16.5: actual legacy water bucket and cauldron unchanged (flag ${enabled}).`)
+      return
+    }
+    await place('cake', 0, cake)
+    equip('red_candle', 5)
+    use(cake, 1)
+    await wait(() => have(cake, enabled ? 'red_candle_cake' : 'cake'), 'cake control did not match block-use flag')
+    select(6)
+    use(cake, 1, [0.5, 0.8, 0.5])
+    await sendFence()
+    assert.ok(have(cake, enabled ? 'red_candle_cake' : 'cake') && have(cake.offset(0, 1, 0), 'air'),
+      'water bucket edited the decorative cake control')
+    equip('flint_and_steel', 7)
+    for (const [name, pos, stack] of pots) {
+      const exact = (wet, lit) => have(pos, name) && prop(pos, 'candles', stack) &&
+        prop(pos, 'waterlogged', wet) && prop(pos, 'lit', lit)
+      await place(name, 5, pos)
+      if (stack === 2) use(pos, 1)
+      await wait(() => exact(false, false), 'actual dry candle stack did not form')
+      select(7)
+      use(pos, 1)
+      await wait(() => exact(false, enabled), 'flint control did not match expected candle lit state')
+      select(6)
+      use(pos, 1)
+      await sendFence()
+      if (stack === 2) console.log(`CONTROL ${actor.version}: actual water bucket on native stacked red candles after flint/cauldron controls.`)
+      await wait(() => exact(enabled, false), 'water bucket did not waterlog and extinguish the exact candle stack')
+      use(pos, 1)
+      select(7)
+      use(pos, 1)
+      await sendFence()
+      assert.ok(exact(enabled, false), 'repeated bucket or ignition changed the exact wet candle stack')
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => enabled ? have(pos, 'water') && prop(pos, 'level', 0) : have(pos, 'air'),
+        'candle removal did not preserve exactly the contained source or dry air')
+    }
+    console.log(`PASS ${actor.version}: direct bucket contains water in ordinary candles and preserves color/count (flag ${enabled}).`)
     return
   }
   if (cakeFixture) {

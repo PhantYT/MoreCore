@@ -41,11 +41,14 @@ public final class PluginDescriptorInspect {
     private static final Pattern API = Pattern.compile("[0-9]{1,3}(\\.[0-9]{1,3}){1,2}");
     private static final Set<String> FIELDS = Set.of(
         "name", "main", "version", "api-version", "depend", "softdepend", "loadbefore", "provides", "load",
-        "description", "prefix", "author", "authors", "contributors", "website", "libraries", "commands"
+        "description", "prefix", "author", "authors", "contributors", "website", "libraries", "commands", "permissions"
     );
     private static final Set<String> COMMAND_FIELDS = Set.of(
         "description", "usage", "aliases", "permission", "permission-message"
     );
+
+    private static final Pattern PERMISSION_NAME = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}(?:[.][*])?");
+    private static final Set<String> PERMISSION_FIELDS = Set.of("description", "default", "children");
 
     private static final Set<String> PAPER_FIELDS = Set.of(
         "name", "main", "version", "api-version", "bootstrapper", "loader", "dependencies",
@@ -204,13 +207,18 @@ public final class PluginDescriptorInspect {
     }
 
     private static java.util.Map<String, Node> map(Node node, Set<String> allowed, int cap) throws Refused {
+        return map(node, allowed, cap, NAME);
+    }
+
+    private static java.util.Map<String, Node> map(Node node, Set<String> allowed, int cap, Pattern keys)
+        throws Refused {
         if (!(node instanceof MappingNode m) || !m.getTag().equals(Tag.MAP)) {
             throw new Refused("mapping-required");
         }
         require(m.getValue().size() <= cap, "mapping-too-large");
         var values = new java.util.TreeMap<String, Node>();
         for (var pair : m.getValue()) {
-            String key = scalar(pair.getKeyNode(), NAME, 64, false);
+            String key = scalar(pair.getKeyNode(), keys, 64, false);
             require(allowed == null || allowed.contains(key), "field-outside-descriptor-subset");
             require(values.putIfAbsent(key, pair.getValueNode()) == null, "duplicate-field");
         }
@@ -256,10 +264,42 @@ public final class PluginDescriptorInspect {
         // Command labels/text are intentionally not exported or registered in this inspector.
     }
 
+    private static boolean literalPermissionBoolean(Node node) {
+        return node instanceof ScalarNode s && s.getTag().equals(Tag.BOOL)
+            && (s.getValue().equals("true") || s.getValue().equals("false"));
+    }
+
+    private static void permissions(Node node) throws Refused {
+        if (node == null) return;
+        var entries = map(node, null, 64, PERMISSION_NAME);
+        var names = new HashSet<String>();
+        for (var entry : entries.entrySet()) {
+            require(names.add(entry.getKey().toLowerCase(Locale.ROOT)), "duplicate-permission-name");
+            var fields = map(entry.getValue(), PERMISSION_FIELDS, PERMISSION_FIELDS.size());
+            info(fields.get("description"), 512, false);
+            var defaultValue = fields.get("default");
+            if (defaultValue != null && !literalPermissionBoolean(defaultValue)) {
+                require(defaultValue instanceof ScalarNode && defaultValue.getTag().equals(Tag.STR),
+                    "literal-permission-default-required");
+                String value = ((ScalarNode) defaultValue).getValue();
+                require(value.equals("op") || value.equals("not op"), "unsupported-permission-default");
+            }
+            var children = fields.get("children");
+            if (children == null) continue;
+            var seen = new HashSet<String>();
+            for (var child : map(children, null, 32, PERMISSION_NAME).entrySet()) {
+                require(seen.add(child.getKey().toLowerCase(Locale.ROOT)), "duplicate-child-permission");
+                require(literalPermissionBoolean(child.getValue()), "literal-child-permission-required");
+            }
+        }
+        // These declarations are validated only. Nothing here changes access rules.
+    }
+
     private static Metadata parse(String text) throws Refused {
         var values = map(compose(text), FIELDS, FIELDS.size());
         informative(values);
         commands(values.get("commands"));
+        permissions(values.get("permissions"));
         Node apiVersion = values.get("api-version");
         return new Metadata(
             scalar(values.get("name"), NAME, 64, false),

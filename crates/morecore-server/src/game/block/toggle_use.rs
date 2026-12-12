@@ -688,6 +688,18 @@ pub(in crate::game) fn use_candle(state: BlockState, action: CandleUse) -> Optio
     }
 }
 
+/// A bucket fills ordinary candles and extinguishes any flame without
+/// changing their stack height or color. Cake candles have no contained source.
+pub(in crate::game) fn bucket_waterlog_candle(state: BlockState) -> Option<BlockState> {
+    if !state.is_valid()
+        || !block_has_tag(state.block_id(), "candles")
+        || state.get("waterlogged") != Some("false")
+    {
+        return None;
+    }
+    state.with("waterlogged", "true")?.with("lit", "false")
+}
+
 /// Resolve an ordinary candle item to its exact, initially unlit cake variant.
 pub(in crate::game) fn candle_cake_variant(candle: &str) -> Option<BlockState> {
     if candle != "candle" && !candle.ends_with("_candle") {
@@ -1112,6 +1124,30 @@ mod tests {
             BlockState(u16::MAX),
         ] {
             assert_eq!(fill_water_cauldron(state), None);
+        }
+    }
+
+    #[test]
+    fn bucket_waterlogs_and_extinguishes_exact_ordinary_candle_stacks() {
+        let block = |s: &str| BlockState::parse(s).unwrap();
+        for name in ["candle", "red_candle", "light_blue_candle", "black_candle"] {
+            for lit in [false, true] {
+                for count in 1..=4 {
+                    let dry = block(&format!("{name}[candles={count},lit={lit},waterlogged=false]"));
+                    let wet = block(&format!("{name}[candles={count},lit=false,waterlogged=true]"));
+                    assert_eq!(bucket_waterlog_candle(dry), Some(wet));
+                    assert_eq!(bucket_waterlog_candle(wet), None);
+                    assert_eq!(use_candle(wet, CandleUse::Ignite), None);
+                }
+            }
+        }
+        for state in [
+            block("candle_cake"),
+            block("red_candle_cake"),
+            block("stone"),
+            BlockState(u16::MAX),
+        ] {
+            assert_eq!(bucket_waterlog_candle(state), None);
         }
     }
 

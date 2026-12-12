@@ -70,6 +70,21 @@ def run(library, jdk):
   noop: {}
 """
         expect(archive("commands-with-inert-metadata", [("plugin.yml", VALID + commands)]), OUTPUT)
+        permissions = b"""permissions:
+  example.*:
+    description: Grouped fixture permission
+    default: op
+    children:
+      example.use: true
+      example.debug: false
+  example.use:
+    default: true
+  example.debug:
+    default: false
+  example.guest:
+    default: not op
+"""
+        expect(archive("permissions-with-inert-metadata", [("plugin.yml", VALID + permissions)]), OUTPUT)
         zip_cases = [
             ("nested-only", [("nested/plugin.yml", VALID)]),
             ("duplicate-descriptor", [root_yml, root_yml]),
@@ -88,6 +103,14 @@ def run(library, jdk):
             ("invalid-command-field", VALID + b"commands: {ping: {executor: Callback}}\n"),
             ("overlong-command-alias-list", VALID + b"commands: {ping: {aliases: [" +
              b",".join(f"a{i}".encode() for i in range(17)) + b"]}}\n"),
+            ("duplicate-permission-name", VALID + b"permissions: {Example.Use: {}, example.use: {}}\n"),
+            ("duplicate-child-permission", VALID +
+                b"permissions: {example.*: {children: {Example.Use: true, example.use: false}}}\n"),
+            ("nonliteral-permission-default", VALID + b"permissions: {example.use: {default: yes}}\n"),
+            ("unknown-permission-default", VALID + b"permissions: {example.use: {default: admin}}\n"),
+            ("nonliteral-child-permission", VALID + b"permissions: {example.*: {children: {example.use: on}}}\n"),
+            ("overlong-child-permission-map", VALID + b"permissions: {example.*: {children: {" +
+                b",".join(f"example.p{i}: true".encode() for i in range(33)) + b"}}}\n"),
             ("duplicate-key", VALID + b"main: net.acme.Other\n"),
             ("boolean-name", VALID.replace(b"LogicNet\nmain", b"yes\nmain", 1)),
             ("boolean-depend", VALID.replace(b"[Vocabulary]", b"[on]")),
@@ -151,7 +174,7 @@ dependencies:
         ]
         for name, entries in paper_cases:
             expect(archive(name, entries), paper=True)
-        print(f"Plugin descriptor inspector: {8 + len(zip_cases) + len(yaml_cases) + len(paper_cases) + 1} offline cases passed")
+        print(f"Plugin descriptor inspector: {9 + len(zip_cases) + len(yaml_cases) + len(paper_cases) + 1} offline cases passed")
 
 
 if __name__ == "__main__":
