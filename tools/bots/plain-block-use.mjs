@@ -32,6 +32,7 @@ const spongeDryingFixture = process.env.MC_PLAIN_NETHER_SPONGE_DRYING === '1'
 const spongeDryingOverworld = process.env.MC_PLAIN_SPONGE_OVERWORLD === '1'
 const chorusFlowerFixture = process.env.MC_PLAIN_CHORUS_FLOWER === '1'
 const snowyGroundFixture = process.env.MC_PLAIN_SNOWY_GROUND === '1'
+const pathCoverFixture = process.env.MC_PLAIN_DIRT_PATH_COVER === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -85,8 +86,9 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+      (pathCoverFixture && experimental ? 'experimental-dirt-path-cover = true\n' : '') +
       (snowyGroundFixture && experimental ? 'experimental-snowy-ground = true\n' : '') +
       (chorusFlowerFixture && experimental ? 'experimental-chorus-flower-support = true\n' : '') +
       (spongeDryingFixture ? `dimension = "${spongeDryingOverworld ? 'overworld' : 'nether'}"\nflat-base-y = 0\nflat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block"\n` : '') +
@@ -108,7 +110,7 @@ async function launch (label, experimental) {
       (lavaFixture && experimental && lavaCobble ? 'experimental-flowing-lava-water-contact = true\n' : '') +
       (concreteFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       (concreteFixture && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
-      (experimental || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
+      (experimental || pathCoverFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
       (notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (noteTorchFixture || noteRepeaterFixture ? 'experimental-flat-wire = true\n' : '') +
       (noteTorchFixture && experimental ? 'experimental-redstone-torches = true\n' : '') +
@@ -250,6 +252,36 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (pathCoverFixture) {
+    const target = at(0, 2).offset(0, -1, 0)
+    const gate = at(2, 0).offset(0, -1, 0)
+    const lateral = at(-2, 0).offset(0, -1, 0)
+    const above = p => p.offset(0, 1, 0)
+    const path = actor.legacy ? 'grass_path' : 'dirt_path'
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const shovel = new Item(actor.bot.registry.itemsByName.wooden_shovel.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 37, item: Item.toNotch(shovel) })
+    select(1)
+    for (const pos of [target, gate, lateral]) {
+      use(pos, 1, [0.5, 1, 0.5])
+      await wait(() => have(pos, path), 'could not prepare exact path control')
+    }
+    await place('oak_fence_gate', 2, above(gate))
+    await place('stone', 3, above(lateral).offset(0, 0, -1))
+    await place('stone', 3, above(target))
+    if (enabled) {
+      await wait(() => have(target, 'dirt'), 'confirmed top stone did not schedule path-to-dirt conversion')
+    } else {
+      await sendFence()
+      assert.ok(have(target, path), 'ordinary block-use alone unexpectedly converted path')
+    }
+    assert.ok(have(gate, path) && have(lateral, path), 'fence gate / lateral stone changed unrelated path')
+    actor.bot._client.write('block_dig', { status: 0, location: above(target), face: 1, sequence: ++actor.sequence })
+    await wait(() => have(above(target), 'air'), 'cover removal did not clear exact top stone')
+    assert.ok(have(target, enabled ? 'dirt' : path), 'cover removal rewrote a completed or disabled path state')
+    console.log(`PASS ${actor.version}: ${enabled ? 'top stone one-tick path conversion, with fence gate and lateral controls' : 'path cover timer disabled independently of block-use'}.`)
+    return
   }
   if (snowyGroundFixture) {
     const grass = at(0, 2).offset(0, -1, 0)

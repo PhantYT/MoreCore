@@ -871,6 +871,20 @@ impl Region {
                 }
                 continue;
             }
+            if entry.kind == ReleaseKind::DirtPathCover {
+                let current = self.chunks.loaded_terrain_block(entry.pos);
+                let cover = self
+                    .chunks
+                    .loaded_terrain_block(entry.pos.relative(morecore_types::Direction::Up));
+                if ctx.config.experimental_dirt_path_cover
+                    && self.may_use(entry.pos.chunk())
+                    && current == Some(entry.expected)
+                    && super::block::dirt_path_cover::replacement(current, cover) == Some(entry.released)
+                {
+                    self.change_blocks(ctx, &[(entry.pos, entry.released)], None);
+                }
+                continue;
+            }
             // The release belongs only to the exact original powered state, never a new block.
             if self.chunks.block(entry.pos) != Some(entry.expected) {
                 continue;
@@ -1920,7 +1934,8 @@ impl Region {
     }
 
     /// Bounded no-helmet drowning for fresh positions in source water or
-    /// known dry air. No terrain loads, breath UI or fluid simulation.
+    /// known dry air. Publish the exact reducer's air supply only to its
+    /// owner, without loading terrain or simulating fluids.
     fn tick_drowning(&mut self, ctx: &Shared<'_>) {
         use super::vitals::AirMedium;
         use morecore_protocol::packets::play::EquipmentSlot;
@@ -1962,6 +1977,9 @@ impl Region {
             };
             if p.vitals.drowning_due(ctx.tick, medium) {
                 p.apply_hurt(2.0, ctx.config.experimental_death, "You drowned.");
+            }
+            if !p.removed && !p.conn.is_closed() {
+                p.sync_own_air_supply(ctx.tick);
             }
         }
     }

@@ -24,7 +24,8 @@ const testHayFall = process.env.MC_VITALS_HAY_FALL === '1'
 const testJumpCost = process.env.MC_VITALS_JUMP_COST === '1'
 const testHotFloor = process.env.MC_VITALS_HOT_FLOOR === '1'
 const testAirRecovery = process.env.MC_VITALS_AIR_RECOVERY === '1'
-const testDrowning = testAirRecovery || process.env.MC_VITALS_DROWNING === '1'
+const testAirProtocol = process.env.MC_VITALS_AIR_PROTOCOL === '1'
+const testDrowning = testAirProtocol || testAirRecovery || process.env.MC_VITALS_DROWNING === '1'
 const testSprintFood = process.env.MC_VITALS_SPRINT_FOOD === '1'
 const servers = []
 const clients = new Set()
@@ -113,7 +114,7 @@ function problem (server, state) {
 
 function enter (server, profile) {
   const { name, version } = profile
-  const state = { name, version, legacy: version === '1.16.5', positions: 0, health: [], messages: [], fence: 0 }
+  const state = { name, version, legacy: version === '1.16.5', positions: 0, health: [], air: [], messages: [], fence: 0 }
   const bot = state.bot = mineflayer.createBot({
     host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
     logErrors: false, hideErrors: true, physicsEnabled: false, ...(testStarvation ? { respawn: false } : {})
@@ -130,6 +131,12 @@ function enter (server, profile) {
     state.position = [p.x, p.y, p.z]
   })
   bot._client.on('update_health', p => state.health.push([p.health, p.food, p.foodSaturation]))
+  bot._client.on('entity_metadata', packet => {
+    if (packet.entityId !== bot.entity?.id) return
+    for (const entry of packet.metadata) {
+      if (entry.key === 1 && Number.isInteger(entry.value)) state.air.push(entry.value)
+    }
+  })
   bot.on('messagestr', text => state.messages.push(text))
   return state
 }
@@ -214,6 +221,33 @@ async function checkDrowning (server, state, index, enabled) {
       if (healthBefore !== null && hp() < healthBefore) return
       await sleep(110)
     }
+  }
+  if (testAirProtocol) {
+    await sustain(wet, 2500)
+    if (!enabled) {
+      assert.deepEqual(state.air, [], 'disabled vitals sent an air HUD packet')
+      assert.equal(hp(), 20)
+      console.log(`PASS ${state.version}: no air HUD packets with default vitals.`)
+      return
+    }
+    const falling = state.air.slice()
+    assert.ok(falling.length >= 5 && falling[0] < 300 && falling.at(-1) < falling[0])
+    assert.ok(falling.every((air, i) => i === 0 || air < falling[i - 1]), 'air samples did not strictly descend')
+    const prior = falling.at(-1)
+    assert.equal(hp(), 20)
+    const beginDry = state.air.length
+    await sustain(dry, 600)
+    assert.ok(state.air.slice(beginDry).some(air => air > prior), 'surfacing did not restore air')
+    await sustain(dry, 1200)
+    assert.equal(state.air.at(-1), 300)
+    await sustain(wet, 1000)
+    assert.ok(state.air.at(-1) < 300, 'second immersion did not spend air')
+    const beforeTeleportReset = state.air.length
+    state.bot.chat('/tp ' + dry.join(' '))
+    await wait(() => state.air.slice(beforeTeleportReset).includes(300), 'teleport did not restore full air HUD')
+    assert.equal(hp(), 20)
+    console.log(`PASS ${state.version}: native air metadata drains from water, refills at surface and resets on teleport.`)
+    return
   }
   await sustain(wet, 14000)
   assert.equal(hp(), 20, 'submerged air budget ended too soon')

@@ -284,9 +284,73 @@ impl ShiftedNoise2d {
     }
 }
 
+/// Java 1.21.11 Nether final density with no Blender or structure contributions.
+/// This scalar sampler has no chunk-generation, surface, or aquifer side effects.
+pub struct LegacyNetherDensity {
+    base: crate::worldgen_octaves::BlendedNoise,
+    slide: VerticalSlide,
+    size: DensityCellSize,
+}
+
+impl LegacyNetherDensity {
+    pub fn from_seed(seed: i64) -> Option<Self> {
+        Some(Self {
+            base: crate::worldgen_octaves::BlendedNoise::legacy_nether_base(seed)?,
+            slide: VerticalSlide::new([-8, 24], [104, 128], [2.5, 0.9375])?,
+            size: DensityCellSize::new(4, 8)?,
+        })
+    }
+
+    /// Samples only the official 128-block generation interval.
+    pub fn sample(&self, block @ [_, y, _]: [i32; 3]) -> Option<f64> {
+        if !(0..128).contains(&y) {
+            return None;
+        }
+        let [x, y, z] = self.size.cell_of(block);
+        let x = x.checked_mul(4)?;
+        let y = y.checked_mul(8)?;
+        let z = z.checked_mul(4)?;
+        let x_edges = [x, x.checked_add(4)?];
+        let y_edges = [y, y.checked_add(8)?];
+        let z_edges = [z, z.checked_add(4)?];
+        let mut corners = [0.0; 8];
+        for (i, corner) in corners.iter_mut().enumerate() {
+            let at = [x_edges[(i >> 1) & 1], y_edges[i & 1], z_edges[(i >> 2) & 1]];
+            let raw = self.base.sample(at[0], at[1], at[2])?;
+            *corner = self.slide.sample(at[1], raw)?;
+        }
+        let interpolated = DensityCell::new(corners)?.sample_block(self.size, block);
+        squeeze(0.64 * interpolated)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_noise_chunk_matches_nether_final_density() {
+        let rows = include_str!("../../../tools/datagen/worldgen-nether-final-density-1.21.11.txt");
+        assert_eq!(rows.lines().count(), 24);
+        for row in rows.lines() {
+            let mut cells = row.split_ascii_whitespace();
+            assert_eq!(cells.next(), Some("nether-final"));
+            let seed = cells.next().unwrap().parse().unwrap();
+            let block = std::array::from_fn(|_| cells.next().unwrap().parse().unwrap());
+            let expected = u64::from_str_radix(cells.next().unwrap(), 16).unwrap();
+            assert!(cells.next().is_none());
+            let actual = LegacyNetherDensity::from_seed(seed)
+                .unwrap()
+                .sample(block)
+                .unwrap();
+            assert_eq!(actual.to_bits(), expected, "{row}");
+        }
+        let density = LegacyNetherDensity::from_seed(0).unwrap();
+        assert_eq!(density.sample([0, -1, 0]), None);
+        assert_eq!(density.sample([0, 128, 0]), None);
+        assert_eq!(density.sample([i32::MAX, 0, 0]), None);
+        assert_eq!(density.sample([0, 0, i32::MAX]), None);
+    }
 
     #[test]
     fn java_1_21_11_shifted_noise_router() {

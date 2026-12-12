@@ -65,6 +65,7 @@ pub struct Player {
     pub(super) pickaxe_mining: super::mining::PickaxeMiningState,
     pub(super) mining_face: Option<Direction>,
     pub(super) vitals: super::vitals::Vitals,
+    pub(super) last_air_sent: i16,
     pub(super) persist_vitals: bool,
     pub(super) last_melee_attempt: Option<u64>,
     pub(super) last_attack: Option<u64>,
@@ -267,6 +268,19 @@ impl Player {
                 MetaValue::Byte(self.info.skin_parts & 0x7F),
             ),
         ]
+    }
+
+    pub(super) fn sync_own_air_supply(&mut self, tick: u64) {
+        use morecore_protocol::packets::play::SetEntityData;
+
+        let Some(air) = self.vitals.air_supply_update(self.last_air_sent, tick) else {
+            return;
+        };
+        self.last_air_sent = air;
+        self.conn.send(&SetEntityData {
+            entity_id: self.entity_id,
+            entries: vec![(entity_data::AIR_SUPPLY, MetaValue::Int(i32::from(air)))],
+        });
     }
 
     /// Held and worn items, in [`EquipmentSlot::ALL`] order.

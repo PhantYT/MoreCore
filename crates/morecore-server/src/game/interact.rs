@@ -2149,6 +2149,9 @@ impl Region {
         if ctx.config.experimental_double_chests {
             self.refresh_chest_pairs(ctx, changes);
         }
+        if ctx.config.experimental_dirt_path_cover {
+            self.refresh_dirt_path_cover(ctx, changes);
+        }
         if ctx.config.experimental_snowy_ground {
             self.refresh_snowy_ground(ctx, changes);
         }
@@ -3089,6 +3092,45 @@ impl Region {
             }
         }
         Some(edits)
+    }
+
+    fn refresh_dirt_path_cover(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
+        use super::button_queue::{ButtonRelease, ReleaseKind};
+        use block::dirt_path_cover::{CONVERSION_TICKS, replacement};
+
+        if changed.len() > 32 {
+            return;
+        }
+        let Some(due) = ctx.tick.checked_add(CONVERSION_TICKS) else {
+            return;
+        };
+        let mut candidates = Vec::new();
+        for &(pos, current) in changed {
+            if self.may_use(pos.chunk()) && self.chunks.loaded_terrain_block(pos) == Some(current) {
+                candidates.extend([pos, pos.relative(Direction::Down)]);
+            }
+        }
+        candidates.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
+        candidates.dedup();
+        for pos in candidates {
+            let path = self.chunks.loaded_terrain_block(pos);
+            let above = pos.relative(Direction::Up);
+            let cover = self.chunks.loaded_terrain_block(above);
+            let pending = self.buttons.peek(pos);
+            if let Some((expected, released)) = path.zip(replacement(path, cover)) {
+                if pending.is_none() {
+                    self.schedule_button(ButtonRelease {
+                        pos,
+                        expected,
+                        released,
+                        due,
+                        kind: ReleaseKind::DirtPathCover,
+                    });
+                }
+            } else if pending.is_some_and(|entry| entry.kind == ReleaseKind::DirtPathCover) {
+                self.cancel_button(pos);
+            }
+        }
     }
 
     fn refresh_snowy_ground(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {

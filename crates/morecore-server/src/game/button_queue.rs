@@ -23,6 +23,7 @@ pub(super) enum ReleaseKind {
     Plate,
     WeightedPlate,
     Composter,
+    DirtPathCover,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

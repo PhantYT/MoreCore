@@ -211,6 +211,16 @@ impl Vitals {
         true
     }
 
+    pub(super) fn air_supply(&self) -> i16 {
+        self.drowning.map_or(MAX_AIR, |state| state.air)
+    }
+
+    /// The HUD is sampled in normal play; empty/full transitions are immediate.
+    pub(super) fn air_supply_update(&self, last: i16, tick: u64) -> Option<i16> {
+        let air = self.air_supply();
+        (last != air && (air == 0 || air == MAX_AIR || tick % 5 == 0)).then_some(air)
+    }
+
     pub(super) fn sample_water_position(&mut self, now: Option<u64>) {
         self.water_position_sample = now;
         if now.is_none() {
@@ -447,6 +457,21 @@ fn valid_amount(amount: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn air_display_samples_authoritative_timer_and_resets_immediately() {
+        let mut vitals = Vitals::default();
+        assert_eq!(vitals.air_supply_update(300, 0), None);
+        for tick in 0..=5 {
+            vitals.sample_water_position(Some(tick));
+            assert!(!vitals.drowning_due(tick, AirMedium::Submerged));
+        }
+        assert_eq!(vitals.air_supply_update(300, 4), None);
+        assert_eq!(vitals.air_supply_update(300, 5), Some(295));
+        assert_eq!(vitals.air_supply_update(295, 5), None);
+        vitals.sample_water_position(None);
+        assert_eq!(vitals.air_supply_update(295, 6), Some(300));
+    }
 
     #[test]
     fn honey_can_increase_full_food_saturation_and_never_resurrect() {

@@ -271,6 +271,7 @@ mod tests {
             pickaxe_mining: Default::default(),
             mining_face: None,
             vitals: Default::default(),
+            last_air_sent: 300,
             persist_vitals: false,
             last_melee_attempt: None,
             last_attack: None,

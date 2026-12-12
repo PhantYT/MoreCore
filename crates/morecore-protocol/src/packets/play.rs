@@ -2241,6 +2241,8 @@ pub mod entity_data {
     /// Shared flags byte: 0x02 crouching, 0x08 sprinting, 0x10 swimming, 0x20 invisible,
     /// 0x40 glowing, 0x80 fall flying.
     pub const SHARED_FLAGS: u8 = 0;
+    /// Base entity air supply, an Int serializer in all supported versions.
+    pub const AIR_SUPPLY: u8 = 1;
     pub const POSE: u8 = 6;
     pub const FLAG_CROUCHING: u8 = 0x02;
     pub const FLAG_SPRINTING: u8 = 0x08;
