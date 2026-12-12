@@ -1,7 +1,7 @@
 //! Basic player-only pressure plates: pure contact and state helpers.
 
 use morecore_data::BlockState;
-use morecore_types::BlockPos;
+use morecore_types::{BlockPos, Direction};
 
 const HORIZONTAL: std::ops::RangeInclusive<f64> = 0.125..=0.875;
 const VERTICAL: std::ops::RangeInclusive<f64> = 0.0..=0.188;
@@ -29,6 +29,11 @@ pub(in crate::game) fn powered(state: BlockState) -> Option<bool> {
         "false" => Some(false),
         _ => None,
     }
+}
+
+/// Strong power reaches only the block directly under a pressed plate.
+pub(in crate::game) fn powers_mount(state: BlockState, toward_mount: Direction) -> bool {
+    toward_mount == Direction::Down && powered(state) == Some(true)
 }
 
 pub(in crate::game) fn set_pressed(state: BlockState, value: bool) -> Option<BlockState> {
@@ -90,6 +95,21 @@ mod tests {
             assert_eq!(powered(state), None);
             assert_eq!(set_pressed(state, true), None);
         }
+    }
+
+    #[test]
+    fn only_a_pressed_boolean_plate_strongly_powers_its_floor() {
+        for name in ["stone_pressure_plate", "oak_pressure_plate"] {
+            let up = BlockState::default_of(name).unwrap();
+            let pressed = set_pressed(up, true).unwrap();
+            for side in Direction::ALL {
+                assert_eq!(powers_mount(pressed, side), side == Direction::Down);
+                assert!(!powers_mount(up, side));
+            }
+        }
+        let weighted = BlockState::parse("light_weighted_pressure_plate[power=15]").unwrap();
+        assert!(!powers_mount(weighted, Direction::Down));
+        assert!(!powers_mount(BlockState(u16::MAX), Direction::Down));
     }
 
     #[test]

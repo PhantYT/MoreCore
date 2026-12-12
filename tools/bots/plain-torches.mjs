@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const plateFixture = process.env.MC_PLAIN_TORCH_PLATE === '1'
 const comparatorFixture = process.env.MC_PLAIN_TORCH_COMPARATOR === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-torches-'))
 const binary = process.env.MC_PLAIN_TORCHES_BINARY
@@ -57,6 +58,7 @@ async function launch (label, experimental) {
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\nexperimental-flat-wire = true\n' +
     (comparatorFixture ? 'experimental-comparators = true\n' : '') +
+    (plateFixture ? 'experimental-pressure-plates = true\n' : '') +
     (experimental ? 'experimental-redstone-torches = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -184,6 +186,27 @@ async function check (server, actor, viewer, enabled) {
   const lamp = support.offset(2, 0, 0)
   await place('stone', 0, support)
   await place('redstone_torch', 1, torch, [support, 5, [1, 0.5, 0.5]])
+  if (plateFixture) {
+    const mounted = lever
+    const side = support.offset(0, 0, -1)
+    await place('stone_pressure_plate', 2, mounted)
+    await place('oak_pressure_plate', 2, side)
+    const walk = (pos, feet = 0.06) => positionPacket(actor, [pos.x + 0.5, pos.y + feet, pos.z + 0.5], true)
+    assert.ok(prop(torch, 'facing', 'east') && prop(torch, 'lit', true), 'wrong initial wall torch')
+    walk(side)
+    await wait(() => prop(side, 'powered', true), 'side plate did not press')
+    await sendFence()
+    assert.ok(prop(torch, 'lit', true), 'side plate strongly powered a neighbor instead of its floor')
+    walk(mounted)
+    await wait(() => prop(mounted, 'powered', true), 'mounted plate did not press')
+    await sendFence()
+    assert.ok(prop(torch, 'lit', !enabled), 'pressed plate above the mount did not invert torch for both clients')
+    positionPacket(actor, anchor, true)
+    await wait(() => prop(mounted, 'powered', false), 'mounted plate did not release')
+    await wait(() => prop(torch, 'lit', true), 'torch did not relight after plate release')
+    console.log(`PASS ${actor.version}: only floor-strong plate power inverts the torch and releases it on the scheduled path (flag ${enabled}).`)
+    return
+  }
   await place('lever', 2, lever)
   if (comparatorFixture) {
     const comparator = lamp

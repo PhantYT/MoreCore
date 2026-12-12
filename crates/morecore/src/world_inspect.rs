@@ -13,7 +13,7 @@ use morecore_nbt::{ReadLimits, Tag, read_named};
 use morecore_server::game::{
     level_data::{DATA_VERSION_1_16_5, DATA_VERSION_1_21_4, DATA_VERSION_1_21_11, LevelData},
     playerdata::{Error as PlayerError, PlayerData},
-    world_disk::{WorldDiskError, decode_java_lz4},
+    world_disk::{MAX_COMPRESSED as MAX_SIDECAR_BYTES, WorldDiskError, decode_java_lz4},
 };
 use morecore_server::profile::{parse_uuid, uuid_string};
 use morecore_types::Dimension;
@@ -585,6 +585,9 @@ struct DeepStats {
     without_edit_blocker: usize,
     edit_unknown: usize,
     external: usize,
+    sidecars_present: usize,
+    sidecars_missing: usize,
+    sidecars_invalid: usize,
 }
 
 impl fmt::Display for RegionStats {
@@ -609,6 +612,13 @@ impl fmt::Display for RegionStats {
                 self.records - deep.examined,
                 deep.versions
             )?;
+            if deep.external != 0 {
+                write!(
+                    out,
+                    "; external sidecars (metadata only): {} present, {} missing, {} invalid/unreadable",
+                    deep.sidecars_present, deep.sidecars_missing, deep.sidecars_invalid,
+                )?;
+            }
             if self.empty_placeholders != 0 {
                 write!(out, "; zero-byte placeholders: {}", self.empty_placeholders)?;
             }
@@ -670,6 +680,36 @@ fn scan_regions(path: &Path, deep: bool, expected_y_pos: i32) -> io::Result<Opti
         }
     }
     Ok(Some(stats))
+}
+
+enum SidecarState {
+    Present,
+    Missing,
+    Invalid,
+}
+
+fn external_sidecar_state(region_path: &Path, (rx, rz): (i32, i32), slot: usize) -> SidecarState {
+    let coordinate = |region, relative| i32::try_from(i64::from(region) * 32 + relative).ok();
+    let (Some(x), Some(z)) = (
+        coordinate(rx, (slot % 32) as i64),
+        coordinate(rz, (slot / 32) as i64),
+    ) else {
+        return SidecarState::Invalid;
+    };
+    let path = region_path.with_file_name(format!("c.{x}.{z}.mcc"));
+    // Only metadata is read. A regular, bounded file can still contain invalid
+    // data; never treat it as a valid payload or as eligible for import.
+    match fs::symlink_metadata(path) {
+        Ok(meta)
+            if !link_like(&meta)
+                && meta.is_file()
+                && (1..=MAX_SIDECAR_BYTES as u64).contains(&meta.len()) =>
+        {
+            SidecarState::Present
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => SidecarState::Missing,
+        _ => SidecarState::Invalid,
+    }
 }
 
 fn count_records(
@@ -758,7 +798,14 @@ fn count_records(
                 Payload::Skipped { external } => {
                     deep.examined += 1;
                     deep.skipped += 1;
-                    deep.external += usize::from(external);
+                    if external {
+                        deep.external += 1;
+                        match external_sidecar_state(path, coords, slot) {
+                            SidecarState::Present => deep.sidecars_present += 1,
+                            SidecarState::Missing => deep.sidecars_missing += 1,
+                            SidecarState::Invalid => deep.sidecars_invalid += 1,
+                        }
+                    }
                 }
                 Payload::Budget => {
                     deep.bytes = MAX_DEEP_BYTES;
@@ -1360,6 +1407,43 @@ mod tests {
             symlink(&file, &canonical).unwrap();
             assert!(inspect_deep(&root.0).unwrap_err().contains("symbolic links"));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_sidecar_metadata_does_not_follow_the_target() {
+        use std::os::unix::fs::symlink;
+
+        let root = Temp::new();
+        let other = root.0.join("other");
+        fs::write(&other, b"not chunk data").unwrap();
+        let region = root.0.join("r.-1.0.mca");
+        let sidecar = root.0.join("c.-1.1.mcc"); // Region (-1, 0), slot x=31, z=1.
+        assert!(matches!(
+            external_sidecar_state(&region, (-1, 0), 63),
+            SidecarState::Missing
+        ));
+        symlink(other, &sidecar).unwrap();
+        assert!(matches!(
+            external_sidecar_state(&region, (-1, 0), 63),
+            SidecarState::Invalid
+        ));
+        fs::remove_file(&sidecar).unwrap();
+        fs::write(&sidecar, b"metadata only").unwrap();
+        assert!(matches!(
+            external_sidecar_state(&region, (-1, 0), 63),
+            SidecarState::Present
+        ));
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&sidecar)
+            .unwrap()
+            .set_len(MAX_SIDECAR_BYTES as u64 + 1)
+            .unwrap();
+        assert!(matches!(
+            external_sidecar_state(&region, (-1, 0), 63),
+            SidecarState::Invalid
+        ));
     }
 
     #[test]

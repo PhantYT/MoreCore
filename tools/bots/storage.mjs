@@ -234,7 +234,7 @@ async function externalizeRecord (bytes, entry, regions) {
 
 async function boundaryStorage (mode = 'inline') {
   const lz4 = mode === 'lz4' || mode === 'inspect'
-  const external = mode === 'external' ? boundaryColumns[1] : undefined
+  const external = (mode === 'external' || mode === 'external-inspect') ? boundaryColumns[1] : undefined
   const cwd = await setup(`boundaries-${mode}`, true)
   let server = await start(cwd)
   await joinPlayer(server, '1.21.11', 'Bounds')
@@ -274,6 +274,28 @@ async function boundaryStorage (mode = 'inline') {
     assert.deepEqual(await readFile(join(world, 'level.dat')), savedLevel)
     for (const [file, bytes] of baseline) assert.deepEqual(await readFile(join(regions, file)), bytes)
     console.log('PASS deep inspect: two records compressed by lz4-java and two zlib records count as valid; source bytes unchanged.')
+    return
+  }
+
+  if (mode === 'external-inspect') {
+    const world = join(cwd, worldDir)
+    const savedLevel = await readFile(join(world, 'level.dat'))
+    async function inspectMetadata (expected) {
+      const { stdout } = await promisify(execFile)(binary, ['world-inspect', '--deep', world], { timeout: 15_000 })
+      assert.match(stdout, /3 valid payloads, 1 skipped/)
+      assert.ok(stdout.includes(`external sidecars (metadata only): ${expected}`), stdout)
+      assert.deepEqual(await readFile(join(world, 'level.dat')), savedLevel)
+      for (const [file, bytes] of baseline) assert.deepEqual(await readFile(join(regions, file)), bytes)
+    }
+    await inspectMetadata('1 present, 0 missing, 0 invalid/unreadable')
+    assert.deepEqual(await readFile(sidecar.path), sidecar.payload)
+    await rm(sidecar.path)
+    await inspectMetadata('0 present, 1 missing, 0 invalid/unreadable')
+    await assert.rejects(stat(sidecar.path), { code: 'ENOENT' })
+    await writeFile(sidecar.path, Buffer.alloc(0), { flag: 'wx' })
+    await inspectMetadata('0 present, 0 missing, 1 invalid/unreadable')
+    assert.equal((await stat(sidecar.path)).size, 0)
+    console.log('PASS deep inspect: referenced external sidecar reported as present, missing or invalid by metadata only; no inspected files modified.')
     return
   }
 
@@ -594,6 +616,7 @@ try {
   if (process.env.MC_STORAGE_LZ4 === '1') await boundaryStorage('lz4')
   if (process.env.MC_STORAGE_LZ4_INSPECT === '1') await boundaryStorage('inspect')
   if (process.env.MC_STORAGE_EXTERNAL === '1') await boundaryStorage('external')
+  if (process.env.MC_STORAGE_EXTERNAL_INSPECT === '1') await boundaryStorage('external-inspect')
   if (process.env.MC_STORAGE_VERTICAL_BOUNDS === '1') await verticalStorage()
   if (process.env.MC_STORAGE_EMPTY_REGION === '1') await emptyRegionStorage()
   if (process.env.MC_STORAGE_IMPORT_PLACEHOLDER === '1') await importPlaceholderStorage()

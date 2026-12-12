@@ -690,7 +690,7 @@ impl Region {
             if entry.kind == ReleaseKind::Torch
                 && (!ctx.config.experimental_redstone_torches
                     || self
-                        .torch_target_at(entry.pos, entry.expected)
+                        .torch_target_at(ctx, entry.pos, entry.expected)
                         .map(|(state, _)| state)
                         != Some(entry.released))
             {
@@ -1230,11 +1230,15 @@ impl Region {
                     && click.mode == 4
                     && matches!(click.button, 0 | 1) =>
             {
-                usize::from(
-                    p.inventory
-                        .plain_window_throw(click.slot, click.button == 1)
-                        .is_some(),
-                )
+                let stack = if click.slot == 0 {
+                    if !config.experimental_plain_crafting || click.button != 0 {
+                        return 0;
+                    }
+                    p.inventory.plain_craft_result_throw()
+                } else {
+                    p.inventory.plain_window_throw(click.slot, click.button == 1)
+                };
+                usize::from(stack.is_some())
             }
             Some(PlayPacket::PlayerAction {
                 action: Action::DropItem | Action::DropAllItems,

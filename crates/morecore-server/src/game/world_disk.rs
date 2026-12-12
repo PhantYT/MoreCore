@@ -31,7 +31,8 @@ use super::{
     playerdata::{Error as PlayerDataError, PlayerData},
 };
 
-const MAX_COMPRESSED: usize = 8 * 1024 * 1024;
+/// Maximum encoded chunk size accepted by disk reads, including external sidecars.
+pub const MAX_COMPRESSED: usize = 8 * 1024 * 1024;
 const MAX_INFLATED: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]

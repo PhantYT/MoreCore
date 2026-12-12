@@ -971,6 +971,32 @@ impl Inventory {
         true
     }
 
+    /// Q on the derived 2×2 result can throw one entire recipe with an empty
+    /// cursor. This only plans the stack; admission is decided by the region.
+    pub(super) fn plain_craft_result_throw(&self) -> Option<ItemStack> {
+        if self.plain_cursor.is_some() {
+            return None;
+        }
+        let output = self.craft_plan()?.output;
+        Self::window_stack_limit(output)?;
+        Some(output)
+    }
+
+    /// The caller has already made space for the matching ground entity.
+    pub(super) fn commit_plain_craft_result_throw(&mut self, drop: ItemStack) -> bool {
+        if self.plain_cursor.is_some() {
+            return false;
+        }
+        let Some(plan) = self.craft_plan() else {
+            return false;
+        };
+        if plan.output != drop || Self::window_stack_limit(plan.output).is_none() {
+            return false;
+        }
+        self.apply_crafting_grid(plan.remaining);
+        true
+    }
+
     /// Recompute and shift-take each whole recipe, until the same result stops fitting.
     /// No partial output, item spill, or consumption on an unsuccessful iteration.
     pub(super) fn shift_crafting_result(&mut self) -> bool {
@@ -1614,6 +1640,28 @@ mod tests {
         assert_eq!(inv.cursor(), None);
         assert_eq!(inv.get(HOTBAR_START), None);
         assert!(!inv.commit_plain_cursor_drop(false, one));
+    }
+
+    #[test]
+    fn craft_result_throw_requires_whole_attested_result_and_empty_cursor() {
+        let mut inv = Inventory::default();
+        inv.set_plain(HOTBAR_START, named("stone", 1));
+        inv.set_plain(CRAFT_START, named("oak_log", 1));
+        let full = named("oak_planks", 4);
+        assert!(inv.click_plain_left(HOTBAR_START as i16));
+        assert_eq!(inv.plain_craft_result_throw(), None);
+        assert!(!inv.commit_plain_craft_result_throw(full));
+        assert!(inv.click_plain_left(HOTBAR_START as i16));
+
+        assert_eq!(inv.plain_craft_result_throw(), Some(full));
+        assert!(!inv.commit_plain_craft_result_throw(named("oak_planks", 1)));
+        assert_eq!(inv.get(CRAFT_START), Some(named("oak_log", 1)));
+        assert!(inv.commit_plain_craft_result_throw(full));
+        assert!(!inv.commit_plain_craft_result_throw(full));
+        assert_eq!(inv.plain_craft_result_throw(), None);
+        assert_eq!(inv.get(CRAFT_START), None);
+        assert_eq!(inv.get(HOTBAR_START), Some(named("stone", 1)));
+        assert_eq!(inv.cursor(), None);
     }
 
     #[test]

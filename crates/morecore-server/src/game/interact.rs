@@ -2137,7 +2137,7 @@ impl Region {
         }
     }
 
-    fn torch_support_power(&self, pos: BlockPos, state: BlockState) -> Option<bool> {
+    fn torch_support_power(&self, pos: BlockPos, state: BlockState, allow_plates: bool) -> Option<bool> {
         let support = pos.relative(block::torch_state::support_direction(state)?);
         if !self.may_use(support.chunk()) {
             return None;
@@ -2156,7 +2156,9 @@ impl Region {
                 .flatten();
             match observed {
                 Some(control) if control.is_valid() => {
-                    if block::torch_state::powers_mount(control, side.opposite()) {
+                    if block::torch_state::powers_mount(control, side.opposite())
+                        || (allow_plates && block::plate_state::powers_mount(control, side.opposite()))
+                    {
                         return Some(true);
                     }
                 }
@@ -2166,15 +2168,23 @@ impl Region {
         known.then_some(false)
     }
 
-    pub(super) fn torch_target_at(&self, pos: BlockPos, state: BlockState) -> Option<(BlockState, u64)> {
-        block::torch_state::transition(state, self.torch_support_power(pos, state)?)
+    pub(super) fn torch_target_at(
+        &self,
+        ctx: &Shared<'_>,
+        pos: BlockPos,
+        state: BlockState,
+    ) -> Option<(BlockState, u64)> {
+        block::torch_state::transition(
+            state,
+            self.torch_support_power(pos, state, ctx.config.experimental_pressure_plates)?,
+        )
     }
 
     fn refresh_torches(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
         if changed.is_empty() || changed.len() > 32 {
             return;
         }
-        // A lever/button affects a torch through their common mounting block.
+        // A lever, button, or plate affects a torch through their common mounting block.
         let mut candidates = Vec::new();
         for &(pos, _) in changed {
             candidates.push(pos);
@@ -2200,7 +2210,8 @@ impl Region {
             if block::torch_state::support_direction(state).is_none() {
                 continue;
             }
-            let Some(powered) = self.torch_support_power(pos, state) else {
+            let Some(powered) = self.torch_support_power(pos, state, ctx.config.experimental_pressure_plates)
+            else {
                 continue;
             };
             let existing = self.buttons.peek(pos);
@@ -4677,6 +4688,20 @@ impl Region {
         }
     }
 
+    fn try_plain_craft_result_throw(&mut self, ctx: &Shared<'_>, i: usize) -> bool {
+        let Some(stack) = self.players[i].inventory.plain_craft_result_throw() else {
+            return false;
+        };
+        let Some(entity) = self.plain_drop_entity(ctx, i, stack) else {
+            return false;
+        };
+        if !self.players[i].inventory.commit_plain_craft_result_throw(stack) {
+            return false;
+        }
+        self.add_ground_item(entity);
+        true
+    }
+
     fn try_plain_window_throw(&mut self, ctx: &Shared<'_>, i: usize, slot: i16, all: bool) -> bool {
         let Some(stack) = self.players[i].inventory.plain_window_throw(slot, all) else {
             return false;
@@ -4729,7 +4754,11 @@ impl Region {
                 ctx.config.experimental_ground_drops && self.try_plain_cursor_drop(ctx, i, click.button == 0)
             } else if throwing {
                 ctx.config.experimental_ground_drops
-                    && self.try_plain_window_throw(ctx, i, click.slot, click.button == 1)
+                    && if click.slot == 0 {
+                        crafting && click.button == 0 && self.try_plain_craft_result_throw(ctx, i)
+                    } else {
+                        self.try_plain_window_throw(ctx, i, click.slot, click.button == 1)
+                    }
             } else {
                 let p = &mut self.players[i];
                 match (click.mode, click.button) {
