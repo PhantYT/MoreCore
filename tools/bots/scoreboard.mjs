@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
+import nbt from 'prismarine-nbt'
 import { openClient, versions } from './local-client.mjs'
 
 const dir = await mkdtemp(join(tmpdir(), 'mc-local-scoreboard-'))
@@ -504,6 +505,58 @@ try {
   await expect(ops[2], rowName, 'Scoreboard updated')
   await expectCounts(nameBase.map(([c, n]) => [c, n + 3]))
   for (const [c, n] of nameBase) verifyName(c, c.scoreEvents[n + 2], true, false)
+  const styledObserved = ops.map(c => [c, c.scoreEvents.length])
+  const styledObjective = format + ' styled '
+  const styledRow = row + ' styled '
+  const objectiveStyle = '{"color":"gold","bold":true,"italic":false}'
+  const rowStyle = '{"color":"#12ab34","underlined":true}'
+  await expect(first, styledObjective + objectiveStyle, 'command.unknown.command')
+  await expect(first, styledRow + rowStyle, 'command.unknown.command')
+  await expect(ops[2], styledObjective + '{"click_event":{"action":"run_command"}}', 'Expected styled numberformat')
+  await expect(ops[2], styledRow + '{"text":"not a numeric style"}', 'Expected styled numberformat')
+  await expectCounts(styledObserved)
+  await expect(ops[2], styledObjective + objectiveStyle, 'Scoreboard updated')
+  await expect(ops[1], styledObjective + '{"italic":false,"bold":true,"color":"gold"}', 'Scoreboard updated')
+  await expect(ops[2], styledRow + rowStyle, 'Scoreboard updated')
+  await expect(ops[1], styledRow + '{"underlined":true,"color":"#12AB34"}', 'Scoreboard updated')
+  await expect(ops[2], '/scoreboard players get StyledSwap styled', 'Scoreboard score: -1')
+  await expectCounts(styledObserved.map(([c, n]) => [c, n + 2]))
+  function verifyStyledNumber (c, packet, expectedStyle) {
+    if (c.version === '1.16.5') {
+      assert.equal(packet.number_format, undefined)
+      assert.equal(packet.styling, undefined)
+      return
+    }
+    assert.equal(packet.number_format, 1, c.version)
+    assert.deepEqual(nbt.simplify(packet.styling), expectedStyle)
+  }
+  const expectObjectiveStyle = { color: 'gold', bold: 1, italic: 0 }
+  const expectRowStyle = { color: '#12AB34', underlined: 1 }
+  for (const [c, n] of styledObserved) {
+    const [objectivePacket, rowPacket] = c.scoreEvents.slice(n)
+    assert.deepEqual([objectivePacket.kind, objectivePacket.action, objectivePacket.name],
+      ['scoreboard_objective', 2, 'styled'])
+    assert.deepEqual([rowPacket.kind, rowPacket.scoreName, rowPacket.itemName, rowPacket.value],
+      ['scoreboard_score', 'styled', 'StyledSwap', -1])
+    verifyStyledNumber(c, objectivePacket, expectObjectiveStyle)
+    verifyStyledNumber(c, rowPacket, expectRowStyle)
+  }
+  const styleJoin = open('StyleViewer', versions[2])
+  const snapshotObjective = () => styleJoin.scoreEvents.find(e => e.kind === 'scoreboard_objective' && e.name === 'styled')
+  const snapshotRow = () => styleJoin.scoreEvents.find(e => e.kind === 'scoreboard_score' &&
+    e.scoreName === 'styled' && e.itemName === 'StyledSwap')
+  await until(() => styleJoin.joined && styleJoin.chunks > 0 && snapshotObjective() && snapshotRow(),
+    'Styled objective/row snapshot was not received')
+  verifyStyledNumber(styleJoin, snapshotObjective(), expectObjectiveStyle)
+  verifyStyledNumber(styleJoin, snapshotRow(), expectRowStyle)
+  await expect(ops[2], row, 'Scoreboard updated')
+  await expect(ops[2], format, 'Scoreboard updated')
+  await expectCounts(styledObserved.map(([c, n]) => [c, n + 4]))
+  for (const [c, n] of styledObserved) {
+    verifyRow(c, c.scoreEvents[n + 2], -1, false)
+    verifyFormat(c, c.scoreEvents[n + 3], 2, false)
+  }
+  console.log('PASS native styled scoreboard objective and row; exact style NBT, legacy fallback, dedup and snapshots.')
   console.log('PASS native displayed score row label, exact holder, independent numeric format, reset and snapshot.')
   console.log('PASS native fixed score row, unchanged score, dedup, legacy numeric fallback and modern snapshot.')
   console.log('PASS native per-holder blank override, signed updates, reset, legacy fallback and join.')

@@ -2,7 +2,8 @@
 //! No server scoreboard, scoreboard command, memberships, or unsolicited traffic.
 
 use morecore_data::packets::PlayS2C;
-use morecore_text::Text;
+use morecore_nbt::Compound;
+use morecore_text::{Color, Text};
 use morecore_types::ProtocolVersion;
 
 use super::{Clientbound, write_text};
@@ -87,9 +88,43 @@ pub enum ObjectiveAction<'a> {
     Update { title: &'a Text, render: ScoreRender },
 }
 
+/// Bounded, noninteractive style of a numeric score. There is no component
+/// content, event, or selector inside a styled number wire payload.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScoreNumberStyle {
+    pub color: Option<Color>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underlined: Option<bool>,
+    pub strikethrough: Option<bool>,
+    pub obfuscated: Option<bool>,
+}
+
+impl ScoreNumberStyle {
+    fn nbt(self) -> Compound {
+        let mut style = Compound::new();
+        if let Some(color) = self.color {
+            style.insert("color", color.to_string());
+        }
+        for (field, flag) in [
+            ("bold", self.bold),
+            ("italic", self.italic),
+            ("underlined", self.underlined),
+            ("strikethrough", self.strikethrough),
+            ("obfuscated", self.obfuscated),
+        ] {
+            if let Some(flag) = flag {
+                style.insert(field, i8::from(flag));
+            }
+        }
+        style
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScoreNumberFormat<'a> {
     Blank,
+    Styled(ScoreNumberStyle),
     Fixed(&'a Text),
 }
 
@@ -107,31 +142,39 @@ fn check_name(s: &str, max: usize, field: &'static str, v: ProtocolVersion) -> R
     Ok(())
 }
 
-fn fixed_number_text(
+fn number_format_payload(
     format: Option<ScoreNumberFormat<'_>>,
     v: ProtocolVersion,
 ) -> Result<Vec<u8>, EncodeError> {
     let mut bytes = Vec::new();
-    if let Some(ScoreNumberFormat::Fixed(text)) = format {
-        write_text(&mut bytes, text, v)?;
-        if bytes.len() > MAX_TITLE_BYTES {
-            return Err(EncodeError::Unrepresentable(
-                "scoreboard fixed number text length",
-                v.name(),
-            ));
+    match format {
+        Some(ScoreNumberFormat::Styled(style)) => bytes.write_nbt(&style.nbt(), v)?,
+        Some(ScoreNumberFormat::Fixed(text)) => {
+            write_text(&mut bytes, text, v)?;
+            if bytes.len() > MAX_TITLE_BYTES {
+                return Err(EncodeError::Unrepresentable(
+                    "scoreboard fixed number text length",
+                    v.name(),
+                ));
+            }
         }
+        _ => {}
     }
     Ok(bytes)
 }
 
-fn write_number_format(out: &mut Vec<u8>, format: Option<ScoreNumberFormat<'_>>, fixed: &[u8]) {
+fn write_number_format(out: &mut Vec<u8>, format: Option<ScoreNumberFormat<'_>>, payload: &[u8]) {
     out.write_bool(format.is_some());
     match format {
         None => {}
         Some(ScoreNumberFormat::Blank) => out.write_varint(0),
+        Some(ScoreNumberFormat::Styled(_)) => {
+            out.write_varint(1);
+            out.write_bytes(payload);
+        }
         Some(ScoreNumberFormat::Fixed(_)) => {
             out.write_varint(2);
-            out.write_bytes(fixed);
+            out.write_bytes(payload);
         }
     }
 }
@@ -160,8 +203,8 @@ impl Clientbound for ScoreObjective<'_> {
                 ));
             }
         }
-        let fixed = if v != V1_16_5 && render.is_some() {
-            fixed_number_text(self.number_format, v)?
+        let format_payload = if v != V1_16_5 && render.is_some() {
+            number_format_payload(self.number_format, v)?
         } else {
             Vec::new()
         };
@@ -171,7 +214,7 @@ impl Clientbound for ScoreObjective<'_> {
             out.write_bytes(&title_bytes);
             out.write_varint(render as i32);
             if v != V1_16_5 {
-                write_number_format(out, self.number_format, &fixed);
+                write_number_format(out, self.number_format, &format_payload);
             }
         }
         Ok(())
@@ -224,8 +267,8 @@ impl Clientbound for SetScore<'_> {
     fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
         check_name(self.holder, MAX_HOLDER, "scoreboard holder", v)?;
         check_name(self.objective, MAX_OBJECTIVE, "scoreboard objective name", v)?;
-        let fixed = if v != V1_16_5 {
-            fixed_number_text(self.number_format, v)?
+        let format_payload = if v != V1_16_5 {
+            number_format_payload(self.number_format, v)?
         } else {
             Vec::new()
         };
@@ -250,7 +293,7 @@ impl Clientbound for SetScore<'_> {
         if v != V1_16_5 {
             out.write_bool(self.display_name.is_some());
             out.write_bytes(&display_bytes);
-            write_number_format(out, self.number_format, &fixed);
+            write_number_format(out, self.number_format, &format_payload);
         }
         Ok(())
     }
@@ -353,8 +396,15 @@ mod tests {
     #[test]
     fn score_row_formats_only_modern_clients() {
         let fixed = Text::literal("Round 一");
+        let styled = ScoreNumberStyle {
+            color: Some(Color::Rgb(0x12_34_AB)),
+            bold: Some(true),
+            italic: Some(false),
+            ..Default::default()
+        };
         for (number_format, kind) in [
             (ScoreNumberFormat::Blank, 0),
+            (ScoreNumberFormat::Styled(styled), 1),
             (ScoreNumberFormat::Fixed(&fixed), 2),
         ] {
             for (v, [_, _, score_id, _]) in LAYOUTS {
@@ -382,7 +432,15 @@ mod tests {
                     title(&mut r, v);
                     assert_eq!(r.u8(), Ok(1));
                     assert_eq!(r.varint(), Ok(kind));
-                    if kind == 2 {
+                    if kind == 1 {
+                        use morecore_nbt::Tag;
+                        let wire = r.nbt(v).unwrap().unwrap();
+                        let mut expected = Compound::new();
+                        expected.insert("color", Tag::String("#1234AB".into()));
+                        expected.insert("bold", Tag::Byte(1));
+                        expected.insert("italic", Tag::Byte(0));
+                        assert_eq!(wire, expected);
+                    } else if kind == 2 {
                         title(&mut r, v);
                     }
                 }

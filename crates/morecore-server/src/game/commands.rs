@@ -622,6 +622,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                     t.literal(objective, "blank", true);
                     let fixed = t.literal(objective, "fixed", false);
                     t.argument(fixed, "contents", greedy, true);
+                    let styled = t.literal(objective, "styled", false);
+                    t.argument(styled, "style", greedy, true);
                     let operation = t.literal(players, "operation", false);
                     let holder = t.argument(operation, "target", word, false);
                     let objective = t.argument(holder, "targetObjective", word, false);
@@ -649,6 +651,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                     t.literal(format, "blank", true);
                     let fixed = t.literal(format, "fixed", false);
                     t.argument(fixed, "contents", greedy, true);
+                    let styled = t.literal(format, "styled", false);
+                    t.argument(styled, "style", greedy, true);
                     t.literal(objectives, "list", true);
                     let set = t.literal(objectives, "setdisplay", false);
                     for slot in score_slot_names() {
@@ -909,6 +913,10 @@ pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &[
     "rabbit_stew",
     "golden_carrot",
     "dried_kelp",
+    "beef",
+    "porkchop",
+    "mutton",
+    "rabbit",
 ];
 pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite", "diorite", "andesite"];
 pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
@@ -1159,10 +1167,10 @@ fn options<'a>(
             "display",
         ],
         ("scoreboard", ["players", "display"]) => &["name"],
-        ("scoreboard", ["players", "numberformat", _, _]) => &["blank", "fixed"],
+        ("scoreboard", ["players", "numberformat", _, _]) => &["blank", "fixed", "styled"],
         ("scoreboard", ["objectives"]) => &["add", "remove", "list", "modify", "setdisplay"],
         ("scoreboard", ["objectives", "modify", _]) => &["displayname", "numberformat", "rendertype"],
-        ("scoreboard", ["objectives", "modify", _, "numberformat"]) => &["blank", "fixed"],
+        ("scoreboard", ["objectives", "modify", _, "numberformat"]) => &["blank", "fixed", "styled"],
         ("scoreboard", ["objectives", "modify", _, "rendertype"]) => &["integer", "hearts"],
         ("scoreboard", ["objectives", "add", _]) => &["dummy"],
         ("scoreboard", ["objectives", "setdisplay"]) => {
@@ -1644,6 +1652,40 @@ fn plain_scoreboard_text(raw: &str) -> Option<Text> {
         .then(|| Text::literal(literal))
 }
 
+fn parse_score_number_style(input: &str) -> Option<morecore_protocol::packets::scoreboard::ScoreNumberStyle> {
+    use morecore_protocol::packets::scoreboard::ScoreNumberStyle;
+    use serde_json::Value;
+
+    if input.len() > 512 {
+        return None;
+    }
+    let Value::Object(object) = serde_json::from_str(input).ok()? else {
+        return None;
+    };
+    let mut style = ScoreNumberStyle::default();
+    for (field, value) in object {
+        match field.as_str() {
+            "color" => {
+                let name = value.as_str()?;
+                if name
+                    .strip_prefix('#')
+                    .is_some_and(|hex| !hex.bytes().all(|c| c.is_ascii_hexdigit()))
+                {
+                    return None;
+                }
+                style.color = Some(morecore_text::Color::parse(name)?);
+            }
+            "bold" => style.bold = Some(value.as_bool()?),
+            "italic" => style.italic = Some(value.as_bool()?),
+            "underlined" => style.underlined = Some(value.as_bool()?),
+            "strikethrough" => style.strikethrough = Some(value.as_bool()?),
+            "obfuscated" => style.obfuscated = Some(value.as_bool()?),
+            _ => return None,
+        }
+    }
+    Some(style)
+}
+
 fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
     use super::scoreboard::{Error as ScoreError, NumberFormat, OPERATIONS, Wire};
     use morecore_protocol::packets::scoreboard::{ScoreRender, ScoreSlot};
@@ -1774,10 +1816,25 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             g.scoreboard
                 .set_row_format(objective, holder, NumberFormat::Fixed(Box::new(contents)))
         }
+        ["players", "numberformat", holder, objective, "styled", _, ..] => {
+            let mut tail = rest;
+            for token in ["players", "numberformat", holder, objective, "styled"] {
+                tail = tail[token.len()..].trim_start();
+            }
+            let Some(style) = parse_score_number_style(tail) else {
+                fail(
+                    g,
+                    "Expected styled numberformat with a bounded JSON object containing only color and boolean decorations.",
+                );
+                return;
+            };
+            g.scoreboard
+                .set_row_format(objective, holder, NumberFormat::Styled(style))
+        }
         ["players", "numberformat", ..] => {
             fail(
                 g,
-                "Expected players numberformat <holder> <objective> [blank|fixed <plain JSON text>]. Modern clients only render the override.",
+                "Expected players numberformat <holder> <objective> [blank|fixed <plain JSON text>|styled <style object>]. Modern clients only render the override.",
             );
             return;
         }
@@ -1874,10 +1931,24 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             g.scoreboard
                 .set_number_format(name, NumberFormat::Fixed(Box::new(contents)))
         }
+        ["objectives", "modify", name, "numberformat", "styled", _, ..] => {
+            let mut tail = rest;
+            for token in ["objectives", "modify", name, "numberformat", "styled"] {
+                tail = tail[token.len()..].trim_start();
+            }
+            let Some(style) = parse_score_number_style(tail) else {
+                fail(
+                    g,
+                    "Expected styled numberformat with a bounded JSON object containing only color and boolean decorations.",
+                );
+                return;
+            };
+            g.scoreboard.set_number_format(name, NumberFormat::Styled(style))
+        }
         ["objectives", "modify", _, "numberformat", ..] => {
             fail(
                 g,
-                "Expected numberformat blank, fixed with plain JSON text, or no mode to restore the default. Supported by 1.21+ clients.",
+                "Expected numberformat blank, fixed with plain JSON text, styled with a style object, or no mode to restore the default. Supported by 1.21+ clients.",
             );
             return;
         }
@@ -5986,6 +6057,28 @@ fn teleport_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoreboard_number_style_admits_only_safe_decorations_and_color() {
+        let style = parse_score_number_style(r##"{"color":"#12ab34","bold":true,"italic":false}"##).unwrap();
+        assert_eq!(style.color, Some(morecore_text::Color::Rgb(0x12_AB_34)));
+        assert_eq!(style.bold, Some(true));
+        assert_eq!(style.italic, Some(false));
+        assert_eq!(style.obfuscated, None);
+        for bad in [
+            r#"{"text":"anything"}"#,
+            r#"{"font":"minecraft:default"}"#,
+            r#"{"click_event":{"action":"run_command"}}"#,
+            r#"{"bold":1}"#,
+            r#"{"color":"invisible"}"#,
+            r##"{"color":"#+FFFFF"}"##,
+            r#"{"bold":null}"#,
+            "[]",
+        ] {
+            assert!(parse_score_number_style(bad).is_none(), "{bad}");
+        }
+        assert!(parse_score_number_style(&format!("{{{}}}", " ".repeat(512))).is_none());
+    }
 
     #[test]
     fn fixed_scoreboard_labels_are_small_plain_json_literals_only() {

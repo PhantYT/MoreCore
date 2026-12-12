@@ -28,6 +28,8 @@ pub(super) fn food(stack: ItemStack) -> Option<Food> {
         "bread" => (5, 6.0),
         "carrot" => (3, 3.600_000_1),
         "cooked_beef" => (8, 12.8),
+        "beef" | "porkchop" | "rabbit" => (3, 1.800_000_1),
+        "mutton" => (2, 1.2),
         "baked_potato" => (5, 6.0),
         "cooked_porkchop" => (8, 12.8),
         "beetroot" => (1, 1.2),
@@ -179,11 +181,8 @@ mod tests {
             stack("golden_apple", 1),
             stack("glistering_melon_slice", 1),
             stack("melon", 1),
-            stack("beef", 1),
             stack("poisonous_potato", 1),
-            stack("porkchop", 1),
             stack("chicken", 1),
-            stack("mutton", 1),
             stack("apple", 65),
             stack("apple", 0),
             stack("apple", 1).with_damage(1),
@@ -264,6 +263,33 @@ mod tests {
         assert_eq!(inventory.main_hand(), Some(stack("dried_kelp", 1)));
         assert!(!inventory.commit_plain_consumption(ready, food.remainder));
         assert_eq!(eat.observe(Some(token), 132), None);
+    }
+
+    #[test]
+    fn plain_raw_meats_take_32_ticks_and_consume_one_from_the_same_slot() {
+        for (name, nutrition, saturation) in [
+            ("beef", 3, 1.800_000_1),
+            ("porkchop", 3, 1.800_000_1),
+            ("mutton", 2, 1.2),
+            ("rabbit", 3, 1.800_000_1),
+        ] {
+            let input = stack(name, 3);
+            let mut inventory = Inventory::default();
+            assert_eq!(inventory.insert_plain(input), None);
+            let token = inventory.plan_plain_drop(false).unwrap();
+            let mut eat = EatState::default();
+            assert!(eat.start(token, 100));
+            assert_eq!(eat.observe(Some(token), 131), None);
+            let (due, meat) = eat.observe(Some(token), 132).unwrap();
+            assert_eq!(
+                (meat.nutrition, meat.saturation, meat.remainder),
+                (nutrition, saturation, None)
+            );
+            assert!(inventory.commit_plain_consumption(due, meat.remainder));
+            assert_eq!(inventory.main_hand(), Some(stack(name, 2)));
+            assert!(!inventory.commit_plain_consumption(due, meat.remainder));
+            assert_eq!(eat.observe(Some(token), 133), None);
+        }
     }
 
     #[test]

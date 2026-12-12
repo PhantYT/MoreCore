@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use morecore_protocol::error::EncodeError;
 use morecore_protocol::packets::Clientbound;
 use morecore_protocol::packets::scoreboard::{
-    ObjectiveAction, ResetScore, ScoreDisplay, ScoreNumberFormat, ScoreObjective, ScoreRender, ScoreSlot,
-    SetScore,
+    ObjectiveAction, ResetScore, ScoreDisplay, ScoreNumberFormat, ScoreNumberStyle, ScoreObjective,
+    ScoreRender, ScoreSlot, SetScore,
 };
 use morecore_text::Text;
 use morecore_types::ProtocolVersion;
@@ -20,6 +20,7 @@ pub(super) enum NumberFormat {
     #[default]
     Default,
     Blank,
+    Styled(ScoreNumberStyle),
     Fixed(Box<Text>),
 }
 
@@ -28,6 +29,7 @@ impl NumberFormat {
         match self {
             Self::Default => None,
             Self::Blank => Some(ScoreNumberFormat::Blank),
+            Self::Styled(style) => Some(ScoreNumberFormat::Styled(*style)),
             Self::Fixed(text) => Some(ScoreNumberFormat::Fixed(text)),
         }
     }

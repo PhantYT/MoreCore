@@ -855,9 +855,29 @@ pub(in crate::game) fn isolated_tripwire_hook_uses_face(hook: BlockState, face: 
         && hook.get("powered") == Some("false")
 }
 
-/// An isolated dry straight plain rail uses a rigid stone floor. The
+fn is_rail_name(name: &str) -> bool {
+    matches!(name, "rail" | "powered_rail" | "detector_rail" | "activator_rail")
+}
+
+/// Rails need a rigid perimeter, not just central support. On known
+/// slab/stair shapes the full top and rigid perimeter tests agree.
+fn known_rail_floor(support: BlockState) -> Option<bool> {
+    if !support.is_valid() {
+        return None;
+    }
+    let name = support.block().name;
+    if matches!(name, "chain" | "iron_chain") {
+        return Some(false);
+    }
+    if name == "stone" || is_slab(support) || name.ends_with("_stairs") {
+        return Some(button_or_lever_support(support, Up));
+    }
+    None
+}
+
+/// An isolated dry straight plain rail uses a known rigid floor. The
 /// adjacent positions at three heights must be known not to be rails.
-pub(in crate::game) fn isolated_rail_uses_stone_floor(
+pub(in crate::game) fn isolated_rail_uses_floor(
     rail: BlockState,
     support: BlockState,
     face: Direction,
@@ -865,20 +885,13 @@ pub(in crate::game) fn isolated_rail_uses_stone_floor(
 ) -> bool {
     face == Up
         && rail.is_valid()
-        && support.is_valid()
         && rail.block().name == "rail"
-        && support.block().name == "stone"
+        && known_rail_floor(support) == Some(true)
         && matches!(rail.get("shape"), Some("north_south" | "east_west"))
         && rail.get("waterlogged") == Some("false")
         && [North, South, East, West].into_iter().all(|side| {
             (-1..=1).all(|dy| {
-                neighbor(side, dy).is_some_and(|state| {
-                    state.is_valid()
-                        && !matches!(
-                            state.block().name,
-                            "rail" | "powered_rail" | "detector_rail" | "activator_rail"
-                        )
-                })
+                neighbor(side, dy).is_some_and(|state| state.is_valid() && !is_rail_name(state.block().name))
             })
         })
 }
@@ -1133,6 +1146,10 @@ fn supported(world: &mut impl BlockGetter, block: u16, target: BlockPos) -> bool
             return hanging_root_support(above);
         }
         return sturdy(above) || same_plant(above);
+    }
+    if is_rail_name(name) {
+        let below = world.block(target.relative(Down));
+        return known_rail_floor(below).unwrap_or_else(|| below.is_valid() && sturdy(below));
     }
     if name == "moss_carpet" {
         return moss_carpet_floor(world.block(target.relative(Down)));
@@ -1905,25 +1922,25 @@ mod soil_tests {
     }
 
     #[test]
-    fn only_dry_straight_plain_rail_without_known_connections_uses_stone_floor() {
+    fn only_dry_straight_plain_rail_without_known_connections_uses_rigid_floor() {
         let block = |name| BlockState::parse(name).unwrap();
         let support = block("stone");
         let rail = block("rail[shape=east_west,waterlogged=false]");
         let clear = |_, _| Some(BlockState::AIR);
-        assert!(isolated_rail_uses_stone_floor(rail, support, Up, clear));
-        assert!(!isolated_rail_uses_stone_floor(rail, support, North, clear));
+        assert!(isolated_rail_uses_floor(rail, support, Up, clear));
+        assert!(!isolated_rail_uses_floor(rail, support, North, clear));
         for other in [
             "rail[shape=north_west,waterlogged=false]",
             "rail[shape=ascending_east,waterlogged=false]",
             "rail[shape=north_south,waterlogged=true]",
             "powered_rail[shape=east_west,waterlogged=false]",
         ] {
-            assert!(!isolated_rail_uses_stone_floor(block(other), support, Up, clear));
+            assert!(!isolated_rail_uses_floor(block(other), support, Up, clear));
         }
         for side in [North, South, East, West] {
             for dy in -1..=1 {
                 for adjacent in [None, Some(block("detector_rail"))] {
-                    assert!(!isolated_rail_uses_stone_floor(rail, support, Up, |d, y| {
+                    assert!(!isolated_rail_uses_floor(rail, support, Up, |d, y| {
                         if (d, y) == (side, dy) {
                             adjacent
                         } else {
@@ -1933,6 +1950,56 @@ mod soil_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn four_rail_families_require_known_rigid_perimeter() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let base = BlockPos::new(8, 8, 8);
+        let target = base.relative(Up);
+        let context = PlaceContext {
+            clicked: base,
+            face: Up,
+            cursor: [0.5, 1.0, 0.5],
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking: false,
+            min_y: 0,
+            max_y: 128,
+        };
+        let mut world = rustc_hash::FxHashMap::default();
+        for (floor, valid) in [
+            ("stone", true),
+            ("oak_slab[type=top]", true),
+            ("oak_slab[type=double]", true),
+            ("oak_slab[type=bottom]", false),
+            ("oak_stairs[half=top,shape=outer_left]", true),
+            ("oak_stairs[half=bottom,shape=inner_left]", false),
+            ("iron_chain[axis=y]", false),
+            ("air", false),
+        ] {
+            let floor = block(floor);
+            world.insert(base, floor);
+            for name in ["rail", "powered_rail", "detector_rail", "activator_rail"] {
+                let item = ItemBlock::Block(block(name).block_id());
+                let placed = place(&mut world, item, &context);
+                assert_eq!(
+                    placed.is_some_and(|p| p.parts[0].0 == target && p.parts[0].1.block().name == name),
+                    valid
+                );
+                let rail = block(name);
+                assert_eq!(
+                    isolated_rail_uses_floor(rail, floor, Up, |_, _| Some(BlockState::AIR)),
+                    valid && name == "rail"
+                );
+            }
+        }
+        assert!(!isolated_rail_uses_floor(
+            block("rail"),
+            BlockState(u16::MAX),
+            Up,
+            |_, _| Some(BlockState::AIR),
+        ));
     }
 
     #[test]
