@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import mineflayer from 'mineflayer'
+import prismarineItem from 'prismarine-item'
 import { Vec3 } from 'vec3'
 import { versions } from './local-client.mjs'
 
@@ -21,6 +22,7 @@ const commandKill = process.env.MC_PLAIN_RESPAWN_KILL === '1'
 const testDeathWorkbench = process.env.MC_PLAIN_RESPAWN_WORKBENCH === '1'
 const commandWeather = process.env.MC_PLAIN_RESPAWN_WEATHER === '1'
 const commandSpawn = process.env.MC_PLAIN_RESPAWN_SPAWN === '1'
+const testMagmaSpawnFloor = process.env.MC_PLAIN_RESPAWN_MAGMA_FLOOR === '1'
 const testMissingSpawnFloor = process.env.MC_PLAIN_RESPAWN_MISSING_FLOOR === '1'
 const testObstructedSpawn = process.env.MC_PLAIN_RESPAWN_OBSTRUCTED_SPAWN === '1'
 const commandPersonal = process.env.MC_PLAIN_RESPAWN_PERSONAL === '1'
@@ -440,11 +442,12 @@ async function checkWorldSpawn (server) {
   }
   await consoleReply('setworldspawn ' + selected.join(' '), 'World spawn unchanged')
   assert.ok(states.every(s => s.spawnPoints.length === 2), 'Unchanged spawn was resent')
-  if (testObstructedSpawn || testMissingSpawnFloor) {
+  if (testObstructedSpawn || testMissingSpawnFloor || testMagmaSpawnFloor) {
     const [x, y, z] = selected
-    const disturbedY = y + (testMissingSpawnFloor ? -1 : 1)
-    const disturbedBlock = testMissingSpawnFloor ? 'air' : 'stone'
-    if (testMissingSpawnFloor) {
+    const changingFloor = testMissingSpawnFloor || testMagmaSpawnFloor
+    const disturbedY = y + (changingFloor ? -1 : 1)
+    const disturbedBlock = testMagmaSpawnFloor ? 'magma_block' : testMissingSpawnFloor ? 'air' : 'stone'
+    if (changingFloor) {
       // The exact setblock command refuses replacing grass. Use a genuine
       // Creative break and verify all observers see the missing support.
       const operator = states[0]
@@ -455,6 +458,19 @@ async function checkWorldSpawn (server) {
       })
       await wait(() => states.every(s => s.bot.blockAt(new Vec3(x, disturbedY, z))?.name === 'air'),
         'real Creative break did not remove the spawn support')
+      if (testMagmaSpawnFloor) {
+        const Item = prismarineItem(operator.bot.registry)
+        operator.bot._client.write('set_creative_slot', { slot: 44,
+          item: Item.toNotch(new Item(operator.bot.registry.itemsByName.magma_block.id, 1)) })
+        operator.bot._client.write('held_item_slot', { slotId: 8 })
+        operator.bot._client.write('block_place', {
+          hand: 0, location: { x, y: disturbedY - 1, z }, direction: 1,
+          cursorX: 0.5, cursorY: 1, cursorZ: 0.5, insideBlock: false, worldBorderHit: false,
+          sequence: ++operator.sequence
+        })
+        await wait(() => states.every(s => s.bot.blockAt(new Vec3(x, disturbedY, z))?.name === 'magma_block'),
+          'native floor replacement did not place magma')
+      }
       operator.bot.chat('/gamemode survival')
       await wait(() => operator.bot.game.gameMode === 'survival', 'could not restore the operator to Survival')
     } else {
@@ -478,7 +494,7 @@ async function checkWorldSpawn (server) {
         state.version + ': respawn ignored the first proven safe adjacent feet position')
       assert.deepEqual(state.spawnPoints.at(-1), selected, 'fallback unexpectedly changed configured spawn')
     }
-    console.log(`PASS 1.16.5/1.21.4/1.21.11: ${testMissingSpawnFloor ? 'unsupported' : 'obstructed'} world spawn uses first known safe adjacent landing without changing public spawn.`)
+    console.log(`PASS 1.16.5/1.21.4/1.21.11: ${testMagmaSpawnFloor ? 'magma-supported' : testMissingSpawnFloor ? 'unsupported' : 'obstructed'} world spawn uses first known safe adjacent landing without changing public spawn.`)
     return
   }
   const centered = [selected[0] + 0.5, selected[1], selected[2] + 0.5]
@@ -531,7 +547,7 @@ async function checkWorldSpawn (server) {
 }
 
 try {
-  if (commandSpawn || commandPersonal || commandImplicitSpawn || testObstructedSpawn || testMissingSpawnFloor) {
+  if (commandSpawn || commandPersonal || commandImplicitSpawn || testObstructedSpawn || testMissingSpawnFloor || testMagmaSpawnFloor) {
     const server = await launch('setworldspawn', true)
     await checkWorldSpawn(server)
     await stop(server, true)

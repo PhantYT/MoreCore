@@ -2,13 +2,23 @@
 
 use morecore_types::BlockPos;
 
-/// A loaded blocker in the body, or loaded air in the support cell, proves
-/// that the configured landing needs a fallback. Unknown is not air.
-pub(super) fn known_bad_landing(pos: BlockPos, mut air: impl FnMut(BlockPos) -> Option<bool>) -> bool {
-    let [Some(feet), Some(head)] = [pos, pos.offset(0, 1, 0)].map(&mut air) else {
+/// A loaded blocker in the body, or a separately recognized bad floor,
+/// proves that the configured landing needs a fallback. Unknown is not air.
+pub(super) fn known_bad_landing(
+    pos: BlockPos,
+    mut body_clear: impl FnMut(BlockPos) -> Option<bool>,
+    bad_floor: impl FnOnce(BlockPos) -> Option<bool>,
+) -> bool {
+    let [Some(feet), Some(head)] = [pos, pos.offset(0, 1, 0)].map(&mut body_clear) else {
         return false;
     };
-    !feet || !head || air(pos.offset(0, -1, 0)) == Some(true)
+    !feet || !head || bad_floor(pos.offset(0, -1, 0)) == Some(true)
+}
+
+/// Exact changed support that cannot be trusted at the public spawn. Other
+/// unsupported materials remain unknown to the fallback rather than silently moved.
+pub(super) fn known_bad_floor(is_air: bool, name: &str) -> bool {
+    is_air || name == "magma_block"
 }
 
 /// At most eight same-height candidates, cardinals before diagonals. The
@@ -37,12 +47,18 @@ mod tests {
     fn loaded_missing_floor_requests_fallback_but_unknown_is_not_air() {
         let pos = BlockPos::new(-16, 5, 2);
         let sample = |support, feet, head| {
-            known_bad_landing(pos, |at| match at.y - pos.y {
-                -1 => support,
-                0 => feet,
-                1 => head,
-                _ => panic!("read outside the three-cell landing"),
-            })
+            known_bad_landing(
+                pos,
+                |at| match at.y - pos.y {
+                    0 => feet,
+                    1 => head,
+                    _ => panic!("read outside the two body cells"),
+                },
+                |at| {
+                    assert_eq!(at, pos.offset(0, -1, 0));
+                    support
+                },
+            )
         };
         assert!(!sample(Some(false), Some(true), Some(true)));
         assert!(sample(Some(true), Some(true), Some(true)));
@@ -50,6 +66,16 @@ mod tests {
         assert!(sample(None, Some(false), Some(true)));
         assert!(sample(Some(false), Some(true), Some(false)));
         assert!(!sample(Some(true), Some(true), None));
+    }
+
+    #[test]
+    fn loaded_magma_floor_is_bad_even_with_clear_feet_and_head() {
+        let pos = BlockPos::new(0, 4, 0);
+        let sample = |name| known_bad_landing(pos, |_| Some(true), |_| Some(known_bad_floor(false, name)));
+        assert!(sample("magma_block"));
+        assert!(!sample("stone"));
+        assert!(!sample("furnace"));
+        assert!(!known_bad_landing(pos, |_| None, |_| Some(true)));
     }
 
     #[test]

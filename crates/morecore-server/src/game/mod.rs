@@ -617,7 +617,7 @@ impl WorldRuntime {
         }))
     }
 
-    /// Look for a known obstruction or a completely removed floor. Missing
+    /// Look for a known obstruction or a proven missing or hazardous floor. Missing
     /// terrain does not justify generation or moving the configured spawn.
     fn known_bad_spawn_landing(&self, pos: BlockPos) -> bool {
         let Some(region) = self
@@ -627,12 +627,12 @@ impl WorldRuntime {
         else {
             return false;
         };
-        respawn::known_bad_landing(pos, |cell| {
-            region
-                .chunks
-                .loaded_terrain_block(cell)
-                .map(morecore_data::BlockState::is_air)
-        })
+        let loaded = |cell| region.chunks.loaded_terrain_block(cell);
+        respawn::known_bad_landing(
+            pos,
+            |cell| loaded(cell).map(morecore_data::BlockState::is_air),
+            |cell| loaded(cell).map(|state| respawn::known_bad_floor(state.is_air(), state.block().name)),
+        )
     }
 
     fn validate_spawn_landing(&self, pos: BlockPos) -> Result<(), &'static str> {

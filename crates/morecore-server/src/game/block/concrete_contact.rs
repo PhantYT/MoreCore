@@ -15,7 +15,7 @@ pub fn free_source(state: BlockState) -> bool {
     state.block().name == "water" && state.get("level") == Some("0")
 }
 
-fn exposed_wet_stone_slab(state: BlockState) -> bool {
+pub(super) fn exposed_wet_stone_slab(state: BlockState) -> bool {
     state.is_valid()
         && state.block().name == "stone_slab"
         && state.get("waterlogged") == Some("true")

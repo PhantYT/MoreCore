@@ -3,7 +3,7 @@
 use morecore_data::BlockState;
 use morecore_types::{BlockPos, Direction};
 
-use super::concrete_contact::{CONTACT_FACES, free_source};
+use super::concrete_contact::{CONTACT_FACES, exposed_wet_stone_slab, free_source};
 
 pub fn product(lava: BlockState, allow_flowing: bool) -> Option<&'static str> {
     if lava.block().name != "lava" {
@@ -26,7 +26,10 @@ pub fn contact(
     let output = product(lava, allow_flowing)?;
     if !CONTACT_FACES.into_iter().any(|side| {
         let neighbor = pos.relative(side);
-        neighbor.chunk() == pos.chunk() && loaded(neighbor).is_some_and(free_source)
+        neighbor.chunk() == pos.chunk()
+            && loaded(neighbor).is_some_and(|state| {
+                free_source(state) || (side.is_horizontal() && exposed_wet_stone_slab(state))
+            })
     }) {
         return None;
     }
@@ -73,6 +76,42 @@ mod tests {
     use morecore_types::Direction::{Down, East, North, Up, West};
 
     use super::*;
+
+    #[test]
+    fn exact_lateral_contained_water_cools_sources_but_preserves_the_flow_gate() {
+        let p = BlockPos::new(8, 4, 8);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let lava = parse("lava[level=0]");
+        let flow = parse("lava[level=3]");
+        for half in ["bottom", "top"] {
+            let wet = parse(&format!("stone_slab[type={half},waterlogged=true]"));
+            let dry = wet.with("waterlogged", "false").unwrap();
+            let read = |state, side| move |q| (q == p.relative(side)).then_some(state);
+            for side in Direction::ALL {
+                let lateral = side.is_horizontal();
+                assert_eq!(
+                    contact(p, lava, read(wet, side), false),
+                    lateral.then(|| parse("obsidian"))
+                );
+                assert_eq!(contact(p, lava, read(dry, side), false), None);
+                assert_eq!(contact(p, flow, read(wet, side), false), None);
+                assert_eq!(
+                    contact(p, flow, read(wet, side), true),
+                    lateral.then(|| parse("cobblestone"))
+                );
+            }
+        }
+        let seam = BlockPos::new(15, 4, 8);
+        assert_eq!(
+            contact(
+                seam,
+                lava,
+                |q| (q == seam.relative(East)).then(|| parse("stone_slab[type=top,waterlogged=true]")),
+                false
+            ),
+            None
+        );
+    }
 
     #[test]
     fn exact_sources_only_with_known_side_or_above_water() {

@@ -18,6 +18,7 @@ const concreteWetSlabFixture = process.env.MC_PLAIN_CONCRETE_WET_SLAB === '1'
 const concreteFixture = process.env.MC_PLAIN_CONCRETE_WATER === '1'
 const concreteFlowing = process.env.MC_PLAIN_CONCRETE_FLOWING === '1'
 const basaltFixture = process.env.MC_PLAIN_LAVA_BASALT === '1'
+const lavaWetSlabFixture = process.env.MC_PLAIN_LAVA_WET_SLAB === '1'
 const lavaFixture = process.env.MC_PLAIN_LAVA_WATER === '1'
 const lavaCobble = process.env.MC_PLAIN_LAVA_COBBLE === '1'
 const lavaFlowing = lavaCobble || process.env.MC_PLAIN_LAVA_FLOWING === '1'
@@ -181,7 +182,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetSlabFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -249,7 +250,8 @@ async function launch (label, experimental) {
       (basaltFixture ? 'flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:soul_soil,minecraft:lava[level=3]"\n' : '') +
       (basaltFixture && experimental ? 'experimental-lava-basalt-contact = true\n' : '') +
       (lavaFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:lava[level=${lavaFlowing ? 3 : 0}],minecraft:water[level=0]"\n` : '') +
-      (lavaFixture && experimental ? 'experimental-lava-water-contact = true\n' : '') +
+      (lavaWetSlabFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:lava[level=0]"\nexperimental-water-bucket-slab = true\n' : '') +
+      ((lavaFixture || lavaWetSlabFixture) && experimental ? 'experimental-lava-water-contact = true\n' : '') +
       (lavaFixture && experimental && lavaCobble ? 'experimental-flowing-lava-water-contact = true\n' : '') +
       (concreteWetSlabFixture ? 'experimental-water-bucket-slab = true\n' : '') +
       (concreteFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
@@ -370,7 +372,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : basaltFixture ? 'lava' : slabDrainFixture ? 'stone_slab' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : (basaltFixture || lavaWetSlabFixture) ? 'lava' : slabDrainFixture ? 'stone_slab' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -3127,6 +3129,39 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(have(ice, 'blue_ice') && have(secondIce, 'blue_ice') && flowing(separate),
       'bounded contact changed its catalyst or independent flow')
     console.log(`PASS ${actor.version}: basalt contact follows exact blue ice and soil edits (opt-in ${enabled}).`)
+    return
+  }
+  if (lavaWetSlabFixture) {
+    const slab = at(0, 2).offset(0, -1, 0)
+    const source = slab.offset(1, 0, 0)
+    const diagonal = slab.offset(1, 0, 1)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const lava = pos => have(pos, 'lava') && prop(pos, 'level', 0)
+    assert.ok(lava(slab) && lava(source) && lava(diagonal), 'exact lava terrain did not load')
+    await place('stone_slab', 0, slab)
+    assert.ok(prop(slab, 'type', 'bottom') && prop(slab, 'waterlogged', false) && lava(source),
+      'real dry slab interrupted the source control')
+    const sky = [slab.x + 0.5, 6, slab.z + 0.5]
+    const before = actor.positions
+    actor.bot.chat('/tp ' + sky.join(' '))
+    await wait(() => actor.positions > before && equal(actor.position, sky), 'missing lava fixture teleport')
+    positionPacket(actor, sky, false)
+    const flags = actor.legacy ? { onGround: false } :
+      { flags: { onGround: false, hasHorizontalCollision: false } }
+    const bucket = new Item(actor.bot.registry.itemsByName.water_bucket.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 38, item: Item.toNotch(bucket) })
+    select(2)
+    actor.bot._client.write('look', { yaw: 0, pitch: 90, ...flags })
+    actor.bot._client.write('use_item', { hand: 0, sequence: ++actor.sequence, rotation: { x: 0, y: 90 } })
+    await wait(() => have(slab, 'stone_slab') && prop(slab, 'waterlogged', true), 'actual downward bucket did not waterlog exact slab')
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: actual bucket just filled exact stone slab beside a genuine lava source.`)
+    await wait(() => enabled ? have(source, 'obsidian') : lava(source),
+      'new lateral contained water did not cool the exact lava source')
+    assert.ok(lava(diagonal) && have(slab, 'stone_slab') && prop(slab, 'waterlogged', true) &&
+      prop(slab, 'type', 'bottom'), 'contained-water edit consumed slab or activated unrelated diagonal lava')
+    console.log(`PASS ${actor.version}: contained lateral source cools only adjacent lava, preserving slab and diagonal (opt-in ${enabled}).`)
     return
   }
   if (lavaFixture) {

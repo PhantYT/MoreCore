@@ -507,6 +507,63 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the local Mojang-mapped 1.21.11 classpath"]
+    fn vanilla_level_dat_reopens_changed_spawn_and_preserved_metadata() {
+        let dir = std::env::temp_dir().join(format!("morecore-vanilla-level-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let path = dir.join("level.dat");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/LevelDatInterop.java");
+        let cp = std::env::var_os("MORECORE_VANILLA_CP").expect("set MORECORE_VANILLA_CP");
+        let java = std::env::var_os("MORECORE_JAVA").unwrap_or_else(|| "java".into());
+        let run = |operation: &str| {
+            let output = std::process::Command::new(&java)
+                .arg("--class-path")
+                .arg(&cp)
+                .arg(&fixture)
+                .arg(operation)
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "vanilla {operation} failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        run("write");
+        let mut world = LevelData::read(&path).unwrap();
+        assert_eq!(world.level_name(), Some("Мир 🌍"));
+        assert_eq!(world.data_version(), Some(DATA_VERSION_1_21_11));
+        assert_eq!(world.time(), Some(456));
+        assert_eq!(world.day_time(), Some(321));
+        let initial = world.spawn().unwrap();
+        assert_eq!(initial.dimension.as_str(), "minecraft:the_nether");
+        assert_eq!(initial.position, BlockPos::new(-20, 64, -137));
+        assert_eq!((initial.yaw, initial.pitch), (45.0, -15.0));
+
+        world
+            .set_spawn(LevelSpawn {
+                position: BlockPos::new(-244, 73, 127),
+                dimension: Identifier::vanilla("the_end"),
+                yaw: 87.5,
+                pitch: 20.25,
+            })
+            .unwrap();
+        world.set_time(25_003, 5);
+        world.set_game_mode(GameMode::Creative);
+        world.write_atomic(&path).unwrap();
+        run("verify");
+    }
+
+    #[test]
     fn legacy_stays_legacy_and_reports_unrepresentable_spawn() {
         let data = Compound::new()
             .with("DataVersion", DATA_VERSION_1_16_5)
