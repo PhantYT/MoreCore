@@ -144,10 +144,25 @@ fn require_unshared_file(_file: &File) -> io::Result<()> {
     Ok(())
 }
 
+enum OpenMode {
+    Read,
+    Update,
+    Create,
+}
+
 impl RegionFile {
     /// Read an existing region without modifying it.
     pub fn open(path: impl AsRef<Path>, pos: RegionPos) -> io::Result<Self> {
-        Self::load(File::open(path)?, pos, false)
+        Self::load(File::open(path)?, pos, OpenMode::Read)
+    }
+
+    /// Open a writable existing region without creating or initializing it.
+    /// This lets callers compare the current slots against their expected revision
+    /// on the same handle they will use for a later write.
+    pub fn open_for_update(path: impl AsRef<Path>, pos: RegionPos) -> io::Result<Self> {
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        require_unshared_file(&file)?;
+        Self::load(file, pos, OpenMode::Update)
     }
 
     /// Open a writable region or initialize its empty header. The parent directory must exist.
@@ -160,14 +175,14 @@ impl RegionFile {
             .truncate(false)
             .open(path)?;
         require_unshared_file(&file)?;
-        Self::load(file, pos, true)
+        Self::load(file, pos, OpenMode::Create)
     }
 
-    fn load(mut file: File, pos: RegionPos, writable: bool) -> io::Result<Self> {
+    fn load(mut file: File, pos: RegionPos, mode: OpenMode) -> io::Result<Self> {
         let mut header = [0; HEADER];
         let len = file.metadata()?.len();
         if len == 0 {
-            if writable {
+            if matches!(mode, OpenMode::Create) {
                 file.write_all(&header)?;
                 file.sync_data()?;
             }
@@ -209,7 +224,7 @@ impl RegionFile {
             file,
             pos,
             slots,
-            writable,
+            writable: !matches!(mode, OpenMode::Read),
             publication_failed: false,
         })
     }

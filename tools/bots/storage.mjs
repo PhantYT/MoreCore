@@ -517,6 +517,33 @@ async function persistedSpawnRotation () {
   console.log('PASS spawn rotation: managed level.dat drives each version’s spawn packet and new-player pose; returning profile keeps its own pose.')
 }
 
+async function staleSavePlaceholder () {
+  const cwd = await setup('stale-save-placeholder', true)
+  let server = await start(cwd)
+  const point = new Vec3(1, 16, 1)
+  let bot = await joinPlayer(server, '1.21.11', 'StaleWriter')
+  server.proc.stdin.write('setblock 1 16 1 glass\n')
+  await until(() => bot.blockAt(point)?.name === 'glass', 'Seed edit missing', () => bot.storageError)
+  await stop(server)
+
+  const path = join(cwd, worldDir, 'region', 'r.0.0.mca')
+  regionRecord(await readFile(path), 0)
+  server = await start(cwd)
+  bot = await joinPlayer(server, '1.21.11', 'StaleWriter')
+  await until(() => bot.blockAt(point)?.name === 'glass', 'Seed was not loaded from disk', () => bot.storageError)
+
+  // Simulate an out-of-band replacement on disposable test data. That is not
+  // a supported way to administer a running world; the writer must fail closed.
+  await writeFile(path, Buffer.alloc(0))
+  server.proc.stdin.write('setblock 1 16 1 air\n')
+  await until(() => server.done, 'Server did not stop after the stale save', () => server.error)
+  assert.ok((await server.closed).code > 0)
+  assert.ok(server.lines.some(line => /changed on disk; reload it instead of overwriting/.test(line)),
+    'Expected the controlled stale-revision storage error')
+  assert.equal((await stat(path)).size, 0, 'A refused save initialized the replacement placeholder')
+  console.log('PASS stale save: controlled conflict leaves the replacement zero-byte region untouched.')
+}
+
 async function verticalStorage () {
   const cwd = await setup('vertical', true)
   let server = await start(cwd)
@@ -622,6 +649,7 @@ try {
   if (process.env.MC_STORAGE_IMPORT_PLACEHOLDER === '1') await importPlaceholderStorage()
   if (process.env.MC_STORAGE_UPGRADE_STAGING === '1') await legacyUpgradeStaging()
   if (process.env.MC_STORAGE_SPAWN_ROTATION === '1') await persistedSpawnRotation()
+  if (process.env.MC_STORAGE_STALE_PLACEHOLDER === '1') await staleSavePlaceholder()
 } catch (error) {
   if (running) console.error(running.lines.slice(-18).join('\n'))
   throw error

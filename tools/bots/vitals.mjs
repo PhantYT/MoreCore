@@ -23,7 +23,8 @@ const testStarvation = process.env.MC_VITALS_STARVATION === '1'
 const testHayFall = process.env.MC_VITALS_HAY_FALL === '1'
 const testJumpCost = process.env.MC_VITALS_JUMP_COST === '1'
 const testHotFloor = process.env.MC_VITALS_HOT_FLOOR === '1'
-const testDrowning = process.env.MC_VITALS_DROWNING === '1'
+const testAirRecovery = process.env.MC_VITALS_AIR_RECOVERY === '1'
+const testDrowning = testAirRecovery || process.env.MC_VITALS_DROWNING === '1'
 const testSprintFood = process.env.MC_VITALS_SPRINT_FOOD === '1'
 const servers = []
 const clients = new Set()
@@ -204,25 +205,38 @@ async function checkDrowning (server, state, index, enabled) {
     'fixture teleport missing')
   await wait(() => [4, 5, 6].every(y => state.bot.blockAt(new Vec3(Math.floor(x), y, 5))?.name === 'water'),
     'flat source water not received')
-  const sustain = async (position, millis, stopOnDamage = false) => {
+  const sustain = async (position, millis, healthBefore = null) => {
     const end = performance.now() + millis
     while (performance.now() < end) {
       const error = problem(server, state)
       if (error) throw error
       positionPacket(state, position, false)
-      if (stopOnDamage && hp() < 20) return
+      if (healthBefore !== null && hp() < healthBefore) return
       await sleep(110)
     }
   }
   await sustain(wet, 14000)
   assert.equal(hp(), 20, 'submerged air budget ended too soon')
-  await sustain(wet, enabled ? 6500 : 3600, enabled)
+  await sustain(wet, enabled ? 6500 : 3600, enabled ? 20 : null)
   assert.equal(hp(), enabled ? 18 : 20, 'expected exact first drowning damage only when enabled')
+  if (enabled && testAirRecovery) {
+    await sustain(dry, 650)
+    assert.equal(hp(), 18, 'surfacing must stop underwater damage')
+    await sustain(wet, 1100)
+    assert.equal(hp(), 18, 'short surfacing should restore more than one second of air')
+    await sustain(wet, 4300, 18)
+    assert.equal(hp(), 16, 'second immersion incorrectly refilled the entire air supply')
+    await sustain(dry, 4500)
+    await sustain(wet, 5500)
+    assert.equal(hp(), 16, 'long surfacing should refill the air supply')
+    console.log(`PASS ${state.version}: brief surfacing partly refills air; a long surface interval replenishes it.`)
+    return
+  }
   await sustain(dry, 1150)
   assert.equal(hp(), enabled ? 18 : 20, 'surfacing must stop underwater damage')
   await sustain(wet, 1150)
-  assert.equal(hp(), enabled ? 18 : 20, 're-entry incorrectly reused old drowning timer')
-  console.log(`PASS ${state.version}: source-water drowning ${enabled ? 'waits the air budget, deals 2 HP and resets on surfacing' : 'is disabled by default'}.`)
+  assert.equal(hp(), enabled ? 18 : 20, 'restored air must keep the next short dip safe')
+  console.log(`PASS ${state.version}: source-water drowning ${enabled ? 'waits the air budget, deals 2 HP and restores air on surfacing' : 'is disabled by default'}.`)
 }
 
 async function checkPeaceful (server, state, enabled) {

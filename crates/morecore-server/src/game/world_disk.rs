@@ -559,11 +559,23 @@ impl WorldDisk {
         }
         let encoded = deflate(pos, &stored.document.encode()?)?;
         let existing_region = region_file_exists(&path)?;
-        if !existing_region && stored.revision.is_some() {
-            return Err(WorldDiskError::StaleChunk(pos));
-        }
-        self.region_dir(true)?;
-        let mut region = RegionFile::open_or_create(&path, region_pos)?;
+        let mut region = if stored.revision.is_some() {
+            if !existing_region {
+                return Err(WorldDiskError::StaleChunk(pos));
+            }
+            // A stale existing revision must never create a file or initialize a
+            // zero-byte replacement before comparing slots on this handle.
+            match RegionFile::open_for_update(&path, region_pos) {
+                Ok(region) => region,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return Err(WorldDiskError::StaleChunk(pos));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            self.region_dir(true)?;
+            RegionFile::open_or_create(&path, region_pos)?
+        };
         let (on_disk, identical) = match region.read_chunk(pos)? {
             Some(record) => match record.payload {
                 ChunkPayload::Inline(data) => (
@@ -1770,6 +1782,29 @@ mod tests {
             inflate(Compression::Zlib, encoded),
             Err(WorldDiskError::InflatedLimit)
         ));
+    }
+
+    #[test]
+    fn stale_snapshot_does_not_initialize_replacement_empty_region() {
+        let f = Fixture::new();
+        let (_, path) = f.region(POS);
+        let mut disk = f.open();
+        disk.save_chunk(&mut fresh()).unwrap();
+        let mut stale = load(&mut disk).unwrap().unwrap();
+        let initial_revision = stale.revision;
+        fs::write(&path, []).unwrap();
+        assert!(matches!(
+            disk.save_chunk(&mut stale),
+            Err(WorldDiskError::StaleChunk(POS))
+        ));
+        assert_eq!(stale.revision, initial_revision);
+        assert!(fs::read(&path).unwrap().is_empty());
+        fs::remove_file(&path).unwrap();
+        assert!(matches!(
+            disk.save_chunk(&mut stale),
+            Err(WorldDiskError::StaleChunk(POS))
+        ));
+        assert!(!path.exists());
     }
 
     #[test]

@@ -41,6 +41,11 @@ pub(in crate::game) fn output_direction(state: BlockState) -> Option<Direction> 
     input_direction(state).map(Direction::opposite)
 }
 
+/// A live repeater drives a full block only in its output direction.
+pub(in crate::game) fn powers_toward(state: BlockState, toward: Direction) -> bool {
+    output_direction(state) == Some(toward) && state.get("powered") == Some("true")
+}
+
 /// A sideways repeater or comparator may lock the target only when its
 /// output is aimed into the target. A known positive source wins over an
 /// unavailable side; absence of locking is certain only with both sides known.
@@ -57,7 +62,7 @@ pub(in crate::game) fn side_lock(
             continue;
         };
         let toward = side.opposite();
-        if output_direction(source) == Some(toward) && source.get("powered") == Some("true") {
+        if powers_toward(source, toward) {
             return Some(true);
         }
         if super::comparator_state::output_direction(source) == Some(toward) {
@@ -143,6 +148,32 @@ mod tests {
 
     fn block(name: &str) -> BlockState {
         BlockState::parse(name).unwrap()
+    }
+
+    #[test]
+    fn powered_repeater_drives_only_its_output_even_when_locked() {
+        for facing in [
+            Direction::North,
+            Direction::South,
+            Direction::East,
+            Direction::West,
+        ] {
+            let on = BlockState::default_of("repeater")
+                .unwrap()
+                .with("facing", facing.name())
+                .unwrap()
+                .with("powered", "true")
+                .unwrap();
+            let locked = on.with("locked", "true").unwrap();
+            let off = on.with("powered", "false").unwrap();
+            for side in Direction::ALL {
+                let emits = side == facing.opposite();
+                assert_eq!(powers_toward(on, side), emits);
+                assert_eq!(powers_toward(locked, side), emits);
+                assert!(!powers_toward(off, side));
+                assert!(!powers_toward(BlockState(u16::MAX), side));
+            }
+        }
     }
 
     #[test]

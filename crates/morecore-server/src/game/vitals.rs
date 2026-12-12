@@ -16,10 +16,9 @@ const STARVATION_INTERVAL_TICKS: u64 = 80;
 const HOT_FLOOR_INTERVAL_TICKS: u64 = 10;
 const HOT_FLOOR_SAMPLE_TICKS: u64 = 25;
 const WATER_SAMPLE_TICKS: u64 = 25;
-// Vanilla player air starts at 300 and damage begins at -20; repeated
-// underwater damage resets its interval to 20 ticks.
-const DROWNING_FIRST_TICKS: u64 = 320;
-const DROWNING_INTERVAL_TICKS: u64 = 20;
+const MAX_AIR: i16 = 300;
+const AIR_RESTORE: i16 = 4;
+const DROWNING_AIR: i16 = -20;
 
 /// The fields of the health packet. Exhaustion is deliberately not part of this snapshot.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,9 +43,14 @@ pub(super) struct Vitals {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Drowning {
-    began: u64,
+    air: i16,
     observed: u64,
-    last_damage: Option<u64>,
+}
+
+pub(super) enum AirMedium {
+    Submerged,
+    Dry,
+    Uncertain,
 }
 
 /// Result of a lethal-capable damage attempt, computed from wire-visible health.
@@ -206,41 +210,47 @@ impl Vitals {
             .is_some_and(|age| age <= WATER_SAMPLE_TICKS)
     }
 
-    /// The caller attests continuous submerged eye and feet in loaded source
-    /// water. Exiting, losing authority, or a discontinuous tick resets the timer;
-    /// no debt is replayed and the countdown never persists to disk.
-    pub(super) fn drowning_due(&mut self, now: u64, submerged: bool) -> bool {
-        if !self.is_alive() || !submerged || !self.has_recent_water_position(now) {
+    /// Only known environments consume or slowly restore air. Missing
+    /// authoritative terrain/position or discontinuous ticks discard the budget
+    /// instead of replaying damage; the budget is never persisted.
+    pub(super) fn drowning_due(&mut self, now: u64, medium: AirMedium) -> bool {
+        if !self.is_alive() || matches!(medium, AirMedium::Uncertain) || !self.has_recent_water_position(now)
+        {
             self.drowning = None;
             return false;
         }
+        let submerged = matches!(medium, AirMedium::Submerged);
+        if self.drowning.is_none() && !submerged {
+            return false;
+        }
         let timer = self.drowning.get_or_insert(Drowning {
-            began: now,
+            air: MAX_AIR,
             observed: now,
-            last_damage: None,
         });
         if now == timer.observed {
             return false;
         }
         if now.checked_sub(timer.observed) != Some(1) {
-            *timer = Drowning {
-                began: now,
+            self.drowning = submerged.then_some(Drowning {
+                air: MAX_AIR,
                 observed: now,
-                last_damage: None,
-            };
+            });
             return false;
         }
         timer.observed = now;
-        let (since, delay) = timer
-            .last_damage
-            .map_or((timer.began, DROWNING_FIRST_TICKS), |last| {
-                (last, DROWNING_INTERVAL_TICKS)
-            });
-        if now - since < delay {
+        if !submerged {
+            timer.air += AIR_RESTORE;
+            if timer.air >= MAX_AIR {
+                self.drowning = None;
+            }
             return false;
         }
-        timer.last_damage = Some(now);
-        true
+        timer.air -= 1;
+        if timer.air == DROWNING_AIR {
+            timer.air = 0;
+            return true;
+        }
+        false
     }
 
     /// Apply damage without entering a death state. Returns whether the health packet changed.
@@ -429,16 +439,39 @@ mod tests {
         let mut vitals = Vitals::default();
         for tick in 0..=340 {
             vitals.sample_water_position(Some(tick));
-            assert_eq!(vitals.drowning_due(tick, true), matches!(tick, 320 | 340));
-            assert!(!vitals.drowning_due(tick, true));
+            assert_eq!(
+                vitals.drowning_due(tick, AirMedium::Submerged),
+                matches!(tick, 320 | 340)
+            );
+            assert!(!vitals.drowning_due(tick, AirMedium::Submerged));
         }
-        assert!(!vitals.drowning_due(341, false));
-        for tick in 342..=661 {
+    }
+
+    #[test]
+    fn limited_surface_time_restores_four_air_per_tick_up_to_full() {
+        let mut vitals = Vitals::default();
+        for tick in 0..=320 {
             vitals.sample_water_position(Some(tick));
-            assert!(!vitals.drowning_due(tick, true));
+            assert_eq!(vitals.drowning_due(tick, AirMedium::Submerged), tick == 320);
         }
-        vitals.sample_water_position(Some(662));
-        assert!(vitals.drowning_due(662, true));
+        for tick in 321..=330 {
+            vitals.sample_water_position(Some(tick));
+            assert!(!vitals.drowning_due(tick, AirMedium::Dry));
+            assert!(!vitals.drowning_due(tick, AirMedium::Dry));
+        }
+        // Ten dry ticks restored 40 air: exactly 60 more submerged ticks to damage.
+        for tick in 331..=390 {
+            vitals.sample_water_position(Some(tick));
+            assert_eq!(vitals.drowning_due(tick, AirMedium::Submerged), tick == 390);
+        }
+        for tick in 391..=490 {
+            vitals.sample_water_position(Some(tick));
+            assert!(!vitals.drowning_due(tick, AirMedium::Dry));
+        }
+        for tick in 491..=811 {
+            vitals.sample_water_position(Some(tick));
+            assert_eq!(vitals.drowning_due(tick, AirMedium::Submerged), tick == 811);
+        }
     }
 
     #[test]
@@ -446,18 +479,29 @@ mod tests {
         let mut vitals = Vitals::default();
         for tick in 0..320 {
             vitals.sample_water_position(Some(tick));
-            assert!(!vitals.drowning_due(tick, true));
+            assert!(!vitals.drowning_due(tick, AirMedium::Submerged));
         }
         for tick in 320..=344 {
-            assert_eq!(vitals.drowning_due(tick, true), matches!(tick, 320 | 340));
+            assert_eq!(
+                vitals.drowning_due(tick, AirMedium::Submerged),
+                matches!(tick, 320 | 340)
+            );
         }
-        assert!(!vitals.drowning_due(345, true)); // Sample age is now 26.
+        assert!(!vitals.drowning_due(345, AirMedium::Submerged)); // Sample age is now 26.
         vitals.sample_water_position(Some(346));
-        assert!(!vitals.drowning_due(346, true));
+        assert!(!vitals.drowning_due(346, AirMedium::Submerged));
         vitals.sample_water_position(Some(400));
-        assert!(!vitals.drowning_due(400, true));
+        assert!(!vitals.drowning_due(400, AirMedium::Submerged));
         vitals.sample_water_position(None);
-        assert!(!vitals.drowning_due(401, true));
+        assert!(!vitals.drowning_due(401, AirMedium::Submerged));
+        for tick in 402..=720 {
+            vitals.sample_water_position(Some(tick));
+            assert!(!vitals.drowning_due(tick, AirMedium::Submerged));
+        }
+        vitals.sample_water_position(Some(721));
+        assert!(!vitals.drowning_due(721, AirMedium::Uncertain));
+        vitals.sample_water_position(Some(722));
+        assert!(!vitals.drowning_due(722, AirMedium::Submerged));
     }
 
     #[test]

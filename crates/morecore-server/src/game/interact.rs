@@ -2137,7 +2137,12 @@ impl Region {
         }
     }
 
-    fn torch_support_power(&self, pos: BlockPos, state: BlockState, allow_plates: bool) -> Option<bool> {
+    fn torch_support_power(
+        &self,
+        config: &crate::config::ServerConfig,
+        pos: BlockPos,
+        state: BlockState,
+    ) -> Option<bool> {
         let support = pos.relative(block::torch_state::support_direction(state)?);
         if !self.may_use(support.chunk()) {
             return None;
@@ -2156,8 +2161,12 @@ impl Region {
                 .flatten();
             match observed {
                 Some(control) if control.is_valid() => {
-                    if block::torch_state::powers_mount(control, side.opposite())
-                        || (allow_plates && block::plate_state::powers_mount(control, side.opposite()))
+                    let toward = side.opposite();
+                    if block::torch_state::powers_mount(control, toward)
+                        || (config.experimental_pressure_plates
+                            && block::plate_state::powers_mount(control, toward))
+                        || (config.experimental_repeaters
+                            && block::repeater_state::powers_toward(control, toward))
                     {
                         return Some(true);
                     }
@@ -2174,17 +2183,14 @@ impl Region {
         pos: BlockPos,
         state: BlockState,
     ) -> Option<(BlockState, u64)> {
-        block::torch_state::transition(
-            state,
-            self.torch_support_power(pos, state, ctx.config.experimental_pressure_plates)?,
-        )
+        block::torch_state::transition(state, self.torch_support_power(ctx.config, pos, state)?)
     }
 
     fn refresh_torches(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
         if changed.is_empty() || changed.len() > 32 {
             return;
         }
-        // A lever, button, or plate affects a torch through their common mounting block.
+        // Controls and repeaters affect a torch through its mounting block.
         let mut candidates = Vec::new();
         for &(pos, _) in changed {
             candidates.push(pos);
@@ -2210,8 +2216,7 @@ impl Region {
             if block::torch_state::support_direction(state).is_none() {
                 continue;
             }
-            let Some(powered) = self.torch_support_power(pos, state, ctx.config.experimental_pressure_plates)
-            else {
+            let Some(powered) = self.torch_support_power(ctx.config, pos, state) else {
                 continue;
             };
             let existing = self.buttons.peek(pos);

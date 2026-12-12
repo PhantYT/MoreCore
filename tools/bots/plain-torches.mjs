@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const repeaterFixture = process.env.MC_PLAIN_TORCH_REPEATER === '1'
 const plateFixture = process.env.MC_PLAIN_TORCH_PLATE === '1'
 const comparatorFixture = process.env.MC_PLAIN_TORCH_COMPARATOR === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-torches-'))
@@ -59,6 +60,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\nexperimental-flat-wire = true\n' +
     (comparatorFixture ? 'experimental-comparators = true\n' : '') +
     (plateFixture ? 'experimental-pressure-plates = true\n' : '') +
+    (repeaterFixture ? 'experimental-repeaters = true\n' : '') +
     (experimental ? 'experimental-redstone-torches = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -186,6 +188,34 @@ async function check (server, actor, viewer, enabled) {
   const lamp = support.offset(2, 0, 0)
   await place('stone', 0, support)
   await place('redstone_torch', 1, torch, [support, 5, [1, 0.5, 0.5]])
+  if (repeaterFixture) {
+    const aimed = support.offset(0, 0, 1)
+    const aimedSource = aimed.offset(0, 0, 1)
+    const side = support.offset(-1, 0, 0)
+    const sideSource = side.offset(0, 0, 1)
+    const ground = actor.legacy ? { onGround: true } :
+      { flags: { onGround: true, hasHorizontalCollision: false } }
+    actor.bot._client.write('look', { yaw: 180, pitch: 0, ...ground })
+    await place('repeater', 2, aimed)
+    await place('repeater', 2, side)
+    assert.ok(prop(aimed, 'facing', 'south') && prop(side, 'facing', 'south') && prop(torch, 'lit', true),
+      'unexpected repeater fixture direction')
+    await place('redstone_block', 3, sideSource)
+    await wait(() => prop(side, 'powered', true), 'side repeater did not power')
+    await sendFence()
+    assert.ok(prop(torch, 'lit', true), 'powered repeater pointed away from mount inverted torch')
+    await place('redstone_block', 3, aimedSource)
+    await wait(() => prop(aimed, 'powered', true), 'aimed repeater did not power')
+    await sendFence()
+    assert.ok(prop(torch, 'lit', !enabled), 'aimed powered repeater did not invert torch for both clients')
+    select(4)
+    actor.bot._client.write('block_dig', { status: 0, location: aimedSource, face: 1, sequence: ++actor.sequence })
+    await wait(() => both(state => block(state, aimedSource)?.name === 'air'), 'aimed source not removed')
+    await wait(() => prop(aimed, 'powered', false) && prop(torch, 'lit', true), 'deactivation did not restore torch')
+    assert.ok(prop(side, 'powered', true), 'side repeater should still be independently powered')
+    console.log(`PASS ${actor.version}: only powered repeater output into torch mount inverts, then relights on deactivation (flag ${enabled}).`)
+    return
+  }
   if (plateFixture) {
     const mounted = lever
     const side = support.offset(0, 0, -1)

@@ -1646,13 +1646,16 @@ impl Region {
         }
     }
 
-    /// Bounded no-helmet drowning for fresh, accepted positions in real source
-    /// water. No terrain loads, breath UI, status effects or fluid simulation.
+    /// Bounded no-helmet drowning for fresh positions in source water or
+    /// known dry air. No terrain loads, breath UI or fluid simulation.
     fn tick_drowning(&mut self, ctx: &Shared<'_>) {
+        use super::vitals::AirMedium;
         use morecore_protocol::packets::play::EquipmentSlot;
 
+        let source_water =
+            |block: BlockState| block.block().name == "water" && block.get("level") == Some("0");
         for p in &mut self.players {
-            let wet = if !p.removed
+            let medium = if !p.removed
                 && p.awaiting_teleport.is_none()
                 && !p.dimension_switch_pending
                 && matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
@@ -1664,18 +1667,27 @@ impl Region {
                 let feet = BlockPos::new(x.floor() as i32, y.floor() as i32, z.floor() as i32);
                 let head = BlockPos::new(feet.x, eye.floor() as i32, feet.z);
                 let chunk = feet.chunk();
-                eye - eye.floor() <= 0.8
-                    && self.sections.owns(SectionPos::of(chunk))
-                    && p.view.sent.contains(&chunk)
-                    && [feet, head].into_iter().all(|pos| {
-                        self.chunks.loaded_terrain_block(pos).is_some_and(|block| {
-                            block.block().name == "water" && block.get("level") == Some("0")
-                        })
-                    })
+                if self.sections.owns(SectionPos::of(chunk)) && p.view.sent.contains(&chunk) {
+                    match self.chunks.loaded_terrain_block(head) {
+                        Some(block) if matches!(block.block().name, "air" | "cave_air" | "void_air") => {
+                            AirMedium::Dry
+                        }
+                        Some(block)
+                            if eye - eye.floor() <= 0.8
+                                && source_water(block)
+                                && self.chunks.loaded_terrain_block(feet).is_some_and(source_water) =>
+                        {
+                            AirMedium::Submerged
+                        }
+                        _ => AirMedium::Uncertain,
+                    }
+                } else {
+                    AirMedium::Uncertain
+                }
             } else {
-                false
+                AirMedium::Uncertain
             };
-            if p.vitals.drowning_due(ctx.tick, wet) {
+            if p.vitals.drowning_due(ctx.tick, medium) {
                 p.apply_hurt(2.0, ctx.config.experimental_death, "You drowned.");
             }
         }
