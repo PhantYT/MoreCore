@@ -24,7 +24,8 @@ const testWorkbenchLadder = process.env.MC_PLAIN_WORKBENCH_LADDERS === '1'
 const testWorkbenchGridStack = process.env.MC_PLAIN_WORKBENCH_GRID_STACK === '1'
 const testWorkbenchShiftStack = process.env.MC_PLAIN_WORKBENCH_SHIFT_STACK === '1'
 const testFurnaceReuse = process.env.MC_PLAIN_FURNACE_REUSE === '1'
-const testFurnace = testFurnaceReuse || process.env.MC_PLAIN_FURNACE === '1'
+const testFurnaceOutput = process.env.MC_PLAIN_FURNACE_OUTPUT_CURSOR === '1'
+const testFurnace = testFurnaceReuse || testFurnaceOutput || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbench = testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
   testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || process.env.MC_PLAIN_WORKBENCH === '1'
@@ -138,7 +139,7 @@ function enter (server, profile) {
     if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
   })
   bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
-  if (testOutputThrow) {
+  if (testOutputThrow || testFurnace) {
     state.dropItems = new Map()
     bot._client.on('entity_metadata', p => {
       const item = p.metadata?.find(entry => entry.key === (state.legacy ? 7 : 8))?.value
@@ -258,9 +259,39 @@ async function check (server, state, index, enabled, stems) {
 
   if (testWorkbench || testFurnace) {
     const stacked = testWorkbenchOutput || testWorkbenchGridStack || testWorkbenchShiftStack
-    const initial = testFurnaceReuse ? 3 : testFurnace ? 2 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
+    const initial = (testFurnaceReuse || testFurnaceOutput) ? 3 : testFurnace ? 2 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
     const input = testFurnace && enabled ? 'beef' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
-    await receive(input, initial)
+    // Other bots' fixtures can be visible at shared login spawn. Entering the
+    // isolated plot starts our accounting; a respawn of the same ID is not a
+    // duplicate item. Require each known ingredient's metadata AND real pickup.
+    const firstArenaDrop = state.drops.length
+    const furnaceFixtureIds = new Set()
+    const receiveFurnaceMaterial = async (item, quantity, slot, returnToOrigin = false) => {
+      if (returnToOrigin) await teleport(server, state, [x, 4, 5.5])
+      const before = state.drops.length
+      const expected = `${item}:${quantity}`
+      state.bot.chat(`/morecore test-item ${item} ${quantity}`)
+      const source = () => state.drops.slice(before).find(drop =>
+        drop.x === x + 2 && drop.y === 4.125 && drop.z === 5.5 &&
+        itemName(state.dropItems.get(drop.entityId)) === expected)
+      await wait(source, 'local fixture with exact item metadata was not spawned: ' + expected)
+      const id = source().entityId
+      assert.ok(!furnaceFixtureIds.has(id), 'new ingredient reused an earlier fixture ID')
+      positionPacket(state, [x + 2, 4, 5.5])
+      await wait(() => itemName(state.slots[slot]) === expected && state.removals.includes(id),
+        'local fixture did not reconcile into its expected authoritative slot: ' + expected)
+      furnaceFixtureIds.add(id)
+    }
+    const assertFurnaceGround = () => {
+      const observed = state.drops.slice(firstArenaDrop)
+      const unexpected = observed.filter(drop => !furnaceFixtureIds.has(drop.entityId))
+      assert.deepEqual(unexpected.map(({ entityId, x, y, z }) => ({
+        entityId, x, y, z, item: itemName(state.dropItems.get(entityId))
+      })), [], 'unexpected ground item in isolated furnace plot')
+      assert.deepEqual(new Set(observed.map(drop => drop.entityId)), furnaceFixtureIds)
+    }
+    if (testFurnace) await receiveFurnaceMaterial(input, initial, 36)
+    else await receive(input, initial)
     const table = { x: Math.floor(x + 2), y: 3, z: 5 }
     const interact = () => state.bot._client.write('block_place', {
       hand: 0, location: table, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
@@ -274,6 +305,7 @@ async function check (server, state, index, enabled, stems) {
       await teleport(server, state, [x + 2, 4, 5.5])
       assert.equal(since(first, 'open_window'), undefined, 'menu opt-in must default to off')
       assert.equal(itemName(state.slots[36]), `cobblestone:${initial}`)
+      if (testFurnace) assertFurnaceGround()
       console.log(`PASS ${state.version}: no ${testFurnace ? 'furnace' : 'crafting-table'} screen without explicit opt-in.`)
       return
     }
@@ -320,12 +352,7 @@ async function check (server, state, index, enabled, stems) {
       await wait(() => since(first, 'window_items', 0), 'closing did not reconcile real inventory')
     }
     if (testFurnace) {
-      await teleport(server, state, [x, 4, 5.5])
-      state.bot.chat('/morecore test-item coal 2')
-      await wait(() => state.drops.length === 2, 'trusted fuel was not spawned')
-      positionPacket(state, [x + 2, 4, 5.5])
-      await wait(() => itemName(state.slots[37]) === 'coal:2' && state.removals.includes(state.drops[1].entityId),
-        'fuel did not enter the real backpack')
+      await receiveFurnaceMaterial('coal', 2, 37, true)
       const stage = async () => {
         let view = await open()
         const returnBeef = count(view.items[30]) > 1
@@ -345,7 +372,7 @@ async function check (server, state, index, enabled, stems) {
       }
       const progressSeen = (view, atLeast) => state.packets.some(p => p.name === 'craft_progress_bar' &&
         p.windowId === view.windowId && p.property === 2 && p.value >= atLeast)
-      if (testFurnaceReuse) {
+      if (testFurnaceReuse || testFurnaceOutput) {
         const awaitCook = async (window, first) => {
           const snapshot = () => state.packets.slice(first).find(p => p.name === 'window_items' &&
             p.windowId === window.windowId && itemName(p.items[2]) === 'cooked_beef:1')
@@ -371,11 +398,46 @@ async function check (server, state, index, enabled, stems) {
         const idle = paid().length
         await wait(() => paid().slice(idle).some(p => p.value > 0 && p.value < 1400),
           'paid heat did not burn while the output was waiting')
-        live = await action(live, 2, 1, 0)
+        if (testFurnaceOutput) {
+          live = await action(live, 2, 0, 0)
+          await verifyCursor(live, 'cooked_beef:1')
+          assert.equal(itemName(live.items[2]), null)
+          assert.equal(itemName(live.items[38]), null, 'the same cooked item appeared in two locations')
+          live = await action(live, 31, 0, 0, false)
+          await verifyCursor(live, 'cooked_beef:1')
+          assert.equal(itemName(live.items[31]), 'coal:1')
+          live = await action(live, 33, 0, 1)
+          await verifyCursor(live, null)
+          assert.equal(itemName(live.items[33]), 'cooked_beef:1')
+          assert.equal(itemName(live.items[38]), null)
+        } else {
+          live = await action(live, 2, 1, 0)
+        }
         const second = state.packets.length
         live = await addBeefOnly(live)
         live = await awaitCook(live, second)
         assert.equal(itemName(live.items[31]), 'coal:1')
+        if (testFurnaceOutput) {
+          live = await action(live, 2, 0, 1)
+          await verifyCursor(live, 'cooked_beef:1')
+          assert.equal(itemName(live.items[33]), 'cooked_beef:1', 'only the newly held item should be hidden')
+          assert.equal(itemName(live.items[2]), null)
+          live = await action(live, 2, 1, 0, false)
+          await verifyCursor(live, 'cooked_beef:1')
+          const closing = state.packets.length
+          state.bot.chat('/give @s minecraft:stone 1')
+          await wait(() => since(closing, 'close_window', live.windowId) &&
+            since(closing, 'window_items', 0) && itemName(state.cursor) === null,
+          'external edit did not close the projected cooked cursor')
+          assert.equal(itemName(state.slots[36]), 'beef:1')
+          assert.equal(itemName(state.slots[37]), 'coal:1')
+          assert.equal(itemName(state.slots[38]), 'stone:1')
+          assert.equal(itemName(state.slots[39]), 'cooked_beef:2')
+          assert.equal(itemName(state.slots[44]), null)
+          assertFurnaceGround()
+          console.log(`PASS ${state.version}: native LMB/RMB pickup and placement, blocked duplicate/overwrite, external close preserves committed cooked result.`)
+          return
+        }
         assert.equal(itemName(live.items[38]), 'cooked_beef:1')
         await close(live)
         assert.equal(itemName(state.slots[36]), 'beef:1')
@@ -393,7 +455,7 @@ async function check (server, state, index, enabled, stems) {
         assert.equal(itemName(state.slots[36]), 'beef:1')
         assert.equal(itemName(state.slots[37]), 'coal:1')
         assert.equal(itemName(state.slots[44]), 'cooked_beef:2')
-        assert.equal(state.drops.length, 2)
+        assertFurnaceGround()
         console.log(`PASS ${state.version}: two portions spend only one coal in the same live furnace; idle heat decays and close clears it.`)
         return
       }
@@ -438,7 +500,7 @@ async function check (server, state, index, enabled, stems) {
       assert.equal(itemName(state.slots[36]), null)
       assert.equal(itemName(state.slots[37]), null)
       assert.equal(itemName(state.slots[44]), 'cooked_beef:2')
-      assert.equal(state.drops.length, 2)
+      assertFurnaceGround()
       console.log(`PASS ${state.version}: native furnace properties, 200-tick cook, exact coal/beef spending, cancellation and safe close/Shift.`)
       return
     }

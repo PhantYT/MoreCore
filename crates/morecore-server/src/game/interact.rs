@@ -1884,6 +1884,9 @@ impl Region {
     }
 
     fn notify_ordinary_block_changes(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
+        if ctx.config.experimental_empty_pistons {
+            self.refresh_empty_pistons(ctx, changes);
+        }
         if ctx.config.experimental_stem_fruit {
             self.repair_attached_stems(ctx, changes);
         }
@@ -2104,17 +2107,17 @@ impl Region {
 
     fn retire_observer_lamp(&mut self, pos: BlockPos) {
         if let Some(retired) = self.observer_lamps.invalidate(pos) {
-            self.release_observer_lamp_pin(pos, retired);
+            self.release_block_hold_pin(pos, retired);
         }
     }
 
-    fn release_observer_lamp_pin(
+    fn release_block_hold_pin(
         &mut self,
         pos: BlockPos,
         retired: block::lamp_lease::Retired<super::world::SimulationPin>,
     ) {
         if let Err(debt) = retired.release(|pin| self.chunks.release_simulation(pin)) {
-            self.observer_lamp_retirements.push((pos, debt));
+            self.block_hold_retirements.push((pos, debt));
         }
     }
 
@@ -2123,8 +2126,8 @@ impl Region {
             lamp_lease::{Decision, Power},
             lamp_power::LampAction,
         };
-        for (pos, retired) in std::mem::take(&mut self.observer_lamp_retirements) {
-            self.release_observer_lamp_pin(pos, retired);
+        for (pos, retired) in std::mem::take(&mut self.block_hold_retirements) {
+            self.release_block_hold_pin(pos, retired);
         }
         for pos in self.observer_lamps.positions() {
             if !self.may_use(pos.chunk()) {
@@ -2156,6 +2159,109 @@ impl Region {
                     }
                 }
             }
+        }
+    }
+
+    fn refresh_empty_pistons(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
+        use block::piston_stroke::Pair;
+        if changes.len() > 32 {
+            return;
+        }
+        let mut candidates = Vec::with_capacity(changes.len() * 7);
+        for &(pos, _) in changes {
+            candidates.push(pos);
+            candidates.extend(Direction::ALL.map(|side| pos.relative(side)));
+        }
+        candidates.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
+        candidates.dedup();
+        for pos in candidates {
+            if !self.may_use(pos.chunk()) || self.pistons.contains(pos) {
+                continue;
+            }
+            let Some(state) = self.chunks.loaded_terrain_block(pos) else {
+                continue;
+            };
+            let Some(pair) = Pair::new(pos, state, ctx.world.min_y(), ctx.world.max_y()) else {
+                continue;
+            };
+            let read = |p| self.chunks.loaded_terrain_block(p);
+            if read(pair.head) != Some(BlockState::AIR) || pair.power(read) != Some(true) {
+                continue;
+            }
+            let _ = self.pistons.arm(&ctx.world.piston_budget, pair, ctx.tick, || {
+                self.chunks.pin_simulation(pos.chunk())
+            });
+        }
+    }
+
+    fn retire_piston(&mut self, stroke: block::piston_stroke::Stroke<super::world::SimulationPin>) {
+        use block::lamp_lease::Retired;
+        self.release_block_hold_pin(stroke.pair.base, Retired::new(stroke.pin, stroke.ticket));
+    }
+
+    pub(super) fn tick_empty_pistons(&mut self, ctx: &Shared<'_>) {
+        use block::piston_stroke::Phase;
+        for pos in self.pistons.active_positions() {
+            if !self.may_use(pos.chunk()) {
+                continue;
+            }
+            let Some(mut stroke) = self.pistons.take(pos) else {
+                continue;
+            };
+            let pair = stroke.pair;
+            let read = |p| self.chunks.loaded_terrain_block(p);
+            let (Some(base), Some(head)) = (read(pos), read(pair.head)) else {
+                self.pistons.put(stroke);
+                continue;
+            };
+            match stroke.phase {
+                Phase::Pending(due) => {
+                    let Some(edits) = pair.extend(base, head) else {
+                        self.retire_piston(stroke);
+                        continue;
+                    };
+                    if pair.power(read) != Some(true) {
+                        self.retire_piston(stroke);
+                        continue;
+                    }
+                    if ctx.tick >= due
+                        && ctx.tick < u64::MAX
+                        && !self.players.iter().any(|p| {
+                            !p.removed && p.game_mode != GameMode::Spectator && overlaps(p, pair.head)
+                        })
+                        && !self
+                            .ground_items
+                            .iter()
+                            .any(|item| item.chunk() == pair.head.chunk())
+                        && !self
+                            .falling_blocks
+                            .iter()
+                            .any(|block| block.chunk() == pair.head.chunk())
+                        && self.change_blocks_raw(ctx, &edits, None)
+                    {
+                        stroke.phase = Phase::Extended { due: None };
+                    }
+                }
+                Phase::Extended { due } => {
+                    let Some(edits) = pair.retract(base, head) else {
+                        // This position is protected from ordinary writes. If an
+                        // authoritative mismatch still occurs, never erase its replacement.
+                        self.retire_piston(stroke);
+                        continue;
+                    };
+                    if pair.power(read) != Some(false) {
+                        stroke.phase = Phase::Extended { due: None };
+                    } else {
+                        let deadline = due.unwrap_or_else(|| ctx.tick.saturating_add(1));
+                        if ctx.tick >= deadline && self.change_blocks_raw(ctx, &edits, None) {
+                            self.retire_piston(stroke);
+                            continue;
+                        }
+                        stroke.phase = Phase::Extended { due: Some(deadline) };
+                    }
+                }
+            }
+            self.pistons.put(stroke);
         }
     }
 
@@ -2939,6 +3045,9 @@ impl Region {
         broken_by: Option<PlayerId>,
     ) {
         self.cancel_button(pos);
+        if let Some(stroke) = self.pistons.take(pos) {
+            self.retire_piston(stroke);
+        }
         self.publish_block_change_after_timer(ctx, pos, old, new, broken_by);
     }
 
@@ -3453,8 +3562,21 @@ impl Region {
         } else {
             click.action.is_none() && click.state_id == Some(view.state_id)
         };
-        let accepted =
-            wire_ok && view.legacy_rejection.is_none() && view.click(click.slot, click.mode, click.button);
+        let accepted = wire_ok
+            && view.legacy_rejection.is_none()
+            && if view.output_on_cursor() && click.mode == 0 && matches!(click.button, 0 | 1) {
+                view.place_output_plan(click.slot).is_some_and(|backpack| {
+                    if p.inventory.apply_workbench_backpack(&view.backpack, &backpack) {
+                        view.adopt_output_placement(backpack);
+                        let _ = p.inventory.take_changes();
+                        true
+                    } else {
+                        false
+                    }
+                })
+            } else {
+                view.click(click.slot, click.mode, click.button)
+            };
         if let Some(action) = click.action {
             if !accepted && view.legacy_rejection.is_none() {
                 view.legacy_rejection = Some(action);
@@ -5837,7 +5959,7 @@ mod tests {
         run(region, 18);
         run(region, 23);
         assert_eq!(region.chunks.block(lamp), Some(stone));
-        assert!(region.observer_lamp_retirements.is_empty());
+        assert!(region.block_hold_retirements.is_empty());
 
         // An ordinary source puts the lamp on its normal off timer. An
         // observer rise before that timer expires takes over without a write.

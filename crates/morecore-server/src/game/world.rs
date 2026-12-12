@@ -39,6 +39,7 @@ pub struct WorldInfo {
     pub seed: Option<i64>,
     pub spawn: BlockPos,
     pub spawn_rotation: [f32; 2],
+    pub(super) piston_budget: super::block::pulse_budget::PulseBudget,
     pub(super) observer_lamp_budget: super::block::pulse_budget::PulseBudget,
     pub(super) observer_budget: super::block::pulse_budget::PulseBudget,
 }
@@ -74,6 +75,7 @@ impl WorldInfo {
             spawn_rotation: [0.0; 2],
             observer_budget: Default::default(),
             observer_lamp_budget: Default::default(),
+            piston_budget: Default::default(),
         }
     }
 

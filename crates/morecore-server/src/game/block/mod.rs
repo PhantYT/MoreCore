@@ -23,6 +23,7 @@ pub(super) mod nether_frame;
 pub(super) mod nether_roots_harvest;
 pub(super) mod nether_wart_harvest;
 pub(super) mod pane_connections;
+pub(super) mod piston_stroke;
 mod place;
 pub(super) mod place_sound;
 pub(super) mod plate_state;

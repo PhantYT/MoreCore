@@ -1,0 +1,254 @@
+//! Bounded ownership of empty horizontal piston strokes. There is no block push,
+//! sticky pull, moving block entity, or quasi-connectivity in this experiment.
+
+use std::collections::BTreeMap;
+
+use morecore_data::BlockState;
+use morecore_types::{BlockPos, Direction};
+
+use super::pulse_budget::{PulseBudget, PulseTicket};
+
+#[derive(Clone, Copy)]
+pub(in crate::game) struct Pair {
+    pub base: BlockPos,
+    pub head: BlockPos,
+    pub facing: Direction,
+    pub rest: BlockState,
+    pub extended: BlockState,
+    pub head_state: BlockState,
+}
+
+impl Pair {
+    pub(in crate::game) fn new(base: BlockPos, rest: BlockState, min_y: i32, max_y: i32) -> Option<Self> {
+        if !rest.is_valid()
+            || rest.block().name != "piston"
+            || rest.get("extended") != Some("false")
+            || base.y <= min_y
+            || base.y >= max_y
+            || !super::observer_state::interior_receiver(base)
+        {
+            return None;
+        }
+        let facing = Direction::ALL
+            .into_iter()
+            .find(|side| side.is_horizontal() && rest.get("facing") == Some(side.name()))?;
+        let head = base.relative(facing);
+        let head_state = BlockState::from_properties(
+            "piston_head",
+            [("facing", facing.name()), ("short", "false"), ("type", "normal")],
+        )?;
+        Some(Self {
+            base,
+            head,
+            facing,
+            rest,
+            extended: rest.with("extended", "true")?,
+            head_state,
+        })
+    }
+
+    /// The front face never supplies power. Unknown is not proof of no input.
+    pub(in crate::game) fn power(self, mut read: impl FnMut(BlockPos) -> Option<BlockState>) -> Option<bool> {
+        let mut known = true;
+        for side in Direction::ALL {
+            if side == self.facing {
+                continue;
+            }
+            match read(self.base.relative(side)).filter(|state| state.is_valid()) {
+                Some(state) if state.block().name == "redstone_block" => return Some(true),
+                Some(_) => (),
+                None => known = false,
+            }
+        }
+        known.then_some(false)
+    }
+
+    pub(in crate::game) fn extend(
+        self,
+        base: BlockState,
+        front: BlockState,
+    ) -> Option<[(BlockPos, BlockState); 2]> {
+        (base == self.rest && front == BlockState::AIR)
+            .then_some([(self.base, self.extended), (self.head, self.head_state)])
+    }
+
+    pub(in crate::game) fn retract(
+        self,
+        base: BlockState,
+        front: BlockState,
+    ) -> Option<[(BlockPos, BlockState); 2]> {
+        (base == self.extended && front == self.head_state)
+            .then_some([(self.head, BlockState::AIR), (self.base, self.rest)])
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::game) enum Phase {
+    Pending(u64),
+    Extended { due: Option<u64> },
+}
+
+pub(in crate::game) struct Stroke<P> {
+    pub pair: Pair,
+    pub phase: Phase,
+    pub pin: P,
+    pub ticket: PulseTicket,
+}
+
+pub(in crate::game) struct Strokes<P>(BTreeMap<(i32, i32, i32), Stroke<P>>);
+
+impl<P> Default for Strokes<P> {
+    fn default() -> Self {
+        Self(BTreeMap::new())
+    }
+}
+
+fn key(p: BlockPos) -> (i32, i32, i32) {
+    (p.x, p.y, p.z)
+}
+
+impl<P> Strokes<P> {
+    pub(in crate::game) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(in crate::game) fn contains(&self, pos: BlockPos) -> bool {
+        self.0.contains_key(&key(pos))
+    }
+
+    pub(in crate::game) fn protects(&self, pos: BlockPos) -> bool {
+        let protected = |at| {
+            self.0.get(&key(at)).is_some_and(|s| {
+                matches!(s.phase, Phase::Extended { .. }) && (s.pair.base == pos || s.pair.head == pos)
+            })
+        };
+        protected(pos)
+            || Direction::ALL
+                .into_iter()
+                .filter(|d| d.is_horizontal())
+                .any(|side| protected(pos.relative(side)))
+    }
+
+    pub(in crate::game) fn arm(
+        &mut self,
+        budget: &PulseBudget,
+        pair: Pair,
+        tick: u64,
+        pin: impl FnOnce() -> Option<P>,
+    ) -> Option<()> {
+        if self.contains(pair.base) {
+            return None;
+        }
+        let due = tick.checked_add(1)?;
+        let ticket = budget.acquire()?;
+        let pin = pin()?;
+        self.put(Stroke {
+            pair,
+            phase: Phase::Pending(due),
+            pin,
+            ticket,
+        });
+        Some(())
+    }
+
+    pub(in crate::game) fn put(&mut self, stroke: Stroke<P>) {
+        let previous = self.0.insert(key(stroke.pair.base), stroke);
+        debug_assert!(previous.is_none(), "region owns each stroke exactly once");
+    }
+
+    pub(in crate::game) fn take(&mut self, pos: BlockPos) -> Option<Stroke<P>> {
+        self.0.remove(&key(pos))
+    }
+
+    pub(in crate::game) fn active_positions(&self) -> Vec<BlockPos> {
+        self.0.values().map(|stroke| stroke.pair.base).collect()
+    }
+
+    pub(in crate::game) fn absorb(&mut self, other: Self) {
+        for stroke in other.0.into_values() {
+            self.put(stroke);
+        }
+    }
+
+    pub(in crate::game) fn split_off(&mut self, take: impl Fn(BlockPos) -> bool) -> Self {
+        let positions: Vec<_> = self.active_positions().into_iter().filter(|&p| take(p)).collect();
+        Self(
+            positions
+                .into_iter()
+                .map(|p| (key(p), self.take(p).expect("known stroke")))
+                .collect(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_two_state_stroke_never_overwrites_a_block() {
+        let p = BlockPos::new(8, 4, 8);
+        let body = BlockState::parse("piston[facing=east,extended=false]").unwrap();
+        let pair = Pair::new(p, body, -64, 319).unwrap();
+        let stone = BlockState::default_of("stone").unwrap();
+        assert_eq!(pair.head, p.relative(Direction::East));
+        assert_eq!(pair.extend(body, stone), None);
+        assert!(pair.extend(body, BlockState::AIR).is_some());
+        assert_eq!(pair.retract(pair.extended, stone), None);
+        assert_eq!(
+            pair.retract(pair.extended, pair.head_state),
+            Some([(pair.head, BlockState::AIR), (pair.base, body)])
+        );
+        assert!(Pair::new(BlockPos::new(-16, 4, 8), body, -64, 319).is_none());
+        assert!(Pair::new(p, body.with("facing", "up").unwrap(), -64, 319).is_none());
+        assert!(Pair::new(p, BlockState::default_of("sticky_piston").unwrap(), -64, 319).is_none());
+        assert!(Pair::new(p, body, 4, 319).is_none());
+    }
+
+    #[test]
+    fn held_pair_protection_and_ticket_follow_region_ownership() {
+        let p = BlockPos::new(8, 4, 8);
+        let body = BlockState::parse("piston[facing=east,extended=false]").unwrap();
+        let pair = Pair::new(p, body, -64, 319).unwrap();
+        let budget = PulseBudget::default();
+        let mut region = Strokes::default();
+        assert_eq!(region.arm(&budget, pair, 20, || Some(7)), Some(()));
+        assert_eq!(region.arm(&budget, pair, 21, || unreachable!()), None);
+        let mut stroke = region.take(p).unwrap();
+        assert!(matches!(stroke.phase, Phase::Pending(21)));
+        assert_eq!(stroke.pin, 7);
+        stroke.phase = Phase::Extended { due: None };
+        region.put(stroke);
+        assert!(region.protects(p) && region.protects(pair.head));
+        assert!(!region.protects(p.relative(Direction::West)));
+        let split = region.split_off(|base| base == p);
+        assert!(region.is_empty() && split.protects(pair.head));
+        region.absorb(split);
+        let admission: Vec<_> = (0..64).filter_map(|_| budget.acquire()).collect();
+        assert_eq!(admission.len(), 63);
+        drop(region.take(p).unwrap());
+        assert!(budget.acquire().is_some());
+        assert!(region.is_empty());
+    }
+
+    #[test]
+    fn front_power_is_ignored_and_unknown_is_not_a_fall() {
+        let p = BlockPos::new(8, 4, 8);
+        let body = BlockState::parse("piston[facing=east,extended=false]").unwrap();
+        let pair = Pair::new(p, body, -64, 319).unwrap();
+        let redstone = BlockState::default_of("redstone_block").unwrap();
+        assert_eq!(
+            pair.power(|at| Some(if at == pair.head {
+                redstone
+            } else {
+                BlockState::AIR
+            })),
+            Some(false)
+        );
+        assert_eq!(
+            pair.power(|at| (at == p.relative(Direction::Up)).then_some(redstone)),
+            Some(true)
+        );
+        assert_eq!(pair.power(|_| None), None);
+    }
+}

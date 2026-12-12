@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
 const noteRepeaterFixture = process.env.MC_PLAIN_NOTE_REPEATER === '1'
 const noteTorchFixture = process.env.MC_PLAIN_NOTE_TORCH === '1'
@@ -65,13 +66,14 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture) {
+  if (experimental || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
-      (experimental || noteTorchFixture || noteRepeaterFixture ? 'experimental-block-use = true\n' : '') +
-      (notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture ? 'experimental-direct-redstone = true\n' : '') +
+      (experimental || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture ? 'experimental-block-use = true\n' : '') +
+      (notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture ? 'experimental-direct-redstone = true\n' : '') +
       (noteTorchFixture || noteRepeaterFixture ? 'experimental-flat-wire = true\n' : '') +
       (noteTorchFixture && experimental ? 'experimental-redstone-torches = true\n' : '') +
       (noteRepeaterFixture && experimental ? 'experimental-repeaters = true\n' : '') +
+      (emptyPistonFixture && experimental ? 'experimental-empty-pistons = true\n' : '') +
       (cakeFixture ? 'experimental-vitals = true\nexperimental-food = true\n' : ''))
   }
   const proc = spawn(binary, [], {
@@ -202,6 +204,58 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (emptyPistonFixture) {
+    const piston = at(0, 2)
+    const head = piston.offset(0, 0, -1)
+    const side = piston.offset(1, 0, 0)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const dig = pos => {
+      select(4)
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+    }
+    const clear = async pos => { dig(pos); await wait(() => have(pos, 'air'), 'edit did not clear block') }
+    const extended = () => have(piston, 'piston') && prop(piston, 'extended', true) &&
+      have(head, 'piston_head') && prop(head, 'facing', 'north') && prop(head, 'type', 'normal')
+    const resting = () => have(piston, 'piston') && prop(piston, 'extended', false)
+    const ground = actor.legacy ? { onGround: true } :
+      { flags: { onGround: true, hasHorizontalCollision: false } }
+    actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
+    await place('piston', 0, piston)
+    assert.ok(resting() && prop(piston, 'facing', 'north'), 'wrong piston fixture facing')
+    await place('redstone_block', 1, head)
+    await sendFence()
+    assert.ok(resting() && have(head, 'redstone_block'), 'front source incorrectly extended or moved')
+    await clear(head)
+    await place('stone', 1, head)
+    await place('redstone_block', 1, side)
+    await sendFence()
+    assert.ok(resting() && have(head, 'stone'), 'obstructed piston changed a full block')
+    await clear(side)
+    await clear(head)
+
+    positionPacket(viewer, [head.x + 0.5, head.y, head.z + 0.5], true)
+    await sendFence(viewer)
+    await place('redstone_block', 1, side)
+    await sendFence()
+    assert.ok(resting() && have(head, 'air'), 'piston extended into player')
+    positionPacket(viewer, [x + 3, 4, 9.5], true)
+    if (!enabled) {
+      await sendFence(viewer)
+      assert.ok(resting() && have(head, 'air'), 'default off piston extended')
+      console.log(`PASS ${actor.version}: empty stroke remains disabled.`)
+      return
+    }
+    await wait(extended, 'clear powered piston did not publish an expected head')
+    dig(head)
+    dig(piston)
+    await sendFence()
+    assert.ok(extended(), 'ordinary edits split an active base/head pair')
+    await clear(side)
+    await wait(() => resting() && have(head, 'air'), 'piston did not retract the exact head on source loss')
+    console.log(`PASS ${actor.version}: empty piston stroke extends and retracts as a protected pair; blocked front unchanged.`)
+    return
   }
   if (noteRepeaterFixture) {
     const note = at(0, 2)

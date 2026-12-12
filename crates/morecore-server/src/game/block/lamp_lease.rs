@@ -44,6 +44,10 @@ struct Lease<P> {
 pub(in crate::game) struct Retired<P>(P, PulseTicket);
 
 impl<P> Retired<P> {
+    pub(in crate::game) fn new(pin: P, ticket: PulseTicket) -> Self {
+        Self(pin, ticket)
+    }
+
     pub(in crate::game) fn release(self, finish: impl FnOnce(P) -> Result<(), P>) -> Result<(), Self> {
         finish(self.0).map_err(|pin| Self(pin, self.1))
     }

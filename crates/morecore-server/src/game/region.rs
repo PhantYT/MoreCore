@@ -89,8 +89,9 @@ pub struct Region {
     pub(super) gravity_notification_budget: (u64, u8),
     pub(super) buttons: ButtonQueue,
     pub(super) comparators: ComparatorRuntime,
+    pub(super) pistons: super::block::piston_stroke::Strokes<super::world::SimulationPin>,
     pub(super) observer_lamps: super::block::lamp_lease::Holds<super::world::SimulationPin>,
-    pub(super) observer_lamp_retirements: Vec<(
+    pub(super) block_hold_retirements: Vec<(
         BlockPos,
         super::block::lamp_lease::Retired<super::world::SimulationPin>,
     )>,
@@ -144,8 +145,9 @@ impl RegionData for Region {
         self.comparators.absorb(other.comparators);
         self.observers.absorb(other.observers);
         self.observer_lamps.absorb(other.observer_lamps);
-        self.observer_lamp_retirements
-            .append(&mut other.observer_lamp_retirements);
+        self.pistons.absorb(other.pistons);
+        self.block_hold_retirements
+            .append(&mut other.block_hold_retirements);
         self.observer_retirements.append(&mut other.observer_retirements);
         for (pos, storage) in other.chests {
             let previous = self.chests.insert(pos, storage);
@@ -187,11 +189,12 @@ impl RegionData for Region {
         let comparators = self.comparators.split_off(|pos| in_part(pos.chunk()));
         let observers = self.observers.split_off(|pos| in_part(pos.chunk()));
         let observer_lamps = self.observer_lamps.split_off(|pos| in_part(pos.chunk()));
-        let (observer_lamp_retirements, kept_lamp_retirements): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.observer_lamp_retirements)
+        let pistons = self.pistons.split_off(|pos| in_part(pos.chunk()));
+        let (block_hold_retirements, kept_lamp_retirements): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.block_hold_retirements)
                 .into_iter()
                 .partition(|(pos, _)| in_part(pos.chunk()));
-        self.observer_lamp_retirements = kept_lamp_retirements;
+        self.block_hold_retirements = kept_lamp_retirements;
         let (observer_retirements, kept_retirements): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.observer_retirements)
                 .into_iter()
@@ -207,7 +210,8 @@ impl RegionData for Region {
             observers,
             observer_retirements,
             observer_lamps,
-            observer_lamp_retirements,
+            block_hold_retirements,
+            pistons,
             chests,
             chunks,
             players: moved,
@@ -850,6 +854,7 @@ impl Region {
         (ctx.world.min_y()..=ctx.world.max_y()).contains(&pos.y)
             && self.may_use(pos.chunk())
             && !self.falling_blocks.iter().any(|flight| flight.origin() == pos)
+            && (self.pistons.is_empty() || !self.pistons.protects(pos))
             && (self.chunks.can_edit_block(pos, ctx.config.pregen_only)
                 || (!ctx.config.persistent_world && !self.chunks.is_loaded(pos.chunk())))
     }
@@ -903,7 +908,10 @@ impl Region {
             self.tick_observer_pulses(ctx);
         }
         self.process_inboxes(ctx, passive_target);
-        if !self.observer_lamps.is_empty() || !self.observer_lamp_retirements.is_empty() {
+        if !self.pistons.is_empty() {
+            self.tick_empty_pistons(ctx);
+        }
+        if !self.observer_lamps.is_empty() || !self.block_hold_retirements.is_empty() {
             self.tick_observer_lamps(ctx);
         }
         if ctx.config.experimental_vitals {

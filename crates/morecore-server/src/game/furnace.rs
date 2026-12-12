@@ -26,6 +26,12 @@ enum Heat {
     Paid,
 }
 
+#[derive(Clone, Copy)]
+struct CookedBacking {
+    home: usize,
+    on_cursor: bool,
+}
+
 pub(super) struct Furnace {
     pub window_id: u8,
     pub pos: BlockPos,
@@ -37,7 +43,7 @@ pub(super) struct Furnace {
     timing: Option<(u64, Heat)>,
     last_tick: Option<u64>,
     paid_heat: i16,
-    output_home: Option<usize>,
+    output: Option<CookedBacking>,
     pub last_properties: Option<[i16; 4]>,
 }
 
@@ -54,7 +60,7 @@ impl Furnace {
             timing: None,
             last_tick: None,
             paid_heat: 0,
-            output_home: None,
+            output: None,
             last_properties: None,
         }
     }
@@ -70,7 +76,7 @@ impl Furnace {
             .flatten()
             .filter(|&&slot| slot == source)
             .count() as i32;
-        let output = i32::from(self.output_home == Some(source));
+        let output = i32::from(self.output.is_some_and(|output| output.home == source));
         let visible = stack.count - staged - lifted - output;
         (visible > 0).then_some(ItemStack::new(stack.item, visible))
     }
@@ -81,15 +87,20 @@ impl Furnace {
             *slot =
                 source.and_then(|source| self.backpack[source].map(|stack| ItemStack::new(stack.item, 1)));
         }
-        slots[2] = self
-            .output_home
-            .and_then(|home| self.backpack[home].map(|stack| ItemStack::new(stack.item, 1)));
+        let backed_result = self.output.and_then(|output| {
+            self.backpack[output.home].map(|stack| (output.on_cursor, ItemStack::new(stack.item, 1)))
+        });
+        slots[2] = backed_result.and_then(|(on_cursor, stack)| (!on_cursor).then_some(stack));
         for (source, slot) in slots[FIRST_BACKPACK..].iter_mut().enumerate() {
             *slot = self.source_visible(source);
         }
-        let cursor = self
-            .cursor
-            .and_then(|(source, count)| self.backpack[source].map(|stack| ItemStack::new(stack.item, count)));
+        let cursor = backed_result
+            .and_then(|(on_cursor, stack)| on_cursor.then_some(stack))
+            .or_else(|| {
+                self.cursor.and_then(|(source, count)| {
+                    self.backpack[source].map(|stack| ItemStack::new(stack.item, count))
+                })
+            });
         (slots, cursor)
     }
 
@@ -97,10 +108,23 @@ impl Furnace {
         if !matches!(button, 0 | 1) {
             return false;
         }
-        if self.output_home.is_some() {
-            // The result was paid for and placed in its real home by the cook;
-            // Shift merely reveals it in the backpack, without a second write.
-            return mode == 1 && slot == 2 && self.output_home.take().is_some();
+        if let Some(output) = self.output.as_mut() {
+            if slot != 2 || output.on_cursor {
+                return false;
+            }
+            // Shift immediately reveals the completed backing in its real slot.
+            // Either pickup button instead shows it exclusively on the cursor.
+            return match mode {
+                0 => {
+                    output.on_cursor = true;
+                    true
+                }
+                1 => {
+                    self.output = None;
+                    true
+                }
+                _ => false,
+            };
         }
         if mode != 0 {
             return false;
@@ -152,8 +176,37 @@ impl Furnace {
         true
     }
 
+    pub(super) fn output_on_cursor(&self) -> bool {
+        self.output.is_some_and(|output| output.on_cursor)
+    }
+
+    /// The reserved result is already part of the authoritative backpack.
+    /// Moving it to an ordinary slot uses one exact compare-and-write plan.
+    pub(super) fn place_output_plan(&self, slot: i16) -> Option<Backpack> {
+        let out = self.output.filter(|output| output.on_cursor)?;
+        let target = usize::try_from(slot).ok()?.checked_sub(FIRST_BACKPACK)?;
+        let mut next = self.backpack;
+        let home = next[out.home]?;
+        if target != out.home {
+            let limit = i32::from(ITEMS.get(usize::from(home.item))?.max_stack);
+            let count = match next.get(target)? {
+                None => 1,
+                Some(stack) if stack.item == home.item && stack.count < limit => stack.count + 1,
+                Some(_) => return None,
+            };
+            next[out.home] = self.source_visible(out.home);
+            next[target] = Some(ItemStack::new(home.item, count));
+        }
+        Some(next)
+    }
+
+    pub(super) fn adopt_output_placement(&mut self, backpack: Backpack) {
+        self.backpack = backpack;
+        self.output = None;
+    }
+
     fn plan(&self, heat: Heat) -> Option<CookedBeef> {
-        if self.cursor.is_some() || self.output_home.is_some() {
+        if self.cursor.is_some() || self.output.is_some() {
             return None;
         }
         let mut backpack = self.backpack;
@@ -245,7 +298,10 @@ impl Furnace {
 
     pub(super) fn adopt(&mut self, plan: CookedBeef) {
         self.backpack = plan.backpack;
-        self.output_home = Some(plan.home);
+        self.output = Some(CookedBacking {
+            home: plan.home,
+            on_cursor: false,
+        });
         self.paid_heat = plan.heat_after;
         self.sources = [None; 2];
         self.cursor = None;
@@ -297,6 +353,37 @@ mod tests {
         assert_eq!(f.contents().0[38], Some(item("cooked_beef", 1)));
         assert_eq!(f.backpack[27], Some(item("beef", 1)));
         assert_eq!(f.backpack[28], Some(item("coal", 1)));
+    }
+
+    #[test]
+    fn cursor_output_has_one_canonical_backing_until_placed_or_window_discarded() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("beef", 2));
+        backpack[28] = Some(item("coal", 2));
+        backpack[35] = Some(item("cooked_beef", 4));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        stage(&mut f);
+        for tick in 0..200 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(200).unwrap();
+        f.adopt(done);
+        assert!(f.click(2, 0, 1));
+        assert!(f.output_on_cursor());
+        assert_eq!(f.contents().0[2], None);
+        assert_eq!(f.contents().0[38], Some(item("cooked_beef", 4)));
+        assert_eq!(f.contents().1, Some(item("cooked_beef", 1)));
+        assert_eq!(f.backpack[35], Some(item("cooked_beef", 5)));
+        assert!(!f.click(2, 1, 0));
+        for blocked in [-999, 0, 1, 2, 30, 39] {
+            assert!(f.place_output_plan(blocked).is_none());
+        }
+        let moved = f.place_output_plan(32).unwrap();
+        f.adopt_output_placement(moved);
+        assert_eq!(f.contents().1, None);
+        assert_eq!(f.backpack[29], Some(item("cooked_beef", 1)));
+        assert_eq!(f.backpack[35], Some(item("cooked_beef", 4)));
+        assert!(f.place_output_plan(32).is_none());
     }
 
     #[test]

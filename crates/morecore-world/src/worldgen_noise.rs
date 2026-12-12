@@ -46,6 +46,16 @@ impl ImprovedNoise {
     /// The unscaled scalar sample. Nonfinite coordinates and points outside the Java signed
     /// integer lattice after adding the offsets are outside this primitive's supported domain.
     pub fn sample(&self, x: f64, y: f64, z: f64) -> Option<f64> {
+        self.sample_vertical(x, y, z, 0.0, -1.0)
+    }
+
+    /// The legacy vertically quantized gradient sample. Zero scale disables quantization;
+    /// a nonnegative limit caps the local Y used to choose the step. The fade still uses
+    /// the original local Y. Supports finite nonnegative scales and finite limits only.
+    pub fn sample_vertical(&self, x: f64, y: f64, z: f64, y_scale: f64, y_limit: f64) -> Option<f64> {
+        if !y_scale.is_finite() || y_scale < 0.0 || !y_limit.is_finite() {
+            return None;
+        }
         let point = [x + self.offset[0], y + self.offset[1], z + self.offset[2]];
         let integer = point.map(f64::floor);
         if integer
@@ -57,6 +67,20 @@ impl ImprovedNoise {
         let coords = integer.map(|v| v as i32 as u8);
         let [dx, dy, dz] = std::array::from_fn(|i| point[i] - integer[i]);
         let [tx, ty, tz] = [dx, dy, dz].map(fade);
+        let gradient_y = if y_scale == 0.0 {
+            dy
+        } else {
+            let capped = if y_limit >= 0.0 && y_limit < dy {
+                y_limit
+            } else {
+                dy
+            };
+            let step = (capped / y_scale + f64::from(1.0e-7_f32)).floor();
+            if step > f64::from(i32::MAX) {
+                return None;
+            }
+            dy - step * y_scale
+        };
         let layer = |z: u8, dz: f64| {
             let row = |y: u8, dy: f64| {
                 lerp(
@@ -65,7 +89,7 @@ impl ImprovedNoise {
                     self.corner(coords, [1, y, z], [dx - 1.0, dy, dz]),
                 )
             };
-            lerp(ty, row(0, dy), row(1, dy - 1.0))
+            lerp(ty, row(0, gradient_y), row(1, gradient_y - 1.0))
         };
         Some(lerp(tz, layer(0, dz), layer(1, dz - 1.0)))
     }
@@ -129,6 +153,56 @@ mod tests {
             }
             assert!(numbers.next().is_none());
         }
+    }
+
+    #[test]
+    fn java_1_21_11_vertical_samples() {
+        let vectors = include_str!("../../../tools/datagen/worldgen-vertical-noise-1.21.11.txt");
+        assert_eq!(vectors.lines().count(), 4);
+        for line in vectors.lines() {
+            let mut numbers = line
+                .split_ascii_whitespace()
+                .map(|s| u64::from_str_radix(s, 16).unwrap());
+            let seed = numbers.next().unwrap() as i64;
+            let noise = ImprovedNoise::new(&mut XoroshiroRandom::from_seed(seed));
+            let cases = [
+                [0.0, 0.0, -1.0],
+                [0.25, 0.125, -1.0],
+                [0.875, 0.25, 0.125],
+                [0.875, 0.25, 0.875],
+                [0.875, 0.25, 1.0],
+                [-0.125, 0.25, 0.5],
+                [0.4 - 1.0 / (1_u64 << 28) as f64, 0.2, -1.0],
+                [0.4 - 1.0 / (1_u64 << 23) as f64, 0.2, -1.0],
+                [-16.5, 0.25, 0.25],
+                [0.95, 4.0, -1.0],
+                [0.625, 0.25, 0.0],
+            ];
+            for [relative_y, scale, limit] in cases {
+                let y = -noise.offset[1] + relative_y;
+                assert_eq!(
+                    noise
+                        .sample_vertical(-31.25, y, 16.75, scale, limit)
+                        .unwrap()
+                        .to_bits(),
+                    numbers.next().unwrap(),
+                    "seed {seed}, relative Y {relative_y}, scale {scale}, limit {limit}"
+                );
+            }
+            assert!(numbers.next().is_none());
+        }
+    }
+
+    #[test]
+    fn invalid_vertical_parameters_are_rejected() {
+        let sampler = ImprovedNoise::new(&mut XoroshiroRandom::from_seed(0));
+        assert_eq!(sampler.sample_vertical(0.0, 0.0, 0.0, -1.0, -1.0), None);
+        assert_eq!(sampler.sample_vertical(0.0, 0.0, 0.0, f64::NAN, -1.0), None);
+        assert_eq!(sampler.sample_vertical(0.0, 0.0, 0.0, 1.0, f64::INFINITY), None);
+        assert_eq!(
+            sampler.sample_vertical(0.0, 0.0, 0.0, f64::MIN_POSITIVE, -1.0),
+            None
+        );
     }
 
     #[test]
