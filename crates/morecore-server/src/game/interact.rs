@@ -1191,6 +1191,7 @@ impl Region {
                         || block::vertical_bell_uses_support(attachment, before, face)
                         || block::cake_uses_stone_floor(attachment, before, face)
                         || block::banner_uses_stone_support(attachment, before, face)
+                        || block::dry_sea_pickle_uses_support(attachment, before, face)
                         || block::isolated_rail_uses_stone_floor(attachment, before, face, |side, dy| {
                             let [dx, _, dz] = side.normal();
                             let y = pos.y.checked_add(dy)?;

@@ -295,10 +295,7 @@ const HANGING: &[&str] = &[
 fn needs_floor_despite_collision(name: &str) -> bool {
     name.ends_with("_carpet")
         || name.ends_with("_door")
-        || matches!(
-            name,
-            "repeater" | "comparator" | "cake" | "sea_pickle" | "redstone_wire"
-        )
+        || matches!(name, "repeater" | "comparator" | "cake" | "redstone_wire")
 }
 
 /// The state `block` takes at `target`; `wall` is the side a wall variant faces.
@@ -332,6 +329,17 @@ fn block_state(
     let floor_candle = name == "candle" || name.ends_with("_candle");
     if floor_candle && !lantern_support(world.block(target.relative(Down)), Up) {
         return None;
+    }
+
+    let sea_pickle = name == "sea_pickle";
+    if sea_pickle {
+        let below = world.block(target.relative(Down));
+        if !below.is_valid()
+            || !sea_pickle_known_floor(below)
+                .unwrap_or_else(|| below.block().name != "sea_pickle" && sturdy(below))
+        {
+            return None;
+        }
     }
 
     // Adding to the same block: slabs, snow layers, candles and the like, more multiface faces.
@@ -539,6 +547,7 @@ fn block_state(
         return None;
     }
     let attached = floor_candle
+        || sea_pickle
         || wall.is_some()
         || prop_values(s, "face").contains(&"wall")
         || matches!(name, "ladder" | "tripwire_hook" | "cocoa");
@@ -865,6 +874,39 @@ pub(in crate::game) fn isolated_rail_uses_stone_floor(
                 })
             })
         })
+}
+
+/// Pickles can use any collision patch reaching the upper face. The raised
+/// portion of a bottom stair qualifies, but a bottom slab stops short.
+fn sea_pickle_known_floor(support: BlockState) -> Option<bool> {
+    if !support.is_valid() {
+        return None;
+    }
+    let name = support.block().name;
+    if matches!(name, "chain" | "iron_chain") {
+        return Some(support.get("axis") == Some("y"));
+    }
+    if is_slab(support) {
+        return Some(matches!(support.get("type"), Some("top" | "double")));
+    }
+    if name == "stone" || name.ends_with("_stairs") {
+        return Some(true);
+    }
+    None
+}
+
+/// Narrow one-hop Creative update for dry pickles only: fluid ticks and
+/// water replacement are handled separately from this attachment edit.
+pub(in crate::game) fn dry_sea_pickle_uses_support(
+    pickle: BlockState,
+    support: BlockState,
+    face: Direction,
+) -> bool {
+    face == Up
+        && pickle.is_valid()
+        && pickle.block().name == "sea_pickle"
+        && pickle.get("waterlogged") == Some("false")
+        && sea_pickle_known_floor(support) == Some(true)
 }
 
 /// Banners check material solidity, not a fully covered face. Restrict
@@ -1862,6 +1904,68 @@ mod soil_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sea_pickle_needs_any_known_collision_patch_on_the_upper_face() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let base = BlockPos::new(8, 8, 8);
+        let target = base.relative(Up);
+        let context = PlaceContext {
+            clicked: base,
+            face: Up,
+            cursor: [0.5, 1.0, 0.5],
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking: false,
+            min_y: 0,
+            max_y: 128,
+        };
+        let mut world = rustc_hash::FxHashMap::default();
+        let item = ItemBlock::Block(block("sea_pickle").block_id());
+        let dry = block("sea_pickle[pickles=2,waterlogged=false]");
+        let wet = block("sea_pickle[pickles=2,waterlogged=true]");
+        for (floor, valid) in [
+            ("stone", true),
+            ("oak_slab[type=top]", true),
+            ("oak_slab[type=bottom]", false),
+            ("oak_stairs[half=bottom,shape=outer_left]", true),
+            ("iron_chain[axis=y]", true),
+            ("iron_chain[axis=x]", false),
+            ("sea_pickle[pickles=4,waterlogged=false]", false),
+            ("air", false),
+        ] {
+            world.clear();
+            let floor = block(floor);
+            world.insert(base, floor);
+            assert_eq!(
+                place(&mut world, item, &context)
+                    .is_some_and(|p| p.parts[0].0 == target && p.parts[0].1.get("pickles") == Some("1")),
+                valid,
+                "{}",
+                floor.block().name
+            );
+            world.insert(target, dry);
+            let on_pickle = PlaceContext {
+                clicked: target,
+                ..context
+            };
+            assert_eq!(
+                place(&mut world, item, &on_pickle)
+                    .is_some_and(|p| p.parts[0].0 == target && p.parts[0].1.get("pickles") == Some("3")),
+                valid
+            );
+            for face in Direction::ALL {
+                assert_eq!(dry_sea_pickle_uses_support(dry, floor, face), face == Up && valid);
+                assert!(!dry_sea_pickle_uses_support(wet, floor, face));
+            }
+        }
+        assert!(!dry_sea_pickle_uses_support(dry, BlockState(u16::MAX), Up));
+        assert!(!dry_sea_pickle_uses_support(
+            BlockState(u16::MAX),
+            block("stone"),
+            Up
+        ));
     }
 
     #[test]

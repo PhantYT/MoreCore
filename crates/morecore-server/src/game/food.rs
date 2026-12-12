@@ -7,7 +7,7 @@ use morecore_protocol::packets::play::ItemStack;
 
 use super::inventory::PlainDropPlan;
 
-const EAT_TICKS: u64 = 32;
+const DEFAULT_EAT_TICKS: u64 = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Food {
@@ -15,6 +15,7 @@ pub(super) struct Food {
     /// Absolute saturation added, not the pre-1.21 modifier.
     pub saturation: f32,
     pub remainder: Option<ItemStack>,
+    use_ticks: u64,
 }
 
 pub(super) fn food(stack: ItemStack) -> Option<Food> {
@@ -30,7 +31,7 @@ pub(super) fn food(stack: ItemStack) -> Option<Food> {
         "baked_potato" => (5, 6.0),
         "cooked_porkchop" => (8, 12.8),
         "beetroot" => (1, 1.2),
-        "potato" => (1, 0.6),
+        "potato" | "dried_kelp" => (1, 0.6),
         "pumpkin_pie" => (8, 4.8),
         "cooked_chicken" => (6, 7.200_000_3),
         "cooked_mutton" => (6, 9.6),
@@ -46,6 +47,11 @@ pub(super) fn food(stack: ItemStack) -> Option<Food> {
     Some(Food {
         nutrition,
         saturation,
+        use_ticks: if item.name == "dried_kelp" {
+            16
+        } else {
+            DEFAULT_EAT_TICKS
+        },
         remainder: if matches!(item.name, "mushroom_stew" | "rabbit_stew") {
             Some(ItemStack::new(item_by_name("bowl")?, 1))
         } else {
@@ -113,7 +119,7 @@ impl EatState {
         if current != Some(attempt.plan) || tick < attempt.observed {
             return None;
         }
-        if tick - attempt.started >= EAT_TICKS {
+        if tick - attempt.started >= attempt.food.use_ticks {
             return Some((attempt.plan, attempt.food));
         }
         attempt.observed = tick;
@@ -164,6 +170,7 @@ mod tests {
                 Some(Food {
                     nutrition,
                     saturation,
+                    use_ticks: DEFAULT_EAT_TICKS,
                     remainder: None,
                 })
             );
@@ -196,6 +203,7 @@ mod tests {
                 Some(Food {
                     nutrition,
                     saturation,
+                    use_ticks: DEFAULT_EAT_TICKS,
                     remainder: Some(bowl),
                 })
             );
@@ -230,6 +238,7 @@ mod tests {
             Food {
                 nutrition: 2,
                 saturation: 0.4,
+                use_ticks: DEFAULT_EAT_TICKS,
                 remainder: None
             }
         );
@@ -237,6 +246,24 @@ mod tests {
         assert_eq!(inventory.main_hand(), Some(stack("sweet_berries", 2)));
         assert!(!inventory.commit_plain_consumption(due, berry.remainder));
         assert!(eating.observe(Some(plan), 133).is_none());
+    }
+
+    #[test]
+    fn dried_kelp_finishes_once_on_tick_16_even_with_repeated_start() {
+        let mut inventory = Inventory::default();
+        assert_eq!(inventory.insert_plain(stack("dried_kelp", 2)), None);
+        let token = inventory.plan_plain_drop(false).unwrap();
+        let mut eat = EatState::default();
+        assert!(eat.start(token, 100));
+        assert!(eat.start(token, 108));
+        assert_eq!(eat.observe(Some(token), 115), None);
+        assert_eq!(inventory.main_hand(), Some(stack("dried_kelp", 2)));
+        let (ready, food) = eat.observe(Some(token), 116).unwrap();
+        assert_eq!((food.nutrition, food.saturation, food.remainder), (1, 0.6, None));
+        assert!(inventory.commit_plain_consumption(ready, food.remainder));
+        assert_eq!(inventory.main_hand(), Some(stack("dried_kelp", 1)));
+        assert!(!inventory.commit_plain_consumption(ready, food.remainder));
+        assert_eq!(eat.observe(Some(token), 132), None);
     }
 
     #[test]

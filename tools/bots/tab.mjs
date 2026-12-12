@@ -528,7 +528,7 @@ try {
     await expectCommand(admin, '/scoreboard objectives remove comparison', /Scoreboard updated/)
     await expectCommand(admin, '/scoreboard objectives remove condition', /Scoreboard updated/)
     await complete(admin, '/help se', 6, 2, ['seed', 'setblock', 'setworldspawn'])
-    await complete(guest, '/help te', 6, 2, ['tell'])
+    await complete(guest, '/help te', 6, 2, ['teammsg', 'tell'])
     await expectCommand(guest, '/help tell', /msg <player> <message>/)
     await expectCommand(guest, '/help seed', /commands.help.failed/)
     await expectCommand(admin, '/help minecraft:SeEd', /\/seed/)
@@ -893,6 +893,22 @@ try {
     await expectCommand(admin, `/tp ${guest.username} 8 ~ ~ NaN 0`, /Invalid yaw or pitch/)
     assert.equal(namedAngles.length, beforeNamedInvalid, 'Invalid named rotation teleported the target')
     assert.equal(admin.x, senderX, 'Named teleport with rotation moved its sender')
+    const facePrompt = `/tp ${guest.username} ~2 ~ ~ `
+    await complete(admin, facePrompt + 'f', facePrompt.length, 1, ['facing'])
+    await complete(guest, facePrompt + 'f', facePrompt.length, 1, [])
+    await expectCommand(guest, `/tp ${admin.username} ~2 ~ ~ facing ~ ~ ~`, /command.unknown.command/)
+    const beforeInvalidFace = namedAngles.length
+    await expectCommand(admin, facePrompt + 'facing NaN ~ ~', /Invalid facing coordinates/)
+    await expectCommand(admin, '/tp @a ~2 ~ ~ facing ~ ~ ~', /one online player/)
+    assert.equal(namedAngles.length, beforeInvalidFace, 'Invalid facing changed the target')
+    await expectCommand(admin, facePrompt + 'facing ~ ~2 ~', /commands.teleport.success.location.single/)
+    await until(() => guest.x === senderX + 2 && namedAngles.slice(beforeInvalidFace)
+      .some(([yaw, pitch]) => yaw === 90 && pitch === -45), 'Relative facing must resolve at source and face from destination')
+    assert.equal(admin.x, senderX, 'Named facing teleport moved its sender')
+    await expectCommand(admin, `/minecraft:teleport ${guest.username} 8 64 4 facing 10 64 4`,
+      /commands.teleport.success.location.single/)
+    await until(() => guest.x === 8.5 && guest.y === 64 && guest.z === 4.5 &&
+      namedAngles.some(([yaw, pitch]) => yaw === -90 && pitch === 0), 'Absolute facing did not center whole X/Z')
     guest.client.off('position', captureNamedAngles)
     await expectCommand(admin, `/tp ${guest.username} ${admin.username}`, /commands.teleport.success.entity.single/)
     await until(() => guest.x === senderX, 'Old named destination form failed')

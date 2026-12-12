@@ -32,11 +32,12 @@ const variants = new Map([
   ['melon_slice', [2, 1.2]],
   ['mushroom_stew', [6, 7.2000003, 'bowl']],
   ['rabbit_stew', [10, 12, 'bowl']],
-  ['golden_carrot', [6, 14.400001]]
+  ['golden_carrot', [6, 14.400001]],
+  ['dried_kelp', [1, 0.6, null, 16]]
 ])
 const foodKind = process.env.MC_PLAIN_FOOD_ITEM ?? 'apple'
 assert.ok(variants.has(foodKind), 'unknown food fixture item')
-const [nutrition, saturation, remainder] = variants.get(foodKind)
+const [nutrition, saturation, remainder, useTicks = 32] = variants.get(foodKind)
 const initialCount = remainder ? 1 : 2
 const servers = []
 const clients = new Set()
@@ -231,7 +232,7 @@ async function check (server, state, index, enabled) {
     const before = state.health.length
     use()
     if (interrupt) {
-      // The action reaches the server, but stops long before the 32-tick finish.
+      // The action reaches the server, but stops before even the 16-tick finish.
       await sleep(250)
       await interrupt()
     }
@@ -261,11 +262,11 @@ async function check (server, state, index, enabled) {
   const before = state.health.length
   const started = performance.now()
   use()
-  await sleep(900)
+  await sleep(useTicks * 28)
   assert.equal(heldCount(), initialCount, 'food disappeared before the use interval elapsed')
   assert.deepEqual(state.health.slice(before), [], 'food restored hunger too soon')
   await expect(before, [20, 20, saturation], 'one food restores expected hunger and saturation')
-  assert.ok(performance.now() - started >= 1450, 'use finished earlier than 32 ticks allows')
+  assert.ok(performance.now() - started >= useTicks * 50 - 150, `use finished earlier than ${useTicks} ticks allows`)
   await wait(finalItem, 'server did not consume exactly one ' + foodKind + ' or return its remainder')
   await sleep(1750)
   await sendFence()
@@ -282,7 +283,7 @@ async function check (server, state, index, enabled) {
   assert.deepEqual(state.health.slice(afterDamage), [], 'no fast saturation regeneration before the 80-tick period')
   await expect(afterDamage, [16, 20, Math.max(0, saturation - 1)], 'slow regeneration restores one point and charges exhaustion')
   assert.ok(performance.now() - wounded >= 3650, 'regeneration finished before its 80-tick period')
-  console.log(`PASS ${state.version}: timed ${foodKind} consumption${remainder ? ' with selected-slot bowl return' : ''}, full-hunger refusal, release/hotbar cancellation, no duplicate and slow regeneration.`)
+  console.log(`PASS ${state.version}: timed ${foodKind} consumption (${useTicks} ticks)${remainder ? ' with selected-slot bowl return' : ''}, full-hunger refusal, release/hotbar cancellation, no duplicate and slow regeneration.`)
 }
 
 try {

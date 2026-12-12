@@ -101,7 +101,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["tp", "teleport"],
         level: 2,
-        usage: "/tp <x y z> [yaw pitch] | /tp <player> [target|x y z [yaw pitch]]",
+        usage: "/tp <x y z> [yaw pitch] | /tp <player> [target|x y z [yaw pitch|facing x y z]]",
     },
     Command {
         names: &["rotate"],
@@ -738,6 +738,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                     t.server_argument(target, "to", word, true);
                     let target_location = t.argument(target, "targetLocation", Parser::Vec3, true);
                     t.argument(target_location, "targetRotation", Parser::Rotation, true);
+                    let facing = t.literal(target_location, "facing", false);
+                    t.argument(facing, "facingLocation", Parser::Vec3, true);
                 }
                 "rotate" => {
                     let root = t.literal(0, name, false);
@@ -900,6 +902,7 @@ pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &[
     "mushroom_stew",
     "rabbit_stew",
     "golden_carrot",
+    "dried_kelp",
 ];
 pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite", "diorite", "andesite"];
 pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
@@ -1256,6 +1259,7 @@ fn options<'a>(
         }
         ("pardon", []) => return operator_targets(AccessTargetHints::BannedPlayers),
         ("whitelist", ["remove"]) => return operator_targets(AccessTargetHints::Whitelist),
+        ("tp", [target, _, _, _]) if is_valid_name(target) || *target == "@s" => &["facing"],
         ("msg" | "tp" | "op" | "deop" | "kick" | "ban" | "ban-ip", []) | ("whitelist", ["add"]) => {
             return player_names().into_iter().map(str::to_owned).collect();
         }
@@ -5779,6 +5783,18 @@ fn teleport_destination_rotation(
     }
 }
 
+/// Both positions resolve at the command source, but the new angles start
+/// at the teleported target's new feet, the vanilla default anchor.
+fn teleport_facing_pose(
+    destination: [&str; 3],
+    facing: [&str; 3],
+    origin: [f64; 3],
+) -> Result<([f64; 3], (f32, f32)), &'static str> {
+    let pos = rotate_facing_coordinates(destination, origin).map_err(|_| "Invalid teleport destination.")?;
+    let look = rotate_facing_coordinates(facing, origin)?;
+    Ok((pos, rotate_facing_angles(pos, look)))
+}
+
 fn teleport_command(
     g: &mut Game,
     src: Source,
@@ -5786,15 +5802,22 @@ fn teleport_command(
     stamp: &mut Option<super::command_timing::Stamp>,
 ) {
     let not_found = |g: &mut Game| error(g, src, tr("argument.entity.notfound.player", Vec::new()));
+    let facing = match *args {
+        [_, _, _, _, "facing", x, y, z] => Some([x, y, z]),
+        _ => None,
+    };
     match args {
-        [x, y, z] | [x, y, z, _, _] | [_, x, y, z] | [_, x, y, z, _, _] => {
-            let (i, origin) = if matches!(args.len(), 4 | 6) {
+        [x, y, z] | [x, y, z, _, _] | [_, x, y, z] | [_, x, y, z, _, _] | [_, x, y, z, "facing", _, _, _] => {
+            let (i, origin) = if matches!(args.len(), 4 | 6 | 8) {
                 let target = args[0];
-                if target.starts_with(['@', '~', '^']) || !is_valid_name(target) {
+                let self_facing = facing.is_some() && target == "@s";
+                if !self_facing && (target.starts_with(['@', '~', '^']) || !is_valid_name(target)) {
                     error(
                         g,
                         src,
-                        Text::literal("Usage: /tp <player> <x y z> [yaw pitch] (one online player)"),
+                        Text::literal(
+                            "Usage: /tp <player> <x y z> [yaw pitch|facing x y z] (one online player)",
+                        ),
                     );
                     return;
                 }
@@ -5823,11 +5846,21 @@ fn teleport_command(
                 };
                 (i, g.player(i).pos)
             };
-            let pos = match teleport_coordinates([x, y, z], origin) {
-                Ok(pos) => pos,
-                Err(reason) => {
-                    error(g, src, Text::literal(reason));
-                    return;
+            let (pos, rotation) = if let Some(look) = facing {
+                match teleport_facing_pose([x, y, z], look, origin) {
+                    Ok((pos, rotation)) => (pos, Some(rotation)),
+                    Err(reason) => {
+                        error(g, src, Text::literal(reason));
+                        return;
+                    }
+                }
+            } else {
+                match teleport_coordinates([x, y, z], origin) {
+                    Ok(pos) => (pos, None),
+                    Err(reason) => {
+                        error(g, src, Text::literal(reason));
+                        return;
+                    }
                 }
             };
             let previous = (g.player(i).yaw, g.player(i).pitch);
@@ -5839,7 +5872,10 @@ fn teleport_command(
                 [_, _, _, yaw, pitch] | [_, _, _, _, yaw, pitch] => Some([yaw, pitch]),
                 _ => None,
             };
-            let (yaw, pitch) = match teleport_destination_rotation(raw_rotation, source, previous) {
+            let (yaw, pitch) = match rotation
+                .map(Ok)
+                .unwrap_or_else(|| teleport_destination_rotation(raw_rotation, source, previous))
+            {
                 Ok(rotation) => rotation,
                 Err(reason) => {
                     error(g, src, Text::literal(reason));
@@ -5880,7 +5916,9 @@ fn teleport_command(
         _ => error(
             g,
             src,
-            Text::literal("Usage: /tp <x y z> [yaw pitch] | /tp <player> [target|x y z [yaw pitch]]"),
+            Text::literal(
+                "Usage: /tp <x y z> [yaw pitch] | /tp <player> [target|x y z [yaw pitch|facing x y z]]",
+            ),
         ),
     }
 }
@@ -6239,6 +6277,20 @@ mod tests {
             options(2, &["give", "Someone"], Vec::new, |_| Vec::new()),
             SAFE_COMMAND_ITEMS
         );
+    }
+
+    #[test]
+    fn teleport_facing_positions_share_source_and_angles_start_at_arrival() {
+        let origin = [32.0, 64.0, -2.0];
+        let (pos, (yaw, pitch)) = teleport_facing_pose(["~2", "~", "~"], ["~", "~2", "~"], origin).unwrap();
+        assert_eq!(pos, [34.0, 64.0, -2.0]);
+        assert_eq!((yaw, pitch), (90.0, -45.0));
+        assert_eq!(
+            teleport_facing_pose(["8", "64", "4"], ["10", "64", "4"], origin),
+            Ok(([8.5, 64.0, 4.5], (-90.0, 0.0)))
+        );
+        assert!(teleport_facing_pose(["~", "~", "~"], ["NaN", "~", "~"], origin).is_err());
+        assert!(teleport_facing_pose(["^", "~", "~"], ["~", "~", "~"], origin).is_err());
     }
 
     #[test]

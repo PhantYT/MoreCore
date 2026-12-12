@@ -982,6 +982,28 @@ async function check (server, actor, viewer, enabled) {
     assert.equal(actor.version, '1.16.5', 'expected candles in both modern clients')
   }
 
+  await place('oak_slab', 0, cakeFloor)
+  await checkProps(cakeFloor, { type: 'bottom' }, 'partial sea pickle floor fixture')
+  ladder(cakeFloor, 1, 'sea_pickle')
+  await sendFence()
+  assert.ok(states.every(client => block(client, cakePos)?.name === 'air'),
+    'bottom slab incorrectly supported a sea pickle')
+  await dig(cakeFloor)
+  await place('oak_stairs', 0, cakeFloor)
+  await checkProps(cakeFloor, { half: 'bottom', shape: 'straight' }, 'bottom stair sea pickle base')
+  ladder(cakeFloor, 1, 'sea_pickle')
+  await wait(() => states.every(client => block(client, cakePos)?.name === 'sea_pickle'),
+    'raised half of a bottom stair did not support a sea pickle')
+  await checkProps(cakePos, { pickles: 1, waterlogged: false }, 'initial dry sea pickle')
+  ladder(cakePos, 1, 'sea_pickle')
+  await checkProps(cakePos, { pickles: 2, waterlogged: false }, 'second pickle on a live support')
+  await dig(cakeFloor)
+  await sendFence()
+  assert.ok(states.every(client => block(client, cakePos)?.name === (enabled ? 'air' : 'sea_pickle')),
+    'dry sea pickle floor break did not follow neighbor opt-in')
+  if (!enabled) await dig(cakePos)
+  console.log(`PASS ${actor.version}: sea pickles accept partial upper contact (neighbor flag ${enabled}).`)
+
   const railFloor = at(-3, 3)
   const rail = railFloor.offset(0, 1, 0)
   const nearbyFloor = railFloor.offset(1, 0, 0)
