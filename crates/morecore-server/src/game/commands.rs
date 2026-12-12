@@ -34,6 +34,14 @@ struct Command {
 
 const DAY_RULES: &[&str] = &["doDaylightCycle", "advance_time", "minecraft:advance_time"];
 const WEATHER_RULES: &[&str] = &["doWeatherCycle", "advance_weather", "minecraft:advance_weather"];
+const DATA_GET_FIELDS: &[&str] = &[
+    "Pos",
+    "Rotation",
+    "SelectedItemSlot",
+    "Health",
+    "foodLevel",
+    "foodSaturationLevel",
+];
 const PREGEN_MIN_RADIUS: u32 = 1;
 const PREGEN_MAX_RADIUS: u32 = 64;
 
@@ -117,6 +125,11 @@ const COMMANDS: &[Command] = &[
         names: &["setworldspawn"],
         level: 2,
         usage: "/setworldspawn <x y z>",
+    },
+    Command {
+        names: &["data"],
+        level: 2,
+        usage: "/data get entity <online player|@s> <Pos|Rotation|SelectedItemSlot|Health|foodLevel|foodSaturationLevel>",
     },
     Command {
         names: &["execute"],
@@ -374,6 +387,13 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let block = t.server_argument(pos, "block", Parser::ResourceLocation, true);
                     t.literal(block, "replace", true);
                     t.literal(block, "keep", true);
+                }
+                "data" => {
+                    let root = t.literal(0, name, false);
+                    let get = t.literal(root, "get", false);
+                    let entity = t.literal(get, "entity", false);
+                    let target = t.server_argument(entity, "target", word, false);
+                    t.server_argument(target, "path", word, true);
                 }
                 "execute" => {
                     let root = t.literal(0, name, false);
@@ -1003,6 +1023,16 @@ fn options<'a>(
         ("gamerule", [name]) if DAY_RULES.contains(name) || WEATHER_RULES.contains(name) => {
             &["false", "true"]
         }
+        ("data", []) => &["get"],
+        ("data", ["get"]) => &["entity"],
+        ("data", ["get", "entity"]) => {
+            return player_names()
+                .into_iter()
+                .chain(["@s"])
+                .map(str::to_owned)
+                .collect();
+        }
+        ("data", ["get", "entity", _]) => DATA_GET_FIELDS,
         ("execute", []) => &["if", "unless"],
         ("execute", ["if" | "unless"]) => &[
             "biome",
@@ -2518,6 +2548,112 @@ fn exact_player_target(g: &Game, src: Source, name: &str) -> Option<PlayerId> {
         (name, _) if !name.starts_with('@') => g.find_player(name),
         _ => None,
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PlayerDataField {
+    Position(Option<usize>),
+    Rotation(Option<usize>),
+    SelectedSlot,
+    Health,
+    Food,
+    Saturation,
+}
+
+impl PlayerDataField {
+    fn parse(path: &str) -> Option<Self> {
+        let (field, index) = match path.split_once('[') {
+            Some((field, index)) => {
+                let index = index.strip_suffix(']')?;
+                if !index.bytes().all(|c| c.is_ascii_digit() || c == b'-') {
+                    return None;
+                }
+                (field, Some(index.parse::<i8>().ok()?))
+            }
+            None => (path, None),
+        };
+        let within = |len: i8| match index {
+            None => Some(None),
+            Some(i) => {
+                let i = if i < 0 { len + i } else { i };
+                (0..len).contains(&i).then_some(Some(i as usize))
+            }
+        };
+        match (field, index) {
+            ("Pos", _) => Some(Self::Position(within(3)?)),
+            ("Rotation", _) => Some(Self::Rotation(within(2)?)),
+            ("SelectedItemSlot", None) => Some(Self::SelectedSlot),
+            ("Health", None) => Some(Self::Health),
+            ("foodLevel", None) => Some(Self::Food),
+            ("foodSaturationLevel", None) => Some(Self::Saturation),
+            _ => None,
+        }
+    }
+
+    fn print(self, player: &super::player::Player) -> String {
+        match self {
+            Self::Position(index) => print_data_vector(player.pos, index, "d"),
+            Self::Rotation(index) => print_data_vector([player.yaw, player.pitch], index, "f"),
+            Self::SelectedSlot => player.inventory.selected().to_string(),
+            Self::Health => print_data_decimal(player.vitals.snapshot().health, "f"),
+            Self::Food => player.vitals.snapshot().food.to_string(),
+            Self::Saturation => print_data_decimal(player.vitals.snapshot().saturation, "f"),
+        }
+    }
+}
+
+fn print_data_decimal(value: impl std::fmt::Display, suffix: &str) -> String {
+    let mut value = value.to_string();
+    if !value.contains('.') {
+        value.push_str(".0");
+    }
+    value.push_str(suffix);
+    value
+}
+
+fn print_data_vector<T: std::fmt::Display, const N: usize>(
+    values: [T; N],
+    index: Option<usize>,
+    suffix: &str,
+) -> String {
+    if let Some(index) = index {
+        return print_data_decimal(&values[index], suffix);
+    }
+    let parts: Vec<_> = values
+        .into_iter()
+        .map(|value| print_data_decimal(value, suffix))
+        .collect();
+    format!("[{}]", parts.join(", "))
+}
+
+fn data_command(g: &mut Game, src: Source, args: &[&str]) {
+    let ["get", "entity", target, path] = args else {
+        error(
+            g,
+            src,
+            Text::literal("Only /data get entity <online player|@s> <supported path> is available."),
+        );
+        return;
+    };
+    let Some(field) = PlayerDataField::parse(path) else {
+        error(
+            g,
+            src,
+            Text::literal(
+                "Unsupported player data path; choose Pos, Rotation, SelectedItemSlot, Health, foodLevel, or foodSaturationLevel.",
+            ),
+        );
+        return;
+    };
+    let Some(id) = exact_player_target(g, src, target).filter(|&id| !g.player(id).removed) else {
+        error(g, src, Text::literal("Expected one online player or @s."));
+        return;
+    };
+    // Read the authoritative session values, never disk NBT, private tags, or full inventory.
+    let player = g.player(id);
+    let value = Text::literal(field.print(player));
+    let name = Text::literal(player.name().to_owned());
+    reply(g, src, tr("commands.data.entity.query", vec![name, value]));
 }
 
 fn tag_command(g: &mut Game, src: Source, args: &[&str]) {
@@ -4570,6 +4706,7 @@ pub(super) fn run_measured(
         "clear" => clear_command(g, src, &args),
         "give" => give_command(g, src, &args),
         "clone" => clone_command(g, src, &args),
+        "data" => data_command(g, src, &args),
         "execute" => match args.get(1).copied() {
             Some("biome") => execute_biome(g, src, &args),
             Some("blocks") => execute_blocks(g, src, &args),
@@ -5822,6 +5959,33 @@ mod tests {
             options(2, &["give", "Someone"], Vec::new, |_| Vec::new()),
             SAFE_COMMAND_ITEMS
         );
+    }
+
+    #[test]
+    fn player_data_paths_are_exact_read_only_fields_and_bounded_indices() {
+        use PlayerDataField::*;
+        assert_eq!(PlayerDataField::parse("Pos"), Some(Position(None)));
+        assert_eq!(PlayerDataField::parse("Pos[-1]"), Some(Position(Some(2))));
+        assert_eq!(PlayerDataField::parse("Rotation[0]"), Some(Rotation(Some(0))));
+        assert_eq!(PlayerDataField::parse("Health"), Some(Health));
+        assert_eq!(PlayerDataField::parse("SelectedItemSlot"), Some(SelectedSlot));
+        for invalid in [
+            "Inventory",
+            "UUID",
+            "Pos[]",
+            "Pos[3]",
+            "Pos[-4]",
+            "Pos[0][1]",
+            "Health[0]",
+            "Pos[+1]",
+        ] {
+            assert_eq!(PlayerDataField::parse(invalid), None);
+        }
+        assert_eq!(
+            print_data_vector([1.5, 64.0, -0.5], None, "d"),
+            "[1.5d, 64.0d, -0.5d]"
+        );
+        assert_eq!(print_data_vector([15.0_f32, -30.0], Some(1), "f"), "-30.0f");
     }
 
     #[test]

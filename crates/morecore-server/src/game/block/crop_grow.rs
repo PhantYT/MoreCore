@@ -13,7 +13,7 @@ fn fertilizer_age(state: BlockState) -> Option<(usize, usize)> {
     }
     let max_age = match state.block().name {
         "wheat" | "carrots" | "potatoes" | "melon_stem" | "pumpkin_stem" => MAX_AGE,
-        "beetroots" => 3,
+        "beetroots" | "sweet_berry_bush" => 3,
         "cocoa" => 2,
         _ => return None,
     };
@@ -39,7 +39,7 @@ pub(in crate::game) fn fertilize(state: BlockState, base_increase: u8) -> Option
     let (age, max_age) = fertilizer_age(state)?;
     let increase = match state.block().name {
         "beetroots" => base_increase / 3,
-        "cocoa" => 1,
+        "cocoa" | "sweet_berry_bush" => 1,
         _ => base_increase,
     };
     state.with("age", AGES[(age + usize::from(increase)).min(max_age)])
@@ -501,6 +501,19 @@ mod tests {
                 assert_eq!(grow_stem_fruit(block(stem), farm, side, air, dirt), None);
             }
             assert_eq!(grow_stem_fruit(ripe, farm, Direction::Up, air, dirt), None);
+        }
+    }
+
+    #[test]
+    fn sweet_berry_bone_meal_always_adds_one_on_immature_stages() {
+        for age in 0..=3 {
+            let berry = block(&format!("sweet_berry_bush[age={age}]"));
+            let expected = (age < 3).then(|| block(&format!("sweet_berry_bush[age={}]", age + 1)));
+            assert_eq!(can_fertilize(berry), age < 3);
+            for roll in 2..=5 {
+                assert_eq!(fertilize(berry, roll), expected);
+            }
+            assert_eq!(fertilize(berry, 6), None);
         }
     }
 

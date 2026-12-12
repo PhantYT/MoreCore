@@ -18,7 +18,9 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-bone-meal-'))
 const binary = process.env.MC_PLAIN_BONE_MEAL_BINARY
   ? resolve(process.env.MC_PLAIN_BONE_MEAL_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const berryMeal = process.env.MC_PLAIN_BERRY_BONE_MEAL === '1'
 const stemHarvest = process.env.MC_PLAIN_STEM_HARVEST === '1'
+assert.ok(!(berryMeal && stemHarvest), 'choose one specialized bone meal fixture')
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -177,12 +179,85 @@ async function check (server, actor, viewer, enabled) {
   const provision = (itemName, slot, count = 1) => {
     const item = itemName ? new Item(actor.bot.registry.itemsByName[itemName].id, count) : null
     actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
+    // Like a modern Creative client, predict these raw slot writes (no echo).
+    // Only the real pickup below tests the authoritative Survival item count.
+    if (berryMeal && !actor.legacy) actor.bot._setSlot(36 + slot, item)
     select(slot)
   }
   const use = (support, cursorY = 1, sequence = ++actor.sequence, direction = 1) => actor.bot._client.write('block_place', {
     hand: 0, location: support, direction, cursorX: direction === 5 ? 1 : 0.5, cursorY, cursorZ: 0.5,
     insideBlock: false, worldBorderHit: false, sequence
   })
+  if (berryMeal) {
+    const open = corner.offset(0, 1, 0)
+    const covered = open.offset(2, 0, 0)
+    const roof = covered.offset(0, 1, 0)
+    actor.bot.chat(`/setblock ${roof.x} ${roof.y} ${roof.z} stone`)
+    await wait(() => has(roof, 'stone'), 'berry cover was not built')
+    for (const [pos, soil] of [[open, 'grass_block'], [covered, 'farmland']]) {
+      const soilAt = pos.offset(0, -1, 0)
+      provision(soil, 0)
+      use(soilAt.offset(0, -1, 0))
+      await wait(() => has(soilAt, soil), 'berry substrate did not replicate')
+      provision('sweet_berries', 1)
+      use(soilAt)
+      await wait(() => has(pos, 'sweet_berry_bush') && ageIs(pos, 0), 'berry fixture planting failed')
+    }
+    const meal = () => actor.bot.inventory.slots[36]
+    provision('bone_meal', 0, 1)
+    if (!enabled) {
+      use(open, 0.5)
+      use(covered, 0.5)
+      await sendFence()
+      assert.ok(ageIs(open, 0) && ageIs(covered, 0) && meal()?.count === 1)
+      console.log(`PASS ${actor.version}: crop-soil flag alone does not enable bone meal for berries.`)
+      return
+    }
+    for (let age = 1; age <= 3; age++) {
+      use(open, 0.5)
+      await wait(() => ageIs(open, age), 'Creative berry bone meal did not add exactly one stage')
+      assert.equal(meal()?.count, 1, 'Creative berry bone meal was spent')
+    }
+    use(open, 0.5)
+    await sendFence()
+    assert.ok(ageIs(open, 3) && meal()?.count === 1)
+    actor.bot.chat('/gamemode survival')
+    await wait(() => actor.bot.game.gameMode === 'survival', 'could not test untrusted bone meal')
+    use(covered, 0.5)
+    await sendFence()
+    assert.ok(ageIs(covered, 0) && meal()?.count === 1, 'Creative-origin Survival bone meal changed a berry')
+    actor.bot.chat('/gamemode creative')
+    await wait(() => actor.bot.game.gameMode === 'creative', 'could not clear the untrusted hotbar')
+    provision(null, 0)
+    provision(null, 1)
+    select(0)
+    await sendFence()
+    actor.bot.chat('/gamemode survival')
+    await wait(() => actor.bot.game.gameMode === 'survival', 'could not test trusted Survival bone meal')
+    actor.bot.chat('/morecore test-item bone_meal 5')
+    await sendFence()
+    positionPacket(actor, [x + 2, 4, 5.5], true)
+    await wait(() => meal()?.name === 'bone_meal' && meal().count === 5, 'did not collect trusted bone meal')
+    positionPacket(actor, anchor, true)
+    await sendFence()
+    for (let age = 1; age <= 3; age++) {
+      const sequence = ++actor.sequence
+      use(covered, 0.5, sequence)
+      await wait(() => ageIs(covered, age) && meal()?.count === 5 - age, 'truthful Survival use did not spend one for one stage')
+      if (!actor.legacy && age === 1) {
+        use(covered, 0.5, sequence)
+        await sendFence()
+        assert.ok(ageIs(covered, 1) && meal()?.count === 4, 'replayed berry bone meal spent or advanced again')
+      }
+    }
+    use(open, 0.5)
+    use(covered, 0.5)
+    await sendFence()
+    assert.ok(ageIs(open, 3) && ageIs(covered, 3) && meal()?.count === 2, 'mature berries consumed another bone meal')
+    assert.ok(has(roof, 'stone'), 'fertilization altered the roof')
+    console.log(`PASS ${actor.version}: bone meal grows even covered berries +1 each use; no spend in Creative, one trusted item per Survival stage, none for replay or mature bushes.`)
+    return
+  }
   for (const { soilAt, soil, item, crop, pos } of plots) {
     provision(soil, 0)
     use(soilAt.offset(0, -1, 0))

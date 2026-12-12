@@ -338,6 +338,26 @@ fn door_hinge_follows_the_click_and_neighbours() {
     w.insert(BlockPos::new(-1, 1, 0), state("stone"));
     w.insert(BlockPos::new(-1, 2, 0), state("stone"));
     assert_eq!(hinge(&mut w, &at(0.8)), Some("right"));
+    let west = BlockPos::new(-1, 1, 0);
+    let east = BlockPos::new(1, 1, 0);
+    w.remove(&west.relative(Direction::Up));
+    // Glass has a full collision cube; opacity is not the hinge criterion.
+    w.insert(west, state("blue_stained_glass"));
+    assert_eq!(hinge(&mut w, &at(0.8)), Some("right"));
+    w.insert(west, state("stone_slab[type=double]"));
+    assert_eq!(hinge(&mut w, &at(0.8)), Some("right"));
+    for partial in ["stone_slab[type=top]", "oak_stairs[half=top]", "glass_pane"] {
+        w.insert(west, state(partial));
+        assert_eq!(hinge(&mut w, &at(0.8)), Some("left"), "{partial}");
+    }
+    w.remove(&west);
+    w.insert(east, state("spruce_door[half=upper]"));
+    assert_eq!(hinge(&mut w, &at(0.8)), Some("left"));
+    // A lower door of different material still pairs its hinges.
+    w.insert(east, state("spruce_door[half=lower]"));
+    assert_eq!(hinge(&mut w, &at(0.8)), Some("right"));
+    w.insert(west, state("birch_door[half=lower]"));
+    assert_eq!(hinge(&mut w, &at(0.8)), Some("left"));
 }
 
 #[test]

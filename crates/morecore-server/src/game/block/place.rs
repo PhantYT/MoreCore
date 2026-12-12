@@ -447,7 +447,7 @@ fn block_state(
     }
 
     if name.ends_with("_door") {
-        s = set(s, "hinge", door_hinge(world, ctx, target, player, block));
+        s = set(s, "hinge", door_hinge(world, ctx, target, player));
     }
     if has_prop(s, "rotation") {
         if name.ends_with("_hanging_sign") {
@@ -1137,6 +1137,25 @@ fn variant_wall_support(
     }
 }
 
+/// A hinge counts full collision cubes, even translucent glass; known
+/// partial blocks must not get the generic solid treatment.
+fn door_hinge_full_cube(state: BlockState) -> bool {
+    if !state.is_valid() {
+        return false;
+    }
+    let name = state.block().name;
+    if matches!(name, "glass" | "tinted_glass") || name.ends_with("_stained_glass") {
+        return true;
+    }
+    if is_slab(state) {
+        return state.get("type") == Some("double");
+    }
+    if name.ends_with("_door") || name.ends_with("_stairs") {
+        return false;
+    }
+    sturdy(state) && !state.block().transparent()
+}
+
 /// Which side a door's hinge goes: away from a neighbouring door, towards walls, else by where
 /// the door was clicked.
 fn door_hinge(
@@ -1144,20 +1163,21 @@ fn door_hinge(
     ctx: &PlaceContext,
     pos: BlockPos,
     facing: Direction,
-    block: u16,
 ) -> &'static str {
     let left = facing.clockwise().opposite();
     let right = facing.clockwise();
     let above = pos.relative(Up);
-    let full = |s: BlockState| sturdy(s) && !s.block().transparent();
     let (l, la) = (world.block(pos.relative(left)), world.block(above.relative(left)));
     let (r, ra) = (
         world.block(pos.relative(right)),
         world.block(above.relative(right)),
     );
-    let weight = i32::from(full(r)) + i32::from(full(ra)) - i32::from(full(l)) - i32::from(full(la));
-    let left_door = l.block_id() == block && l.get("half") == Some("lower");
-    let right_door = r.block_id() == block && r.get("half") == Some("lower");
+    let cubes = |blocks: [BlockState; 2]| blocks.into_iter().filter(|&s| door_hinge_full_cube(s)).count();
+    let weight = cubes([r, ra]) as i32 - cubes([l, la]) as i32;
+    let is_lower_door =
+        |s: BlockState| s.is_valid() && s.block().name.ends_with("_door") && s.get("half") == Some("lower");
+    let left_door = is_lower_door(l);
+    let right_door = is_lower_door(r);
     if (left_door && !right_door) || weight > 0 {
         return "right";
     }

@@ -3286,13 +3286,17 @@ impl Region {
             return false;
         };
         let beetroot = state.block().name == "beetroots";
-        let track_replay = beetroot && p.version != ProtocolVersion::V1_16_5;
-        if beetroot
-            && (!p.vitals.is_alive()
-                || (track_replay
-                    && (sequence < 0
-                        || p.last_beetroot_fertilize_sequence
-                            .is_some_and(|last| sequence <= last))))
+        let sweet_berry = state.block().name == "sweet_berry_bush";
+        let track_replay = (beetroot || sweet_berry) && p.version != ProtocolVersion::V1_16_5;
+        let last_sequence = if beetroot {
+            p.last_beetroot_fertilize_sequence
+        } else {
+            // Modern block predictions use the same increasing sequence for
+            // berry picking, fertilizer and the other manual harvest packets.
+            p.last_crop_harvest_sequence
+        };
+        if ((beetroot || sweet_berry) && !p.vitals.is_alive())
+            || (track_replay && (sequence < 0 || last_sequence.is_some_and(|last| sequence <= last)))
         {
             return false;
         }
@@ -3308,6 +3312,10 @@ impl Region {
                 && self.chunks.loaded_terrain_block(support).is_some_and(|log| {
                     log.is_valid() && morecore_data::block_has_tag(log.block_id(), "jungle_logs")
                 })
+        } else if sweet_berry {
+            self.chunks
+                .loaded_terrain_block(pos.relative(Direction::Down))
+                .is_some_and(|soil| block::crop_soil::supports(state, soil) == Some(true))
         } else {
             self.chunks
                 .block(pos.relative(Direction::Down))
@@ -3344,7 +3352,11 @@ impl Region {
             }
         }
         if track_replay {
-            self.players[player].last_beetroot_fertilize_sequence = Some(sequence);
+            if beetroot {
+                self.players[player].last_beetroot_fertilize_sequence = Some(sequence);
+            } else {
+                self.players[player].last_crop_harvest_sequence = Some(sequence);
+            }
         }
         if let Some(old) = old {
             self.publish_block_change(ctx, pos, old, grown, None);

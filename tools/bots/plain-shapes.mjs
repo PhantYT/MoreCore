@@ -948,6 +948,22 @@ async function check (server, actor, viewer, enabled) {
   ladder(snow, 1, 'snow')
   await checkProps(snow.offset(0, 1, 0), { layers: 1 }, 'full snow layers refused top snow')
   console.log(`PASS ${actor.version}: snow rejects ice, stacks on soul sand and supports a ninth layer above.`)
+
+  const doorEast = at(2, -4)
+  const doorWest = doorEast.offset(-1, 0, 0)
+  await place('oak_door', 0, doorEast)
+  await checkProps(doorEast, { facing: 'south', half: 'lower', hinge: 'left' }, 'first door hinge wrong')
+  await place('spruce_door', 0, doorWest)
+  await checkProps(doorWest, { facing: 'south', half: 'lower', hinge: 'right' },
+    'adjacent mixed-wood door did not pair opposite hinges')
+  await checkProps(doorWest.offset(0, 1, 0), { half: 'upper', hinge: 'right' },
+    'upper mixed-wood door half lost hinge')
+  const glassDoor = at(-2, -3)
+  await place('glass', 0, glassDoor.offset(-1, 0, 0))
+  await place('birch_door', 0, glassDoor)
+  await checkProps(glassDoor, { facing: 'south', half: 'lower', hinge: 'right' },
+    'clear glass did not count as a full collision cube for hinge')
+  console.log(`PASS ${actor.version}: door hinges account for mixed woods and full glass.`)
 }
 
 try {

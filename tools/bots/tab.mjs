@@ -202,6 +202,26 @@ try {
     await complete(guest, clonePrefix + 'm', clonePrefix.length, 1, [])
     const filteredClone = clonePrefix + 'filtered '
     await complete(admin, filteredClone + 'g', filteredClone.length, 1, ['glass', 'granite'])
+    const dataTarget = `/data get entity ${guest.username} `
+    await complete(admin, dataTarget + 'P', dataTarget.length, 1, ['Pos'])
+    await complete(guest, dataTarget + 'P', dataTarget.length, 1, [])
+    await expectCommand(guest, dataTarget + 'Health', /command.unknown.command/)
+    await expectCommand(admin, '/data get entity @a Health', /Expected one online player or @s/)
+    await expectCommand(admin, dataTarget + 'Inventory', /Unsupported player data path/)
+    await expectCommand(admin, `/data merge entity ${guest.username} {"Health":1.0f}`, /Only .*data get entity/)
+    const seenByOther = []
+    function guardDataReply (packet, meta) {
+      if (['chat', 'system_chat'].includes(meta.name) && JSON.stringify(packet).includes('commands.data.entity.query')) {
+        seenByOther.push(packet)
+      }
+    }
+    guest.client.on('packet', guardDataReply)
+    const vitalsReply = await expectCommand(admin, `/minecraft:data get entity ${guest.username} Health`, /commands.data.entity.query/)
+    assert(vitalsReply.includes(guest.username) && vitalsReply.includes('20.0f'))
+    const foodReply = await expectCommand(admin, '/data get entity @s foodSaturationLevel', /commands.data.entity.query/)
+    assert(foodReply.includes(admin.username) && foodReply.includes('5.0f'))
+    assert.deepEqual(seenByOther, [], 'Data query was broadcast to the player being inspected')
+    guest.client.off('packet', guardDataReply)
     await complete(guest, '/help s', 6, 1, [])
     await complete(guest, '/ver', 1, 3, ['version'])
     await complete(admin, '/morecore ver', 10, 3, ['version'])
@@ -830,6 +850,10 @@ try {
     await expectCommand(admin, `/tp ${guest.username} 8 ~ ~ 375 -30`, /commands.teleport.success.location.single/)
     await until(() => guest.x === 8 && namedAngles.some(([yaw, pitch]) => yaw === 15 && pitch === -30),
       'Named absolute rotation missing')
+    for (const [path, expected] of [['Pos[0]', '8.0d'], ['Rotation[-1]', '-30.0f']]) {
+      const reading = await expectCommand(admin, dataTarget + path, /commands.data.entity.query/)
+      assert(reading.includes(expected), `Authoritative value for ${path} did not match teleport: ${reading}`)
+    }
     await expectCommand(admin, `/tp ${guest.username} ~2 ~ ~ ~10 ~5`, /commands.teleport.success.location.single/)
     await until(() => guest.x === senderX + 2 && namedAngles.some(([yaw, pitch]) => yaw === 50 && pitch === -20),
       'Named relative rotation was not anchored to the command source')
@@ -992,6 +1016,10 @@ try {
       guest.client.off('game_state_change', track)
       assert.deepEqual(modeEvents, [], 'Default changes must not change existing players')
     }
+    admin.client.write('held_item_slot', { slotId: 7 })
+    const heldReply = await expectCommand(admin, '/data get entity @s SelectedItemSlot', /commands.data.entity.query/)
+    assert(/(?:^|[^0-9])7(?:[^0-9]|$)/.test(heldReply), 'Live selected hotbar slot was not reported')
+    admin.client.write('held_item_slot', { slotId: 0 })
     server.stdin.write(`deop ${admin.username}\n`)
     await until(() => !/"(whitelist|ban|banlist|pardon|pardon-ip)"/.test(JSON.stringify(admin.tree)), 'Removed operator still sees ACL commands')
     await complete(admin, '/pardon D', 8, 1, [])
