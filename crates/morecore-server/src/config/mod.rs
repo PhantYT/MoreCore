@@ -115,6 +115,7 @@ pub struct ServerConfig {
     pub experimental_survival_cauldron_water: bool,
     pub experimental_survival_cauldron_refill: bool,
     pub experimental_plain_flower_pots: bool,
+    pub experimental_static_armor_stand: bool,
     pub experimental_survival_flower_pot_insert: bool,
     pub experimental_survival_flower_pot_extract: bool,
     pub experimental_plain_composters: bool,
@@ -152,6 +153,7 @@ pub struct ServerConfig {
     pub experimental_wet_sea_pickle_support: bool,
     pub experimental_wet_lantern_support: bool,
     pub experimental_wet_ladder_support: bool,
+    pub experimental_scaffolding_stone_pillar: bool,
     pub experimental_dry_coral_decay: bool,
     pub experimental_dry_coral_fan_decay: bool,
     pub experimental_dry_wall_coral_fan_decay: bool,
@@ -192,6 +194,7 @@ pub struct ServerConfig {
     pub experimental_plain_crafting: bool,
     pub experimental_workbench: bool,
     pub experimental_furnace: bool,
+    pub experimental_furnace_shift_stack: bool,
     pub experimental_furnace_retain_heat: bool,
     pub experimental_vitals: bool,
     pub experimental_starvation: bool,
@@ -508,6 +511,8 @@ impl ServerConfig {
             experimental_block_use: core.world.experimental_block_use && !core.world.persistent,
             experimental_plain_flower_pots: core.world.experimental_plain_flower_pots
                 && !core.world.persistent,
+            experimental_static_armor_stand: core.world.experimental_static_armor_stand
+                && !core.world.persistent,
             experimental_survival_flower_pot_insert: core.world.experimental_survival_flower_pot_insert
                 && core.world.experimental_plain_flower_pots
                 && !core.world.persistent,
@@ -608,6 +613,8 @@ impl ServerConfig {
             experimental_wet_lantern_support: core.world.experimental_wet_lantern_support
                 && !core.world.persistent,
             experimental_wet_ladder_support: core.world.experimental_wet_ladder_support
+                && !core.world.persistent,
+            experimental_scaffolding_stone_pillar: core.world.experimental_scaffolding_stone_pillar
                 && !core.world.persistent,
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces
                 && core.world.experimental_neighbor_connections
@@ -732,6 +739,10 @@ impl ServerConfig {
                 && core.world.experimental_plain_inventory
                 && !core.world.persistent,
             experimental_furnace: core.world.experimental_furnace
+                && core.world.experimental_plain_inventory
+                && !core.world.persistent,
+            experimental_furnace_shift_stack: core.world.experimental_furnace_shift_stack
+                && core.world.experimental_furnace
                 && core.world.experimental_plain_inventory
                 && !core.world.persistent,
             experimental_furnace_retain_heat: core.world.experimental_furnace_retain_heat

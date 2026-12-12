@@ -23,6 +23,7 @@ const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1'
 const seaPickleWetFixture = process.env.MC_PLAIN_WET_SEA_PICKLE_SUPPORT === '1'
 const wetLanternFixture = process.env.MC_PLAIN_WET_LANTERN_SUPPORT === '1'
 const wetLadderFixture = process.env.MC_PLAIN_WET_LADDER_SUPPORT === '1'
+const scaffoldPillarFixture = process.env.MC_PLAIN_SCAFFOLDING_STONE_PILLAR === '1'
 const coralFanFixture = process.env.MC_PLAIN_DRY_CORAL_FAN_DECAY === '1'
 const coralWallFanFixture = process.env.MC_PLAIN_DRY_WALL_CORAL_FAN_DECAY === '1'
 const coralDecayFixture = process.env.MC_PLAIN_DRY_CORAL_DECAY === '1' || coralFanFixture || coralWallFanFixture
@@ -170,6 +171,7 @@ async function launch (label, experimental) {
       (seaPickleWetFixture && experimental ? 'experimental-wet-sea-pickle-support = true\n' : '') +
       (wetLanternFixture && experimental ? 'experimental-wet-lantern-support = true\n' : '') +
       (wetLadderFixture && experimental ? 'experimental-wet-ladder-support = true\n' : '') +
+      (scaffoldPillarFixture && experimental ? 'experimental-scaffolding-stone-pillar = true\n' : '') +
       (coralDecayFixture && experimental ? `experimental-dry-${coralWallFanFixture ? 'wall-' : ''}coral${coralFanFixture || coralWallFanFixture ? '-fan' : ''}-decay = true\n` : '') +
       (lavaFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:lava[level=${lavaFlowing ? 3 : 0}],minecraft:water[level=0]"\n` : '') +
       (lavaFixture && experimental ? 'experimental-lava-water-contact = true\n' : '') +
@@ -1839,6 +1841,30 @@ async function check (server, actor, viewer, enabled) {
       have(dry, enabled ? `dead_${dryName}` : dryName),
     'wet coral, replaced coral, or default-off control changed')
     console.log(`PASS ${actor.version}: ${enabled ? 'dry coral dies after delay; wet contact and replaced timers stay correct' : 'dry-coral timer remains disabled'}.`)
+    return
+  }
+  if (scaffoldPillarFixture) {
+    const stone = at(0, 2)
+    const dirt = at(0, -2)
+    const scaffold = stone.offset(0, 1, 0)
+    const upper = scaffold.offset(0, 1, 0)
+    const uncertified = dirt.offset(0, 1, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const scoped = (pos, distance) => have(pos, 'scaffolding') &&
+      prop(pos, 'distance', distance) && prop(pos, 'bottom', false) && prop(pos, 'waterlogged', false)
+    await place('stone', 0, stone)
+    await place('dirt', 0, dirt)
+    await place('scaffolding', 1, scaffold)
+    await place('scaffolding', 1, upper)
+    await place('scaffolding', 1, uncertified)
+    await sendFence()
+    assert.ok(scoped(uncertified, 7), 'uncertified base unexpectedly acquired modeled stone support')
+    await wait(() => scoped(scaffold, enabled ? 0 : 7) && scoped(upper, enabled ? 0 : 7),
+      'known stone and grounded vertical scaffold did not receive exact distance-zero state')
+    assert.ok(have(stone, 'stone') && have(dirt, 'dirt') && have(upper.offset(0, 1, 0), 'air'),
+      'vertical placement changed the wrong block or extended more than one cell')
+    console.log(`PASS ${actor.version}: ${enabled ? 'dry grounded scaffold and its vertical neighbor are exact distance zero' : 'scaffold pillar state remains disabled'}.`)
     return
   }
   if (wetLadderFixture) {

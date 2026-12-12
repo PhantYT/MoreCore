@@ -56,6 +56,7 @@ mod pregen;
 mod region;
 mod regions;
 mod scoreboard;
+mod stand_fixture;
 pub mod storage_io;
 mod team;
 mod tracker;
@@ -814,6 +815,7 @@ pub struct Game {
     portal_tickets: FxHashMap<PlayerId, PortalTicket>,
     end_gateway_passages: FxHashMap<PlayerId, end_gateway::Passage>,
     passive_chicken: Option<passive_fixture::Chicken>,
+    passive_stand: Option<stand_fixture::Stand>,
     boss_bars: bossbar::BossBars,
     scoreboard: scoreboard::Scoreboard,
     teams: team::Teams,
@@ -917,6 +919,7 @@ impl Game {
             portal_tickets: FxHashMap::default(),
             end_gateway_passages: FxHashMap::default(),
             passive_chicken: None,
+            passive_stand: None,
             boss_bars: bossbar::BossBars::default(),
             scoreboard: scoreboard::Scoreboard::default(),
             teams: team::Teams::default(),
@@ -1288,6 +1291,88 @@ impl Game {
         Ok(format!(
             "Spawned ground-item fixture {id}: {count} {name} at {x} {y} {z}."
         ))
+    }
+
+    pub(super) fn spawn_test_stand(&mut self, player: PlayerId) -> Result<i32, &'static str> {
+        if !self.config.experimental_static_armor_stand
+            || self.config.persistent_world
+            || self.config.pregen_only
+        {
+            return Err("The armor stand fixture is disabled.");
+        }
+        if self.passive_stand.is_some() {
+            return Err("One static armor stand already exists.");
+        }
+        let Some(&(Dimension::Overworld, _)) = self.index.get(&player) else {
+            return Err("The armor stand fixture requires the volatile Overworld.");
+        };
+        let p = self.player(player);
+        let [x, y, z] = p.pos;
+        if p.removed
+            || p.awaiting_teleport.is_some()
+            || p.dimension_switch_pending
+            || !p.pos.iter().all(|coordinate| coordinate.is_finite())
+            || x.abs() >= 29_999_982.0
+            || z.abs() >= 29_999_984.0
+            || !(0.0..256.0).contains(&y)
+        {
+            return Err("Wait for a stable, known Overworld position.");
+        }
+        let feet = BlockPos::new(x.floor() as i32 + 2, y.round() as i32, z.floor() as i32);
+        if (f64::from(feet.y) - y).abs() > 0.001 || !p.view.sent.contains(&feet.chunk()) {
+            return Err("Stand on a dry floor with the chunk two blocks east visible.");
+        }
+        self.worlds[Dimension::Overworld as usize]
+            .as_ref()
+            .expect("indexed world")
+            .validate_spawn_landing(feet)?;
+        let canonical =
+            morecore_data::entity_type_by_name("armor_stand").ok_or("Armor stand registry unavailable.")?;
+        let id = self.allocate_entity_id().ok_or("Entity id space is exhausted.")?;
+        self.passive_stand = Some(stand_fixture::Stand::new(id, player, feet, self.tick, canonical));
+        Ok(id)
+    }
+
+    pub(super) fn remove_test_stand(&mut self, player: PlayerId) -> bool {
+        if self.passive_stand.as_ref().is_none_or(|s| s.owner != player) {
+            return false;
+        }
+        let stand = self.passive_stand.take().expect("checked stand");
+        if stand.visible && self.index.contains_key(&player) {
+            self.player_mut(player).conn.send_remove_entity(stand.id);
+        }
+        true
+    }
+
+    fn refresh_test_stand(&mut self) {
+        let Some(mut stand) = self.passive_stand.take() else {
+            return;
+        };
+        let Some(&(Dimension::Overworld, _)) = self.index.get(&stand.owner) else {
+            return;
+        };
+        let expired = stand.expired(self.tick);
+        let owner = self.player_mut(stand.owner);
+        if owner.removed {
+            return;
+        }
+        let visible = !expired
+            && !owner.dimension_switch_pending
+            && owner.awaiting_teleport.is_none()
+            && owner.view.sent.contains(&stand.feet.chunk())
+            && stand.nearby(owner.pos);
+        if visible && !stand.visible {
+            if let Some(packet) = stand.spawn(owner.version) {
+                owner.conn.send(&packet);
+                stand.visible = true;
+            }
+        } else if !visible && stand.visible {
+            owner.conn.send_remove_entity(stand.id);
+            stand.visible = false;
+        }
+        if !expired {
+            self.passive_stand = Some(stand);
+        }
     }
 
     pub(super) fn spawn_test_chicken(&mut self, player: PlayerId) -> Result<i32, &'static str> {
@@ -2006,6 +2091,7 @@ impl Game {
         self.advance_portal_tickets();
         self.advance_end_gateways();
         self.refresh_test_chicken();
+        self.refresh_test_stand();
         for world in self.worlds.iter_mut().flatten() {
             world.lighting.step(&mut world.regions, self.encoder);
         }

@@ -83,6 +83,7 @@ pub(super) struct Furnace {
     pub state_id: i32,
     pub legacy_rejection: Option<i16>,
     pub backpack: Backpack,
+    pub(super) shift_whole_input: bool,
     sources: [Option<usize>; 2],
     input_count: i32,
     cursor: Option<(usize, i32)>,
@@ -103,6 +104,7 @@ impl Furnace {
             state_id: 0,
             legacy_rejection: None,
             backpack,
+            shift_whole_input: false,
             sources: [None; 2],
             input_count: 0,
             cursor: None,
@@ -310,8 +312,9 @@ impl Furnace {
         true
     }
 
-    /// Stage one backed unit by its authoritative input/fuel classification,
-    /// or return a staged unit to its exact origin. Occupied targets are never
+    /// Stage one backed unit (or the entire ordinary input stack when enabled)
+    /// by its authoritative classification, or return it to its exact origin.
+    /// Fuel is still staged one unit at a time. Occupied targets are never
     /// overwritten and a busy ingredient cursor excludes Shift operations.
     fn shift_stage(&mut self, slot: usize) -> bool {
         if self.cursor.is_some() {
@@ -338,7 +341,7 @@ impl Furnace {
                 }
                 self.sources[target] = Some(source);
                 if target == 0 {
-                    self.input_count = 1;
+                    self.input_count = if self.shift_whole_input { stack.count } else { 1 };
                 }
                 true
             }
@@ -513,6 +516,28 @@ mod tests {
         assert!(f.click(31, 0, 0));
         assert!(f.click(1, 0, 1));
         assert!(f.click(31, 0, 0));
+    }
+
+    #[test]
+    fn shift_moves_whole_input_when_enabled_but_never_overwrites_or_stacks_fuel() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("beef", 3));
+        backpack[28] = Some(item("coal", 4));
+        backpack[29] = Some(item("cod", 2));
+        for full in [false, true] {
+            let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+            f.shift_whole_input = full;
+            assert!(f.click(30, 1, 0));
+            assert_eq!(f.contents().0[0], Some(item("beef", if full { 3 } else { 1 })));
+            assert!(!f.click(32, 1, 0));
+            assert!(f.click(31, 1, 0));
+            assert_eq!(f.contents().0[1], Some(item("coal", 1)));
+            assert_eq!(f.contents().0[31], Some(item("coal", 3)));
+            assert_eq!(f.backpack, backpack);
+            assert!(f.click(0, 1, 0));
+            assert_eq!(f.contents().0[30], Some(item("beef", 3)));
+            assert_eq!(f.backpack, backpack);
+        }
     }
 
     #[test]

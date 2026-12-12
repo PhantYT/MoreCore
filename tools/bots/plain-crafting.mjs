@@ -46,7 +46,8 @@ const testFurnacePork = process.env.MC_PLAIN_FURNACE_PORK === '1'
 const testFurnaceCod = process.env.MC_PLAIN_FURNACE_COD === '1'
 const testFurnaceMeal = testFurnacePork || testFurnaceCod
 const testFurnaceRightSplit = process.env.MC_PLAIN_FURNACE_RIGHT_SPLIT === '1'
-const testFurnaceStack = testFurnaceMeal || testFurnaceRightSplit || testFurnacePotato || process.env.MC_PLAIN_FURNACE_STACK === '1'
+const testFurnaceShiftWhole = process.env.MC_PLAIN_FURNACE_SHIFT_STACK === '1'
+const testFurnaceStack = testFurnaceShiftWhole || testFurnaceMeal || testFurnaceRightSplit || testFurnacePotato || process.env.MC_PLAIN_FURNACE_STACK === '1'
 const testFurnaceOakPlanks = process.env.MC_PLAIN_FURNACE_OAK_PLANKS === '1'
 const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnace = testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass ||
@@ -97,6 +98,7 @@ async function launch (label, experimental, stems) {
     (testWorkbench ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:crafting_table"\n' : '') +
     (testFurnace ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:furnace"\n' : '') +
     (testFurnace && experimental ? 'experimental-furnace = true\nexperimental-vitals = true\nexperimental-food = true\n' : '') +
+    (testFurnaceShiftWhole && label === 'opt-in' ? 'experimental-furnace-shift-stack = true\n' : '') +
     (testFurnaceRetainHeat && experimental ? 'experimental-furnace-retain-heat = true\n' : '') +
     (testOutputThrow ? 'experimental-ground-drops = true\n' : '') +
     (stems !== undefined ? 'experimental-farmland-tilling = true\nexperimental-survival-farmland-tilling = true\n' : '') +
@@ -104,7 +106,7 @@ async function launch (label, experimental, stems) {
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
-  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined }
+  const server = { label, proc, lines: [], ready: false, port: undefined, done: false, error: undefined }
   servers.push(server)
   server.closed = new Promise(resolve => {
     proc.once('close', (code, signal) => {
@@ -589,8 +591,24 @@ async function check (server, state, index, enabled, stems) {
           await verifyCursor(live, null)
           assert.equal(itemName(live.items[0]), `${input}:1`)
         }
-        live = await action(live, 30, 0, 0)
-        live = await action(live, 0, 0, 0)
+        if (testFurnaceShiftWhole) {
+          live = await action(live, 30, 1, 0)
+          if (server.label === 'shift-stack-off') {
+            assert.equal(itemName(live.items[0]), `${input}:1`)
+            assert.equal(itemName(live.items[30]), `${input}:2`)
+            await close(live)
+            assert.equal(itemName(state.slots[36]), `${input}:3`)
+            assert.equal(itemName(state.slots[37]), 'coal:2')
+            assertFurnaceGround()
+            console.log(`PASS ${state.version}: existing furnace Shift input stays singleton without its own flag.`)
+            return
+          }
+          assert.equal(itemName(live.items[0]), `${input}:3`, 'Shift did not reserve the exact full input stack')
+          live = await action(live, 30, 1, 0, false)
+        } else {
+          live = await action(live, 30, 0, 0)
+          live = await action(live, 0, 0, 0)
+        }
         assert.equal(itemName(live.items[0]), `${input}:3`)
         assert.equal(itemName(live.items[30]), null)
         live = await action(live, 0, 0, 1)
@@ -2169,7 +2187,9 @@ async function check (server, state, index, enabled, stems) {
 try {
   const cases = process.env.MC_PLAIN_STEM_PLANTING === '1'
     ? [['stem-off', true, false], ['stem-on', true, true]]
-    : [['default-off', false], ['opt-in', true]]
+    : testFurnaceShiftWhole
+      ? [['default-off', false], ['shift-stack-off', true], ['opt-in', true]]
+      : [['default-off', false], ['opt-in', true]]
   for (const [label, enabled, stems] of cases) {
     const server = await launch(label, enabled, stems)
     await Promise.all(profiles.map((profile, index) => check(server, enter(server, profile), index, enabled, stems)))

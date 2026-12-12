@@ -4286,6 +4286,7 @@ impl Region {
         let window_id = next_window_id(p.last_chest_window);
         p.last_chest_window = window_id;
         let mut view = Furnace::new(window_id, pos, backpack);
+        view.shift_whole_input = ctx.config.experimental_furnace_shift_stack;
         view.terrain_stamp = stamp;
         if let Some(saved) = saved_heat {
             view.restore_heat(saved, ctx.tick);
@@ -6738,6 +6739,22 @@ impl Region {
             };
             if let Some(concrete) = block::concrete_contact::harden(pos, state, loaded(pos), loaded) {
                 placement.parts[0].1 = concrete;
+            }
+        }
+        if creative
+            && ctx.config.experimental_scaffolding_stone_pillar
+            && face == Direction::Up
+            && placement.parts[0].1.block().name == "scaffolding"
+        {
+            let (target, placed) = placement.parts[0];
+            let base = target.relative(Direction::Down);
+            if self.may_use(base.chunk())
+                && let Some(stable) =
+                    block::scaffolding_pillar::stable(placed, self.chunks.loaded_terrain_block(base), || {
+                        self.chunks.loaded_terrain_block(base.relative(Direction::Down))
+                    })
+            {
+                placement.parts[0].1 = stable;
             }
         }
         if creative

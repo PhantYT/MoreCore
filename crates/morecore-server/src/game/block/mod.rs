@@ -42,6 +42,7 @@ pub(super) mod plate_state;
 pub(super) mod potato_harvest;
 pub(super) mod redstone_ore_touch;
 pub(super) mod repeater_state;
+pub(super) mod scaffolding_pillar;
 pub(super) mod seagrass_support;
 pub(super) mod small_flower_harvest;
 pub(super) mod snowy_ground;
