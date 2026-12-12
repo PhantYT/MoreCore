@@ -92,3 +92,10 @@ morecore plugin-plan fixture.txt other-fixture.txt
 Формат начинается с `format=paper-report`, поэтому старая команда
 `plugin-plan` его отклоняет: порядок запуска Paper-плагинов не вычисляется.
 [Описание двух фаз Paper](https://docs.papermc.io/paper/dev/getting-started/paper-plugins/#dependency-declaration)
+
+Внутренний Rust API для Paper принимает уже разобранные данные и
+строит два независимых плана. В bootstrap входят только плагины с
+объявленным bootstrapper, в server все переданные Paper-плагины.
+Обязательная зависимость проверяется даже без порядка; необязательная
+отсутствующая выводится отдельно. Флаги classpath не применяются.
+Отчёт ещё не подключён к этому API как команда.

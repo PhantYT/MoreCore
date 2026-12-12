@@ -2355,6 +2355,7 @@ impl Region {
             state,
             ctx.config.experimental_dry_coral_decay,
             ctx.config.experimental_dry_coral_fan_decay,
+            ctx.config.experimental_dry_wall_coral_fan_decay,
             |p| self.chunks.loaded_terrain_block(p),
         )
     }
@@ -2413,7 +2414,10 @@ impl Region {
         if ctx.config.experimental_concrete_water_contact {
             self.refresh_concrete_contact(ctx, changes);
         }
-        if ctx.config.experimental_dry_coral_decay || ctx.config.experimental_dry_coral_fan_decay {
+        if ctx.config.experimental_dry_coral_decay
+            || ctx.config.experimental_dry_coral_fan_decay
+            || ctx.config.experimental_dry_wall_coral_fan_decay
+        {
             self.refresh_dry_coral(ctx, changes);
         }
         if ctx.config.experimental_empty_pistons {

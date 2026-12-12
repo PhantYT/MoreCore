@@ -21,6 +21,7 @@ const binary = process.env.MC_PLAIN_CRAFTING_BINARY
 const testOutputThrow = process.env.MC_PLAIN_CRAFTING_OUTPUT_THROW === '1'
 const testWorkbenchMulti = process.env.MC_PLAIN_WORKBENCH_MULTI === '1'
 const testWorkbenchOutput = process.env.MC_PLAIN_WORKBENCH_OUTPUT_CURSOR === '1'
+const testWorkbenchChest = process.env.MC_PLAIN_WORKBENCH_CHEST === '1'
 const testWorkbenchTripwire = process.env.MC_PLAIN_WORKBENCH_TRIPWIRE === '1'
 const testWorkbenchIronBars = process.env.MC_PLAIN_WORKBENCH_IRON_BARS === '1'
 const testWorkbenchCompass = process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -48,7 +49,7 @@ const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnace = testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceOakPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
-const testWorkbench = testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
+const testWorkbench = testWorkbenchChest || testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
   testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
@@ -163,7 +164,7 @@ function enter (server, profile) {
     if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
   })
   bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
-  if (testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire) {
+  if (testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest) {
     state.dropItems = new Map()
     bot._client.on('entity_metadata', p => {
       const item = p.metadata?.find(entry => entry.key === (state.legacy ? 7 : 8))?.value
@@ -314,7 +315,7 @@ async function check (server, state, index, enabled, stems) {
       })), [], 'unexpected ground item in isolated furnace plot')
       assert.deepEqual(new Set(observed.map(drop => drop.entityId)), furnaceFixtureIds)
     }
-    if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire) await receiveFurnaceMaterial(input, initial, 36)
+    if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest) await receiveFurnaceMaterial(input, initial, 36)
     else await receive(input, initial)
     const table = { x: Math.floor(x + 2), y: 3, z: 5 }
     const interact = () => state.bot._client.write('block_place', {
@@ -329,7 +330,7 @@ async function check (server, state, index, enabled, stems) {
       await teleport(server, state, [x + 2, 4, 5.5])
       assert.equal(since(first, 'open_window'), undefined, 'menu opt-in must default to off')
       assert.equal(itemName(state.slots[36]), `cobblestone:${initial}`)
-      if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire) assertFurnaceGround()
+      if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest) assertFurnaceGround()
       console.log(`PASS ${state.version}: no ${testFurnace ? 'furnace' : 'crafting-table'} screen without explicit opt-in.`)
       return
     }
@@ -993,6 +994,45 @@ async function check (server, state, index, enabled, stems) {
       assert.equal(itemName(state.slots[44]), 'cooked_beef:2')
       assertFurnaceGround()
       console.log(`PASS ${state.version}: native furnace properties, 200-tick cook, exact coal/beef spending, cancellation and safe close/Shift.`)
+      return
+    }
+
+    if (testWorkbenchChest) {
+      await receiveFurnaceMaterial('oak_log', 3, 37, true)
+      const personal = async (slot, options, changes, label) => {
+        const expected = { ...liveState(), ...changes }
+        for (const [key, value] of Object.entries(expected)) if (value === null) delete expected[key]
+        await perform(slot, options, true, expected, label)
+      }
+      await personal(37, {}, { 37: null, cursor: 'oak_log:3' }, 'lift three trusted logs')
+      await personal(1, {}, { 0: 'oak_planks:4', 1: 'oak_log:3', cursor: null }, 'make ordinary plank preview')
+      await personal(0, { mode: 1 }, { 0: null, 1: null, 44: 'oak_planks:12' }, 'craft twelve trusted planks')
+      const stage = async (view, correct) => {
+        const cells = [1, 2, 3, 4, 6, 7, 8, 9]
+        view = await action(view, 45, 0, 0)
+        for (const cell of correct ? cells : cells.slice(0, -1)) view = await action(view, cell, 0, 1)
+        view = await action(view, 45, 0, 0)
+        if (!correct) {
+          view = await action(view, 37, 0, 0)
+          view = await action(view, 9, 0, 1)
+          view = await action(view, 37, 0, 0)
+        }
+        return view
+      }
+      let live = await stage(await open(), false)
+      assert.equal(itemName(live.items[0]), null, 'mixed cobble and plank ring must not preview')
+      live = await action(live, 0, 1, 0, false)
+      await close(live)
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 44: 'oak_planks:12' })
+      live = await stage(await open(), true)
+      assert.equal(itemName(live.items[0]), 'chest:1', 'ordinary hollow plank ring must preview')
+      live = await action(live, 0, 0, 0)
+      await verifyCursor(live, 'chest:1')
+      live = await action(live, 0, 0, 0, false)
+      await close(live)
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 43: 'chest:1', 44: 'oak_planks:4' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: real 2x2 planks feed one 3x3 chest; mixed cobble, replay and cursor-close preserve every item.`)
       return
     }
 

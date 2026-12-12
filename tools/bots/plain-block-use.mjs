@@ -22,7 +22,8 @@ const lavaFlowing = lavaCobble || process.env.MC_PLAIN_LAVA_FLOWING === '1'
 const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1'
 const seaPickleWetFixture = process.env.MC_PLAIN_WET_SEA_PICKLE_SUPPORT === '1'
 const coralFanFixture = process.env.MC_PLAIN_DRY_CORAL_FAN_DECAY === '1'
-const coralDecayFixture = process.env.MC_PLAIN_DRY_CORAL_DECAY === '1' || coralFanFixture
+const coralWallFanFixture = process.env.MC_PLAIN_DRY_WALL_CORAL_FAN_DECAY === '1'
+const coralDecayFixture = process.env.MC_PLAIN_DRY_CORAL_DECAY === '1' || coralFanFixture || coralWallFanFixture
 const farmlandWaterFixture = process.env.MC_PLAIN_FARMLAND_WATER_EDITS === '1'
 const bambooFixture = process.env.MC_PLAIN_BAMBOO_SAPLING === '1'
 const mushroomFloorFixture = process.env.MC_PLAIN_MUSHROOM_SPECIAL_FLOOR === '1'
@@ -158,7 +159,7 @@ async function launch (label, experimental) {
       (seagrassFixture || seaPickleWetFixture || coralDecayFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
       (seagrassFixture && experimental ? 'experimental-seagrass-support = true\n' : '') +
       (seaPickleWetFixture && experimental ? 'experimental-wet-sea-pickle-support = true\n' : '') +
-      (coralDecayFixture && experimental ? `experimental-dry-coral${coralFanFixture ? '-fan' : ''}-decay = true\n` : '') +
+      (coralDecayFixture && experimental ? `experimental-dry-${coralWallFanFixture ? 'wall-' : ''}coral${coralFanFixture || coralWallFanFixture ? '-fan' : ''}-decay = true\n` : '') +
       (lavaFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:lava[level=${lavaFlowing ? 3 : 0}],minecraft:water[level=0]"\n` : '') +
       (lavaFixture && experimental ? 'experimental-lava-water-contact = true\n' : '') +
       (lavaFixture && experimental && lavaCobble ? 'experimental-flowing-lava-water-contact = true\n' : '') +
@@ -1612,6 +1613,43 @@ async function check (server, actor, viewer, enabled) {
     }
     assert.ok(moisture(outside, 0) && moisture(above, 0), 'radius-five or above-water farmland was incorrectly hydrated')
     console.log(`PASS ${actor.version}: ${enabled ? 'new source hydrates same-level radius four and next floor only' : 'water-edit hydration disabled'}.`)
+    return
+  }
+  if (coralWallFanFixture) {
+    const dry = at(0, 2).offset(0, 1, 0)
+    const wet = at(0, -2).offset(0, -1, 0)
+    const floorFan = at(2, 0)
+    const back = p => p.offset(-1, 0, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    actor.bot.chat(`/setblock ${back(dry).x} ${back(dry).y} ${back(dry).z} stone`)
+    await wait(() => have(back(dry), 'stone'), 'dry wall fan fixture backing was not placed')
+    await place('stone', 0, back(wet))
+    await place('stone', 0, floorFan.offset(0, -1, 0))
+    await place('tube_coral_fan', 1, floorFan)
+    const attach = async (target, family, waterlogged) => {
+      actor.bot._client.write('set_creative_slot', {
+        slot: 37, item: Item.toNotch(new Item(actor.bot.registry.itemsByName[`${family}_coral_fan`].id, 1))
+      })
+      select(1)
+      use(back(target), 5, [1, 0.5, 0.5])
+      await wait(() => have(target, `${family}_coral_wall_fan`) &&
+        prop(target, 'waterlogged', waterlogged) && prop(target, 'facing', 'east'),
+      'actual wall fan facing and water were not replicated')
+    }
+    await attach(wet, 'brain', true)
+    await attach(dry, 'fire', false)
+    await sleep(900)
+    assert.ok(have(dry, 'fire_coral_wall_fan'), 'wall fan decayed too early')
+    if (enabled) {
+      await wait(() => have(dry, 'dead_fire_coral_wall_fan') && prop(dry, 'facing', 'east') &&
+        prop(dry, 'waterlogged', false), 'dry coral wall fan did not keep its exact facing and state on decay')
+    }
+    await sleep(4600)
+    assert.ok(have(wet, 'brain_coral_wall_fan') && prop(wet, 'waterlogged', true) &&
+      have(floorFan, 'tube_coral_fan') && have(dry, enabled ? 'dead_fire_coral_wall_fan' : 'fire_coral_wall_fan'),
+    'wet wall fan or dry floor fan changed outside scope')
+    console.log(`PASS ${actor.version}: ${enabled ? 'dry wall fan decays with exact facing while wet and floor controls stay live' : 'wall fan decay remains off'}.`)
     return
   }
   if (coralDecayFixture) {

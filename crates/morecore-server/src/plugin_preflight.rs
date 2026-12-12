@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-const MAX_PLUGINS: usize = 256;
+pub(crate) const MAX_PLUGINS: usize = 256;
 const MAX_REFERENCES: usize = 128;
 const MAX_NAME: usize = 64;
 const MAX_LIBRARIES: usize = 32;
@@ -59,7 +59,7 @@ pub enum PluginPreflightError<'a> {
     OrderingCycle,
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_NAME
         && matches!(name.as_bytes()[0], b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_')
@@ -101,16 +101,19 @@ pub fn fixed_library_coordinate(value: &str) -> Option<(&str, &str, &str)> {
     (!timestamp_revision).then_some((group, artifact, version))
 }
 
-type Edges<'a> = BTreeMap<&'a str, BTreeSet<&'a str>>;
+pub(crate) type Edges<'a> = BTreeMap<&'a str, BTreeSet<&'a str>>;
 
-fn topological_order<'a>(edges: &Edges<'a>, phases: &BTreeMap<&'a str, PluginPhase>) -> Option<Vec<&'a str>> {
+pub(crate) fn topological_order<'a, K: Copy + Ord>(
+    edges: &Edges<'a>,
+    rank: impl Fn(&str) -> K,
+) -> Option<Vec<&'a str>> {
     let mut incoming: BTreeMap<_, usize> = edges.keys().map(|&name| (name, 0)).collect();
     for target in edges.values().flatten() {
         *incoming.get_mut(target)? += 1;
     }
     let mut ready: BTreeSet<_> = incoming
         .iter()
-        .filter_map(|(&name, &n)| (n == 0).then_some((phases[name], name)))
+        .filter_map(|(&name, &n)| (n == 0).then_some((rank(name), name)))
         .collect();
     let mut ordered = Vec::with_capacity(edges.len());
     while let Some((_, name)) = ready.pop_first() {
@@ -119,7 +122,7 @@ fn topological_order<'a>(edges: &Edges<'a>, phases: &BTreeMap<&'a str, PluginPha
             let count = incoming.get_mut(target)?;
             *count -= 1;
             if *count == 0 {
-                ready.insert((phases[target], target));
+                ready.insert((rank(target), target));
             }
         }
     }
@@ -237,14 +240,14 @@ pub fn plan_plugins<'a>(
             }
         }
     }
-    let hard_order = topological_order(&graph, &phases).ok_or(RequiredCycle)?;
+    let hard_order = topological_order(&graph, |name| phases[name]).ok_or(RequiredCycle)?;
     let order = if extra.is_empty() {
         hard_order
     } else {
         for (source, target) in extra {
             graph.get_mut(source).expect("checked node").insert(target);
         }
-        topological_order(&graph, &phases).ok_or(OrderingCycle)?
+        topological_order(&graph, |name| phases[name]).ok_or(OrderingCycle)?
     };
     Ok(PluginPreflight {
         order,

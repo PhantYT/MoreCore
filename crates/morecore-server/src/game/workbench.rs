@@ -10,7 +10,7 @@ const FIRST_BACKPACK: usize = GRID + 1;
 const BACKPACK: usize = 36;
 const MAX_SHIFT_CRAFTS: i32 = 64;
 const CELLS: u16 = (1 << GRID) - 1;
-const FURNACE_RING: u16 = CELLS ^ (1 << 4);
+const HOLLOW_RING: u16 = CELLS ^ (1 << 4);
 const LADDER_H: u16 = CELLS ^ ((1 << 1) | (1 << 7));
 const BUCKET_UPPER: u16 = (1 << 0) | (1 << 2) | (1 << 4);
 const BUCKET_LOWER: u16 = BUCKET_UPPER << 3;
@@ -113,7 +113,8 @@ impl Workbench {
                 .all(|(cell, material)| cell.is_none() || *material == Some(ingredient))
         };
         let (output, count) = match mask {
-            FURNACE_RING if uniform(Cobble) => ("furnace", 1),
+            HOLLOW_RING if uniform(Cobble) => ("furnace", 1),
+            HOLLOW_RING if uniform(Plank) => ("chest", 1),
             LADDER_H if uniform(Stick) => ("ladder", 3),
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Iron) => ("iron_bars", 16),
             BUCKET_UPPER | BUCKET_LOWER if uniform(Iron) => ("bucket", 1),
@@ -416,6 +417,44 @@ mod tests {
         assert_eq!(bench.backpack[28], Some(item("redstone", 1)));
         assert_eq!(bench.backpack[35], Some(item("compass", 1)));
         assert!(bench.craft_plan(true).is_none());
+    }
+
+    #[test]
+    fn chest_ring_accepts_valid_mixed_woods_without_turning_stone_into_planks() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("oak_planks", 5));
+        backpack[28] = Some(item("spruce_planks", 5));
+        backpack[29] = Some(item("cobblestone", 5));
+        for other_plank in [false, true] {
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (source, cells) in [
+                (37, [1, 2, 3, 4]),
+                (if other_plank { 38 } else { 39 }, [6, 7, 8, 9]),
+            ] {
+                assert!(bench.pickup(source, 0));
+                for cell in cells {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(source, 0));
+            }
+            if other_plank {
+                assert_eq!(bench.contents().0[0], Some(item("chest", 1)));
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(
+                    plan.backpack[27..30],
+                    [
+                        Some(item("oak_planks", 1)),
+                        Some(item("spruce_planks", 1)),
+                        Some(item("cobblestone", 5)),
+                    ]
+                );
+                assert_eq!(plan.backpack[35], Some(item("chest", 1)));
+                bench.adopt(plan);
+            } else {
+                assert_eq!(bench.backpack, backpack);
+            }
+            assert!(bench.craft_plan(false).is_none());
+        }
     }
 
     #[test]
