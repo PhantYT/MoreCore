@@ -7346,13 +7346,30 @@ impl Region {
         {
             let (target, placed) = placement.parts[0];
             let base = target.relative(Direction::Down);
-            if self.may_use(base.chunk())
-                && let Some(stable) =
-                    block::scaffolding_pillar::stable(placed, self.chunks.loaded_terrain_block(base), || {
-                        self.chunks.loaded_terrain_block(base.relative(Direction::Down))
+            if self.may_use(base.chunk()) {
+                let below = self.chunks.loaded_terrain_block(base);
+                let stable = block::scaffolding_pillar::stable(placed, below, || {
+                    self.chunks.loaded_terrain_block(base.relative(Direction::Down))
+                });
+                let braced = || {
+                    if !ctx.config.experimental_scaffolding_stone_cantilever || base != pos {
+                        return None;
+                    }
+                    block::scaffolding_pillar::above_braced_arm(placed, below, |side| {
+                        let anchor = base.relative(side);
+                        if anchor.chunk() != base.chunk() {
+                            return None;
+                        }
+                        Some((
+                            self.chunks.loaded_terrain_block(anchor)?,
+                            self.chunks
+                                .loaded_terrain_block(anchor.relative(Direction::Down))?,
+                        ))
                     })
-            {
-                placement.parts[0].1 = stable;
+                };
+                if let Some(supported) = stable.or_else(braced) {
+                    placement.parts[0].1 = supported;
+                }
             }
         }
         if creative

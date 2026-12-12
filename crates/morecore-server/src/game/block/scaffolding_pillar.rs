@@ -1,6 +1,7 @@
 //! A small placement-only slice of scaffolding's known vertical support distance.
 
 use morecore_data::BlockState;
+use morecore_types::Direction;
 
 fn stone(state: BlockState) -> bool {
     state.is_valid() && state.block().name == "stone"
@@ -52,6 +53,34 @@ pub fn cantilever(
     new.with("distance", "1")?.with("bottom", "true")
 }
 
+/// A single rise over a one-step arm inherits distance one but not the
+/// bottom brace. Require its original stone-rooted neighbor to be loaded now.
+pub fn above_braced_arm(
+    new: BlockState,
+    arm: Option<BlockState>,
+    mut adjacent: impl FnMut(Direction) -> Option<(BlockState, BlockState)>,
+) -> Option<BlockState> {
+    let arm = arm?;
+    if !dry_scaffold(new)
+        || !dry_scaffold(arm)
+        || arm.get("distance") != Some("1")
+        || arm.get("bottom") != Some("true")
+    {
+        return None;
+    }
+    for side in Direction::ALL.into_iter().filter(|side| side.is_horizontal()) {
+        if let Some((anchor, root)) = adjacent(side)
+            && dry_scaffold(anchor)
+            && anchor.get("distance") == Some("0")
+            && anchor.get("bottom") == Some("false")
+            && stone(root)
+        {
+            return new.with("distance", "1")?.with("bottom", "false");
+        }
+    }
+    None
+}
+
 /// Neighbor updates ground a dry scaffold one tick after a known stone
 /// arrives immediately below it. The caller rechecks both exact cells.
 pub const GROUNDING_TICKS: u64 = 1;
@@ -67,6 +96,31 @@ pub fn grounded(scaffold: BlockState, floor: Option<BlockState>) -> Option<Block
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_rise_over_a_proved_arm_inherits_distance_but_not_its_bottom_brace() {
+        let block = |s: &str| BlockState::parse(s).unwrap();
+        let new = block("scaffolding[distance=7,bottom=false,waterlogged=false]");
+        let arm = block("scaffolding[distance=1,bottom=true,waterlogged=false]");
+        let base = block("scaffolding[distance=0,bottom=false,waterlogged=false]");
+        let stone = block("stone");
+        let anchor = |side| (side == Direction::North).then_some((base, stone));
+        assert_eq!(
+            above_braced_arm(new, Some(arm), anchor),
+            arm.with("bottom", "false")
+        );
+        assert_eq!(above_braced_arm(new, Some(arm), |_| None), None);
+        assert_eq!(
+            above_braced_arm(new, Some(arm), |_| Some((base, BlockState::AIR))),
+            None
+        );
+        assert_eq!(above_braced_arm(new, Some(arm), |_| Some((arm, stone))), None);
+        assert_eq!(above_braced_arm(new, arm.with("bottom", "false"), anchor), None);
+        assert_eq!(
+            above_braced_arm(new, arm.with("waterlogged", "true"), anchor),
+            None
+        );
+    }
+
     #[test]
     fn newly_grounded_scaffold_loses_its_brace_but_unchanged_or_wet_do_not_transition() {
         let arm = BlockState::parse("scaffolding[bottom=true,distance=1,waterlogged=false]").unwrap();

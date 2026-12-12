@@ -9,6 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { openClient, versions } from './local-client.mjs'
 
 const expectDisabled = process.env.MC_IDLE_EXPECT_DISABLED === '1'
+const sendModernMarkers = process.env.MC_IDLE_SEND_MODERN_MARKERS === '1'
 const dir = await mkdtemp(join(tmpdir(), 'mc-local-idle-'))
 const clients = []
 let server, port, failure
@@ -58,6 +59,20 @@ try {
     }
   }
   const moving = heartbeat().catch(e => { if (!quit.signal.aborted) failure = e })
+  const markers = new Map(clients.filter(c => c.version !== '1.16.5').map(c => [c, 0]))
+  // openClient sends player_loaded once on the first modern chunk. Add ordinary
+  // serverbound tick_end markers at the client tick rate for both modern versions.
+  const ticker = sendModernMarkers ? setInterval(() => {
+    try {
+      for (const [c, sent] of markers) {
+        if (c.ended) continue
+        c.client.write('tick_end', {})
+        markers.set(c, sent + 1)
+      }
+    } catch (e) {
+      failure = e
+    }
+  }, 50) : null
   try {
     if (expectDisabled) {
       await until(() => {
@@ -74,7 +89,14 @@ try {
       for (const c of active) assert.equal(c.ended, false, `Active client disconnected: ${c.version} (${c.error})`)
       console.log('Idle timeout: identical look packets do not reset it; turning clients stayed connected on all 3 versions.')
     }
+    if (sendModernMarkers) {
+      for (const [c, sent] of markers) {
+        assert.ok(sent > 20, `Missing routine tick_end traffic for ${c.version} ${c.username}`)
+      }
+      console.log('Modern idle markers: both idle and turning clients sent tick_end on 1.21.4 and 1.21.11; legacy omitted.')
+    }
   } finally {
+    if (ticker !== null) clearInterval(ticker)
     quit.abort()
     await moving
   }

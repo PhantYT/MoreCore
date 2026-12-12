@@ -28,6 +28,7 @@ const testHayFall = process.env.MC_VITALS_HAY_FALL === '1'
 const testSlimeFall = process.env.MC_VITALS_SLIME_FALL === '1'
 const testCardinalFall = process.env.MC_VITALS_CARDINAL_FALL === '1'
 const testJumpCost = process.env.MC_VITALS_JUMP_COST === '1'
+const testCardinalJump = process.env.MC_VITALS_CARDINAL_JUMP === '1'
 const testHotFloorExhaustion = process.env.MC_VITALS_HOT_FLOOR_EXHAUSTION === '1'
 const testHotFloor = testHotFloorExhaustion || process.env.MC_VITALS_HOT_FLOOR === '1'
 const testAirRecovery = process.env.MC_VITALS_AIR_RECOVERY === '1'
@@ -544,6 +545,38 @@ async function check (server, state, index, enabled) {
     state.bot.chat('/gamemode ' + name)
     await wait(() => state.bot.game.gameMode === name, 'gamemode change not observed: ' + name)
     await sendFence()
+  }
+
+  if (testCardinalJump) {
+    await tele(4)
+    if (enabled) await command('exhaust 3.85', null, 'takeoff exhaustion prime must be hidden')
+    const start = [x + 0.4, 4, z + 0.4]
+    const sprint = actionId => state.bot._client.write('entity_action', {
+      entityId: state.bot.entity.id, actionId, jumpBoost: 0
+    })
+    positionPacket(state, start, true)
+    await sendFence()
+    const mark = state.health.length
+    sprint('start_sprinting')
+    // Equal stock-height rise and short horizontal distance are insufficient
+    // when the trajectory crosses a diagonal corner rather than one face.
+    positionPacket(state, [x + 0.6, 4.42, z + 0.6], false)
+    await sendFence()
+    expectUnchanged(mark, 'diagonal takeoff would charge without a checked swept column')
+    positionPacket(state, start, true)
+    await sendFence()
+    const landing = [x + 0.6, 4.42, z + 0.4]
+    positionPacket(state, landing, false)
+    positionPacket(state, landing, false)
+    await sendFence()
+    if (enabled) {
+      await expectLast([20, 20, 4], 'one verified cardinal sprint takeoff must charge exhaustion', mark)
+      await command('exhaust 3.8', null, 'a duplicate airborne sample must not leave a second jump cost')
+    } else {
+      expectUnchanged(mark, 'cardinal jump cost must remain disabled')
+    }
+    console.log(`PASS ${state.version}: cardinal sprint takeoff ${enabled ? 'charges once' : 'stays disabled'}; diagonals stayed quiet.`)
+    return
   }
 
   if (testJumpCost) {

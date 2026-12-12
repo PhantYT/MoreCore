@@ -2236,14 +2236,23 @@ impl Region {
             });
         let mut changed = false;
         let distance = (x - previous[0]).hypot(z - previous[2]);
-        // Require a verified whole-block takeoff in the same known dry/clear column.
+        // A stock jump can cross an adjacent face in the same dry chunk.
+        // Verify support at the launch point, not at the destination.
+        let launch = BlockPos::new(
+            previous[0].floor() as i32,
+            previous[1].floor() as i32,
+            previous[2].floor() as i32,
+        );
         if was_on_ground
             && !on_ground
-            && straight
-            && clear_column
             && (previous[1] - previous[1].round()).abs() < 0.001
-            && feet.y == previous[1].floor() as i32
-            && dry_full_floor(feet).is_some()
+            && launch.y == feet.y
+            && (if straight {
+                clear_column
+            } else {
+                owned && super::fall::clear_cardinal_jump_span(launch, feet, air)
+            })
+            && dry_full_floor(launch).is_some()
         {
             changed |= p
                 .fall

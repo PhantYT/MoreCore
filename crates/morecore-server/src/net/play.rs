@@ -73,6 +73,15 @@ fn ended(reason: impl Into<String>, kicked: bool) -> ReadEnd {
     }
 }
 
+// These are currently informational only. In particular modern AFK clients send
+// ClientTickEnd continuously; the region does not consume any of these markers.
+fn play_housekeeping(packet: &PlayPacket) -> bool {
+    matches!(
+        packet,
+        PlayPacket::Pong(_) | PlayPacket::PlayerLoaded | PlayPacket::ClientTickEnd
+    )
+}
+
 /// Reads and decodes play packets until the connection ends.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn read_loop(
@@ -120,6 +129,7 @@ pub(super) async fn read_loop(
             match decoded {
                 Ok(PlayPacket::KeepAlive(k)) => state.answer_keepalive(k.id),
                 Ok(PlayPacket::Other(_)) => {}
+                Ok(ref p) if play_housekeeping(p) => {}
                 Ok(PlayPacket::InteractEntity { target })
                     if passive_target.load(Ordering::Acquire) != target => {}
                 Ok(PlayPacket::TabComplete { .. }) if !tab_limit.allow() => {}
@@ -310,6 +320,31 @@ mod tests {
     use super::super::outbound::PlayerConn;
     use super::*;
     use morecore_protocol::packets::play::RemoveEntities;
+
+    #[test]
+    fn idle_play_markers_do_not_enter_the_game_queue() {
+        use morecore_protocol::packets::{KeepAliveC2S, PongC2S};
+
+        for packet in [
+            PlayPacket::ClientTickEnd,
+            PlayPacket::PlayerLoaded,
+            PlayPacket::Pong(PongC2S { id: 17 }),
+        ] {
+            assert!(play_housekeeping(&packet), "{packet:?}");
+        }
+        // Keep-alive is served in the network reader separately; other acknowledgments
+        // and actual input must retain their normal routing.
+        for packet in [
+            PlayPacket::KeepAlive(KeepAliveC2S { id: 17 }),
+            PlayPacket::ConfirmTeleport { id: 7 },
+            PlayPacket::ChunkBatchReceived {
+                chunks_per_tick: 10.0,
+            },
+            PlayPacket::Swing { offhand: false },
+        ] {
+            assert!(!play_housekeeping(&packet), "{packet:?}");
+        }
+    }
 
     #[tokio::test]
     async fn closing_connection_cancels_a_backpressured_play_write() {

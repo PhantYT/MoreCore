@@ -36,6 +36,16 @@ pub(super) fn clear_cardinal_fall_span(
     (to.y..=top).all(|y| air(BlockPos::new(from.x, y, from.z)) && air(BlockPos::new(to.x, y, to.z)))
 }
 
+/// A short takeoff can cross one face while remaining in the same vertical
+/// block layer. Require both actual air columns, including head clearance.
+pub(super) fn clear_cardinal_jump_span(
+    from: BlockPos,
+    to: BlockPos,
+    air: impl FnMut(BlockPos) -> bool,
+) -> bool {
+    from.y == to.y && clear_cardinal_fall_span(from, to, air)
+}
+
 /// Only the stable middle of a known fractional-height landing surface.
 pub(super) fn partial_landing_height(x: f64, y: f64, z: f64, height: f64) -> bool {
     let center = |axis: f64| (0.25..=0.75).contains(&(axis - axis.floor()));
@@ -187,6 +197,35 @@ mod tests {
         assert!(!fall.recent_descent(5.125, 12));
         assert_eq!(fall.observe(5.125, 5.0, Unknown, 13), None);
         assert!(!fall.recent_descent(5.0, 13));
+    }
+
+    #[test]
+    fn cardinal_takeoff_requires_same_layer_and_both_clear_columns() {
+        let start = BlockPos::new(5, 4, 5);
+        let end = BlockPos::new(6, 4, 5);
+        let mut cells = Vec::new();
+        assert!(clear_cardinal_jump_span(start, end, |cell| {
+            cells.push(cell);
+            true
+        }));
+        assert_eq!(cells.len(), 6);
+        for obstacle in cells {
+            assert!(!clear_cardinal_jump_span(start, end, |cell| cell != obstacle));
+        }
+        for end in [
+            BlockPos::new(6, 4, 6),
+            BlockPos::new(6, 3, 5),
+            BlockPos::new(6, 5, 5),
+        ] {
+            assert!(!clear_cardinal_jump_span(start, end, |_| panic!(
+                "unsupported takeoff must not probe terrain"
+            )));
+        }
+        assert!(!clear_cardinal_jump_span(
+            BlockPos::new(15, 4, 5),
+            BlockPos::new(16, 4, 5),
+            |_| panic!("unowned side must not be sampled"),
+        ));
     }
 
     #[test]

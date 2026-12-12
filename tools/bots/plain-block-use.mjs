@@ -28,7 +28,8 @@ const wetStandingSignFixture = wetWallSignFixture || process.env.MC_PLAIN_WET_ST
 const wetLadderFixture = process.env.MC_PLAIN_WET_LADDER_SUPPORT === '1'
 const wetAmethystFixture = process.env.MC_PLAIN_WET_AMETHYST_SUPPORT === '1'
 const scaffoldPillarFixture = process.env.MC_PLAIN_SCAFFOLDING_STONE_PILLAR === '1'
-const scaffoldCantileverFixture = process.env.MC_PLAIN_SCAFFOLDING_STONE_CANTILEVER === '1'
+const scaffoldArmRiseFixture = process.env.MC_PLAIN_SCAFFOLDING_ARM_RISE === '1'
+const scaffoldCantileverFixture = scaffoldArmRiseFixture || process.env.MC_PLAIN_SCAFFOLDING_STONE_CANTILEVER === '1'
 const scaffoldGroundingFixture = process.env.MC_PLAIN_SCAFFOLDING_GROUNDING === '1'
 const coralFanFixture = process.env.MC_PLAIN_DRY_CORAL_FAN_DECAY === '1'
 const coralWallFanFixture = process.env.MC_PLAIN_DRY_WALL_CORAL_FAN_DECAY === '1'
@@ -2664,6 +2665,18 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(exact(anchor, 0, false) && have(stone, 'stone') &&
       have(arm.offset(0, -1, 0), 'air') && have(arm.offset(1, 0, 0), 'air'),
       'one-step placement changed anchor, root, air below or next cell')
+    if (scaffoldArmRiseFixture) {
+      const unprovedRise = unprovedArm.offset(0, 1, 0)
+      const rise = arm.offset(0, 1, 0)
+      await place('scaffolding', 1, unprovedRise)
+      assert.ok(exact(unprovedRise, 7, false), 'unproved root spread vertical support')
+      await place('scaffolding', 1, rise)
+      console.log(`CONTROL ${actor.version}: actual vertical placement above ${enabled ? 'a distance-one braced arm' : 'an unbraced control'}.`)
+      await wait(() => exact(rise, enabled ? 1 : 7, false),
+        'vertical step did not inherit exact distance one without a bottom brace')
+      assert.ok(exact(arm, enabled ? 1 : 7, enabled) && exact(anchor, 0, false),
+        'vertical step overwrote the underlying arm or anchor')
+    }
     console.log(`PASS ${actor.version}: ${enabled ? 'crouched side scaffold uses exact distance one and a bottom brace' : 'scaffold cantilever remains disabled'}.`)
     return
   }
