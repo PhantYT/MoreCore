@@ -164,6 +164,7 @@ pub struct ServerConfig {
     pub experimental_redstone_torches: bool,
     pub experimental_neighbor_connections: bool,
     pub experimental_vine_support_loss: bool,
+    pub experimental_vine_ceiling_loss: bool,
     pub experimental_pane_slab_faces: bool,
     pub experimental_snowy_ground: bool,
     pub experimental_campfire_hay_signal: bool,
@@ -559,6 +560,9 @@ impl ServerConfig {
             experimental_soul_fire_ignition: core.world.experimental_soul_fire_ignition
                 && !core.world.persistent,
             experimental_dragon_egg_teleport: core.world.experimental_dragon_egg_teleport
+                && !core.world.persistent,
+            experimental_vine_ceiling_loss: core.world.experimental_vine_ceiling_loss
+                && core.world.experimental_neighbor_connections
                 && !core.world.persistent,
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces
                 && core.world.experimental_neighbor_connections

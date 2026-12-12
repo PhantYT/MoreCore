@@ -1521,6 +1521,23 @@ impl Region {
             let Some(before) = self.chunks.loaded_terrain_block(support) else {
                 continue;
             };
+            if ctx.config.experimental_vine_ceiling_loss
+                && original_len == 1
+                && let Some(y) = support.y.checked_sub(1).filter(|y| *y >= min_y)
+            {
+                let hanging = BlockPos::new(support.x, y, support.z);
+                if self.may_build_at(ctx, player, hanging)
+                    && let Some(vine) = self.chunks.loaded_terrain_block(hanging)
+                    && let Some(next) = block::dry_vine_after_ceiling_loss(vine, before, |side| {
+                        let backing = hanging.relative(side);
+                        (backing.chunk() == hanging.chunk())
+                            .then(|| self.chunks.loaded_terrain_block(backing))
+                            .flatten()
+                    })
+                {
+                    changes.push((hanging, next));
+                }
+            }
             // Pale moss updates only complete short strands of known cells.
             if let Some(y) = support.y.checked_add(1).filter(|y| *y <= max_y) {
                 let pos = BlockPos::new(support.x, y, support.z);

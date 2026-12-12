@@ -21,6 +21,7 @@ const binary = process.env.MC_PLAIN_CRAFTING_BINARY
 const testOutputThrow = process.env.MC_PLAIN_CRAFTING_OUTPUT_THROW === '1'
 const testWorkbenchMulti = process.env.MC_PLAIN_WORKBENCH_MULTI === '1'
 const testWorkbenchOutput = process.env.MC_PLAIN_WORKBENCH_OUTPUT_CURSOR === '1'
+const testWorkbenchTripwire = process.env.MC_PLAIN_WORKBENCH_TRIPWIRE === '1'
 const testWorkbenchIronBars = process.env.MC_PLAIN_WORKBENCH_IRON_BARS === '1'
 const testWorkbenchCompass = process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
 const testCauldronRefill = process.env.MC_PLAIN_SURVIVAL_CAULDRON_REFILL === '1'
@@ -47,7 +48,7 @@ const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnace = testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceOakPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
-const testWorkbench = testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
+const testWorkbench = testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
   testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
@@ -162,7 +163,7 @@ function enter (server, profile) {
     if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
   })
   bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
-  if (testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars) {
+  if (testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire) {
     state.dropItems = new Map()
     bot._client.on('entity_metadata', p => {
       const item = p.metadata?.find(entry => entry.key === (state.legacy ? 7 : 8))?.value
@@ -282,8 +283,8 @@ async function check (server, state, index, enabled, stems) {
 
   if (testWorkbench || testFurnace) {
     const stacked = testWorkbenchOutput || testWorkbenchGridStack || testWorkbenchShiftStack
-    const initial = (testFurnaceReuse || testFurnaceOutput || testFurnaceStack) ? 3 : testFurnace ? 2 : testWorkbenchIronBars ? 13 : testWorkbenchCompass ? 5 : testWorkbenchBucket ? 7 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
-    const input = testFurnace && enabled ? (testFurnaceCharcoalRecipe ? 'oak_log' : testFurnacePotato ? 'potato' : testFurnacePork ? 'porkchop' : 'beef') : (testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars) && enabled ? 'iron_ingot' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
+    const initial = (testFurnaceReuse || testFurnaceOutput || testFurnaceStack) ? 3 : testFurnace ? 2 : testWorkbenchTripwire ? 3 : testWorkbenchIronBars ? 13 : testWorkbenchCompass ? 5 : testWorkbenchBucket ? 7 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
+    const input = testFurnace && enabled ? (testFurnaceCharcoalRecipe ? 'oak_log' : testFurnacePotato ? 'potato' : testFurnacePork ? 'porkchop' : 'beef') : (testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire) && enabled ? 'iron_ingot' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
     // Other bots' fixtures can be visible at shared login spawn. Entering the
     // isolated plot starts our accounting; a respawn of the same ID is not a
     // duplicate item. Require each known ingredient's metadata AND real pickup.
@@ -313,7 +314,7 @@ async function check (server, state, index, enabled, stems) {
       })), [], 'unexpected ground item in isolated furnace plot')
       assert.deepEqual(new Set(observed.map(drop => drop.entityId)), furnaceFixtureIds)
     }
-    if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars) await receiveFurnaceMaterial(input, initial, 36)
+    if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire) await receiveFurnaceMaterial(input, initial, 36)
     else await receive(input, initial)
     const table = { x: Math.floor(x + 2), y: 3, z: 5 }
     const interact = () => state.bot._client.write('block_place', {
@@ -328,7 +329,7 @@ async function check (server, state, index, enabled, stems) {
       await teleport(server, state, [x + 2, 4, 5.5])
       assert.equal(since(first, 'open_window'), undefined, 'menu opt-in must default to off')
       assert.equal(itemName(state.slots[36]), `cobblestone:${initial}`)
-      if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars) assertFurnaceGround()
+      if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire) assertFurnaceGround()
       console.log(`PASS ${state.version}: no ${testFurnace ? 'furnace' : 'crafting-table'} screen without explicit opt-in.`)
       return
     }
@@ -992,6 +993,44 @@ async function check (server, state, index, enabled, stems) {
       assert.equal(itemName(state.slots[44]), 'cooked_beef:2')
       assertFurnaceGround()
       console.log(`PASS ${state.version}: native furnace properties, 200-tick cook, exact coal/beef spending, cancellation and safe close/Shift.`)
+      return
+    }
+
+    if (testWorkbenchTripwire) {
+      await receiveFurnaceMaterial('oak_log', 1, 37, true)
+      const personal = async (slot, options, changes, label) => {
+        const expected = { ...liveState(), ...changes }
+        for (const [key, value] of Object.entries(expected)) if (value === null) delete expected[key]
+        await perform(slot, options, true, expected, label)
+      }
+      await personal(37, {}, { 37: null, cursor: 'oak_log:1' }, 'lift a received log')
+      await personal(1, {}, { 0: 'oak_planks:4', 1: 'oak_log:1', cursor: null }, 'make ordinary plank preview')
+      await personal(0, { mode: 1 }, { 0: null, 1: null, 44: 'oak_planks:4' }, 'craft four trusted planks')
+      await receiveFurnaceMaterial('stick', 3, 37, true)
+      const stage = async (view, correct) => {
+        for (const [slot, cell] of [[37, correct ? 3 : 9], [38, 6], [45, correct ? 9 : 3]]) {
+          view = await action(view, slot, 0, 0)
+          view = await action(view, cell, 0, 1)
+          view = await action(view, cell, 0, 1)
+          view = await action(view, slot, 0, 0)
+        }
+        return view
+      }
+      let live = await stage(await open(), false)
+      assert.equal(itemName(live.items[0]), null, 'reversed vertical order must not preview')
+      live = await action(live, 0, 1, 0, false)
+      await close(live)
+      assert.deepEqual(liveState(), { 36: 'iron_ingot:3', 37: 'stick:3', 44: 'oak_planks:4' })
+      live = await stage(await open(), true)
+      assert.equal(itemName(live.items[0]), 'tripwire_hook:2', 'correct translated column must preview')
+      live = await action(live, 0, 1, 0)
+      assert.equal(itemName(live.items[0]), null)
+      assert.equal(itemName(live.items[44]), 'tripwire_hook:4')
+      live = await action(live, 0, 1, 0, false)
+      await close(live)
+      assert.deepEqual(liveState(), { 36: 'iron_ingot:1', 37: 'stick:1', 43: 'tripwire_hook:4', 44: 'oak_planks:2' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: true 3x3 tripwire hooks use crafted planks, exact ordered materials and two conserved output batches.`)
       return
     }
 

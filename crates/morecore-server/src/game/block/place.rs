@@ -965,6 +965,38 @@ pub(in crate::game) fn dry_vine_after_support_loss(
     )
 }
 
+/// Peel the up face after direct loss of its stone ceiling. Keep lateral
+/// faces only with known exact stone backing (no dangling daughter scan).
+pub(in crate::game) fn dry_vine_after_ceiling_loss(
+    vine: BlockState,
+    ceiling: BlockState,
+    mut backing: impl FnMut(Direction) -> Option<BlockState>,
+) -> Option<BlockState> {
+    if !vine.is_valid()
+        || vine.block().name != "vine"
+        || vine.get("up") != Some("true")
+        || !ceiling.is_valid()
+        || ceiling.block().name != "stone"
+    {
+        return None;
+    }
+    let mut has_side = false;
+    for side in [North, East, South, West] {
+        match vine.get(side.name()) {
+            Some("false") => {}
+            Some("true") if backing(side).is_some_and(|b| b.is_valid() && b.block().name == "stone") => {
+                has_side = true;
+            }
+            _ => return None,
+        }
+    }
+    if has_side {
+        vine.with("up", "false")
+    } else {
+        Some(BlockState::AIR)
+    }
+}
+
 /// A dry MultifaceBlock loses only the face toward the removed backing.
 pub(in crate::game) fn dry_multiface_after_support_loss(
     attachment: BlockState,
@@ -1594,6 +1626,23 @@ fn second_part(
 mod soil_tests {
     use super::*;
     use morecore_data::item_by_name;
+
+    #[test]
+    fn vine_ceiling_loss_preserves_only_proven_lateral_branches() {
+        let stone = BlockState::default_of("stone").unwrap();
+        let top = BlockState::parse("vine[east=false,north=false,south=false,up=true,west=false]").unwrap();
+        let lateral = top.with("east", "true").unwrap();
+        assert_eq!(
+            dry_vine_after_ceiling_loss(top, stone, |_| None),
+            Some(BlockState::AIR)
+        );
+        assert_eq!(
+            dry_vine_after_ceiling_loss(lateral, stone, |face| (face == East).then_some(stone)),
+            lateral.with("up", "false")
+        );
+        assert_eq!(dry_vine_after_ceiling_loss(lateral, stone, |_| None), None);
+        assert_eq!(dry_vine_after_ceiling_loss(top, BlockState::AIR, |_| None), None);
+    }
 
     #[test]
     fn bell_support_loss_uses_exact_slab_stair_and_chain_faces() {

@@ -14,6 +14,9 @@ const FURNACE_RING: u16 = CELLS ^ (1 << 4);
 const LADDER_H: u16 = CELLS ^ ((1 << 1) | (1 << 7));
 const BUCKET_UPPER: u16 = (1 << 0) | (1 << 2) | (1 << 4);
 const BUCKET_LOWER: u16 = BUCKET_UPPER << 3;
+const TRIPWIRE_COLUMN: u16 = (1 << 0) | (1 << 3) | (1 << 6);
+const TRIPWIRE_MIDDLE: u16 = TRIPWIRE_COLUMN << 1;
+const TRIPWIRE_RIGHT: u16 = TRIPWIRE_COLUMN << 2;
 const IRON_BARS_UPPER: u16 = (1 << 6) - 1;
 const IRON_BARS_LOWER: u16 = IRON_BARS_UPPER << 3;
 const COMPASS_CROSS: u16 = (1 << 1) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 7);
@@ -119,6 +122,15 @@ impl Workbench {
                     && materials[4] == Some(Redstone) =>
             {
                 ("compass", 1)
+            }
+            TRIPWIRE_COLUMN | TRIPWIRE_MIDDLE | TRIPWIRE_RIGHT
+                if {
+                    let top = mask.trailing_zeros() as usize;
+                    [materials[top], materials[top + 3], materials[top + 6]]
+                        == [Some(Iron), Some(Stick), Some(Plank)]
+                } =>
+            {
+                ("tripwire_hook", 2)
             }
             CELLS if materials == PISTON.map(Some) => ("piston", 1),
             _ => return None,
@@ -404,6 +416,48 @@ mod tests {
         assert_eq!(bench.backpack[28], Some(item("redstone", 1)));
         assert_eq!(bench.backpack[35], Some(item("compass", 1)));
         assert!(bench.craft_plan(true).is_none());
+    }
+
+    #[test]
+    fn tripwire_hooks_require_iron_stick_plank_in_order_in_any_column() {
+        for column in 0..3 {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("iron_ingot", 3));
+            backpack[28] = Some(item("stick", 3));
+            backpack[29] = Some(item("oak_planks", 4));
+            for correct in [false, true] {
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                for (i, row) in (if correct { [0, 1, 2] } else { [2, 1, 0] })
+                    .into_iter()
+                    .enumerate()
+                {
+                    let source = 37 + i as i16;
+                    let grid = 1 + column + 3 * row;
+                    assert!(bench.pickup(source, 0));
+                    assert!(bench.pickup(grid, 1));
+                    assert!(bench.pickup(grid, 1));
+                    assert!(bench.pickup(source, 0));
+                }
+                if correct {
+                    assert_eq!(bench.contents().0[0], Some(item("tripwire_hook", 2)));
+                    let plan = bench.craft_plan(false).unwrap();
+                    assert_eq!(
+                        plan.backpack[27..30],
+                        [
+                            Some(item("iron_ingot", 1)),
+                            Some(item("stick", 1)),
+                            Some(item("oak_planks", 2)),
+                        ]
+                    );
+                    assert_eq!(plan.backpack[35], Some(item("tripwire_hook", 4)));
+                    bench.adopt(plan);
+                } else {
+                    assert_eq!(bench.backpack, backpack);
+                }
+                assert_eq!(bench.contents().0[0], None);
+                assert!(bench.craft_plan(false).is_none());
+            }
+        }
     }
 
     #[test]

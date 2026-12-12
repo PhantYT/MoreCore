@@ -39,6 +39,7 @@ const campfireWetFixture = process.env.MC_PLAIN_WET_CAMPFIRE_PLACEMENT === '1'
 const campfireFlowing = process.env.MC_PLAIN_CAMPFIRE_FLOWING === '1'
 const ironDoorPowerFixture = process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
 const vineSupportFixture = process.env.MC_PLAIN_VINE_SUPPORT_LOSS === '1'
+const vineCeilingFixture = process.env.MC_PLAIN_VINE_CEILING_LOSS === '1'
 const magmaBubbleFixture = process.env.MC_PLAIN_MAGMA_BUBBLE === '1'
 const soulBubbleFixture = process.env.MC_PLAIN_SOUL_BUBBLE === '1' || magmaBubbleFixture
 const bubbleSupport = magmaBubbleFixture ? 'magma_block' : 'soul_sand'
@@ -104,7 +105,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (dragonEggFixture && experimental ? 'experimental-dragon-egg-teleport = true\n' : '') +
@@ -114,8 +115,9 @@ async function launch (label, experimental) {
       (redstoneOreStepFixture && experimental ? 'experimental-redstone-ore-step = true\n' : '') +
       (soulBubbleFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${soulBubbleFlowing ? 3 : 0}]"\n` : '') +
       (soulBubbleFixture && experimental ? `experimental-single-${magmaBubbleFixture ? 'magma' : 'soul'}-bubble = true\n` : '') +
-      (vineSupportFixture ? 'experimental-neighbor-connections = true\n' : '') +
+      (vineSupportFixture || vineCeilingFixture ? 'experimental-neighbor-connections = true\n' : '') +
       (vineSupportFixture && experimental ? 'experimental-vine-support-loss = true\n' : '') +
+      (vineCeilingFixture && experimental ? 'experimental-vine-ceiling-loss = true\n' : '') +
       (ironDoorPowerFixture && experimental ? 'experimental-direct-iron-doors = true\n' : '') +
       (campfireWetFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${campfireFlowing ? 3 : 0}]"\n` : '') +
       (campfireWetFixture && experimental ? 'experimental-wet-campfire-placement = true\n' : '') +
@@ -579,6 +581,51 @@ async function check (server, actor, viewer, enabled) {
         'disabled or flowing source entered the single-cell bubble path')
     }
     console.log(`PASS ${actor.version}: ${enabled && !soulBubbleFlowing ? `known one-cell ${bubbleDirection} bubble after delay; direct support loss restores source` : 'bubble guard leaves water unchanged'}.`)
+    return
+  }
+  if (vineCeilingFixture) {
+    const hanging = at(0, 2)
+    const mixed = at(0, -2)
+    const hangingCeiling = hanging.offset(0, 1, 0)
+    const mixedCeiling = mixed.offset(0, 1, 0)
+    const temporaryFloor = hanging.offset(-1, 0, 0)
+    const lateral = mixed.offset(-1, 0, 0)
+    const placeCeiling = async pos => {
+      actor.bot.chat(`/setblock ${pos.x} ${pos.y} ${pos.z} stone`)
+      await wait(() => have(pos, 'stone'), 'stone ceiling did not appear')
+    }
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const mine = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'fixture stone ceiling did not break')
+    }
+    const attach = (support, face, cursor) => {
+      const item = new Item(actor.bot.registry.itemsByName.vine.id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 38, item: Item.toNotch(item) })
+      select(2)
+      use(support, face, cursor)
+    }
+    await placeCeiling(hangingCeiling)
+    await placeCeiling(mixedCeiling)
+    await place('stone', 0, lateral)
+    attach(hangingCeiling, 0, [0.5, 0, 0.5])
+    await wait(() => have(hanging, 'vine') && prop(hanging, 'up', true), 'up-only vine was not established')
+    attach(lateral, 5, [1, 0.5, 0.5])
+    attach(mixedCeiling, 0, [0.5, 0, 0.5])
+    await wait(() => have(mixed, 'vine') && prop(mixed, 'up', true) && prop(mixed, 'west', true),
+      'two-face vine fixture did not establish')
+    await place('stone', 1, temporaryFloor)
+    await mine(temporaryFloor)
+    await sendFence()
+    assert.ok(prop(hanging, 'up', true), 'an unrelated side cleared the top face')
+    await mine(hangingCeiling)
+    await wait(() => have(hanging, enabled ? 'air' : 'vine'), 'sole ceiling face did not detach')
+    assert.ok(prop(mixed, 'up', true) && prop(mixed, 'west', true), 'unrelated two-face vine changed')
+    await mine(mixedCeiling)
+    await wait(() => have(mixed, 'vine') && prop(mixed, 'up', !enabled) && prop(mixed, 'west', true),
+      'ceiling loss incorrectly changed the stone-backed side face')
+    console.log(`PASS ${actor.version}: ${enabled ? 'sole ceiling vine detaches, known side face survives loss of ceiling' : 'vine ceiling updates remain disabled'}.`)
     return
   }
   if (vineSupportFixture) {

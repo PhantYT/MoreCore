@@ -1226,6 +1226,64 @@ mod tests {
         }
     }
 
+    // This builds a fresh, unlit Chunk solely to exercise the ordinary terrain, biome and
+    // heightmap representations. The raw quart palette is distinct from the zoomed block labels.
+    fn stage_mixed_dry_fixture_chunk(
+        signals: &LegacyNetherSurfaceSignals,
+        pos: morecore_types::ChunkPos,
+        base: &[morecore_data::BlockState],
+        resolved: &[Option<NetherDrySurfaceBiome>],
+        quart_biomes: &[NetherDrySurfaceBiome; 512],
+    ) -> Option<crate::Chunk> {
+        use morecore_data::{BlockState, biome_by_name};
+
+        if base.len() != 32768 || resolved.len() != base.len() {
+            return None;
+        }
+        let x0 = pos.x.checked_mul(16)?;
+        let z0 = pos.z.checked_mul(16)?;
+        x0.checked_add(15)?;
+        z0.checked_add(15)?;
+        let (wastes, crimson, warped) = (
+            biome_by_name("minecraft:nether_wastes")?,
+            biome_by_name("minecraft:crimson_forest")?,
+            biome_by_name("minecraft:warped_forest")?,
+        );
+        let palette_ids = quart_biomes.map(|b| match b {
+            NetherDrySurfaceBiome::Wastes => wastes,
+            NetherDrySurfaceBiome::Forest(NetherForestSurface::Crimson) => crimson,
+            NetherDrySurfaceBiome::Forest(NetherForestSurface::Warped) => warped,
+        });
+        let mut staged = Vec::with_capacity(256);
+        for z in 0..16 {
+            for x in 0..16 {
+                let read = |y: usize| y * 256 + z * 16 + x;
+                let input = std::array::from_fn(|y| base[read(y)]);
+                let labels = std::array::from_fn(|y| resolved[read(y)]);
+                staged.push(signals.classify_dry_column(x0 + x as i32, z0 + z as i32, &input, &labels)?);
+            }
+        }
+        let mut chunk =
+            crate::Chunk::new_in_dimension(pos, 0, 128, wastes, morecore_types::Dimension::Nether);
+        for (i, states) in staged.into_iter().enumerate() {
+            for (y, b) in states.into_iter().enumerate() {
+                if b != BlockState::AIR {
+                    chunk.set_block_deferred_light((i & 15) as i32, y as i32, (i >> 4) as i32, b)?;
+                }
+            }
+        }
+        for (i, id) in palette_ids.into_iter().enumerate() {
+            chunk.set_biome(
+                ((i & 3) * 4) as i32,
+                ((i >> 4) * 4) as i32,
+                (((i >> 2) & 3) * 4) as i32,
+                id,
+            );
+        }
+        chunk.compact();
+        Some(chunk)
+    }
+
     // Independent fixture-side Java BiomeManager mapping; not a live biome source.
     fn mixed_dry_biome(zoom_seed: i64, pos: [i32; 3]) -> usize {
         let shifted = pos.map(|v| v - 2);
@@ -1337,6 +1395,126 @@ mod tests {
             );
         }
         assert_eq!(measured, 32_000);
+    }
+
+    #[test]
+    fn java_mixed_dry_nether_chunks_match_materials_palette_and_incremental_heightmaps() {
+        use crate::HeightmapKind;
+        use morecore_data::{BlockState, biome_by_name};
+        use morecore_types::ChunkPos;
+
+        let biome_kind = [
+            NetherDrySurfaceBiome::Wastes,
+            NetherDrySurfaceBiome::Forest(NetherForestSurface::Crimson),
+            NetherDrySurfaceBiome::Forest(NetherForestSurface::Warped),
+        ];
+        let biome_id = [
+            "minecraft:nether_wastes",
+            "minecraft:crimson_forest",
+            "minecraft:warped_forest",
+        ]
+        .map(|name| biome_by_name(name).unwrap());
+        let states = [
+            BlockState::AIR,
+            BlockState::default_of("netherrack").unwrap(),
+            BlockState::default_of("soul_sand").unwrap(),
+            BlockState::default_of("gravel").unwrap(),
+            BlockState::parse("lava[level=0]").unwrap(),
+            BlockState::default_of("crimson_nylium").unwrap(),
+            BlockState::default_of("warped_nylium").unwrap(),
+            BlockState::default_of("nether_wart_block").unwrap(),
+            BlockState::default_of("warped_wart_block").unwrap(),
+        ];
+        let kinds = [
+            HeightmapKind::WorldSurface,
+            HeightmapKind::OceanFloor,
+            HeightmapKind::MotionBlocking,
+        ];
+        let vectors = include_str!("../../../tools/datagen/worldgen-nether-mixed-dry-chunk-1.21.11.txt");
+        let extend = |hash: u64, index| (hash ^ index as u64).wrapping_mul(0x0000_0100_0000_01b3);
+        assert_eq!(vectors.lines().count(), 5);
+        for line in vectors.lines() {
+            let f: Vec<_> = line.split_whitespace().collect();
+            assert_eq!(f.len(), 15);
+            let seed = f[0].parse().unwrap();
+            let signals = LegacyNetherSurfaceSignals::from_seed(seed).unwrap();
+            let pos = ChunkPos::new(f[1].parse().unwrap(), f[2].parse().unwrap());
+            let bits = |word| u64::from_str_radix(word, 16).unwrap();
+            let zoom = match seed {
+                0 => 0x7a0b_81a1_f570_55af,
+                -1 => 0x5dce_6156_44ae_a312,
+                _ => panic!("missing independently verified zoom seed"),
+            };
+            let (mut h_blocks, mut h_heights, mut h_quarts) = (
+                0xcbf2_9ce4_8422_2325,
+                0xcbf2_9ce4_8422_2325,
+                0xcbf2_9ce4_8422_2325,
+            );
+            let raw = std::array::from_fn(|i| {
+                let (qx, qy, qz) = (
+                    pos.x * 4 + (i & 3) as i32,
+                    (i >> 4) as i32,
+                    pos.z * 4 + ((i >> 2) & 3) as i32,
+                );
+                biome_kind[(qx + qz + i32::from(qy >= 5)).rem_euclid(3) as usize]
+            });
+            let mut base = vec![BlockState::AIR; 32768];
+            let mut resolved = vec![None; 32768];
+            let mut rejected = None;
+            for z in 0..16 {
+                for x in 0..16 {
+                    let top = 28 + x % 7;
+                    let biome = |y: usize| {
+                        biome_kind
+                            [mixed_dry_biome(zoom, [pos.x * 16 + x as i32, y as i32, pos.z * 16 + z as i32])]
+                    };
+                    let cells = (12..=18).chain(24..=top);
+                    let accepted =
+                        (12..=18).all(|y| biome(y) == biome(12)) && (24..=top).all(|y| biome(y) == biome(24));
+                    if accepted {
+                        for y in cells {
+                            let at = y * 256 + z * 16 + x;
+                            base[at] = states[1];
+                            resolved[at] = Some(biome(y));
+                        }
+                    } else {
+                        rejected = Some(12 * 256 + z * 16 + x);
+                    }
+                }
+            }
+            let chunk = stage_mixed_dry_fixture_chunk(&signals, pos, &base, &resolved, &raw).unwrap();
+            let mut quantities = [0; 9];
+            for z in 0..16 {
+                for x in 0..16 {
+                    for y in 0..128 {
+                        let found = states.iter().position(|&b| b == chunk.block(x, y, z)).unwrap();
+                        h_blocks = extend(h_blocks, found);
+                        quantities[found] += 1;
+                    }
+                    for kind in kinds {
+                        h_heights = extend(h_heights, chunk.height_at(kind, x, z) as usize);
+                    }
+                }
+            }
+            for i in 0..512 {
+                let id = chunk.biome((i & 3) * 4, (i >> 4) * 4, ((i >> 2) & 3) * 4);
+                h_quarts = extend(h_quarts, biome_id.iter().position(|&b| b == id).unwrap());
+            }
+            assert_eq!(
+                [h_blocks, h_heights, h_quarts],
+                [bits(f[3]), bits(f[4]), bits(f[5])],
+                "{line}"
+            );
+            assert_eq!(
+                quantities.as_slice(),
+                f[6..].iter().map(|n| n.parse().unwrap()).collect::<Vec<usize>>()
+            );
+            // A deliberately omitted all-air column is valid, but an unsupported solid in it
+            // cannot be converted to air and must reject the entire in-memory snapshot.
+            base[rejected.unwrap()] = states[1];
+            assert!(stage_mixed_dry_fixture_chunk(&signals, pos, &base, &resolved, &raw).is_none());
+            assert!(stage_mixed_dry_fixture_chunk(&signals, pos, &base[..32767], &resolved, &raw).is_none());
+        }
     }
 
     #[test]
