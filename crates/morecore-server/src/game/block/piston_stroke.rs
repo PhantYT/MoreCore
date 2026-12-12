@@ -62,7 +62,12 @@ impl Pair {
                 continue;
             }
             match read(self.base.relative(side)).filter(|state| state.is_valid()) {
-                Some(state) if state.block().name == "redstone_block" => return Some(true),
+                Some(state)
+                    if state.block().name == "redstone_block"
+                        || (state.block().name == "lever" && state.get("powered") == Some("true")) =>
+                {
+                    return Some(true);
+                }
                 Some(_) => (),
                 None => known = false,
             }
@@ -396,6 +401,38 @@ mod tests {
         drop(region.take(p).unwrap());
         assert!(budget.acquire().is_some());
         assert!(region.is_empty());
+    }
+
+    #[test]
+    fn powered_lever_is_an_exact_direct_source_but_not_from_the_front() {
+        let p = BlockPos::new(8, 4, 8);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let pair = Pair::new(p, parse("piston[facing=east,extended=false]"), -64, 319, false).unwrap();
+        for face in ["floor", "wall", "ceiling"] {
+            for active in [false, true] {
+                let lever = parse(&format!("lever[face={face},facing=north,powered={active}]"));
+                for side in Direction::ALL {
+                    assert_eq!(
+                        pair.power(|at| Some(if at == p.relative(side) {
+                            lever
+                        } else {
+                            BlockState::AIR
+                        })),
+                        Some(active && side != Direction::East)
+                    );
+                }
+            }
+        }
+        let source = p.relative(Direction::Up);
+        let unpowered = parse("lever[powered=false]");
+        assert_eq!(pair.power(|at| (at == source).then_some(unpowered)), None);
+        let power = unpowered.with("powered", "true").unwrap();
+        assert_eq!(pair.power(|at| (at == source).then_some(power)), Some(true));
+        let button = parse("stone_button[powered=true]");
+        assert_eq!(
+            pair.power(|at| Some(if at == source { button } else { BlockState::AIR })),
+            Some(false)
+        );
     }
 
     #[test]

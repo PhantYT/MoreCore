@@ -88,7 +88,8 @@ const redstoneOreTouchFixture = process.env.MC_PLAIN_REDSTONE_ORE_TOUCH === '1'
 const redstoneOreStepFixture = process.env.MC_PLAIN_REDSTONE_ORE_STEP === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const verticalPistonFixture = process.env.MC_PLAIN_VERTICAL_EMPTY_PISTON === '1'
-const emptyPistonFixture = verticalPistonFixture || process.env.MC_PLAIN_EMPTY_PISTON === '1'
+const pistonLeverFixture = process.env.MC_PLAIN_PISTON_SIDE_LEVER === '1'
+const emptyPistonFixture = verticalPistonFixture || pistonLeverFixture || process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const wetIronTrapdoorFixture = process.env.MC_PLAIN_WET_IRON_TRAPDOOR_POWER === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
 const copperTrapdoorFixture = process.env.MC_PLAIN_COPPER_TRAPDOOR_POWER === '1'
@@ -2928,6 +2929,28 @@ async function check (server, actor, viewer, enabled) {
     const extended = () => have(piston, 'piston') && prop(piston, 'extended', true) &&
       have(head, 'piston_head') && prop(head, 'facing', 'north') && prop(head, 'type', 'normal')
     const resting = () => have(piston, 'piston') && prop(piston, 'extended', false)
+    const trySideLever = async () => {
+      await place('lever', 1, side)
+      assert.ok(prop(side, 'face', 'floor') && prop(side, 'powered', false) && resting() && have(head, 'air'),
+        'side lever must start off beside a real resting piston')
+      const toggle = () => { select(4); use(side, 1, [0.5, 1, 0.5]) }
+      toggle()
+      await wait(() => prop(side, 'powered', true), 'actual attached lever did not switch on')
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: actual adjacent floor lever powered, front unobstructed before click.`)
+      await wait(() => enabled ? extended() : resting() && have(head, 'air'),
+        'adjacent side lever did not power the protected empty stroke')
+      toggle()
+      await wait(() => prop(side, 'powered', false) && resting() && have(head, 'air'),
+        'releasing the side lever did not retract the exact piston head')
+      if (enabled) {
+        toggle()
+        await wait(() => prop(side, 'powered', true) && extended(), 'second lever stroke failed')
+        await clear(side)
+        await wait(() => resting() && have(head, 'air'), 'breaking powered lever left stale piston head')
+      }
+      console.log(`PASS ${actor.version}: direct side lever routes to piston only with stroke opt-in (${enabled}).`)
+    }
     const ground = actor.legacy ? { onGround: true } :
       { flags: { onGround: true, hasHorizontalCollision: false } }
     actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
@@ -2953,6 +2976,10 @@ async function check (server, actor, viewer, enabled) {
     if (!enabled) {
       await sendFence(viewer)
       assert.ok(resting() && have(head, 'air'), 'default off piston extended')
+      if (pistonLeverFixture) {
+        await clear(side)
+        await trySideLever()
+      }
       console.log(`PASS ${actor.version}: empty stroke remains disabled.`)
       return
     }
@@ -2963,6 +2990,7 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(extended(), 'ordinary edits split an active base/head pair')
     await clear(side)
     await wait(() => resting() && have(head, 'air'), 'piston did not retract the exact head on source loss')
+    if (pistonLeverFixture) await trySideLever()
     console.log(`PASS ${actor.version}: empty piston stroke extends and retracts as a protected pair; blocked front unchanged.`)
     return
   }

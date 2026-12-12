@@ -7617,7 +7617,7 @@ impl Region {
             || !target_view.contains(&target.chunk())
             || !target.viewers.contains(&id)
             || !cooldown_ready(target.last_melee_hurt, ctx.tick)
-            || target.inventory.off_hand().is_some()
+            || !target.inventory.melee_target_offhand_is_passive()
         {
             return;
         }

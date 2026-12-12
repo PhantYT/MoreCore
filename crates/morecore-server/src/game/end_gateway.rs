@@ -48,8 +48,10 @@ pub(super) fn exact_landing(
     {
         return None;
     }
+    // A gateway is non-solid in either body cell. The normal arrival guard
+    // uses contact() so a reciprocal link still needs exit and cooldown.
     let clear = |s: BlockState| s.is_air() || s.block().name == "end_gateway";
-    if !clear(block(target)?) || !block(BlockPos::new(target.x, target.y + 1, target.z))?.is_air() {
+    if !clear(block(target)?) || !clear(block(BlockPos::new(target.x, target.y + 1, target.z))?) {
         return None;
     }
     let floor = block(BlockPos::new(target.x, target.y - 1, target.z))?;
@@ -145,6 +147,37 @@ mod tests {
             })
             .is_some()
         );
+    }
+
+    #[test]
+    fn exact_gateway_arrival_can_touch_a_non_solid_gateway_at_head_height() {
+        let source = BlockPos::new(0, 64, 0);
+        let target = BlockPos::new(-16, 79, 0);
+        let head = BlockPos::new(-16, 80, 0);
+        let floor = BlockPos::new(-16, 78, 0);
+        let cells = |p| {
+            if p == target {
+                Some(BlockState::AIR)
+            } else if p == head {
+                Some(state("end_gateway"))
+            } else if p == floor {
+                Some(state("end_stone"))
+            } else {
+                None
+            }
+        };
+        let landing = exact_landing(source, target, cells).unwrap();
+        assert_eq!(landing, [-15.5, 79.0, 0.5]);
+        assert_eq!(contact(landing, false, cells), Some(head));
+        let mut passage = Passage::start(10);
+        assert!(!passage.allows(contact(landing, false, cells).is_some(), 50));
+        assert!(passage.allows(false, 51));
+        assert!(passage.allows(contact(landing, false, cells).is_some(), 52));
+
+        let obstructed = |p| if p == head { Some(state("stone")) } else { cells(p) };
+        let unread = |p| if p == head { None } else { cells(p) };
+        assert_eq!(exact_landing(source, target, obstructed), None);
+        assert_eq!(exact_landing(source, target, unread), None);
     }
 
     #[test]

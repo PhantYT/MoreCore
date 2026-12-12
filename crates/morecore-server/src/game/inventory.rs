@@ -439,6 +439,14 @@ impl Inventory {
         })
     }
 
+    /// The bounded hit model accepts an empty hand or an attested ordinary
+    /// stack, not possible shields, revival items or opaque equipment.
+    pub(super) fn melee_target_offhand_is_passive(&self) -> bool {
+        self.off_hand().is_none_or(|stack| {
+            self.plain & (1 << OFFHAND) != 0 && Self::window_stack_limit(stack).is_some_and(|max| max > 1)
+        })
+    }
+
     /// The entire armor loadout must be attested, including any occupied slot.
     /// Empty slots are valid; the array is ordered from head to feet.
     pub(super) fn combat_armor(&self) -> Option<[Option<ItemStack>; 4]> {
@@ -1748,6 +1756,21 @@ mod tests {
         let diamond = morecore_data::item_by_name("diamond_helmet").unwrap();
         assert!(inventory.issue_combat_gear(diamond));
         assert!(inventory.has_known_unprotected_air_supply());
+    }
+
+    #[test]
+    fn melee_target_offhand_accepts_only_empty_or_backed_stackable_items() {
+        let mut inventory = Inventory::default();
+        assert!(inventory.melee_target_offhand_is_passive());
+        let ordinary = named("stone", 2);
+        inventory.set(OFFHAND, Some(ordinary));
+        assert!(!inventory.melee_target_offhand_is_passive());
+        inventory.set_plain(OFFHAND, ordinary);
+        assert!(inventory.melee_target_offhand_is_passive());
+        for item in ["shield", "totem_of_undying"] {
+            inventory.set_plain(OFFHAND, named(item, 1));
+            assert!(!inventory.melee_target_offhand_is_passive());
+        }
     }
 
     #[test]

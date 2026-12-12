@@ -19,6 +19,7 @@ const binary = process.env.MC_PLAIN_MELEE_BINARY
   ? resolve(process.env.MC_PLAIN_MELEE_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const testReceivedCost = process.env.MC_PLAIN_MELEE_RECEIVED_EXHAUSTION === '1'
+const testPassiveOffhand = process.env.MC_PLAIN_MELEE_PASSIVE_OFFHAND === '1'
 const testHitCost = process.env.MC_PLAIN_MELEE_EXHAUSTION === '1'
 const servers = []
 const clients = new Set()
@@ -215,6 +216,38 @@ async function check (server, attacker, target, enabled) {
     await sendFence()
     assert.deepEqual(baseline(), before.map(n => n + 1), 'legal attack expected exactly one damage and animation')
     assert.deepEqual(target.health.at(-1), [hp, 20, sat], 'victim HP and saturation must publish together as one update')
+  }
+  if (testPassiveOffhand) {
+    const stone = target.bot.registry.itemsByName.stone.id
+    target.bot.chat('/give ' + target.name + ' minecraft:stone 2')
+    await wait(() => target.bot.inventory.slots[36]?.type === stone &&
+      target.bot.inventory.slots[36].count === 2, 'server did not give the plain control stack')
+    target.bot._client.write('block_dig', {
+      status: 6, location: { x: 0, y: 0, z: 0 }, face: 0, sequence: 1
+    })
+    await wait(() => target.bot.inventory.slots[45]?.type === stone &&
+      target.bot.inventory.slots[45].count === 2, 'plain victim stack did not move to offhand')
+    await hit(19, true)
+    assert.equal(target.bot.inventory.slots[45]?.type, stone)
+    assert.equal(target.bot.inventory.slots[45].count, 2, 'accepted hit changed the ordinary offhand stack')
+
+    target.bot.chat('/gamemode creative')
+    await wait(() => target.bot.game.gameMode === 'creative', 'target did not enter Creative for opaque setup')
+    const Item = prismarineItem(target.bot.registry)
+    const shield = target.bot.registry.itemsByName.shield.id
+    await target.bot.creative.setInventorySlot(36, new Item(shield, 1))
+    target.bot._client.write('block_dig', {
+      status: 6, location: { x: 0, y: 0, z: 0 }, face: 0, sequence: 2
+    })
+    await wait(() => target.bot.inventory.slots[45]?.type === shield, 'target shield did not appear')
+    target.bot.chat('/gamemode survival')
+    await wait(() => target.bot.game.gameMode === 'survival', 'target did not return to Survival')
+    await sendFence(target)
+    await sleep(550)
+    await deny('unsupported shield in the victim offhand must still be refused')
+    assert.equal(target.bot.inventory.slots[45]?.type, shield)
+    console.log(`PASS ${attacker.version}: normal backed offhand stack is untouched by one hit; unsupported shield remains refused.`)
+    return
   }
   await hit(19, true)
   if (testHitCost) assert.ok(equal(attacker.health.at(-1), [20, 20, 5]), 'same-tick duplicate charged exhaustion')
