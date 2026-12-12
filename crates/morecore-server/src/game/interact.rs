@@ -1761,12 +1761,51 @@ impl Region {
         }
     }
 
+    fn refresh_direct_note_power(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
+        const MAX_NOTE_POWER_EDITS: usize = 64;
+        if changed.len() > MAX_NOTE_POWER_EDITS {
+            return;
+        }
+        let mut candidates = Vec::with_capacity(changed.len() * 7);
+        for &(pos, _) in changed {
+            candidates.push(pos);
+            candidates.extend(Direction::ALL.map(|side| pos.relative(side)));
+        }
+        candidates.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
+        candidates.dedup();
+        for pos in candidates {
+            let read = |at: BlockPos| {
+                if !(ctx.world.min_y()..=ctx.world.max_y()).contains(&at.y) {
+                    return Some(BlockState::AIR);
+                }
+                self.may_use(at.chunk())
+                    .then(|| self.chunks.loaded_terrain_block(at))
+                    .flatten()
+            };
+            let Some(state) = read(pos).filter(|s| s.is_valid() && s.block().name == "note_block") else {
+                continue;
+            };
+            let neighbors = Direction::ALL.map(|side| read(pos.relative(side)));
+            let Some((replacement, rising)) = block::toggle_use::direct_note_power(state, neighbors) else {
+                continue;
+            };
+            if self.change_blocks_raw(ctx, &[(pos, replacement)], None) && rising {
+                if let Some((pitch, sound)) = block::toggle_use::plain_note_playback(replacement) {
+                    self.play_plain_note(ctx, pos, pitch, sound);
+                }
+            }
+        }
+    }
+
     fn notify_block_changes(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
         if ctx.config.experimental_stem_fruit {
             self.repair_attached_stems(ctx, changes);
         }
         if ctx.config.experimental_block_use {
             self.refresh_plain_note_bases(ctx, changes);
+            if ctx.config.experimental_direct_redstone {
+                self.refresh_direct_note_power(ctx, changes);
+            }
         }
         if ctx.config.gravity_integration && !ctx.config.persistent_world && !ctx.config.pregen_only {
             self.notify_gravity_changes(ctx, changes);
@@ -3251,22 +3290,27 @@ impl Region {
     }
 
     fn try_tune_plain_note(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) -> bool {
-        use morecore_protocol::packets::play::{CommandSound, SoundCategory};
         let Some(below) = self.chunks.loaded_terrain_block(pos.relative(Direction::Down)) else {
             return false;
         };
         let Some((tuned, pitch, sound)) = block::toggle_use::tune_plain_note(state, below) else {
             return false;
         };
-        let clear = self
-            .chunks
-            .loaded_terrain_block(pos.relative(Direction::Up))
-            .is_some_and(|s| s.is_valid() && s.is_air());
         if !self.change_blocks(ctx, &[(pos, tuned)], None) {
             return false;
         }
-        if !clear {
-            return true;
+        self.play_plain_note(ctx, pos, pitch, sound);
+        true
+    }
+
+    fn play_plain_note(&mut self, ctx: &Shared<'_>, pos: BlockPos, pitch: f32, sound: &str) {
+        use morecore_protocol::packets::play::{CommandSound, SoundCategory};
+        if !self
+            .chunks
+            .loaded_terrain_block(pos.relative(Direction::Up))
+            .is_some_and(|s| s.is_valid() && s.is_air())
+        {
+            return;
         }
         let name = morecore_types::Identifier::parse(sound).expect("static sound identifier");
         let center = [pos.x, pos.y, pos.z].map(|coordinate| f64::from(coordinate) + 0.5);
@@ -3298,7 +3342,6 @@ impl Region {
                 }
             }
         }
-        true
     }
 
     fn try_use_plain_candle(

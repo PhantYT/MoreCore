@@ -1395,7 +1395,9 @@ impl Region {
                 match action {
                     PlayerCommandAction::StartSneaking => p.sneaking = true,
                     PlayerCommandAction::StopSneaking => p.sneaking = false,
-                    PlayerCommandAction::StartSprinting => p.sprinting = true,
+                    PlayerCommandAction::StartSprinting => {
+                        p.sprinting = !ctx.config.experimental_vitals || p.sprint_permitted();
+                    }
                     PlayerCommandAction::StopSprinting => p.sprinting = false,
                     _ => {}
                 }

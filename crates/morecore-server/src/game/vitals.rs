@@ -115,6 +115,11 @@ impl Vitals {
         self.wire.health > 0.0
     }
 
+    /// High-effort manoeuvres require strictly more than six food points.
+    pub(super) fn has_food_to_sprint(&self) -> bool {
+        self.is_alive() && self.wire.food > 6
+    }
+
     pub fn can_eat(&self) -> bool {
         self.is_alive() && self.wire.food < MAX_FOOD
     }
@@ -667,6 +672,16 @@ mod tests {
         assert_eq!(vitals.snapshot().health, 20.0);
         assert!(!vitals.exhaust(40.0));
         assert_eq!(vitals.exhaustion, 0.0);
+    }
+
+    #[test]
+    fn sprint_food_threshold_is_strict_and_dead_vitals_cannot_sprint() {
+        for food in 0..=20 {
+            let mut vitals = Vitals::from_saved(20.0, food, 0.0, 0.0).unwrap();
+            assert_eq!(vitals.has_food_to_sprint(), food > 6);
+            assert_eq!(vitals.hurt_lethal(20.0), VitalDamage::Died);
+            assert!(!vitals.has_food_to_sprint());
+        }
     }
 
     #[test]

@@ -5888,6 +5888,7 @@ pub(super) fn run_measured(
 }
 
 fn set_game_mode(g: &mut Game, t: PlayerId, mode: GameMode) {
+    let experimental_vitals = g.config.experimental_vitals;
     let p = g.player_mut(t);
     if p.game_mode == mode {
         return;
@@ -5897,6 +5898,9 @@ fn set_game_mode(g: &mut Game, t: PlayerId, mode: GameMode) {
     p.cancel_eating();
     p.regen.reset();
     p.game_mode = mode;
+    if experimental_vitals {
+        p.clear_exhausted_sprint();
+    }
     p.conn.send(&GameEvent {
         event: game_event::CHANGE_GAME_MODE,
         value: f32::from(mode.id()),

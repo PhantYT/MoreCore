@@ -1,14 +1,17 @@
 // Verify the running server's opt-in persistence, using only private loopback fixtures.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import mineflayer from 'mineflayer'
 import prismarineItem from 'prismarine-item'
+import nbt from 'prismarine-nbt'
 import { Vec3 } from 'vec3'
 import { openClient, versions } from './local-client.mjs'
 
@@ -352,6 +355,49 @@ async function emptyRegionStorage () {
   console.log('PASS empty region: reads leave its zero-byte file unchanged; real edit creates one record all three clients can reopen.')
 }
 
+async function importPlaceholderStorage () {
+  const cwd = await setup('import-placeholder-source', true)
+  let server = await start(cwd)
+  const point = new Vec3(1, 16, 1)
+  const author = await joinPlayer(server, '1.21.11', 'ImportWriter')
+  server.proc.stdin.write('setblock 1 16 1 glass\n')
+  await until(() => author.blockAt(point)?.name === 'glass', 'Import seed edit missing', () => author.storageError)
+  await stop(server)
+
+  // Build a synthetic unmanaged source from actual flat terrain and vanilla-shaped
+  // level metadata. This does not start or impersonate an official Java server.
+  const source = join(cwd, worldDir)
+  const levelPath = join(source, 'level.dat')
+  const vanilla = nbt.parseUncompressed(gunzipSync(await readFile(levelPath)))
+  delete vanilla.value.Data.value.MoreCoreManaged
+  const level = gzipSync(nbt.writeUncompressed(vanilla))
+  await writeFile(levelPath, level)
+  const realRegion = join(source, 'region', 'r.0.0.mca')
+  const record = await readFile(realRegion)
+  const emptyRegion = join(source, 'region', 'r.-1.-1.mca')
+  await writeFile(emptyRegion, Buffer.alloc(0), { flag: 'wx' })
+
+  const destination = join(root, 'import-placeholder-copy')
+  const { stdout } = await promisify(execFile)(binary, ['world-import', source, destination], { timeout: 15_000 })
+  assert.match(stdout, /Imported 1 Overworld terrain chunks/)
+  assert.equal((await stat(join(destination, worldDir, 'region', 'r.-1.-1.mca'))).size, 0,
+    'The importer initialized a zero-byte placeholder without a real edit')
+  await assert.rejects(stat(join(destination, 'eula.txt')), { code: 'ENOENT' })
+  await writeFile(join(destination, 'eula.txt'), 'eula=true\n')
+  await writeFile(join(destination, 'server.properties'), await readFile(join(cwd, 'server.properties')))
+  server = await start(destination)
+  const visitor = await joinPlayer(server, '1.21.11', 'ImportView')
+  await until(() => visitor.blockAt(point)?.name === 'glass', 'Imported region did not reopen',
+    () => visitor.storageError)
+  await stop(server)
+  assert.deepEqual(await readFile(realRegion), record, 'Importer modified original region bytes')
+  assert.deepEqual(await readFile(levelPath), level, 'Importer modified original level.dat')
+  assert.equal((await stat(emptyRegion)).size, 0, 'Importer modified original zero-byte placeholder')
+  assert.equal((await stat(join(destination, worldDir, 'region', 'r.-1.-1.mca'))).size, 0,
+    'Viewing the imported world initialized its empty placeholder')
+  console.log('PASS flat import: one real record is readable and the copied empty placeholder stays byte-identical through import and play.')
+}
+
 async function verticalStorage () {
   const cwd = await setup('vertical', true)
   let server = await start(cwd)
@@ -452,6 +498,7 @@ try {
   if (process.env.MC_STORAGE_EXTERNAL === '1') await boundaryStorage('external')
   if (process.env.MC_STORAGE_VERTICAL_BOUNDS === '1') await verticalStorage()
   if (process.env.MC_STORAGE_EMPTY_REGION === '1') await emptyRegionStorage()
+  if (process.env.MC_STORAGE_IMPORT_PLACEHOLDER === '1') await importPlaceholderStorage()
 } catch (error) {
   if (running) console.error(running.lines.slice(-18).join('\n'))
   throw error

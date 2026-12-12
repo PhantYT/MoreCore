@@ -24,6 +24,7 @@ const testHayFall = process.env.MC_VITALS_HAY_FALL === '1'
 const testJumpCost = process.env.MC_VITALS_JUMP_COST === '1'
 const testHotFloor = process.env.MC_VITALS_HOT_FLOOR === '1'
 const testDrowning = process.env.MC_VITALS_DROWNING === '1'
+const testSprintFood = process.env.MC_VITALS_SPRINT_FOOD === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `Vitals${index}`, level: 3 }))
@@ -138,6 +139,56 @@ function positionPacket (state, at, onGround) {
   state.bot.entity.onGround = onGround
   const flags = state.legacy ? { onGround } : { flags: { onGround, hasHorizontalCollision: false } }
   state.bot._client.write('position', { x, y, z, ...flags })
+}
+
+async function checkSprintFood (server, state) {
+  const wait = (ready, text) => until(ready, state.version + ': ' + text, () => problem(server, state))
+  const { bot } = state
+  const foods = () => state.health.at(-1)?.[1]
+  const saturation = () => state.health.at(-1)?.[2]
+  let sprinting = false
+  let changes = 0
+  bot._client.on('entity_metadata', packet => {
+    if (!bot.entity || packet.entityId !== bot.entity.id) return
+    const flags = packet.metadata?.find(entry => entry.key === 0)?.value
+    if (typeof flags !== 'number') return
+    const next = (flags & 8) !== 0
+    if (sprinting !== next) changes++
+    sprinting = next
+  })
+  await wait(() => bot.entity && state.positions && foods() === 20 && saturation() === 5, 'did not join')
+  const exhaust = async (amount, expectFood, expectSaturation = 0) => {
+    bot.chat('/morecore test-vitals exhaust ' + amount)
+    await wait(() => foods() === expectFood && saturation() === expectSaturation, 'missing food update')
+  }
+  const sprint = () => bot._client.write('entity_action', {
+    entityId: bot.entity.id, actionId: 'start_sprinting', jumpBoost: 0
+  })
+  const mode = async mode => {
+    bot.chat('/gamemode ' + mode)
+    await wait(() => bot.game.gameMode === mode, 'missing ' + mode + ' mode update')
+  }
+  await exhaust(20, 20)
+  await exhaust(20, 15)
+  await exhaust(20, 10)
+  await exhaust(12, 7)
+  sprint()
+  await wait(() => sprinting, 'seven food should permit sprinting')
+  await exhaust(4, 6)
+  await wait(() => !sprinting, 'active sprint must stop at six food')
+  const before = changes
+  sprint()
+  const marker = 'mcsprintfood_' + state.name
+  bot.chat('/me ' + marker)
+  await wait(() => state.messages.some(message => message.includes(marker)), 'missing packet fence')
+  await sleep(220)
+  assert.equal(changes, before, 'six food allowed a new sprint')
+  await mode('creative')
+  sprint()
+  await wait(() => sprinting, 'creative sprint should bypass hunger')
+  await mode('survival')
+  await wait(() => !sprinting, 'return to hungry survival must stop sprint')
+  console.log(`PASS ${state.version}: sprint starts at food 7; food 6 clears and refuses sprint, unless in Creative.`)
 }
 
 async function checkDrowning (server, state, index, enabled) {
@@ -468,7 +519,11 @@ async function check (server, state, index, enabled) {
 }
 
 try {
-  if (testDrowning) {
+  if (testSprintFood) {
+    const server = await launch('sprint-food', true)
+    await Promise.all(profiles.map(profile => checkSprintFood(server, enter(server, profile))))
+    await stop(server, true)
+  } else if (testDrowning) {
     for (const enabled of [false, true]) {
       const server = await launch(`drowning-${enabled}`, enabled)
       await Promise.all(profiles.map((profile, index) => checkDrowning(server, enter(server, profile), index, enabled)))

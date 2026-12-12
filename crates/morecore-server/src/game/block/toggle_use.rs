@@ -318,6 +318,45 @@ fn plain_note_sound(instrument: &str) -> Option<&'static str> {
     }
 }
 
+/// A limited direct source model: only an adjacent redstone block, never indirect inputs.
+pub(in crate::game) fn direct_note_power(
+    state: BlockState,
+    neighbors: [Option<BlockState>; 6],
+) -> Option<(BlockState, bool)> {
+    if !state.is_valid() || state.block().name != "note_block" {
+        return None;
+    }
+    let old = state.get("powered")? == "true";
+    let new = if neighbors
+        .iter()
+        .flatten()
+        .any(|n| n.is_valid() && n.block().name == "redstone_block")
+    {
+        true
+    } else if neighbors.iter().all(|n| n.is_some_and(BlockState::is_valid)) {
+        false
+    } else {
+        return None;
+    };
+    (old != new).then_some(())?;
+    Some((state.with("powered", if new { "true" } else { "false" })?, new))
+}
+
+/// Play the existing supported note and instrument without advancing the pitch.
+pub(in crate::game) fn plain_note_playback(state: BlockState) -> Option<(f32, &'static str)> {
+    if !state.is_valid() || state.block().name != "note_block" {
+        return None;
+    }
+    let pitch: u8 = state.get("note")?.parse().ok()?;
+    if pitch > 24 {
+        return None;
+    }
+    Some((
+        2.0_f64.powf((f64::from(pitch) - 12.0) / 12.0) as f32,
+        plain_note_sound(state.get("instrument")?)?,
+    ))
+}
+
 /// Cycle one note and learn the instrument from a supported actual base.
 pub(in crate::game) fn tune_plain_note(
     state: BlockState,
@@ -664,6 +703,31 @@ mod tests {
         assert!(bite_plain_cake(cake).is_none());
         assert!(bite_plain_cake(BlockState::default_of("candle_cake").unwrap()).is_none());
         assert!(bite_plain_cake(BlockState(u16::MAX)).is_none());
+    }
+
+    #[test]
+    fn direct_note_power_changes_only_on_edges_and_can_play_unchanged_pitch() {
+        let note = BlockState::parse("note_block[instrument=bass,note=12,powered=false]").unwrap();
+        let redstone = BlockState::default_of("redstone_block").unwrap();
+        let air = Some(BlockState::AIR);
+        let mut neighbors = [air; 6];
+        neighbors[0] = Some(redstone);
+        let (powered, rising) = direct_note_power(note, neighbors).unwrap();
+        assert!(rising);
+        assert_eq!(powered, note.with("powered", "true").unwrap());
+        assert_eq!(
+            plain_note_playback(powered),
+            Some((1.0, "minecraft:block.note_block.bass"))
+        );
+        neighbors[1] = Some(redstone);
+        assert_eq!(direct_note_power(powered, neighbors), None);
+        neighbors[0] = None;
+        assert_eq!(direct_note_power(powered, neighbors), None);
+        neighbors[1] = air;
+        assert_eq!(direct_note_power(powered, neighbors), None);
+        neighbors[0] = air;
+        assert_eq!(direct_note_power(powered, neighbors), Some((note, false)));
+        assert_eq!(direct_note_power(BlockState::AIR, neighbors), None);
     }
 
     #[test]

@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const notePowerFixture = process.env.MC_PLAIN_NOTE_POWER === '1'
 const campfireFixture = process.env.MC_PLAIN_CAMPFIRE_TOOLS === '1'
 const pathFixture = process.env.MC_PLAIN_SHOVEL_PATH === '1'
 const carveFixture = process.env.MC_PLAIN_CARVE_PUMPKIN === '1'
@@ -61,9 +62,10 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || cakeFixture) {
+  if (experimental || cakeFixture || notePowerFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (experimental ? 'experimental-block-use = true\n' : '') +
+      (notePowerFixture ? 'experimental-direct-redstone = true\n' : '') +
       (cakeFixture ? 'experimental-vitals = true\nexperimental-food = true\n' : ''))
   }
   const proc = spawn(binary, [], {
@@ -194,6 +196,54 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (notePowerFixture) {
+    const open = at(0, 1)
+    const covered = at(2, 0)
+    const cover = covered.offset(0, 1, 0)
+    const first = at(0, 2)
+    const second = at(-1, 1)
+    const coveredSource = at(3, 0)
+    await place('note_block', 0, open)
+    await place('note_block', 0, covered)
+    actor.bot.chat(`/setblock ${cover.x} ${cover.y} ${cover.z} stone`)
+    await wait(() => both(state => block(state, cover)?.name === 'stone'), 'covered note fixture did not receive cover')
+    const heard = states.map(() => [])
+    for (const [index, state] of states.entries()) {
+      for (const packet of ['named_sound_effect', 'sound_effect']) {
+        state.bot._client.on(packet, event => {
+          if ((event.soundName ?? event.sound?.data?.soundName) === 'minecraft:block.note_block.harp') {
+            heard[index].push(event)
+          }
+        })
+      }
+    }
+    const exact = (pos, powered) => both(state => property(state, pos, 'powered') === String(powered) &&
+      property(state, pos, 'note') === '0')
+    const clear = async pos => {
+      select(4)
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => both(state => block(state, pos)?.name === 'air'), 'source removal missing')
+      await sendFence()
+    }
+    const number = n => heard.every(events => events.length === (enabled ? n : 0))
+    await place('redstone_block', 0, first)
+    await wait(() => exact(open, enabled) && number(1), 'first direct source did not power and play exactly once')
+    for (const events of heard) {
+      if (enabled) assert.equal(events[0].pitch, Math.fround(0.5))
+    }
+    await place('redstone_block', 0, second)
+    await place('redstone_block', 0, coveredSource)
+    await wait(() => exact(covered, enabled), 'covered note should still set powered state')
+    await clear(first)
+    assert.ok(exact(open, enabled) && number(1), 'adding or removing a redundant source replayed a note')
+    await clear(second)
+    await wait(() => exact(open, false), 'last direct source removal did not clear powered state')
+    assert.ok(number(1), 'falling edge played a note')
+    await place('redstone_block', 0, first)
+    await wait(() => exact(open, enabled) && number(2), 'fresh rising edge did not play exactly once')
+    console.log(`PASS ${actor.version}: direct-note gate, rising edges, fixed pitch and cover silence (flag ${enabled}).`)
+    return
   }
   if (campfireFixture) {
     const ordinary = at(0, 1)

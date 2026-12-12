@@ -1276,6 +1276,11 @@ fn import_selected(
             }
             output.sync_all().map_err(|e| fmt(&e))?;
             drop(output);
+            if copied == 0 {
+                // A canonical empty placeholder contains no slots to verify, normalize
+                // or filter. Preserve it byte-for-byte; only a later edit initializes it.
+                continue;
+            }
             let mut region = RegionFile::open_or_create(&path, region_pos)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
             let mut proto_slots = Vec::new();
@@ -1678,6 +1683,8 @@ mod tests {
         disk.save_chunk(&mut StoredChunk::new(chunk)).unwrap();
         let snapshot = fs::read(source.0.join("region/r.0.0.mca")).unwrap();
         let level_snapshot = fs::read(source.0.join(LEVEL_FILE)).unwrap();
+        let placeholder = "region/r.-1.-1.mca";
+        fs::write(source.0.join(placeholder), []).unwrap();
         let destination = server.0.join("imported");
         assert!(
             import_flat_overworld(&source.0, &destination)
@@ -1688,6 +1695,12 @@ mod tests {
         assert!(import_flat_overworld(&source.0, &destination).is_err());
         assert_eq!(fs::read(source.0.join("region/r.0.0.mca")).unwrap(), snapshot);
         assert_eq!(fs::read(source.0.join(LEVEL_FILE)).unwrap(), level_snapshot);
+        assert!(fs::read(source.0.join(placeholder)).unwrap().is_empty());
+        assert!(
+            fs::read(destination.join("morecore-world").join(placeholder))
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
             fs::read(destination.join("morecore-world/region/r.0.0.mca")).unwrap(),
             snapshot
