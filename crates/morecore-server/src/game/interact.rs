@@ -7883,12 +7883,19 @@ impl Region {
         };
         // The narrow experimental hit uses its existing attack cooldown.
         // Never infer a critical solely from the client saying "not grounded".
-        let critical = bare_hand
-            && ctx.config.experimental_vitals
+        let descending = ctx.config.experimental_vitals
             && !attacker.on_ground
             && !attacker.sprinting
             && attacker.fall.recent_descent(attacker.pos[1], ctx.tick);
-        let hit_damage = if critical { raw_damage * 1.5 } else { raw_damage };
+        let hit_damage = if descending && bare_hand {
+            raw_damage * 1.5
+        } else if descending {
+            sword
+                .and_then(combat_gear::wooden_sword_critical)
+                .unwrap_or(raw_damage)
+        } else {
+            raw_damage
+        };
         let Some(damage) = combat_gear::reduce_damage(hit_damage, points, toughness) else {
             return;
         };

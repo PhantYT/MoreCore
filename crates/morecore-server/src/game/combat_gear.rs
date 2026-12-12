@@ -49,6 +49,16 @@ pub(super) fn armor(stack: ItemStack) -> Option<Armor> {
     })
 }
 
+/// The caller has already attested a sword. Only the wooden sword fits
+/// the existing six-point raw damage and single armor-wear contract.
+pub(super) fn wooden_sword_critical(stack: ItemStack) -> Option<f32> {
+    let name = ITEMS.get(usize::from(stack.item))?.name;
+    if name != "wooden_sword" {
+        return None;
+    }
+    Some(sword(stack)?.damage * 1.5)
+}
+
 /// Defense with ordinary armor toughness but no enchanted/effect modifiers. The narrow
 /// combat caller should pass only raw fist or supported sword damage; reject input
 /// outside that bounded domain rather than making it effective.
@@ -113,6 +123,16 @@ mod tests {
         assert_eq!(armor(item("netherite_helmet", 1, 0)), None);
         assert_eq!(armor(item("iron_sword", 1, 0)), None);
         assert_eq!(armor(ItemStack::new(u16::MAX, 1)), None);
+    }
+
+    #[test]
+    fn only_a_valid_wooden_sword_fits_the_current_critical_damage_and_wear_budget() {
+        assert_eq!(wooden_sword_critical(item("wooden_sword", 1, 0)), Some(6.0));
+        assert_eq!(wooden_sword_critical(item("wooden_sword", 1, 58)), Some(6.0));
+        assert_eq!(wooden_sword_critical(item("wooden_sword", 1, 59)), None);
+        assert_eq!(wooden_sword_critical(item("wooden_sword", 2, 0)), None);
+        assert_eq!(wooden_sword_critical(item("iron_sword", 1, 0)), None);
+        assert!((reduce_damage(6.0, 6, 0).unwrap() - 5.28).abs() < 1e-6);
     }
 
     #[test]

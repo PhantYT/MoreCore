@@ -19,7 +19,8 @@ const binary = process.env.MC_PLAIN_MELEE_BINARY
   ? resolve(process.env.MC_PLAIN_MELEE_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const testReceivedCost = process.env.MC_PLAIN_MELEE_RECEIVED_EXHAUSTION === '1'
-const testCritical = process.env.MC_PLAIN_MELEE_CONFIRMED_CRITICAL === '1'
+const testWoodenCritical = process.env.MC_PLAIN_MELEE_WOODEN_CRITICAL === '1'
+const testCritical = testWoodenCritical || process.env.MC_PLAIN_MELEE_CONFIRMED_CRITICAL === '1'
 const testPassiveMainHand = process.env.MC_PLAIN_MELEE_PASSIVE_MAIN_HAND === '1'
 const testPassiveOffhand = process.env.MC_PLAIN_MELEE_PASSIVE_OFFHAND === '1'
 const testHitCost = process.env.MC_PLAIN_MELEE_EXHAUSTION === '1'
@@ -60,7 +61,8 @@ async function launch (label, experimental, pvp) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-vitals = true\n' +
-    (experimental ? 'experimental-melee = true\n' : ''))
+    (experimental ? 'experimental-melee = true\n' : '') +
+    (experimental && testWoodenCritical ? 'experimental-combat-gear = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -220,9 +222,23 @@ async function check (server, attacker, target, enabled) {
     assert.deepEqual(target.health.at(-1), [hp, 20, sat], 'victim HP and saturation must publish together as one update')
   }
   if (testCritical) {
+    const wearPackets = []
+    const swordId = attacker.bot.registry.itemsByName.wooden_sword.id
+    if (testWoodenCritical) {
+      attacker.bot._client.on('set_slot', p => {
+        if ((p.windowId === 0 || p.windowId === -2) && p.slot === 36 && p.item?.itemId === swordId) {
+          wearPackets.push(attacker.legacy ? p.item.nbtData?.value?.Damage?.value ?? 0 :
+            p.item.components?.find(component => component.type === 'damage')?.data ?? 0)
+        }
+      })
+      attacker.bot._client.write('held_item_slot', { slotId: 0 })
+      attacker.bot.chat('/morecore test-gear wooden_sword')
+      await wait(() => wearPackets.length === 1 && wearPackets[0] === 0 &&
+        attacker.bot.heldItem?.name === 'wooden_sword', 'real trusted wooden sword did not arrive')
+    }
     positionPacket(attacker, [x, 5, rear[2]], false)
     look(0, 30, false)
-    await hit(19) // A verified rise is normal, not a critical.
+    await hit(testWoodenCritical ? 16 : 19) // A verified rise is normal, not a critical.
     await sleep(550)
     await teleport(attacker, rear)
     positionPacket(attacker, [x, 5.25, rear[2]], false)
@@ -235,8 +251,12 @@ async function check (server, attacker, target, enabled) {
     await wait(() => baseline().every((n, i) => n > before[i]), 'descending hit did not publish health and hurt')
     await sendFence()
     assert.deepEqual(baseline(), before.map(n => n + 1), 'descending hit or replay did not resolve exactly once')
-    assert.equal(target.health.at(-1)?.[0], 17.5, 'valid descending hit did not add exact critical damage')
-    console.log(`PASS ${attacker.version}: normal rising hit, one 1.5-HP confirmed falling fist hit, same-tick duplicate denied.`)
+    assert.equal(target.health.at(-1)?.[0], testWoodenCritical ? 10 : 17.5, 'valid descending hit did not add exact critical damage')
+    if (testWoodenCritical) {
+      await wait(() => wearPackets.length >= 3, 'authoritative sword wear did not arrive')
+      assert.deepEqual(wearPackets, [0, 1, 2], 'one durability per accepted hit, no wear for duplicate')
+    }
+    console.log(`PASS ${attacker.version}: normal rising hit, one ${testWoodenCritical ? '6-HP wooden sword' : '1.5-HP fist'} confirmed falling hit, same-tick duplicate denied.`)
     return
   }
   if (testPassiveMainHand) {

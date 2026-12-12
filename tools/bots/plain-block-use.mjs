@@ -53,8 +53,11 @@ const spongeSlabFixture = process.env.MC_PLAIN_SPONGE_WET_SLAB === '1'
 const spongeFixture = spongeSlabFixture || process.env.MC_PLAIN_SPONGE_POCKETS === '1'
 const lilyFixture = process.env.MC_PLAIN_LILY_PADS === '1'
 const lilyIceFixture = process.env.MC_PLAIN_LILY_PADS_ICE === '1'
-const stoneSlabBucketFixture = process.env.MC_PLAIN_WATER_BUCKET_SLAB === '1'
-const slabDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_SLAB === '1'
+const oakSlabBucketFixture = process.env.MC_PLAIN_WATER_BUCKET_OAK_SLAB === '1'
+const stoneSlabBucketFixture = process.env.MC_PLAIN_WATER_BUCKET_SLAB === '1' || oakSlabBucketFixture
+const oakSlabDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_OAK_SLAB === '1'
+const slabDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_SLAB === '1' || oakSlabDrainFixture
+const drainSlabName = oakSlabDrainFixture ? 'oak_slab' : 'stone_slab'
 const lilyFlowing = process.env.MC_PLAIN_LILY_FLOWING === '1'
 const tallFlowerFertilizer = process.env.MC_PLAIN_TALL_FLOWER_FERTILIZER === '1'
 const tallFlowerSoilFixture = process.env.MC_PLAIN_TALL_FLOWER_SOIL === '1'
@@ -224,7 +227,7 @@ async function launch (label, experimental) {
       ((lilyFixture || lilyIceFixture) && experimental ? 'experimental-lily-pad-surface = true\n' : '') +
       (lilyIceFixture && experimental ? 'experimental-lily-pad-ice = true\n' : '') +
       (stoneSlabBucketFixture && experimental ? 'experimental-water-bucket-slab = true\n' : '') +
-      (slabDrainFixture ? 'flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:stone,minecraft:stone_slab[waterlogged=true]"\n' : '') +
+      (slabDrainFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:stone,minecraft:${drainSlabName}[waterlogged=true]"\n` : '') +
       ((slabDrainFixture || campfireDrainFixture) && experimental ? 'experimental-empty-bucket-slab = true\n' : '') +
       (spongeFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
       (spongeFixture && experimental ? 'experimental-sponge-source-pockets = true\n' : '') +
@@ -374,7 +377,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : (basaltFixture || lavaWetSlabFixture) ? 'lava' : slabDrainFixture ? 'stone_slab' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : (basaltFixture || lavaWetSlabFixture) ? 'lava' : slabDrainFixture ? drainSlabName : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -1838,8 +1841,8 @@ async function check (server, actor, viewer, enabled) {
     const cover = slab.offset(0, 1, 0)
     const have = (pos, b) => both(state => block(state, pos)?.name === b)
     const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
-    const exact = (pos, wet) => have(pos, 'stone_slab') && prop(pos, 'type', 'bottom') && prop(pos, 'waterlogged', wet)
-    assert.ok(exact(slab, true) && exact(second, true), 'waterlogged fallback stone slabs did not load exactly')
+    const exact = (pos, wet) => have(pos, drainSlabName) && prop(pos, 'type', 'bottom') && prop(pos, 'waterlogged', wet)
+    assert.ok(exact(slab, true) && exact(second, true), `waterlogged fallback ${drainSlabName} did not load exactly`)
     actor.bot.chat(`/setblock ${cover.x} ${cover.y} ${cover.z} stone`)
     await wait(() => have(cover, 'stone'), 'bucket drain obstruction fixture did not appear')
     const bucket = new Item(actor.bot.registry.itemsByName.bucket.id, 1)
@@ -1881,6 +1884,7 @@ async function check (server, actor, viewer, enabled) {
     })
     look(90)
     trigger()
+    console.log(`CONTROL ${actor.version}: actual vertical empty bucket use on exact wet ${drainSlabName} after cover and horizontal controls.`)
     await wait(() => exact(slab, !enabled) && filled() === Number(enabled) && empty() &&
       (!enabled || authoritativeEmptySync > 0),
       'real downward empty bucket did not drain one slab and retain the correct Creative inventory')
@@ -1892,10 +1896,11 @@ async function check (server, actor, viewer, enabled) {
     trigger()
     await wait(() => exact(second, !enabled) && filled() === Number(enabled) && empty(),
       'second distinct slab extraction created an extra filled bucket or lost the empty one')
-    console.log(`PASS ${actor.version}: ${enabled ? 'actual downward use drains exact stone slabs and retains one each of empty/full buckets' : 'stone slab bucket extraction remains disabled'}.`)
+    console.log(`PASS ${actor.version}: ${enabled ? `actual downward use drains exact ${drainSlabName} and retains one each of empty/full buckets` : `${drainSlabName} bucket extraction remains disabled`}.`)
     return
   }
   if (stoneSlabBucketFixture) {
+    const slab = oakSlabBucketFixture ? 'oak_slab' : 'stone_slab'
     const bottom = at(0, 2)
     const top = at(0, -2)
     const double = at(2, 0)
@@ -1903,10 +1908,10 @@ async function check (server, actor, viewer, enabled) {
     const cover = bottom.offset(0, 1, 0)
     const have = (pos, b) => both(state => block(state, pos)?.name === b)
     const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
-    const exact = (pos, shape, wet) => have(pos, 'stone_slab') && prop(pos, 'type', shape) && prop(pos, 'waterlogged', wet)
+    const exact = (pos, shape, wet) => have(pos, slab) && prop(pos, 'type', shape) && prop(pos, 'waterlogged', wet)
     await place('stone', 0, back)
-    await place('stone_slab', 1, bottom)
-    await place('stone_slab', 1, double)
+    await place(slab, 1, bottom)
+    await place(slab, 1, double)
     use(double, 1, [0.5, 0.5, 0.5])
     await wait(() => exact(double, 'double', false), 'native double-slab control did not merge')
     use(back, 5, [1, 0.85, 0.5])
@@ -1947,6 +1952,7 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(exact(bottom, 'bottom', false), 'horizontal rotation waterlogged slab')
     look(90)
     trigger()
+    console.log(`CONTROL ${actor.version}: actual vertical water bucket use on ${slab} after solid cover, double, and horizontal controls.`)
     await wait(() => exact(bottom, 'bottom', enabled), 'real downward water bucket did not fill the bottom slab')
     trigger()
     await sendFence()
@@ -1955,7 +1961,7 @@ async function check (server, actor, viewer, enabled) {
     look(90)
     trigger()
     await wait(() => exact(top, 'top', enabled), 'real downward water bucket did not fill the top slab')
-    console.log(`PASS ${actor.version}: ${enabled ? 'actual downward bucket fills both single slab shapes; cover/double/horizontal controls unchanged' : 'stone slab bucket behavior remains disabled'}.`)
+    console.log(`PASS ${actor.version}: ${enabled ? 'actual downward bucket fills both single slab shapes; cover/double/horizontal controls unchanged' : `${slab} bucket behavior remains disabled`}.`)
     return
   }
   if (lilyIceFixture) {

@@ -48,7 +48,7 @@ fn aimed_transition(
             return None;
         }
         let top = match slab.block().name {
-            "stone_slab" => match slab.get("type") {
+            "stone_slab" | "oak_slab" => match slab.get("type") {
                 Some("top") => 1.0,
                 Some("bottom") => 0.5,
                 _ => return None,
@@ -71,6 +71,33 @@ fn aimed_transition(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_oak_single_slab_transitions_keep_the_half_and_reject_double() {
+        let p = BlockPos::new(4, 3, 5);
+        let eye = [4.5, 6.0, 5.5];
+        for half in ["bottom", "top"] {
+            let dry = BlockState::parse(&format!("oak_slab[type={half},waterlogged=false]")).unwrap();
+            let wet = dry.with("waterlogged", "true").unwrap();
+            assert_eq!(
+                aimed_dry_slab(eye, 90.0, |q| Some(if q == p { dry } else { BlockState::AIR })),
+                Some((p, wet))
+            );
+            assert_eq!(
+                aimed_wet_block(eye, 90.0, false, |q| Some(if q == p {
+                    wet
+                } else {
+                    BlockState::AIR
+                })),
+                Some((p, dry))
+            );
+        }
+        let double = BlockState::parse("oak_slab[type=double,waterlogged=false]").unwrap();
+        assert_eq!(
+            aimed_dry_slab(eye, 90.0, |q| Some(if q == p { double } else { BlockState::AIR })),
+            None
+        );
+    }
+
     #[test]
     fn contained_campfire_drain_keeps_exact_facing_signal_and_extinguished_state() {
         let p = BlockPos::new(0, 3, 0);

@@ -578,6 +578,14 @@ impl Chunks {
         true
     }
 
+    /// The ordinary save queue owns the first durable revision of an edited
+    /// holder. Pregen must not count this slot yet, even if a save was admitted.
+    pub(super) fn pregen_waits_for_first_save(&self, pos: ChunkPos) -> bool {
+        self.map.get(&pos).is_some_and(|h| {
+            !h.placeholder && !h.stored.has_disk_revision() && (h.is_dirty() || h.pending.is_some())
+        })
+    }
+
     /// An explicit pregen can persist a viewed but not yet edited flat chunk. Use
     /// the same holder token as ordinary saves so subsequent edits reconcile to
     /// this write's baseline instead of trying to write against an empty slot.

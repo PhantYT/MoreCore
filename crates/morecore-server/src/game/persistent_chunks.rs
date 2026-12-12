@@ -410,8 +410,12 @@ impl PersistentChunks {
                     self.pending.insert(ticket, Pending::PregenSave(token));
                     self.pregen.submit();
                     budget -= 1;
+                } else if region.chunks.pregen_waits_for_first_save(pos) {
+                    // Dirty or in-flight no longer means this slot exists on disk.
+                    // Retry at the same cursor after the ordinary writer confirms it.
+                    break;
                 } else {
-                    // Existing disk revisions and dirty/in-flight live writes retain ownership.
+                    // Existing disk revisions retain ownership.
                     self.pregen.skip();
                 }
                 continue;
@@ -1344,6 +1348,67 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(reread.chunk().block(point.x & 15, point.y, point.z & 15), stone);
+    }
+
+    #[test]
+    fn pregen_waits_for_first_durable_save_of_an_edited_loaded_chunk() {
+        use super::super::world_disk::WorldDisk;
+        use morecore_data::BlockState;
+
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let target = ChunkPos::new(-1, -1);
+        let point = BlockPos::new(-16, 8, -16);
+        let stone = BlockState::default_of("stone").unwrap();
+        let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let id = regions.create();
+        let section = SectionPos::of(target);
+        let region = regions.get_mut(id).unwrap();
+        region.sections.add_ref(section);
+        assert!(region.chunks.load(target, 0, &world));
+        assert_eq!(region.chunks.set_block(point, stone), Some(BlockState::AIR));
+        regions.resolve(1);
+
+        io.pregen.start(ChunkPos::new(0, 0), 1).unwrap();
+        io.queue_pregen(&mut regions, &world).unwrap();
+        assert_eq!(
+            io.pregen.peek(),
+            Some(target),
+            "unsubmitted live save cannot authorize a skip"
+        );
+        assert!(io.pending.is_empty());
+
+        io.queue_saves(&mut regions, WRITE_BUDGET).unwrap();
+        assert_eq!(io.pending.len(), 1);
+        io.queue_pregen(&mut regions, &world).unwrap();
+        assert_eq!(
+            io.pregen.peek(),
+            Some(target),
+            "unacknowledged live save cannot authorize a skip"
+        );
+        assert_eq!(io.pending.len(), 1);
+        let completion = io.io.wait().unwrap();
+        io.apply_result(&mut regions, &world, 2, completion, false)
+            .unwrap();
+
+        io.queue_pregen(&mut regions, &world).unwrap();
+        assert_ne!(io.pregen.peek(), Some(target));
+        assert!(io.pregen.status().contains("skipped 1"));
+        assert!(!io.pending.values().any(|work| matches!(work,
+            Pending::Save(t) | Pending::PregenSave(t) if t.pos == target)));
+        io.finish(&mut regions, &world, 3).unwrap();
+        let mut disk = WorldDisk::open(&f.0).unwrap();
+        let saved = disk
+            .load_chunk(
+                target,
+                world.dimension.min_y(),
+                world.dimension.height(),
+                world.default_biome(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.chunk().block(point.x & 15, point.y, point.z & 15), stone);
     }
 
     #[test]
