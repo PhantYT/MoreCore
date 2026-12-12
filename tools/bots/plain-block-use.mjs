@@ -57,7 +57,8 @@ const spongeSlabFixture = process.env.MC_PLAIN_SPONGE_WET_SLAB === '1'
 const spongePlantFixture = process.env.MC_PLAIN_SPONGE_SEAGRASS === '1'
 const spongeFixture = spongePlantFixture || spongeSlabFixture || process.env.MC_PLAIN_SPONGE_POCKETS === '1'
 const lilyFixture = process.env.MC_PLAIN_LILY_PADS === '1'
-const lilyIceFixture = process.env.MC_PLAIN_LILY_PADS_ICE === '1'
+const lilyFrostFixture = process.env.MC_PLAIN_LILY_PADS_FROSTED_ICE === '1'
+const lilyIceFixture = lilyFrostFixture || process.env.MC_PLAIN_LILY_PADS_ICE === '1'
 const oakSlabBucketFixture = process.env.MC_PLAIN_WATER_BUCKET_OAK_SLAB === '1'
 const stoneSlabBucketFixture = process.env.MC_PLAIN_WATER_BUCKET_SLAB === '1' || oakSlabBucketFixture
 const oakSlabDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_OAK_SLAB === '1'
@@ -199,7 +200,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || noteSwitchFixture || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || lilyFrostFixture || noteSwitchFixture || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -237,6 +238,7 @@ async function launch (label, experimental) {
       (tallFlowerSoilFixture && experimental ? 'experimental-tall-flower-soil = true\n' : '') +
       (lilyFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${lilyFlowing ? 3 : 0}]"\n` : '') +
       ((lilyFixture || lilyIceFixture) && experimental ? 'experimental-lily-pad-surface = true\n' : '') +
+      (lilyFrostFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:frosted_ice[age=2]"\n' : '') +
       (lilyIceFixture && experimental ? 'experimental-lily-pad-ice = true\n' : '') +
       (stoneSlabBucketFixture && experimental ? 'experimental-water-bucket-slab = true\n' : '') +
       (slabDrainFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:stone,minecraft:${drainSlabName}[waterlogged=true]"\n` : '') +
@@ -389,7 +391,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : (basaltFixture || lavaWetSlabFixture) ? 'lava' : slabDrainFixture ? drainSlabName : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : (basaltFixture || lavaWetSlabFixture) ? 'lava' : slabDrainFixture ? drainSlabName : lilyFrostFixture ? 'frosted_ice' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -1987,11 +1989,15 @@ async function check (server, actor, viewer, enabled) {
     return
   }
   if (lilyIceFixture) {
-    const ice = at(0, 2)
+    const ice = at(0, 2).offset(0, lilyFrostFixture ? -1 : 0, 0)
     const packed = at(0, -2)
     const above = p => p.offset(0, 1, 0)
     const have = (pos, b) => both(state => block(state, pos)?.name === b)
-    await place('ice', 0, ice)
+    const name = lilyFrostFixture ? 'frosted_ice' : 'ice'
+    if (lilyFrostFixture) {
+      await wait(() => have(ice, name) && both(state => property(state, ice, 'age') === '2'),
+        'actual frosted ice terrain at exact age two did not load')
+    } else await place('ice', 0, ice)
     await place('packed_ice', 0, packed)
     actor.bot._client.write('set_creative_slot', {
       slot: 37, item: Item.toNotch(new Item(actor.bot.registry.itemsByName.lily_pad.id, 1))
@@ -2022,8 +2028,9 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(have(above(ice), 'air'), 'horizontal look incorrectly placed lily pad')
     look(90)
     trigger()
-    await wait(() => have(above(ice), enabled ? 'lily_pad' : 'air') && have(ice, 'ice'),
-      'downward real use did not place lily pad on ordinary ice')
+    if (lilyFrostFixture) console.log(`CONTROL ${actor.version}: actual vertical lily-pad use on verified age-two frosted ice.`)
+    await wait(() => have(above(ice), enabled ? 'lily_pad' : 'air') && have(ice, name),
+      'downward real use did not place lily pad on the exact ice surface')
     await teleport(actor, anchor)
     actor.bot._client.write('block_dig', { status: 0, location: ice, face: 1, sequence: ++actor.sequence })
     await wait(() => have(ice, 'air') && have(above(ice), 'air'), 'lily pad or ice remained after its direct Creative break')

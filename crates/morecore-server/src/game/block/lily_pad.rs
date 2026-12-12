@@ -8,8 +8,12 @@ use super::concrete_contact::free_source;
 const REACH: f64 = 5.0;
 const WATER_SURFACE: f64 = 8.0 / 9.0;
 
+fn ice_surface(state: BlockState) -> bool {
+    state.is_valid() && matches!(state.block().name, "ice" | "frosted_ice")
+}
+
 pub fn accepted_surface(state: BlockState, allow_ice: bool) -> bool {
-    state.is_valid() && (free_source(state) || (allow_ice && state.block().name == "ice"))
+    state.is_valid() && (free_source(state) || (allow_ice && ice_surface(state)))
 }
 
 pub fn aimed_air_above_source(
@@ -45,11 +49,7 @@ pub fn aimed_air_above_source(
         if state.is_air() {
             continue;
         }
-        let surface = if state.block().name == "ice" {
-            1.0
-        } else {
-            WATER_SURFACE
-        };
+        let surface = if ice_surface(state) { 1.0 } else { WATER_SURFACE };
         let distance = (y - (f64::from(cy) + surface)) / vertical;
         if accepted_surface(state, allow_ice) && (0.0..=REACH).contains(&distance) {
             let at = BlockPos::new(cx, cy.checked_add(1)?, cz);
@@ -82,6 +82,21 @@ mod tests {
         assert_eq!(aimed_air_above_source(eye, 0.0, 90.0, false, ice), None);
         let packed = BlockState::default_of("packed_ice").unwrap();
         assert!(!accepted_surface(packed, true));
+    }
+
+    #[test]
+    fn exact_frosted_ice_uses_full_upper_face_at_every_age() {
+        let below = BlockPos::new(4, 3, 5);
+        let target = BlockPos::new(4, 4, 5);
+        let eye = [4.5, 9.0, 5.5];
+        for age in 0..=3 {
+            let state = BlockState::parse(&format!("frosted_ice[age={age}]")).unwrap();
+            let read = |p| Some(if p == below { state } else { BlockState::AIR });
+            assert_eq!(aimed_air_above_source(eye, 0.0, 90.0, true, read), Some(target));
+            assert_eq!(aimed_air_above_source(eye, 0.0, 90.0, false, read), None);
+        }
+        let blue = BlockState::default_of("blue_ice").unwrap();
+        assert!(!accepted_surface(blue, true));
     }
 
     #[test]

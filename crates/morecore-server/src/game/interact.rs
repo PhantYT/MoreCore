@@ -1207,7 +1207,7 @@ impl Region {
                 id,
                 rand::random::<u128>().max(1),
                 drop_pos,
-                plan.drop,
+                plan.ground_drop(rand::random::<bool>),
                 ctx.tick,
                 ctx.world.min_y(),
                 ctx.world.max_y(),
@@ -1757,7 +1757,10 @@ impl Region {
                 }
             }
         }
-        if ctx.config.experimental_lily_pad_ice && state.block().name == "ice" {
+        if ctx.config.experimental_lily_pad_ice
+            && block::lily_pad::accepted_surface(state, true)
+            && !block::lily_pad::accepted_surface(state, false)
+        {
             self.append_creative_pad_support_loss(ctx, i, &mut changes);
         }
         self.append_creative_attachment_updates(ctx, i, &mut changes);

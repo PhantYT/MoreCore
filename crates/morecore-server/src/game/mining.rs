@@ -308,6 +308,18 @@ pub struct PickaxeMiningOutcome {
     pub drop: ItemStack,
 }
 
+impl PickaxeMiningOutcome {
+    /// Unenchanted ordinary redstone ore picks uniformly between four and
+    /// five dust. Keep entropy separate from the reusable eligibility plan.
+    pub(super) fn ground_drop(self, bonus: impl FnOnce() -> bool) -> ItemStack {
+        if self.state.block().name == "redstone_ore" && bonus() {
+            ItemStack::new(self.drop.item, self.drop.count + 1)
+        } else {
+            self.drop
+        }
+    }
+}
+
 /// Separate opt-in state so the existing empty-hand path never harvests tools by accident.
 /// As for empty hands, a start replaces any attempt and a stop consumes it even on failure.
 #[derive(Default, Debug)]
@@ -657,6 +669,38 @@ mod tests {
         };
         assert!(hand.start(0, by_hand));
         assert!(hand.finish(300, by_hand)); // Existing no-drop path remains available.
+    }
+
+    #[test]
+    fn exact_redstone_ore_requires_iron_tier_and_materializes_four_or_five_dust_once() {
+        let ore = BlockState::parse("redstone_ore[lit=true]").unwrap();
+        let item = |name| ItemStack::new(item_by_name(name).unwrap(), 1);
+        let dust = item_by_name("redstone").unwrap();
+        assert_eq!(tool::pickaxe_break_ticks(ore, item("stone_pickaxe")), None);
+        assert_eq!(tool::pickaxe_break_ticks(ore, item("iron_pickaxe")), Some(15));
+        assert_eq!(loot::resolve(ore, Some(item("iron_pickaxe")), false), None);
+        let worn = item("iron_pickaxe");
+        let sample = PickaxeMiningSample {
+            state: ore,
+            ..pickaxe_sample(PickaxeIdentity::from_trusted_slot(0, 1, worn).unwrap())
+        };
+        let mut mining = PickaxeMiningState::default();
+        assert!(mining.start(10, Some(sample)));
+        assert_eq!(mining.finish(24, Some(sample)), None);
+        assert!(mining.start(30, Some(sample)));
+        let plan = mining.finish(45, Some(sample)).unwrap();
+        assert_eq!(plan.tool_after, Some(worn.with_damage(1)));
+        assert_eq!(plan.ground_drop(|| false), ItemStack::new(dust, 4));
+        assert_eq!(plan.ground_drop(|| true), ItemStack::new(dust, 5));
+        assert_eq!(mining.finish(46, Some(sample)), None);
+        let stone = PickaxeMiningOutcome {
+            state: BlockState::default_of("stone").unwrap(),
+            ..plan
+        };
+        assert_eq!(
+            stone.ground_drop(|| panic!("fixed loot has no entropy")),
+            plan.drop
+        );
     }
 
     #[test]

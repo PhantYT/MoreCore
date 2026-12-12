@@ -23,13 +23,13 @@ const mineTarget = process.env.MC_PICKAXE_MINING_BLOCK ?? (testCoalTorch ? 'coal
 assert.ok(!testCoalTorch || mineTarget === 'coal_ore', 'Torch progression requires an actual coal ore block')
 const tierRocks = ['obsidian', 'crying_obsidian', 'ancient_debris', 'netherite_block']
 const stoneTierStorage = ['iron_block', 'lapis_block'].includes(mineTarget)
-const ironTierTargets = ['gold_block', 'diamond_block', 'emerald_block', 'diamond_ore', 'emerald_ore'].includes(mineTarget)
+const ironTierTargets = ['gold_block', 'diamond_block', 'emerald_block', 'diamond_ore', 'emerald_ore', 'redstone_ore'].includes(mineTarget)
 const highTierRock = tierRocks.includes(mineTarget)
 const modernRocks = [
   'deepslate', 'cobbled_deepslate', 'polished_deepslate', 'deepslate_bricks', 'deepslate_tiles'
 ]
 assert.ok([
-  'stone', 'coal_ore', 'diamond_ore', 'emerald_ore', 'smooth_stone', 'stone_bricks', 'polished_andesite', 'polished_granite', 'polished_diorite',
+  'stone', 'coal_ore', 'diamond_ore', 'emerald_ore', 'redstone_ore', 'smooth_stone', 'stone_bricks', 'polished_andesite', 'polished_granite', 'polished_diorite',
   'cracked_stone_bricks', 'mossy_stone_bricks', 'chiseled_stone_bricks',
   'prismarine', 'prismarine_bricks', 'dark_prismarine',
   'polished_blackstone', 'polished_blackstone_bricks',
@@ -45,6 +45,7 @@ const minedDrop = new Map([
   ['coal_ore', 'coal'],
   ['diamond_ore', 'diamond'],
   ['emerald_ore', 'emerald'],
+  ['redstone_ore', 'redstone'],
   ['deepslate', 'cobbled_deepslate']
 ]).get(mineTarget) ?? mineTarget
 const testMiningExhaustion = process.env.MC_PICKAXE_MINING_EXHAUSTION === '1'
@@ -59,7 +60,7 @@ const requestedTool = process.env.MC_PICKAXE_MINING_TOOL ?? allowedTools[0]
 assert.ok(allowedTools.includes(requestedTool), 'unsupported fixture tool')
 const highTierTicks = Math.ceil(30 * (mineTarget === 'ancient_debris' ? 30 : 50) /
   (requestedTool === 'netherite_pickaxe' ? 9 : 8))
-const toolWaitMs = highTierRock ? highTierTicks * 50 + 550 : ['diamond_ore', 'emerald_ore'].includes(mineTarget) ? 1100 :
+const toolWaitMs = highTierRock ? highTierTicks * 50 + 550 : ['diamond_ore', 'emerald_ore', 'redstone_ore'].includes(mineTarget) ? 1100 :
   stoneTierStorage || ironTierTargets || mineTarget === 'coal_ore' ? 2500
     : newerRock || mineTarget.startsWith('end_stone') || mineTarget === 'redstone_block' ? 1500 : 700
 const toolFor = state => requestedTool === 'copper_pickaxe' && state.version !== '1.21.11' ? 'golden_pickaxe' : requestedTool
@@ -457,10 +458,12 @@ async function checkOptIn (server, state) {
   label + 'expected item spawn and authoritative tool damage packet', fail)
   const [spawn] = itemsAtTarget(state, first)
   const itemId = spawn.entityId
-  await until(() => state.stacks.some(p => p.entityId === itemId &&
-    p.metadata.some(entry => entry.key === (state.legacy ? 7 : 8) &&
-      entry.value.itemId === bot.registry.itemsByName[minedDrop].id && entry.value.itemCount === 1)),
-  label + 'expected real matching item stack metadata', fail)
+  const atTarget = () => state.stacks.filter(p => p.entityId === itemId).flatMap(p => p.metadata)
+    .find(entry => entry.key === (state.legacy ? 7 : 8) &&
+      entry.value?.itemId === bot.registry.itemsByName[minedDrop].id &&
+      (mineTarget === 'redstone_ore' ? [4, 5] : [1]).includes(entry.value.itemCount))
+  await until(atTarget, label + 'expected real matching item stack metadata', fail)
+  const expectedLoot = atTarget().value.itemCount
   assert.equal(inventoryCount(state, minedDrop), 0, label + 'drop reached inventory before pickup')
   assert.equal(state.removals.filter(id => id === itemId).length, 0, label + 'item despawned before pickup')
 
@@ -472,13 +475,13 @@ async function checkOptIn (server, state) {
   // Replaying the same target's stop must not recreate loot or charge a second durability point.
   await dig(server, state, first, 2)
   positionPacket(state, [first.x + 0.5, first.y, first.z + 0.5])
-  await until(() => inventoryCount(state, minedDrop) === 1 && state.removals.includes(itemId),
+  await until(() => inventoryCount(state, minedDrop) === expectedLoot && state.removals.includes(itemId),
     label + 'picked-up block drop did not update inventory and disappear', fail)
   await sleep(130)
   assert.equal(bot.blockAt(second)?.name, 'stone', label + 'mining disturbed neighboring target')
   assert.equal(itemsAtTarget(state, first).length, 1, label + 'duplicate loot spawned')
   assert.equal(state.removals.filter(id => id === itemId).length, 1, label + 'duplicate removal')
-  assert.equal(inventoryCount(state, minedDrop), 1, label + 'loot duplicated in inventory')
+  assert.equal(inventoryCount(state, minedDrop), expectedLoot, label + 'loot duplicated in inventory')
   if (testMiningExhaustion) {
     await reachExhaustion(3.994, 'No visible vitals change.')
     assert.deepEqual(state.vitals.slice(healthMark), [[20, 20, 4]], 'rejected replay charged food')

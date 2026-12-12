@@ -1,4 +1,6 @@
 // Owned offline fixture for the actual Java Edition 1.21.11 NBT and spawn codecs.
+import com.mojang.serialization.Dynamic;
+import com.mojang.serialization.Lifecycle;
 import java.nio.file.Path;
 import java.util.Arrays;
 import net.minecraft.SharedConstants;
@@ -8,12 +10,25 @@ import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.world.Difficulty;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelSettings;
+import net.minecraft.world.level.WorldDataConfiguration;
+import net.minecraft.world.level.levelgen.WorldOptions;
+import net.minecraft.world.level.storage.PrimaryLevelData;
 import net.minecraft.world.level.storage.LevelData.RespawnData;
 
 class LevelDatInterop {
     private static final String WORLD_NAME = "Мир 🌍";
     private static final long SEED = -8_123_456_789_012_345_678L;
+
+    private static PrimaryLevelData readWorld(CompoundTag data) {
+        var dynamic = new Dynamic<>(NbtOps.INSTANCE, data);
+        return PrimaryLevelData.parse(dynamic,
+            LevelSettings.parse(dynamic, WorldDataConfiguration.DEFAULT),
+            PrimaryLevelData.SpecialWorldProperty.NONE,
+            new WorldOptions(SEED, false, false), Lifecycle.stable());
+    }
 
     public static void main(String[] args) throws Exception {
         if (args.length != 2) throw new IllegalArgumentException("Expected operation and owned file");
@@ -33,6 +48,13 @@ class LevelDatInterop {
                 data.putInt("GameType", 0);
                 data.putLong("Time", 456L);
                 data.putLong("DayTime", 321L);
+                data.putByte("Difficulty", (byte) 3);
+                data.putBoolean("DifficultyLocked", true);
+                data.putInt("clearWeatherTime", 0);
+                data.putInt("rainTime", 740);
+                data.putBoolean("raining", true);
+                data.putInt("thunderTime", 360);
+                data.putBoolean("thundering", true);
                 data.put("WorldGenSettings", settings);
                 data.put("spawn", encoded);
                 var root = new CompoundTag();
@@ -56,6 +78,19 @@ class LevelDatInterop {
                     || encoded.getIntOr("FixtureSpawn", 0) != 91
                     || !Arrays.equals(root.getIntArray("FixtureRoot").orElseThrow(), new int[]{3, -17})) {
                     throw new AssertionError("Mojang level.dat spawn or retained fields differ");
+                }
+                var world = readWorld(data);
+                if (!world.getRespawnData().equals(expected)
+                    || world.getGameTime() != 25003L || world.getDayTime() != 5L
+                    || world.getDifficulty() != Difficulty.HARD || !world.isDifficultyLocked()
+                    || world.getClearWeatherTime() != 0 || !world.isRaining() || world.getRainTime() != 740
+                    || !world.isThundering() || world.getThunderTime() != 360) {
+                    throw new AssertionError("Mojang PrimaryLevelData rejected the updated or retained state");
+                }
+                var withoutDayClock = data.copy();
+                withoutDayClock.remove("DayTime");
+                if (readWorld(withoutDayClock).getDayTime() != world.getGameTime()) {
+                    throw new AssertionError("Expected Mojang to use age for an absent day clock");
                 }
             }
             default -> throw new IllegalArgumentException("Expected write or verify");

@@ -1,11 +1,11 @@
-//! Deterministic drops for the initial plain-pickaxe mining subset; not runtime-enabled.
+//! Minimum ordinary drops for bounded, trusted plain-pickaxe mining.
 
 use morecore_data::{BlockState, item_by_name};
 use morecore_protocol::packets::play::ItemStack;
 
 use super::tool::{can_harvest, terracotta_target};
 
-/// Resolve exactly one ordinary mined block. The held stack format does not retain
+/// Resolve the base unenchanted stack of one ordinary mined block. The held stack format does not retain
 /// enchantments or custom components: its caller must independently verify a plain vanilla
 /// tool and pass `false` when provenance is uncertain. This does not spawn entities or
 /// account for XP, tool damage, explosives or any non-mining break.
@@ -24,6 +24,7 @@ pub fn resolve(
         "coal_ore" => "coal",
         "diamond_ore" => "diamond",
         "emerald_ore" => "emerald",
+        "redstone_ore" => return Some(ItemStack::new(item_by_name("redstone")?, 4)),
         "deepslate" => "cobbled_deepslate",
         name @ ("cobblestone"
         | "smooth_stone"
