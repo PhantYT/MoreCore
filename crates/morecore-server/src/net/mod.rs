@@ -124,10 +124,18 @@ impl NetShared {
     }
 }
 
-/// Accepts connections until `shutdown` becomes true.
+async fn wait_for_listener_shutdown(shutdown: &mut watch::Receiver<bool>) {
+    // An already true flag or loss of the owner both end the listener.
+    // In particular, a closed watch channel must not feed a ready error forever.
+    let _ = shutdown.wait_for(|requested| *requested).await;
+}
+
+/// Accepts connections until shutdown is requested or the listener owner goes away.
 pub async fn listen(listener: TcpListener, shared: Arc<NetShared>, mut shutdown: watch::Receiver<bool>) {
     loop {
         tokio::select! {
+            biased;
+            () = wait_for_listener_shutdown(&mut shutdown) => return,
             accepted = listener.accept() => match accepted {
                 Ok((stream, addr)) => {
                     tokio::spawn(handle(stream, addr, Arc::clone(&shared)));
@@ -138,11 +146,6 @@ pub async fn listen(listener: TcpListener, shared: Arc<NetShared>, mut shutdown:
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             },
-            _ = shutdown.changed() => {
-                if *shutdown.borrow() {
-                    return;
-                }
-            }
         }
     }
 }
@@ -374,4 +377,37 @@ async fn login_and_play(mut conn: Conn, handshake: Handshake, shared: Arc<NetSha
 /// Frame encoder for the play state with the server's compression settings.
 pub fn play_encoder(config: &ServerConfig) -> FrameEncoder {
     FrameEncoder::new(config.compression_threshold, config.compression_level)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn listener_shutdown_observes_current_flag_and_owner_drop() {
+        let (_owner, mut stopped) = watch::channel(true);
+        tokio::time::timeout(Duration::from_secs(2), wait_for_listener_shutdown(&mut stopped))
+            .await
+            .expect("an already requested stop should not wait for another send");
+
+        let (owner, mut stopping) = watch::channel(false);
+        let mut stop = std::pin::pin!(wait_for_listener_shutdown(&mut stopping));
+        assert!(
+            std::future::poll_fn(|cx| match stop.as_mut().poll(cx) {
+                std::task::Poll::Ready(()) => std::task::Poll::Ready(false),
+                std::task::Poll::Pending => std::task::Poll::Ready(true),
+            })
+            .await
+        );
+        owner.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), stop)
+            .await
+            .expect("wake an active listener");
+
+        let (owner, mut orphaned) = watch::channel(false);
+        drop(owner);
+        tokio::time::timeout(Duration::from_secs(2), wait_for_listener_shutdown(&mut orphaned))
+            .await
+            .expect("a dropped owner cannot request a later stop");
+    }
 }

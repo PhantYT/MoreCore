@@ -973,6 +973,20 @@ fn known_rail_floor(support: BlockState) -> Option<bool> {
     None
 }
 
+/// A known stone floor directly below a repeater or comparator supports
+/// either powered state. A side or ceiling never serves as its mount.
+pub(in crate::game) fn diode_uses_stone_floor(
+    diode: BlockState,
+    support: BlockState,
+    face: Direction,
+) -> bool {
+    face == Up
+        && diode.is_valid()
+        && support.is_valid()
+        && support.block().name == "stone"
+        && matches!(diode.block().name, "repeater" | "comparator")
+}
+
 /// A dry flat rail uses a known rigid floor. No adjacent track may exist at
 /// any of the three connection heights. Powered specialized rails, slopes,
 /// and liquids are left to their own update rules.
@@ -1770,6 +1784,24 @@ fn second_part(
 mod soil_tests {
     use super::*;
     use morecore_data::item_by_name;
+
+    #[test]
+    fn exact_stone_floor_supports_both_diode_modes_but_not_sides() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let stone = parse("stone");
+        for name in ["repeater", "comparator"] {
+            for power in ["true", "false"] {
+                let diode = parse(&format!("{name}[facing=west,powered={power}]"));
+                for side in Direction::ALL {
+                    assert_eq!(diode_uses_stone_floor(diode, stone, side), side == Up);
+                }
+                assert!(!diode_uses_stone_floor(diode, parse("stone_slab[type=top]"), Up));
+                assert!(!diode_uses_stone_floor(diode, BlockState(u16::MAX), Up));
+            }
+        }
+        assert!(!diode_uses_stone_floor(parse("redstone_wire"), stone, Up));
+        assert!(!diode_uses_stone_floor(BlockState(u16::MAX), stone, Up));
+    }
 
     #[test]
     fn exact_lateral_stone_invalidates_only_exposed_single_cacti() {

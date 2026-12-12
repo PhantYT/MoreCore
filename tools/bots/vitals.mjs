@@ -36,6 +36,7 @@ const testWadingNeighbor = process.env.MC_VITALS_WADING_NEIGHBOR === '1'
 const testWadingExhaustion = testWadingNeighbor || process.env.MC_VITALS_WADING_EXHAUSTION === '1'
 const testDrowning = testWadingExhaustion || testUnderwaterExhaustion || testAirSurface || testPlainHelmetAir || testAirProtocol || testAirRecovery || process.env.MC_VITALS_DROWNING === '1'
 const testSprintFood = process.env.MC_VITALS_SPRINT_FOOD === '1'
+const testSprintRounded = process.env.MC_VITALS_SPRINT_ROUNDED === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `Vitals${index}`, level: 3 }))
@@ -636,6 +637,36 @@ async function check (server, state, index, enabled) {
       await quiet('hot-floor damage disabled without opt-in', () => contact(true))
     }
     console.log(`PASS ${state.version}: known grounded magma contact ${enabled ? 'deals exact spaced damage and stops on exit' : 'is disabled by default'}; Creative, airborne and sneak stay quiet.`)
+    return
+  }
+
+  if (testSprintRounded) {
+    await tele(4)
+    if (enabled) await command('exhaust 3.9984', null, 'arming the exact exhaustion boundary')
+    const before = state.health.length
+    const action = actionId => state.bot._client.write('entity_action', {
+      entityId: state.bot.entity.id, actionId, jumpBoost: 0
+    })
+    action('start_sprinting')
+    await sendFence()
+    positionPacket(state, [x + 0.014, 4, z], true) // 1.4 cm rounds to one.
+    await sendFence()
+    expectUnchanged(before, 'one rounded sprint centimetre should not reach the threshold')
+    positionPacket(state, [x + 0.018, 4, z], true) // Additional 0.4 cm rounds to zero.
+    await sendFence()
+    expectUnchanged(before, 'sub-centimetre sprint travel must not charge exhaustion')
+    positionPacket(state, [x + 0.024, 4, z], true) // 0.6 cm rounds to one.
+    await sendFence()
+    if (enabled) await expectLast([20, 20, 4], 'second rounded centimetre should cross the food threshold', before)
+    else expectUnchanged(before, 'ordinary sprint cost should stay disabled')
+    const after = state.health.length
+    if (enabled) await command('exhaust 3.9989', null, 'arming the walk boundary after the exact sprint debit')
+    action('stop_sprinting')
+    await sendFence()
+    positionPacket(state, [x + 0.034, 4, z], true)
+    await sendFence()
+    expectUnchanged(after, 'ordinary walk should not spend sprint exhaustion')
+    console.log(`PASS ${state.version}: grounded sprint ${enabled ? 'charges only rounded horizontal centimetres' : 'remains opt-in'}.`)
     return
   }
 

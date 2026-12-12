@@ -63,7 +63,7 @@ pub(super) mod wire_state;
 
 pub use place::{PlaceContext, Placement, place};
 pub(super) use place::{
-    banner_uses_stone_support, cactus_loses_substrate, cake_uses_stone_floor,
+    banner_uses_stone_support, cactus_loses_substrate, cake_uses_stone_floor, diode_uses_stone_floor,
     double_wall_bell_after_support_loss, dry_amethyst_uses_face, dry_capped_vine_after_side_loss,
     dry_floor_candle_uses_support, dry_ladder_uses_face, dry_lantern_uses_support,
     dry_multiface_after_support_loss, dry_sea_pickle_uses_support, dry_standing_sign_uses_support,

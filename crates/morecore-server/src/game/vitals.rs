@@ -73,6 +73,16 @@ pub(super) fn wading_columns_adjacent(from: [i32; 2], to: [i32; 2]) -> bool {
     )
 }
 
+/// Dry grounded sprint exhaustion uses Java's rounded horizontal
+/// centimetres. Keep the existing conservative per-tick cost ceiling.
+pub(super) fn sprint_movement_cost(horizontal: f64) -> Option<f32> {
+    if !horizontal.is_finite() || !(0.0..=10.0).contains(&horizontal) {
+        return None;
+    }
+    let cm = (horizontal as f32 * 100.0).round();
+    (cm > 0.0).then_some((0.1 * cm * 0.01).min(0.2))
+}
+
 fn water_movement_cost(delta: [f64; 3], include_vertical: bool) -> Option<f32> {
     let [x, y, z] = delta;
     let horizontal = x * x + z * z;
@@ -527,6 +537,19 @@ fn valid_amount(amount: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dry_sprint_cost_uses_whole_centimetres_and_keeps_the_existing_cap() {
+        assert_eq!(sprint_movement_cost(0.0), None);
+        assert_eq!(sprint_movement_cost(0.004), None);
+        assert_eq!(sprint_movement_cost(0.006), sprint_movement_cost(0.014));
+        assert_eq!(sprint_movement_cost(0.014), Some(0.1_f32 * 0.01));
+        assert_eq!(sprint_movement_cost(0.016), Some(0.1_f32 * 2.0 * 0.01));
+        assert_eq!(sprint_movement_cost(3.0), Some(0.2));
+        for invalid in [f64::NAN, f64::INFINITY, -0.01, 10.01] {
+            assert_eq!(sprint_movement_cost(invalid), None);
+        }
+    }
 
     #[test]
     fn wading_sample_admits_exact_cardinal_neighbors_but_not_diagonal_or_skipped_cells() {

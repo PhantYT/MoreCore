@@ -2242,11 +2242,11 @@ impl Region {
         if p.sprinting
             && on_ground
             && floor.is_some()
-            && distance > 0.001
             && p.last_sprint_cost != Some(ctx.tick)
+            && let Some(cost) = super::vitals::sprint_movement_cost(distance)
         {
             p.last_sprint_cost = Some(ctx.tick);
-            changed |= p.vitals.exhaust((distance as f32 * 0.1).min(0.2));
+            changed |= p.vitals.exhaust(cost);
         }
         if changed {
             p.send_vitals();
