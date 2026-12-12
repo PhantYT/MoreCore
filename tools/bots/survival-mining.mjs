@@ -18,7 +18,8 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-survival-mining-'))
 const binary = process.env.MC_SURVIVAL_MINING_BINARY
   ? resolve(process.env.MC_SURVIVAL_MINING_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
-const testLantern = process.env.MC_SURVIVAL_MINING_SEA_LANTERN === '1'
+const testLanternCost = process.env.MC_SURVIVAL_MINING_SEA_LANTERN_EXHAUSTION === '1'
+const testLantern = testLanternCost || process.env.MC_SURVIVAL_MINING_SEA_LANTERN === '1'
 const initialBlock = testLantern ? 'sea_lantern' : 'stone'
 const servers = []
 const clients = new Set()
@@ -62,6 +63,7 @@ async function launch (label, experimental) {
   if (experimental || testLantern) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-survival-mining = true\n' +
       (testLantern ? 'experimental-ground-items = true\n' : '') +
+      (testLanternCost ? 'experimental-vitals = true\n' : '') +
       (experimental && testLantern ? 'experimental-sea-lantern-harvest = true\n' : ''))
   }
   const proc = spawn(binary, [], {
@@ -134,6 +136,12 @@ function enter (server, profile) {
     state.changed.push(p)
     if (state.changed.length > 100) state.changed.shift()
   })
+  if (testLanternCost) {
+    state.health = []
+    state.messages = []
+    bot._client.on('update_health', p => state.health.push([p.health, p.food, p.foodSaturation]))
+    bot.on('messagestr', message => state.messages.push(message))
+  }
   if (testLantern) {
     state.itemSpawns = []
     bot._client.on('spawn_entity', packet => {
@@ -294,6 +302,18 @@ async function checkSeaLantern (server, state, enabled) {
     .filter(p => Math.abs(p.x - (first.x + 0.5)) < 1 &&
       Math.abs(p.y - (first.y + 0.5)) < 1 && Math.abs(p.z - (first.z + 0.5)) < 1)
     .map(p => p.entityId))
+  const prime = async amount => {
+    const at = state.messages.length
+    bot.chat('/morecore test-vitals exhaust ' + amount)
+    await wait(() => state.messages.slice(at).some(m => m.includes('No visible vitals change.')),
+      'exhaustion fixture did not acknowledge a fresh subthreshold prime')
+  }
+  let healthMark
+  if (testLanternCost) {
+    await wait(() => state.health.some(p => p[0] === 20 && p[1] === 20 && p[2] === 5), 'no initial vitals')
+    healthMark = state.health.length
+    await prime(3.991)
+  }
   await dig(server, state, first, 0)
   await dig(server, state, first, 2, 'sea_lantern')
   assert.equal(sourceIds().size, 0, 'early finish spawned a local wire item')
@@ -302,6 +322,7 @@ async function checkSeaLantern (server, state, enabled) {
   await dig(server, state, first, 2, enabled ? 'air' : 'sea_lantern')
   if (!enabled) {
     assert.equal(sourceIds().size, 0)
+    if (testLanternCost) assert.equal(state.health.length, healthMark, 'disabled harvest spent exhaustion')
     console.log(`PASS ${state.version}: existing mining and ground items do not enable sea lantern harvest by default.`)
     return
   }
@@ -314,6 +335,21 @@ async function checkSeaLantern (server, state, enabled) {
   assert.ok([2, 3].includes(count), 'unenchanted crystal count must be 2–3')
   assert.equal(sourceIds().size, 1, 'expected exactly one local wire item')
   await dig(server, state, first, 2)
+  if (testLanternCost) {
+    assert.equal(state.health.length, healthMark, 'one harvest, early attempt or replay crossed the threshold')
+    await dig(server, state, state.second, 0)
+    await sleep(650)
+    await dig(server, state, state.second, 2, 'air')
+    await wait(() => state.health.slice(healthMark).some(p => p[0] === 20 && p[1] === 20 && p[2] === 4),
+      'second real unarmed harvest did not charge exact exhaustion')
+    assert.deepEqual(state.health.slice(healthMark), [[20, 20, 4]])
+    await prime(3.995)
+    await dig(server, state, state.second, 2)
+    await sleep(150)
+    assert.deepEqual(state.health.slice(healthMark), [[20, 20, 4]], 'replaying the second harvest charged again')
+    console.log(`PASS ${state.version}: two committed hand harvests cost exactly 0.005 exhaustion each; rejected and replayed actions cost none.`)
+    return
+  }
   positionPacket(state, [first.x + 0.5, first.y, first.z + 0.5])
   const inventory = () => bot.inventory.items().filter(item => item.name === 'prismarine_crystals')
     .reduce((n, item) => n + item.count, 0)

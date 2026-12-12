@@ -64,6 +64,8 @@ pub enum GlobalTask {
         position: [f64; 3],
         kind: super::portal::PortalKind,
     },
+    /// A player's server-list sample preference changed.
+    StatusSampleChanged,
     /// A chat message for everyone.
     Chat { player: PlayerId, message: String },
     /// The player's next packet is a command: it and the packets after it run in the global phase,
@@ -1677,6 +1679,9 @@ impl Region {
                     p.metadata_dirty = true;
                 }
                 let view_changed = p.info.view_distance != info.view_distance;
+                if p.info.allow_server_listing != info.allow_server_listing {
+                    self.tasks.push(GlobalTask::StatusSampleChanged);
+                }
                 p.info = info;
                 if view_changed {
                     self.update_view(ctx, i);

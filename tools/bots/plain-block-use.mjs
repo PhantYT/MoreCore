@@ -23,7 +23,8 @@ const lavaFlowing = lavaCobble || process.env.MC_PLAIN_LAVA_FLOWING === '1'
 const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1'
 const seaPickleWetFixture = process.env.MC_PLAIN_WET_SEA_PICKLE_SUPPORT === '1'
 const wetLanternFixture = process.env.MC_PLAIN_WET_LANTERN_SUPPORT === '1'
-const wetStandingSignFixture = process.env.MC_PLAIN_WET_STANDING_SIGN_SUPPORT === '1'
+const wetWallSignFixture = process.env.MC_PLAIN_WET_WALL_SIGN_SUPPORT === '1'
+const wetStandingSignFixture = wetWallSignFixture || process.env.MC_PLAIN_WET_STANDING_SIGN_SUPPORT === '1'
 const wetLadderFixture = process.env.MC_PLAIN_WET_LADDER_SUPPORT === '1'
 const scaffoldPillarFixture = process.env.MC_PLAIN_SCAFFOLDING_STONE_PILLAR === '1'
 const scaffoldCantileverFixture = process.env.MC_PLAIN_SCAFFOLDING_STONE_CANTILEVER === '1'
@@ -2524,6 +2525,46 @@ async function check (server, actor, viewer, enabled) {
     await wait(() => enabled ? have(wet, 'water') && prop(wet, 'level', 0) : have(wet, 'ladder'),
       'waterlogged ladder did not restore its source after the exact backing broke')
     console.log(`PASS ${actor.version}: ${enabled ? 'wet east-facing ladder restores source only on western backing break' : 'wet ladder support changes remain disabled'}.`)
+    return
+  }
+  if (wetWallSignFixture) {
+    const wet = at(0, 2).offset(0, -1, 0)
+    const dry = at(0, -2)
+    const west = pos => pos.offset(-1, 0, 0)
+    const opposite = wet.offset(1, 0, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const mine = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'wall sign supporting stone did not break')
+    }
+    const attach = async (target, waterlogged) => {
+      actor.bot._client.write('set_creative_slot', {
+        slot: 37, item: Item.toNotch(new Item(actor.bot.registry.itemsByName.oak_sign.id, 1))
+      })
+      select(1)
+      use(west(target), 5, [1, 0.5, 0.5])
+      await wait(() => have(target, 'oak_wall_sign') && prop(target, 'facing', 'east') &&
+        prop(target, 'waterlogged', waterlogged), 'actual wall sign facing/water state was not replicated')
+    }
+    await place('stone', 0, west(wet))
+    await place('stone', 0, opposite)
+    await attach(wet, true)
+    actor.bot.chat(`/setblock ${west(dry).x} ${west(dry).y} ${west(dry).z} stone`)
+    await wait(() => have(west(dry), 'stone'), 'dry wall sign backing did not appear')
+    await attach(dry, false)
+    await mine(west(dry))
+    assert.ok(have(dry, 'oak_wall_sign') && prop(dry, 'waterlogged', false), 'wet experiment changed the dry input')
+    await mine(opposite)
+    await sendFence()
+    assert.ok(have(wet, 'oak_wall_sign') && prop(wet, 'waterlogged', true) &&
+      prop(wet, 'facing', 'east'), 'opposite adjacent stone incorrectly released wet wall sign')
+    await mine(west(wet))
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: actual east-facing waterlogged sign and exact western stone broken, opposite stone was inert.`)
+    await wait(() => enabled ? have(wet, 'water') && prop(wet, 'level', 0) : have(wet, 'oak_wall_sign'),
+      'waterlogged wall sign did not restore its source after the exact backing broke')
+    console.log(`PASS ${actor.version}: exact wet wall sign Stone backing loss (flag ${enabled}).`)
     return
   }
   if (wetStandingSignFixture) {

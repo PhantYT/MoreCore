@@ -22,6 +22,20 @@ pub struct StatusInfo {
     pub sample: Vec<(String, u128)>,
 }
 
+impl StatusInfo {
+    pub(crate) fn from_players<'a>(
+        online: u32,
+        players: impl Iterator<Item = (&'a str, u128, bool)>,
+    ) -> Self {
+        let sample = players
+            .filter(|&(_, _, allow_listing)| allow_listing)
+            .take(12)
+            .map(|(name, uuid, _)| (name.to_owned(), uuid))
+            .collect();
+        Self { online, sample }
+    }
+}
+
 /// Static parts of the status response.
 #[derive(Clone, Debug)]
 pub struct StatusStatic {
@@ -297,6 +311,27 @@ mod tests {
         hidden.hide_online_players = true;
         let json: serde_json::Value = serde_json::from_str(&status_json(754, &hidden, &info)).unwrap();
         assert!(json["players"].get("sample").is_none());
+    }
+
+    #[test]
+    fn status_sample_respects_opt_out_without_changing_online_count() {
+        let profiles: Vec<_> = (0..15).map(|id| (format!("Player{id}"), id, id != 3)).collect();
+        let info = StatusInfo::from_players(
+            profiles.len() as u32,
+            profiles
+                .iter()
+                .map(|(name, id, listed)| (name.as_str(), *id, *listed)),
+        );
+        assert_eq!(info.online, 15);
+        assert_eq!(info.sample.len(), 12);
+        assert!(!info.sample.iter().any(|(name, _)| name == "Player3"));
+        assert_eq!(info.sample.last().unwrap().0, "Player12");
+        let json = status_json(774, &st(), &info);
+        assert!(!json.contains("Player3"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap()["players"]["online"],
+            15
+        );
     }
 
     #[test]

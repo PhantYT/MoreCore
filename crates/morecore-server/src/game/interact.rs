@@ -1210,6 +1210,12 @@ impl Region {
         }
         if let Some(loot) = loot {
             self.add_ground_item(loot);
+            // Match playerDestroy for a verified harvest, not a wrong-tool
+            // stone removal with no loot or any rejected/replayed request.
+            let player = &mut self.players[i];
+            if ctx.config.experimental_vitals && player.vitals.exhaust_for_mined_block() {
+                player.send_vitals();
+            }
         }
         true
     }
@@ -1577,17 +1583,26 @@ impl Region {
             && state.block().name == "stone"
             && self.may_use(pos.chunk())
         {
-            let mount = pos.relative(Direction::Up);
             let (_, max_y) = self.build_limits(ctx, &self.players[i]);
-            if mount.y <= max_y
-                && self.may_build_at(ctx, i, mount)
-                && !changes.iter().any(|&(p, _)| p == mount)
-                && let Some(water) = self
-                    .chunks
-                    .loaded_terrain_block(mount)
-                    .and_then(|sign| block::wet_standing_sign_after_support_loss(sign, state, Direction::Up))
-            {
-                changes.push((mount, water));
+            for face in [
+                Direction::Up,
+                Direction::North,
+                Direction::South,
+                Direction::East,
+                Direction::West,
+            ] {
+                let mount = pos.relative(face);
+                if mount.y <= max_y
+                    && mount.chunk() == pos.chunk()
+                    && self.may_build_at(ctx, i, mount)
+                    && !changes.iter().any(|&(p, _)| p == mount)
+                    && let Some(water) = self
+                        .chunks
+                        .loaded_terrain_block(mount)
+                        .and_then(|sign| block::wet_sign_after_stone_loss(sign, state, face))
+                {
+                    changes.push((mount, water));
+                }
             }
         }
         if ctx.config.experimental_wet_lantern_support && changes[0].1.is_air() && self.may_use(pos.chunk()) {

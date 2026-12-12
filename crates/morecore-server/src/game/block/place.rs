@@ -1318,8 +1318,8 @@ pub(in crate::game) fn dry_standing_sign_uses_support(
         && known_full_attachment_face(support, face)
 }
 
-/// Retain the contained source when a wet upright sign loses its exact stone floor.
-pub(in crate::game) fn wet_standing_sign_after_support_loss(
+/// Retain the contained source when an ordinary wet sign loses its exact stone backing.
+pub(in crate::game) fn wet_sign_after_stone_loss(
     sign: BlockState,
     support: BlockState,
     face: Direction,
@@ -1328,9 +1328,9 @@ pub(in crate::game) fn wet_standing_sign_after_support_loss(
         && support.is_valid()
         && support.block().name == "stone"
         && sign.get("waterlogged") == Some("true")
-        && sign
-            .with("waterlogged", "false")
-            .is_some_and(|dry| dry_standing_sign_uses_support(dry, support, face)))
+        && sign.with("waterlogged", "false").is_some_and(|dry| {
+            dry_standing_sign_uses_support(dry, support, face) || dry_wall_sign_uses_face(dry, face)
+        }))
     .then(|| BlockState::parse("water[level=0]"))
     .flatten()
 }
@@ -3407,19 +3407,50 @@ mod soil_tests {
         let stone = block("stone");
         let wet = block("oak_sign[waterlogged=true,rotation=7]");
         assert_eq!(
-            wet_standing_sign_after_support_loss(wet, stone, Up),
+            wet_sign_after_stone_loss(wet, stone, Up),
             Some(block("water[level=0]"))
         );
-        assert_eq!(wet_standing_sign_after_support_loss(wet, stone, East), None);
-        assert_eq!(wet_standing_sign_after_support_loss(wet, block("dirt"), Up), None);
+        assert_eq!(wet_sign_after_stone_loss(wet, stone, East), None);
+        assert_eq!(wet_sign_after_stone_loss(wet, block("dirt"), Up), None);
         assert_eq!(
-            wet_standing_sign_after_support_loss(block("oak_wall_sign[waterlogged=true]"), stone, Up),
+            wet_sign_after_stone_loss(block("oak_wall_sign[waterlogged=true]"), stone, Up),
             None
         );
         assert_eq!(
-            wet_standing_sign_after_support_loss(block("oak_sign[waterlogged=false]"), stone, Up),
+            wet_sign_after_stone_loss(block("oak_sign[waterlogged=false]"), stone, Up),
             None
         );
+    }
+
+    #[test]
+    fn wet_wall_sign_releases_source_only_at_its_stone_backing() {
+        let block = |s: &str| BlockState::parse(s).unwrap();
+        let water = block("water[level=0]");
+        for name in ["oak_wall_sign", "crimson_wall_sign"] {
+            for face in [North, South, East, West] {
+                let sign = block(&format!("{name}[facing={},waterlogged=true]", face.name()));
+                for cut in Direction::ALL {
+                    assert_eq!(
+                        wet_sign_after_stone_loss(sign, block("stone"), cut),
+                        (cut == face).then_some(water)
+                    );
+                }
+                assert_eq!(
+                    wet_sign_after_stone_loss(sign, block("stone_slab[type=double]"), face),
+                    None
+                );
+                assert_eq!(
+                    wet_sign_after_stone_loss(
+                        sign.with("waterlogged", "false").unwrap(),
+                        block("stone"),
+                        face
+                    ),
+                    None
+                );
+            }
+        }
+        let hanging = block("oak_wall_hanging_sign[facing=east,waterlogged=true]");
+        assert_eq!(wet_sign_after_stone_loss(hanging, block("stone"), East), None);
     }
 
     #[test]

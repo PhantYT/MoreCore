@@ -2628,6 +2628,7 @@ impl Game {
             } => {
                 self.portal_travel(player, source, position, kind);
             }
+            GlobalTask::StatusSampleChanged => self.status_dirty = true,
             GlobalTask::Chat { player, message } => {
                 let message = message.trim();
                 if self.index.contains_key(&player) && !message.is_empty() {
@@ -3156,15 +3157,17 @@ impl Game {
 
     fn publish_status(&mut self) {
         self.status_dirty = false;
-        let sample = self
-            .players()
-            .take(12)
-            .map(|p| (p.profile.name.clone(), p.profile.uuid))
-            .collect();
-        self.net.status.store(Arc::new(StatusInfo {
-            online: self.index.len() as u32,
-            sample,
-        }));
+        let info = StatusInfo::from_players(
+            self.index.len() as u32,
+            self.players().map(|p| {
+                (
+                    p.profile.name.as_str(),
+                    p.profile.uuid,
+                    p.info.allow_server_listing,
+                )
+            }),
+        );
+        self.net.status.store(Arc::new(info));
     }
 
     fn broadcast_latency(&mut self) {
