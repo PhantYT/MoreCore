@@ -1143,6 +1143,8 @@ impl Region {
             } else if ctx.config.experimental_sea_lantern_harvest && super::mining::sea_lantern(sample.state)
             {
                 p.mining.start_sea_lantern(ctx.tick, sample)
+            } else if ctx.config.experimental_clay_harvest && super::mining::ordinary_clay(sample.state) {
+                p.mining.start_clay(ctx.tick, sample)
             } else {
                 p.mining.start(ctx.tick, sample)
             };
@@ -1262,6 +1264,8 @@ impl Region {
         let mut rng = rand::thread_rng();
         let drop = if super::mining::sea_lantern(state) {
             super::mining::sea_lantern_drop(state, rng.gen_range(2..=3))
+        } else if super::mining::ordinary_clay(state) {
+            super::mining::clay_drop(state)
         } else {
             super::mining::ripe_fruit_drop(state, rng.gen_range(3..=7))
         }?;

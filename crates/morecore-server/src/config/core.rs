@@ -69,6 +69,8 @@ experimental-saturated-regen = false
 experimental-survival-mining = false
 # Timed empty-hand melon/pumpkin loot; needs volatile mining and ground items.
 experimental-ripe-fruit-harvest = false
+# Timed empty-hand clay ball harvest; needs volatile mining and ground items.
+experimental-clay-harvest = false
 # Consume one trusted berry when manually planting a new bush in Survival.
 experimental-survival-berry-planting = false
 # Sugar cane base/center harvest with at most three exposed segments.
@@ -327,6 +329,7 @@ pub struct WorldSection {
     pub experimental_survival_mining: bool,
     pub experimental_ripe_fruit_harvest: bool,
     pub experimental_sea_lantern_harvest: bool,
+    pub experimental_clay_harvest: bool,
     pub dimension: String,
     pub generator: String,
     pub multiworld: bool,
@@ -347,6 +350,7 @@ impl Default for WorldSection {
             experimental_survival_mining: false,
             experimental_ripe_fruit_harvest: false,
             experimental_sea_lantern_harvest: false,
+            experimental_clay_harvest: false,
             experimental_ground_items: false,
             experimental_static_item_merging: false,
             experimental_wheat_harvest: false,

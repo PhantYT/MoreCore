@@ -1,4 +1,4 @@
-//! Bounded ownership of ordinary piston strokes. An independently opted-in
+//! Bounded ownership of ordinary strokes and proved empty horizontal sticky strokes. An independently opted-in
 //! exact stone move neither pushes a chain nor supports sticky pull, moving
 //! block entities, or quasi-connectivity.
 
@@ -28,7 +28,7 @@ impl Pair {
         allow_vertical: bool,
     ) -> Option<Self> {
         if !rest.is_valid()
-            || rest.block().name != "piston"
+            || !matches!(rest.block().name, "piston" | "sticky_piston")
             || rest.get("extended") != Some("false")
             || base.y <= min_y
             || base.y >= max_y
@@ -37,12 +37,18 @@ impl Pair {
             return None;
         }
         let facing = Direction::ALL.into_iter().find(|side| {
-            (side.is_horizontal() || allow_vertical) && rest.get("facing") == Some(side.name())
+            (side.is_horizontal() || (allow_vertical && rest.block().name == "piston"))
+                && rest.get("facing") == Some(side.name())
         })?;
         let head = base.relative(facing);
+        let kind = if rest.block().name == "sticky_piston" {
+            "sticky"
+        } else {
+            "normal"
+        };
         let head_state = BlockState::from_properties(
             "piston_head",
-            [("facing", facing.name()), ("short", "false"), ("type", "normal")],
+            [("facing", facing.name()), ("short", "false"), ("type", kind)],
         )?;
         Some(Self {
             base,
@@ -91,6 +97,13 @@ impl Pair {
         allow_stone: bool,
         mut loaded: impl FnMut(BlockPos) -> Option<BlockState>,
     ) -> Option<Extension> {
+        if self.rest.block().name == "sticky_piston" {
+            let pull_clearance = self.head.relative(self.facing);
+            return (front == BlockState::AIR
+                && pull_clearance.chunk() == self.base.chunk()
+                && loaded(pull_clearance) == Some(BlockState::AIR))
+            .then_some(Extension::EmptySticky { pull_clearance });
+        }
         if front == BlockState::AIR {
             return Some(Extension::Empty);
         }
@@ -118,6 +131,9 @@ impl Pair {
 #[derive(Clone, Copy)]
 pub(in crate::game) enum Extension {
     Empty,
+    EmptySticky {
+        pull_clearance: BlockPos,
+    },
     Stone {
         destination: BlockPos,
         stone: BlockState,
@@ -148,6 +164,12 @@ impl Extension {
     ) -> Option<ExtensionEdits> {
         match self {
             Self::Empty => pair.extend(base, front).map(ExtensionEdits::Empty),
+            Self::EmptySticky { pull_clearance } => {
+                if loaded(pull_clearance) != Some(BlockState::AIR) {
+                    return None;
+                }
+                pair.extend(base, front).map(ExtensionEdits::Empty)
+            }
             Self::Stone { destination, stone } => {
                 if base != pair.rest || front != stone || loaded(destination) != Some(BlockState::AIR) {
                     return None;
@@ -164,6 +186,7 @@ impl Extension {
     pub(in crate::game) fn destination(self) -> Option<BlockPos> {
         match self {
             Self::Empty => None,
+            Self::EmptySticky { pull_clearance } => Some(pull_clearance),
             Self::Stone { destination, .. } => Some(destination),
         }
     }
@@ -207,13 +230,17 @@ impl<P> Strokes<P> {
     pub(in crate::game) fn protects(&self, pos: BlockPos) -> bool {
         let protected = |at| {
             self.0.get(&key(at)).is_some_and(|s| {
-                matches!(s.phase, Phase::Extended { .. }) && (s.pair.base == pos || s.pair.head == pos)
+                matches!(s.phase, Phase::Extended { .. })
+                    && (s.pair.base == pos
+                        || s.pair.head == pos
+                        || matches!(s.extension, Extension::EmptySticky { pull_clearance } if pull_clearance == pos))
             })
         };
         protected(pos)
-            || Direction::ALL
-                .into_iter()
-                .any(|side| protected(pos.relative(side)))
+            || Direction::ALL.into_iter().any(|side| {
+                let one = pos.relative(side);
+                protected(one) || (side.is_horizontal() && protected(one.relative(side)))
+            })
     }
 
     pub(in crate::game) fn arm(
@@ -290,17 +317,52 @@ mod tests {
         );
         assert!(Pair::new(BlockPos::new(-16, 4, 8), body, -64, 319, false).is_none());
         assert!(Pair::new(p, body.with("facing", "up").unwrap(), -64, 319, false).is_none());
-        assert!(
-            Pair::new(
-                p,
-                BlockState::default_of("sticky_piston").unwrap(),
-                -64,
-                319,
-                false
-            )
-            .is_none()
-        );
         assert!(Pair::new(p, body, 4, 319, false).is_none());
+    }
+
+    #[test]
+    fn sticky_stroke_requires_and_revalidates_its_owned_empty_pull_cell() {
+        let p = BlockPos::new(8, 4, 8);
+        let body = BlockState::parse("sticky_piston[facing=east,extended=false]").unwrap();
+        let pair = Pair::new(p, body, -64, 319, false).unwrap();
+        let clearance = pair.head.relative(Direction::East);
+        let stone = BlockState::default_of("stone").unwrap();
+        assert_eq!(pair.head_state.get("type"), Some("sticky"));
+        assert!(Pair::new(p, body.with("facing", "up").unwrap(), -64, 319, true).is_none());
+        assert!(pair.plan_extension(BlockState::AIR, true, |_| None).is_none());
+        assert!(
+            pair.plan_extension(stone, true, |_| Some(BlockState::AIR))
+                .is_none()
+        );
+        assert!(
+            pair.plan_extension(BlockState::AIR, true, |_| Some(stone))
+                .is_none()
+        );
+        let extension = pair
+            .plan_extension(BlockState::AIR, false, |pos| {
+                (pos == clearance).then_some(BlockState::AIR)
+            })
+            .unwrap();
+        assert_eq!(extension.destination(), Some(clearance));
+        assert!(
+            extension
+                .edits(pair, body, BlockState::AIR, |_| Some(stone))
+                .is_none()
+        );
+        assert!(
+            extension
+                .edits(pair, body, BlockState::AIR, |_| Some(BlockState::AIR))
+                .is_some()
+        );
+        assert!(pair.retract(pair.extended, pair.head_state).is_some());
+        let mut strokes = Strokes::default();
+        let budget = PulseBudget::default();
+        strokes.arm(&budget, pair, extension, 0, || Some(())).unwrap();
+        let mut stroke = strokes.take(p).unwrap();
+        stroke.phase = Phase::Extended { due: None };
+        strokes.put(stroke);
+        assert!(strokes.protects(clearance));
+        assert!(!strokes.protects(clearance.relative(Direction::East)));
     }
 
     #[test]

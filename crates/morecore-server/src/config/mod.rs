@@ -85,6 +85,7 @@ pub struct ServerConfig {
     pub experimental_survival_mining: bool,
     pub experimental_ripe_fruit_harvest: bool,
     pub experimental_sea_lantern_harvest: bool,
+    pub experimental_clay_harvest: bool,
     pub experimental_ground_items: bool,
     pub experimental_static_item_merging: bool,
     pub experimental_wheat_harvest: bool,
@@ -453,6 +454,10 @@ impl ServerConfig {
                 && core.world.experimental_ground_items
                 && !core.world.persistent,
             experimental_sea_lantern_harvest: core.world.experimental_sea_lantern_harvest
+                && core.world.experimental_survival_mining
+                && core.world.experimental_ground_items
+                && !core.world.persistent,
+            experimental_clay_harvest: core.world.experimental_clay_harvest
                 && core.world.experimental_survival_mining
                 && core.world.experimental_ground_items
                 && !core.world.persistent,

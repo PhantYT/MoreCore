@@ -120,9 +120,21 @@ pub(super) fn sea_lantern_drop(state: BlockState, count: i32) -> Option<ItemStac
     Some(ItemStack::new(item_by_name("prismarine_crystals")?, count))
 }
 
+pub(super) fn ordinary_clay(state: BlockState) -> bool {
+    state.is_valid() && state.block().name == "clay"
+}
+
+pub(super) fn clay_drop(state: BlockState) -> Option<ItemStack> {
+    if !ordinary_clay(state) {
+        return None;
+    }
+    Some(ItemStack::new(item_by_name("clay_ball")?, 4))
+}
+
 pub(super) fn plain_harvest_drops(config: &crate::config::ServerConfig, state: BlockState) -> bool {
     (config.experimental_ripe_fruit_harvest && ripe_fruit(state))
         || (config.experimental_sea_lantern_harvest && sea_lantern(state))
+        || (config.experimental_clay_harvest && ordinary_clay(state))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -163,6 +175,11 @@ impl MiningState {
         // Java's ordinary 0.3 hardness and no correct-tool requirement give
         // nine dry grounded empty-hand ticks at 1/(30 * hardness).
         self.start_with_budget(tick, sample, sea_lantern(sample.state).then_some(9))
+    }
+
+    pub(super) fn start_clay(&mut self, tick: u64, sample: MiningSample) -> bool {
+        // Clay hardness is 0.6 with no correct-tool requirement: 18 hand ticks.
+        self.start_with_budget(tick, sample, ordinary_clay(sample.state).then_some(18))
     }
 
     fn start_with_budget(&mut self, tick: u64, sample: MiningSample, budget: Option<u64>) -> bool {
@@ -383,6 +400,38 @@ mod tests {
         for other in ["glass_pane", "white_stained_glass", "white_stained_glass_pane"] {
             assert!(empty_hand_break_ticks(BlockState::parse(other).unwrap()).is_none());
         }
+    }
+
+    #[test]
+    fn exact_clay_hand_harvest_waits_eighteen_ticks_and_drops_four_balls() {
+        let clay = BlockState::default_of("clay").unwrap();
+        let other = BlockState::default_of("terracotta").unwrap();
+        assert_eq!(
+            clay_drop(clay),
+            Some(ItemStack::new(item_by_name("clay_ball").unwrap(), 4))
+        );
+        assert_eq!(clay_drop(other), None);
+        let sample = MiningSample {
+            target: BlockPos::new(1, 4, 1),
+            state: clay,
+            position: [1.5, 4.0, 0.5],
+            hand: None,
+            on_ground: true,
+        };
+        let mut mining = MiningState::default();
+        assert!(mining.start_clay(10, sample));
+        assert!(!mining.finish(27, sample));
+        assert!(!mining.finish(28, sample));
+        assert!(mining.start_clay(30, sample));
+        assert!(mining.finish(48, sample));
+        assert!(!mining.finish(49, sample));
+        assert!(!mining.start_clay(
+            50,
+            MiningSample {
+                state: other,
+                ..sample
+            }
+        ));
     }
 
     #[test]

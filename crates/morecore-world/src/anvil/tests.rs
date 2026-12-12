@@ -223,33 +223,34 @@ fn maximum_inline_record_is_bounded_and_larger_one_never_publishes() {
     );
 }
 
+fn run_vanilla_region_file(operation: &str, file: &Path) {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/RegionFileInterop.java");
+    let cp = std::env::var_os("MORECORE_VANILLA_CP").expect("set MORECORE_VANILLA_CP");
+    let java = std::env::var_os("MORECORE_JAVA").unwrap_or_else(|| "java".into());
+    let out = std::process::Command::new(&java)
+        .arg("--class-path")
+        .arg(&cp)
+        .arg(&fixture)
+        .arg(operation)
+        .arg(file)
+        .output()
+        .expect("launch fixture JDK");
+    assert!(
+        out.status.success(),
+        "vanilla {operation} failed:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// Optional cross-check against the official RegionFile API. Set MORECORE_VANILLA_CP to a
 /// Mojang-mapped 1.21.11 JAR and runtime dependencies; use MORECORE_JAVA to override the JDK.
 #[test]
 #[ignore = "requires the local Mojang-mapped 1.21.11 classpath"]
 fn vanilla_regionfile_reads_and_writes_our_container() {
     let dir = Temp::new();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/RegionFileInterop.java");
-    let cp = std::env::var_os("MORECORE_VANILLA_CP").expect("set MORECORE_VANILLA_CP");
-    let java = std::env::var_os("MORECORE_JAVA").unwrap_or_else(|| "java".into());
-    let run = |operation: &str, file: &Path| {
-        let out = std::process::Command::new(&java)
-            .arg("--class-path")
-            .arg(&cp)
-            .arg(&fixture)
-            .arg(operation)
-            .arg(file)
-            .output()
-            .expect("launch fixture JDK");
-        assert!(
-            out.status.success(),
-            "vanilla {operation} failed:\n{}\n{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
     let path = dir.file(REGION);
-    run("write", &path);
+    run_vanilla_region_file("write", &path);
     // DEFLATE of the same four-byte NBT from a separate zlib implementation.
     let encoded = b"\x78\x9c\xe3\x62\x60\x60\x00\x00\x00\x2c\x00\x0b";
     let mut reader = RegionFile::open(&path, REGION).unwrap();
@@ -263,7 +264,38 @@ fn vanilla_regionfile_reads_and_writes_our_container() {
     let mut writer = RegionFile::open_or_create(&other, REGION).unwrap();
     writer.write_chunk(A, Compression::Zlib, 0, encoded).unwrap();
     drop(writer);
-    run("verify", &other);
+    run_vanilla_region_file("verify", &other);
+}
+
+/// Java writes a genuine external sidecar and later reads it alongside a Rust-written neighbor.
+#[test]
+#[ignore = "requires the local Mojang-mapped 1.21.11 classpath"]
+fn vanilla_external_regionfile_survives_inline_neighbor_save() {
+    let dir = Temp::new();
+    let path = dir.file(REGION);
+    run_vanilla_region_file("write-external", &path);
+
+    let mut region = RegionFile::open_for_update(&path, REGION).unwrap();
+    let ChunkPayload::External { file_name } = region.read_chunk(A).unwrap().unwrap().payload else {
+        panic!("this fixture must exceed the inline sector limit");
+    };
+    let sidecar = path.with_file_name(file_name);
+    let original_sidecar = std::fs::read(&sidecar).unwrap();
+    assert!(original_sidecar.len() > MAX_INLINE_BYTES);
+    let original_region = std::fs::read(&path).unwrap();
+    let nbt = [10, 0, 0, 0];
+    assert_eq!(
+        region
+            .write_chunk(A, Compression::Uncompressed, 1, &nbt)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), original_region);
+    region.write_chunk(B, Compression::Uncompressed, 2, &nbt).unwrap();
+    drop(region);
+    assert_eq!(std::fs::read(&sidecar).unwrap(), original_sidecar);
+    run_vanilla_region_file("verify-external", &path);
 }
 
 #[cfg(unix)]

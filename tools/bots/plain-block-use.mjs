@@ -102,9 +102,10 @@ const redstoneOreTouchFixture = redstoneOreSurvivalTouchFixture || process.env.M
 const redstoneOreStepFixture = process.env.MC_PLAIN_REDSTONE_ORE_STEP === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const verticalPistonFixture = process.env.MC_PLAIN_VERTICAL_EMPTY_PISTON === '1'
+const stickyEmptyPistonFixture = process.env.MC_PLAIN_STICKY_EMPTY_PISTON === '1'
 const pistonLeverFixture = process.env.MC_PLAIN_PISTON_SIDE_LEVER === '1'
 const pistonButtonFixture = process.env.MC_PLAIN_PISTON_SIDE_BUTTON === '1'
-const emptyPistonFixture = verticalPistonFixture || pistonLeverFixture || pistonButtonFixture || process.env.MC_PLAIN_EMPTY_PISTON === '1'
+const emptyPistonFixture = verticalPistonFixture || stickyEmptyPistonFixture || pistonLeverFixture || pistonButtonFixture || process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const wetIronTrapdoorFixture = process.env.MC_PLAIN_WET_IRON_TRAPDOOR_POWER === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
 const copperTrapdoorFixture = process.env.MC_PLAIN_COPPER_TRAPDOOR_POWER === '1'
@@ -3357,8 +3358,10 @@ async function check (server, actor, viewer, enabled) {
     return
   }
   if (emptyPistonFixture) {
-    const piston = at(0, 2)
+    const piston = at(0, stickyEmptyPistonFixture ? 3 : 2)
     const head = piston.offset(0, 0, -1)
+    const pull = head.offset(0, 0, -1)
+    const pistonName = stickyEmptyPistonFixture ? 'sticky_piston' : 'piston'
     const side = piston.offset(1, 0, 0)
     const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
     const have = (pos, name) => both(state => block(state, pos)?.name === name)
@@ -3367,9 +3370,9 @@ async function check (server, actor, viewer, enabled) {
       actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
     }
     const clear = async pos => { dig(pos); await wait(() => have(pos, 'air'), 'edit did not clear block') }
-    const extended = () => have(piston, 'piston') && prop(piston, 'extended', true) &&
-      have(head, 'piston_head') && prop(head, 'facing', 'north') && prop(head, 'type', 'normal')
-    const resting = () => have(piston, 'piston') && prop(piston, 'extended', false)
+    const extended = () => have(piston, pistonName) && prop(piston, 'extended', true) &&
+      have(head, 'piston_head') && prop(head, 'facing', 'north') && prop(head, 'type', stickyEmptyPistonFixture ? 'sticky' : 'normal')
+    const resting = () => have(piston, pistonName) && prop(piston, 'extended', false)
     const trySideLever = async () => {
       await place('lever', 1, side)
       assert.ok(prop(side, 'face', 'floor') && prop(side, 'powered', false) && resting() && have(head, 'air'),
@@ -3409,7 +3412,7 @@ async function check (server, actor, viewer, enabled) {
     const ground = actor.legacy ? { onGround: true } :
       { flags: { onGround: true, hasHorizontalCollision: false } }
     actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
-    await place('piston', 0, piston)
+    await place(pistonName, 0, piston)
     assert.ok(resting() && prop(piston, 'facing', 'north'), 'wrong piston fixture facing')
     await place('redstone_block', 1, head)
     await sendFence()
@@ -3421,6 +3424,15 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(resting() && have(head, 'stone'), 'obstructed piston changed a full block')
     await clear(side)
     await clear(head)
+    if (stickyEmptyPistonFixture) {
+      await place('stone', 1, pull)
+      await place('redstone_block', 1, side)
+      await sendFence()
+      assert.ok(resting() && have(head, 'air') && have(pull, 'stone'),
+        'sticky empty subset operated with a nonempty pull cell')
+      await clear(side)
+      await clear(pull)
+    }
 
     positionPacket(viewer, [head.x + 0.5, head.y, head.z + 0.5], true)
     await sendFence(viewer)
@@ -3439,7 +3451,16 @@ async function check (server, actor, viewer, enabled) {
       console.log(`PASS ${actor.version}: empty stroke remains disabled.`)
       return
     }
+    if (stickyEmptyPistonFixture) console.log(`CONTROL ${actor.version}: actual sticky base, known empty head/pull cells and an adjacent redstone source.`)
     await wait(extended, 'clear powered piston did not publish an expected head')
+    if (stickyEmptyPistonFixture) {
+      actor.bot._client.write('set_creative_slot', { slot: 38,
+        item: Item.toNotch(new Item(actor.bot.registry.itemsByName.stone.id, 1)) })
+      select(2)
+      use(pull.offset(0, -1, 0), 1, [0.5, 1, 0.5])
+      await sendFence()
+      assert.ok(extended() && have(pull, 'air'), 'extended sticky stroke lost its empty pull reservation')
+    }
     dig(head)
     dig(piston)
     await sendFence()

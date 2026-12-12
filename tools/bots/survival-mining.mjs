@@ -22,7 +22,8 @@ const testLanternCost = process.env.MC_SURVIVAL_MINING_SEA_LANTERN_EXHAUSTION ==
 const testLantern = testLanternCost || process.env.MC_SURVIVAL_MINING_SEA_LANTERN === '1'
 const testSlabFloor = process.env.MC_SURVIVAL_MINING_SLAB_FLOOR === '1'
 const testGlass = process.env.MC_SURVIVAL_MINING_GLASS === '1'
-const initialBlock = testGlass ? 'glass' : testLantern ? 'sea_lantern' : 'stone'
+const testClay = process.env.MC_SURVIVAL_MINING_CLAY === '1'
+const initialBlock = testClay ? 'clay' : testGlass ? 'glass' : testLantern ? 'sea_lantern' : 'stone'
 const servers = []
 const clients = new Set()
 // Stone requires 150 authoritative ticks (nominally 7.5 s). Give loopback fixtures margin.
@@ -62,11 +63,12 @@ async function launch (label, experimental) {
     name, uuid: uuid(name), level: 3, bypassesPlayerLimit: false
   }))))
   // No key at all in the default fixture: this verifies the actual default.
-  if (experimental || testLantern) {
+  if (experimental || testLantern || testClay) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-survival-mining = true\n' +
-      (testLantern ? 'experimental-ground-items = true\n' : '') +
+      ((testLantern || testClay) ? 'experimental-ground-items = true\n' : '') +
       ((testLanternCost || testGlass) ? 'experimental-vitals = true\n' : '') +
-      (experimental && testLantern ? 'experimental-sea-lantern-harvest = true\n' : ''))
+      (experimental && testLantern ? 'experimental-sea-lantern-harvest = true\n' : '') +
+      (experimental && testClay ? 'experimental-clay-harvest = true\n' : ''))
   }
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -144,14 +146,14 @@ function enter (server, profile) {
     bot._client.on('update_health', p => state.health.push([p.health, p.food, p.foodSaturation]))
     bot.on('messagestr', message => state.messages.push(message))
   }
-  if (testLantern) {
+  if (testLantern || testClay) {
     state.itemSpawns = []
     bot._client.on('spawn_entity', packet => {
       if (packet.type === bot.registry.entitiesByName.item.id) state.itemSpawns.push(packet)
     })
   }
   bot._client.on('entity_metadata', packet => {
-    if (testLantern) state.stacks.push(packet)
+    if (testLantern || testClay) state.stacks.push(packet)
   })
   bot.on('entitySpawn', entity => {
     if (entity.name === 'item') state.drops.push(entity.id)
@@ -352,6 +354,45 @@ async function checkOptIn (server, state) {
   console.log(`PASS ${state.version}: opt-in early/wrong-target/held-slot cancellation; one timed no-drop stone break; original creative behavior.`)
 }
 
+async function checkClay (server, state, enabled) {
+  const { bot, first, second } = state
+  const label = state.version + ': '
+  const wait = (ready, message) => until(ready, label + message, () => problem(server, state))
+  const ids = () => state.itemSpawns.filter(p =>
+    p.x === first.x + 0.5 && p.y === first.y + 0.125 && p.z === first.z + 0.5).map(p => p.entityId)
+  const removed = []
+  bot._client.on('entity_destroy', packet => removed.push(...packet.entityIds))
+  const inventory = () => bot.inventory.items().filter(item => item.name === 'clay_ball')
+    .reduce((n, item) => n + item.count, 0)
+  assert.equal(inventory(), 0)
+  await dig(server, state, first, 0)
+  await dig(server, state, first, 2, 'clay')
+  assert.deepEqual(ids(), [], 'early finish spawned clay')
+  await dig(server, state, first, 0)
+  await sleep(1150)
+  await dig(server, state, first, 2, enabled ? 'air' : 'clay')
+  if (!enabled) {
+    assert.deepEqual(ids(), [], 'disabled option produced clay')
+    console.log(`PASS ${state.version}: no clay harvest without its own opt-in.`)
+    return
+  }
+  const clay = bot.registry.itemsByName.clay_ball.id
+  await wait(() => ids().length === 1 && state.stacks.some(p => p.entityId === ids()[0] && p.metadata.some(m =>
+    m.key === (state.legacy ? 7 : 8) && m.value?.itemId === clay && m.value.itemCount === 4)),
+  'exact four-clay-ball entity did not spawn')
+  const id = ids()[0]
+  assert.equal(inventory(), 0, 'clay entered inventory without pickup')
+  await dig(server, state, first, 2)
+  positionPacket(state, [first.x + 0.5, first.y, first.z + 0.5])
+  await wait(() => inventory() === 4 && removed.includes(id), 'exact picked-up clay or removal missing')
+  await sleep(250)
+  assert.deepEqual(ids(), [id], 'replay spawned a second clay stack')
+  assert.equal(removed.filter(gone => gone === id).length, 1)
+  assert.equal(inventory(), 4)
+  assert.equal(bot.blockAt(second)?.name, 'clay', 'unrelated neighboring clay was broken')
+  console.log(`PASS ${state.version}: one timed hand harvest gives four clay balls only through pickup; early/duplicate STOP conserved inventory.`)
+}
+
 async function checkSeaLantern (server, state, enabled) {
   const { bot, first } = state
   const fail = () => problem(server, state)
@@ -426,7 +467,7 @@ async function checkSeaLantern (server, state, enabled) {
 async function check (label, enabled) {
   const server = await launch(label, enabled)
   const states = await Promise.all(profiles.map(profile => setup(server, profile)))
-  await Promise.all(states.map(state => testGlass ? checkGlass(server, state, enabled) : testSlabFloor ? checkSlabFloor(server, state, enabled) : testLantern ? checkSeaLantern(server, state, enabled) : enabled ? checkOptIn(server, state) : checkDefault(server, state)))
+  await Promise.all(states.map(state => testClay ? checkClay(server, state, enabled) : testGlass ? checkGlass(server, state, enabled) : testSlabFloor ? checkSlabFloor(server, state, enabled) : testLantern ? checkSeaLantern(server, state, enabled) : enabled ? checkOptIn(server, state) : checkDefault(server, state)))
   await stop(server, true)
 }
 
