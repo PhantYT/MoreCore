@@ -8,6 +8,8 @@ const EXHAUSTION_STEP: f32 = 4.0;
 const MAX_EXHAUSTION: f32 = 40.0;
 const REGEN_MIN_FOOD: i32 = 18;
 const REGEN_INTERVAL_TICKS: u64 = 80;
+const PEACEFUL_HEAL_INTERVAL_TICKS: u64 = 20;
+const PEACEFUL_FOOD_INTERVAL_TICKS: u64 = 10;
 const REGEN_SATURATED_INTERVAL_TICKS: u64 = 10;
 const REGEN_EXHAUSTION: f32 = 6.0;
 const STARVATION_INTERVAL_TICKS: u64 = 80;
@@ -232,6 +234,8 @@ impl Vitals {
 pub(super) struct NaturalRegen {
     eligible_since: Option<u64>,
     last_tick: Option<u64>,
+    peaceful: bool,
+    peaceful_food_since: Option<u64>,
 }
 
 impl NaturalRegen {
@@ -243,10 +247,60 @@ impl NaturalRegen {
         stats.is_alive() && stats.wire.food >= REGEN_MIN_FOOD && stats.wire.health < MAX_HEALTH
     }
 
+    /// Common peaceful healing and food refill; no food/saturation is spent on healing.
+    /// The 1.21.11 saturation refill is not included in this shared living-state subset.
+    pub fn tick_peaceful(&mut self, now: u64, stats: &mut Vitals) -> bool {
+        if !self.peaceful || self.last_tick.is_some_and(|last| now < last) {
+            self.reset();
+        }
+        if !stats.is_alive() {
+            self.reset();
+            return false;
+        }
+        self.peaceful = true;
+        self.last_tick = Some(now);
+        let mut changed = false;
+        if Self::due(
+            &mut self.eligible_since,
+            now,
+            stats.wire.health < MAX_HEALTH,
+            PEACEFUL_HEAL_INTERVAL_TICKS,
+        ) {
+            changed = stats.heal(1.0);
+        }
+        if Self::due(
+            &mut self.peaceful_food_since,
+            now,
+            stats.wire.food < MAX_FOOD,
+            PEACEFUL_FOOD_INTERVAL_TICKS,
+        ) {
+            stats.wire.food += 1;
+            stats.reset_starvation();
+            changed = true;
+        }
+        changed
+    }
+
+    fn due(since: &mut Option<u64>, now: u64, eligible: bool, interval: u64) -> bool {
+        if !eligible {
+            *since = None;
+            return false;
+        }
+        let start = *since.get_or_insert(now);
+        if now.saturating_sub(start) < interval {
+            return false;
+        }
+        *since = Some(now);
+        true
+    }
+
     /// Observe one tick; a long elapsed interval can grant at most one healing step.
     /// An ineligible observation or a backwards clock clears the old interval.
     /// Return true only if a field in the health packet changed.
     pub fn tick(&mut self, now: u64, stats: &mut Vitals, saturated_regen: bool) -> bool {
+        if self.peaceful {
+            self.reset();
+        }
         if !Self::eligible(stats) {
             self.reset();
             return false;
@@ -310,6 +364,40 @@ mod tests {
         assert!(vitals.hot_floor_due(134));
         let restored = Vitals::from_saved(20.0, 20, 5.0, 0.0).unwrap();
         assert!(!restored.has_recent_hot_floor_sample(134));
+    }
+
+    #[test]
+    fn peaceful_independently_refills_hunger_and_heals_without_exhaustion() {
+        let mut stats = Vitals::from_saved(18.5, 17, 0.0, 0.25).unwrap();
+        let mut regen = NaturalRegen::default();
+        assert!(!regen.tick_peaceful(5, &mut stats));
+        assert!(!regen.tick_peaceful(14, &mut stats));
+        assert!(regen.tick_peaceful(15, &mut stats));
+        assert_eq!((stats.wire.health, stats.wire.food), (18.5, 18));
+        assert!(regen.tick_peaceful(25, &mut stats));
+        assert_eq!((stats.wire.health, stats.wire.food), (19.5, 19));
+        assert!(regen.tick_peaceful(1000, &mut stats));
+        assert_eq!((stats.wire.health, stats.wire.food), (20.0, 20));
+        assert!(!regen.tick_peaceful(2000, &mut stats));
+        assert_eq!((stats.wire.saturation, stats.saved_exhaustion()), (0.0, 0.25));
+    }
+
+    #[test]
+    fn peaceful_timers_reset_on_mode_change_backward_tick_and_death() {
+        let mut stats = Vitals::from_saved(18.0, 19, 0.0, 0.0).unwrap();
+        let mut regen = NaturalRegen::default();
+        assert!(!regen.tick_peaceful(90, &mut stats));
+        assert!(!regen.tick_peaceful(80, &mut stats));
+        assert!(!regen.tick_peaceful(89, &mut stats));
+        assert!(regen.tick_peaceful(90, &mut stats));
+        assert!(!regen.tick(150, &mut stats, false));
+        assert!(!regen.tick_peaceful(200, &mut stats));
+        assert!(!regen.tick_peaceful(219, &mut stats));
+        assert!(regen.tick_peaceful(220, &mut stats));
+        assert_eq!(stats.wire.health, 19.0);
+        assert!(matches!(stats.hurt_lethal(20.0), VitalDamage::Died));
+        assert!(!regen.tick_peaceful(500, &mut stats));
+        assert_eq!(stats.wire.health, 0.0);
     }
 
     #[test]

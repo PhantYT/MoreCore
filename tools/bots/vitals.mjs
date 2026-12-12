@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-vitals-'))
 const binary = process.env.MC_VITALS_BINARY
   ? resolve(process.env.MC_VITALS_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const testPeaceful = process.env.MC_VITALS_PEACEFUL === '1'
 const testStarvation = process.env.MC_VITALS_STARVATION === '1'
 const testHayFall = process.env.MC_VITALS_HAY_FALL === '1'
 const testHotFloor = process.env.MC_VITALS_HOT_FLOOR === '1'
@@ -57,7 +58,8 @@ async function launch (label, experimental, starvation) {
   if (experimental) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-vitals = true\n' +
       (starvation?.enabled ? 'experimental-starvation = true\n' : '') +
-      (starvation?.death ? 'experimental-death = true\n' : ''))
+      (starvation?.death ? 'experimental-death = true\n' : '') +
+      (starvation?.food ? 'experimental-food = true\n' : ''))
   }
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -132,6 +134,34 @@ function positionPacket (state, at, onGround) {
   state.bot.entity.onGround = onGround
   const flags = state.legacy ? { onGround } : { flags: { onGround, hasHorizontalCollision: false } }
   state.bot._client.write('position', { x, y, z, ...flags })
+}
+
+async function checkPeaceful (server, state, enabled) {
+  const wait = (ready, label) => until(ready, state.version + ': peaceful: ' + label,
+    () => problem(server, state))
+  const last = () => state.health.at(-1)
+  await wait(() => last()?.[0] === 20 && last()?.[1] === 20, 'initial vitals not received')
+  state.bot.chat('/morecore test-vitals exhaust 20')
+  await wait(() => last()?.[2] === 0, 'saturation did not drain before hunger')
+  const mark = state.health.length
+  state.bot.chat('/morecore test-vitals exhaust 20')
+  state.bot.chat('/morecore test-vitals damage 3')
+  await wait(() => last()?.[0] === 17 && last()?.[1] === 15, 'exact low-health and low-food start not received')
+  if (!enabled) {
+    await sleep(1450)
+    assert.deepEqual(last(), [17, 15, 0], state.version + ': peaceful refill despite food flag off')
+  } else {
+    await wait(() => last()?.[0] === 20 && last()?.[1] === 20, 'health and hunger did not refill')
+    const after = state.health.slice(mark)
+    for (const food of [16, 17, 18, 19, 20]) {
+      assert.ok(after.some(packet => packet[1] === food), state.version + ': missed one-food refill')
+    }
+    for (const hp of [18, 19, 20]) {
+      assert.ok(after.some(packet => packet[0] === hp), state.version + ': missed one-HP refill')
+    }
+    assert.ok(after.every(packet => packet[2] === 0), state.version + ': refill unexpectedly changed saturation')
+  }
+  console.log(`PASS ${state.version}: peaceful HP and hunger refill follow the food flag ${enabled}; no saturation is spent or created.`)
 }
 
 async function checkStarvation (server, state, scenario) {
@@ -370,7 +400,13 @@ async function check (server, state, index, enabled) {
 }
 
 try {
-  if (testStarvation) {
+  if (testPeaceful) {
+    for (const enabled of [false, true]) {
+      const server = await launch(`peaceful-${enabled}`, true, { difficulty: 'peaceful', food: enabled })
+      await Promise.all(profiles.map(profile => checkPeaceful(server, enter(server, profile), enabled)))
+      await stop(server, true)
+    }
+  } else if (testStarvation) {
     for (const scenario of [
       { difficulty: 'normal', enabled: false },
       { difficulty: 'peaceful', enabled: true },

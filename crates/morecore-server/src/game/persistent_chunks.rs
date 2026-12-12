@@ -51,6 +51,7 @@ enum Pending {
     PortalLoad(ChunkPos),
     Save(ChunkSaveToken),
     Pregen(ChunkPos),
+    PregenSave(ChunkSaveToken),
 }
 
 /// Spend a shared budget one successful read per player per round. Player ids are stable
@@ -231,7 +232,7 @@ impl PersistentChunks {
                 Pending::Load(_) => load += 1,
                 Pending::PortalLoad(_) => portal += 1,
                 Pending::Save(_) => save += 1,
-                Pending::Pregen(_) => pregen += 1,
+                Pending::Pregen(_) | Pending::PregenSave(_) => pregen += 1,
             }
         }
         let chest = usize::from(self.chest_in_flight.is_some());
@@ -377,7 +378,7 @@ impl PersistentChunks {
         })
     }
 
-    fn queue_pregen(&mut self, regions: &Regionizer<Region>, world: &WorldInfo) -> io::Result<()> {
+    fn queue_pregen(&mut self, regions: &mut Regionizer<Region>, world: &WorldInfo) -> io::Result<()> {
         let mut budget = PREGEN_ADMIT
             .min(PREGEN_OUTSTANDING.saturating_sub(self.pregen.pending()))
             .min(CAPACITY - self.pending.len());
@@ -392,14 +393,27 @@ impl PersistentChunks {
                 // otherwise pregen reports success with a hole in the requested square.
                 break;
             }
-            if regions
+            if let Some(region) = regions
                 .owner_of(SectionPos::of(pos))
-                .and_then(|id| regions.get(id))
-                .is_some_and(|region| region.chunks.is_loaded(pos))
+                .and_then(|id| regions.get_mut(id))
+                .filter(|region| region.chunks.is_loaded(pos))
             {
-                // In-memory chunks may have no disk revision yet. Let normal saves own them;
-                // writing behind their back would cause a stale-revision failure on live edits.
-                self.pregen.skip();
+                if let Some(save) = region.chunks.prepare_pregen_save(pos) {
+                    let token = save.token;
+                    let ticket = self
+                        .io
+                        .submit(DiskWork::SaveChunk(Box::new(save.stored)))
+                        .map_err(|e| {
+                            region.chunks.apply_save(token, None);
+                            io::Error::other(format!("could not queue pregen save {pos:?}: {:?}", e.why))
+                        })?;
+                    self.pending.insert(ticket, Pending::PregenSave(token));
+                    self.pregen.submit();
+                    budget -= 1;
+                } else {
+                    // Existing disk revisions and dirty/in-flight live writes retain ownership.
+                    self.pregen.skip();
+                }
                 continue;
             }
 
@@ -596,7 +610,8 @@ impl PersistentChunks {
                     tracing::info!("{message}");
                 }
             }
-            Pending::Save(token) => {
+            Pending::Save(token) | Pending::PregenSave(token) => {
+                let pregen = matches!(pending, Pending::PregenSave(_));
                 let pos = token.pos;
                 let region = regions
                     .owner_of(SectionPos::of(pos))
@@ -605,7 +620,20 @@ impl PersistentChunks {
                 let saved = match work.result {
                     Ok(DiskReply::ChunkSaved(snapshot)) => *snapshot,
                     Err(fail) => {
-                        region.chunks.apply_save(token, None);
+                        if !region.chunks.apply_save(token, None) {
+                            return Err(io::Error::other(format!(
+                                "stale failed save completion for chunk {pos:?}"
+                            )));
+                        }
+                        if pregen {
+                            if let Some(message) = self
+                                .pregen
+                                .complete(Err(format!("chunk {pos:?}: {}", fail.error)))
+                            {
+                                tracing::info!("{message}");
+                            }
+                            return Ok(());
+                        }
                         return Err(io::Error::other(format!(
                             "could not save chunk {pos:?}: {}",
                             fail.error
@@ -617,6 +645,11 @@ impl PersistentChunks {
                     return Err(io::Error::other(format!(
                         "stale save completion for chunk {pos:?}"
                     )));
+                }
+                if pregen {
+                    if let Some(message) = self.pregen.complete(Ok(true)) {
+                        tracing::info!("{message}");
+                    }
                 }
             }
         }
@@ -1213,7 +1246,7 @@ mod tests {
         io.loading.insert(target);
 
         io.pregen.start(ChunkPos::new(0, 0), 1).unwrap();
-        io.queue_pregen(&regions, &world).unwrap();
+        io.queue_pregen(&mut regions, &world).unwrap();
         assert_eq!(io.pregen.peek(), Some(target));
         assert_eq!(io.pregen.pending(), 0);
 
@@ -1222,7 +1255,7 @@ mod tests {
         assert!(regions.owner_of(SectionPos::of(target)).is_none());
         assert!(!io.loading.contains(&target));
         for tick in 2..12 {
-            io.queue_pregen(&regions, &world).unwrap();
+            io.queue_pregen(&mut regions, &world).unwrap();
             while io.pregen.pending() != 0 {
                 let outcome = io.io.wait().unwrap();
                 io.apply_result(&mut regions, &world, tick, outcome, false)
@@ -1255,6 +1288,62 @@ mod tests {
                 assert_eq!(stored.chunk().pos(), pos);
             }
         }
+    }
+
+    #[test]
+    fn pregen_checkpoints_a_clean_holder_and_later_edits_follow_its_disk_revision() {
+        use super::super::world_disk::WorldDisk;
+        use morecore_data::BlockState;
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let target = ChunkPos::new(-1, -1);
+        let point = BlockPos::new(-16, 8, -16);
+        let stone = BlockState::default_of("stone").unwrap();
+        let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let id = regions.create();
+        let section = SectionPos::of(target);
+        let region = regions.get_mut(id).unwrap();
+        region.sections.add_ref(section);
+        assert!(region.chunks.load(target, 0, &world));
+        regions.resolve(1);
+        let owner = regions.owner_of(section).unwrap();
+
+        io.pregen.start(ChunkPos::new(0, 0), 1).unwrap();
+        io.queue_pregen(&mut regions, &world).unwrap();
+        assert!(
+            io.pending
+                .values()
+                .any(|work| matches!(work, Pending::PregenSave(t) if t.pos == target))
+        );
+        assert_eq!(
+            regions.get_mut(owner).unwrap().chunks.set_block(point, stone),
+            Some(BlockState::AIR)
+        );
+        io.queue_saves(&mut regions, WRITE_BUDGET).unwrap();
+        assert!(
+            !io.pending
+                .values()
+                .any(|work| matches!(work, Pending::Save(t) if t.pos == target)),
+            "A later edit cannot issue a competing write against the old baseline"
+        );
+
+        let completion = io.io.wait().unwrap();
+        io.apply_result(&mut regions, &world, 2, completion, false)
+            .unwrap();
+        assert_eq!(regions.get(owner).unwrap().chunks.block(point), Some(stone));
+        io.finish(&mut regions, &world, 3).unwrap();
+        let mut disk = WorldDisk::open(&f.0).unwrap();
+        let reread = disk
+            .load_chunk(
+                target,
+                world.dimension.min_y(),
+                world.dimension.height(),
+                world.default_biome(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(reread.chunk().block(point.x & 15, point.y, point.z & 15), stone);
     }
 
     #[test]

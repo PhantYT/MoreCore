@@ -55,6 +55,22 @@ pub(in super::super) enum CopperUse {
     Scrape,
 }
 
+/// Axe-stripping changes only an unstripped log, wood, stem, hyphae or bamboo block
+/// with an actual registered stripped counterpart, preserving its original axis.
+pub(in super::super) fn strip_pillar(state: BlockState) -> Option<BlockState> {
+    if !state.is_valid() {
+        return None;
+    }
+    let source = state.block().name;
+    if source.starts_with("stripped_")
+        || (source != "bamboo_block" && !block_has_tag(state.block_id(), "logs"))
+    {
+        return None;
+    }
+    let axis = state.get("axis")?;
+    BlockState::default_of(&format!("stripped_{source}"))?.with("axis", axis)
+}
+
 /// Wax or scrape one known noninteractive copper block without resetting its
 /// orientation, slab shape, or waterlogging. Scraping removes wax first.
 pub(in super::super) fn use_copper(state: BlockState, action: CopperUse) -> Option<BlockState> {
@@ -341,6 +357,30 @@ mod tests {
             assert_eq!(use_copper(unsupported, Wax), None);
             assert_eq!(use_copper(unsupported, Scrape), None);
         }
+    }
+
+    #[test]
+    fn strip_preserves_each_pillar_axis_and_excludes_noncanonical_targets() {
+        for name in [
+            "oak_log",
+            "mangrove_wood",
+            "warped_stem",
+            "crimson_hyphae",
+            "bamboo_block",
+        ] {
+            for axis in ["x", "y", "z"] {
+                let base = BlockState::from_properties(name, [("axis", axis)]).unwrap();
+                let stripped = strip_pillar(base).unwrap();
+                assert_eq!(stripped.block().name, format!("stripped_{name}"));
+                assert_eq!(stripped.get("axis"), Some(axis));
+                assert_eq!(strip_pillar(stripped), None);
+            }
+        }
+        assert_eq!(strip_pillar(BlockState::default_of("oak_planks").unwrap()), None);
+        assert_eq!(
+            strip_pillar(BlockState::default_of("quartz_pillar").unwrap()),
+            None
+        );
     }
 
     #[test]

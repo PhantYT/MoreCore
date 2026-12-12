@@ -857,7 +857,7 @@ impl Region {
             self.validate_chest_views();
         }
         if ctx.config.experimental_food {
-            self.tick_food(ctx.tick, ctx.config.experimental_saturated_regen);
+            self.tick_food(ctx.tick, difficulty, ctx.config.experimental_saturated_regen);
         }
         if ctx.config.experimental_starvation {
             self.tick_starvation(ctx.tick, difficulty, ctx.config.experimental_death);

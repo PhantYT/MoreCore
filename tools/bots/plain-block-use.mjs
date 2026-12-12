@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const stripFixture = process.env.MC_PLAIN_STRIP_PILLARS === '1'
 const copperFixture = process.env.MC_PLAIN_COPPER_USE === '1'
 const woodFixture = process.env.MC_PLAIN_WOOD_USE === '1'
 const cakeFixture = process.env.MC_PLAIN_CAKE_USE === '1'
@@ -190,6 +191,28 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (stripFixture) {
+    const target = at(0, 1)
+    const second = at(1, 0)
+    await place('oak_log', 0, target)
+    await place('warped_stem', 0, second)
+    const axe = new Item(actor.bot.registry.itemsByName.wooden_axe.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 42, item: Item.toNotch(axe) })
+    select(6)
+    for (const [pos, name] of [[target, 'oak_log'], [second, 'warped_stem']]) {
+      const expected = enabled ? 'stripped_' + name : name
+      use(pos, 1, [0.5, 1, 0.5])
+      await sendFence()
+      const exact = () => both(state => block(state, pos)?.name === expected &&
+        property(state, pos, 'axis') === 'y')
+      await wait(exact, 'axe did not preserve the pillar axis and strip gate for ' + name)
+      use(pos, 1, [0.5, 1, 0.5])
+      await sendFence()
+      assert.ok(exact(), 'repeated axe use changed the pillar')
+    }
+    console.log(`PASS ${actor.version}: Creative axe preserves log/stem axis and respects flag ${enabled}.`)
+    return
   }
   if (copperFixture) {
     const target = at(0, 1)

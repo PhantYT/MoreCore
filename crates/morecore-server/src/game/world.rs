@@ -547,6 +547,33 @@ impl Chunks {
         true
     }
 
+    /// An explicit pregen can persist a viewed but not yet edited flat chunk. Use
+    /// the same holder token as ordinary saves so subsequent edits reconcile to
+    /// this write's baseline instead of trying to write against an empty slot.
+    pub(super) fn prepare_pregen_save(&mut self, pos: ChunkPos) -> Option<ChunkSave> {
+        let h = self.map.get_mut(&pos)?;
+        if h.placeholder || h.stored.has_disk_revision() || h.pending.is_some() || h.is_dirty() {
+            return None;
+        }
+        let save = Self::reserve_save(pos, h);
+        self.pending += 1;
+        Some(save)
+    }
+
+    fn reserve_save(pos: ChunkPos, h: &mut ChunkHolder) -> ChunkSave {
+        let token = ChunkSaveToken {
+            pos,
+            holder: h.incarnation,
+            revision: h.revision,
+            attempt: next_stamp(),
+        };
+        h.pending = Some(token);
+        ChunkSave {
+            token,
+            stored: h.stored.clone(),
+        }
+    }
+
     /// Captures at most `limit` dirty snapshots to send to the I/O owner. At most one write
     /// per chunk may be in flight, since each write must use its predecessor's disk baseline.
     pub fn prepare_saves(&mut self, limit: usize) -> Vec<ChunkSave> {
@@ -571,18 +598,9 @@ impl Chunks {
             self.ready.remove(&pos);
             let h = self.map.get_mut(&pos).expect("dirty holder exists");
             debug_assert!(h.is_dirty() && h.pending.is_none());
-            let token = ChunkSaveToken {
-                pos,
-                holder: h.incarnation,
-                revision: h.revision,
-                attempt: next_stamp(),
-            };
-            h.pending = Some(token);
+            let save = Self::reserve_save(pos, h);
             self.pending += 1;
-            saves.push(ChunkSave {
-                token,
-                stored: h.stored.clone(),
-            });
+            saves.push(save);
         }
         saves
     }

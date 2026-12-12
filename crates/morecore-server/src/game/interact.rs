@@ -3465,7 +3465,7 @@ impl Region {
         true
     }
 
-    fn try_use_creative_copper(
+    fn try_use_creative_wood_or_copper(
         &mut self,
         ctx: &Shared<'_>,
         player: usize,
@@ -3474,10 +3474,7 @@ impl Region {
     ) -> bool {
         use block::toggle_use::CopperUse;
         let p = &self.players[player];
-        if p.game_mode != GameMode::Creative
-            || p.version == ProtocolVersion::V1_16_5
-            || !self.vetted_terrain_item_target(ctx, player, pos)
-        {
+        if p.game_mode != GameMode::Creative || !self.vetted_terrain_item_target(ctx, player, pos) {
             return false;
         }
         let Some(held) = p.inventory.main_hand() else {
@@ -3498,11 +3495,17 @@ impl Region {
             }
             _ => return false,
         };
-        let Some(next) = self
-            .chunks
-            .loaded_terrain_block(pos)
-            .and_then(|state| block::toggle_use::use_copper(state, action))
-        else {
+        let Some(next) = self.chunks.loaded_terrain_block(pos).and_then(|state| {
+            let stripped = match action {
+                CopperUse::Scrape => block::toggle_use::strip_pillar(state),
+                CopperUse::Wax => None,
+            };
+            stripped.or_else(|| {
+                (p.version != ProtocolVersion::V1_16_5)
+                    .then(|| block::toggle_use::use_copper(state, action))
+                    .flatten()
+            })
+        }) else {
             return false;
         };
         let [x, y, z] = p.pos;
@@ -3662,7 +3665,7 @@ impl Region {
         if may_use_block
             && ctx.config.experimental_block_use
             && hand == Hand::Main
-            && self.try_use_creative_copper(ctx, i, pos, face)
+            && self.try_use_creative_wood_or_copper(ctx, i, pos, face)
         {
             return;
         }
@@ -4499,7 +4502,7 @@ impl Region {
         p.metadata_dirty |= previous != p.eating.hand();
     }
 
-    pub(super) fn tick_food(&mut self, tick: u64, saturated_regen: bool) {
+    pub(super) fn tick_food(&mut self, tick: u64, difficulty: u8, saturated_regen: bool) {
         use morecore_protocol::packets::play::EntityEvent;
         for p in &mut self.players {
             if p.removed
@@ -4532,7 +4535,11 @@ impl Region {
                 }
             }
             p.metadata_dirty |= previous != p.eating.hand();
-            changed |= p.regen.tick(tick, &mut p.vitals, saturated_regen);
+            changed |= if difficulty == 0 {
+                p.regen.tick_peaceful(tick, &mut p.vitals)
+            } else {
+                p.regen.tick(tick, &mut p.vitals, saturated_regen)
+            };
             if changed {
                 p.send_vitals();
             }

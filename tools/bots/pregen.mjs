@@ -232,6 +232,33 @@ async function verifyOverlap () {
   console.log('PASS checkpointed operator edit survives larger pregen after restart: 16 new, 9 unchanged Anvil slots, repeat byte-identical.')
 }
 
+async function verifyAlreadyViewed () {
+  const cwd = await fixture('already-viewed')
+  const s = await start(cwd)
+  const viewer = openClient(s.port, '1.21.11', 'PregenViewed')
+  clients.add(viewer.client)
+  await until(() => viewer.centerChunkReady, 'Center chunk was not loaded before pregen',
+    () => viewer.error && new Error(viewer.error))
+  assert.deepEqual((await terrain(cwd)).positions, [], 'Merely viewing flat terrain must not save it')
+  const done = await lineAfter(s, command(s, 'morecore pregen 1'), /Pregen complete/i)
+  totals(done, 9, 0, 0)
+  const baseline = await terrain(cwd)
+  assert.deepEqual(baseline.positions, [-1, 0, 1].flatMap(x => [-1, 0, 1].map(z => `${x},${z}`)).sort())
+  await lineAfter(s, command(s, 'setblock 4 6 4 glass'), /commands\.setblock\.success 4 6 4/)
+  await lineAfter(s, command(s, 'save-all'), /Save checkpoint completed: level, player and chunk writes acknowledged/i)
+  await stop(s)
+  const written = await terrain(cwd, ({ x, z, chunk }) => {
+    if (x === 0 && z === 0) assert.equal(blockFromRecord(chunk, 4, 6, 4), 'minecraft:glass')
+  })
+  assert.deepEqual(written.positions, baseline.positions)
+  const opened = await start(cwd)
+  const repeat = await lineAfter(opened, command(opened, 'morecore pregen 1'), /Pregen complete/i)
+  totals(repeat, 0, 9, 0)
+  await stop(opened)
+  assert.deepEqual(await terrain(cwd), written, 'Repeating pregen changed saved terrain after restart')
+  console.log('PASS explicit pregen saves already-viewed flat chunks, later edit adopts the saved baseline, repeat after restart is byte-identical.')
+}
+
 async function verifyDimensionCancellation () {
   const cwd = await fixture('dimension-cancel')
   await writeFile(join(cwd, 'morecore.toml'),
@@ -372,6 +399,7 @@ try {
   await stop(brokenServer)
   console.log('PASS corrupt region stops pregeneration without rewriting its bytes.')
   if (overlap) await verifyOverlap()
+  if (process.env.MC_PREGEN_ALREADY_VIEWED === '1') await verifyAlreadyViewed()
   if (dimensionalCancel) await verifyDimensionCancellation()
 } catch (error) {
   if (running) console.error(running.lines.slice(-20).join('\n'))

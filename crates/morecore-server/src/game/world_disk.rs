@@ -100,6 +100,10 @@ impl StoredChunk {
         self.document.chunk()
     }
 
+    pub(super) fn has_disk_revision(&self) -> bool {
+        self.revision.is_some()
+    }
+
     pub(super) fn retained_plain_chest(&self, pos: BlockPos) -> Option<super::chest_view::ChestSnapshot> {
         self.document.retained_plain_chest(pos)
     }
