@@ -1154,6 +1154,10 @@ impl Region {
                 p.mining.start_sea_lantern(ctx.tick, sample)
             } else if ctx.config.experimental_clay_harvest && super::mining::ordinary_clay(sample.state) {
                 p.mining.start_clay(ctx.tick, sample)
+            } else if ctx.config.experimental_shroomlight_harvest
+                && super::mining::ordinary_shroomlight(sample.state)
+            {
+                p.mining.start_shroomlight(ctx.tick, sample)
             } else {
                 p.mining.start(ctx.tick, sample)
             };
@@ -1275,6 +1279,8 @@ impl Region {
             super::mining::sea_lantern_drop(state, rng.gen_range(2..=3))
         } else if super::mining::ordinary_clay(state) {
             super::mining::clay_drop(state)
+        } else if super::mining::ordinary_shroomlight(state) {
+            super::mining::shroomlight_drop(state)
         } else {
             super::mining::ripe_fruit_drop(state, rng.gen_range(3..=7))
         }?;

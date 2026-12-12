@@ -319,8 +319,11 @@ impl LevelData {
     /// Decode both the modern spawn compound and the prior Java Edition fields.
     pub fn spawn(&self) -> Option<LevelSpawn> {
         let data = self.data();
-        if let Some(spawn) = data.get("spawn") {
-            let spawn = spawn.as_compound()?;
+        // The formats are versioned, not interchangeable fallback fields.
+        // Old tags carried forward as unrelated metadata cannot replace a missing
+        // modern respawn record; equally, old saves still use their legacy tags.
+        if self.data_version() == Some(DATA_VERSION_1_21_11) {
+            let spawn = data.get_compound("spawn")?;
             let dim = Identifier::parse(spawn.get_str("dimension")?).ok()?;
             let coords = match spawn.get("pos")? {
                 Tag::IntArray(coords) | Tag::List(List::Int(coords)) => coords,
@@ -336,7 +339,10 @@ impl LevelData {
                 pitch: angle(spawn, "pitch")?,
             }
             .validated()
-        } else {
+        } else if matches!(
+            self.data_version(),
+            Some(DATA_VERSION_1_21_4 | DATA_VERSION_1_16_5)
+        ) {
             // Vanilla saves may omit the legacy angle. Do not silently turn a
             // present but malformed value into zero during a managed import.
             let yaw = if data.get("SpawnAngle").is_some() {
@@ -351,6 +357,8 @@ impl LevelData {
                 pitch: 0.0,
             }
             .validated()
+        } else {
+            None
         }
     }
 
@@ -622,6 +630,45 @@ mod tests {
             let document = fixture(coords.clone().with("SpawnAngle", malformed));
             assert!(document.spawn().is_none());
         }
+    }
+
+    #[test]
+    fn versioned_spawn_does_not_consult_the_other_formats_fields() {
+        let coords = Compound::new()
+            .with("SpawnX", -24i32)
+            .with("SpawnY", 70i32)
+            .with("SpawnZ", 31i32);
+        let fixture = |data: Compound| {
+            let level = LevelData::from_root("Owned".into(), Compound::new().with("Data", data)).unwrap();
+            LevelData::decode_gzip(&level.encode_gzip().unwrap()).unwrap()
+        };
+        let modern_spawn = modern().data().get_compound("spawn").unwrap().clone();
+        assert!(
+            fixture(coords.clone().with("DataVersion", DATA_VERSION_1_21_11))
+                .spawn()
+                .is_none()
+        );
+        for version in [DATA_VERSION_1_16_5, DATA_VERSION_1_21_4] {
+            let old = fixture(
+                coords
+                    .clone()
+                    .with("DataVersion", version)
+                    .with("spawn", modern_spawn.clone()),
+            );
+            assert_eq!(old.spawn().unwrap().position, BlockPos::new(-24, 70, 31));
+            let new_only = fixture(
+                Compound::new()
+                    .with("DataVersion", version)
+                    .with("spawn", modern_spawn.clone()),
+            );
+            assert!(new_only.spawn().is_none());
+        }
+        let current = fixture(
+            coords
+                .with("DataVersion", DATA_VERSION_1_21_11)
+                .with("spawn", modern_spawn),
+        );
+        assert_eq!(current.spawn().unwrap().position, BlockPos::new(-20, 64, -137));
     }
 
     #[test]

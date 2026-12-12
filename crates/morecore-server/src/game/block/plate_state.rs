@@ -11,6 +11,7 @@ pub(in crate::game) fn is_plate(state: BlockState) -> bool {
         && matches!(
             state.block().name,
             "stone_pressure_plate"
+                | "polished_blackstone_pressure_plate"
                 | "oak_pressure_plate"
                 | "spruce_pressure_plate"
                 | "birch_pressure_plate"
@@ -172,6 +173,7 @@ mod tests {
     fn supported_boolean_pressure_plates_only() {
         for name in [
             "stone_pressure_plate",
+            "polished_blackstone_pressure_plate",
             "oak_pressure_plate",
             "spruce_pressure_plate",
             "birch_pressure_plate",
@@ -191,7 +193,6 @@ mod tests {
             assert_eq!(set_pressed(up, false), Some(up));
         }
         for state in [
-            BlockState::default_of("polished_blackstone_pressure_plate").unwrap(),
             BlockState::default_of("light_weighted_pressure_plate").unwrap(),
             BlockState::default_of("heavy_weighted_pressure_plate").unwrap(),
             BlockState::default_of("cherry_pressure_plate").unwrap(),

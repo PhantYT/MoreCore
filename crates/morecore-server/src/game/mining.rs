@@ -131,10 +131,22 @@ pub(super) fn clay_drop(state: BlockState) -> Option<ItemStack> {
     Some(ItemStack::new(item_by_name("clay_ball")?, 4))
 }
 
+pub(super) fn ordinary_shroomlight(state: BlockState) -> bool {
+    state.is_valid() && state.block().name == "shroomlight"
+}
+
+pub(super) fn shroomlight_drop(state: BlockState) -> Option<ItemStack> {
+    if !ordinary_shroomlight(state) {
+        return None;
+    }
+    Some(ItemStack::new(item_by_name("shroomlight")?, 1))
+}
+
 pub(super) fn plain_harvest_drops(config: &crate::config::ServerConfig, state: BlockState) -> bool {
     (config.experimental_ripe_fruit_harvest && ripe_fruit(state))
         || (config.experimental_sea_lantern_harvest && sea_lantern(state))
         || (config.experimental_clay_harvest && ordinary_clay(state))
+        || (config.experimental_shroomlight_harvest && ordinary_shroomlight(state))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -180,6 +192,11 @@ impl MiningState {
     pub(super) fn start_clay(&mut self, tick: u64, sample: MiningSample) -> bool {
         // Clay hardness is 0.6 with no correct-tool requirement: 18 hand ticks.
         self.start_with_budget(tick, sample, ordinary_clay(sample.state).then_some(18))
+    }
+
+    pub(super) fn start_shroomlight(&mut self, tick: u64, sample: MiningSample) -> bool {
+        // Hardness 1, no harvest-tool requirement: 30 ticks with a dry grounded empty hand.
+        self.start_with_budget(tick, sample, ordinary_shroomlight(sample.state).then_some(30))
     }
 
     fn start_with_budget(&mut self, tick: u64, sample: MiningSample, budget: Option<u64>) -> bool {
@@ -400,6 +417,33 @@ mod tests {
         for other in ["glass_pane", "white_stained_glass", "white_stained_glass_pane"] {
             assert!(empty_hand_break_ticks(BlockState::parse(other).unwrap()).is_none());
         }
+    }
+
+    #[test]
+    fn exact_shroomlight_requires_thirty_hand_ticks_and_drops_one_block() {
+        let light = BlockState::default_of("shroomlight").unwrap();
+        let other = BlockState::default_of("sea_lantern").unwrap();
+        assert_eq!(shroomlight_drop(other), None);
+        assert_eq!(
+            shroomlight_drop(light),
+            Some(ItemStack::new(item_by_name("shroomlight").unwrap(), 1))
+        );
+        let sample = MiningSample {
+            state: light,
+            ..sample()
+        };
+        let wrong = MiningSample {
+            state: other,
+            ..sample
+        };
+        let mut mining = MiningState::default();
+        assert!(!mining.start_shroomlight(0, wrong));
+        assert!(mining.start_shroomlight(10, sample));
+        assert!(!mining.finish(39, sample));
+        assert!(mining.start_shroomlight(50, sample));
+        assert!(mining.finish(80, sample));
+        mining.cancel();
+        assert!(!mining.finish(81, sample));
     }
 
     #[test]

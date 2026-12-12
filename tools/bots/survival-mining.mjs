@@ -22,8 +22,10 @@ const testLanternCost = process.env.MC_SURVIVAL_MINING_SEA_LANTERN_EXHAUSTION ==
 const testLantern = testLanternCost || process.env.MC_SURVIVAL_MINING_SEA_LANTERN === '1'
 const testSlabFloor = process.env.MC_SURVIVAL_MINING_SLAB_FLOOR === '1'
 const testGlass = process.env.MC_SURVIVAL_MINING_GLASS === '1'
+const testShroomlight = process.env.MC_SURVIVAL_MINING_SHROOMLIGHT === '1'
 const testClay = process.env.MC_SURVIVAL_MINING_CLAY === '1'
-const initialBlock = testClay ? 'clay' : testGlass ? 'glass' : testLantern ? 'sea_lantern' : 'stone'
+const testExactHarvest = testClay || testShroomlight
+const initialBlock = testShroomlight ? 'shroomlight' : testClay ? 'clay' : testGlass ? 'glass' : testLantern ? 'sea_lantern' : 'stone'
 const servers = []
 const clients = new Set()
 // Stone requires 150 authoritative ticks (nominally 7.5 s). Give loopback fixtures margin.
@@ -63,12 +65,13 @@ async function launch (label, experimental) {
     name, uuid: uuid(name), level: 3, bypassesPlayerLimit: false
   }))))
   // No key at all in the default fixture: this verifies the actual default.
-  if (experimental || testLantern || testClay) {
+  if (experimental || testLantern || testExactHarvest) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-survival-mining = true\n' +
-      ((testLantern || testClay) ? 'experimental-ground-items = true\n' : '') +
+      ((testLantern || testExactHarvest) ? 'experimental-ground-items = true\n' : '') +
       ((testLanternCost || testGlass) ? 'experimental-vitals = true\n' : '') +
       (experimental && testLantern ? 'experimental-sea-lantern-harvest = true\n' : '') +
-      (experimental && testClay ? 'experimental-clay-harvest = true\n' : ''))
+      (experimental && testClay ? 'experimental-clay-harvest = true\n' : '') +
+      (experimental && testShroomlight ? 'experimental-shroomlight-harvest = true\n' : ''))
   }
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -146,14 +149,14 @@ function enter (server, profile) {
     bot._client.on('update_health', p => state.health.push([p.health, p.food, p.foodSaturation]))
     bot.on('messagestr', message => state.messages.push(message))
   }
-  if (testLantern || testClay) {
+  if (testLantern || testExactHarvest) {
     state.itemSpawns = []
     bot._client.on('spawn_entity', packet => {
       if (packet.type === bot.registry.entitiesByName.item.id) state.itemSpawns.push(packet)
     })
   }
   bot._client.on('entity_metadata', packet => {
-    if (testLantern || testClay) state.stacks.push(packet)
+    if (testLantern || testExactHarvest) state.stacks.push(packet)
   })
   bot.on('entitySpawn', entity => {
     if (entity.name === 'item') state.drops.push(entity.id)
@@ -216,6 +219,7 @@ async function setup (server, profile) {
     state.anchor = [base + 5.5, 4.5, 2.5]
   }
   bot.setQuickBarSlot(2)
+  if (testShroomlight) await bot.creative.setInventorySlot(36, null)
   await gameMode(server, state, 'survival')
   assert.equal(bot.heldItem, null, label + ': mining hand is not empty')
   return state
@@ -354,43 +358,45 @@ async function checkOptIn (server, state) {
   console.log(`PASS ${state.version}: opt-in early/wrong-target/held-slot cancellation; one timed no-drop stone break; original creative behavior.`)
 }
 
-async function checkClay (server, state, enabled) {
+async function checkExactHarvest (server, state, enabled) {
   const { bot, first, second } = state
+  const itemName = testShroomlight ? 'shroomlight' : 'clay_ball'
+  const expected = testShroomlight ? 1 : 4
   const label = state.version + ': '
   const wait = (ready, message) => until(ready, label + message, () => problem(server, state))
   const ids = () => state.itemSpawns.filter(p =>
     p.x === first.x + 0.5 && p.y === first.y + 0.125 && p.z === first.z + 0.5).map(p => p.entityId)
   const removed = []
   bot._client.on('entity_destroy', packet => removed.push(...packet.entityIds))
-  const inventory = () => bot.inventory.items().filter(item => item.name === 'clay_ball')
+  const inventory = () => bot.inventory.items().filter(item => item.name === itemName)
     .reduce((n, item) => n + item.count, 0)
   assert.equal(inventory(), 0)
   await dig(server, state, first, 0)
-  await dig(server, state, first, 2, 'clay')
-  assert.deepEqual(ids(), [], 'early finish spawned clay')
+  await dig(server, state, first, 2, initialBlock)
+  assert.deepEqual(ids(), [], 'early finish spawned a drop')
   await dig(server, state, first, 0)
-  await sleep(1150)
-  await dig(server, state, first, 2, enabled ? 'air' : 'clay')
+  await sleep(testShroomlight ? 1750 : 1150)
+  await dig(server, state, first, 2, enabled ? 'air' : initialBlock)
   if (!enabled) {
-    assert.deepEqual(ids(), [], 'disabled option produced clay')
-    console.log(`PASS ${state.version}: no clay harvest without its own opt-in.`)
+    assert.deepEqual(ids(), [], 'disabled option produced a drop')
+    console.log(`PASS ${state.version}: no ${initialBlock} harvest without its own opt-in.`)
     return
   }
-  const clay = bot.registry.itemsByName.clay_ball.id
+  const mined = bot.registry.itemsByName[itemName].id
   await wait(() => ids().length === 1 && state.stacks.some(p => p.entityId === ids()[0] && p.metadata.some(m =>
-    m.key === (state.legacy ? 7 : 8) && m.value?.itemId === clay && m.value.itemCount === 4)),
-  'exact four-clay-ball entity did not spawn')
+    m.key === (state.legacy ? 7 : 8) && m.value?.itemId === mined && m.value.itemCount === expected)),
+  'exact harvested item entity did not spawn')
   const id = ids()[0]
-  assert.equal(inventory(), 0, 'clay entered inventory without pickup')
+  assert.equal(inventory(), 0, 'item entered inventory without pickup')
   await dig(server, state, first, 2)
   positionPacket(state, [first.x + 0.5, first.y, first.z + 0.5])
-  await wait(() => inventory() === 4 && removed.includes(id), 'exact picked-up clay or removal missing')
+  await wait(() => inventory() === expected && removed.includes(id), 'exact picked-up block loot or removal missing')
   await sleep(250)
-  assert.deepEqual(ids(), [id], 'replay spawned a second clay stack')
+  assert.deepEqual(ids(), [id], 'replay spawned a second loot stack')
   assert.equal(removed.filter(gone => gone === id).length, 1)
-  assert.equal(inventory(), 4)
-  assert.equal(bot.blockAt(second)?.name, 'clay', 'unrelated neighboring clay was broken')
-  console.log(`PASS ${state.version}: one timed hand harvest gives four clay balls only through pickup; early/duplicate STOP conserved inventory.`)
+  assert.equal(inventory(), expected)
+  assert.equal(bot.blockAt(second)?.name, initialBlock, 'unrelated neighboring block was broken')
+  console.log(`PASS ${state.version}: one timed hand harvest gives ${expected} ${itemName} only through pickup; early/duplicate STOP conserved inventory.`)
 }
 
 async function checkSeaLantern (server, state, enabled) {
@@ -467,7 +473,7 @@ async function checkSeaLantern (server, state, enabled) {
 async function check (label, enabled) {
   const server = await launch(label, enabled)
   const states = await Promise.all(profiles.map(profile => setup(server, profile)))
-  await Promise.all(states.map(state => testClay ? checkClay(server, state, enabled) : testGlass ? checkGlass(server, state, enabled) : testSlabFloor ? checkSlabFloor(server, state, enabled) : testLantern ? checkSeaLantern(server, state, enabled) : enabled ? checkOptIn(server, state) : checkDefault(server, state)))
+  await Promise.all(states.map(state => testExactHarvest ? checkExactHarvest(server, state, enabled) : testGlass ? checkGlass(server, state, enabled) : testSlabFloor ? checkSlabFloor(server, state, enabled) : testLantern ? checkSeaLantern(server, state, enabled) : enabled ? checkOptIn(server, state) : checkDefault(server, state)))
   await stop(server, true)
 }
 
