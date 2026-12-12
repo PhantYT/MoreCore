@@ -4,7 +4,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
 public final class J0LifecycleWorker {
-    private enum State { NEW, READY, LOADED, ENABLED, DISABLED, STOPPED }
+    private enum State { NEW, READY, LOADED, ENABLED, DISABLED, FAILED_LOAD, STOPPED }
     private State state = State.NEW;
     private int due;
     private int period;
@@ -16,7 +16,10 @@ public final class J0LifecycleWorker {
 
     private static final class FixtureHooks {
         int loaded, enabled, commands, scheduled, disabled;
-        void onLoad() { ++loaded; }
+        void onLoad(boolean fail) {
+            ++loaded;
+            if (fail) throw new FixtureCallbackFailure();
+        }
         void onEnable() { ++enabled; }
         String onCommand() { ++commands; return "pong"; }
         void onFailedCommand() { throw new FixtureCallbackFailure(); }
@@ -34,9 +37,9 @@ public final class J0LifecycleWorker {
                 state = State.READY;
                 yield "OK READY";
             }
-            case "LOAD" -> {
+            case "LOAD", "LOAD fail" -> {
                 if (state != State.READY) yield "ERR STATE";
-                hooks.onLoad();
+                hooks.onLoad(command.equals("LOAD fail"));
                 state = State.LOADED;
                 yield "OK LOAD";
             }
@@ -87,7 +90,7 @@ public final class J0LifecycleWorker {
                 yield hooks.trace();
             }
             case "STOP" -> {
-                if (state != State.DISABLED && state != State.READY) yield "ERR STATE";
+                if (state != State.DISABLED && state != State.READY && state != State.FAILED_LOAD) yield "ERR STATE";
                 state = State.STOPPED;
                 yield "OK STOP";
             }
@@ -125,9 +128,10 @@ public final class J0LifecycleWorker {
                 try {
                     output = dispatch(command);
                 } catch (FixtureCallbackFailure ignored) {
-                    // This is the one owned failure probe, not arbitrary plugin handling.
-                    // Cancel scheduled fixture work and invoke disable once before replying.
-                    disable();
+                    // These are fixed fixture failures, not arbitrary plugin handling.
+                    // A load failure never reaches enable; it must not invoke disable.
+                    if (state == State.ENABLED) disable();
+                    else state = State.FAILED_LOAD;
                     output = "ERR CALLBACK";
                 }
                 System.out.println(output);

@@ -19,6 +19,7 @@ const binary = process.env.MC_PLAIN_MELEE_BINARY
   ? resolve(process.env.MC_PLAIN_MELEE_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const testReceivedCost = process.env.MC_PLAIN_MELEE_RECEIVED_EXHAUSTION === '1'
+const testCritical = process.env.MC_PLAIN_MELEE_CONFIRMED_CRITICAL === '1'
 const testPassiveOffhand = process.env.MC_PLAIN_MELEE_PASSIVE_OFFHAND === '1'
 const testHitCost = process.env.MC_PLAIN_MELEE_EXHAUSTION === '1'
 const servers = []
@@ -163,10 +164,10 @@ async function check (server, attacker, target, enabled) {
     positionPacket(state, at, true)
     await sendFence(state)
   }
-  const look = yaw => {
-    const flags = attacker.legacy ? { onGround: true } :
-      { flags: { onGround: true, hasHorizontalCollision: false } }
-    attacker.bot._client.write('look', { yaw, pitch: 0, ...flags })
+  const look = (yaw, pitch = 0, onGround = true) => {
+    const flags = attacker.legacy ? { onGround } :
+      { flags: { onGround, hasHorizontalCollision: false } }
+    attacker.bot._client.write('look', { yaw, pitch, ...flags })
   }
   const mode = async mode => {
     attacker.bot.chat('/gamemode ' + mode)
@@ -216,6 +217,26 @@ async function check (server, attacker, target, enabled) {
     await sendFence()
     assert.deepEqual(baseline(), before.map(n => n + 1), 'legal attack expected exactly one damage and animation')
     assert.deepEqual(target.health.at(-1), [hp, 20, sat], 'victim HP and saturation must publish together as one update')
+  }
+  if (testCritical) {
+    positionPacket(attacker, [x, 5, rear[2]], false)
+    look(0, 30, false)
+    await hit(19) // A verified rise is normal, not a critical.
+    await sleep(550)
+    await teleport(attacker, rear)
+    positionPacket(attacker, [x, 5.25, rear[2]], false)
+    await sleep(65)
+    positionPacket(attacker, [x, 5, rear[2]], false)
+    look(0, 30, false)
+    const before = baseline()
+    swing()
+    swing()
+    await wait(() => baseline().every((n, i) => n > before[i]), 'descending hit did not publish health and hurt')
+    await sendFence()
+    assert.deepEqual(baseline(), before.map(n => n + 1), 'descending hit or replay did not resolve exactly once')
+    assert.equal(target.health.at(-1)?.[0], 17.5, 'valid descending hit did not add exact critical damage')
+    console.log(`PASS ${attacker.version}: normal rising hit, one 1.5-HP confirmed falling fist hit, same-tick duplicate denied.`)
+    return
   }
   if (testPassiveOffhand) {
     const stone = target.bot.registry.itemsByName.stone.id

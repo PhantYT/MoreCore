@@ -66,6 +66,7 @@ struct Trace {
     peak_y: f64,
     last_y: f64,
     tick: u64,
+    descending: bool,
 }
 
 #[derive(Default)]
@@ -100,6 +101,17 @@ impl FallTracker {
         Some(if sprinting { 0.2 } else { 0.05 })
     }
 
+    /// Combat consumes no fall state. Only a fresh confirmed descending dry
+    /// motion sample for the actual current feet position can empower a hit.
+    pub(super) fn recent_descent(&self, y: f64, tick: u64) -> bool {
+        self.airborne.as_ref().is_some_and(|trace| {
+            trace.descending
+                && trace.peak_y > y
+                && trace.last_y == y
+                && tick.checked_sub(trace.tick).is_some_and(|age| age <= 2)
+        })
+    }
+
     /// Returns damage at most once for a validated landing with a prior observed airborne
     /// trace. A discontinuity discards the old trace and does not count the broken sample.
     pub(super) fn observe(
@@ -131,6 +143,7 @@ impl FallTracker {
                     peak_y: prior.map_or(prev_y, |trace| trace.peak_y).max(next_y),
                     last_y: next_y,
                     tick,
+                    descending: next_y < prev_y,
                 });
                 None
             }
@@ -158,6 +171,23 @@ impl FallTracker {
 #[cfg(test)]
 mod tests {
     use super::{FallSurface::*, *};
+
+    #[test]
+    fn melee_critical_requires_fresh_actual_descent_not_a_rise_or_stale_trace() {
+        let mut fall = FallTracker::default();
+        assert_eq!(fall.observe(4.0, 5.25, Air, 10), None);
+        assert!(!fall.recent_descent(5.25, 10));
+        assert_eq!(fall.observe(5.25, 5.0, Air, 11), None);
+        assert!(fall.recent_descent(5.0, 11));
+        assert!(fall.recent_descent(5.0, 13));
+        assert!(!fall.recent_descent(5.0, 10));
+        assert!(!fall.recent_descent(5.0, 14));
+        assert!(!fall.recent_descent(5.01, 11));
+        assert_eq!(fall.observe(5.0, 5.125, Air, 12), None);
+        assert!(!fall.recent_descent(5.125, 12));
+        assert_eq!(fall.observe(5.125, 5.0, Unknown, 13), None);
+        assert!(!fall.recent_descent(5.0, 13));
+    }
 
     #[test]
     fn cardinal_fall_span_probes_both_columns_and_rejects_diagonal_gaps_and_obstructions() {

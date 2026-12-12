@@ -7742,7 +7742,15 @@ impl Region {
         else {
             return;
         };
-        let Some(damage) = combat_gear::reduce_damage(raw_damage, points, toughness) else {
+        // The narrow experimental hit uses its existing attack cooldown.
+        // Never infer a critical solely from the client saying "not grounded".
+        let critical = sword.is_none()
+            && ctx.config.experimental_vitals
+            && !attacker.on_ground
+            && !attacker.sprinting
+            && attacker.fall.recent_descent(attacker.pos[1], ctx.tick);
+        let hit_damage = if critical { raw_damage * 1.5 } else { raw_damage };
+        let Some(damage) = combat_gear::reduce_damage(hit_damage, points, toughness) else {
             return;
         };
         let clear = clear_hit(eyes, yaw, pitch, target.pos, target.sneaking, |pos| {

@@ -1,4 +1,4 @@
-//! A small scheduled soil-to-dirt update under exact solid stone.
+//! A small scheduled soil-to-dirt update under exact solid terrain blocks.
 
 use morecore_data::BlockState;
 
@@ -7,7 +7,7 @@ pub const CONVERSION_TICKS: u64 = 1;
 pub fn replacement(path: Option<BlockState>, cover: Option<BlockState>) -> Option<BlockState> {
     let path = path.filter(|s| s.is_valid())?;
     let cover = cover.filter(|s| s.is_valid())?;
-    (path.block().name == "dirt_path" && cover.block().name == "stone")
+    (path.block().name == "dirt_path" && solid_cover(cover))
         .then(|| BlockState::default_of("dirt"))
         .flatten()
 }
@@ -15,9 +15,14 @@ pub fn replacement(path: Option<BlockState>, cover: Option<BlockState>) -> Optio
 pub fn farmland_replacement(farm: BlockState, cover: Option<BlockState>) -> Option<BlockState> {
     (farm.is_valid()
         && farm.block().name == "farmland"
-        && cover.is_some_and(|s| s.is_valid() && s.block().name == "stone"))
+        && cover.is_some_and(|s| s.is_valid() && solid_cover(s)))
     .then(|| BlockState::default_of("dirt"))
     .flatten()
+}
+
+// Do not treat generic collision (e.g. fences or slabs) as a full soil cover.
+fn solid_cover(cover: BlockState) -> bool {
+    matches!(cover.block().name, "stone" | "dirt")
 }
 
 #[cfg(test)]
@@ -25,6 +30,22 @@ mod tests {
     use super::*;
     use crate::game::button_queue::{ButtonQueue, ButtonRelease, ReleaseKind};
     use morecore_types::BlockPos;
+
+    #[test]
+    fn exact_dirt_above_converts_path_and_farmland_but_non_full_cover_does_not() {
+        let path = BlockState::default_of("dirt_path");
+        let dirt = BlockState::default_of("dirt");
+        assert_eq!(replacement(path, dirt), dirt);
+        for moisture in [0, 7] {
+            let farm = BlockState::parse(&format!("farmland[moisture={moisture}]")).unwrap();
+            assert_eq!(farmland_replacement(farm, dirt), dirt);
+            for name in ["oak_fence_gate", "stone_slab", "dirt_path", "farmland"] {
+                let cover = BlockState::default_of(name);
+                assert_eq!(replacement(path, cover), None);
+                assert_eq!(farmland_replacement(farm, cover), None);
+            }
+        }
+    }
 
     #[test]
     fn exact_stone_cover_converts_moist_or_dry_farmland_but_never_a_gate() {

@@ -56,6 +56,7 @@ const spongeDryingFixture = process.env.MC_PLAIN_NETHER_SPONGE_DRYING === '1'
 const spongeDryingOverworld = process.env.MC_PLAIN_SPONGE_OVERWORLD === '1'
 const chorusFlowerFixture = process.env.MC_PLAIN_CHORUS_FLOWER === '1'
 const snowyGroundFixture = process.env.MC_PLAIN_SNOWY_GROUND === '1'
+const dirtSoilCoverFixture = process.env.MC_PLAIN_SOIL_DIRT_COVER === '1'
 const pathCoverFixture = process.env.MC_PLAIN_DIRT_PATH_COVER === '1'
 const farmlandCoverFixture = process.env.MC_PLAIN_FARMLAND_STONE_COVER === '1'
 const campfireHayFixture = process.env.MC_PLAIN_CAMPFIRE_HAY_SIGNAL === '1'
@@ -1456,6 +1457,15 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(have(covered, 'stone') && farmland(under(gated)) && farmland(under(beside)) &&
       have(gated, 'oak_fence_gate'),
     'lateral stone or gate incorrectly converted farmland')
+    if (dirtSoilCoverFixture) {
+      actor.bot._client.write('block_dig', { status: 0, location: gated, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(gated, 'air'), 'farmland gate did not clear')
+      await place('dirt', 1, gated)
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: actual dirt now above prepared dry farmland after normal stone/gate checks.`)
+      await wait(() => enabled ? have(under(gated), 'dirt') : farmland(under(gated)),
+        'direct dirt cover did not replace the exact farmland')
+    }
     console.log(`PASS ${actor.version}: ${enabled ? 'stone directly above converts farmland; gate and same-level side control remain' : 'farmland cover remains disabled'}.`)
     return
   }
@@ -1486,6 +1496,14 @@ async function check (server, actor, viewer, enabled) {
     actor.bot._client.write('block_dig', { status: 0, location: above(target), face: 1, sequence: ++actor.sequence })
     await wait(() => have(above(target), 'air'), 'cover removal did not clear exact top stone')
     assert.ok(have(target, enabled ? 'dirt' : path), 'cover removal rewrote a completed or disabled path state')
+    if (dirtSoilCoverFixture) {
+      actor.bot._client.write('block_dig', { status: 0, location: above(gate), face: 1, sequence: ++actor.sequence })
+      await wait(() => have(above(gate), 'air'), 'path gate did not clear')
+      await place('dirt', 3, above(gate))
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: actual dirt now above prepared path after normal stone/gate checks.`)
+      await wait(() => have(gate, enabled ? 'dirt' : path), 'direct dirt cover did not replace the exact path')
+    }
     console.log(`PASS ${actor.version}: ${enabled ? 'top stone one-tick path conversion, with fence gate and lateral controls' : 'path cover timer disabled independently of block-use'}.`)
     return
   }
