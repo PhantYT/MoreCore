@@ -131,6 +131,7 @@ pub struct ServerConfig {
     pub experimental_stem_fruit: bool,
     pub natural_crop_growth_chance_denominator: u32,
     pub experimental_farmland_moisture: bool,
+    pub experimental_farmland_water_edits: bool,
     pub experimental_farmland_tilling: bool,
     pub experimental_survival_farmland_tilling: bool,
     pub farmland_moisture_interval_ticks: u64,
@@ -147,6 +148,7 @@ pub struct ServerConfig {
     pub experimental_plain_crafting: bool,
     pub experimental_workbench: bool,
     pub experimental_furnace: bool,
+    pub experimental_furnace_retain_heat: bool,
     pub experimental_vitals: bool,
     pub experimental_starvation: bool,
     pub experimental_melee: bool,
@@ -505,6 +507,8 @@ impl ServerConfig {
                 .clamp(1, 120_000),
             experimental_farmland_moisture: core.world.experimental_farmland_moisture
                 && !core.world.persistent,
+            experimental_farmland_water_edits: core.world.experimental_farmland_water_edits
+                && !core.world.persistent,
             experimental_farmland_tilling: core.world.experimental_farmland_tilling && !core.world.persistent,
             experimental_survival_farmland_tilling: core.world.experimental_survival_farmland_tilling
                 && core.world.experimental_farmland_tilling
@@ -575,6 +579,10 @@ impl ServerConfig {
                 && core.world.experimental_plain_inventory
                 && !core.world.persistent,
             experimental_furnace: core.world.experimental_furnace
+                && core.world.experimental_plain_inventory
+                && !core.world.persistent,
+            experimental_furnace_retain_heat: core.world.experimental_furnace_retain_heat
+                && core.world.experimental_furnace
                 && core.world.experimental_plain_inventory
                 && !core.world.persistent,
             // Ground entities do not survive restart yet.
@@ -1546,14 +1554,16 @@ mod tests {
         let mut props = Properties::default();
         props.fill_defaults();
         let mut core = CoreFile::default();
-        for flags in 0..8 {
+        for flags in 0..16 {
             core.world.experimental_workbench = flags & 1 != 0;
             core.world.experimental_furnace = flags & 1 != 0;
+            core.world.experimental_furnace_retain_heat = flags & 8 != 0;
             core.world.experimental_plain_inventory = flags & 2 != 0;
             core.world.persistent = flags & 4 != 0;
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
-            assert_eq!(config.experimental_workbench, flags == 3);
-            assert_eq!(config.experimental_furnace, flags == 3);
+            assert_eq!(config.experimental_workbench, flags & 7 == 3);
+            assert_eq!(config.experimental_furnace, flags & 7 == 3);
+            assert_eq!(config.experimental_furnace_retain_heat, flags == 11);
         }
     }
 

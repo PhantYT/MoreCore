@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import mineflayer from 'mineflayer'
+import prismarineItem from 'prismarine-item'
 import { Vec3 } from 'vec3'
 import { versions } from './local-client.mjs'
 
@@ -28,7 +29,8 @@ const testFurnaceOutput = process.env.MC_PLAIN_FURNACE_OUTPUT_CURSOR === '1'
 const testFurnaceGlass = process.env.MC_PLAIN_FURNACE_GLASS === '1'
 const testFurnaceStone = process.env.MC_PLAIN_FURNACE_STONE === '1'
 const testFurnaceShiftStage = process.env.MC_PLAIN_FURNACE_SHIFT_STAGE === '1'
-const testFurnaceCharcoalRecipe = process.env.MC_PLAIN_FURNACE_CHARCOAL_RECIPE === '1'
+const testFurnaceRetainHeat = process.env.MC_PLAIN_FURNACE_RETAIN_HEAT === '1'
+const testFurnaceCharcoalRecipe = testFurnaceRetainHeat || process.env.MC_PLAIN_FURNACE_CHARCOAL_RECIPE === '1'
 const testFurnacePotato = process.env.MC_PLAIN_FURNACE_POTATO === '1'
 const testFurnaceStack = testFurnacePotato || process.env.MC_PLAIN_FURNACE_STACK === '1'
 const testFurnaceOakPlanks = process.env.MC_PLAIN_FURNACE_OAK_PLANKS === '1'
@@ -79,6 +81,7 @@ async function launch (label, experimental, stems) {
     (testWorkbench ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:crafting_table"\n' : '') +
     (testFurnace ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:furnace"\n' : '') +
     (testFurnace && experimental ? 'experimental-furnace = true\nexperimental-vitals = true\nexperimental-food = true\n' : '') +
+    (testFurnaceRetainHeat && experimental ? 'experimental-furnace-retain-heat = true\n' : '') +
     (testOutputThrow ? 'experimental-ground-drops = true\n' : '') +
     (stems !== undefined ? 'experimental-farmland-tilling = true\nexperimental-survival-farmland-tilling = true\n' : '') +
     (stems ? 'experimental-survival-stem-planting = true\n' : ''))
@@ -416,29 +419,84 @@ async function check (server, state, index, enabled, stems) {
         assert.equal(itemName(state.slots[38]), 'beef:2')
         assert.equal(itemName(state.slots[44]), 'charcoal:1')
 
+        if (testFurnaceRetainHeat) await sleep(350)
         const reopened = state.packets.length
         live = await open()
         await verifyCursor(live, null)
         const id = live.windowId
         await wait(() => state.packets.slice(reopened).some(p => p.name === 'craft_progress_bar' &&
-          p.windowId === id && p.property === 0 && p.value === 0), 'old window heat should be gone')
-        live = await action(live, 32, 1, 0)
+          p.windowId === id && p.property === 0 &&
+          (testFurnaceRetainHeat ? p.value > 1000 && p.value < 1400 : p.value === 0)),
+        'reopened furnace heat did not decay to the expected budget')
         first = state.packets.length
         started = performance.now()
-        live = await action(live, 38, 1, 0)
-        assert.equal(itemName(live.items[1]), 'charcoal:1')
+        live = await action(live, 32, 1, 0)
+        if (!testFurnaceRetainHeat) {
+          live = await action(live, 38, 1, 0)
+          assert.equal(itemName(live.items[1]), 'charcoal:1')
+        } else {
+          assert.equal(itemName(live.items[1]), null)
+          assert.equal(itemName(live.items[38]), 'charcoal:1')
+        }
         assert.equal(itemName(live.items[31]), 'coal:1')
         live = await waitOutput(live, first, 'cooked_beef:1')
         assert.ok(performance.now() - started > 9000, 'charcoal-funded cook completed early')
-        await wait(() => state.packets.slice(first).some(p => p.name === 'craft_progress_bar' &&
-          p.windowId === id && p.property === 0 && p.value === 1400), 'smelted charcoal did not pay full heat')
+        if (!testFurnaceRetainHeat) {
+          await wait(() => state.packets.slice(first).some(p => p.name === 'craft_progress_bar' &&
+            p.windowId === id && p.property === 0 && p.value === 1400), 'smelted charcoal did not pay full heat')
+        }
         await close(live)
         assert.equal(itemName(state.slots[36]), 'oak_log:1')
         assert.equal(itemName(state.slots[37]), 'coal:1', 'fresh cook spent the spare coal')
         assert.equal(itemName(state.slots[38]), 'beef:1')
-        assert.equal(itemName(state.slots[44]), 'cooked_beef:1')
+        if (testFurnaceRetainHeat) {
+          assert.equal(itemName(state.slots[44]), 'charcoal:1')
+          assert.equal(itemName(state.slots[43]), 'cooked_beef:1')
+          const pos = new Vec3(table.x, table.y, table.z)
+          const mode = async value => {
+            state.bot.chat('/gamemode ' + value)
+            await wait(() => state.bot.game.gameMode === value, 'game mode acknowledgement missing: ' + value)
+          }
+          // Prove mode changes alone do not destroy this saved paid heat.
+          await mode('creative')
+          await mode('survival')
+          const beforeReplacement = state.packets.length
+          live = await open()
+          await wait(() => state.packets.slice(beforeReplacement).some(p => p.name === 'craft_progress_bar' &&
+            p.windowId === live.windowId && p.property === 0 && p.value > 0),
+          'game mode switch unexpectedly discarded saved heat')
+          await close(live)
+          await mode('creative')
+          assert.equal(itemName(state.slots[42]), null, 'reserved creative hotbar slot is occupied')
+          state.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++state.action })
+          await wait(() => state.bot.blockAt(pos)?.name === 'air', 'creative break did not remove the furnace')
+
+          const Item = prismarineItem(state.bot.registry)
+          const block = new Item(state.bot.registry.itemsByName.furnace.id, 1)
+          state.bot._client.write('set_creative_slot', { slot: 42, item: Item.toNotch(block) })
+          state.bot._client.write('held_item_slot', { slotId: 6 })
+          state.bot._client.write('block_place', {
+            location: pos.offset(0, -1, 0), direction: 1, hand: 0, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+            insideBlock: false, worldBorderHit: false, sequence: ++state.action
+          })
+          await wait(() => state.bot.blockAt(pos)?.name === 'furnace', 'creative place did not replace the exact furnace')
+          state.bot._client.write('set_creative_slot', { slot: 42, item: Item.toNotch(null) })
+          state.bot._client.write('held_item_slot', { slotId: 0 })
+          await mode('survival')
+          const after = state.packets.length
+          live = await open()
+          await wait(() => state.packets.slice(after).some(p => p.name === 'craft_progress_bar' &&
+            p.windowId === live.windowId && p.property === 0 && p.value === 0), 'replacement inherited old heat')
+          assert.equal(itemName(live.items[0]), null)
+          assert.equal(itemName(live.items[1]), null)
+          assert.equal(itemName(live.items[36]), null, 'temporary creative slot was not cleared')
+          await close(live)
+          console.log(`PASS ${state.version}: paid heat cools while closed, funds a cook without fuel, and block replacement invalidates it.`)
+        } else {
+          assert.equal(itemName(state.slots[44]), 'cooked_beef:1')
+          console.log(`PASS ${state.version}: oak log produces canonical charcoal; cursor close reconciles it once, and it fuels the next fresh window.`)
+        }
         assertFurnaceGround()
-        console.log(`PASS ${state.version}: oak log produces canonical charcoal; cursor close reconciles it once, and it fuels the next fresh window.`)
         return
       }
       if (testFurnaceStack) {

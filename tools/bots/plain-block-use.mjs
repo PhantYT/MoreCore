@@ -20,6 +20,7 @@ const lavaFixture = process.env.MC_PLAIN_LAVA_WATER === '1'
 const lavaCobble = process.env.MC_PLAIN_LAVA_COBBLE === '1'
 const lavaFlowing = lavaCobble || process.env.MC_PLAIN_LAVA_FLOWING === '1'
 const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1'
+const farmlandWaterFixture = process.env.MC_PLAIN_FARMLAND_WATER_EDITS === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -73,8 +74,10 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || concreteFixture || lavaFixture || seagrassFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+      (farmlandWaterFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\nexperimental-farmland-tilling = true\n' : '') +
+      (farmlandWaterFixture && experimental ? 'experimental-farmland-water-edits = true\n' : '') +
       (seagrassFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
       (seagrassFixture && experimental ? 'experimental-seagrass-support = true\n' : '') +
       (lavaFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:lava[level=${lavaFlowing ? 3 : 0}],minecraft:water[level=0]"\n` : '') +
@@ -184,7 +187,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (concreteFixture || lavaFixture || seagrassFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -219,6 +222,45 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (farmlandWaterFixture) {
+    const wet = at(0, 2).offset(0, -1, 0)
+    const below = wet.offset(-1, -1, 0)
+    const edge = wet.offset(4, 0, 0)
+    const outside = wet.offset(5, 0, 0)
+    const above = wet.offset(0, 1, 1)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const moisture = (pos, n) => have(pos, 'farmland') && prop(pos, 'moisture', n)
+    const dig = pos => actor.bot._client.write('block_dig', {
+      status: 0, location: pos, face: 1, sequence: ++actor.sequence
+    })
+    await place('oak_slab', 0, wet)
+    assert.ok(prop(wet, 'waterlogged', true), 'expected contained source fixture')
+    await place('stone', 0, below.offset(0, 1, 0))
+    dig(below.offset(0, 1, 0))
+    await wait(() => have(below.offset(0, 1, 0), 'air'), 'below-farmland fixture could not exclude initial water')
+    for (const pos of [edge, outside, above.offset(0, -1, 0), above]) await place('dirt', 1, pos)
+    const hoe = new Item(actor.bot.registry.itemsByName.wooden_hoe.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 38, item: Item.toNotch(hoe) })
+    select(2)
+    for (const pos of [below, edge, outside, above]) {
+      use(pos, 1, [0.5, 1, 0.5])
+      await wait(() => moisture(pos, 0), 'tilling did not yield an exact dry farmland control')
+    }
+    await sendFence()
+    assert.ok([below, edge, outside, above].every(pos => moisture(pos, 0)), 'terrain hydrated without a new free water edit')
+    dig(wet)
+    await wait(() => have(wet, 'water') && prop(wet, 'level', 0), 'breaking wet slab did not commit free water')
+    if (enabled) {
+      await wait(() => moisture(below, 7) && moisture(edge, 7), 'new source did not saturate below/same-level farmland at covered distances')
+    } else {
+      await sendFence()
+      assert.ok(moisture(below, 0) && moisture(edge, 0), 'default-off hydration changed farmland')
+    }
+    assert.ok(moisture(outside, 0) && moisture(above, 0), 'radius-five or above-water farmland was incorrectly hydrated')
+    console.log(`PASS ${actor.version}: ${enabled ? 'new source hydrates same-level radius four and next floor only' : 'water-edit hydration disabled'}.`)
+    return
   }
   if (seagrassFixture) {
     const plant = at(0, 2).offset(0, -1, 0)

@@ -52,6 +52,7 @@ experimental-ground-items = false
 experimental-workbench = false
 # Session-only native furnace: beef with coal, requires volatile plain inventory.
 experimental-furnace = false
+experimental-furnace-retain-heat = false
 # Optional starvation damage; requires volatile vitals, not experimental food.
 experimental-starvation = false
 # Faster vanilla-shaped regeneration only at full food with positive saturation.
@@ -216,6 +217,7 @@ pub struct WorldSection {
     pub experimental_stem_fruit: bool,
     pub natural_crop_growth_chance_denominator: u32,
     pub experimental_farmland_moisture: bool,
+    pub experimental_farmland_water_edits: bool,
     pub experimental_farmland_tilling: bool,
     pub experimental_survival_farmland_tilling: bool,
     pub farmland_moisture_interval_ticks: u64,
@@ -232,6 +234,7 @@ pub struct WorldSection {
     pub experimental_plain_crafting: bool,
     pub experimental_workbench: bool,
     pub experimental_furnace: bool,
+    pub experimental_furnace_retain_heat: bool,
     pub experimental_vitals: bool,
     pub experimental_starvation: bool,
     pub experimental_melee: bool,
@@ -310,6 +313,7 @@ impl Default for WorldSection {
             experimental_stem_fruit: false,
             natural_crop_growth_chance_denominator: 1200,
             experimental_farmland_moisture: false,
+            experimental_farmland_water_edits: false,
             experimental_farmland_tilling: false,
             experimental_survival_farmland_tilling: false,
             farmland_moisture_interval_ticks: 200,
@@ -326,6 +330,7 @@ impl Default for WorldSection {
             experimental_plain_crafting: false,
             experimental_workbench: false,
             experimental_furnace: false,
+            experimental_furnace_retain_heat: false,
             experimental_vitals: false,
             experimental_starvation: false,
             experimental_melee: false,

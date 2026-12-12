@@ -1668,6 +1668,12 @@ impl Region {
                 let p = &mut self.players[i];
                 if let Some(view) = &p.open_furnace {
                     if window == i32::from(view.window_id) {
+                        let pos = view.pos;
+                        if !p.removed && p.inventory.workbench_backpack() == Some(view.backpack) {
+                            if let Some((stamp, heat)) = view.terrain_stamp.zip(view.cooling_heat(ctx.tick)) {
+                                self.chunks.store_furnace_heat(pos, stamp, heat);
+                            }
+                        }
                         p.close_furnace(false);
                         Self::send_plain_inventory_snapshot(p);
                     }

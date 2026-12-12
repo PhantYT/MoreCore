@@ -1705,13 +1705,15 @@ impl Region {
         broken_by: Option<PlayerId>,
     ) -> bool {
         let allow_flowing = ctx.config.experimental_flowing_lava_water_contact;
-        let contact_edits = if ctx.config.experimental_lava_water_contact && changes.len() <= 32 {
+        let lava_contact = ctx.config.experimental_lava_water_contact;
+        let farmland_contact = ctx.config.experimental_farmland_water_edits;
+        let contact_edits = if (lava_contact || farmland_contact) && changes.len() <= 32 {
             changes
                 .iter()
                 .copied()
                 .filter(|&(pos, new)| {
                     (block::concrete_contact::free_source(new)
-                        || block::lava_contact::product(new, allow_flowing).is_some())
+                        || (lava_contact && block::lava_contact::product(new, allow_flowing).is_some()))
                         && self.may_use(pos.chunk())
                         && self
                             .chunks
@@ -1726,7 +1728,12 @@ impl Region {
             return false;
         }
         if !contact_edits.is_empty() {
-            self.cool_contact_lava(ctx, &contact_edits);
+            if lava_contact {
+                self.cool_contact_lava(ctx, &contact_edits);
+            }
+            if farmland_contact {
+                self.hydrate_contact_farmland(ctx, &contact_edits);
+            }
         }
         self.notify_block_changes(ctx, changes);
         true
@@ -1768,6 +1775,37 @@ impl Region {
             // Publish ordinary block updates, without re-entering the
             // source edit hook or admitting fluid/neighbor propagation.
             self.change_blocks_raw(ctx, &cooled, None);
+        }
+    }
+
+    /// One immediate hydration pass for known newly freed water. This
+    /// does not enable periodic moisture checks, drying, or water spread.
+    fn hydrate_contact_farmland(&mut self, ctx: &Shared<'_>, edits: &[(BlockPos, BlockState)]) {
+        use block::concrete_contact::free_source;
+        use block::farmland_moisture::{contact_sources, moisture_state, source_farmland};
+
+        let loaded = |pos: BlockPos| {
+            ((ctx.world.min_y()..=ctx.world.max_y()).contains(&pos.y) && self.may_use(pos.chunk()))
+                .then(|| self.chunks.loaded_terrain_block(pos))
+                .flatten()
+        };
+        let sources = contact_sources(
+            edits
+                .iter()
+                .copied()
+                .filter_map(|(pos, new)| (free_source(new) && loaded(pos) == Some(new)).then_some(pos)),
+        );
+        let mut hydrated = sources
+            .flat_map(source_farmland)
+            .filter_map(|pos| moisture_state(loaded(pos)?, Some(true)).map(|new| (pos, new)))
+            .collect::<Vec<_>>();
+        hydrated.sort_unstable_by_key(|(pos, _)| (pos.x, pos.y, pos.z));
+        hydrated.dedup();
+        // Keep writes on the normal exact-loaded block update path. If
+        // any target became reserved in the primary commit, the batch
+        // is refused as a whole; no phantom water work remains queued.
+        if !hydrated.is_empty() {
+            self.change_blocks_raw(ctx, &hydrated, None);
         }
     }
 
@@ -3606,6 +3644,12 @@ impl Region {
         {
             return false;
         }
+        let stamp = if ctx.config.experimental_furnace_retain_heat {
+            self.chunks.light_status(pos.chunk()).map(|status| status.stamp)
+        } else {
+            None
+        };
+        let saved_heat = stamp.and_then(|_| self.chunks.take_furnace_heat(pos));
         let p = &mut self.players[i];
         p.close_chest(true);
         p.cancel_mining();
@@ -3613,7 +3657,12 @@ impl Region {
         let _ = p.inventory.take_changes();
         let window_id = next_window_id(p.last_chest_window);
         p.last_chest_window = window_id;
-        p.open_furnace = Some(Box::new(Furnace::new(window_id, pos, backpack)));
+        let mut view = Furnace::new(window_id, pos, backpack);
+        view.terrain_stamp = stamp;
+        if let Some(saved) = saved_heat {
+            view.restore_heat(saved, ctx.tick);
+        }
+        p.open_furnace = Some(Box::new(view));
         p.conn.send(&OpenFurnaceScreen {
             window_id,
             title: Text::translatable("container.furnace", Vec::new()),

@@ -110,9 +110,107 @@ impl ConstantSpline {
     }
 }
 
+/// A bounded Java density branch with inclusive lower and exclusive upper endpoint.
+#[derive(Clone, Copy, Debug)]
+pub struct RangeChoice {
+    min_inclusive: f64,
+    max_exclusive: f64,
+}
+
+impl RangeChoice {
+    pub fn new(min_inclusive: f64, max_exclusive: f64) -> Option<Self> {
+        const LIMIT: f64 = 1_000_000.0;
+        if !(-LIMIT..=LIMIT).contains(&min_inclusive)
+            || !(-LIMIT..=LIMIT).contains(&max_exclusive)
+            || min_inclusive >= max_exclusive
+        {
+            return None;
+        }
+        Some(Self {
+            min_inclusive,
+            max_exclusive,
+        })
+    }
+
+    /// Calls exactly the selected branch for a finite input; no fallback on failure.
+    pub fn evaluate<T>(
+        &self,
+        input: f64,
+        in_range: impl FnOnce() -> Option<T>,
+        out_of_range: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        if !input.is_finite() {
+            return None;
+        }
+        if input >= self.min_inclusive && input < self.max_exclusive {
+            in_range()
+        } else {
+            out_of_range()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_1_21_11_density_range_choice_graph() {
+        let fixtures = include_str!("../../../tools/datagen/worldgen-range-choice-1.21.11.txt");
+        assert_eq!(fixtures.lines().count(), 18);
+        let input = YClampedGradient::new(-64, 320, 1.5, -1.5).unwrap();
+        let yes = YClampedGradient::new(-64, 320, -0.75, 0.9).unwrap();
+        let no = YClampedGradient::new(-64, 320, 1.25, -0.375).unwrap();
+        let range = RangeChoice::new(-0.5, 0.75).unwrap();
+        for row in fixtures.lines() {
+            let mut cells = row.split_ascii_whitespace();
+            assert_eq!(cells.next(), Some("range"));
+            let y = cells.next().unwrap().parse().unwrap();
+            let selector = input.sample(y);
+            assert_eq!(
+                selector.to_bits(),
+                u64::from_str_radix(cells.next().unwrap(), 16).unwrap(),
+                "{row}"
+            );
+            let output = range
+                .evaluate(selector, || squeeze(yes.sample(y)), || Some(no.sample(y)))
+                .unwrap();
+            assert_eq!(
+                output.to_bits(),
+                u64::from_str_radix(cells.next().unwrap(), 16).unwrap(),
+                "{row}"
+            );
+            assert!(cells.next().is_none());
+        }
+    }
+
+    #[test]
+    fn range_choice_is_lazy_and_boundaries_are_exact() {
+        assert!(RangeChoice::new(1.0, 1.0).is_none());
+        assert!(RangeChoice::new(f64::NAN, 1.0).is_none());
+        assert!(RangeChoice::new(0.0, 1_000_001.0).is_none());
+        let range = RangeChoice::new(-0.5, 0.75).unwrap();
+        assert_eq!(
+            range.evaluate(-0.5, || Some(7), || panic!("outside branch")),
+            Some(7)
+        );
+        assert_eq!(
+            range.evaluate(0.75, || panic!("inside branch"), || Some(-13)),
+            Some(-13)
+        );
+        assert_eq!(
+            range.evaluate(0.0, || None, || panic!("no fallback")),
+            None::<i32>
+        );
+        assert_eq!(
+            range.evaluate(
+                f64::NAN,
+                || panic!("invalid selector"),
+                || panic!("invalid selector")
+            ),
+            None::<i32>
+        );
+    }
 
     #[test]
     fn java_1_21_11_bounded_constant_spline() {

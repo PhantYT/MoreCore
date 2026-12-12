@@ -1,6 +1,6 @@
 //! An opt-in volatile furnace session. The first 200-tick cook pays for one
 //! trusted fuel atomically; remaining heat burns in the same open window.
-//! Closing discards heat. There are no shared block contents or offline ticks.
+//! Only opt-in normal close can retain paid heat. No player items are retained.
 
 use morecore_data::{ITEMS, item_by_name};
 use morecore_protocol::packets::play::ItemStack;
@@ -68,9 +68,16 @@ struct CookedBacking {
     on_cursor: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct CoolingHeat {
+    expires: u64,
+    duration: i16,
+}
+
 pub(super) struct Furnace {
     pub window_id: u8,
     pub pos: BlockPos,
+    pub terrain_stamp: Option<super::world::TerrainStamp>,
     pub state_id: i32,
     pub legacy_rejection: Option<i16>,
     pub backpack: Backpack,
@@ -90,6 +97,7 @@ impl Furnace {
         Self {
             window_id,
             pos,
+            terrain_stamp: None,
             state_id: 0,
             legacy_rejection: None,
             backpack,
@@ -102,6 +110,26 @@ impl Furnace {
             fuel_duration: COAL_TICKS,
             output: None,
             last_properties: None,
+        }
+    }
+
+    pub(super) fn cooling_heat(&self, tick: u64) -> Option<CoolingHeat> {
+        let expires = self.last_tick?.checked_add(u64::try_from(self.paid_heat).ok()?)?;
+        (expires > tick).then_some(CoolingHeat {
+            expires,
+            duration: self.fuel_duration,
+        })
+    }
+
+    pub(super) fn restore_heat(&mut self, saved: CoolingHeat, tick: u64) {
+        let remaining = saved.expires.saturating_sub(tick);
+        if let Ok(remaining) = i16::try_from(remaining) {
+            if remaining > 0 && remaining <= saved.duration {
+                self.paid_heat = remaining;
+                self.fuel_duration = saved.duration;
+                // The opening tick has already been charged by the absolute deadline.
+                self.last_tick = Some(tick);
+            }
         }
     }
 
@@ -606,6 +634,32 @@ mod tests {
         assert_eq!(reopened.contents().0[2], None);
         assert_eq!(reopened.contents().0[30], Some(item("beef", 1)));
         assert_eq!(reopened.contents().0[38], Some(item("cooked_beef", 2)));
+    }
+
+    #[test]
+    fn cooling_heat_uses_absolute_deadline_and_retains_no_backpack_projection() {
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), [None; 36]);
+        f.restore_heat(
+            CoolingHeat {
+                expires: 200,
+                duration: 300,
+            },
+            100,
+        );
+        assert!(f.tick(100).is_none());
+        assert_eq!(f.properties(100), [100, 300, 0, 200]);
+        assert!(f.tick(101).is_none());
+        assert_eq!(f.properties(101), [99, 300, 0, 200]);
+        let saved = f.cooling_heat(110).unwrap();
+        let mut reopened = Furnace::new(2, f.pos, [None; 36]);
+        reopened.restore_heat(saved, 150);
+        assert_eq!(reopened.properties(150), [50, 300, 0, 200]);
+        assert!(reopened.contents().0.iter().all(Option::is_none));
+        assert_eq!(reopened.contents().1, None);
+        let mut expired = Furnace::new(3, f.pos, [None; 36]);
+        expired.restore_heat(saved, 200);
+        assert_eq!(expired.properties(200)[0], 0);
+        assert!(expired.cooling_heat(200).is_none());
     }
 
     #[test]

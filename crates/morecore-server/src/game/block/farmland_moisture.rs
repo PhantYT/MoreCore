@@ -63,6 +63,40 @@ pub(in crate::game) fn nearby_water(
     (!unknown).then_some(false)
 }
 
+/// Cap the synchronous fanout to four distinct source cells per small direct
+/// commit. It never schedules a replay or loads terrain for overflow.
+pub(in crate::game) fn contact_sources(
+    sources: impl Iterator<Item = BlockPos>,
+) -> impl Iterator<Item = BlockPos> {
+    let mut admitted = Vec::with_capacity(4);
+    for pos in sources {
+        if !admitted.contains(&pos) {
+            admitted.push(pos);
+            if admitted.len() == 4 {
+                break;
+            }
+        }
+    }
+    admitted.into_iter()
+}
+
+/// Invert the supported hydration volume around a committed water source.
+/// Only loaded candidates in the source chunk are queried by the caller.
+pub(in crate::game) fn source_farmland(source: BlockPos) -> impl Iterator<Item = BlockPos> {
+    (-1..=0).flat_map(move |dy| {
+        (-4..=4).flat_map(move |dx| {
+            (-4..=4).filter_map(move |dz| {
+                let pos = BlockPos::new(
+                    source.x.checked_add(dx)?,
+                    source.y.checked_add(dy)?,
+                    source.z.checked_add(dz)?,
+                );
+                (pos != source && pos.chunk() == source.chunk()).then_some(pos)
+            })
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,6 +176,30 @@ mod tests {
         assert_eq!(
             nearby_water(BlockPos::new(i32::MAX, 70, 0), |_| Some(BlockState::AIR)),
             None
+        );
+    }
+    #[test]
+    fn source_hydration_fanout_is_same_chunk_and_caps_four_unique_sources() {
+        let p = BlockPos::new(8, 40, 8);
+        let cells = source_farmland(p).collect::<Vec<_>>();
+        assert_eq!(cells.len(), 161);
+        assert!(cells.contains(&BlockPos::new(12, 39, 12)));
+        assert!(cells.contains(&BlockPos::new(4, 40, 4)));
+        assert!(!cells.contains(&BlockPos::new(8, 41, 8)));
+        assert!(!cells.contains(&BlockPos::new(13, 40, 8)));
+        let edge = BlockPos::new(-16, 40, 8);
+        assert!(source_farmland(edge).all(|pos| pos.chunk() == edge.chunk()));
+        let mut input = vec![p, p];
+        input.extend((1..=5).map(|dx| BlockPos::new(p.x + dx, p.y, p.z)));
+        let accepted = contact_sources(input.into_iter()).collect::<Vec<_>>();
+        assert_eq!(accepted.len(), 4);
+        assert_eq!(accepted[3], BlockPos::new(p.x + 3, p.y, p.z));
+        assert!(
+            accepted
+                .into_iter()
+                .map(|pos| source_farmland(pos).count())
+                .sum::<usize>()
+                <= 644
         );
     }
 }
