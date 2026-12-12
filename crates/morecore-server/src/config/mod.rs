@@ -144,6 +144,7 @@ pub struct ServerConfig {
     pub experimental_lily_pad_ice: bool,
     pub experimental_weighted_plates: bool,
     pub experimental_direct_redstone: bool,
+    pub experimental_direct_wet_iron_trapdoors: bool,
     pub experimental_direct_iron_doors: bool,
     pub experimental_direct_fence_gates: bool,
     pub experimental_direct_wooden_doors: bool,
@@ -576,6 +577,10 @@ impl ServerConfig {
                 && !core.world.persistent,
             experimental_chest_transfer: core.world.experimental_chest_transfer
                 && core.world.experimental_chests
+                && core.world.experimental_block_use
+                && !core.world.persistent,
+            experimental_direct_wet_iron_trapdoors: core.world.experimental_direct_wet_iron_trapdoors
+                && core.world.experimental_direct_redstone
                 && core.world.experimental_block_use
                 && !core.world.persistent,
             experimental_direct_redstone: core.world.experimental_direct_redstone

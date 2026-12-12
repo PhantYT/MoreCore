@@ -11,7 +11,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::broadcast::Frames;
 use super::ground_item::{FallCell, FallStep, GroundItem};
-use super::player::{Player, SentPosition, quantize};
+use super::player::{Player, RawMovementKey, SentPosition, quantize};
 use super::region::Region;
 use super::{PlayerId, Shared};
 
@@ -241,6 +241,26 @@ fn angle_degrees(b: u8) -> f32 {
     f32::from(b) * 360.0 / 256.0
 }
 
+fn raw_movement_now(p: &Player) -> RawMovementKey {
+    RawMovementKey {
+        pos: p.pos.map(f64::to_bits),
+        angles: [p.yaw.to_bits(), p.pitch.to_bits()],
+        on_ground: p.on_ground,
+    }
+}
+
+fn tracked_movement_sample(p: &mut Player) -> Option<SentPosition> {
+    if p.viewers.is_empty() {
+        return None;
+    }
+    let raw = raw_movement_now(p);
+    if p.movement_raw == Some(raw) {
+        return None;
+    }
+    p.movement_raw = Some(raw);
+    Some(sent_now(p))
+}
+
 fn sent_now(p: &Player) -> SentPosition {
     let yaw = angle_byte(p.yaw);
     SentPosition {
@@ -437,6 +457,7 @@ fn update_visibility(g: &mut Region, full: bool) {
             let target = &mut g.players[t];
             if target.viewers.is_empty() && !vacated.contains(&t) {
                 target.sent = sent_now(target);
+                target.movement_raw = Some(raw_movement_now(target));
                 target.equipment_sent = target.equipment();
             }
             let Some((spawn, meta, head)) = spawn_packets(target, version) else {
@@ -586,15 +607,15 @@ fn send_to_viewers<P: morecore_protocol::packets::Clientbound>(
 
 fn broadcast_movement(g: &mut Region, ctx: &Shared<'_>) {
     for t in 0..g.players.len() {
-        let p = &g.players[t];
-        if p.viewers.is_empty() {
+        let p = &mut g.players[t];
+        let Some(next) = tracked_movement_sample(p) else {
             continue;
-        }
-        let q = quantize(p.pos);
-        let (yaw, pitch) = (angle_byte(p.yaw), angle_byte(p.pitch));
+        };
+        let q = next.pos;
+        let (yaw, pitch) = (next.yaw, next.pitch);
         let moved = q != p.sent.pos;
         let rotated = (yaw, pitch) != (p.sent.yaw, p.sent.pitch);
-        let ground = p.on_ground != p.sent.on_ground;
+        let ground = next.on_ground != p.sent.on_ground;
         let head = yaw != p.sent.head;
         if !moved && !rotated && !ground && !head {
             continue;
@@ -639,13 +660,7 @@ fn broadcast_movement(g: &mut Region, ctx: &Shared<'_>) {
                 },
             );
         }
-        g.players[t].sent = SentPosition {
-            pos: q,
-            yaw,
-            pitch,
-            head: yaw,
-            on_ground,
-        };
+        g.players[t].sent = next;
     }
 }
 
@@ -810,6 +825,7 @@ mod tests {
             view: ChunkView::new(center, radius),
             viewers: Default::default(),
             sent: Default::default(),
+            movement_raw: None,
             metadata_dirty: false,
             swings: Vec::new(),
             inventory: Inventory::default(),
@@ -835,6 +851,42 @@ mod tests {
             inbox: VecDeque::new(),
             removed: false,
         }
+    }
+
+    #[test]
+    fn tracked_raw_movement_memo_reuses_only_exact_inputs_until_a_rebase() {
+        let mut p = player(17, [0.5, 65.0, 0.5], 2);
+        assert!(tracked_movement_sample(&mut p).is_none());
+        assert!(p.movement_raw.is_none());
+        p.viewers.insert(23);
+        let first = tracked_movement_sample(&mut p).unwrap();
+        p.sent = first;
+        for _ in 0..100 {
+            assert!(tracked_movement_sample(&mut p).is_none());
+        }
+        p.pos[0] = 0.50001;
+        p.yaw = 0.1;
+        let sub_wire = tracked_movement_sample(&mut p).unwrap();
+        assert_eq!(sub_wire.pos, first.pos);
+        assert_eq!(sub_wire.yaw, first.yaw);
+        assert!(tracked_movement_sample(&mut p).is_none());
+
+        p.on_ground = false;
+        let airborne = tracked_movement_sample(&mut p).unwrap();
+        assert_eq!(airborne.pos, first.pos);
+        assert!(!airborne.on_ground);
+        p.pos[0] = 0.5003;
+        p.yaw = 1.5;
+        let moved = tracked_movement_sample(&mut p).unwrap();
+        assert_ne!(moved.pos, first.pos);
+        assert_ne!(moved.yaw, first.yaw);
+        assert!(tracked_movement_sample(&mut p).is_none());
+
+        p.sent = Default::default();
+        p.movement_raw = None;
+        let resent = tracked_movement_sample(&mut p).unwrap();
+        assert_eq!(resent.pos, moved.pos);
+        assert_eq!(resent.yaw, moved.yaw);
     }
 
     #[test]

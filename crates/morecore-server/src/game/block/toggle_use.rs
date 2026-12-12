@@ -448,6 +448,22 @@ pub(in crate::game) fn direct_iron_trapdoor_power(
     {
         return None;
     }
+    iron_trapdoor_input(state, neighbors)
+}
+
+/// Waterlogged trapdoors retain their source state through each direct power edge.
+pub(in crate::game) fn direct_wet_iron_trapdoor_power(
+    state: BlockState,
+    neighbors: [Option<BlockState>; 6],
+) -> Option<BlockState> {
+    if !state.is_valid() || state.block().name != "iron_trapdoor" || state.get("waterlogged") != Some("true")
+    {
+        return None;
+    }
+    iron_trapdoor_input(state, neighbors)
+}
+
+fn iron_trapdoor_input(state: BlockState, neighbors: [Option<BlockState>; 6]) -> Option<BlockState> {
     let next = if adjacent_redstone_block(neighbors)? {
         "true"
     } else {
@@ -957,6 +973,37 @@ mod tests {
         );
         power[0] = None;
         assert_eq!(direct_wooden_trapdoor_power(open, power), None);
+    }
+
+    #[test]
+    fn wet_iron_trapdoor_power_retains_contained_water_and_mount() {
+        let closed = BlockState::parse(
+            "iron_trapdoor[facing=east,half=top,open=false,powered=false,waterlogged=true]",
+        )
+        .unwrap();
+        let open = closed
+            .with("open", "true")
+            .unwrap()
+            .with("powered", "true")
+            .unwrap();
+        let empty = [Some(BlockState::AIR); 6];
+        let mut source = empty;
+        source[2] = BlockState::default_of("redstone_block");
+        assert_eq!(direct_wet_iron_trapdoor_power(closed, source), Some(open));
+        assert_eq!(direct_wet_iron_trapdoor_power(open, source), None);
+        assert_eq!(direct_wet_iron_trapdoor_power(open, empty), Some(closed));
+        assert_eq!(direct_wet_iron_trapdoor_power(open, [None; 6]), None);
+        assert_eq!(
+            direct_wet_iron_trapdoor_power(closed.with("waterlogged", "false").unwrap(), source),
+            None
+        );
+        assert_eq!(
+            direct_wet_iron_trapdoor_power(
+                BlockState::parse("oak_trapdoor[waterlogged=true]").unwrap(),
+                source
+            ),
+            None
+        );
     }
 
     #[test]

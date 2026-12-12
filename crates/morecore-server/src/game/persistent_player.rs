@@ -283,6 +283,7 @@ mod tests {
             view: ChunkView::new(center, 2),
             viewers: Default::default(),
             sent: Default::default(),
+            movement_raw: None,
             metadata_dirty: false,
             swings: Vec::new(),
             inventory: Inventory::default(),

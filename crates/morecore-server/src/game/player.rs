@@ -28,6 +28,13 @@ pub struct SentPosition {
     pub on_ground: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct RawMovementKey {
+    pub(super) pos: [u64; 3],
+    pub(super) angles: [u32; 2],
+    pub(super) on_ground: bool,
+}
+
 pub fn quantize(pos: [f64; 3]) -> [i64; 3] {
     pos.map(|c| (c * 4096.0).round() as i64)
 }
@@ -79,6 +86,8 @@ pub struct Player {
     /// Players that currently see this player.
     pub viewers: FxHashSet<PlayerId>,
     pub sent: SentPosition,
+    /// Exact inputs to the last movement sample for the current wire baseline.
+    pub(super) movement_raw: Option<RawMovementKey>,
     /// Metadata changed since it was last sent.
     pub metadata_dirty: bool,
     /// Arm swings to show this tick (true = off hand).

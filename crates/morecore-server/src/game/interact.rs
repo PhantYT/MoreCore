@@ -2395,6 +2395,29 @@ impl Region {
                 }
                 continue;
             }
+            if ctx.config.experimental_direct_wet_iron_trapdoors
+                && state.block().name == "iron_trapdoor"
+                && state.get("waterlogged") == Some("true")
+                && changed.iter().any(|(edited, _)| {
+                    edited.chunk() == pos.chunk()
+                        && (*edited == pos
+                            || Direction::ALL
+                                .into_iter()
+                                .any(|side| pos.relative(side) == *edited))
+                })
+            {
+                let neighbors = Direction::ALL.map(|side| {
+                    let neighbor = pos.relative(side);
+                    (neighbor.chunk() == pos.chunk())
+                        .then(|| read(neighbor))
+                        .flatten()
+                });
+                if let Some(replacement) = block::toggle_use::direct_wet_iron_trapdoor_power(state, neighbors)
+                {
+                    self.change_blocks_raw(ctx, &[(pos, replacement)], None);
+                }
+                continue;
+            }
             let bulb = block::toggle_use::is_copper_bulb(state);
             if !bulb && !matches!(state.block().name, "note_block" | "iron_trapdoor") {
                 continue;

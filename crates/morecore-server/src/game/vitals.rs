@@ -56,11 +56,24 @@ pub(super) enum AirMedium {
 /// Java charges (0.01 * rounded centimetres) * 0.01 for movement
 /// with immersed eyes. Limit the experiment to movements of at most 2 blocks.
 pub(super) fn submerged_movement_cost(delta: [f64; 3]) -> Option<f32> {
-    let squared = delta.iter().map(|distance| distance * distance).sum::<f64>();
+    water_movement_cost(delta, true)
+}
+
+/// When feet are immersed but one's eyes are dry, Java charges horizontal
+/// distance only. Retain the same bounded three-axis admission.
+pub(super) fn wading_movement_cost(delta: [f64; 3]) -> Option<f32> {
+    water_movement_cost(delta, false)
+}
+
+fn water_movement_cost(delta: [f64; 3], include_vertical: bool) -> Option<f32> {
+    let [x, y, z] = delta;
+    let horizontal = x * x + z * z;
+    let squared = x * x + y * y + z * z;
     if !squared.is_finite() || !(0.0..=4.0).contains(&squared) {
         return None;
     }
-    let cm = (squared.sqrt() as f32 * 100.0).round();
+    let distance = if include_vertical { squared } else { horizontal };
+    let cm = (distance.sqrt() as f32 * 100.0).round();
     (cm > 0.0).then_some((0.01 * cm) * 0.01)
 }
 
@@ -506,6 +519,17 @@ fn valid_amount(amount: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wading_exhaustion_only_uses_rounded_horizontal_distance() {
+        assert_eq!(
+            wading_movement_cost([0.33, 0.17, 0.0]),
+            Some((0.01 * 33.0) * 0.01)
+        );
+        assert_eq!(wading_movement_cost([0.0, 0.17, 0.0]), None);
+        assert_eq!(wading_movement_cost([0.33, 2.0, 0.0]), None);
+        assert_eq!(wading_movement_cost([0.33, f64::NAN, 0.0]), None);
+    }
 
     #[test]
     fn submerged_exhaustion_uses_rounded_three_axis_distance() {

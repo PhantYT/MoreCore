@@ -2868,6 +2868,7 @@ impl Game {
             view: ChunkView::new(morecore_types::ChunkPos::from_block_coords(pos[0], pos[2]), 2),
             viewers: Default::default(),
             sent: Default::default(),
+            movement_raw: None,
             metadata_dirty: false,
             swings: Vec::new(),
             inventory: Default::default(),
@@ -3384,6 +3385,7 @@ impl Game {
             pos: player::quantize(pos),
             ..Default::default()
         };
+        p.movement_raw = None;
         p.equipment_sent = Default::default();
         p.next_teleport_id = p.next_teleport_id.wrapping_add(1);
         p.awaiting_teleport = Some((p.next_teleport_id, self.tick));
