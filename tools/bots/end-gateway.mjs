@@ -20,6 +20,7 @@ const binary = process.env.MC_END_GATEWAY_BINARY
   ? resolve(process.env.MC_END_GATEWAY_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const profile = { version: '1.21.11', name: 'GatewayTraveler' }
+const upperBody = process.env.MC_END_GATEWAY_UPPER === '1'
 const clients = new Set()
 
 function uuid (name) {
@@ -128,12 +129,15 @@ function enter (server, profile) {
 }
 
 const end = 'minecraft:the_end'
-const source = [4, 64, 4]
+const source = [4, upperBody ? 66 : 64, 4]
 const nonExact = [6, 64, 4]
 const unsafe = [8, 64, 4]
-const destination = [11, 64, 11]
+const destination = [11, upperBody ? 65 : 64, 11]
 const unsafeDestination = [12, 63, 12]
 const coords = p => [p[0] + 0.5, p[1], p[2] + 0.5]
+const sourceFeet = [source[0], upperBody ? 64.25 : source[1], source[2]]
+const sourceLanding = [source[0], 64, source[2]]
+const destinationLanding = [destination[0], 64, destination[2]]
 
 async function start () {
   const instance = launch()
@@ -169,12 +173,24 @@ async function seedFromGameplay (server, state) {
   state.bot.setQuickBarSlot(0)
   for (const [i, p] of [source, nonExact, unsafe, destination].entries()) {
     if (i === 3) await teleport(server, state, [10.5, 64, 9.5])
+    const support = new Vec3(p[0], p[1] - 1, p[2])
+    if (p[1] > 64) {
+      // The fixture uses an ordinary support to reach the upper cell.
+      state.bot.chat('/setblock ' + [support.x, support.y, support.z].join(' ') + ' stone')
+      await until(() => state.bot.blockAt(support)?.name === 'stone',
+        'Could not place temporary gateway support', () => problem(server, [state]))
+    }
     state.bot._client.write('block_place', {
-      hand: 0, location: new Vec3(p[0], p[1] - 1, p[2]), direction: 1,
+      hand: 0, location: support, direction: 1,
       cursorX: 0.5, cursorY: 1, cursorZ: 0.5, insideBlock: false, worldBorderHit: false, sequence: i + 1
     })
     await until(() => state.bot.blockAt(new Vec3(...p))?.name === 'diamond_block',
       'Could not place fixture block ' + p, () => problem(server, [state]))
+    if (p[1] > 64) {
+      state.bot.chat('/setblock ' + [support.x, support.y, support.z].join(' ') + ' air')
+      await until(() => state.bot.blockAt(support)?.name === 'air',
+        'Could not clear temporary gateway support', () => problem(server, [state]))
+    }
   }
   await state.bot.creative.setInventorySlot(37, new Item(state.bot.registry.itemsByName.apple.id, 6))
   state.bot.setQuickBarSlot(1)
@@ -207,10 +223,10 @@ async function seedGatewayAnvil (path) {
   assert.ok(marker)
   marker.Name = nbt.string('minecraft:end_gateway')
   rootNbt.value.block_entities = nbt.list(nbt.comp([
-    nativeGateway(source, destination, true),
-    nativeGateway(nonExact, destination, false),
+    nativeGateway(source, destinationLanding, true),
+    nativeGateway(nonExact, destinationLanding, false),
     nativeGateway(unsafe, unsafeDestination, true),
-    nativeGateway(destination, source, true)
+    nativeGateway(destination, sourceLanding, true)
   ]))
   const encoded = deflateSync(nbt.writeUncompressed(rootNbt))
   const record = Buffer.alloc(Math.ceil((encoded.length + 5) / 4096) * 4096)
@@ -265,9 +281,9 @@ try {
     }
     await teleport(server, traveler, coords([4, 64, 3]))
     const before = traveler.positions
-    move(traveler, coords(source))
-    await until(() => traveler.positions > before && coords(destination).every((n, i) => n === traveler.position[i]),
-      'Valid exact gateway did not teleport within the End', () => problem(server, [traveler]), 2500)
+    move(traveler, coords(sourceFeet))
+    await until(() => traveler.positions > before && coords(destinationLanding).every((n, i) => n === traveler.position[i]),
+      upperBody ? 'Upper-body gateway did not reach the exact head-cell landing' : 'Valid exact gateway did not teleport within the End', () => problem(server, [traveler]), 2500)
     await sleep(2350)
     assert.equal(traveler.positions, before + 1, 'Gateway bounced while standing on its return link')
     assert.equal(traveler.connections, 1)

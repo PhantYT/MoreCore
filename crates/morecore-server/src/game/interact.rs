@@ -7781,6 +7781,9 @@ impl Region {
                     after.feed(i32::from(food.nutrition), food.saturation)
                 };
                 if accepted && p.inventory.commit_plain_consumption(plan, food.remainder) {
+                    // An always-edible item can complete at full saturation.
+                    // Publish the real consumption, but not a duplicate vitals packet.
+                    changed = p.vitals.snapshot() != after.snapshot();
                     p.vitals = after;
                     p.conn.send(&EntityEvent {
                         entity_id: p.entity_id,
@@ -7791,7 +7794,6 @@ impl Region {
                         super::food::is_honey_bottle(plan.stack()),
                         super::food::is_chorus_fruit(plan.stack()),
                     ));
-                    changed = true;
                 }
             }
             p.metadata_dirty |= previous != p.eating.hand();

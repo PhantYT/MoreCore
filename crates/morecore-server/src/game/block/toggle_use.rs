@@ -465,7 +465,7 @@ pub(in crate::game) fn direct_powered_rail(
 }
 
 /// A hopper stores an inverted lock bit. Only a complete known neighborhood
-/// and exact direct redstone blocks are read; this doesn't transfer items.
+/// and exact direct redstone blocks or powered levers are read; no items move.
 pub(in crate::game) fn direct_hopper_lock(
     state: BlockState,
     neighbors: [Option<BlockState>; 6],
@@ -478,7 +478,11 @@ pub(in crate::game) fn direct_hopper_lock(
     {
         return None;
     }
-    let enabled = if adjacent_redstone_block(neighbors)? {
+    let powered_lever = neighbors
+        .iter()
+        .flatten()
+        .any(|source| source.block().name == "lever" && source.get("powered") == Some("true"));
+    let enabled = if powered_lever || adjacent_redstone_block(neighbors)? {
         "false"
     } else {
         "true"
@@ -786,8 +790,32 @@ mod tests {
         inputs[Direction::Down.id() as usize] = None;
         assert_eq!(direct_hopper_lock(locked, inputs), None);
         inputs[Direction::Down.id() as usize] = Some(parse("lever[powered=true]"));
-        assert_eq!(direct_hopper_lock(ready, inputs), None);
+        assert_eq!(direct_hopper_lock(ready, inputs), Some(locked));
         assert_eq!(direct_hopper_lock(parse("dropper"), inputs), None);
+    }
+
+    #[test]
+    fn hopper_lock_accepts_only_powered_direct_lever_in_known_neighborhood() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let ready = parse("hopper[facing=west,enabled=true]");
+        let locked = ready.with("enabled", "false").unwrap();
+        for face in Direction::ALL {
+            let at = face.id() as usize;
+            let mut cells = [Some(BlockState::AIR); 6];
+            cells[at] = Some(parse("lever[face=floor,powered=true]"));
+            assert_eq!(direct_hopper_lock(ready, cells), Some(locked));
+            assert_eq!(direct_hopper_lock(locked, cells), None);
+            cells[at] = cells[at].unwrap().with("powered", "false");
+            assert_eq!(direct_hopper_lock(locked, cells), Some(ready));
+            cells[at] = Some(parse("stone_button[powered=true]"));
+            assert_eq!(direct_hopper_lock(ready, cells), None);
+            assert_eq!(direct_hopper_lock(locked, cells), Some(ready));
+            cells[at] = None;
+            assert_eq!(direct_hopper_lock(locked, cells), None);
+        }
+        let mut unknown = [None; 6];
+        unknown[0] = Some(parse("lever[powered=true]"));
+        assert_eq!(direct_hopper_lock(ready, unknown), None);
     }
 
     #[test]

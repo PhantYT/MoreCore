@@ -98,7 +98,8 @@ const woodTrapdoorFixture = copperTrapdoorFixture || process.env.MC_PLAIN_WOOD_T
 const gateRepeaterFixture = process.env.MC_PLAIN_GATE_REPEATER === '1'
 const diodeFloorFixture = process.env.MC_PLAIN_DIODE_STONE_FLOOR === '1'
 const gatePowerFixture = gateRepeaterFixture || process.env.MC_PLAIN_FENCE_GATE_POWER === '1'
-const hopperLockFixture = process.env.MC_PLAIN_HOPPER_DIRECT_LOCK === '1'
+const hopperLeverFixture = process.env.MC_PLAIN_HOPPER_SIDE_LEVER === '1'
+const hopperLockFixture = hopperLeverFixture || process.env.MC_PLAIN_HOPPER_DIRECT_LOCK === '1'
 const railPowerFixture = process.env.MC_PLAIN_DIRECT_POWERED_RAILS === '1'
 const poweredLeverSupportFixture = process.env.MC_PLAIN_POWERED_LEVER_SUPPORT === '1'
 const poweredButtonSlabFixture = process.env.MC_PLAIN_POWERED_BUTTON_SLAB_SUPPORT === '1'
@@ -229,7 +230,7 @@ async function launch (label, experimental) {
       (lavaFixture && experimental && lavaCobble ? 'experimental-flowing-lava-water-contact = true\n' : '') +
       (concreteFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       (concreteFixture && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
-      (experimental || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
+      (experimental || hopperLeverFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
       (railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
       (hopperLockFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
@@ -3385,6 +3386,30 @@ async function check (server, actor, viewer, enabled) {
     select(1)
     use(back, 5, [1, 0.5, 0.5])
     await wait(() => exact(true), 'actual west-facing hopper did not replicate')
+    if (hopperLeverFixture) {
+      const lever = source
+      const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+      await place('lever', 0, lever)
+      assert.ok(prop(lever, 'face', 'floor') && prop(lever, 'powered', false) && exact(true),
+        'native unpowered floor lever and active hopper are required')
+      const toggle = () => { select(4); use(lever, 1, [0.5, 1, 0.5]) }
+      toggle()
+      await wait(() => prop(lever, 'powered', true), 'actual adjacent floor lever did not switch on')
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: actual adjacent powered floor lever beside a west-facing hopper.`)
+      await wait(() => exact(!enabled), 'known adjacent powered lever did not lock actual hopper')
+      await place('redstone_block', 0, other)
+      toggle()
+      await wait(() => prop(lever, 'powered', false) && exact(!enabled),
+        'redundant direct block failed to hold the hopper while lever switched off')
+      await mine(other)
+      await wait(() => exact(true), 'last direct block removal did not unlock the hopper after lever switched off')
+      toggle()
+      await wait(() => prop(lever, 'powered', true) && exact(!enabled), 'lever did not relock hopper')
+      await mine(lever)
+      await wait(() => exact(true), 'breaking the powered lever left stale hopper lock')
+      console.log(`PASS ${actor.version}: exact hopper side lever and redundant input handling (opt-in ${enabled}).`)
+    }
     await place('redstone_block', 0, diagonal)
     await sendFence()
     assert.ok(exact(true), 'diagonal source locked the hopper')

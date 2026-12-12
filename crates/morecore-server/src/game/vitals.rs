@@ -662,6 +662,18 @@ mod tests {
     }
 
     #[test]
+    fn always_edible_nutrition_can_be_accepted_without_any_wire_stat_change() {
+        let mut saturated = Vitals::from_saved(20.0, 20, 20.0, 0.0).unwrap();
+        let before = saturated.snapshot();
+        assert!(!saturated.feed(6, 1.2));
+        assert!(saturated.feed_always_edible(6, 1.2));
+        assert_eq!(saturated.snapshot(), before);
+        assert!(saturated.exhaust(4.0));
+        assert!(saturated.feed_always_edible(6, 1.2));
+        assert_eq!(saturated.snapshot(), before);
+    }
+
+    #[test]
     fn honey_can_increase_full_food_saturation_and_never_resurrect() {
         let mut v = Vitals::default();
         assert!(!v.can_eat());

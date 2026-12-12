@@ -51,11 +51,13 @@ const foodKind = process.env.MC_PLAIN_FOOD_ITEM ?? 'apple'
 assert.ok(variants.has(foodKind), 'unknown food fixture item')
 const [nutrition, saturation, remainder, useTicks = 32] = variants.get(foodKind)
 const testChorus = foodKind === 'chorus_fruit'
+const testHoneyAtCap = process.env.MC_PLAIN_FOOD_HONEY_AT_CAP === '1'
 const testHoney = foodKind === 'honey_bottle'
 const testHoneyOffhandGlass = process.env.MC_PLAIN_FOOD_HONEY_OFFHAND_GLASS === '1'
 const initialCount = testHoneyOffhandGlass ? 3 : remainder && !testHoney ? 1 : 2
 const offhand = process.env.MC_PLAIN_FOOD_OFFHAND === '1'
 assert.ok(!testHoneyOffhandGlass || (testHoney && !offhand), 'offhand-glass fixture requires main-hand honey')
+assert.ok(!testHoneyAtCap || (testHoney && !testHoneyOffhandGlass), 'cap fixture requires the ordinary honey scenario')
 const testHandLock = process.env.MC_PLAIN_FOOD_HAND_LOCK === '1'
 assert.ok(!testHandLock || (!offhand && foodKind === 'apple'), 'hand-lock fixture requires ordinary apples')
 const testMetadata = process.env.MC_PLAIN_FOOD_METADATA === '1'
@@ -90,7 +92,8 @@ async function launch (label, experimental, saturated = false, chorus = false) {
   await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
   await writeFile(join(cwd, 'server.properties'), [
     'online-mode=false', 'server-ip=127.0.0.1', 'server-port=0', 'view-distance=2',
-    'gamemode=survival', 'spawn-protection=0', ''
+    'gamemode=survival', 'spawn-protection=0',
+    ...(experimental && testHoneyAtCap ? ['difficulty=peaceful'] : []), ''
   ].join('\n'))
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
@@ -99,6 +102,7 @@ async function launch (label, experimental, saturated = false, chorus = false) {
     '[world]\nexperimental-vitals = true\nexperimental-ground-items = true\n' +
     (experimental ? 'experimental-food = true\n' : '') +
     (chorus ? 'experimental-chorus-fruit = true\n' : '') +
+    (experimental && testHoneyAtCap ? 'experimental-peaceful-saturation = true\n' : '') +
     (saturated ? 'experimental-saturated-regen = true\n' : '') +
     (testFoodMenu ? 'experimental-plain-inventory = true\nexperimental-plain-crafting = true\nexperimental-workbench = true\nflat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:crafting_table"\n' : ''))
   const proc = spawn(binary, [], {
@@ -422,6 +426,20 @@ async function check (server, state, index, enabled, chorus) {
     const glass = state.bot.registry.itemsByName.glass_bottle.id
     const bottles = () => state.slots.reduce((count, item) =>
       count + (item?.itemId === glass ? item.itemCount : 0), 0)
+    if (testHoneyAtCap) {
+      await until(() => same(state.health.at(-1), [20, 20, 20]),
+        state.version + ': peaceful fixture did not naturally reach full saturation', fail, 25_000)
+      const healthMark = state.health.length
+      use()
+      await wait(() => bottles() === 1 && heldCount() === 1 && state.completions === 1,
+        'full-saturation drink did not consume one item and publish one completion')
+      release()
+      await sendFence()
+      assert.deepEqual(state.health.slice(healthMark), [], 'stat-equivalent drink emitted redundant vitals')
+      assert.equal(state.completions, 1)
+      console.log(`PASS ${state.version}: drinking at the cap emits one completion and correct inventory, not duplicate health.`)
+      return
+    }
     await silent('releasing interrupted honey', release)
     assert.equal(bottles(), 0)
     if (testHoneyOffhandGlass) {
