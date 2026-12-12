@@ -804,6 +804,22 @@ impl Inventory {
         Some(snapshot)
     }
 
+    pub(super) fn workbench_backpack(&self) -> Option<super::workbench::Backpack> {
+        if self.slots[CRAFT_START..CRAFT_END].iter().any(Option::is_some) {
+            return None;
+        }
+        self.prepared_chest_snapshot()
+    }
+
+    pub(super) fn apply_workbench_backpack(
+        &mut self,
+        expected: &super::workbench::Backpack,
+        updated: &super::workbench::Backpack,
+    ) -> bool {
+        self.workbench_backpack().as_ref() == Some(expected)
+            && self.apply_prepared_chest_inventory(expected, updated)
+    }
+
     /// Adopt a verified durable transfer result under the caller's reservation.
     /// The caller attests the new stacks are ordinary and component-free.
     /// No slot changes until both arrays are fully checked; only changed

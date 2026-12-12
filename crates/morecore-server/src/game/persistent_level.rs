@@ -344,10 +344,7 @@ impl PersistentLevel {
 
     /// The signed seed of this world's persisted generation settings, never a config fallback.
     pub fn seed(&self) -> Option<i64> {
-        match self.level.data().get_compound("WorldGenSettings")?.get("seed")? {
-            Tag::Long(seed) => Some(*seed),
-            _ => None,
-        }
+        self.level.generation_seed()
     }
 
     /// The yaw and pitch checked on open, retained in level.dat on subsequent saves.
@@ -1174,6 +1171,9 @@ fn import_selected(
         let (flat, metadata) = vanilla_flat_profile(&original)?;
         (flat, metadata, None)
     };
+    let source_seed = original
+        .generation_seed()
+        .ok_or("missing canonical vanilla world seed")?;
     if let Some(spawn) = requested_spawn {
         metadata.spawn = spawn;
         validate_metadata(metadata, dimension).map_err(|e| fmt(&e))?;
@@ -1252,6 +1252,10 @@ fn import_selected(
             managed.save(metadata).map_err(|e| fmt(&e))?;
             let spawn = original.spawn().ok_or("missing vanilla spawn")?;
             managed.level.set_spawn(spawn).map_err(|e| fmt(&e))?;
+            managed
+                .level
+                .set_imported_generation_seed(source_seed)
+                .map_err(|e| fmt(&e))?;
             managed.level.copy_native_environment_from(&original);
             managed
                 .level
@@ -1681,7 +1685,9 @@ mod tests {
         .unwrap();
         let mut data = level.data().clone();
         data.remove(META_TAG);
-        let vanilla = LevelData::from_root(String::new(), Compound::new().with("Data", data)).unwrap();
+        let mut vanilla = LevelData::from_root(String::new(), Compound::new().with("Data", data)).unwrap();
+        let seed = i64::MIN + 177;
+        vanilla.set_imported_generation_seed(seed).unwrap();
         vanilla.write_atomic(&source.0.join(LEVEL_FILE)).unwrap();
         let mut disk = WorldDisk::open(&source.0).unwrap();
         let mut chunk = Chunk::new(ChunkPos::new(0, 0), -64, 384, flat.biome);
@@ -1711,8 +1717,21 @@ mod tests {
             fs::read(destination.join("morecore-world/region/r.0.0.mca")).unwrap(),
             snapshot
         );
-        let saved = PersistentLevel::open(&destination, &flat, "existing", GameMode::Survival).unwrap();
+        let mut saved = PersistentLevel::open(&destination, &flat, "existing", GameMode::Survival).unwrap();
         assert_eq!(saved.metadata().game_mode, GameMode::Creative);
+        assert_eq!(saved.seed(), Some(seed));
+        saved
+            .save(WorldMetadata {
+                day_time: 12_345,
+                ..saved.metadata()
+            })
+            .unwrap();
+        assert_eq!(
+            LevelData::read(&saved.world_root().join(LEVEL_FILE))
+                .unwrap()
+                .generation_seed(),
+            Some(seed),
+        );
         assert!(import_flat_overworld(&source.0, &source.0.join("nested")).is_err());
         assert!(!source.0.join("nested").exists());
 

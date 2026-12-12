@@ -1698,7 +1698,7 @@ impl Clientbound for OpenChestScreen {
     }
 
     fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
-        write_chest_screen(out, v, self.window_id, &self.title, "generic_9x3")
+        write_menu_screen(out, v, self.window_id, &self.title, "generic_9x3")
     }
 }
 
@@ -1717,11 +1717,30 @@ impl Clientbound for OpenDoubleChestScreen {
     }
 
     fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
-        write_chest_screen(out, v, self.window_id, &self.title, "generic_9x6")
+        write_menu_screen(out, v, self.window_id, &self.title, "generic_9x6")
     }
 }
 
-fn write_chest_screen(
+/// Open the real crafting menu: output, nine cells, 36 player slots.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenCraftingScreen {
+    pub window_id: u8,
+    pub title: Text,
+}
+
+impl Clientbound for OpenCraftingScreen {
+    const NAME: &'static str = "open_window";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::OpenWindow.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        write_menu_screen(out, v, self.window_id, &self.title, "crafting")
+    }
+}
+
+fn write_menu_screen(
     out: &mut Vec<u8>,
     v: ProtocolVersion,
     window_id: u8,
@@ -1729,7 +1748,7 @@ fn write_chest_screen(
     menu: &'static str,
 ) -> Result<(), EncodeError> {
     if !(1..=127).contains(&window_id) {
-        return Err(EncodeError::Unrepresentable("chest window id", v.name()));
+        return Err(EncodeError::Unrepresentable("menu window id", v.name()));
     }
     let menu =
         morecore_data::registry::id(v, "menu", menu).ok_or(EncodeError::Unrepresentable(menu, v.name()))?;

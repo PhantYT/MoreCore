@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const bulbFixture = process.env.MC_PLAIN_COPPER_BULB === '1'
 const anchorFixture = process.env.MC_PLAIN_COMPARATORS_ANCHOR === '1'
 const bottleFixture = process.env.MC_PLAIN_CAULDRON_BOTTLE === '1'
 const bucketsFixture = process.env.MC_PLAIN_CAULDRON_BUCKETS === '1'
@@ -59,10 +60,11 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\n' +
+  await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\n' +
+    (!bulbFixture || experimental ? 'experimental-direct-redstone = true\n' : '') +
     (experimental ? 'experimental-comparators = true\nexperimental-chests = true\n' +
       'experimental-chest-transfer = true\nexperimental-ground-items = true\n' : '') +
-    ((anchorFixture || cauldronFixture) && !cakeFixture ? 'experimental-flat-wire = true\n' : '') +
+    ((anchorFixture || cauldronFixture || bulbFixture) && !cakeFixture ? 'experimental-flat-wire = true\n' : '') +
     (cakeFixture ? 'experimental-vitals = true\nexperimental-food = true\nexperimental-flat-wire = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -208,6 +210,48 @@ async function check (server, actor, viewer, enabled) {
   await place('comparator', 0, comparator)
   assert.ok(prop(comparator, 'facing', 'north') && prop(comparator, 'mode', 'compare') &&
     powered(false), 'unexpected initial comparator geometry or mode')
+  if (bulbFixture) {
+    if (!actor.bot.registry.itemsByName.copper_bulb) {
+      assert.equal(actor.version, '1.16.5', 'expected copper bulbs in both modern clients')
+      return
+    }
+    const rearName = 'waxed_oxidized_copper_bulb'
+    const sideName = 'copper_bulb'
+    const first = input.offset(-1, 0, 0)
+    const second = input.offset(0, 1, 0)
+    const sideSource = side.offset(1, 0, 0)
+    await place('redstone', 1, output, 'redstone_wire')
+    await place(sideName, 2, side)
+    await place(rearName, 2, input)
+    const bulb = (pos, name, lit, latch) => both(state => block(state, pos)?.name === name) &&
+      prop(pos, 'lit', lit) && prop(pos, 'powered', latch)
+    const rear = (lit, latch) => bulb(input, rearName, lit, latch)
+    const analog = lit => powered(lit) && prop(output, 'power', lit ? 15 : 0)
+    const clear = async pos => { select(4); await dig(pos); await sendFence() }
+    assert.ok(rear(false, false) && analog(false), 'wrong initial bulb or circuit')
+    await place('redstone_block', 3, sideSource)
+    await sendFence()
+    assert.ok(bulb(side, sideName, enabled, enabled) && analog(false),
+      'side bulb did not toggle or incorrectly counted as rear input')
+    await clear(sideSource)
+    assert.ok(bulb(side, sideName, enabled, false) && analog(false), 'side bulb light did not retain')
+    await place('redstone_block', 3, first)
+    await sendFence()
+    assert.ok(rear(enabled, enabled), 'rear bulb did not latch on rising power')
+    await wait(() => analog(enabled), 'rear bulb did not send expected scheduled comparator signal')
+    await place('redstone_block', 3, second)
+    await clear(first)
+    assert.ok(rear(enabled, enabled) && analog(enabled), 'redundant source toggled the bulb')
+    await clear(second)
+    assert.ok(rear(enabled, false) && analog(enabled), 'losing power erased retained light or output')
+    await place('redstone_block', 3, first)
+    await sendFence()
+    assert.ok(rear(false, enabled), 'second rising edge did not toggle the stored light off')
+    await wait(() => analog(false), 'dark bulb did not retire comparator output')
+    assert.ok(bulb(side, sideName, enabled, false), 'rear circuit changed side bulb')
+    console.log(`PASS ${actor.version}: copper bulbs retain light, retrigger only on rising power and drive rear comparator 15/0 (flag ${enabled}).`)
+    return
+  }
   if (anchorFixture) {
     await place('redstone', 1, output, 'redstone_wire')
     await place('respawn_anchor', 2, side)

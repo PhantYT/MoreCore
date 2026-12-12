@@ -48,6 +48,8 @@ experimental-placement-sound = false
 experimental-comparators = false
 # Operator test fixtures for static server-created ground items (no drops/physics).
 experimental-ground-items = false
+# 3x3 workbench furnace slice. Requires volatile experimental plain inventory.
+experimental-workbench = false
 # Optional starvation damage; requires volatile vitals, not experimental food.
 experimental-starvation = false
 # Faster vanilla-shaped regeneration only at full food with positive saturation.
@@ -216,6 +218,7 @@ pub struct WorldSection {
     pub experimental_ground_drops: bool,
     pub experimental_plain_inventory: bool,
     pub experimental_plain_crafting: bool,
+    pub experimental_workbench: bool,
     pub experimental_vitals: bool,
     pub experimental_starvation: bool,
     pub experimental_melee: bool,
@@ -298,6 +301,7 @@ impl Default for WorldSection {
             experimental_ground_drops: false,
             experimental_plain_inventory: false,
             experimental_plain_crafting: false,
+            experimental_workbench: false,
             experimental_vitals: false,
             experimental_starvation: false,
             experimental_melee: false,

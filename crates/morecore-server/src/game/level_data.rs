@@ -221,6 +221,23 @@ impl LevelData {
         }
     }
 
+    /// Read only the canonical signed long used by Java's WorldGenSettings codec.
+    pub(super) fn generation_seed(&self) -> Option<i64> {
+        match self.data().get_compound("WorldGenSettings")?.get("seed")? {
+            Tag::Long(seed) => Some(*seed),
+            _ => None,
+        }
+    }
+
+    /// Keep a validated source seed without adopting source dimensions or generator flags.
+    pub(super) fn set_imported_generation_seed(&mut self, seed: i64) -> Result<(), LevelDataError> {
+        let Some(Tag::Compound(settings)) = self.data_mut().get_mut("WorldGenSettings") else {
+            return Err(LevelDataError::Field("WorldGenSettings"));
+        };
+        settings.insert("seed", seed);
+        Ok(())
+    }
+
     pub fn data_version(&self) -> Option<i32> {
         int(self.data(), "DataVersion")
     }

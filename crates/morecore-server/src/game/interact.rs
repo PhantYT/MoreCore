@@ -1774,11 +1774,16 @@ impl Region {
         }
     }
 
-    fn refresh_direct_block_power(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
+    fn refresh_direct_block_power(
+        &mut self,
+        ctx: &Shared<'_>,
+        changed: &[(BlockPos, BlockState)],
+    ) -> Vec<(BlockPos, BlockState)> {
         const MAX_DIRECT_POWER_EDITS: usize = 64;
         if changed.len() > MAX_DIRECT_POWER_EDITS {
-            return;
+            return Vec::new();
         }
+        let mut bulbs = Vec::new();
         let mut candidates = Vec::with_capacity(changed.len() * 7);
         for &(pos, _) in changed {
             candidates.push(pos);
@@ -1798,10 +1803,20 @@ impl Region {
             let Some(state) = read(pos).filter(|s| s.is_valid()) else {
                 continue;
             };
-            if !matches!(state.block().name, "note_block" | "iron_trapdoor") {
+            let bulb = block::toggle_use::is_copper_bulb(state);
+            if !bulb && !matches!(state.block().name, "note_block" | "iron_trapdoor") {
                 continue;
             }
             let neighbors = Direction::ALL.map(|side| read(pos.relative(side)));
+            if bulb {
+                let Some(replacement) = block::toggle_use::direct_copper_bulb_power(state, neighbors) else {
+                    continue;
+                };
+                if self.change_blocks_raw(ctx, &[(pos, replacement)], None) {
+                    bulbs.push((pos, replacement));
+                }
+                continue;
+            }
             if state.block().name == "iron_trapdoor" {
                 if let Some(replacement) = block::toggle_use::direct_iron_trapdoor_power(state, neighbors) {
                     self.change_blocks_raw(ctx, &[(pos, replacement)], None);
@@ -1817,6 +1832,7 @@ impl Region {
                 }
             }
         }
+        bulbs
     }
 
     fn notify_block_changes(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
@@ -1825,10 +1841,12 @@ impl Region {
         }
         if ctx.config.experimental_block_use {
             self.refresh_plain_note_bases(ctx, changes);
-            if ctx.config.experimental_direct_redstone {
-                self.refresh_direct_block_power(ctx, changes);
-            }
         }
+        let bulb_changes = if ctx.config.experimental_direct_redstone {
+            self.refresh_direct_block_power(ctx, changes)
+        } else {
+            Vec::new()
+        };
         if ctx.config.gravity_integration && !ctx.config.persistent_world && !ctx.config.pregen_only {
             self.notify_gravity_changes(ctx, changes);
         }
@@ -1854,6 +1872,9 @@ impl Region {
         }
         if ctx.config.experimental_comparators {
             self.refresh_comparators(ctx, changes);
+            for batch in bulb_changes.chunks(32) {
+                self.refresh_comparators(ctx, batch);
+            }
             for batch in wire_changes.chunks(32) {
                 self.refresh_comparators(ctx, batch);
             }
@@ -2889,6 +2910,159 @@ impl Region {
         }
     }
 
+    fn workbench_accessible(&self, p: &Player, pos: BlockPos) -> bool {
+        !p.removed
+            && p.vitals.is_alive()
+            && matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
+            && p.awaiting_teleport.is_none()
+            && !p.dimension_switch_pending
+            && can_reach(p, pos)
+            && self.may_use(pos.chunk())
+            && p.view.sent.contains(&pos.chunk())
+            && self
+                .chunks
+                .loaded_terrain_block(pos)
+                .is_some_and(|block| block.block().name == "crafting_table")
+    }
+
+    fn try_open_workbench(&mut self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
+        use super::{chest_view::next_window_id, workbench::Workbench};
+        use morecore_protocol::packets::play::OpenCraftingScreen;
+        let p = &self.players[i];
+        if !self.workbench_accessible(p, pos)
+            || !self.may_interact_at(ctx, i, pos)
+            || p.rejected_inventory_action.is_some()
+        {
+            return false;
+        }
+        let Some(backpack) = p.inventory.workbench_backpack() else {
+            return false;
+        };
+        if backpack
+            .iter()
+            .flatten()
+            .any(|stack| morecore_data::remap::item_substituted(p.version, stack.item))
+        {
+            return false;
+        }
+        let p = &mut self.players[i];
+        p.close_chest(true);
+        p.cancel_mining();
+        p.cancel_eating();
+        let _ = p.inventory.take_changes();
+        let window_id = next_window_id(p.last_chest_window);
+        p.last_chest_window = window_id;
+        p.open_workbench = Some(Box::new(Workbench::new(window_id, pos, backpack)));
+        p.conn.send(&OpenCraftingScreen {
+            window_id,
+            title: Text::translatable("container.crafting", Vec::new()),
+        });
+        Self::send_workbench_snapshot(p);
+        true
+    }
+
+    pub(super) fn validate_workbenches(&mut self) {
+        for i in 0..self.players.len() {
+            let p = &self.players[i];
+            if let Some(view) = &p.open_workbench {
+                if !self.workbench_accessible(p, view.pos)
+                    || p.inventory.workbench_backpack().as_ref() != Some(&view.backpack)
+                {
+                    let p = &mut self.players[i];
+                    p.close_workbench(true);
+                    Self::send_plain_inventory_snapshot(p);
+                }
+            }
+        }
+    }
+
+    fn send_workbench_snapshot(p: &mut Player) {
+        use morecore_protocol::packets::play::{SetContainerContent, SetContainerSlot};
+        let Some(view) = p.open_workbench.as_mut() else {
+            return;
+        };
+        view.state_id = (view.state_id + 1) & 0x7fff;
+        let window_id = view.window_id;
+        let state_id = view.state_id;
+        let (slots, carried) = view.contents();
+        p.conn.send(&SetContainerContent {
+            window_id,
+            state_id,
+            slots: &slots,
+            carried,
+        });
+        if p.version == ProtocolVersion::V1_16_5 {
+            p.conn.send(&SetContainerSlot {
+                window_id: -1,
+                state_id,
+                slot: -1,
+                item: carried,
+            });
+        }
+    }
+
+    pub(super) fn handle_workbench_click(
+        &mut self,
+        i: usize,
+        click: morecore_protocol::packets::play::ContainerClick,
+    ) {
+        use morecore_protocol::packets::play::ContainerAck;
+        let p = &self.players[i];
+        let Some(view) = p.open_workbench.as_ref() else {
+            return;
+        };
+        if click.window != i32::from(view.window_id) {
+            return;
+        }
+        if !self.workbench_accessible(p, view.pos)
+            || p.inventory.workbench_backpack().as_ref() != Some(&view.backpack)
+        {
+            let p = &mut self.players[i];
+            p.close_workbench(true);
+            Self::send_plain_inventory_snapshot(p);
+            return;
+        }
+        let p = &mut self.players[i];
+        let Some(view) = p.open_workbench.as_mut() else {
+            return;
+        };
+        let wire_ok = if p.version == ProtocolVersion::V1_16_5 {
+            click.action.is_some() && click.state_id.is_none()
+        } else {
+            click.action.is_none() && click.state_id == Some(view.state_id)
+        };
+        let accepted = wire_ok
+            && view.legacy_rejection.is_none()
+            && match (click.mode, click.button, click.slot) {
+                (0, 0 | 1, slot) => view.pickup(slot, click.button),
+                (1, 0 | 1, 0) => {
+                    if let Some(next) = view.craft_plan() {
+                        if p.inventory.apply_workbench_backpack(&view.backpack, &next) {
+                            view.adopt(next);
+                            let _ = p.inventory.take_changes();
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            };
+        if let Some(action) = click.action {
+            if !accepted && view.legacy_rejection.is_none() {
+                view.legacy_rejection = Some(action);
+            }
+            p.conn.send(&ContainerAck {
+                window: view.window_id as i8,
+                action,
+                accepted,
+            });
+        }
+        Self::send_workbench_snapshot(p);
+    }
+
     fn try_open_chest(&mut self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
         use super::chest_view::{ChestView, next_window_id};
         use morecore_protocol::packets::play::{OpenChestScreen, OpenDoubleChestScreen};
@@ -3730,6 +3904,9 @@ impl Region {
         let (pos, face, cursor) = hit;
         self.ack_block_changes(i, sequence);
         let p = &self.players[i];
+        if p.open_workbench.is_some() {
+            return;
+        }
         if !can_reach(p, pos) {
             return;
         }
@@ -3750,6 +3927,9 @@ impl Region {
             && !p.dimension_switch_pending
             && p.inventory.cursor().is_none()
             && (!p.sneaking || (p.inventory.main_hand().is_none() && p.inventory.off_hand().is_none()));
+        if may_use_block && ctx.config.experimental_workbench && self.try_open_workbench(ctx, i, pos) {
+            return;
+        }
         if may_use_block
             && (ctx.config.experimental_chests || ctx.config.experimental_retained_chest_view)
             && self.try_open_chest(ctx, i, pos)
@@ -4849,6 +5029,10 @@ impl Region {
                     .send(&morecore_protocol::packets::play::BlockChangedAck { sequence });
             }
             if let Some(changes) = p.inventory.take_changes() {
+                if p.close_workbench(true) {
+                    Self::send_plain_inventory_snapshot(p);
+                    continue;
+                }
                 if p.open_chest.is_some() {
                     Self::send_chest_snapshot(p, &self.chests);
                     continue;

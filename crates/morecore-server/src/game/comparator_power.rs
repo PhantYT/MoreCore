@@ -247,6 +247,7 @@ pub(super) fn sample_inputs(
             _ if direction == rear => comparator::cake_signal(source)
                 .or_else(|| comparator::cauldron_signal(source))
                 .or_else(|| comparator::respawn_anchor_signal(source))
+                .or_else(|| comparator::copper_bulb_signal(source))
                 .unwrap_or(0),
             _ => 0,
         };

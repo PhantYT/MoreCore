@@ -365,6 +365,37 @@ pub(in crate::game) fn direct_iron_trapdoor_power(
     (replacement != state).then_some(replacement)
 }
 
+/// The ordinary and oxidized copper bulb family, including waxed variants.
+pub(in crate::game) fn is_copper_bulb(state: BlockState) -> bool {
+    state.is_valid() && {
+        let name = state.block().name;
+        name == "copper_bulb" || name.ends_with("_copper_bulb")
+    }
+}
+
+/// Rising power toggles stored light. Falling power clears only the edge latch.
+pub(in crate::game) fn direct_copper_bulb_power(
+    state: BlockState,
+    neighbors: [Option<BlockState>; 6],
+) -> Option<BlockState> {
+    if !is_copper_bulb(state) {
+        return None;
+    }
+    let old = state.get("powered")? == "true";
+    let next = adjacent_redstone_block(neighbors)?;
+    (old != next).then_some(())?;
+    if next {
+        let lit = if state.get("lit")? == "true" {
+            "false"
+        } else {
+            "true"
+        };
+        state.with("powered", "true")?.with("lit", lit)
+    } else {
+        state.with("powered", "false")
+    }
+}
+
 /// Play the existing supported note and instrument without advancing the pitch.
 pub(in crate::game) fn plain_note_playback(state: BlockState) -> Option<(f32, &'static str)> {
     if !state.is_valid() || state.block().name != "note_block" {
@@ -726,6 +757,39 @@ mod tests {
         assert!(bite_plain_cake(cake).is_none());
         assert!(bite_plain_cake(BlockState::default_of("candle_cake").unwrap()).is_none());
         assert!(bite_plain_cake(BlockState(u16::MAX)).is_none());
+    }
+
+    #[test]
+    fn copper_bulbs_toggle_only_on_rising_power_and_keep_their_variant() {
+        let dry = [Some(BlockState::AIR); 6];
+        let unknown = [None; 6];
+        let mut active = unknown;
+        active[0] = BlockState::default_of("redstone_block");
+        for name in [
+            "copper_bulb",
+            "exposed_copper_bulb",
+            "weathered_copper_bulb",
+            "oxidized_copper_bulb",
+            "waxed_copper_bulb",
+            "waxed_exposed_copper_bulb",
+            "waxed_weathered_copper_bulb",
+            "waxed_oxidized_copper_bulb",
+        ] {
+            let dark = BlockState::default_of(name).unwrap();
+            let latched_on = dark.with("lit", "true").unwrap().with("powered", "true").unwrap();
+            let on = latched_on.with("powered", "false").unwrap();
+            let latched_off = dark.with("powered", "true").unwrap();
+            assert!(is_copper_bulb(dark));
+            assert_eq!(direct_copper_bulb_power(dark, active), Some(latched_on));
+            assert_eq!(direct_copper_bulb_power(latched_on, active), None);
+            assert_eq!(direct_copper_bulb_power(latched_on, unknown), None);
+            assert_eq!(direct_copper_bulb_power(latched_on, dry), Some(on));
+            assert_eq!(direct_copper_bulb_power(on, dry), None);
+            assert_eq!(direct_copper_bulb_power(on, active), Some(latched_off));
+            assert_eq!(direct_copper_bulb_power(latched_off, dry), Some(dark));
+        }
+        let lamp = BlockState::default_of("redstone_lamp").unwrap();
+        assert_eq!(direct_copper_bulb_power(lamp, active), None);
     }
 
     #[test]

@@ -2065,6 +2065,22 @@ fn chest_open_and_container_close_match_independent_wire_fixtures() {
 }
 
 #[test]
+fn crafting_table_open_uses_the_native_menu_ids() {
+    let open = OpenCraftingScreen {
+        window_id: 20,
+        title: Text::literal("Crafting"),
+    };
+    for (version, menu_id) in [(V1_16_5, 11), (V1_21_4, 12), (V1_21_11, 12)] {
+        assert_eq!(&body(&open, version)[..2], &[20, menu_id]);
+        let invalid = OpenCraftingScreen {
+            window_id: 0,
+            ..open.clone()
+        };
+        assert!(invalid.encode_body(&mut Vec::new(), version).is_err());
+    }
+}
+
+#[test]
 fn double_chest_open_matches_independent_wire_fixtures() {
     // Official per-version reports agree on menu type 5; prismarine-windows
     // resolved it to generic_9x6 with 54 chest slots. Wire bytes from minecraft-protocol.

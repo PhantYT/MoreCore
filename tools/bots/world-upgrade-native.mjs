@@ -9,8 +9,10 @@ import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
+import { gunzipSync } from 'node:zlib'
 import mineflayer from 'mineflayer'
 import prismarineItem from 'prismarine-item'
+import nbt from 'prismarine-nbt'
 import { Vec3 } from 'vec3'
 
 const cases = {
@@ -56,6 +58,7 @@ export async function testNativeUpgrade (legacy, terrain = 'flat') {
   witnessId[8] = (witnessId[8] & 63) | 128
   const witnessUuid = witnessId.toString('hex').replace(/^(........)(....)(....)(....)/, '$1-$2-$3-$4-')
   const run = promisify(execFile)
+  let originalFlatSeed
 
   const properties = 'online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nlevel-name=world\n'
     + 'view-distance=2\nsimulation-distance=3\nspawn-protection=0\n'
@@ -139,6 +142,10 @@ export async function testNativeUpgrade (legacy, terrain = 'flat') {
   }
 
   async function checkVanillaReopen (server) {
+    assert.ok(originalFlatSeed, 'Expected source vanilla seed')
+    await server.command('seed')
+    await until(server, () => server.log.some(line => line.includes(`Seed: [${originalFlatSeed}]`)),
+      'Official Java did not restore the source seed from the re-opened MoreCore copy.')
     await server.command(`forceload add ${marker.x} ${marker.z}`)
     await until(server, async () => {
       if (server.log.some(line => line.includes('MoreCore fixture: both markers match'))) return true
@@ -170,6 +177,11 @@ export async function testNativeUpgrade (legacy, terrain = 'flat') {
     try {
       const port = () => Number(server.log.find(line => line.includes('Starting Minecraft server on 127.0.0.1:'))?.match(/:(\d+)$/)?.[1])
       await until(server, () => port() && server.log.some(line => line.includes('Done (')), 'Imported MoreCore did not boot.')
+      if (originalFlatSeed) {
+        await server.command('seed')
+        await until(server, () => server.log.some(line => line.includes(`commands.seed.success ${originalFlatSeed}`)),
+          'MoreCore did not report the original vanilla world seed.')
+      }
       bot = mineflayer.createBot({
         host: '127.0.0.1', port: port(), username: witness,
         version: '1.21.11', auth: 'offline', physicsEnabled: false, hideErrors: true
@@ -255,6 +267,13 @@ export async function testNativeUpgrade (legacy, terrain = 'flat') {
     await configure(stage, nether ? 'minecraft\\:normal' : undefined)
     await official(stage, newJar, '1.21.11', 'upgrade')
     const canonicalCount = await inspect(stagedWorld, 4671)
+    if (!nether) {
+      const data = nbt.parseUncompressed(gunzipSync(await readFile(join(stagedWorld, 'level.dat')))).value.Data.value
+      const tag = data.WorldGenSettings.value.seed
+      assert.equal(tag.type, 'long')
+      originalFlatSeed = String(tag.value)
+      assert.equal(originalFlatSeed, '1', 'Official upgrade did not retain the nonzero fixture seed')
+    }
     const upgraded = await manifest(stagedWorld)
     if (nether) {
       // The settings check should still stop a noise world on the separate flat route.
@@ -288,7 +307,7 @@ export async function testNativeUpgrade (legacy, terrain = 'flat') {
       assert.deepEqual(await manifest(replay), managedBefore)
       await official(vanillaReplay, newJar, '1.21.11', 'reopen')
       assert.deepEqual(await manifest(managed), managedBefore)
-      console.log(`Java 1.21.11 reopened a byte-for-byte copy of the stopped MoreCore world without --forceUpgrade (${canonicalManaged.chunks} canonical Overworld records inspected); old diamond and gameplay-placed emerald matched at exact coordinates. Managed output unchanged.`)
+      console.log(`Java 1.21.11 reopened a byte-for-byte copy of the stopped MoreCore world without --forceUpgrade (${canonicalManaged.chunks} canonical Overworld records inspected); old diamond, gameplay-placed emerald and original seed matched. Managed output unchanged.`)
     }
     assert.deepEqual(await manifest(source), original)
     assert.deepEqual(await manifest(stagedWorld), upgraded)

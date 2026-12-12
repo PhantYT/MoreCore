@@ -86,6 +86,7 @@ pub struct Player {
     /// Rejected 1.16.5 window-0 action awaiting the client's acceptance of resynchronization.
     pub(super) rejected_inventory_action: Option<i16>,
     pub(super) open_chest: Option<super::chest_view::ChestView>,
+    pub(super) open_workbench: Option<Box<super::workbench::Workbench>>,
     pub(super) last_chest_window: u8,
     /// Held and worn items as last sent to viewers, in [`EquipmentSlot::ALL`] order.
     pub equipment_sent: [Option<ItemStack>; 6],
@@ -105,6 +106,18 @@ pub struct Player {
 }
 
 impl Player {
+    pub(super) fn close_workbench(&mut self, notify: bool) -> bool {
+        let Some(view) = self.open_workbench.take() else {
+            return false;
+        };
+        if notify {
+            self.conn.send(&morecore_protocol::packets::play::CloseContainer {
+                window_id: view.window_id,
+            });
+        }
+        true
+    }
+
     pub(super) fn close_chest(&mut self, notify: bool) {
         if let Some(view) = self.open_chest.take() {
             if notify {

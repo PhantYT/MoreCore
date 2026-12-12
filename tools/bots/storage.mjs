@@ -389,7 +389,7 @@ async function emptyRegionStorage () {
   console.log('PASS empty region: reads leave its zero-byte file unchanged; real edit creates one record all three clients can reopen.')
 }
 
-async function importPlaceholderStorage () {
+async function importPlaceholderStorage (seed = null) {
   const cwd = await setup('import-placeholder-source', true)
   let server = await start(cwd)
   const point = new Vec3(1, 16, 1)
@@ -404,18 +404,21 @@ async function importPlaceholderStorage () {
   const levelPath = join(source, 'level.dat')
   const vanilla = nbt.parseUncompressed(gunzipSync(await readFile(levelPath)))
   delete vanilla.value.Data.value.MoreCoreManaged
+  if (seed !== null) vanilla.value.Data.value.WorldGenSettings.value.seed = nbt.long(seed)
   const level = gzipSync(nbt.writeUncompressed(vanilla))
   await writeFile(levelPath, level)
   const realRegion = join(source, 'region', 'r.0.0.mca')
   const record = await readFile(realRegion)
   const emptyRegion = join(source, 'region', 'r.-1.-1.mca')
-  await writeFile(emptyRegion, Buffer.alloc(0), { flag: 'wx' })
+  if (seed === null) await writeFile(emptyRegion, Buffer.alloc(0), { flag: 'wx' })
 
   const destination = join(root, 'import-placeholder-copy')
   const { stdout } = await promisify(execFile)(binary, ['world-import', source, destination], { timeout: 15_000 })
   assert.match(stdout, /Imported 1 Overworld terrain chunks/)
-  assert.equal((await stat(join(destination, worldDir, 'region', 'r.-1.-1.mca'))).size, 0,
-    'The importer initialized a zero-byte placeholder without a real edit')
+  if (seed === null) {
+    assert.equal((await stat(join(destination, worldDir, 'region', 'r.-1.-1.mca'))).size, 0,
+      'The importer initialized a zero-byte placeholder without a real edit')
+  }
   await assert.rejects(stat(join(destination, 'eula.txt')), { code: 'ENOENT' })
   await writeFile(join(destination, 'eula.txt'), 'eula=true\n')
   await writeFile(join(destination, 'server.properties'), await readFile(join(cwd, 'server.properties')))
@@ -423,13 +426,39 @@ async function importPlaceholderStorage () {
   const visitor = await joinPlayer(server, '1.21.11', 'ImportView')
   await until(() => visitor.blockAt(point)?.name === 'glass', 'Imported region did not reopen',
     () => visitor.storageError)
+  if (seed !== null) {
+    server.proc.stdin.write('seed\n')
+    await until(() => server.lines.some(line => line.includes(`commands.seed.success ${seed}`)),
+      'Imported world did not report the exact signed seed', () => server.error, 3000)
+    server.proc.stdin.write('setblock 2 16 1 glass\n')
+    const edited = new Vec3(2, 16, 1)
+    await until(() => visitor.blockAt(edited)?.name === 'glass', 'Managed terrain edit did not arrive',
+      () => visitor.storageError)
+    await stop(server)
+    server = await start(destination)
+    const returning = await joinPlayer(server, '1.21.11', 'ImportView')
+    await until(() => returning.blockAt(point)?.name === 'glass' && returning.blockAt(edited)?.name === 'glass',
+      'Original and edited blocks did not both survive restart', () => returning.storageError)
+    server.proc.stdin.write('seed\n')
+    await until(() => server.lines.some(line => line.includes(`commands.seed.success ${seed}`)),
+      'Signed seed did not survive the managed restart', () => server.error, 3000)
+  }
   await stop(server)
+  if (seed !== null) {
+    const saved = nbt.parseUncompressed(gunzipSync(await readFile(join(destination, worldDir, 'level.dat'))))
+    const savedSeed = saved.value.Data.value.WorldGenSettings.value.seed
+    assert.equal(savedSeed.type, 'long')
+    assert.equal(String(savedSeed.value), String(seed))
+    console.log('PASS flat import: exact signed seed and supported terrain edit survive save and restart.')
+  }
   assert.deepEqual(await readFile(realRegion), record, 'Importer modified original region bytes')
   assert.deepEqual(await readFile(levelPath), level, 'Importer modified original level.dat')
-  assert.equal((await stat(emptyRegion)).size, 0, 'Importer modified original zero-byte placeholder')
-  assert.equal((await stat(join(destination, worldDir, 'region', 'r.-1.-1.mca'))).size, 0,
-    'Viewing the imported world initialized its empty placeholder')
-  console.log('PASS flat import: one real record is readable and the copied empty placeholder stays byte-identical through import and play.')
+  if (seed === null) {
+    assert.equal((await stat(emptyRegion)).size, 0, 'Importer modified original zero-byte placeholder')
+    assert.equal((await stat(join(destination, worldDir, 'region', 'r.-1.-1.mca'))).size, 0,
+      'Viewing the imported world initialized its empty placeholder')
+    console.log('PASS flat import: one real record is readable and the copied empty placeholder stays byte-identical through import and play.')
+  }
 }
 
 async function legacyUpgradeStaging () {
@@ -647,6 +676,7 @@ try {
   if (process.env.MC_STORAGE_VERTICAL_BOUNDS === '1') await verticalStorage()
   if (process.env.MC_STORAGE_EMPTY_REGION === '1') await emptyRegionStorage()
   if (process.env.MC_STORAGE_IMPORT_PLACEHOLDER === '1') await importPlaceholderStorage()
+  if (process.env.MC_STORAGE_IMPORT_SEED === '1') await importPlaceholderStorage(-9223372036854775631n)
   if (process.env.MC_STORAGE_UPGRADE_STAGING === '1') await legacyUpgradeStaging()
   if (process.env.MC_STORAGE_SPAWN_ROTATION === '1') await persistedSpawnRotation()
   if (process.env.MC_STORAGE_STALE_PLACEHOLDER === '1') await staleSavePlaceholder()

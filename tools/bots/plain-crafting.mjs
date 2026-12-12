@@ -18,6 +18,7 @@ const binary = process.env.MC_PLAIN_CRAFTING_BINARY
   ? resolve(process.env.MC_PLAIN_CRAFTING_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const testOutputThrow = process.env.MC_PLAIN_CRAFTING_OUTPUT_THROW === '1'
+const testWorkbench = process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainCraft${index}`, level: 3 }))
@@ -55,6 +56,8 @@ async function launch (label, experimental, stems) {
   await writeFile(join(cwd, 'morecore.toml'),
     '[world]\nexperimental-ground-items = true\nexperimental-plain-inventory = true\n' +
     (experimental ? 'experimental-plain-crafting = true\n' : '') +
+    (testWorkbench && experimental ? 'experimental-workbench = true\n' : '') +
+    (testWorkbench ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:crafting_table"\n' : '') +
     (testOutputThrow ? 'experimental-ground-drops = true\n' : '') +
     (stems !== undefined ? 'experimental-farmland-tilling = true\nexperimental-survival-farmland-tilling = true\n' : '') +
     (stems ? 'experimental-survival-stem-planting = true\n' : ''))
@@ -133,7 +136,7 @@ function enter (server, profile) {
   }
   state.slots = Array(46).fill(null)
   state.cursor = null
-  for (const name of ['set_slot', 'window_items', 'transaction', 'set_cursor_item']) {
+  for (const name of ['set_slot', 'window_items', 'transaction', 'set_cursor_item', 'open_window', 'close_window']) {
     const observe = p => {
       if (p.windowId === 0 && p.stateId !== undefined) state.stateId = p.stateId
       if (name === 'window_items' && p.windowId === 0) {
@@ -141,7 +144,10 @@ function enter (server, profile) {
         if (!state.legacy) state.cursor = p.carriedItem
       } else if (name === 'set_slot') {
         if (p.windowId === 0 || p.windowId === -2) state.slots[p.slot] = p.item
-        if (p.windowId === -1 && p.slot === -1) state.cursor = p.item
+        if (p.windowId === -1 && p.slot === -1) {
+          state.cursor = p.item
+          state.latestCursor = p.item
+        }
       } else if (name === 'set_cursor_item') {
         state.cursor = p.contents
       }
@@ -171,7 +177,7 @@ async function teleport (server, state, at) {
   state.bot.chat('/tp ' + at.join(' '))
   await until(() => state.positions > previous && at.every((n, i) => n === state.position[i]),
     state.name + ': fixture teleport not observed', fail)
-  await until(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === 'grass_block',
+  await until(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (testWorkbench ? 'crafting_table' : 'grass_block'),
     state.name + ': fixture terrain not loaded', fail)
   positionPacket(state, at)
   await sleep(130)
@@ -179,10 +185,10 @@ async function teleport (server, state, at) {
 
 function count (item) { return item?.itemCount ?? 0 }
 
-function click (state, slot, { mouseButton = 0, mode = 0, stateId = state.stateId, forged = false } = {}) {
+function click (state, slot, { mouseButton = 0, mode = 0, stateId = state.stateId, forged = false, windowId = 0 } = {}) {
   const { legacy, bot, version } = state
   const stone = bot.registry.itemsByName.stone.id
-  const base = { windowId: 0, slot, mouseButton, mode }
+  const base = { windowId, slot, mouseButton, mode }
   const action = ++state.action
   if (legacy) {
     const item = forged ? { present: true, itemId: stone, itemCount: 63, nbtData: undefined } : { present: false }
@@ -235,6 +241,101 @@ async function check (server, state, index, enabled, stems) {
     await wait(() => JSON.stringify(liveState()) === JSON.stringify(expected),
       `${message}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(liveState())}`)
     assert.deepEqual(liveState(), expected, message)
+  }
+
+  if (testWorkbench) {
+    await receive('cobblestone', 9)
+    const table = { x: Math.floor(x + 2), y: 3, z: 5 }
+    const interact = () => state.bot._client.write('block_place', {
+      hand: 0, location: table, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+      insideBlock: false, worldBorderHit: false, sequence: ++state.action
+    })
+    const since = (first, name, windowId) => state.packets.slice(first)
+      .find(p => p.name === name && (windowId === undefined || p.windowId === windowId))
+    if (!enabled) {
+      const first = state.packets.length
+      interact()
+      await teleport(server, state, [x + 2, 4, 5.5])
+      assert.equal(since(first, 'open_window'), undefined, 'workbench opt-in must default to off')
+      assert.equal(itemName(state.slots[36]), 'cobblestone:9')
+      console.log(`PASS ${state.version}: no crafting-table screen without explicit opt-in.`)
+      return
+    }
+    const open = async () => {
+      const first = state.packets.length
+      interact()
+      const opened = () => since(first, 'open_window')
+      await wait(opened, 'right-click did not open a true workbench window')
+      const { windowId, inventoryType } = opened()
+      assert.equal(inventoryType, state.legacy ? 11 : 12)
+      const snapshot = () => since(first, 'window_items', windowId)
+      await wait(() => snapshot() && state.bot.currentWindow?.id === windowId,
+        'native client did not receive crafting contents')
+      assert.equal(state.bot.currentWindow.type, 'minecraft:crafting')
+      assert.equal(state.bot.currentWindow.slots.length, 46)
+      return snapshot()
+    }
+    const action = async (window, slot, mode, mouseButton, accepted = true, stateId = window.stateId) => {
+      const first = state.packets.length
+      const actionId = click(state, slot, { windowId: window.windowId, mode, mouseButton, stateId, forged: true })
+      if (state.legacy) {
+        const ack = () => state.packets.slice(first).find(p => p.name === 'transaction' &&
+          p.windowId === window.windowId && p.action === actionId)
+        await wait(ack, 'legacy crafting transaction acknowledgement missing')
+        assert.equal(ack().accepted, accepted)
+        if (!accepted) state.bot._client.write('transaction', {
+          windowId: window.windowId, action: actionId, accepted: true
+        })
+      }
+      const updated = () => since(first, 'window_items', window.windowId)
+      await wait(updated, 'authoritative crafting transaction snapshot missing')
+      return updated()
+    }
+    const verifyCursor = async (snapshot, expected) => {
+      if (state.legacy) {
+        await wait(() => itemName(state.latestCursor) === expected, 'legacy cursor disagreed')
+      } else {
+        assert.equal(itemName(snapshot.carriedItem), expected)
+      }
+    }
+    const close = async window => {
+      const first = state.packets.length
+      state.bot._client.write('close_window', { windowId: window.windowId })
+      await wait(() => since(first, 'window_items', 0), 'closing did not reconcile real inventory')
+    }
+    let live = await open()
+    assert.equal(itemName(live.items[37]), 'cobblestone:9')
+    live = await action(live, 37, 0, 0)
+    await verifyCursor(live, 'cobblestone:9')
+    live = await action(live, 1, 0, 1)
+    assert.equal(itemName(live.items[1]), 'cobblestone:1')
+    await close(live)
+    assert.equal(itemName(state.slots[36]), 'cobblestone:9', 'closing spent the staged input')
+    assert.equal(state.cursor?.itemCount ?? 0, 0)
+
+    live = await open()
+    live = await action(live, 37, 0, 0)
+    for (const cell of [1, 2, 3, 4, 6, 7, 8, 9]) live = await action(live, cell, 0, 1)
+    assert.equal(itemName(live.items[0]), 'furnace:1')
+    live = await action(live, 0, 1, 0, false)
+    assert.equal(itemName(live.items[0]), 'furnace:1', 'busy cursor changed the result')
+    live = await action(live, 37, 0, 0)
+    const stale = live.stateId
+    if (!state.legacy) live = await action(live, 0, 1, 0, false, (stale + 1) & 32767)
+    live = await action(live, 0, 1, 0)
+    assert.ok(live.items.slice(0, 10).every(item => !count(item)), 'committed grid did not clear')
+    assert.equal(itemName(live.items[37]), 'cobblestone:1')
+    assert.equal(itemName(live.items[45]), 'furnace:1')
+    live = await action(live, 0, 1, 0, false)
+    assert.equal(live.items.filter(item => itemName(item) === 'furnace:1').length, 1)
+    const first = state.packets.length
+    await teleport(server, state, [x + 35, 4, 5.5])
+    await wait(() => since(first, 'close_window', live.windowId), 'teleport did not close the live table')
+    assert.equal(itemName(state.slots[36]), 'cobblestone:1')
+    assert.equal(itemName(state.slots[44]), 'furnace:1')
+    assert.equal(state.drops.length, 1, 'workbench spawned a ghost stack')
+    console.log(`PASS ${state.version}: true 3×3 screen, close rollback, exact 8 cobblestone → 1 furnace commit and teleport close.`)
+    return
   }
 
   if (!enabled) {

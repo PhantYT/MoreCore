@@ -120,6 +120,18 @@ pub(in crate::game) fn cake_signal(state: BlockState) -> Option<u8> {
     }
 }
 
+/// A comparator reading a bulb measures stored light, not current input power.
+pub(in crate::game) fn copper_bulb_signal(state: BlockState) -> Option<u8> {
+    if !super::toggle_use::is_copper_bulb(state) {
+        return None;
+    }
+    match state.get("lit")? {
+        "true" => Some(15),
+        "false" => Some(0),
+        _ => None,
+    }
+}
+
 /// Direct analog strength of a contained cauldron, never a free fluid block.
 pub(in crate::game) fn cauldron_signal(state: BlockState) -> Option<u8> {
     if !state.is_valid() {
@@ -193,6 +205,27 @@ mod tests {
         assert_eq!(state.get("charges"), Some("4"));
         assert_eq!(respawn_anchor_signal(BlockState::AIR), None);
         assert!(crate::game::block::toggle_use::charge_respawn_anchor(BlockState::AIR).is_none());
+    }
+
+    #[test]
+    fn copper_bulb_analog_output_ignores_its_input_latch() {
+        for powered in ["false", "true"] {
+            for lit in ["false", "true"] {
+                let state = BlockState::from_properties(
+                    "waxed_oxidized_copper_bulb",
+                    [("powered", powered), ("lit", lit)],
+                )
+                .unwrap();
+                assert_eq!(
+                    copper_bulb_signal(state),
+                    Some(if lit == "true" { 15 } else { 0 })
+                );
+            }
+        }
+        assert_eq!(
+            copper_bulb_signal(BlockState::default_of("redstone_lamp").unwrap()),
+            None
+        );
     }
 
     #[test]
