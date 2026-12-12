@@ -1,6 +1,8 @@
 //! Deterministic random streams matching the Java 1.21.11 Xoroshiro random source.
 //! A terrain-generation building block, not used by the flat generator or runtime simulation.
 
+use md5::{Digest, Md5};
+
 const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
 const SILVER: u64 = 0x6a09_e667_f3bc_c909;
 
@@ -89,6 +91,18 @@ pub struct XoroshiroPositional {
 }
 
 impl XoroshiroPositional {
+    /// Derives the Java `fromHashOf` stream without advancing the factory or its parent.
+    /// The name is hashed as exact UTF-8 bytes, with no case folding or normalization;
+    /// MD5 here is solely a vanilla-compatible deterministic mixer.
+    pub fn from_hash_of(&self, name: &str) -> XoroshiroRandom {
+        let digest: [u8; 16] = Md5::digest(name.as_bytes()).into();
+        let (lo, hi) = digest.split_at(8);
+        XoroshiroRandom::from_words(
+            self.lo ^ u64::from_be_bytes(lo.try_into().expect("eight-byte low word")),
+            self.hi ^ u64::from_be_bytes(hi.try_into().expect("eight-byte high word")),
+        )
+    }
+
     pub fn at(&self, x: i32, y: i32, z: i32) -> XoroshiroRandom {
         // Java sign-extends X *after* i32 wrapping, but Z *before* multiplication.
         let linear = i64::from(x.wrapping_mul(3_129_871)) ^ (i64::from(z) * 116_129_781) ^ i64::from(y);
@@ -146,6 +160,48 @@ mod tests {
                 _ => panic!("unknown vector format: {kind}"),
             };
             assert_eq!(actual, expected, "{kind} seed {seed}");
+        }
+    }
+
+    #[test]
+    fn java_1_21_11_named_forks() {
+        let vectors = include_str!("../../../tools/datagen/worldgen-named-random-1.21.11.txt");
+        assert_eq!(vectors.lines().count(), 5);
+        for row in vectors.lines() {
+            let mut numbers = row
+                .split_ascii_whitespace()
+                .map(|word| u64::from_str_radix(word, 16).unwrap());
+            let seed = numbers.next().unwrap() as i64;
+            let mut random = XoroshiroRandom::from_seed(seed);
+            let factory = random.fork_positional();
+            for name in [
+                "",
+                "octave_-15",
+                "octave_-1",
+                "octave_0",
+                "octave_1",
+                "minecraft:temperature",
+                "octave_-15",
+                "OCTAVE_-15",
+                "\u{e9}",
+                "e\u{301}",
+                "雪🌱",
+            ] {
+                let mut named = factory.from_hash_of(name);
+                for i in 0..2 {
+                    assert_eq!(
+                        named.next_u64(),
+                        numbers.next().unwrap(),
+                        "seed {seed}, {name:?}, draw {i}"
+                    );
+                }
+            }
+            assert_eq!(
+                random.next_u64(),
+                numbers.next().unwrap(),
+                "parent stream for seed {seed}"
+            );
+            assert!(numbers.next().is_none());
         }
     }
 

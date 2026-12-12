@@ -909,7 +909,7 @@ impl Region {
         }
         self.process_inboxes(ctx, passive_target);
         if !self.pistons.is_empty() {
-            self.tick_empty_pistons(ctx);
+            self.tick_empty_pistons(ctx, passive_target.is_some());
         }
         if !self.observer_lamps.is_empty() || !self.block_hold_retirements.is_empty() {
             self.tick_observer_lamps(ctx);

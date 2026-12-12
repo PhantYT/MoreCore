@@ -821,6 +821,7 @@ dependencies = [
 name = "morecore-world"
 version = "0.1.0"
 dependencies = [
+ "md-5",
  "morecore-data",
  "morecore-nbt",
  "morecore-protocol",

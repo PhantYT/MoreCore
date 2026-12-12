@@ -1,5 +1,6 @@
-//! Bounded ownership of empty horizontal piston strokes. There is no block push,
-//! sticky pull, moving block entity, or quasi-connectivity in this experiment.
+//! Bounded ownership of horizontal piston strokes. An independently opted-in
+//! exact stone move neither pushes a chain nor supports sticky pull, moving
+//! block entities, or quasi-connectivity.
 
 use std::collections::BTreeMap;
 
@@ -72,6 +73,26 @@ impl Pair {
             .then_some([(self.base, self.extended), (self.head, self.head_state)])
     }
 
+    pub(in crate::game) fn plan_extension(
+        self,
+        front: BlockState,
+        allow_stone: bool,
+        mut loaded: impl FnMut(BlockPos) -> Option<BlockState>,
+    ) -> Option<Extension> {
+        if front == BlockState::AIR {
+            return Some(Extension::Empty);
+        }
+        let stone = BlockState::default_of("stone")?;
+        if !allow_stone || front != stone {
+            return None;
+        }
+        let destination = self.head.relative(self.facing);
+        if destination.chunk() != self.base.chunk() || loaded(destination) != Some(BlockState::AIR) {
+            return None;
+        }
+        Some(Extension::Stone { destination, stone })
+    }
+
     pub(in crate::game) fn retract(
         self,
         base: BlockState,
@@ -79,6 +100,60 @@ impl Pair {
     ) -> Option<[(BlockPos, BlockState); 2]> {
         (base == self.extended && front == self.head_state)
             .then_some([(self.head, BlockState::AIR), (self.base, self.rest)])
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::game) enum Extension {
+    Empty,
+    Stone {
+        destination: BlockPos,
+        stone: BlockState,
+    },
+}
+
+pub(in crate::game) enum ExtensionEdits {
+    Empty([(BlockPos, BlockState); 2]),
+    Stone([(BlockPos, BlockState); 3]),
+}
+
+impl ExtensionEdits {
+    pub(in crate::game) fn as_slice(&self) -> &[(BlockPos, BlockState)] {
+        match self {
+            Self::Empty(edits) => edits,
+            Self::Stone(edits) => edits,
+        }
+    }
+}
+
+impl Extension {
+    pub(in crate::game) fn edits(
+        self,
+        pair: Pair,
+        base: BlockState,
+        front: BlockState,
+        mut loaded: impl FnMut(BlockPos) -> Option<BlockState>,
+    ) -> Option<ExtensionEdits> {
+        match self {
+            Self::Empty => pair.extend(base, front).map(ExtensionEdits::Empty),
+            Self::Stone { destination, stone } => {
+                if base != pair.rest || front != stone || loaded(destination) != Some(BlockState::AIR) {
+                    return None;
+                }
+                Some(ExtensionEdits::Stone([
+                    (pair.base, pair.extended),
+                    (pair.head, pair.head_state),
+                    (destination, stone),
+                ]))
+            }
+        }
+    }
+
+    pub(in crate::game) fn destination(self) -> Option<BlockPos> {
+        match self {
+            Self::Empty => None,
+            Self::Stone { destination, .. } => Some(destination),
+        }
     }
 }
 
@@ -91,6 +166,7 @@ pub(in crate::game) enum Phase {
 pub(in crate::game) struct Stroke<P> {
     pub pair: Pair,
     pub phase: Phase,
+    pub extension: Extension,
     pub pin: P,
     pub ticket: PulseTicket,
 }
@@ -133,6 +209,7 @@ impl<P> Strokes<P> {
         &mut self,
         budget: &PulseBudget,
         pair: Pair,
+        extension: Extension,
         tick: u64,
         pin: impl FnOnce() -> Option<P>,
     ) -> Option<()> {
@@ -145,6 +222,7 @@ impl<P> Strokes<P> {
         self.put(Stroke {
             pair,
             phase: Phase::Pending(due),
+            extension,
             pin,
             ticket,
         });
@@ -206,14 +284,59 @@ mod tests {
     }
 
     #[test]
+    fn exact_single_stone_plan_refuses_chain_and_cross_chunk_and_keeps_cargo_on_retraction() {
+        let p = BlockPos::new(8, 4, 8);
+        let body = BlockState::parse("piston[facing=east,extended=false]").unwrap();
+        let pair = Pair::new(p, body, -64, 319).unwrap();
+        let stone = BlockState::default_of("stone").unwrap();
+        let chest = BlockState::default_of("chest").unwrap();
+        let far = p.relative(Direction::East).relative(Direction::East);
+        let clear = |at| (at == far).then_some(BlockState::AIR);
+        assert!(pair.plan_extension(stone, false, clear).is_none());
+        assert!(pair.plan_extension(chest, true, clear).is_none());
+        assert!(pair.plan_extension(stone, true, |_| Some(stone)).is_none());
+        assert!(pair.plan_extension(stone, true, |_| None).is_none());
+        let seam = Pair::new(BlockPos::new(-2, 4, 8), body, -64, 319).unwrap();
+        assert!(seam.plan_extension(stone, true, |_| unreachable!()).is_none());
+        let plan = pair.plan_extension(stone, true, clear).unwrap();
+        assert_eq!(plan.destination(), Some(far));
+        assert!(plan.edits(pair, body, chest, clear).is_none());
+        assert!(plan.edits(pair, body, stone, |_| Some(chest)).is_none());
+        let empty = pair
+            .plan_extension(BlockState::AIR, true, |_| unreachable!())
+            .unwrap();
+        assert!(
+            empty.edits(pair, body, stone, clear).is_none(),
+            "pending empty cannot upgrade to push"
+        );
+        let edits = plan.edits(pair, body, stone, clear).unwrap();
+        assert_eq!(
+            edits.as_slice(),
+            &[(p, pair.extended), (pair.head, pair.head_state), (far, stone)]
+        );
+        assert!(
+            pair.retract(pair.extended, pair.head_state)
+                .unwrap()
+                .iter()
+                .all(|(at, _)| *at != far)
+        );
+    }
+
+    #[test]
     fn held_pair_protection_and_ticket_follow_region_ownership() {
         let p = BlockPos::new(8, 4, 8);
         let body = BlockState::parse("piston[facing=east,extended=false]").unwrap();
         let pair = Pair::new(p, body, -64, 319).unwrap();
         let budget = PulseBudget::default();
         let mut region = Strokes::default();
-        assert_eq!(region.arm(&budget, pair, 20, || Some(7)), Some(()));
-        assert_eq!(region.arm(&budget, pair, 21, || unreachable!()), None);
+        assert_eq!(
+            region.arm(&budget, pair, Extension::Empty, 20, || Some(7)),
+            Some(())
+        );
+        assert_eq!(
+            region.arm(&budget, pair, Extension::Empty, 21, || unreachable!()),
+            None
+        );
         let mut stroke = region.take(p).unwrap();
         assert!(matches!(stroke.phase, Phase::Pending(21)));
         assert_eq!(stroke.pin, 7);

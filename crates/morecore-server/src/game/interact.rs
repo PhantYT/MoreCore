@@ -2185,12 +2185,20 @@ impl Region {
                 continue;
             };
             let read = |p| self.chunks.loaded_terrain_block(p);
-            if read(pair.head) != Some(BlockState::AIR) || pair.power(read) != Some(true) {
+            let Some(front) = read(pair.head) else { continue };
+            let Some(extension) =
+                pair.plan_extension(front, ctx.config.experimental_piston_single_push, read)
+            else {
+                continue;
+            };
+            if pair.power(read) != Some(true) {
                 continue;
             }
-            let _ = self.pistons.arm(&ctx.world.piston_budget, pair, ctx.tick, || {
-                self.chunks.pin_simulation(pos.chunk())
-            });
+            let _ = self
+                .pistons
+                .arm(&ctx.world.piston_budget, pair, extension, ctx.tick, || {
+                    self.chunks.pin_simulation(pos.chunk())
+                });
         }
     }
 
@@ -2199,7 +2207,35 @@ impl Region {
         self.release_block_hold_pin(stroke.pair.base, Retired::new(stroke.pin, stroke.ticket));
     }
 
-    pub(super) fn tick_empty_pistons(&mut self, ctx: &Shared<'_>) {
+    /// Commit all loaded-cell edits in the region before publishing any of them.
+    /// No outside operation can see a half stroke or the same stone twice.
+    fn commit_piston_edits(&mut self, ctx: &Shared<'_>, edits: &[(BlockPos, BlockState)]) -> bool {
+        if !(2..=3).contains(&edits.len())
+            || !edits
+                .iter()
+                .all(|&(at, _)| self.chunks.loaded_terrain_block(at).is_some())
+            || !self.can_change_blocks_raw(ctx, edits)
+        {
+            return false;
+        }
+        let mut previous = [BlockState::AIR; 3];
+        for (i, &(at, next)) in edits.iter().enumerate() {
+            let Some(old) = self.set_block(at, next, ctx) else {
+                for (j, &(restore, _)) in edits[..i].iter().enumerate().rev() {
+                    let reverted = self.set_block(restore, previous[j], ctx);
+                    debug_assert!(reverted.is_some(), "preflighted owned piston edit must roll back");
+                }
+                return false;
+            };
+            previous[i] = old;
+        }
+        for (&(at, next), old) in edits.iter().zip(previous) {
+            self.publish_block_change(ctx, at, old, next, None);
+        }
+        true
+    }
+
+    pub(super) fn tick_empty_pistons(&mut self, ctx: &Shared<'_>, passive_present: bool) {
         use block::piston_stroke::Phase;
         for pos in self.pistons.active_positions() {
             if !self.may_use(pos.chunk()) {
@@ -2216,7 +2252,7 @@ impl Region {
             };
             match stroke.phase {
                 Phase::Pending(due) => {
-                    let Some(edits) = pair.extend(base, head) else {
+                    let Some(edits) = stroke.extension.edits(pair, base, head, read) else {
                         self.retire_piston(stroke);
                         continue;
                     };
@@ -2224,10 +2260,14 @@ impl Region {
                         self.retire_piston(stroke);
                         continue;
                     }
+                    let destination = stroke.extension.destination();
                     if ctx.tick >= due
                         && ctx.tick < u64::MAX
+                        && !(destination.is_some() && passive_present)
                         && !self.players.iter().any(|p| {
-                            !p.removed && p.game_mode != GameMode::Spectator && overlaps(p, pair.head)
+                            !p.removed
+                                && p.game_mode != GameMode::Spectator
+                                && (overlaps(p, pair.head) || destination.is_some_and(|at| overlaps(p, at)))
                         })
                         && !self
                             .ground_items
@@ -2237,7 +2277,7 @@ impl Region {
                             .falling_blocks
                             .iter()
                             .any(|block| block.chunk() == pair.head.chunk())
-                        && self.change_blocks_raw(ctx, &edits, None)
+                        && self.commit_piston_edits(ctx, edits.as_slice())
                     {
                         stroke.phase = Phase::Extended { due: None };
                     }
@@ -2253,7 +2293,7 @@ impl Region {
                         stroke.phase = Phase::Extended { due: None };
                     } else {
                         let deadline = due.unwrap_or_else(|| ctx.tick.saturating_add(1));
-                        if ctx.tick >= deadline && self.change_blocks_raw(ctx, &edits, None) {
+                        if ctx.tick >= deadline && self.commit_piston_edits(ctx, &edits) {
                             self.retire_piston(stroke);
                             continue;
                         }

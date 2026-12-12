@@ -25,7 +25,8 @@ const testWorkbenchGridStack = process.env.MC_PLAIN_WORKBENCH_GRID_STACK === '1'
 const testWorkbenchShiftStack = process.env.MC_PLAIN_WORKBENCH_SHIFT_STACK === '1'
 const testFurnaceReuse = process.env.MC_PLAIN_FURNACE_REUSE === '1'
 const testFurnaceOutput = process.env.MC_PLAIN_FURNACE_OUTPUT_CURSOR === '1'
-const testFurnace = testFurnaceReuse || testFurnaceOutput || process.env.MC_PLAIN_FURNACE === '1'
+const testFurnaceStone = process.env.MC_PLAIN_FURNACE_STONE === '1'
+const testFurnace = testFurnaceReuse || testFurnaceOutput || testFurnaceStone || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbench = testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
   testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || process.env.MC_PLAIN_WORKBENCH === '1'
@@ -372,6 +373,53 @@ async function check (server, state, index, enabled, stems) {
       }
       const progressSeen = (view, atLeast) => state.packets.some(p => p.name === 'craft_progress_bar' &&
         p.windowId === view.windowId && p.property === 2 && p.value >= atLeast)
+      if (testFurnaceStone) {
+        await receiveFurnaceMaterial('cobblestone', 2, 38, true)
+        state.bot.chat('/give @s minecraft:dirt 1')
+        await wait(() => itemName(state.slots[39]) === 'dirt:1', 'non-recipe fixture did not reach backpack')
+        const waitOutput = async (window, first, item) => {
+          const snapshot = () => state.packets.slice(first).find(p => p.name === 'window_items' &&
+            p.windowId === window.windowId && itemName(p.items[2]) === item)
+          await wait(snapshot, 'did not receive expected ' + item)
+          return snapshot()
+        }
+        let first = state.packets.length
+        let live = await stage()
+        live = await waitOutput(live, first, 'cooked_beef:1')
+        live = await action(live, 2, 0, 0)
+        await verifyCursor(live, 'cooked_beef:1')
+        live = await action(live, 34, 0, 0)
+        await verifyCursor(live, null)
+        assert.equal(itemName(live.items[34]), 'cooked_beef:1')
+
+        live = await action(live, 33, 0, 0, false)
+        await verifyCursor(live, null)
+        assert.equal(itemName(live.items[33]), 'dirt:1')
+        assert.equal(itemName(live.items[0]), null)
+        first = state.packets.length
+        live = await action(live, 32, 0, 0)
+        live = await action(live, 1, 0, 1, false)
+        live = await action(live, 0, 0, 1)
+        live = await action(live, 32, 0, 0)
+        assert.equal(itemName(live.items[0]), 'cobblestone:1')
+        assert.equal(itemName(live.items[1]), null, 'second recipe needs no newly staged coal')
+        live = await waitOutput(live, first, 'stone:1')
+        assert.equal(itemName(live.items[31]), 'coal:1')
+        live = await action(live, 2, 1, 0)
+        assert.equal(itemName(live.items[38]), 'stone:1')
+        assert.equal(itemName(live.items[2]), null)
+        await close(live)
+        assert.equal(itemName(state.slots[36]), 'beef:1')
+        assert.equal(itemName(state.slots[37]), 'coal:1')
+        assert.equal(itemName(state.slots[38]), 'cobblestone:1')
+        assert.equal(itemName(state.slots[39]), 'dirt:1')
+        assert.equal(itemName(state.slots[40]), 'cooked_beef:1')
+        assert.equal(itemName(state.slots[44]), 'stone:1')
+        assertFurnaceGround()
+        console.log(`PASS ${state.version}: beef then cobblestone on one coal, non-recipe dirt refused, exact cooked cursor and stone Shift output.`)
+        return
+      }
+
       if (testFurnaceReuse || testFurnaceOutput) {
         const awaitCook = async (window, first) => {
           const snapshot = () => state.packets.slice(first).find(p => p.name === 'window_items' &&
