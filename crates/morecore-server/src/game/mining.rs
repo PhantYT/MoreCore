@@ -41,6 +41,11 @@ pub(super) fn dry_stone_slab_floor(state: BlockState, height_in_block: f64) -> b
         && state.get("waterlogged") == Some("false")
 }
 
+/// Ordinary glass is hand-breakable but yields no loot without Silk Touch.
+pub(super) fn plain_glass(state: BlockState) -> bool {
+    state.is_valid() && state.block().name == "glass"
+}
+
 /// Common blocks with the same hardness in all three supported data tables, needing a pickaxe
 /// to harvest and yielding no items or experience when broken by hand. This deliberately does
 /// not infer no-drop behavior from the pickaxe tag alone (e.g. amethyst rules differ).
@@ -51,6 +56,11 @@ fn empty_hand_break_ticks(state: BlockState) -> Option<u64> {
         return None;
     }
     let block = state.block();
+    if plain_glass(state) && block.diggable() {
+        // Grounded dry hand speed 1, hardness 0.3, normal divisor 30.
+        // Multiply as float before rounding: 0.3_f32 * 30 is exactly nine.
+        return Some((block.hardness * 30.0).ceil() as u64);
+    }
     let known = matches!(
         block.name,
         "stone"
@@ -355,6 +365,23 @@ mod tests {
             "stone",
         ] {
             assert!(!dry_stone_slab_floor(slab(other), 0.5), "{other}");
+        }
+    }
+
+    #[test]
+    fn ordinary_glass_uses_nine_dry_hand_ticks_without_enabling_panes_or_stained_glass() {
+        let mut sample = sample();
+        sample.state = BlockState::parse("glass").unwrap();
+        assert_eq!(empty_hand_break_ticks(sample.state), Some(9));
+        let mut mining = MiningState::default();
+        assert!(mining.start(100, sample));
+        assert!(!mining.finish(108, sample));
+        assert!(!mining.finish(109, sample));
+        assert!(mining.start(200, sample));
+        assert!(mining.finish(209, sample));
+        assert!(!mining.finish(209, sample));
+        for other in ["glass_pane", "white_stained_glass", "white_stained_glass_pane"] {
+            assert!(empty_hand_break_ticks(BlockState::parse(other).unwrap()).is_none());
         }
     }
 

@@ -120,7 +120,10 @@ fn family(plant: BlockState) -> Option<Plant> {
         "melon_stem" | "pumpkin_stem" => Some(Plant::Stem),
         "nether_wart" => Some(Plant::Wart),
         "sweet_berry_bush" => Some(Plant::SweetBerry),
-        "dandelion" | "poppy" => Some(Plant::Flower),
+        "dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet" | "red_tulip" | "orange_tulip"
+        | "white_tulip" | "pink_tulip" | "oxeye_daisy" | "cornflower" | "lily_of_the_valley" => {
+            Some(Plant::Flower)
+        }
         "wither_rose" => Some(Plant::WitherRose),
         "crimson_roots" | "warped_roots" => Some(Plant::NetherRoots),
         "oak_sapling" | "spruce_sapling" | "birch_sapling" | "jungle_sapling" | "acacia_sapling"
@@ -308,7 +311,20 @@ mod tests {
 
     #[test]
     fn ordinary_flowers_use_confirmed_soil_not_other_solid_blocks() {
-        for flower in ["dandelion", "poppy"] {
+        for flower in [
+            "dandelion",
+            "poppy",
+            "blue_orchid",
+            "allium",
+            "azure_bluet",
+            "red_tulip",
+            "orange_tulip",
+            "white_tulip",
+            "pink_tulip",
+            "oxeye_daisy",
+            "cornflower",
+            "lily_of_the_valley",
+        ] {
             let flower = block(flower);
             assert!(applies_to(flower));
             for soil in [

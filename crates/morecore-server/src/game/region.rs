@@ -1399,7 +1399,7 @@ impl Region {
             }
             let source = ctx.world.dimension;
             let position = player.pos;
-            let contact = super::portal::detect(position, |pos| self.chunks.block(pos))
+            let contact = super::portal::detect(position, player.sneaking, |pos| self.chunks.block(pos))
                 .filter(|portal| portal.destination(source).is_some());
             if let Some(kind) = player.portal_timer.observe(contact, player.game_mode, ctx.tick) {
                 self.tasks.push(GlobalTask::Portal {

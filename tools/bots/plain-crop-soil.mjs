@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const commonFlowers = process.env.MC_PLAIN_CROP_SOIL_FLOWER_FAMILIES === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-crop-soil-'))
 const binary = process.env.MC_PLAIN_CROP_SOIL_BINARY
   ? resolve(process.env.MC_PLAIN_CROP_SOIL_BINARY)
@@ -199,6 +200,43 @@ async function check (server, actor, viewer, enabled) {
   async function prepareSoil (pos, name) {
     place(name, 0, pos.offset(0, -1, 0))
     await wait(() => has(pos, name), 'soil placement did not replicate: ' + name)
+  }
+
+  if (commonFlowers) {
+    const names = ['blue_orchid', 'orange_tulip', 'lily_of_the_valley']
+    const digs = async (location, message) => {
+      actor.bot._client.write('held_item_slot', { slotId: 7 })
+      actor.bot._client.write('block_dig', { status: 0, location, face: 1, sequence: ++actor.sequence })
+      await wait(() => has(location, 'air'), message)
+    }
+    const good = corner
+    const bad = corner.offset(1, 0, 0)
+    const control = corner.offset(-1, 0, 0)
+    await prepareSoil(control, 'stone')
+    place('poppy', 1, control)
+    await sendFence()
+    await wait(() => has(up(control), enabled ? 'air' : 'poppy'), 'existing poppy soil control did not match opt-in')
+    await prepareSoil(bad, 'stone')
+    for (const name of names) {
+      await prepareSoil(good, 'dirt')
+      place(name, 1, good)
+      await wait(() => has(up(good), name), `actual ${name} did not place on dirt`)
+      place(name, 1, bad)
+      await sendFence()
+      if (name === names[0]) console.log(`CONTROL ${actor.version}: actual ${name} on dirt, same item used on stone; poppy control matched flag.`)
+      await wait(() => has(up(bad), enabled ? 'air' : name) && has(bad, 'stone'),
+        `wrong stone support accepted for ${name}`)
+      await digs(good, 'actual Creative support break did not replicate')
+      await sendFence()
+      await wait(() => has(up(good), enabled ? 'air' : name), `dirt loss did not affect only ${name}`)
+      assert.ok(has(up(control), enabled ? 'air' : 'poppy'), 'independent poppy control changed')
+      if (!enabled) {
+        await digs(up(good), 'could not retire floating flower from fixture')
+        await digs(up(bad), 'could not retire permissive flower from fixture')
+      }
+    }
+    console.log(`PASS ${actor.version}: exact short-flower placement and direct support loss (soil flag ${enabled}).`)
+    return
   }
 
   if (!cactus && !cane) {

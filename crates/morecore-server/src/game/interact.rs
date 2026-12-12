@@ -1212,12 +1212,15 @@ impl Region {
         if !self.change_blocks(ctx, &[(pos, BlockState::AIR)], Some(actor)) {
             return false;
         }
+        let ordinary_harvest = loot.is_some() || super::mining::plain_glass(sample.state);
         if let Some(loot) = loot {
             self.add_ground_item(loot);
-            // Match playerDestroy for a verified harvest, not a wrong-tool
-            // stone removal with no loot or any rejected/replayed request.
+        }
+        // Correct-tool eligibility does not guarantee an item drop: ordinary
+        // glass makes no loot, but still invokes playerDestroy and its cost.
+        if ordinary_harvest && ctx.config.experimental_vitals {
             let player = &mut self.players[i];
-            if ctx.config.experimental_vitals && player.vitals.exhaust_for_mined_block() {
+            if player.vitals.exhaust_for_mined_block() {
                 player.send_vitals();
             }
         }

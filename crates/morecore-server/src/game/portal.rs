@@ -27,10 +27,11 @@ impl PortalKind {
     }
 }
 
-/// Samples the center of the feet and lower torso, at most two loaded block lookups. A portal in
-/// an adjacent column is not sufficient. In particular, End gateways are not End portals.
+/// Sample only the loaded center column, covering the vertical cells overlapped by a
+/// standing or crouched player. End gateways remain separate from End portals.
 pub(super) fn detect(
     pos: [f64; 3],
+    sneaking: bool,
     mut block: impl FnMut(BlockPos) -> Option<BlockState>,
 ) -> Option<PortalKind> {
     let [x, y, z] = pos;
@@ -45,18 +46,17 @@ pub(super) fn detect(
     }
     let (x, z) = (x.floor() as i32, z.floor() as i32);
     let feet = y.floor() as i32;
-    let torso = (y + 0.9).floor() as i32;
-    [Some(feet), (torso != feet).then_some(torso)]
-        .into_iter()
-        .flatten()
-        .find_map(|y| {
-            let state = block(BlockPos::new(x, y, z))?;
-            match state.block().name {
-                "nether_portal" => Some(PortalKind::Nether),
-                "end_portal" => Some(PortalKind::End),
-                _ => None,
-            }
-        })
+    let height = if sneaking { 1.5 } else { 1.8 };
+    // Landing exactly at a block boundary does not overlap the next cell.
+    let top_exclusive = (y + height).ceil() as i32;
+    (feet..top_exclusive).find_map(|y| {
+        let state = block(BlockPos::new(x, y, z))?;
+        match state.block().name {
+            "nether_portal" => Some(PortalKind::Nether),
+            "end_portal" => Some(PortalKind::End),
+            _ => None,
+        }
+    })
 }
 
 #[derive(Default)]
@@ -165,23 +165,45 @@ mod tests {
     }
 
     #[test]
-    fn samples_loaded_center_blocks_no_more_than_twice() {
+    fn samples_only_loaded_center_blocks_in_the_player_body() {
         let portal = BlockState::parse("nether_portal[axis=x]").unwrap();
         let mut probes = Vec::new();
-        let got = detect([-0.01, 63.25, 16.9], |pos| {
+        let got = detect([-0.01, 63.25, 16.9], false, |pos| {
             probes.push(pos);
             (pos.y == 64).then_some(portal)
         });
         assert_eq!(probes, [BlockPos::new(-1, 63, 16), BlockPos::new(-1, 64, 16)]);
         assert_eq!(got, Some(PortalKind::Nether));
         assert_eq!(
-            detect([f64::NAN, 1.0, 2.0], |_| panic!("invalid coordinate probed")),
+            detect([f64::NAN, 1.0, 2.0], false, |_| panic!(
+                "invalid coordinate probed"
+            )),
             None
         );
         let gateway = BlockState::parse("end_gateway").unwrap();
-        assert_eq!(detect([0.0; 3], |_| Some(gateway)), None);
+        assert_eq!(detect([0.0; 3], false, |_| Some(gateway)), None);
         let end = BlockState::parse("end_portal").unwrap();
-        assert_eq!(detect([0.0; 3], |_| Some(end)), Some(PortalKind::End));
+        assert_eq!(detect([0.0; 3], false, |_| Some(end)), Some(PortalKind::End));
+    }
+
+    #[test]
+    fn upper_portal_contact_is_observed_standing_not_crouched() {
+        let upper = BlockPos::new(-1, 65, 16);
+        let pos = [-0.01, 63.25, 16.9];
+        let portal = BlockState::parse("nether_portal[axis=x]").unwrap();
+        let mut probes = Vec::new();
+        let standing = detect(pos, false, |p| {
+            probes.push(p);
+            (p == upper).then_some(portal)
+        });
+        assert_eq!(standing, Some(PortalKind::Nether));
+        assert_eq!(
+            probes,
+            [BlockPos::new(-1, 63, 16), BlockPos::new(-1, 64, 16), upper]
+        );
+        assert_eq!(detect(pos, true, |p| (p == upper).then_some(portal)), None);
+        let boundary = [-0.01, 63.5, 16.9];
+        assert_eq!(detect(boundary, true, |p| (p == upper).then_some(portal)), None);
     }
 
     #[test]

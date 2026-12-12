@@ -21,7 +21,8 @@ const binary = process.env.MC_SURVIVAL_MINING_BINARY
 const testLanternCost = process.env.MC_SURVIVAL_MINING_SEA_LANTERN_EXHAUSTION === '1'
 const testLantern = testLanternCost || process.env.MC_SURVIVAL_MINING_SEA_LANTERN === '1'
 const testSlabFloor = process.env.MC_SURVIVAL_MINING_SLAB_FLOOR === '1'
-const initialBlock = testLantern ? 'sea_lantern' : 'stone'
+const testGlass = process.env.MC_SURVIVAL_MINING_GLASS === '1'
+const initialBlock = testGlass ? 'glass' : testLantern ? 'sea_lantern' : 'stone'
 const servers = []
 const clients = new Set()
 // Stone requires 150 authoritative ticks (nominally 7.5 s). Give loopback fixtures margin.
@@ -64,7 +65,7 @@ async function launch (label, experimental) {
   if (experimental || testLantern) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-survival-mining = true\n' +
       (testLantern ? 'experimental-ground-items = true\n' : '') +
-      (testLanternCost ? 'experimental-vitals = true\n' : '') +
+      ((testLanternCost || testGlass) ? 'experimental-vitals = true\n' : '') +
       (experimental && testLantern ? 'experimental-sea-lantern-harvest = true\n' : ''))
   }
   const proc = spawn(binary, [], {
@@ -137,7 +138,7 @@ function enter (server, profile) {
     state.changed.push(p)
     if (state.changed.length > 100) state.changed.shift()
   })
-  if (testLanternCost) {
+  if (testLanternCost || testGlass) {
     state.health = []
     state.messages = []
     bot._client.on('update_health', p => state.health.push([p.health, p.food, p.foodSaturation]))
@@ -259,6 +260,41 @@ async function checkDefault (server, state) {
   await sleep(stoneWaitMs)
   await dig(server, state, first, 2, 'stone')
   console.log(`PASS ${state.version}: default remains read-only in survival even after legal time.`)
+}
+
+async function checkGlass (server, state, enabled) {
+  const { bot, first } = state
+  const fail = () => problem(server, state)
+  const wait = (ready, message) => until(ready, state.version + ': ' + message, fail)
+  const prime = async amount => {
+    const start = state.messages.length
+    bot.chat('/morecore test-vitals exhaust ' + amount)
+    await wait(() => state.messages.slice(start).some(m => m.includes('No visible vitals change.')),
+      'exhaustion fixture did not acknowledge a fresh subthreshold prime')
+  }
+  let healthMark
+  if (enabled) {
+    await wait(() => state.health.some(p => p[0] === 20 && p[1] === 20 && p[2] === 5), 'no initial vitals')
+    healthMark = state.health.length
+    await prime(3.997)
+  }
+  await dig(server, state, first, 0)
+  await dig(server, state, first, 2, 'glass')
+  if (enabled) assert.equal(state.health.length, healthMark, 'early STOP charged exhaustion')
+  await dig(server, state, first, 0)
+  await sleep(650)
+  await dig(server, state, first, 2, enabled ? 'air' : 'glass')
+  if (enabled) {
+    await wait(() => state.health.at(-1)?.[2] === 4, 'committed glass break did not charge exact exhaustion')
+    assert.deepEqual(state.health.slice(healthMark), [[20, 20, 4]])
+    await prime(3.994)
+  }
+  await dig(server, state, first, 2)
+  await sleep(160)
+  assert.equal(state.drops.length, 0, 'ordinary hand glass break should never drop an item')
+  if (enabled) assert.deepEqual(state.health.slice(healthMark), [[20, 20, 4]], 'duplicate STOP charged again')
+  assert.equal(bot.blockAt(state.second)?.name, 'glass')
+  console.log(`PASS ${state.version}: ordinary hand glass breaking ${enabled ? 'charges one harvest without loot' : 'remains opt-in'}.`)
 }
 
 async function checkSlabFloor (server, state, enabled) {
@@ -390,7 +426,7 @@ async function checkSeaLantern (server, state, enabled) {
 async function check (label, enabled) {
   const server = await launch(label, enabled)
   const states = await Promise.all(profiles.map(profile => setup(server, profile)))
-  await Promise.all(states.map(state => testSlabFloor ? checkSlabFloor(server, state, enabled) : testLantern ? checkSeaLantern(server, state, enabled) : enabled ? checkOptIn(server, state) : checkDefault(server, state)))
+  await Promise.all(states.map(state => testGlass ? checkGlass(server, state, enabled) : testSlabFloor ? checkSlabFloor(server, state, enabled) : testLantern ? checkSeaLantern(server, state, enabled) : enabled ? checkOptIn(server, state) : checkDefault(server, state)))
   await stop(server, true)
 }
 

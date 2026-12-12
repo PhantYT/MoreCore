@@ -2409,7 +2409,7 @@ impl Game {
             .as_ref()
             .and_then(|w| w.regions.get(region))
             .expect("indexed region exists");
-        portal::detect(p.pos, |pos| source_region.chunks.block(pos)) == Some(kind)
+        portal::detect(p.pos, p.sneaking, |pos| source_region.chunks.block(pos)) == Some(kind)
     }
 
     fn advance_portal_tickets(&mut self) {
