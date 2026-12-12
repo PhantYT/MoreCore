@@ -607,7 +607,10 @@ pub(in crate::game) fn direct_copper_bulb_power(
         && Direction::ALL.into_iter().zip(neighbors).any(|(side, neighbor)| {
             neighbor.is_some_and(|source| super::repeater_state::powers_toward(source, side.opposite()))
         });
-    let next = repeater_powers || adjacent_redstone_block(neighbors)?;
+    let lever_powers = neighbors.iter().flatten().any(|source| {
+        source.is_valid() && source.block().name == "lever" && source.get("powered") == Some("true")
+    });
+    let next = repeater_powers || lever_powers || adjacent_redstone_block(neighbors)?;
 
     (old != next).then_some(())?;
     if next {
@@ -1278,6 +1281,38 @@ mod tests {
         }
         let lamp = BlockState::default_of("redstone_lamp").unwrap();
         assert_eq!(direct_copper_bulb_power(lamp, active, false), None);
+    }
+
+    #[test]
+    fn direct_lever_toggles_a_bulb_only_on_really_new_rising_edges() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let dark = parse("waxed_oxidized_copper_bulb[lit=false,powered=false]");
+        let latched_on = parse("waxed_oxidized_copper_bulb[lit=true,powered=true]");
+        let retained = latched_on.with("powered", "false").unwrap();
+        let latched_off = dark.with("powered", "true").unwrap();
+        let lever = parse("lever[powered=true]");
+        let off = lever.with("powered", "false").unwrap();
+        let stone = parse("redstone_block");
+        for i in 0..6 {
+            let mut neighbors = [None; 6];
+            neighbors[i] = Some(lever);
+            assert_eq!(direct_copper_bulb_power(dark, neighbors, false), Some(latched_on));
+            assert_eq!(
+                direct_copper_bulb_power(retained, neighbors, false),
+                Some(latched_off)
+            );
+            neighbors[i] = Some(off);
+            assert_eq!(direct_copper_bulb_power(latched_on, neighbors, false), None);
+            neighbors = [Some(BlockState::AIR); 6];
+            neighbors[i] = Some(off);
+            neighbors[(i + 1) % 6] = Some(stone);
+            assert_eq!(direct_copper_bulb_power(latched_on, neighbors, false), None);
+            neighbors[(i + 1) % 6] = Some(BlockState::AIR);
+            assert_eq!(
+                direct_copper_bulb_power(latched_on, neighbors, false),
+                Some(retained)
+            );
+        }
     }
 
     #[test]

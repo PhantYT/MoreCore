@@ -526,6 +526,14 @@ pub(super) fn overlaps(p: &Player, pos: BlockPos) -> bool {
     (0..3).all(|k| lo[k] < b[k] + 1.0 && hi[k] > b[k])
 }
 
+/// Every collision-bearing cell of one atomic placement must be clear,
+/// not just the first (e.g. the upper door or the head of a bed).
+fn placement_overlaps(parts: &[(BlockPos, BlockState)], mut occupied: impl FnMut(BlockPos) -> bool) -> bool {
+    parts
+        .iter()
+        .any(|&(pos, state)| state.block().has_collision() && occupied(pos))
+}
+
 /// Items that cannot break blocks in creative mode (weapons, the debug stick).
 fn cannot_break_in_creative(item: Option<ItemStack>) -> bool {
     let Some(item) = item else { return false };
@@ -7566,12 +7574,18 @@ impl Region {
         if block::is_admin_block(main_state) && !admin {
             return false;
         }
-        let blocked = main_state.block().has_collision()
-            && self
-                .players
+        if placement_overlaps(&placement.parts, |pos| {
+            self.players
                 .iter()
-                .any(|o| o.game_mode != GameMode::Spectator && overlaps(o, main_pos));
-        if blocked {
+                .any(|o| o.game_mode != GameMode::Spectator && overlaps(o, pos))
+        }) {
+            // The caller already corrects the clicked and target cells.
+            // A client may also have predicted the other half.
+            for &(part, _) in placement.parts.iter().skip(1) {
+                if part != pos && part != pos.relative(face) {
+                    self.resend_block(ctx, i, part);
+                }
+            }
             return false;
         }
         let old_state = ctx
@@ -8548,6 +8562,21 @@ mod tests {
             assert_eq!(power(region, upper), 15);
             assert_eq!(power(region, lower), if sloped { 14 } else { 0 });
         }
+    }
+
+    #[test]
+    fn multipart_placement_checks_every_solid_part_but_not_noncolliding_parts() {
+        let lower = BlockPos::new(1, 4, 3);
+        let upper = BlockPos::new(1, 5, 3);
+        let door = BlockState::default_of("oak_door").unwrap();
+        let top = door.with("half", "upper").unwrap();
+        let parts = [(lower, door), (upper, top)];
+        assert!(super::placement_overlaps(&parts, |pos| pos == upper));
+        assert!(super::placement_overlaps(&parts, |pos| pos == lower));
+        assert!(!super::placement_overlaps(&parts, |_| false));
+        assert!(!super::placement_overlaps(&[(upper, BlockState::AIR)], |_| {
+            panic!("a noncolliding cell must not query players")
+        }));
     }
 
     #[test]

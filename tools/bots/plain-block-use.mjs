@@ -133,6 +133,7 @@ const stripFixture = process.env.MC_PLAIN_STRIP_PILLARS === '1'
 const wetCopperTrapdoorFixture = process.env.MC_PLAIN_COPPER_TRAPDOOR_WAX === '1'
 const copperFixture = wetCopperTrapdoorFixture || process.env.MC_PLAIN_COPPER_USE === '1'
 const woodFixture = process.env.MC_PLAIN_WOOD_USE === '1'
+const multipartCollision = process.env.MC_PLAIN_MULTIPART_COLLISION === '1'
 const cakeOffhandFixture = process.env.MC_PLAIN_CAKE_OFFHAND_FOOD === '1'
 const cakeHeldFixture = cakeOffhandFixture || process.env.MC_PLAIN_CAKE_HELD_FOOD === '1'
 const candleBucketFixture = process.env.MC_PLAIN_CANDLE_WATER_BUCKET === '1'
@@ -401,6 +402,53 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (multipartCollision) {
+    // Genuine second client occupies only the upper door cube. The lower
+    // floor is clear, and Survival placement may not consume the held item
+    // until every solid half can be committed.
+    await actor.bot.creative.setInventorySlot(36, new Item(actor.bot.registry.itemsByName.oak_door.id, 2))
+    select(0)
+    await sendFence()
+    assert.equal(actor.bot.inventory.slots[36]?.count, 2, 'two fixture doors not staged')
+    actor.bot.chat('/gamemode survival')
+    await wait(() => actor.bot.game.gameMode === 'survival', 'actor did not switch to Survival')
+    positionPacket(viewer, [doorTop.x + 0.5, doorTop.y, doorTop.z + 0.5], false)
+    await sendFence(viewer)
+    const doorFloor = door.offset(0, -1, 0)
+    const clickDoor = () => use(doorFloor, 1, [0.5, 1, 0.5])
+    const corrections = []
+    actor.bot._client.on('block_change', packet => {
+      if (packet.location.x === doorTop.x && packet.location.y === doorTop.y &&
+          packet.location.z === doorTop.z) corrections.push(packet)
+    })
+    clickDoor()
+    await sendFence()
+    assert.ok(both(state => block(state, door)?.name === 'air' && block(state, doorTop)?.name === 'air'),
+      'upper-half collision allowed partial placement or a complete door inside the viewer')
+    assert.equal(actor.bot.inventory.slots[36]?.count, 2, 'blocked placement spent a door')
+    assert.ok(corrections.length > 0, 'server did not correct predicted upper half')
+    positionPacket(viewer, [x + 3, floorY, 9.5], true)
+    await sendFence(viewer)
+    const placeAfterClear = async position => {
+      use(position.offset(0, -1, 0), 1, [0.5, 1, 0.5])
+      await wait(() => both(state => block(state, position)?.name === 'oak_door' &&
+        block(state, position.offset(0, 1, 0))?.name === 'oak_door' &&
+        property(state, position.offset(0, 1, 0), 'half') === 'upper'),
+      'clear placement must commit both halves')
+    }
+    await placeAfterClear(door)
+    await placeAfterClear(at(1, 2))
+    // Raw packets do not run the client's local placement prediction; the
+    // authoritative third attempt proves that the two commits used both items.
+    const emptyHandTarget = at(-1, 2)
+    use(emptyHandTarget.offset(0, -1, 0), 1, [0.5, 1, 0.5])
+    await sendFence()
+    assert.ok(both(state => block(state, emptyHandTarget)?.name === 'air' &&
+      block(state, emptyHandTarget.offset(0, 1, 0))?.name === 'air'),
+    'third placement was possible with an exhausted door stack')
+    console.log(`PASS ${actor.version}: an occupied upper door cell vetoes both halves and debit, then the ordinary Survival placement succeeds.`)
+    return
   }
   if (tallFlowerFertilizer) {
     const flower = at(0, 2)

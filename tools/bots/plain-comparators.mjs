@@ -15,7 +15,8 @@ import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
 const bulbRepeaterFixture = process.env.MC_PLAIN_COPPER_BULB_REPEATER === '1'
-const bulbFixture = process.env.MC_PLAIN_COPPER_BULB === '1'
+const bulbLeverFixture = process.env.MC_PLAIN_COPPER_BULB_LEVER === '1'
+const bulbFixture = bulbLeverFixture || process.env.MC_PLAIN_COPPER_BULB === '1'
 const anchorFixture = process.env.MC_PLAIN_COMPARATORS_ANCHOR === '1'
 const composterSignalFixture = process.env.MC_PLAIN_COMPARATORS_COMPOSTER === '1'
 const honeySignalFixture = process.env.MC_PLAIN_COMPARATORS_HONEY === '1'
@@ -311,6 +312,14 @@ async function check (server, actor, viewer, enabled) {
   if (bulbFixture) {
     if (!actor.bot.registry.itemsByName.copper_bulb) {
       assert.equal(actor.version, '1.16.5', 'expected copper bulbs in both modern clients')
+      if (bulbLeverFixture) {
+        const lever = input.offset(-1, 0, 0)
+        await place('lever', 1, lever)
+        select(4)
+        use(lever, 1, [0.5, 1, 0.5])
+        await wait(() => prop(lever, 'powered', true), 'legacy actual lever control did not toggle')
+        console.log('PASS 1.16.5: actual legacy lever works; copper bulb is unavailable.')
+      }
       return
     }
     const rearName = 'waxed_oxidized_copper_bulb'
@@ -333,6 +342,27 @@ async function check (server, actor, viewer, enabled) {
       'side bulb did not toggle or incorrectly counted as rear input')
     await clear(sideSource)
     assert.ok(bulb(side, sideName, enabled, false) && analog(false), 'side bulb light did not retain')
+    if (bulbLeverFixture) {
+      await place('lever', 3, first)
+      const toggle = () => { select(4); use(first, 1, [0.5, 1, 0.5]) }
+      assert.ok(prop(first, 'powered', false) && rear(false, false) && analog(false))
+      toggle()
+      await wait(() => prop(first, 'powered', true), 'actual adjacent lever did not switch on')
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: actual adjacent lever commits powered beside a real dark waxed bulb after ordinary source controls.`)
+      await wait(() => rear(enabled, enabled) && analog(enabled), 'adjacent lever did not toggle the exact bulb and its comparator')
+      await place('redstone_block', 3, second)
+      toggle()
+      await wait(() => prop(first, 'powered', false), 'actual adjacent lever did not switch off')
+      assert.ok(rear(enabled, enabled) && analog(enabled), 'removing one of two sources toggled stored light')
+      await clear(second)
+      await wait(() => rear(enabled, false) && analog(enabled), 'last input loss erased retained bulb light')
+      toggle()
+      await wait(() => prop(first, 'powered', true) && rear(false, enabled) && analog(false),
+        'fresh lever edge failed to extinguish retained light')
+      console.log(`PASS ${actor.version}: actual lever toggles stored bulb light on nonredundant rising edges (opt-in ${enabled}).`)
+      return
+    }
     await place('redstone_block', 3, first)
     await sendFence()
     assert.ok(rear(enabled, enabled), 'rear bulb did not latch on rising power')

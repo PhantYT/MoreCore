@@ -41,7 +41,8 @@ public final class PluginDescriptorInspect {
     private static final Pattern API = Pattern.compile("[0-9]{1,3}(\\.[0-9]{1,3}){1,2}");
     private static final Set<String> FIELDS = Set.of(
         "name", "main", "version", "api-version", "depend", "softdepend", "loadbefore", "provides", "load",
-        "description", "prefix", "author", "authors", "contributors", "website", "libraries", "commands", "permissions"
+        "description", "prefix", "author", "authors", "contributors", "website", "libraries", "commands", "permissions",
+        "folia-supported"
     );
     private static final Set<String> COMMAND_FIELDS = Set.of(
         "description", "usage", "aliases", "permission", "permission-message"
@@ -264,7 +265,7 @@ public final class PluginDescriptorInspect {
         // Command labels/text are intentionally not exported or registered in this inspector.
     }
 
-    private static boolean literalPermissionBoolean(Node node) {
+    private static boolean literalYamlBoolean(Node node) {
         return node instanceof ScalarNode s && s.getTag().equals(Tag.BOOL)
             && (s.getValue().equals("true") || s.getValue().equals("false"));
     }
@@ -278,7 +279,7 @@ public final class PluginDescriptorInspect {
             var fields = map(entry.getValue(), PERMISSION_FIELDS, PERMISSION_FIELDS.size());
             info(fields.get("description"), 512, false);
             var defaultValue = fields.get("default");
-            if (defaultValue != null && !literalPermissionBoolean(defaultValue)) {
+            if (defaultValue != null && !literalYamlBoolean(defaultValue)) {
                 require(defaultValue instanceof ScalarNode && defaultValue.getTag().equals(Tag.STR),
                     "literal-permission-default-required");
                 String value = ((ScalarNode) defaultValue).getValue();
@@ -289,7 +290,7 @@ public final class PluginDescriptorInspect {
             var seen = new HashSet<String>();
             for (var child : map(children, null, 32, PERMISSION_NAME).entrySet()) {
                 require(seen.add(child.getKey().toLowerCase(Locale.ROOT)), "duplicate-child-permission");
-                require(literalPermissionBoolean(child.getValue()), "literal-child-permission-required");
+                require(literalYamlBoolean(child.getValue()), "literal-child-permission-required");
             }
         }
         // These declarations are validated only. Nothing here changes access rules.
@@ -300,6 +301,10 @@ public final class PluginDescriptorInspect {
         informative(values);
         commands(values.get("commands"));
         permissions(values.get("permissions"));
+        Node folia = values.get("folia-supported");
+        // Validate the plugin.yml declaration without treating it as proof of
+        // thread safety or exporting an execution mode to the offline planner.
+        require(folia == null || literalYamlBoolean(folia), "literal-folia-supported-boolean-required");
         Node apiVersion = values.get("api-version");
         return new Metadata(
             scalar(values.get("name"), NAME, 64, false),

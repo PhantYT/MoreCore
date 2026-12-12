@@ -55,6 +55,9 @@ def run(library, jdk):
                [value if not value.startswith("api-version=") else "api-version=LEGACY" for value in OUTPUT])
         info = VALID + "description: |\n  Описание\n  Вторая строка\nprefix: Example\nauthors: [Developer]\ncontributors: [Team]\nwebsite: https://example.invalid\n".encode()
         expect(archive("info", [("plugin.yml", info)]), OUTPUT)
+        for flag in (b"true", b"false"):
+            expect(archive(f"folia-declaration-{flag.decode('ascii')}",
+                           [("plugin.yml", VALID + b"folia-supported: " + flag + b"\n")]), OUTPUT)
         libraries = VALID + b"libraries: [org.postgresql:postgresql:42.7.3,io.netty:netty-all:4.1.110.Final]\n"
         expect(archive("fixed-libraries", [("plugin.yml", libraries)]),
                OUTPUT + ["libraries=org.postgresql:postgresql:42.7.3,io.netty:netty-all:4.1.110.Final"])
@@ -127,6 +130,9 @@ def run(library, jdk):
             ("library-path", VALID + b"libraries: [org.example:../bad:1.0]\n"),
             ("library-duplicate", VALID + b"libraries: [org.example:test:1.0,org.example:Test:2.0]\n"),
             ("scalar-depend", VALID.replace(b"[Vocabulary]", b"Vocabulary")),
+            ("folia-coerced-boolean", VALID + b"folia-supported: yes\n"),
+            ("folia-quoted-boolean", VALID + b"folia-supported: 'true'\n"),
+            ("folia-nested-object", VALID + b"folia-supported: {enabled: true}\n"),
             ("duplicate-depend", VALID.replace(b"[Vocabulary]", b"[Vocabulary,vocabulary]")),
             ("unqualified-main", VALID.replace(b"net.acme.LogicNet", b"LogicNet")),
             ("null-api-version", VALID.replace(b"api-version: 1.21", b"api-version: null")),
@@ -174,7 +180,7 @@ dependencies:
         ]
         for name, entries in paper_cases:
             expect(archive(name, entries), paper=True)
-        print(f"Plugin descriptor inspector: {9 + len(zip_cases) + len(yaml_cases) + len(paper_cases) + 1} offline cases passed")
+        print(f"Plugin descriptor inspector: {11 + len(zip_cases) + len(yaml_cases) + len(paper_cases) + 1} offline cases passed")
 
 
 if __name__ == "__main__":
