@@ -22,6 +22,7 @@ pub enum StringKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Parser {
     Bool,
+    Double,
     Integer {
         min: Option<i32>,
         max: Option<i32>,
@@ -49,6 +50,7 @@ impl Parser {
     fn identifier(self) -> &'static str {
         match self {
             Self::Bool => "brigadier:bool",
+            Self::Double => "brigadier:double",
             Self::Integer { .. } => "brigadier:integer",
             Self::Float { .. } => "brigadier:float",
             Self::String(_) => "brigadier:string",
@@ -91,6 +93,7 @@ impl Parser {
                     out.write_f32(max as f32);
                 }
             }
+            Self::Double => out.write_u8(0), // no min/max bounds
             Self::String(kind) => out.write_varint(match kind {
                 StringKind::Word => 0,
                 StringKind::Phrase => 1,

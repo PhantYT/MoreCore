@@ -416,19 +416,8 @@ fn block_state(
         }
         s = set(s, "facing", log.name());
     } else if name == "bell" {
-        if ctx.face.is_horizontal() {
-            let side = ctx.face.opposite();
-            let both = sturdy_at(world, target.relative(side)) && sturdy_at(world, target.relative(ctx.face));
-            s = set(s, "facing", side.name());
-            s = set(s, "attachment", if both { "double_wall" } else { "single_wall" });
-        } else {
-            s = set(s, "facing", player.name());
-            s = set(
-                s,
-                "attachment",
-                if ctx.face == Down { "ceiling" } else { "floor" },
-            );
-        }
+        let (attachment, facing) = bell_mount(world, target, ctx.face, player)?;
+        s = set(set(s, "attachment", attachment), "facing", facing.name());
     } else if name == "hopper" {
         // Hoppers output into the clicked block, or down when placed on a floor or ceiling.
         let out = ctx.face.opposite();
@@ -620,6 +609,42 @@ fn lantern_support(support: BlockState, side: Direction) -> bool {
         return button_or_lever_support(support, side);
     }
     sturdy(support)
+}
+
+/// A chain can suspend a bell but offers no full face for its feet or brackets.
+fn bell_full_support(support: BlockState, side: Direction) -> bool {
+    support.is_valid()
+        && !matches!(support.block().name, "chain" | "iron_chain")
+        && button_or_lever_support(support, side)
+}
+
+/// A bell clicked vertically requires the chosen support: a full upper
+/// floor face or centered ceiling underside. On a side it first tries
+/// full faces on that axis, then the floor or (without a full floor) ceiling.
+fn bell_mount(
+    world: &mut impl BlockGetter,
+    pos: BlockPos,
+    clicked: Direction,
+    player: Direction,
+) -> Option<(&'static str, Direction)> {
+    if clicked == Up {
+        return bell_full_support(world.block(pos.relative(Down)), Up).then_some(("floor", player));
+    }
+    if clicked == Down {
+        return lantern_support(world.block(pos.relative(Up)), Down).then_some(("ceiling", player));
+    }
+    let facing = clicked.opposite();
+    if bell_full_support(world.block(pos.relative(facing)), clicked) {
+        let both = bell_full_support(world.block(pos.relative(clicked)), facing);
+        return Some((if both { "double_wall" } else { "single_wall" }, facing));
+    }
+    if bell_full_support(world.block(pos.relative(Down)), Up) {
+        Some(("floor", facing))
+    } else if lantern_support(world.block(pos.relative(Up)), Down) {
+        Some(("ceiling", facing))
+    } else {
+        None
+    }
 }
 
 /// Whether the named dry lantern is held by this known support face.
@@ -1241,6 +1266,46 @@ fn second_part(
 mod soil_tests {
     use super::*;
     use morecore_data::item_by_name;
+
+    #[test]
+    fn bell_mount_uses_exact_known_faces_and_side_fallback() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let pos = BlockPos::new(8, 8, 8);
+        let mut world = rustc_hash::FxHashMap::default();
+        for (face, base, expected) in [
+            (Up, "oak_slab[type=top]", Some(("floor", South))),
+            (Up, "oak_slab[type=bottom]", None),
+            (Up, "iron_chain[axis=y]", None),
+            (Down, "oak_slab[type=bottom]", Some(("ceiling", South))),
+            (Down, "oak_slab[type=top]", None),
+            (Down, "iron_chain[axis=y]", Some(("ceiling", South))),
+            (Down, "iron_chain[axis=x]", None),
+        ] {
+            world.clear();
+            world.insert(pos.relative(face.opposite()), parse(base));
+            assert_eq!(bell_mount(&mut world, pos, face, South), expected, "{base}");
+        }
+        world.clear();
+        let wall = pos.relative(West);
+        let opposite = pos.relative(East);
+        world.insert(wall, parse("oak_slab[type=bottom]"));
+        world.insert(opposite, parse("stone"));
+        assert_eq!(bell_mount(&mut world, pos, East, South), None);
+        world.insert(pos.relative(Up), parse("oak_slab[type=bottom]"));
+        assert_eq!(bell_mount(&mut world, pos, East, South), Some(("ceiling", West)));
+        world.insert(pos.relative(Down), parse("stone"));
+        assert_eq!(bell_mount(&mut world, pos, East, South), Some(("floor", West)));
+        world.insert(wall, parse("oak_slab[type=double]"));
+        assert_eq!(
+            bell_mount(&mut world, pos, East, South),
+            Some(("double_wall", West))
+        );
+        world.insert(opposite, parse("oak_slab[type=top]"));
+        assert_eq!(
+            bell_mount(&mut world, pos, East, South),
+            Some(("single_wall", West))
+        );
+    }
 
     #[test]
     fn ladder_uses_full_slab_and_stair_side_faces_only() {

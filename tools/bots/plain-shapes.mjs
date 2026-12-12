@@ -771,7 +771,23 @@ async function check (server, actor, viewer, enabled) {
   'single-wall fallback did not react correctly to loss of its remaining support')
   console.log(`PASS ${actor.version}: double-wall bell keeps remaining stone support (neighbor flag ${enabled}).`)
 
-  if (!enabled) await dig(wallLight)
+  if (!enabled) {
+    await dig(wallLight)
+    await dig(uprightLantern)
+  }
+  await place('oak_slab', 0, uprightChain)
+  await checkProps(uprightChain, { type: 'bottom' }, 'partial floor fixture')
+  ladder(uprightChain, 1, 'bell')
+  await sendFence()
+  assert.ok(states.every(client => block(client, uprightLantern)?.name === 'air'),
+    'bell floor cannot rest on a bottom slab upper face')
+  ladder(uprightChain, 5, 'bell')
+  await checkProps(wallLight, { attachment: 'floor', facing: 'west' },
+    'bell against a partial side must fall back onto the full floor')
+  await dig(wallLight)
+  await dig(uprightChain)
+  console.log(`PASS ${actor.version}: bell rejects incomplete floor support and falls back from an incomplete wall.`)
+
   await place('stone', 0, uprightChain)
   await place('stone', 0, decoyWall)
   ladder(uprightChain, 5, 'tripwire_hook')

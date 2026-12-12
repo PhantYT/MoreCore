@@ -18,7 +18,8 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-natural-crops-'))
 const binary = process.env.MC_PLAIN_NATURAL_CROPS_BINARY
   ? resolve(process.env.MC_PLAIN_NATURAL_CROPS_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
-const berryHarvest = process.env.MC_PLAIN_BERRY_HARVEST === '1'
+const berryFood = process.env.MC_PLAIN_BERRY_FOOD === '1'
+const berryHarvest = berryFood || process.env.MC_PLAIN_BERRY_HARVEST === '1'
 const berryGrowth = berryHarvest || process.env.MC_PLAIN_BERRY_GROWTH === '1'
 const attachedHarvest = process.env.MC_PLAIN_ATTACHED_STEM_HARVEST === '1'
 const stemFruit = attachedHarvest || process.env.MC_PLAIN_STEM_FRUIT === '1'
@@ -64,13 +65,15 @@ async function launch (label, experimental, dimension, night) {
     (label === 'stem-fruit-on' || attachedHarvest ? 'experimental-stem-fruit = true\n' : '') +
     (berryGrowth ? 'experimental-crop-soil = true\n' : '') +
     (berryHarvest ? 'experimental-ground-items = true\n' : '') +
-    (label === 'berry-harvest-on' ? 'experimental-sweet-berry-harvest = true\n' : '') +
+    (label === 'berry-harvest-on' || label === 'berry-food-on' ? 'experimental-sweet-berry-harvest = true\n' : '') +
+    (berryFood ? 'experimental-vitals = true\n' : '') +
+    (label === 'berry-food-on' ? 'experimental-food = true\n' : '') +
     (attachedHarvest ? 'experimental-ground-items = true\n' : '') +
     (label === 'attached-harvest-on' ? 'experimental-stem-harvest = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
-  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined, fruitEnabled: label === 'stem-fruit-on' || attachedHarvest, harvestEnabled: label === 'attached-harvest-on' || label === 'berry-harvest-on' }
+  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined, fruitEnabled: label === 'stem-fruit-on' || attachedHarvest, harvestEnabled: label === 'attached-harvest-on' || label === 'berry-harvest-on' || label === 'berry-food-on', foodEnabled: label === 'berry-food-on' }
   servers.push(server)
   server.closed = new Promise(resolve => {
     proc.once('close', (code, signal) => {
@@ -323,6 +326,37 @@ async function check (server, actor, viewer, enabled, dimension, night) {
       const picked = () => actor.bot.inventory.items().find(item => item.name === 'sweet_berries')
       await wait(() => picked()?.count === own[1], 'mature berry loot was not collectible')
       console.log(`PASS ${actor.version}: empty main hand picks exactly one collectible 2–3 berry stack, resets age 3→1 and cannot duplicate or affect young bushes.`)
+      if (berryFood) {
+        const vitals = []
+        actor.bot._client.on('update_health', packet => vitals.push(packet))
+        const observed = (food, saturation) => vitals.at(-1)?.food === food &&
+          Math.abs(vitals.at(-1).foodSaturation - saturation) < 0.0001
+        actor.bot.chat('/morecore test-vitals exhaust 20')
+        await wait(() => observed(20, 0), 'could not exhaust saturation')
+        actor.bot.chat('/morecore test-vitals exhaust 8')
+        await wait(() => observed(18, 0), 'could not set two hunger points missing')
+        const slot = picked().slot
+        assert.ok(slot >= 36 && slot < 45, 'harvested stack did not land in hotbar')
+        select(slot - 36)
+        await sendFence()
+        const before = vitals.length
+        actor.bot._client.write('use_item', {
+          hand: 0, sequence: ++actor.sequence, rotation: { x: 0, y: 0 }
+        })
+        await sleep(900)
+        assert.ok(picked()?.count === own[1] && vitals.length === before,
+          'berry use committed before the 32-tick interval')
+        if (server.foodEnabled) {
+          await wait(() => picked()?.count === own[1] - 1 && observed(20, 0.4),
+            'harvested sweet berry did not restore exactly two food and 0.4 saturation')
+        }
+        await sleep(1800)
+        await sendFence()
+        assert.ok(picked()?.count === own[1] - Number(server.foodEnabled) &&
+          vitals.length === before + Number(server.foodEnabled),
+        'berry use duplicated or worked without its separate food opt-in')
+        console.log(`PASS ${actor.version}: harvested sweet berries ${server.foodEnabled ? 'restore 2 hunger and 0.4 saturation once' : 'remain uneaten with food off'}.`)
+      }
       return
     }
     await cut(roof)
@@ -597,7 +631,8 @@ async function check (server, actor, viewer, enabled, dimension, night) {
 try {
   for (const [label, enabled, dimension, night] of (berryHarvest ? [
     ['berry-harvest-off', true, 'overworld', false],
-    ['berry-harvest-on', true, 'overworld', false]
+    ['berry-harvest-on', true, 'overworld', false],
+    ...(berryFood ? [['berry-food-on', true, 'overworld', false]] : [])
   ] : berryGrowth ? [
     ['berry-off', false, 'overworld', false],
     ['berry-night', true, 'overworld', true],

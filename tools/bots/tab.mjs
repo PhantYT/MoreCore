@@ -211,7 +211,7 @@ try {
     await expectCommand(admin, `/data merge entity ${guest.username} {"Health":1.0f}`, /Only .*data get entity/)
     const seenByOther = []
     function guardDataReply (packet, meta) {
-      if (['chat', 'system_chat'].includes(meta.name) && JSON.stringify(packet).includes('commands.data.entity.query')) {
+      if (['chat', 'system_chat'].includes(meta.name) && /commands\.data\.entity\.(query|get)/.test(JSON.stringify(packet))) {
         seenByOther.push(packet)
       }
     }
@@ -220,6 +220,15 @@ try {
     assert(vitalsReply.includes(guest.username) && vitalsReply.includes('20.0f'))
     const foodReply = await expectCommand(admin, '/data get entity @s foodSaturationLevel', /commands.data.entity.query/)
     assert(foodReply.includes(admin.username) && foodReply.includes('5.0f'))
+    assert.match(JSON.stringify(admin.tree), /brigadier:double/, `${version}: missing native scale parser`)
+    const scaledReply = await expectCommand(admin, dataTarget + 'Health -0.02', /commands.data.entity.get/)
+    for (const part of [guest.username, 'Health', '-0.02', '-1']) assert.ok(scaledReply.includes(part), scaledReply)
+    const scaledIndex = await expectCommand(admin, '/data get entity @s Rotation[-1] 0', /commands.data.entity.get/)
+    assert.ok(scaledIndex.includes('Rotation[-1]') && scaledIndex.includes('0.00'), scaledIndex)
+    await expectCommand(admin, dataTarget + 'Pos 2', /requires a numeric player data path/)
+    await expectCommand(admin, dataTarget + 'Health NaN', /Expected finite decimal scale/)
+    await expectCommand(admin, dataTarget + 'Health 2147483647', /signed 32-bit result/)
+    await expectCommand(guest, dataTarget + 'Health 2', /command.unknown.command/)
     assert.deepEqual(seenByOther, [], 'Data query was broadcast to the player being inspected')
     guest.client.off('packet', guardDataReply)
     await complete(guest, '/help s', 6, 1, [])

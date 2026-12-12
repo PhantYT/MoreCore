@@ -129,7 +129,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["data"],
         level: 2,
-        usage: "/data get entity <online player|@s> <Pos|Rotation|SelectedItemSlot|Health|foodLevel|foodSaturationLevel>",
+        usage: "/data get entity <online player|@s> <Pos|Rotation|SelectedItemSlot|Health|foodLevel|foodSaturationLevel> [scale]",
     },
     Command {
         names: &["execute"],
@@ -393,7 +393,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let get = t.literal(root, "get", false);
                     let entity = t.literal(get, "entity", false);
                     let target = t.server_argument(entity, "target", word, false);
-                    t.server_argument(target, "path", word, true);
+                    let path = t.server_argument(target, "path", word, true);
+                    t.argument(path, "scale", Parser::Double, true);
                 }
                 "execute" => {
                     let root = t.literal(0, name, false);
@@ -2590,6 +2591,18 @@ impl PlayerDataField {
         }
     }
 
+    fn scalar(self, player: &super::player::Player) -> Option<f64> {
+        Some(match self {
+            Self::Position(Some(i)) => player.pos[i],
+            Self::Rotation(Some(i)) => f64::from([player.yaw, player.pitch][i]),
+            Self::SelectedSlot => f64::from(player.inventory.selected()),
+            Self::Health => f64::from(player.vitals.snapshot().health),
+            Self::Food => f64::from(player.vitals.snapshot().food),
+            Self::Saturation => f64::from(player.vitals.snapshot().saturation),
+            Self::Position(None) | Self::Rotation(None) => return None,
+        })
+    }
+
     fn print(self, player: &super::player::Player) -> String {
         match self {
             Self::Position(index) => print_data_vector(player.pos, index, "d"),
@@ -2626,12 +2639,31 @@ fn print_data_vector<T: std::fmt::Display, const N: usize>(
     format!("[{}]", parts.join(", "))
 }
 
+fn data_scale(value: f64, scale: &str) -> Option<(f64, i32)> {
+    // Match Brigadier's decimal token alphabet. Bound the resulting integer
+    // rather than inheriting Java's surprising saturation/wrap on overflow.
+    if !scale
+        .bytes()
+        .all(|c| c.is_ascii_digit() || c == b'.' || c == b'-')
+    {
+        return None;
+    }
+    let scale = scale.parse::<f64>().ok()?;
+    if !scale.is_finite() {
+        return None;
+    }
+    let result = (value * scale).floor();
+    (f64::from(i32::MIN)..=f64::from(i32::MAX))
+        .contains(&result)
+        .then_some((scale, result as i32))
+}
+
 fn data_command(g: &mut Game, src: Source, args: &[&str]) {
-    let ["get", "entity", target, path] = args else {
+    let ["get", "entity", target, path, tail @ ..] = args else {
         error(
             g,
             src,
-            Text::literal("Only /data get entity <online player|@s> <supported path> is available."),
+            Text::literal("Only /data get entity <online player|@s> <supported path> [scale] is available."),
         );
         return;
     };
@@ -2651,9 +2683,45 @@ fn data_command(g: &mut Game, src: Source, args: &[&str]) {
     };
     // Read the authoritative session values, never disk NBT, private tags, or full inventory.
     let player = g.player(id);
-    let value = Text::literal(field.print(player));
     let name = Text::literal(player.name().to_owned());
-    reply(g, src, tr("commands.data.entity.query", vec![name, value]));
+    match tail {
+        [] => {
+            let value = Text::literal(field.print(player));
+            reply(g, src, tr("commands.data.entity.query", vec![name, value]));
+        }
+        [scale] => {
+            let Some(value) = field.scalar(player) else {
+                error(
+                    g,
+                    src,
+                    Text::literal("A scale requires a numeric player data path."),
+                );
+                return;
+            };
+            let Some((scale, result)) = data_scale(value, scale) else {
+                error(
+                    g,
+                    src,
+                    Text::literal("Expected finite decimal scale with a signed 32-bit result."),
+                );
+                return;
+            };
+            reply(
+                g,
+                src,
+                tr(
+                    "commands.data.entity.get",
+                    vec![
+                        Text::literal((*path).to_owned()),
+                        name,
+                        Text::literal(format!("{scale:.2}")),
+                        Text::literal(result.to_string()),
+                    ],
+                ),
+            );
+        }
+        _ => error(g, src, Text::literal("Expected at most one scale.")),
+    }
 }
 
 fn tag_command(g: &mut Game, src: Source, args: &[&str]) {
@@ -5959,6 +6027,18 @@ mod tests {
             options(2, &["give", "Someone"], Vec::new, |_| Vec::new()),
             SAFE_COMMAND_ITEMS
         );
+    }
+
+    #[test]
+    fn data_scaling_floors_and_rejects_non_decimal_or_overflow() {
+        assert_eq!(data_scale(20.0, "-.02"), Some((-0.02, -1)));
+        assert_eq!(data_scale(5.5, "2"), Some((2.0, 11)));
+        assert_eq!(data_scale(-1.0, "2147483648"), Some((2147483648.0, i32::MIN)));
+        assert_eq!(data_scale(1.0, "2147483647"), Some((2147483647.0, i32::MAX)));
+        for scale in ["", "+1", "1e2", "inf", "NaN", "1.2.3", "2147483648"] {
+            assert_eq!(data_scale(1.0, scale), None);
+        }
+        assert_eq!(data_scale(f64::NAN, "1"), None);
     }
 
     #[test]
