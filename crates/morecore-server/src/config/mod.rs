@@ -116,6 +116,7 @@ pub struct ServerConfig {
     pub experimental_plain_flower_pots: bool,
     pub experimental_plain_composters: bool,
     pub experimental_floor_bell_ring: bool,
+    pub experimental_soul_fire_ignition: bool,
     pub experimental_setblock_wall_torch_loss: bool,
     pub experimental_redstone_ore_touch: bool,
     pub experimental_redstone_ore_step: bool,
@@ -553,6 +554,8 @@ impl ServerConfig {
             experimental_mushroom_special_floor: core.world.experimental_mushroom_special_floor
                 && !core.world.persistent,
             experimental_setblock_wall_torch_loss: core.world.experimental_setblock_wall_torch_loss
+                && !core.world.persistent,
+            experimental_soul_fire_ignition: core.world.experimental_soul_fire_ignition
                 && !core.world.persistent,
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces
                 && core.world.experimental_neighbor_connections

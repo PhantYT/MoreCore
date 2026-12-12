@@ -1,0 +1,7 @@
+0 -2048 -2048 2 3fd5300f691f41e1 3fb2bd85e8bb244c - sss sss sss sss sss - ssb
+0 -2009 -2048 0 3fc446d0668ee16f 3fcb4869a59689ae l l l l - - - b
+0 -1978 -2048 3 bf9229c75461ea1f 3f9849724c4b53e2 - - - g g g - b
+0 1184 -2005 0 bfceb9462e74a346 3fb2437b85c72858 l l l l g g - b
+0 -1891 -2048 4 bf710c6abbe1e969 bfcd37210f879029 - sssss sssss sssss sssss sssss - ssssb
+-1 -959 -2048 2 bf8a5989dd2845bc bfcf3cc96fd57250 - - - - - - - b
+-1 -1991 -2048 4 bf91fa08fd970d36 3fcdd6e520958376 - - - g g g - b

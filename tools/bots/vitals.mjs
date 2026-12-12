@@ -29,7 +29,8 @@ const testAirRecovery = process.env.MC_VITALS_AIR_RECOVERY === '1'
 const testPlainHelmetAir = process.env.MC_VITALS_PLAIN_HELMET_AIR === '1'
 const testAirProtocol = process.env.MC_VITALS_AIR_PROTOCOL === '1'
 const testAirSurface = process.env.MC_VITALS_AIR_SURFACE === '1'
-const testDrowning = testAirSurface || testPlainHelmetAir || testAirProtocol || testAirRecovery || process.env.MC_VITALS_DROWNING === '1'
+const testUnderwaterExhaustion = process.env.MC_VITALS_UNDERWATER_EXHAUSTION === '1'
+const testDrowning = testUnderwaterExhaustion || testAirSurface || testPlainHelmetAir || testAirProtocol || testAirRecovery || process.env.MC_VITALS_DROWNING === '1'
 const testSprintFood = process.env.MC_VITALS_SPRINT_FOOD === '1'
 const servers = []
 const clients = new Set()
@@ -236,6 +237,35 @@ async function checkDrowning (server, state, index, enabled) {
       if (healthBefore !== null && hp() < healthBefore) return
       await sleep(110)
     }
+  }
+  if (testUnderwaterExhaustion) {
+    const fence = async label => {
+      const marker = `mcwet_${state.name}_${label}`
+      state.bot.chat('/me ' + marker)
+      await wait(() => state.messages.some(m => m.includes(marker)), 'missing waterproof movement fence')
+      await sleep(120)
+    }
+    const arm = async (value, reply) => {
+      const mark = state.messages.length
+      state.bot.chat('/morecore test-vitals exhaust ' + value)
+      await wait(() => state.messages.slice(mark).some(m => m.includes(reply)), 'could not seed exact water exhaustion')
+    }
+    const last = () => state.health.at(-1)
+    if (enabled) await arm(3.9964, 'No visible vitals change.')
+    await sustain(dry, 220)
+    positionPacket(state, wet, false)
+    await fence('entered')
+    await sustain(wet, 450)
+    assert.deepEqual(last(), [20, 20, 5], 'dry approach, entry, or stationary immersion charged exhaustion')
+    const moved = [x + 0.33, 4.17, 5.5] // 37 cm three-axis (33 horizontal), exactly 0.0037
+    positionPacket(state, moved, false)
+    await fence('moved')
+    if (enabled) await wait(() => last()?.[2] === 4, 'verified underwater direction did not charge food')
+    else assert.deepEqual(last(), [20, 20, 5], 'water exhaustion enabled with default vitals')
+    await sustain(moved, 650)
+    assert.deepEqual(last(), [20, 20, enabled ? 4 : 5], 'stationary samples or surface crossing changed more vitals')
+    console.log(`PASS ${state.version}: one verified source-water movement ${enabled ? 'charges rounded three-axis distance only' : 'is inert without opt-in'}.`)
+    return
   }
   if (testAirSurface) {
     // All points use standing eyes (feet + 1.62); the packet samples are

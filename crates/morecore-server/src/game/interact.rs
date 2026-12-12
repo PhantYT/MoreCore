@@ -1379,6 +1379,25 @@ impl Region {
                 }
             }
         }
+        if ctx.config.experimental_soul_fire_ignition
+            && changes[0].1.is_air()
+            && block::soul_fire::supports(state)
+            && self.may_use(pos.chunk())
+        {
+            let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
+            if let Some(y) = pos.y.checked_add(1).filter(|y| (min_y..=max_y).contains(y)) {
+                let above = BlockPos::new(pos.x, y, pos.z);
+                if self.may_build_at(ctx, i, above)
+                    && !changes.iter().any(|&(p, _)| p == above)
+                    && self
+                        .chunks
+                        .loaded_terrain_block(above)
+                        .is_some_and(|s| s.block().name == "soul_fire")
+                {
+                    changes.push((above, BlockState::AIR));
+                }
+            }
+        }
         if ctx.config.experimental_tall_flower_soil && changes[0].1.is_air() && self.may_use(pos.chunk()) {
             let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
             if let Some(top_y) = pos.y.checked_add(2).filter(|y| (min_y..=max_y).contains(y)) {
@@ -5358,6 +5377,53 @@ impl Region {
         true
     }
 
+    fn try_ignite_soul_fire(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        pos: BlockPos,
+        face: Direction,
+    ) -> bool {
+        let p = &self.players[player];
+        if p.game_mode != GameMode::Creative
+            || face != Direction::Up
+            || !self.vetted_terrain_item_target(ctx, player, pos)
+            || !p.inventory.main_hand().is_some_and(|held| {
+                held.count == 1
+                    && morecore_data::ITEMS
+                        .get(usize::from(held.item))
+                        .is_some_and(|i| i.name == "flint_and_steel")
+            })
+        {
+            return false;
+        }
+        let Some(support) = self.chunks.loaded_terrain_block(pos) else {
+            return false;
+        };
+        if !block::soul_fire::supports(support) {
+            return false;
+        }
+        let above = pos.relative(Direction::Up);
+        let (min_y, max_y) = self.build_limits(ctx, p);
+        if !(min_y..=max_y).contains(&above.y) || !self.may_build_at(ctx, player, above) {
+            return true;
+        }
+        let Some(fire) = block::soul_fire::ignition(support, self.chunks.loaded_terrain_block(above)) else {
+            return true;
+        };
+        let [x, y, z] = p.pos;
+        if clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+            self.may_use(sample.chunk())
+                && self
+                    .chunks
+                    .loaded_terrain_block(sample)
+                    .is_some_and(BlockState::is_air)
+        }) {
+            self.change_blocks(ctx, &[(above, fire)], None);
+        }
+        true
+    }
+
     fn try_use_creative_wood_or_copper(
         &mut self,
         ctx: &Shared<'_>,
@@ -5550,6 +5616,13 @@ impl Region {
             && ctx.config.experimental_redstone_ore_touch
             && hand == Hand::Main
             && self.try_touch_redstone_ore(ctx, i, pos, face)
+        {
+            return;
+        }
+        if may_use_block
+            && ctx.config.experimental_soul_fire_ignition
+            && hand == Hand::Main
+            && self.try_ignite_soul_fire(ctx, i, pos, face)
         {
             return;
         }

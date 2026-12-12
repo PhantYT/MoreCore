@@ -2127,6 +2127,37 @@ impl Region {
                 .jump_cost(y - previous[1], distance, p.sprinting, ctx.tick)
                 .is_some_and(|cost| p.vitals.exhaust(cost));
         }
+        // A small verified underwater slice: both eyes lie well inside source
+        // water, in the same loaded column; every cell from the lower feet to
+        // the higher eyes is known source water. No inferred swimming pose,
+        // boundary-crossing path, flow or waterlogged block is charged.
+        if !on_ground
+            && !was_on_ground
+            && p.last_sprint_cost != Some(ctx.tick)
+            && p.vitals.is_alive()
+            && feet.x == previous[0].floor() as i32
+            && feet.z == previous[2].floor() as i32
+            && self.sections.owns(SectionPos::of(chunk))
+            && p.view.sent.contains(&chunk)
+            && let Some(cost) =
+                super::vitals::submerged_movement_cost([x - previous[0], y - previous[1], z - previous[2]])
+        {
+            let eye_height = super::interact::eye_height(p);
+            let low_eye = previous[1].min(y) + eye_height;
+            let high_eye = previous[1].max(y) + eye_height;
+            if [low_eye, high_eye]
+                .into_iter()
+                .all(|eye| eye - eye.floor() <= 0.8)
+                && (previous[1].min(y).floor() as i32..=high_eye.floor() as i32).all(|cell_y| {
+                    self.chunks
+                        .loaded_terrain_block(BlockPos::new(feet.x, cell_y, feet.z))
+                        .is_some_and(|block| block.block().name == "water" && block.get("level") == Some("0"))
+                })
+            {
+                p.last_sprint_cost = Some(ctx.tick);
+                changed |= p.vitals.exhaust(cost);
+            }
+        }
         if p.sprinting
             && on_ground
             && floor.is_some()

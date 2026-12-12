@@ -53,6 +53,17 @@ pub(super) enum AirMedium {
     Uncertain,
 }
 
+/// Java charges (0.01 * rounded centimetres) * 0.01 for movement
+/// with immersed eyes. Limit the experiment to movements of at most 2 blocks.
+pub(super) fn submerged_movement_cost(delta: [f64; 3]) -> Option<f32> {
+    let squared = delta.iter().map(|distance| distance * distance).sum::<f64>();
+    if !squared.is_finite() || !(0.0..=4.0).contains(&squared) {
+        return None;
+    }
+    let cm = (squared.sqrt() as f32 * 100.0).round();
+    (cm > 0.0).then_some((0.01 * cm) * 0.01)
+}
+
 /// Classify eyes inside an exact source-water block (and above source-water feet).
 /// Java uses a full unit under more water and 8/9 of a block for an exposed source.
 /// An unknown cap preserves only the existing low, conservative submerged region.
@@ -495,6 +506,16 @@ fn valid_amount(amount: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn submerged_exhaustion_uses_rounded_three_axis_distance() {
+        assert_eq!(submerged_movement_cost([0.0; 3]), None);
+        assert_eq!(submerged_movement_cost([0.004, 0.0, 0.0]), None);
+        assert_eq!(submerged_movement_cost([0.3, 0.4, 0.0]), Some(0.005));
+        assert_eq!(submerged_movement_cost([0.0, 2.0, 0.0]), Some(0.02));
+        assert_eq!(submerged_movement_cost([2.001, 0.0, 0.0]), None);
+        assert_eq!(submerged_movement_cost([f64::NAN, 0.0, 0.0]), None);
+    }
 
     #[test]
     fn peaceful_saturation_starts_only_at_full_food_and_caps_without_catch_up() {

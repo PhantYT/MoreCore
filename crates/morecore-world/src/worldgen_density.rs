@@ -537,6 +537,8 @@ pub struct LegacyNetherSurfaceSignals {
     patch: crate::worldgen_octaves::NormalNoise,
     netherrack: crate::worldgen_octaves::NormalNoise,
     wart: crate::worldgen_octaves::NormalNoise,
+    soul_sand_layer: crate::worldgen_octaves::NormalNoise,
+    gravel_layer: crate::worldgen_octaves::NormalNoise,
 }
 
 /// Forest biomes with the shared Nether `ON_FLOOR` nylium and wart rule.
@@ -552,6 +554,7 @@ impl LegacyNetherSurfaceSignals {
         use crate::worldgen_random::{LegacyPositional, LegacyRandom};
 
         let factory = LegacyPositional::fork(&mut LegacyRandom::from_seed(seed));
+        const LAYER_WEIGHTS: [f64; 9] = [1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.013333333333333334];
         Some(Self {
             factory,
             surface: NormalNoise::legacy_surface_noise(
@@ -578,6 +581,16 @@ impl LegacyNetherSurfaceSignals {
                 &mut factory.named("minecraft:nether_wart"),
                 -3,
                 &[1.0, 0.0, 0.0, 0.9],
+            )?,
+            soul_sand_layer: NormalNoise::legacy_surface_noise(
+                &mut factory.named("minecraft:soul_sand_layer"),
+                -8,
+                &LAYER_WEIGHTS,
+            )?,
+            gravel_layer: NormalNoise::legacy_surface_noise(
+                &mut factory.named("minecraft:gravel_layer"),
+                -8,
+                &LAYER_WEIGHTS,
             )?,
         })
     }
@@ -621,6 +634,66 @@ impl LegacyNetherSurfaceSignals {
         let depth = self.sample(x, z)?.0;
         let (netherrack, wart) = self.forest_noises(x, z)?;
         forest_floor_choice(biome, y, depth, netherrack, wart)
+    }
+
+    fn wastes_noises(&self, x: i32, z: i32) -> Option<(f64, f64)> {
+        let (x, z) = (f64::from(x), f64::from(z));
+        Some((
+            self.soul_sand_layer.sample(x, 0.0, z)?,
+            self.gravel_layer.sample(x, 0.0, z)?,
+        ))
+    }
+
+    /// The floor surface of one independently known dry, contiguous run in the Nether Wastes.
+    /// Input is bottom-to-top and excludes the bedrock bands. No region or storage is changed.
+    pub fn wastes_run(
+        &self,
+        x: i32,
+        z: i32,
+        bottom: i32,
+        top: i32,
+        base: &[morecore_data::BlockState],
+    ) -> Option<Vec<morecore_data::BlockState>> {
+        use morecore_data::BlockState;
+        if bottom < 5 || top >= 122 || bottom > top || base.len() != (top - bottom + 1) as usize {
+            return None;
+        }
+        let default = BlockState::default_of("netherrack")?;
+        let blackstone = BlockState::default_of("blackstone")?;
+        if base.iter().any(|&block| block != default && block != blackstone) {
+            return None;
+        }
+        let soul_sand = BlockState::default_of("soul_sand")?;
+        let gravel = BlockState::default_of("gravel")?;
+        let lava = BlockState::parse("lava[level=0]")?;
+        let depth = self.sample(x, z)?.0;
+        let (soul_layer, gravel_layer) = self.wastes_noises(x, z)?;
+        let in_layer_band = (30..35).contains(&(top + 1));
+        Some(
+            base.iter()
+                .enumerate()
+                .map(|(i, &block)| {
+                    if block != default {
+                        return block;
+                    }
+                    let y = bottom + i as i32;
+                    let surface_depth = top + 1 - y;
+                    if surface_depth == 1 && y < 32 && depth <= 0 {
+                        lava
+                    } else if surface_depth <= depth + 1 && soul_layer >= -0.012 {
+                        if depth > 0 && in_layer_band {
+                            soul_sand
+                        } else {
+                            default
+                        }
+                    } else if surface_depth == 1 && y >= 31 && in_layer_band && gravel_layer >= -0.012 {
+                        gravel
+                    } else {
+                        default
+                    }
+                })
+                .collect(),
+        )
     }
 
     /// A known dry, contiguous stone run in Basalt Deltas, above the gravel band and
@@ -1090,6 +1163,65 @@ mod tests {
             }
             assert_eq!((counts, gravel, hash), (totals, by_top, expected), "{row}");
         }
+    }
+
+    #[test]
+    fn java_nether_wastes_runs_match_bands_for_two_air_separated_runs() {
+        use morecore_data::BlockState;
+
+        let rock = BlockState::default_of("netherrack").unwrap();
+        let lava = BlockState::parse("lava[level=0]").unwrap();
+        let blackstone = BlockState::default_of("blackstone").unwrap();
+        let code = |c| match c {
+            b'n' => rock,
+            b's' => BlockState::default_of("soul_sand").unwrap(),
+            b'g' => BlockState::default_of("gravel").unwrap(),
+            b'l' => lava,
+            b'b' => blackstone,
+            _ => panic!("unexpected Java wastes block"),
+        };
+        let rows = include_str!("../../../tools/datagen/worldgen-nether-wastes-runs-1.21.11.txt");
+        let mut profiles = 0;
+        for row in rows.lines() {
+            let f: Vec<_> = row.split_whitespace().collect();
+            assert_eq!(f.len(), 14);
+            let coord = |value: &str| value.parse::<i32>().unwrap();
+            let (x, z, depth) = (coord(f[1]), coord(f[2]), coord(f[3]));
+            let signals = LegacyNetherSurfaceSignals::from_seed(f[0].parse().unwrap()).unwrap();
+            let bits = |value| u64::from_str_radix(value, 16).unwrap();
+            let (soul, gravel) = signals.wastes_noises(x, z).unwrap();
+            assert_eq!(signals.sample(x, z).unwrap().0, depth);
+            assert_eq!((soul.to_bits(), gravel.to_bits()), (bits(f[4]), bits(f[5])));
+            let mut lower = vec![rock; 7];
+            if depth == 0 {
+                lower[6] = lava;
+            }
+            assert_eq!(signals.wastes_run(x, z, 12, 18, &[rock; 7]), Some(lower));
+            for (cap, expected) in [28_i32, 29, 30, 31, 32, 33, 34, -32].into_iter().zip(&f[6..]) {
+                let top = cap.abs();
+                let mut input = vec![rock; (top - 23) as usize];
+                if cap < 0 {
+                    *input.last_mut().unwrap() = blackstone;
+                }
+                let mut output = vec![rock; input.len()];
+                if *expected != "-" {
+                    let start = output.len() - expected.len();
+                    for (dst, c) in output[start..].iter_mut().zip(expected.bytes()) {
+                        *dst = code(c);
+                    }
+                }
+                assert_eq!(
+                    signals.wastes_run(x, z, 24, top, &input),
+                    Some(output),
+                    "{row}, cap {cap}"
+                );
+                profiles += 1;
+            }
+            for (bottom, top, input) in [(4, 4, rock), (122, 122, rock), (32, 32, lava)] {
+                assert!(signals.wastes_run(x, z, bottom, top, &[input]).is_none());
+            }
+        }
+        assert_eq!(profiles, 56);
     }
 
     #[test]

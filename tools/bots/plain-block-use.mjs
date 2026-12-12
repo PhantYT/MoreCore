@@ -46,6 +46,7 @@ const bubbleCounterSupport = magmaBubbleFixture ? 'soul_sand' : 'magma_block'
 const bubbleDirection = magmaBubbleFixture ? 'downward' : 'upward'
 const soulBubbleFlowing = process.env.MC_PLAIN_SOUL_BUBBLE_FLOWING === '1'
 const floorBellFixture = process.env.MC_PLAIN_FLOOR_BELL_RING === '1'
+const soulFireFixture = process.env.MC_PLAIN_SOUL_FIRE_IGNITION === '1'
 const setblockTorchFixture = process.env.MC_PLAIN_SETBLOCK_WALL_TORCH === '1'
 const redstoneOreTouchFixture = process.env.MC_PLAIN_REDSTONE_ORE_TOUCH === '1'
 const redstoneOreStepFixture = process.env.MC_PLAIN_REDSTONE_ORE_STEP === '1'
@@ -105,6 +106,7 @@ async function launch (label, experimental) {
   if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
+      (soulFireFixture && experimental ? 'experimental-soul-fire-ignition = true\n' : '') +
       (setblockTorchFixture && experimental ? 'experimental-setblock-wall-torch-loss = true\n' : '') +
       (redstoneOreTouchFixture && experimental ? 'experimental-redstone-ore-touch = true\n' : '') +
       (redstoneOreStepFixture && experimental ? 'experimental-redstone-ore-step = true\n' : '') +
@@ -401,6 +403,43 @@ async function check (server, actor, viewer, enabled) {
       have(east, enabled ? 'air' : 'soul_wall_torch'), 'plain backing removal did not detach both exact torches')
     assert.ok(have(separateTorch, 'wall_torch'), 'ordinary torch on another backing was incorrectly removed')
     console.log(`PASS ${actor.version}: ${enabled ? 'plain command detaches exact side torches from erased stone only' : 'command torch support update remains disabled'}.`)
+    return
+  }
+  if (soulFireFixture) {
+    const sand = at(0, 2)
+    const soil = at(0, -2)
+    const normal = at(2, 0)
+    const cap = sand.offset(0, 1, 0)
+    const soilFire = soil.offset(0, 1, 0)
+    const posMatches = (pos, name) => both(state => block(state, pos)?.name === name)
+    const mine = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => posMatches(pos, 'air'), 'soul-fire fixture block did not break')
+    }
+    await place('soul_sand', 0, sand)
+    await place('soul_soil', 0, soil)
+    await place('stone', 0, normal)
+    await place('stone', 0, cap)
+    const tool = new Item(actor.bot.registry.itemsByName.flint_and_steel.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 37, item: Item.toNotch(tool) })
+    select(1)
+    use(sand, 1, [0.5, 1, 0.5])
+    use(soil, 5, [1, 0.5, 0.5])
+    use(normal, 1, [0.5, 1, 0.5])
+    await sendFence()
+    assert.ok(posMatches(cap, 'stone') && posMatches(soil.offset(1, 0, 0), 'air') &&
+      posMatches(soilFire, 'air') && posMatches(normal.offset(0, 1, 0), 'air'),
+    'occupied, side-face or ordinary substrate control produced an edit')
+    await mine(cap)
+    use(sand, 1, [0.5, 1, 0.5])
+    use(soil, 1, [0.5, 1, 0.5])
+    await sendFence()
+    await wait(() => [cap, soilFire].every(pos => posMatches(pos, enabled ? 'soul_fire' : 'air')),
+      'exact soul-sand and soul-soil top faces did not ignite')
+    await mine(sand)
+    await wait(() => posMatches(cap, 'air'), 'soul fire remained after its exact floor was removed')
+    assert.ok(posMatches(soilFire, enabled ? 'soul_fire' : 'air'), 'fire on another base changed')
+    console.log(`PASS ${actor.version}: ${enabled ? 'soul sand and soil ignite one upward cell; direct floor loss extinguishes only that cell' : 'soul-fire ignition remains disabled'}.`)
     return
   }
   if (floorBellFixture) {
