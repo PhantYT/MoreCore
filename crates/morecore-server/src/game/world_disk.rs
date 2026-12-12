@@ -557,30 +557,38 @@ impl WorldDisk {
             return Err(WorldDiskError::ExternalWrite(pos));
         }
         let encoded = deflate(pos, &stored.document.encode()?)?;
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |time| u32::try_from(time.as_secs()).unwrap_or(u32::MAX));
         let existing_region = region_file_exists(&path)?;
         if !existing_region && stored.revision.is_some() {
             return Err(WorldDiskError::StaleChunk(pos));
         }
         self.region_dir(true)?;
         let mut region = RegionFile::open_or_create(&path, region_pos)?;
-        let on_disk = match region.read_chunk(pos)? {
+        let (on_disk, identical) = match region.read_chunk(pos)? {
             Some(record) => match record.payload {
-                ChunkPayload::Inline(data) => Some(RecordRevision::new(
-                    record.compression,
-                    record.timestamp,
-                    &data,
-                    false,
-                )),
+                ChunkPayload::Inline(data) => (
+                    Some(RecordRevision::new(
+                        record.compression,
+                        record.timestamp,
+                        &data,
+                        false,
+                    )),
+                    record.compression == Compression::Zlib && data == encoded,
+                ),
                 ChunkPayload::External { .. } => return Err(WorldDiskError::ExternalWrite(pos)),
             },
-            None => None,
+            None => (None, false),
         };
         if stored.revision != on_disk {
             return Err(WorldDiskError::StaleChunk(pos));
         }
+        // The exact approved revision is already durable. Avoid two region syncs and
+        // sector churn without weakening revision checks or changing compression markers.
+        if identical {
+            return Ok(());
+        }
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |time| u32::try_from(time.as_secs()).unwrap_or(u32::MAX));
         region.write_chunk(pos, Compression::Zlib, timestamp, &encoded)?;
         stored.revision = Some(RecordRevision::new(Compression::Zlib, timestamp, &encoded, false));
         // sync_data on the region does not persist its new directory entry. Flush the
@@ -1753,6 +1761,37 @@ mod tests {
             inflate(Compression::Zlib, encoded),
             Err(WorldDiskError::InflatedLimit)
         ));
+    }
+
+    #[test]
+    fn exact_checkpoint_does_not_rewrite_region_but_stale_matching_bytes_are_refused() {
+        let f = Fixture::new();
+        let (region, path) = f.region(POS);
+        let mut disk = f.open();
+        let payload = deflate(POS, &fresh().document.encode().unwrap()).unwrap();
+        let mut file = RegionFile::open_or_create(&path, region).unwrap();
+        file.write_chunk(POS, Compression::Zlib, 101, &payload).unwrap();
+        drop(file);
+        let mut saved = load(&mut disk).unwrap().unwrap();
+        let original = fs::read(&path).unwrap();
+        assert_eq!(saved.revision.unwrap().timestamp, 101);
+        disk.save_chunk(&mut saved).unwrap();
+        assert_eq!(saved.revision.unwrap().timestamp, 101);
+        assert_eq!(fs::read(&path).unwrap(), original);
+
+        let mut file = RegionFile::open_or_create(&path, region).unwrap();
+        file.write_chunk(POS, Compression::Zlib, 102, &payload).unwrap();
+        drop(file);
+        let newer = fs::read(&path).unwrap();
+        assert!(matches!(
+            disk.save_chunk(&mut saved),
+            Err(WorldDiskError::StaleChunk(POS))
+        ));
+        assert!(matches!(
+            disk.save_chunk(&mut fresh()),
+            Err(WorldDiskError::StaleChunk(POS))
+        ));
+        assert_eq!(fs::read(path).unwrap(), newer);
     }
 
     #[test]

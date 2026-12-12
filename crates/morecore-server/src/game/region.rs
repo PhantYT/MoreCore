@@ -852,6 +852,7 @@ impl Region {
         self.process_inboxes(ctx);
         if ctx.config.experimental_vitals {
             self.tick_hot_floor(ctx);
+            self.tick_drowning(ctx);
         }
         if ctx.config.experimental_chests || ctx.config.experimental_retained_chest_view {
             self.validate_chest_views();
@@ -1562,6 +1563,7 @@ impl Region {
         p.pos = new;
         if ctx.config.experimental_vitals {
             p.vitals.set_hot_floor_sample(m.on_ground.then_some(ctx.tick));
+            p.vitals.sample_water_position(Some(ctx.tick));
             if new != previous || was_on_ground != m.on_ground {
                 self.observe_vitals(ctx, i, previous, new, was_on_ground, m.on_ground);
             }
@@ -1619,6 +1621,41 @@ impl Region {
                     ctx.config.experimental_death,
                     "You discovered the floor was lava.",
                 );
+            }
+        }
+    }
+
+    /// Bounded no-helmet drowning for fresh, accepted positions in real source
+    /// water. No terrain loads, breath UI, status effects or fluid simulation.
+    fn tick_drowning(&mut self, ctx: &Shared<'_>) {
+        use morecore_protocol::packets::play::EquipmentSlot;
+
+        for p in &mut self.players {
+            let wet = if !p.removed
+                && p.awaiting_teleport.is_none()
+                && !p.dimension_switch_pending
+                && matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
+                && p.inventory.equipment(EquipmentSlot::Head).is_none()
+                && p.vitals.has_recent_water_position(ctx.tick)
+            {
+                let [x, y, z] = p.pos;
+                let eye = y + super::interact::eye_height(p);
+                let feet = BlockPos::new(x.floor() as i32, y.floor() as i32, z.floor() as i32);
+                let head = BlockPos::new(feet.x, eye.floor() as i32, feet.z);
+                let chunk = feet.chunk();
+                eye - eye.floor() <= 0.8
+                    && self.sections.owns(SectionPos::of(chunk))
+                    && p.view.sent.contains(&chunk)
+                    && [feet, head].into_iter().all(|pos| {
+                        self.chunks.loaded_terrain_block(pos).is_some_and(|block| {
+                            block.block().name == "water" && block.get("level") == Some("0")
+                        })
+                    })
+            } else {
+                false
+            };
+            if p.vitals.drowning_due(ctx.tick, wet) {
+                p.apply_hurt(2.0, ctx.config.experimental_death, "You drowned.");
             }
         }
     }
@@ -1751,6 +1788,7 @@ impl Region {
         p.regen.reset();
         p.vitals.reset_starvation();
         p.vitals.set_hot_floor_sample(None);
+        p.vitals.sample_water_position(None);
         p.pos = pos;
         p.yaw = yaw;
         p.pitch = pitch;

@@ -16,7 +16,8 @@ import { versions } from './local-client.mjs'
 
 const anchorFixture = process.env.MC_PLAIN_COMPARATORS_ANCHOR === '1'
 const bottleFixture = process.env.MC_PLAIN_CAULDRON_BOTTLE === '1'
-const cauldronFixture = bottleFixture || process.env.MC_PLAIN_COMPARATORS_CAULDRON === '1'
+const bucketsFixture = process.env.MC_PLAIN_CAULDRON_BUCKETS === '1'
+const cauldronFixture = bottleFixture || bucketsFixture || process.env.MC_PLAIN_COMPARATORS_CAULDRON === '1'
 const cakeFixture = process.env.MC_PLAIN_COMPARATORS_CAKE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-comparators-'))
 const binary = process.env.MC_PLAIN_COMPARATORS_BINARY
@@ -255,6 +256,45 @@ async function check (server, actor, viewer, enabled) {
     use(input, 1, [0.5, 1, 0.5])
     await sendFence()
     assert.ok(full(input) && prop(output, 'power', enabled ? 3 : 0), 'repeated full fill must be idempotent')
+    if (bucketsFixture) {
+      for (const [slot, name] of [[6, 'lava_bucket'], [7, 'bucket'], [8, 'glass_bottle']]) {
+        const tool = new Item(actor.bot.registry.itemsByName[name].id, 1)
+        actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(tool) })
+      }
+      const click = (slot, pos = input) => { select(slot); use(pos, 1, [0.5, 1, 0.5]) }
+      click(6)
+      await sendFence()
+      assert.ok(full(input), 'lava overwrote water')
+      click(7)
+      await wait(() => empty(input) && powered(false) && prop(output, 'power', 0),
+        'empty bucket did not drain full water and release comparator')
+      click(6)
+      const lava = () => both(state => block(state, input)?.name === 'lava_cauldron')
+      if (!actor.legacy) {
+        await wait(() => lava() && powered(enabled) && prop(output, 'power', enabled ? 3 : 0),
+          'contained lava did not power rear comparator')
+        click(5)
+        await sendFence()
+        assert.ok(lava(), 'water overwrote lava')
+        click(7)
+        await wait(() => empty(input) && powered(false) && prop(output, 'power', 0),
+          'empty bucket did not drain lava and release comparator')
+      } else {
+        await sendFence()
+        assert.ok(empty(input) && prop(output, 'power', 0), 'legacy lava placement should not run')
+      }
+      click(5)
+      await wait(() => full(input), 'water refill did not restore the full volume')
+      click(8)
+      await wait(() => both(state => block(state, input)?.name === waterName) && prop(input, 'level', 2),
+        'glass bottle did not prepare a partial water fill')
+      click(7)
+      await sendFence()
+      assert.ok(prop(input, 'level', 2), 'bucket drained an incomplete water fill')
+      assert.ok(full(side), 'contained bucket action altered a separate cauldron')
+      console.log(`PASS ${actor.version}: Creative bucket transfers only full supported cauldron volumes; no fluid mixing, rear power clears (comparator ${enabled}).`)
+      return
+    }
     if (bottleFixture) {
       const bottle = new Item(actor.bot.registry.itemsByName.glass_bottle.id, 1)
       actor.bot._client.write('set_creative_slot', { slot: 41, item: Item.toNotch(bottle) })

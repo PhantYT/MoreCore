@@ -23,6 +23,7 @@ const testStarvation = process.env.MC_VITALS_STARVATION === '1'
 const testHayFall = process.env.MC_VITALS_HAY_FALL === '1'
 const testJumpCost = process.env.MC_VITALS_JUMP_COST === '1'
 const testHotFloor = process.env.MC_VITALS_HOT_FLOOR === '1'
+const testDrowning = process.env.MC_VITALS_DROWNING === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `Vitals${index}`, level: 3 }))
@@ -56,8 +57,10 @@ async function launch (label, experimental, starvation) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental) {
-    await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-vitals = true\n' +
+  if (experimental || testDrowning) {
+    await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+      (experimental ? 'experimental-vitals = true\n' : '') +
+      (testDrowning ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block,3*minecraft:water"\n' : '') +
       (starvation?.enabled ? 'experimental-starvation = true\n' : '') +
       (starvation?.death ? 'experimental-death = true\n' : '') +
       (starvation?.food ? 'experimental-food = true\n' : ''))
@@ -135,6 +138,40 @@ function positionPacket (state, at, onGround) {
   state.bot.entity.onGround = onGround
   const flags = state.legacy ? { onGround } : { flags: { onGround, hasHorizontalCollision: false } }
   state.bot._client.write('position', { x, y, z, ...flags })
+}
+
+async function checkDrowning (server, state, index, enabled) {
+  const x = 5.5 + index * 160
+  const wet = [x, 4, 5.5]
+  const dry = [x, 8, 5.5]
+  const wait = (ready, text) => until(ready, state.version + ': ' + text, () => problem(server, state))
+  const hp = () => state.health.at(-1)?.[0]
+  await wait(() => state.bot.entity && state.positions && hp() === 20, 'did not join')
+  const previous = state.positions
+  state.bot.chat('/tp ' + dry.join(' '))
+  await wait(() => state.positions > previous && state.position.every((v, i) => v === dry[i]),
+    'fixture teleport missing')
+  await wait(() => [4, 5, 6].every(y => state.bot.blockAt(new Vec3(Math.floor(x), y, 5))?.name === 'water'),
+    'flat source water not received')
+  const sustain = async (position, millis, stopOnDamage = false) => {
+    const end = performance.now() + millis
+    while (performance.now() < end) {
+      const error = problem(server, state)
+      if (error) throw error
+      positionPacket(state, position, false)
+      if (stopOnDamage && hp() < 20) return
+      await sleep(110)
+    }
+  }
+  await sustain(wet, 14000)
+  assert.equal(hp(), 20, 'submerged air budget ended too soon')
+  await sustain(wet, enabled ? 6500 : 3600, enabled)
+  assert.equal(hp(), enabled ? 18 : 20, 'expected exact first drowning damage only when enabled')
+  await sustain(dry, 1150)
+  assert.equal(hp(), enabled ? 18 : 20, 'surfacing must stop underwater damage')
+  await sustain(wet, 1150)
+  assert.equal(hp(), enabled ? 18 : 20, 're-entry incorrectly reused old drowning timer')
+  console.log(`PASS ${state.version}: source-water drowning ${enabled ? 'waits the air budget, deals 2 HP and resets on surfacing' : 'is disabled by default'}.`)
 }
 
 async function checkPeaceful (server, state, enabled) {
@@ -431,7 +468,13 @@ async function check (server, state, index, enabled) {
 }
 
 try {
-  if (testPeaceful) {
+  if (testDrowning) {
+    for (const enabled of [false, true]) {
+      const server = await launch(`drowning-${enabled}`, enabled)
+      await Promise.all(profiles.map((profile, index) => checkDrowning(server, enter(server, profile), index, enabled)))
+      await stop(server, true)
+    }
+  } else if (testPeaceful) {
     for (const enabled of [false, true]) {
       const server = await launch(`peaceful-${enabled}`, true, { difficulty: 'peaceful', food: enabled })
       await Promise.all(profiles.map(profile => checkPeaceful(server, enter(server, profile), enabled)))

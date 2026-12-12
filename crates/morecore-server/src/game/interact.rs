@@ -3473,6 +3473,10 @@ impl Region {
         };
         let after = match item.name {
             "water_bucket" => block::toggle_use::fill_water_cauldron(before),
+            "lava_bucket" if p.version != ProtocolVersion::V1_16_5 => {
+                block::toggle_use::fill_lava_cauldron(before)
+            }
+            "bucket" => block::toggle_use::bucket_cauldron(before, p.version != ProtocolVersion::V1_16_5),
             "glass_bottle" => block::toggle_use::bottle_water_cauldron(before),
             "wooden_shovel" | "stone_shovel" | "iron_shovel" | "golden_shovel" | "diamond_shovel"
             | "netherite_shovel" | "copper_shovel" => block::toggle_use::toggle_campfire(before, false)

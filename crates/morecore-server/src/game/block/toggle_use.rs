@@ -198,6 +198,26 @@ pub(in super::super) fn flatten_dirt_path(
     }
 }
 
+/// Contain lava without replacing other fluids; older clients do not represent this state.
+pub(in super::super) fn fill_lava_cauldron(state: BlockState) -> Option<BlockState> {
+    if !state.is_valid() || !matches!(state.block().name, "cauldron" | "lava_cauldron") {
+        return None;
+    }
+    BlockState::default_of("lava_cauldron")
+}
+
+/// Remove a whole supported bucket volume, never a partial fill.
+pub(in super::super) fn bucket_cauldron(state: BlockState, allow_lava: bool) -> Option<BlockState> {
+    if !state.is_valid() {
+        return None;
+    }
+    match state.block().name {
+        "water_cauldron" if state.get("level") == Some("3") => BlockState::default_of("cauldron"),
+        "lava_cauldron" if allow_lava => BlockState::default_of("cauldron"),
+        _ => None,
+    }
+}
+
 /// Remove one layer of cauldron water without creating an inventory item.
 pub(in super::super) fn bottle_water_cauldron(state: BlockState) -> Option<BlockState> {
     if !state.is_valid() || state.block().name != "water_cauldron" {
@@ -522,6 +542,31 @@ mod tests {
             flatten_dirt_path(path.unwrap(), BlockState::AIR, Direction::Up),
             None
         );
+    }
+
+    #[test]
+    fn contained_buckets_respect_volume_fluid_identity_and_modern_lava_support() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let empty = block("cauldron");
+        let lava = block("lava_cauldron");
+        let water = block("water_cauldron[level=3]");
+        assert_eq!(fill_lava_cauldron(empty), Some(lava));
+        assert_eq!(fill_lava_cauldron(lava), Some(lava));
+        assert_eq!(fill_lava_cauldron(water), None);
+        assert_eq!(fill_water_cauldron(lava), None);
+        for modern in [false, true] {
+            assert_eq!(bucket_cauldron(water, modern), Some(empty));
+            assert_eq!(bucket_cauldron(lava, modern), modern.then_some(empty));
+            for name in [
+                "cauldron",
+                "water_cauldron[level=1]",
+                "water_cauldron[level=2]",
+                "powder_snow_cauldron",
+            ] {
+                assert_eq!(bucket_cauldron(block(name), modern), None);
+            }
+        }
+        assert_eq!(fill_lava_cauldron(BlockState(u16::MAX)), None);
     }
 
     #[test]

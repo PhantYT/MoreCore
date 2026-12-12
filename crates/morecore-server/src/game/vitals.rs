@@ -15,6 +15,11 @@ const REGEN_EXHAUSTION: f32 = 6.0;
 const STARVATION_INTERVAL_TICKS: u64 = 80;
 const HOT_FLOOR_INTERVAL_TICKS: u64 = 10;
 const HOT_FLOOR_SAMPLE_TICKS: u64 = 25;
+const WATER_SAMPLE_TICKS: u64 = 25;
+// Vanilla player air starts at 300 and damage begins at -20; repeated
+// underwater damage resets its interval to 20 ticks.
+const DROWNING_FIRST_TICKS: u64 = 320;
+const DROWNING_INTERVAL_TICKS: u64 = 20;
 
 /// The fields of the health packet. Exhaustion is deliberately not part of this snapshot.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,6 +38,15 @@ pub(super) struct Vitals {
     /// Runtime-only, never reconstructed from a saved location or an old teleport.
     hot_floor_sample: Option<u64>,
     last_hot_floor_damage: Option<u64>,
+    water_position_sample: Option<u64>,
+    drowning: Option<Drowning>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Drowning {
+    began: u64,
+    observed: u64,
+    last_damage: Option<u64>,
 }
 
 /// Result of a lethal-capable damage attempt, computed from wire-visible health.
@@ -55,6 +69,8 @@ impl Default for Vitals {
             starvation: None,
             hot_floor_sample: None,
             last_hot_floor_damage: None,
+            water_position_sample: None,
+            drowning: None,
         }
     }
 }
@@ -81,6 +97,8 @@ impl Vitals {
             starvation: None,
             hot_floor_sample: None,
             last_hot_floor_damage: None,
+            water_position_sample: None,
+            drowning: None,
         })
     }
 
@@ -167,6 +185,56 @@ impl Vitals {
             return false;
         }
         self.last_hot_floor_damage = Some(now);
+        true
+    }
+
+    pub(super) fn sample_water_position(&mut self, now: Option<u64>) {
+        self.water_position_sample = now;
+        if now.is_none() {
+            self.drowning = None;
+        }
+    }
+
+    pub(super) fn has_recent_water_position(&self, now: u64) -> bool {
+        self.water_position_sample
+            .and_then(|then| now.checked_sub(then))
+            .is_some_and(|age| age <= WATER_SAMPLE_TICKS)
+    }
+
+    /// The caller attests continuous submerged eye and feet in loaded source
+    /// water. Exiting, losing authority, or a discontinuous tick resets the timer;
+    /// no debt is replayed and the countdown never persists to disk.
+    pub(super) fn drowning_due(&mut self, now: u64, submerged: bool) -> bool {
+        if !self.is_alive() || !submerged || !self.has_recent_water_position(now) {
+            self.drowning = None;
+            return false;
+        }
+        let timer = self.drowning.get_or_insert(Drowning {
+            began: now,
+            observed: now,
+            last_damage: None,
+        });
+        if now == timer.observed {
+            return false;
+        }
+        if now.checked_sub(timer.observed) != Some(1) {
+            *timer = Drowning {
+                began: now,
+                observed: now,
+                last_damage: None,
+            };
+            return false;
+        }
+        timer.observed = now;
+        let (since, delay) = timer
+            .last_damage
+            .map_or((timer.began, DROWNING_FIRST_TICKS), |last| {
+                (last, DROWNING_INTERVAL_TICKS)
+            });
+        if now - since < delay {
+            return false;
+        }
+        timer.last_damage = Some(now);
         true
     }
 
@@ -350,6 +418,42 @@ fn valid_amount(amount: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drowning_waits_full_air_budget_and_never_charges_twice_per_tick() {
+        let mut vitals = Vitals::default();
+        for tick in 0..=340 {
+            vitals.sample_water_position(Some(tick));
+            assert_eq!(vitals.drowning_due(tick, true), matches!(tick, 320 | 340));
+            assert!(!vitals.drowning_due(tick, true));
+        }
+        assert!(!vitals.drowning_due(341, false));
+        for tick in 342..=661 {
+            vitals.sample_water_position(Some(tick));
+            assert!(!vitals.drowning_due(tick, true));
+        }
+        vitals.sample_water_position(Some(662));
+        assert!(vitals.drowning_due(662, true));
+    }
+
+    #[test]
+    fn stale_teleport_and_noncontiguous_water_samples_reset_drowning() {
+        let mut vitals = Vitals::default();
+        for tick in 0..320 {
+            vitals.sample_water_position(Some(tick));
+            assert!(!vitals.drowning_due(tick, true));
+        }
+        for tick in 320..=344 {
+            assert_eq!(vitals.drowning_due(tick, true), matches!(tick, 320 | 340));
+        }
+        assert!(!vitals.drowning_due(345, true)); // Sample age is now 26.
+        vitals.sample_water_position(Some(346));
+        assert!(!vitals.drowning_due(346, true));
+        vitals.sample_water_position(Some(400));
+        assert!(!vitals.drowning_due(400, true));
+        vitals.sample_water_position(None);
+        assert!(!vitals.drowning_due(401, true));
+    }
 
     #[test]
     fn hot_floor_requires_recent_grounded_sample_and_does_not_stack_on_reentry() {
