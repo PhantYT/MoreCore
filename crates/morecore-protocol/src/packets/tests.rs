@@ -1078,6 +1078,19 @@ fn dropped_item_appearance_tracks_versioned_object_and_slot_layouts() {
 }
 
 #[test]
+fn item_pickup_animation_has_exact_ids_and_count_in_all_versions() {
+    let packet = CollectItem {
+        item_entity_id: 129,
+        collector_entity_id: 257,
+        count: 15,
+    };
+    for (version, id) in [(V1_16_5, 0x55), (V1_21_4, 0x76), (V1_21_11, 0x7a)] {
+        assert_eq!(packet.id(version), Some(id));
+        assert_eq!(body(&packet, version), [0x81, 1, 0x81, 2, 15]);
+    }
+}
+
+#[test]
 fn falling_block_uses_version_local_state_data_in_all_three_spawn_formats() {
     for v in ProtocolVersion::ALL {
         let entity_type = morecore_data::registry::id(v, "entity_type", "falling_block").unwrap();

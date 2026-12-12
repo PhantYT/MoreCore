@@ -1183,6 +1183,30 @@ impl Clientbound for RemoveEntities {
     }
 }
 
+/// Notify a viewer of an already committed item pickup. No inventory or
+/// entity lifecycle changes are performed by this packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CollectItem {
+    pub item_entity_id: i32,
+    pub collector_entity_id: i32,
+    pub count: i32,
+}
+
+impl Clientbound for CollectItem {
+    const NAME: &'static str = "collect";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::Collect.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, _: ProtocolVersion) -> Result<(), EncodeError> {
+        out.write_varint(self.item_entity_id);
+        out.write_varint(self.collector_entity_id);
+        out.write_varint(self.count);
+        Ok(())
+    }
+}
+
 /// Relative entity movement; deltas are in 1/4096 block (`(new * 4096) - (old * 4096)`), so moves
 /// longer than 8 blocks must use [`TeleportEntity`].
 #[derive(Clone, Copy, Debug, PartialEq)]

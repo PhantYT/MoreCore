@@ -3,8 +3,8 @@
 
 use morecore_protocol::codec::angle_byte;
 use morecore_protocol::packets::play::{
-    EntityAnimation, EquipmentSlot, ItemEntityAppearance, MoveEntity, RemoveEntities, RotateHead,
-    SetEntityData, SetEquipment, SpawnEntity, SpawnKind, TeleportEntity,
+    CollectItem, EntityAnimation, EquipmentSlot, ItemEntityAppearance, MoveEntity, RemoveEntities,
+    RotateHead, SetEntityData, SetEquipment, SpawnEntity, SpawnKind, TeleportEntity,
 };
 use morecore_types::{ChunkPos, GameMode, ProtocolVersion};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -147,9 +147,9 @@ pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
             }
         }
 
-        let mut changed = false;
+        let mut collected = None;
         if item.ready_for_pickup(ctx.tick) {
-            for p in &mut region.players {
+            for (index, p) in region.players.iter_mut().enumerate() {
                 if p.game_mode == GameMode::Spectator
                     || p.conn.is_closed()
                     || !p.vitals.is_alive()
@@ -168,12 +168,30 @@ pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
                     // followed immediately by deducting exactly that count once.
                     let removed = item.take(ctx.tick, accepted);
                     debug_assert_eq!(removed.map(|stack| stack.count), Some(accepted));
-                    changed = true;
+                    collected = Some((index, p.entity_id, accepted));
                     break;
                 }
             }
         }
-        if changed {
+        if let Some((collector_index, collector_entity_id, count)) = collected {
+            let packet = CollectItem {
+                item_entity_id: item.entity_id,
+                collector_entity_id,
+                count,
+            };
+            let mut frames = Frames::new(&packet, ctx.encoder);
+            let (before, collector_and_after) = region.players.split_at_mut(collector_index);
+            let (collector, after) = collector_and_after.split_first_mut().expect("existing collector");
+            if let Some(frame) = frames.get(collector.version) {
+                collector.conn.send_frame(frame);
+            }
+            for viewer in before.iter_mut().chain(after) {
+                if item.has_viewer(viewer.id) && collector.viewers.contains(&viewer.id) {
+                    if let Some(frame) = frames.get(viewer.version) {
+                        viewer.conn.send_frame(frame);
+                    }
+                }
+            }
             let Some(remainder) = item.appearance() else {
                 region.remove_ground_item(index);
                 continue;

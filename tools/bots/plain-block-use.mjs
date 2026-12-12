@@ -34,6 +34,8 @@ const chorusFlowerFixture = process.env.MC_PLAIN_CHORUS_FLOWER === '1'
 const snowyGroundFixture = process.env.MC_PLAIN_SNOWY_GROUND === '1'
 const pathCoverFixture = process.env.MC_PLAIN_DIRT_PATH_COVER === '1'
 const campfireHayFixture = process.env.MC_PLAIN_CAMPFIRE_HAY_SIGNAL === '1'
+const campfireWetFixture = process.env.MC_PLAIN_WET_CAMPFIRE_PLACEMENT === '1'
+const campfireFlowing = process.env.MC_PLAIN_CAMPFIRE_FLOWING === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -87,8 +89,10 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || campfireWetFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+      (campfireWetFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${campfireFlowing ? 3 : 0}]"\n` : '') +
+      (campfireWetFixture && experimental ? 'experimental-wet-campfire-placement = true\n' : '') +
       (campfireHayFixture && experimental ? 'experimental-campfire-hay-signal = true\n' : '') +
       (pathCoverFixture && experimental ? 'experimental-dirt-path-cover = true\n' : '') +
       (snowyGroundFixture && experimental ? 'experimental-snowy-ground = true\n' : '') +
@@ -219,7 +223,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -254,6 +258,43 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (campfireWetFixture) {
+    const ordinary = at(0, 2).offset(0, -1, 0)
+    const soul = at(0, -2).offset(0, -1, 0)
+    const dry = at(2, 0)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const ground = actor.legacy ? { onGround: true } :
+      { flags: { onGround: true, hasHorizontalCollision: false } }
+    actor.bot._client.write('look', { yaw: 90, pitch: 0, ...ground })
+    for (const pos of [ordinary, soul]) {
+      assert.ok(have(pos, 'water') && prop(pos, 'level', campfireFlowing ? 3 : 0))
+    }
+    await place('stone', 0, dry.offset(0, -1, 0))
+    await place('campfire', 1, dry)
+    await place('campfire', 2, ordinary)
+    await place('soul_campfire', 3, soul)
+    const cold = enabled && !campfireFlowing
+    await wait(() => [ordinary, soul].every(pos =>
+      prop(pos, 'waterlogged', !campfireFlowing) && prop(pos, 'lit', !cold)),
+      'free-source campfire placement did not publish the exact wet/flame state')
+    assert.ok([ordinary, soul, dry].every(pos => prop(pos, 'facing', 'west') && prop(pos, 'signal_fire', false)))
+    assert.ok(prop(dry, 'lit', true) && prop(dry, 'waterlogged', false))
+    if (cold) {
+      const flint = new Item(actor.bot.registry.itemsByName.flint_and_steel.id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 40, item: Item.toNotch(flint) })
+      select(4)
+      use(ordinary, 1, [0.5, 1, 0.5])
+      await sendFence()
+      assert.ok(prop(ordinary, 'lit', false) && prop(ordinary, 'waterlogged', true))
+      actor.bot._client.write('block_dig', { status: 0, location: ordinary, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(ordinary, 'water') && prop(ordinary, 'level', 0),
+        'removing wet campfire failed to conserve its free source')
+      assert.ok(have(soul, 'soul_campfire') && prop(soul, 'lit', false))
+    }
+    console.log(`PASS ${actor.version}: ${cold ? 'exact source places unlit campfires, preserves orientation, rejects relight and leaves original water on break' : 'disabled/flowing water leaves original flame behavior'}.`)
+    return
   }
   if (campfireHayFixture) {
     const hay = at(0, 2)

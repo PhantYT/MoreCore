@@ -5974,6 +5974,18 @@ impl Region {
                 return false;
             }
         }
+        if creative && ctx.config.experimental_wet_campfire_placement {
+            let (at, state) = placement.parts[0];
+            if state.get("waterlogged") == Some("true")
+                && self.may_use(at.chunk())
+                && let Some(cold) = block::toggle_use::extinguish_placed_source_campfire(
+                    state,
+                    self.chunks.loaded_terrain_block(at),
+                )
+            {
+                placement.parts[0].1 = cold;
+            }
+        }
         if creative && ctx.config.experimental_campfire_hay_signal {
             let (at, state) = placement.parts[0];
             if block::campfire_signal::is_dry_campfire(state)

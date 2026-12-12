@@ -316,8 +316,7 @@ impl LegacyNetherDensity {
         let mut corners = [0.0; 8];
         for (i, corner) in corners.iter_mut().enumerate() {
             let at = [x_edges[(i >> 1) & 1], y_edges[i & 1], z_edges[(i >> 2) & 1]];
-            let raw = self.base.sample(at[0], at[1], at[2])?;
-            *corner = self.slide.sample(at[1], raw)?;
+            *corner = self.corner(at)?;
         }
         let interpolated = DensityCell::new(corners)?.sample_block(self.size, block);
         squeeze(0.64 * interpolated)
@@ -326,6 +325,57 @@ impl LegacyNetherDensity {
     /// Default block before surfaces, carvers, and features in the bounded Nether model.
     pub fn base_material(&self, block: [i32; 3]) -> Option<morecore_data::BlockState> {
         nether_base_material(block[1], self.sample(block)?)
+    }
+
+    /// Fresh pre-surface column at Y=0..127. No world load, save, or placement.
+    pub fn base_column(&self, x: i32, z: i32) -> Option<[morecore_data::BlockState; 128]> {
+        let densities = self.column_densities(x, z, |at| self.corner(at))?;
+        let mut blocks = [morecore_data::BlockState::AIR; 128];
+        for (y, (block, density)) in blocks.iter_mut().zip(densities).enumerate() {
+            *block = nether_base_material(y as i32, density)?;
+        }
+        Some(blocks)
+    }
+
+    fn corner(&self, [x, y, z]: [i32; 3]) -> Option<f64> {
+        self.slide.sample(y, self.base.sample(x, y, z)?)
+    }
+
+    // An XZ column shares each horizontal plane between the two adjacent Y cells.
+    // Keep only two planes at a time: 17 * 4 real samples instead of 128 * 8.
+    fn column_densities(
+        &self,
+        x: i32,
+        z: i32,
+        mut corner: impl FnMut([i32; 3]) -> Option<f64>,
+    ) -> Option<[f64; 128]> {
+        let [cx, _, cz] = self.size.cell_of([x, 0, z]);
+        let x0 = cx.checked_mul(4)?;
+        let z0 = cz.checked_mul(4)?;
+        let (x1, z1) = (x0.checked_add(4)?, z0.checked_add(4)?);
+        let mut plane = |y| {
+            Some([
+                corner([x0, y, z0])?,
+                corner([x1, y, z0])?,
+                corner([x0, y, z1])?,
+                corner([x1, y, z1])?,
+            ])
+        };
+        let mut lower = plane(0)?;
+        let mut out = [0.0; 128];
+        for y0 in (0..128).step_by(8) {
+            let layer = &mut out[y0..y0 + 8];
+            let y0 = y0 as i32;
+            let upper = plane(y0 + 8)?;
+            let cell = DensityCell::new([
+                lower[0], upper[0], lower[1], upper[1], lower[2], upper[2], lower[3], upper[3],
+            ])?;
+            for (dy, value) in layer.iter_mut().enumerate() {
+                *value = squeeze(0.64 * cell.sample_block(self.size, [x, y0 + dy as i32, z]))?;
+            }
+            lower = upper;
+        }
+        Some(out)
     }
 }
 
@@ -347,6 +397,86 @@ fn nether_base_material(y: i32, density: f64) -> Option<morecore_data::BlockStat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_columns_match_java_materials_and_exact_scalar_bits() {
+        use morecore_data::BlockState;
+
+        let labels = [
+            (b'N', BlockState::default_of("netherrack").unwrap()),
+            (b'L', BlockState::parse("lava[level=0]").unwrap()),
+            (b'A', BlockState::AIR),
+        ];
+        let rows = include_str!("../../../tools/datagen/worldgen-nether-base-column-1.21.11.txt");
+        assert_eq!(rows.lines().count(), 12);
+        for row in rows.lines() {
+            let mut cells = row.split_ascii_whitespace();
+            assert_eq!(cells.next(), Some("nether-column"));
+            let seed = cells.next().unwrap().parse().unwrap();
+            let x = cells.next().unwrap().parse().unwrap();
+            let z = cells.next().unwrap().parse().unwrap();
+            let hash: u64 = u64::from_str_radix(cells.next().unwrap(), 16).unwrap();
+            let runs = cells.next().unwrap();
+            assert!(cells.next().is_none());
+            let mut expected = Vec::new();
+            for run in runs.split(',') {
+                let value = labels
+                    .iter()
+                    .find(|&(key, _)| *key == run.as_bytes()[0])
+                    .unwrap()
+                    .1;
+                expected.extend(std::iter::repeat_n(value, run[1..].parse().unwrap()));
+            }
+            assert_eq!(expected.len(), 128);
+            let density = LegacyNetherDensity::from_seed(seed).unwrap();
+            let mut calls = 0;
+            let cached = density
+                .column_densities(x, z, |at| {
+                    calls += 1;
+                    density.corner(at)
+                })
+                .unwrap();
+            assert_eq!(calls, 68);
+            let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+            for (y, value) in cached.into_iter().enumerate() {
+                let bits = value.to_bits();
+                assert_eq!(
+                    density.sample([x, y as i32, z]).unwrap().to_bits(),
+                    bits,
+                    "{row}, Y {y}"
+                );
+                digest = (digest ^ bits).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            assert_eq!(digest, hash, "{row}");
+            assert_eq!(
+                density.base_column(x, z).unwrap().as_slice(),
+                expected.as_slice(),
+                "{row}"
+            );
+        }
+    }
+
+    #[test]
+    fn cached_column_fails_closed_before_overflow_and_after_late_corruption() {
+        let density = LegacyNetherDensity::from_seed(0).unwrap();
+        assert_eq!(
+            density.column_densities(i32::MAX, 0, |_| panic!("overflow sampled")),
+            None
+        );
+        let mut calls = 0;
+        assert_eq!(
+            density.column_densities(0, 0, |at| {
+                calls += 1;
+                if at == [4, 128, 4] {
+                    None
+                } else {
+                    density.corner(at)
+                }
+            }),
+            None
+        );
+        assert_eq!(calls, 68);
+    }
 
     #[test]
     fn java_nether_default_base_column_material() {

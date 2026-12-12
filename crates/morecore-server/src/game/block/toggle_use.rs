@@ -166,6 +166,24 @@ pub(in super::super) fn fill_water_cauldron(state: BlockState) -> Option<BlockSt
     BlockState::parse("water_cauldron[level=3]")
 }
 
+/// Placement into a known free water source produces a cold waterlogged
+/// campfire. Never repair arbitrary historic states or infer a fluid source.
+pub(in super::super) fn extinguish_placed_source_campfire(
+    campfire: BlockState,
+    replaced: Option<BlockState>,
+) -> Option<BlockState> {
+    let source = replaced.filter(|state| state.is_valid())?;
+    if !super::concrete_contact::free_source(source)
+        || !campfire.is_valid()
+        || !matches!(campfire.block().name, "campfire" | "soul_campfire")
+        || campfire.get("waterlogged") != Some("true")
+        || campfire.get("lit") != Some("true")
+    {
+        return None;
+    }
+    campfire.with("lit", "false")
+}
+
 /// Toggle one dry campfire's flame without editing its orientation, smoke flag or contents.
 pub(in super::super) fn toggle_campfire(state: BlockState, light: bool) -> Option<BlockState> {
     if !state.is_valid()
@@ -605,6 +623,30 @@ mod tests {
             strip_pillar(BlockState::default_of("quartz_pillar").unwrap()),
             None
         );
+    }
+
+    #[test]
+    fn wet_placement_only_changes_flame_from_a_known_free_water_source() {
+        let water = BlockState::parse("water[level=0]").unwrap();
+        let flowing = BlockState::parse("water[level=3]").unwrap();
+        let slab = BlockState::parse("oak_slab[type=bottom,waterlogged=true]").unwrap();
+        for name in ["campfire", "soul_campfire"] {
+            let wet = BlockState::parse(&format!(
+                "{name}[facing=east,lit=true,signal_fire=true,waterlogged=true]"
+            ))
+            .unwrap();
+            let dry = wet.with("waterlogged", "false").unwrap();
+            let cold = wet.with("lit", "false");
+            assert_eq!(extinguish_placed_source_campfire(wet, Some(water)), cold);
+            for backing in [None, Some(flowing), Some(slab), Some(BlockState(u16::MAX))] {
+                assert_eq!(extinguish_placed_source_campfire(wet, backing), None);
+            }
+            assert_eq!(extinguish_placed_source_campfire(dry, Some(water)), None);
+            assert_eq!(
+                extinguish_placed_source_campfire(cold.unwrap(), Some(water)),
+                None
+            );
+        }
     }
 
     #[test]

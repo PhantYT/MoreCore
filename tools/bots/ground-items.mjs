@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import mineflayer from 'mineflayer'
+import prismarineItem from 'prismarine-item'
 import { Vec3 } from 'vec3'
 import { versions } from './local-client.mjs'
 
@@ -17,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-ground-items-'))
 const binary = process.env.MC_GROUND_ITEMS_BINARY
   ? resolve(process.env.MC_GROUND_ITEMS_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const testCollect = process.env.MC_GROUND_ITEM_COLLECT === '1'
 const testStaticMerge = process.env.MC_STATIC_ITEM_MERGING === '1'
 const servers = []
 const clients = new Set()
@@ -131,6 +133,8 @@ function enter (server, profile) {
     if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
   })
   bot._client.on('entity_metadata', p => state.metadata.push(p))
+  state.collects = []
+  bot._client.on('collect', p => state.collects.push(p))
   bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
   bot._client.on('set_slot', p => state.slots.push(p))
   return state
@@ -197,6 +201,7 @@ async function checkDefault () {
   await sleep(350)
   for (const state of states) {
     assert.equal(state.drops.length, 0)
+    assert.deepEqual(state.collects, [])
     assert.equal(inventoryCount(state, 'stone'), 0)
     console.log(`PASS ${state.version}: no ground-item entity or inventory item with default configuration.`)
   }
@@ -368,8 +373,64 @@ async function checkStaticMerge (enabled) {
   await stop(server, true)
 }
 
+async function checkCollect () {
+  const server = await launch('pickup-protocol', true)
+  const [actor, receiver, watcher] = profiles.map(profile => enter(server, profile))
+  const near = [actor, receiver, watcher]
+  const far = enter(server, otherProfile)
+  await Promise.all([...near.map(state => teleport(server, state, anchor)), teleport(server, far, [256.5, 4, 256.5])])
+  const check = (ready, message) => until(ready, message, () => problem(server))
+  await check(() => near.every(state => near.filter(other => other !== state)
+    .every(other => state.bot.entities[other.bot.entity.id])), 'near players did not track each other')
+
+  actor.bot.chat('/give @s minecraft:stone 63')
+  await check(() => inventoryCount(actor, 'stone') === 63, 'trusted 63-item receptacle was not created')
+  assert.equal(actor.bot.inventory.slots[36]?.count, 63)
+  await mode(server, actor, 'creative')
+  const Item = prismarineItem(actor.bot.registry)
+  const dirt = new Item(actor.bot.registry.itemsByName.dirt.id, 64)
+  for (let slot = 9; slot < 45; slot++) {
+    if (slot !== 36) actor.bot._client.write('set_creative_slot', { slot, item: Item.toNotch(dirt) })
+  }
+  await mode(server, actor, 'survival')
+
+  const before = actor.drops.length
+  actor.bot.chat('/morecore test-item stone 3')
+  await check(() => actor.drops.length === before + 1, 'drop did not spawn')
+  const id = actor.drops[before].entityId
+  await check(() => near.every(state => stackEntries(state, id)[0]?.value?.itemCount === 3),
+    'watchers did not see the original stack')
+  const packets = (state, collector, qty) => state.collects.filter(p => p.collectedEntityId === id &&
+    p.collectorEntityId === collector.bot.entity.id && p.pickupItemCount === qty)
+  positionPacket(actor, pickup)
+  await check(() => near.every(state => packets(state, actor, 1).length === 1 &&
+    stackEntries(state, id).at(-1)?.value?.itemCount === 2),
+  'partial pickup did not animate the exact accepted count and publish remainder')
+  assert.equal(inventoryCount(actor, 'stone'), 64)
+  assert.ok(near.every(state => removalCount(state, id) === 0), 'partial pickup destroyed the remainder')
+  await sleep(250)
+  assert.ok(near.every(state => packets(state, actor, 1).length === 1))
+  assert.equal(inventoryCount(receiver, 'stone'), 0)
+
+  positionPacket(actor, anchor)
+  positionPacket(receiver, pickup)
+  await check(() => near.every(state => packets(state, receiver, 2).length === 1 && removalCount(state, id) === 1)
+    && inventoryCount(receiver, 'stone') === 2, 'whole remainder pickup did not resolve exactly once')
+  assert.equal(inventoryCount(actor, 'stone'), 64)
+  assert.equal(inventoryCount(watcher, 'stone'), 0)
+  assert.equal(far.collects.length, 0)
+  for (const state of near) {
+    assert.equal(state.collects.filter(p => p.collectedEntityId === id).length, 2)
+    console.log(`PASS ${state.version}: CollectItem exact 1 then 2, correct collector identities, real remainder and no duplicate.`)
+  }
+  await stop(server, true)
+}
+
 try {
-  if (testStaticMerge) {
+  if (testCollect) {
+    await checkDefault()
+    await checkCollect()
+  } else if (testStaticMerge) {
     await checkStaticMerge(false)
     await checkStaticMerge(true)
   } else {
