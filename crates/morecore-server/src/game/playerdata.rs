@@ -453,12 +453,14 @@ impl PlayerData {
         let bytes = self.encode_gzip()?;
         if !regular_playerdata_path(playerdata_dir, true)? {
             // The managed world owns the parent; create only its profile directory.
-            let mut directory = fs::DirBuilder::new();
+            let directory = fs::DirBuilder::new();
             #[cfg(unix)]
-            {
+            let directory = {
                 use std::os::unix::fs::DirBuilderExt as _;
+                let mut directory = directory;
                 directory.mode(0o700);
-            }
+                directory
+            };
             directory.create(playerdata_dir)?;
         }
         let name = uuid_string(self.uuid);

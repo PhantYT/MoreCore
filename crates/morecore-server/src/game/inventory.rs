@@ -726,6 +726,37 @@ impl Inventory {
         true
     }
 
+    /// Compute an outside click's drop from the authoritative ordinary cursor.
+    pub(super) fn plain_cursor_drop(&self, all: bool) -> Option<ItemStack> {
+        let cursor = self.plain_cursor?;
+        if !(MAIN_START..OFFHAND).contains(&cursor.source) {
+            return None;
+        }
+        Self::window_stack_limit(cursor.stack)?;
+        Some(ItemStack::new(
+            cursor.stack.item,
+            if all { cursor.stack.count } else { 1 },
+        ))
+    }
+
+    /// Only call after a matching, bounded ground entity can be admitted.
+    pub(super) fn commit_plain_cursor_drop(&mut self, all: bool, stack: ItemStack) -> bool {
+        if self.plain_cursor_drop(all) != Some(stack) {
+            return false;
+        }
+        let Some(mut cursor) = self.plain_cursor.take() else {
+            return false;
+        };
+        // A cursor-only edit still advances the published window state, so an
+        // earlier modern click cannot be repeated against the remaining stack.
+        self.unsent |= 1 << cursor.source;
+        cursor.stack.count -= stack.count;
+        if cursor.stack.count > 0 {
+            self.plain_cursor = Some(cursor);
+        }
+        true
+    }
+
     pub(super) fn cursor(&self) -> Option<ItemStack> {
         self.plain_cursor.map(|cursor| cursor.stack)
     }
@@ -1499,6 +1530,29 @@ mod tests {
 
     fn named(name: &str, count: i32) -> ItemStack {
         ItemStack::new(morecore_data::item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn cursor_drop_uses_authoritative_count_and_advances_window_state() {
+        let mut inv = Inventory::default();
+        inv.set_plain(HOTBAR_START, named("stone", 5));
+        assert!(inv.click_plain_left(HOTBAR_START as i16));
+        inv.take_changes().unwrap();
+        let initial = inv.state_id();
+        let one = inv.plain_cursor_drop(false).unwrap();
+        assert_eq!(one, named("stone", 1));
+        assert!(!inv.commit_plain_cursor_drop(false, named("stone", 63)));
+        assert_eq!(inv.cursor(), Some(named("stone", 5)));
+        assert!(inv.commit_plain_cursor_drop(false, one));
+        assert_eq!(inv.cursor(), Some(named("stone", 4)));
+        assert_ne!(inv.take_changes().unwrap().state_id, initial);
+        assert!(inv.close_plain_cursor());
+        assert_eq!(inv.get(HOTBAR_START), Some(named("stone", 4)));
+        assert!(inv.click_plain_left(HOTBAR_START as i16));
+        assert!(inv.commit_plain_cursor_drop(true, named("stone", 4)));
+        assert_eq!(inv.cursor(), None);
+        assert_eq!(inv.get(HOTBAR_START), None);
+        assert!(!inv.commit_plain_cursor_drop(false, one));
     }
 
     #[test]

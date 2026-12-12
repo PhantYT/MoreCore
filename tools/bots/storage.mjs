@@ -214,8 +214,25 @@ async function replaceWithLz4 (bytes, slot, encode) {
   return lz4
 }
 
-async function boundaryStorage (lz4 = false) {
-  const cwd = await setup('boundaries', true)
+async function externalizeRecord (bytes, entry, regions) {
+  const { start, count, length, marker } = regionRecord(bytes, entry.slot)
+  assert.equal(marker, 2, 'The fixture should externalize zlib bytes')
+  // An external record uses a length of one, the high marker bit and raw compressed
+  // sidecar contents. Name coordinates are in chunks, not blocks.
+  const path = join(regions, `c.${Math.floor(entry.x / 16)}.${Math.floor(entry.z / 16)}.mcc`)
+  const payload = bytes.subarray(start + 5, start + 4 + length)
+  await writeFile(path, payload, { flag: 'wx' })
+  const record = Buffer.from(bytes)
+  record.fill(0, start, start + count * 4096)
+  record.writeUInt32BE(1, start)
+  record[start + 4] = 0x80 | marker
+  return { path, payload, record }
+}
+
+async function boundaryStorage (mode = 'inline') {
+  const lz4 = mode === 'lz4'
+  const external = mode === 'external' ? boundaryColumns[1] : undefined
+  const cwd = await setup(`boundaries-${mode}`, true)
   let server = await start(cwd)
   await joinPlayer(server, '1.21.11', 'Bounds')
   for (const { x, z, blocks } of boundaryColumns) {
@@ -228,12 +245,18 @@ async function boundaryStorage (lz4 = false) {
   const regions = join(cwd, worldDir, 'region')
   const baseline = new Map()
   const codec = lz4 ? await javaLz4Writer(cwd) : undefined
-  for (const [i, { file, slot }] of boundaryColumns.entries()) {
+  let sidecar
+  for (const [i, entry] of boundaryColumns.entries()) {
+    const { file, slot } = entry
     const path = join(regions, file)
     let bytes = await readFile(path)
     regionRecord(bytes, slot)
     if (codec && i < 2) {
       bytes = await replaceWithLz4(bytes, slot, codec)
+      await writeFile(path, bytes)
+    } else if (entry === external) {
+      sidecar = await externalizeRecord(bytes, entry, regions)
+      bytes = sidecar.record
       await writeFile(path, bytes)
     }
     baseline.set(file, bytes)
@@ -262,6 +285,14 @@ async function boundaryStorage (lz4 = false) {
   server = await start(cwd)
   const editor = await joinPlayer(server, '1.21.11', 'Bounds')
   await checkClients(server, false)
+  if (external) {
+    const pos = new Vec3(external.x, 15, external.z)
+    assert.equal(editor.blockAt(pos)?.name, external.blocks[0], 'Editor received the external block')
+    server.proc.stdin.write(`setblock ${pos.x} ${pos.y} ${pos.z} air\n`)
+    await until(() => server.lines.some(line => line.includes('Block is not in a loaded, writable chunk.')),
+      'External block edit was not explicitly refused', () => editor.storageError)
+    assert.equal(editor.blockAt(pos)?.name, external.blocks[0], 'External block changed in the live view')
+  }
   server.proc.stdin.write('setblock -1 16 -1 air\n')
   await until(() => editor.blockAt(new Vec3(-1, 16, -1))?.name === 'air',
     'Server did not accept replacement of an existing section palette cell', () => editor.storageError)
@@ -276,6 +307,12 @@ async function boundaryStorage (lz4 = false) {
   server = await start(cwd)
   await checkClients(server, true)
   await stop(server)
+  if (sidecar) {
+    assert.deepEqual(await readFile(sidecar.path), sidecar.payload, 'Sidecar bytes changed')
+    assert.deepEqual(await readFile(join(regions, external.file)), sidecar.record, 'External marker or its region changed')
+    console.log('PASS external Anvil: all three clients read the sidecar; rejected edit and neighboring save leave both files unchanged.')
+    return
+  }
   console.log(lz4
     ? 'PASS Java LZ4 region interop: all three clients read exact blocks from two Java-coded records; the edit used zlib, and untouched region bytes stayed exact.'
     : 'PASS Anvil boundary rewrite: all three clients read four signed region/slot combinations and both sections; only the edited region changed.')
@@ -411,7 +448,8 @@ try {
   console.log('PASS protection: corrupt region stopped the server and its bytes stayed unchanged.')
 
   if (process.env.MC_STORAGE_BOUNDARIES === '1') await boundaryStorage()
-  if (process.env.MC_STORAGE_LZ4 === '1') await boundaryStorage(true)
+  if (process.env.MC_STORAGE_LZ4 === '1') await boundaryStorage('lz4')
+  if (process.env.MC_STORAGE_EXTERNAL === '1') await boundaryStorage('external')
   if (process.env.MC_STORAGE_VERTICAL_BOUNDS === '1') await verticalStorage()
   if (process.env.MC_STORAGE_EMPTY_REGION === '1') await emptyRegionStorage()
 } catch (error) {

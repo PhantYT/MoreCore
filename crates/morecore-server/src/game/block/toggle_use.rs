@@ -166,6 +166,21 @@ pub(in super::super) fn fill_water_cauldron(state: BlockState) -> Option<BlockSt
     BlockState::parse("water_cauldron[level=3]")
 }
 
+/// Toggle one dry campfire's flame without editing its orientation, smoke flag or contents.
+pub(in super::super) fn toggle_campfire(state: BlockState, light: bool) -> Option<BlockState> {
+    if !state.is_valid()
+        || !matches!(state.block().name, "campfire" | "soul_campfire")
+        || state.get("waterlogged") != Some("false")
+    {
+        return None;
+    }
+    let previous = if light { "false" } else { "true" };
+    let next = if light { "true" } else { "false" };
+    (state.get("lit") == Some(previous))
+        .then(|| state.with("lit", next))
+        .flatten()
+}
+
 /// Flatten known exposed dirt-family terrain, not the bottom face or a covered block.
 pub(in super::super) fn flatten_dirt_path(
     state: BlockState,
@@ -455,6 +470,32 @@ mod tests {
             strip_pillar(BlockState::default_of("quartz_pillar").unwrap()),
             None
         );
+    }
+
+    #[test]
+    fn campfire_tool_toggles_only_the_flame_and_refuses_water() {
+        for name in ["campfire", "soul_campfire"] {
+            let lit = BlockState::from_properties(
+                name,
+                [
+                    ("facing", "south"),
+                    ("signal_fire", "true"),
+                    ("waterlogged", "false"),
+                    ("lit", "true"),
+                ],
+            )
+            .unwrap();
+            let cold = toggle_campfire(lit, false).unwrap();
+            assert_eq!(cold, lit.with("lit", "false").unwrap());
+            assert_eq!(toggle_campfire(cold, false), None);
+            assert_eq!(toggle_campfire(lit, true), None);
+            assert_eq!(toggle_campfire(cold, true), Some(lit));
+            assert_eq!(
+                toggle_campfire(cold.with("waterlogged", "true").unwrap(), true),
+                None
+            );
+        }
+        assert_eq!(toggle_campfire(BlockState::AIR, true), None);
     }
 
     #[test]

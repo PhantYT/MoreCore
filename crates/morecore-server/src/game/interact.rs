@@ -647,20 +647,34 @@ impl Region {
     /// Q releases one proven plain item; Ctrl+Q releases the entire stack. An obstructed
     /// release, unloaded destination, or exhausted entity budget does not remove inventory.
     fn try_plain_drop(&mut self, ctx: &Shared<'_>, i: usize, all: bool) -> bool {
+        let Some(plan) = self.players[i].inventory.plan_plain_drop(all) else {
+            return false;
+        };
+        let Some(entity) = self.plain_drop_entity(ctx, i, plan.stack()) else {
+            return false;
+        };
+        if !self.players[i].inventory.commit_plain_drop(plan) {
+            return false;
+        }
+        self.add_ground_item(entity);
+        true
+    }
+
+    fn plain_drop_entity(
+        &self,
+        ctx: &Shared<'_>,
+        i: usize,
+        stack: ItemStack,
+    ) -> Option<super::ground_item::GroundItem> {
         let p = &self.players[i];
         if p.removed
             || p.awaiting_teleport.is_some()
             || p.dimension_switch_pending
             || self.drop_slot_count() >= super::region::GROUND_ITEM_ADMISSION
         {
-            return false;
+            return None;
         }
-        let Some(id) = ctx.ground_drop_id.and_then(|ids| ids.at(0)) else {
-            return false;
-        };
-        let Some(plan) = p.inventory.plan_plain_drop(all) else {
-            return false;
-        };
+        let id = ctx.ground_drop_id.and_then(|ids| ids.at(0))?;
         let yaw = f64::from(p.yaw).to_radians();
         let delta = [-yaw.sin() * 1.75, yaw.cos() * 1.75];
         let y = p.pos[1] + 0.875;
@@ -684,21 +698,29 @@ impl Region {
             })
         };
         if !(0..=14).all(|step| has_room(pos_at(f64::from(step) / 14.0))) {
-            return false;
+            return None;
         }
-        let Some(mut entity) = super::ground_item::GroundItem::new(
+        let mut entity = super::ground_item::GroundItem::new(
             id,
             rand::random::<u128>().max(1),
             pos_at(1.0),
-            plan.stack(),
+            stack,
             ctx.tick,
             ctx.world.min_y(),
             ctx.world.max_y(),
-        ) else {
+        )?;
+        entity.enable_fall();
+        Some(entity)
+    }
+
+    fn try_plain_cursor_drop(&mut self, ctx: &Shared<'_>, i: usize, all: bool) -> bool {
+        let Some(stack) = self.players[i].inventory.plain_cursor_drop(all) else {
             return false;
         };
-        entity.enable_fall();
-        if !self.players[i].inventory.commit_plain_drop(plan) {
+        let Some(entity) = self.plain_drop_entity(ctx, i, stack) else {
+            return false;
+        };
+        if !self.players[i].inventory.commit_plain_cursor_drop(all, stack) {
             return false;
         }
         self.add_ground_item(entity);
@@ -3453,15 +3475,16 @@ impl Region {
             "water_bucket" => block::toggle_use::fill_water_cauldron(before),
             "glass_bottle" => block::toggle_use::bottle_water_cauldron(before),
             "wooden_shovel" | "stone_shovel" | "iron_shovel" | "golden_shovel" | "diamond_shovel"
-            | "netherite_shovel" | "copper_shovel" => {
-                let above = pos
-                    .y
-                    .checked_add(1)
-                    .filter(|y| *y <= ctx.world.max_y())
-                    .and_then(|y| self.chunks.loaded_terrain_block(BlockPos::new(pos.x, y, pos.z)));
-                above.and_then(|above| block::toggle_use::flatten_dirt_path(before, above, face))
-            }
-
+            | "netherite_shovel" | "copper_shovel" => block::toggle_use::toggle_campfire(before, false)
+                .or_else(|| {
+                    let above = pos
+                        .y
+                        .checked_add(1)
+                        .filter(|y| *y <= ctx.world.max_y())
+                        .and_then(|y| self.chunks.loaded_terrain_block(BlockPos::new(pos.x, y, pos.z)))?;
+                    block::toggle_use::flatten_dirt_path(before, above, face)
+                }),
+            "flint_and_steel" | "fire_charge" => block::toggle_use::toggle_campfire(before, true),
             "glowstone" => block::toggle_use::charge_respawn_anchor(before),
             "shears" => block::toggle_use::carve_plain_pumpkin(before, face, horizontal_facing(p.yaw)),
             _ => None,
@@ -4587,6 +4610,7 @@ impl Region {
 
     pub(super) fn handle_plain_inventory_click(
         &mut self,
+        ctx: &Shared<'_>,
         i: usize,
         click: morecore_protocol::packets::play::ContainerClick,
         crafting: bool,
@@ -4606,31 +4630,42 @@ impl Region {
         if click.state_id.is_some() {
             let _ = p.inventory.take_changes();
         }
-        let accepted = p.awaiting_teleport.is_none()
+        let eligible = !p.removed
+            && p.vitals.is_alive()
+            && p.awaiting_teleport.is_none()
+            && !p.dimension_switch_pending
             && matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
-            && click.state_id.is_none_or(|id| id == p.inventory.state_id())
-            && match (click.mode, click.button) {
-                (0, 0 | 1) if crafting && (0..5).contains(&click.slot) => {
-                    p.inventory.click_plain_crafting(click.slot, click.button == 0)
+            && click.state_id.is_none_or(|id| id == p.inventory.state_id());
+        let outside = click.slot == -999 && click.mode == 0 && matches!(click.button, 0 | 1);
+        let accepted = eligible
+            && if outside {
+                ctx.config.experimental_ground_drops && self.try_plain_cursor_drop(ctx, i, click.button == 0)
+            } else {
+                let p = &mut self.players[i];
+                match (click.mode, click.button) {
+                    (0, 0 | 1) if crafting && (0..5).contains(&click.slot) => {
+                        p.inventory.click_plain_crafting(click.slot, click.button == 0)
+                    }
+                    (0, 0) => p.inventory.click_plain_left(click.slot),
+                    (0, 1) => p.inventory.click_plain_right(click.slot),
+                    (1, 0 | 1) if crafting && click.slot == 0 => p.inventory.shift_crafting_result(),
+                    (1, 0 | 1) if crafting && (1..5).contains(&click.slot) => {
+                        p.inventory.shift_crafting_input(click.slot)
+                    }
+                    (1, 0 | 1) => p.inventory.click_plain_shift(click.slot),
+                    (2, 0..=8 | 40) if crafting && click.slot == 0 => {
+                        p.inventory.take_crafting_output_into(click.button)
+                    }
+                    (2, 0..=8 | 40) if crafting && (1..5).contains(&click.slot) => {
+                        p.inventory.click_plain_crafting_swap(click.slot, click.button)
+                    }
+                    (2, 0..=8) => p.inventory.click_plain_hotbar_swap(click.slot, click.button),
+                    (2, 40) => p.inventory.click_plain_offhand_swap(click.slot),
+                    (6, 0 | 1) => p.inventory.click_plain_collect(click.slot, click.button),
+                    _ => false,
                 }
-                (0, 0) => p.inventory.click_plain_left(click.slot),
-                (0, 1) => p.inventory.click_plain_right(click.slot),
-                (1, 0 | 1) if crafting && click.slot == 0 => p.inventory.shift_crafting_result(),
-                (1, 0 | 1) if crafting && (1..5).contains(&click.slot) => {
-                    p.inventory.shift_crafting_input(click.slot)
-                }
-                (1, 0 | 1) => p.inventory.click_plain_shift(click.slot),
-                (2, 0..=8 | 40) if crafting && click.slot == 0 => {
-                    p.inventory.take_crafting_output_into(click.button)
-                }
-                (2, 0..=8 | 40) if crafting && (1..5).contains(&click.slot) => {
-                    p.inventory.click_plain_crafting_swap(click.slot, click.button)
-                }
-                (2, 0..=8) => p.inventory.click_plain_hotbar_swap(click.slot, click.button),
-                (2, 40) => p.inventory.click_plain_offhand_swap(click.slot),
-                (6, 0 | 1) => p.inventory.click_plain_collect(click.slot, click.button),
-                _ => false,
             };
+        let p = &mut self.players[i];
         if accepted {
             p.cancel_mining();
         }

@@ -1208,6 +1208,18 @@ impl Region {
                             .loaded_terrain_block(*pos)
                             .is_some_and(super::mining::ripe_fruit)),
             ),
+            Some(PlayPacket::ContainerClick(click))
+                if config.experimental_ground_drops
+                    && config.experimental_plain_inventory
+                    && p.open_chest.is_none()
+                    && matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
+                    && click.window == 0
+                    && click.slot == -999
+                    && click.mode == 0
+                    && matches!(click.button, 0 | 1) =>
+            {
+                usize::from(p.inventory.plain_cursor_drop(click.button == 0).is_some())
+            }
             Some(PlayPacket::PlayerAction {
                 action: Action::DropItem | Action::DropAllItems,
                 ..
@@ -1415,7 +1427,7 @@ impl Region {
                     }
                     self.handle_chest_click(ctx, i, click);
                 } else if ctx.config.experimental_plain_inventory {
-                    self.handle_plain_inventory_click(i, click, ctx.config.experimental_plain_crafting);
+                    self.handle_plain_inventory_click(ctx, i, click, ctx.config.experimental_plain_crafting);
                 }
             }
             PlayPacket::ContainerClose { window } => {

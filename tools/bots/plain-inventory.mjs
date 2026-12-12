@@ -21,6 +21,7 @@ const testHotbarSwap = process.env.MC_PLAIN_HOTBAR_SWAP === '1'
 const testCursorSwap = process.env.MC_PLAIN_CURSOR_SWAP === '1'
 const testCollect = process.env.MC_PLAIN_DOUBLE_CLICK === '1'
 const testOffhand = process.env.MC_PLAIN_OFFHAND_SWAP === '1'
+const testCursorDrop = process.env.MC_PLAIN_CURSOR_DROP === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainInv${index}`, level: 3 }))
@@ -57,7 +58,8 @@ async function launch (label, experimental) {
   // Keep the inventory key absent in the control fixture, but enable the test-item source.
   await writeFile(join(cwd, 'morecore.toml'),
     '[world]\nexperimental-ground-items = true\n' +
-    (experimental ? 'experimental-plain-inventory = true\n' : ''))
+    (experimental ? 'experimental-plain-inventory = true\n' : '') +
+    (testCursorDrop ? 'experimental-ground-drops = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -124,6 +126,13 @@ function enter (server, profile) {
     if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
   })
   bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
+  state.dropItems = new Map()
+  if (testCursorDrop) {
+    bot._client.on('entity_metadata', p => {
+      const item = p.metadata?.find(entry => entry.key === (state.legacy ? 7 : 8))?.value
+      if (item?.itemId !== undefined) state.dropItems.set(p.entityId, item)
+    })
+  }
   state.slots = Array(46).fill(null)
   state.cursor = null
   for (const name of ['set_slot', 'window_items', 'transaction', 'set_cursor_item']) {
@@ -238,7 +247,10 @@ async function check (server, state, index, enabled) {
   }
 
   if (!enabled) {
-    if (testOffhand) click(state, 36, { mode: 2, mouseButton: 40, forged: true })
+    if (testCursorDrop) {
+      click(state, 36, { forged: true })
+      click(state, -999, { forged: true })
+    } else if (testOffhand) click(state, 36, { mode: 2, mouseButton: 40, forged: true })
     else if (testCollect) click(state, 9, { mode: 6, forged: true })
     else if (testHotbarSwap) click(state, 9, { mode: 2, mouseButton: 0, forged: true })
     else click(state, 36, { forged: true })
@@ -247,6 +259,45 @@ async function check (server, state, index, enabled) {
     await teleport(server, state, [x, 4, 7.5])
     inventory(5, 0, 0, 'feature off')
     console.log(`PASS ${state.version}: no inventory movement without opt-in.`)
+    return
+  }
+
+  if (testCursorDrop) {
+    const look = yaw => {
+      const flags = state.legacy ? { onGround: true }
+        : { flags: { onGround: true, hasHorizontalCollision: false } }
+      state.bot._client.write('look', { yaw, pitch: 0, ...flags })
+    }
+    look(0)
+    await perform(36, {}, true, [0, 0, 5], 'lift trusted cursor stack')
+    const outside = async (mouseButton, accepted, expectedCursor, expectedDrops, stateId = state.stateId) => {
+      const first = state.packets.length
+      const action = click(state, -999, { mouseButton, stateId, forged: true })
+      if (state.legacy) {
+        const ack = () => state.packets.slice(first).find(p => p.name === 'transaction' && p.action === action)
+        await wait(ack, 'missing cursor-drop acknowledgement')
+        assert.equal(ack().accepted, accepted, 'legacy exact cursor-drop acceptance')
+        if (!accepted) state.bot._client.write('transaction', { windowId: 0, action, accepted: true })
+      }
+      await wait(() => state.packets.slice(first).some(p => p.name === 'window_items') &&
+        count(state.cursor) === expectedCursor, 'cursor did not reconcile after outside click')
+      const drops = () => state.drops.slice(1).map(p => state.dropItems.get(p.entityId)).filter(Boolean)
+      await wait(() => drops().length === expectedDrops.length, 'missing exact authoritative drop entities')
+      const stone = state.bot.registry.itemsByName.stone.id
+      assert.deepEqual(drops().map(item => [item.itemId, count(item)]), expectedDrops.map(count => [stone, count]))
+      assert.ok(state.slots.every(slot => count(slot) === 0), 'forged click created an inventory stack')
+    }
+    const original = state.stateId
+    await outside(1, true, 4, [1])
+    if (!state.legacy) {
+      assert.notEqual(state.stateId, original, 'cursor-only edit must advance state id')
+      await outside(1, false, 4, [1], original)
+    }
+    look(180)
+    await outside(0, true, 0, [1, 4])
+    await outside(0, false, 0, [1, 4])
+    assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, 3, 'empty cursor produced an extra drop')
+    console.log(`PASS ${state.version}: server cursor drops exactly one and then the remaining stack; stale and empty clicks yield no item.`)
     return
   }
 

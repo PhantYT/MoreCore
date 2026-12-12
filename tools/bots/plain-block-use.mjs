@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const campfireFixture = process.env.MC_PLAIN_CAMPFIRE_TOOLS === '1'
 const pathFixture = process.env.MC_PLAIN_SHOVEL_PATH === '1'
 const carveFixture = process.env.MC_PLAIN_CARVE_PUMPKIN === '1'
 const stripFixture = process.env.MC_PLAIN_STRIP_PILLARS === '1'
@@ -193,6 +194,35 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (campfireFixture) {
+    const ordinary = at(0, 1)
+    const soul = at(1, 0)
+    await place('campfire', 0, ordinary)
+    await place('soul_campfire', 0, soul)
+    for (const [slot, name] of [[5, 'wooden_shovel'], [6, 'flint_and_steel'], [7, 'fire_charge']]) {
+      const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
+    }
+    for (const [pos, name, relightSlot] of [[ordinary, 'campfire', 6], [soul, 'soul_campfire', 7]]) {
+      const geometry = Object.entries(block(actor, pos).getProperties()).filter(([k]) => k !== 'lit')
+      const exact = lit => both(state => block(state, pos)?.name === name &&
+        property(state, pos, 'lit') === String(lit) &&
+        geometry.every(([k, v]) => property(state, pos, k) === String(v)))
+      assert.ok(exact(true), 'campfire did not start lit')
+      const click = slot => { select(slot); use(pos, 1, [0.5, 1, 0.5]) }
+      click(5)
+      await sendFence()
+      await wait(() => exact(!enabled), 'shovel did not extinguish ' + name)
+      click(5)
+      await sendFence()
+      assert.ok(exact(!enabled), 'repeated shovel changed cold campfire')
+      click(relightSlot)
+      await sendFence()
+      await wait(() => exact(true), 'ignition item did not relight ' + name)
+    }
+    console.log(`PASS ${actor.version}: shovel and both ignition items change only normal/soul campfire flame (flag ${enabled}).`)
+    return
   }
   if (pathFixture) {
     const grass = at(0, 1)
