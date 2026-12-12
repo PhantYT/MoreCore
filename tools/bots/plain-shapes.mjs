@@ -806,6 +806,24 @@ async function check (server, actor, viewer, enabled) {
     console.log(`PASS ${actor.version}: direct wall, floor and ceiling supports for dry amethyst (neighbor flag ${enabled}).`)
   }
 
+  const cakeFloor = at(-3, 0)
+  const cakePos = cakeFloor.offset(0, 1, 0)
+  const cakeDecoy = cakePos.offset(0, 0, -1)
+  await place('stone', 0, cakeFloor)
+  await place('stone', 0, cakeDecoy.offset(0, -1, 0))
+  await place('stone', 0, cakeDecoy)
+  await place('cake', 0, cakePos)
+  await dig(cakeDecoy)
+  await sendFence()
+  assert.ok(states.every(client => block(client, cakePos)?.name === 'cake'),
+    'side stone removal detached cake')
+  await dig(cakeFloor)
+  await sendFence()
+  const expectedCake = enabled ? 'air' : 'cake'
+  assert.ok(states.every(client => block(client, cakePos)?.name === expectedCake),
+    'cake floor support opt-in/default mismatch')
+  console.log(`PASS ${actor.version}: direct stone floor for cake (neighbor flag ${enabled}).`)
+
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {
     east: arms, west: arms, north: 'none', south: 'none', up, waterlogged: false

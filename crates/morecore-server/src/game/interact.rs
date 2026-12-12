@@ -1043,6 +1043,7 @@ impl Region {
                         || block::dry_standing_sign_uses_support(attachment, before, face)
                         || block::wool_carpet_uses_support(attachment, before, face)
                         || block::vertical_bell_uses_support(attachment, before, face)
+                        || block::cake_uses_stone_floor(attachment, before, face)
                         || block::simple_pressure_plate_uses_support(attachment, before, face)
                         || ((block::inactive_switch_uses_face(attachment, face)
                             || block::dry_amethyst_uses_face(attachment, face))

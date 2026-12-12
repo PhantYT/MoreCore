@@ -210,6 +210,7 @@ pub struct SetScore<'a> {
     pub holder: &'a str,
     pub objective: &'a str,
     pub value: i32,
+    pub display_name: Option<&'a Text>,
     pub number_format: Option<ScoreNumberFormat<'a>>,
 }
 
@@ -228,6 +229,18 @@ impl Clientbound for SetScore<'_> {
         } else {
             Vec::new()
         };
+        let mut display_bytes = Vec::new();
+        if v != V1_16_5 {
+            if let Some(display_name) = self.display_name {
+                write_text(&mut display_bytes, display_name, v)?;
+                if display_bytes.len() > MAX_TITLE_BYTES {
+                    return Err(EncodeError::Unrepresentable(
+                        "scoreboard row display name length",
+                        v.name(),
+                    ));
+                }
+            }
+        }
         out.write_string_checked(self.holder, MAX_HOLDER)?;
         if v == V1_16_5 {
             out.write_varint(0); // create/change score
@@ -235,7 +248,8 @@ impl Clientbound for SetScore<'_> {
         out.write_string_checked(self.objective, MAX_OBJECTIVE)?;
         out.write_varint(self.value);
         if v != V1_16_5 {
-            out.write_bool(false); // optional display name absent
+            out.write_bool(self.display_name.is_some());
+            out.write_bytes(&display_bytes);
             write_number_format(out, self.number_format, &fixed);
         }
         Ok(())
@@ -349,6 +363,7 @@ mod tests {
                         holder: "row",
                         objective: "round",
                         value: -7,
+                        display_name: Some(&fixed),
                         number_format: Some(number_format),
                     },
                     v,
@@ -363,7 +378,8 @@ mod tests {
                 assert_eq!(r.string(16).unwrap(), "round");
                 assert_eq!(r.varint(), Ok(-7));
                 if v != V1_16_5 {
-                    assert_eq!(r.u8(), Ok(0));
+                    assert_eq!(r.u8(), Ok(1));
+                    title(&mut r, v);
                     assert_eq!(r.u8(), Ok(1));
                     assert_eq!(r.varint(), Ok(kind));
                     if kind == 2 {
@@ -475,6 +491,7 @@ mod tests {
                 holder: "synthetic",
                 objective: "round",
                 value: -37,
+                display_name: None,
                 number_format: None,
             };
             let wire = encode(&score, v).unwrap();
@@ -533,6 +550,7 @@ mod tests {
                 holder: &holder,
                 objective: "round",
                 value: 0,
+                display_name: None,
                 number_format: None,
             };
             assert_eq!(

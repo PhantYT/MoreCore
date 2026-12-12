@@ -955,7 +955,7 @@ impl Region {
 
         const CROP_PROBES_PER_TICK: usize = 4;
         // Preserve the conservative trusted-light fallback for farmland
-        // crops. Wart and cocoa do not need daylight, sky, or a specific dimension.
+        // crops. Wart, cocoa and sugar cane do not need daylight or open sky.
         let has_crops = self.chunks.has_crop_candidates()
             && ctx.world.dimension == Dimension::Overworld
             && (0..12_000).contains(&ctx.world.day_time.rem_euclid(24_000));
@@ -993,6 +993,12 @@ impl Region {
             let Some(state) = self.chunks.loaded_terrain_block(pos) else {
                 continue;
             };
+            if super::block::crop_grow::is_sugar_cane(state) {
+                if denominator != 0 && rng.gen_range(0..denominator) == 0 {
+                    self.advance_sugar_cane(ctx, pos, state);
+                }
+                continue;
+            }
             let Some(support) = super::block::crop_grow::natural_support(state, pos)
                 .filter(|p| self.may_use(p.chunk()))
                 .and_then(|p| self.chunks.loaded_terrain_block(p))
@@ -1014,6 +1020,26 @@ impl Region {
         }
         if !changes.is_empty() {
             self.change_blocks(ctx, &changes, None);
+        }
+    }
+
+    fn advance_sugar_cane(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) {
+        let Some((new, extension)) = super::block::crop_grow::grow_sugar_cane(pos, state, |at| {
+            if (ctx.world.min_y()..=ctx.world.max_y()).contains(&at.y) && self.may_use(at.chunk()) {
+                self.chunks.loaded_terrain_block(at)
+            } else {
+                None
+            }
+        }) else {
+            return;
+        };
+        // One preflight for both edits avoids resetting the old tip when
+        // the extension cannot be written (e.g. a read-only chunk).
+        if let Some(top) = extension {
+            let above = pos.relative(morecore_types::Direction::Up);
+            self.change_blocks(ctx, &[(above, top), (pos, new)], None);
+        } else {
+            self.change_blocks(ctx, &[(pos, new)], None);
         }
     }
 

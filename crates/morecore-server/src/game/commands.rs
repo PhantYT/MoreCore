@@ -560,6 +560,11 @@ pub fn tree_for(level: u8) -> CommandTree {
                             t.argument(objective, "score", Parser::Integer { min, max: None }, true);
                         }
                     }
+                    let display = t.literal(players, "display", false);
+                    let name = t.literal(display, "name", false);
+                    let holder = t.argument(name, "holder", word, false);
+                    let objective = t.argument(holder, "objective", word, true);
+                    t.argument(objective, "name", greedy, true);
                     let format = t.literal(players, "numberformat", false);
                     let holder = t.argument(format, "holder", word, false);
                     let objective = t.argument(holder, "objective", word, true);
@@ -1055,7 +1060,9 @@ fn options<'a>(
             "list",
             "operation",
             "numberformat",
+            "display",
         ],
+        ("scoreboard", ["players", "display"]) => &["name"],
         ("scoreboard", ["players", "numberformat", _, _]) => &["blank", "fixed"],
         ("scoreboard", ["objectives"]) => &["add", "remove", "list", "modify", "setdisplay"],
         ("scoreboard", ["objectives", "modify", _]) => &["displayname", "numberformat", "rendertype"],
@@ -1452,7 +1459,7 @@ fn team_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
     }
 }
 
-fn fixed_scoreboard_text(raw: &str) -> Option<Text> {
+fn plain_scoreboard_text(raw: &str) -> Option<Text> {
     use serde_json::Value;
     if raw.len() > 1024 {
         return None;
@@ -1552,6 +1559,30 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             g.scoreboard
                 .operate(target_objective, target, operation, source_objective, source)
         }
+        ["players", "display", "name", holder, objective] => {
+            g.scoreboard.set_row_name(objective, holder, None)
+        }
+        ["players", "display", "name", holder, objective, _, ..] => {
+            let mut tail = rest;
+            for token in ["players", "display", "name", holder, objective] {
+                tail = tail[token.len()..].trim_start();
+            }
+            let Some(name) = plain_scoreboard_text(tail) else {
+                fail(
+                    g,
+                    "Expected display name with one plain JSON string or text object, up to 64 UTF-16 units.",
+                );
+                return;
+            };
+            g.scoreboard.set_row_name(objective, holder, Some(name))
+        }
+        ["players", "display", ..] => {
+            fail(
+                g,
+                "Expected players display name <holder> <objective> [plain JSON text].",
+            );
+            return;
+        }
         ["players", "numberformat", holder, objective] => {
             g.scoreboard
                 .set_row_format(objective, holder, NumberFormat::Default)
@@ -1565,7 +1596,7 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             for token in ["players", "numberformat", holder, objective, "fixed"] {
                 tail = tail[token.len()..].trim_start();
             }
-            let Some(contents) = fixed_scoreboard_text(tail) else {
+            let Some(contents) = plain_scoreboard_text(tail) else {
                 fail(
                     g,
                     "Expected fixed numberformat with one plain JSON string or text object, up to 64 UTF-16 units.",
@@ -1665,7 +1696,7 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             for token in ["objectives", "modify", name, "numberformat", "fixed"] {
                 tail = tail[token.len()..].trim_start();
             }
-            let Some(contents) = fixed_scoreboard_text(tail) else {
+            let Some(contents) = plain_scoreboard_text(tail) else {
                 fail(
                     g,
                     "Expected fixed numberformat with one plain JSON string or text object, up to 64 UTF-16 units.",
@@ -5167,12 +5198,12 @@ mod tests {
     #[test]
     fn fixed_scoreboard_labels_are_small_plain_json_literals_only() {
         assert_eq!(
-            fixed_scoreboard_text(r#""Point total""#),
+            plain_scoreboard_text(r#""Point total""#),
             Some(Text::literal("Point total"))
         );
-        assert_eq!(fixed_scoreboard_text(r#"{"text":"✔"}"#), Some(Text::literal("✔")));
-        assert!(fixed_scoreboard_text(&format!(r#""{}""#, "😀".repeat(32))).is_some());
-        assert!(fixed_scoreboard_text(&format!(r#""{}""#, "😀".repeat(33))).is_none());
+        assert_eq!(plain_scoreboard_text(r#"{"text":"✔"}"#), Some(Text::literal("✔")));
+        assert!(plain_scoreboard_text(&format!(r#""{}""#, "😀".repeat(32))).is_some());
+        assert!(plain_scoreboard_text(&format!(r#""{}""#, "😀".repeat(33))).is_none());
         for raw in [
             r#"{"text":"x","color":"red"}"#,
             r#"["x"]"#,
@@ -5180,7 +5211,7 @@ mod tests {
             r#""a\nb""#,
             r#""a" run list"#,
         ] {
-            assert!(fixed_scoreboard_text(raw).is_none());
+            assert!(plain_scoreboard_text(raw).is_none());
         }
     }
     use morecore_protocol::packets::encode;

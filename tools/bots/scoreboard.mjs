@@ -474,6 +474,37 @@ try {
     verifyRow(c, c.scoreEvents[n + 2], -1, true)
     verifyRow(c, c.scoreEvents[n + 3], -1, false)
   }
+  const nameBase = literalBase.map(([c, n]) => [c, n + 4])
+  const rowName = '/scoreboard players display name StyledSwap styled'
+  const label = 'Label only 一'
+  const named = rowName + ' {"text":"' + label + '"}'
+  await expect(first, named, 'command.unknown.command')
+  await expect(ops[2], '/scoreboard players display name * styled "Label"', 'not a selector')
+  await expect(ops[2], '/scoreboard players display name Unknown styled "Label"', 'No such scoreboard score.')
+  await expect(ops[2], rowName + ' {"translate":"unsafe"}', 'Expected display name')
+  await expect(ops[2], named, 'Scoreboard updated')
+  await expect(ops[2], rowName + ' "' + label + '"', 'Scoreboard updated')
+  await expect(ops[2], row + ' blank', 'Scoreboard updated')
+  await expect(ops[2], '/scoreboard players get StyledSwap styled', 'Scoreboard score: -1')
+  await expectCounts(nameBase.map(([c, n]) => [c, n + 2]))
+  function verifyName (c, packet, blank, named) {
+    verifyRow(c, packet, -1, blank)
+    if (c.version === '1.16.5' || !named) assert.equal(packet.display_name, undefined)
+    else assert(JSON.stringify(packet.display_name).includes(label))
+  }
+  for (const [c, n] of nameBase) {
+    verifyName(c, c.scoreEvents[n], false, true)
+    verifyName(c, c.scoreEvents[n + 1], true, true)
+  }
+  const nameJoin = open('LabelViewer', versions[2])
+  await until(() => nameJoin.joined && nameJoin.chunks > 0 &&
+    nameJoin.scoreEvents.some(p => p.kind === 'scoreboard_score' && p.itemName === 'StyledSwap'),
+  'Named score-row snapshot not received')
+  verifyName(nameJoin, nameJoin.scoreEvents.find(p => p.kind === 'scoreboard_score' && p.itemName === 'StyledSwap'), true, true)
+  await expect(ops[2], rowName, 'Scoreboard updated')
+  await expectCounts(nameBase.map(([c, n]) => [c, n + 3]))
+  for (const [c, n] of nameBase) verifyName(c, c.scoreEvents[n + 2], true, false)
+  console.log('PASS native displayed score row label, exact holder, independent numeric format, reset and snapshot.')
   console.log('PASS native fixed score row, unchanged score, dedup, legacy numeric fallback and modern snapshot.')
   console.log('PASS native per-holder blank override, signed updates, reset, legacy fallback and join.')
   console.log('PASS native fixed scoreboard text on 1.21.4/1.21.11, legacy fallback, dedup and snapshot.')

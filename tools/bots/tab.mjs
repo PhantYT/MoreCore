@@ -371,6 +371,9 @@ try {
     await complete(admin, rowFormat + 'b', rowFormat.length, 1, ['blank'])
     await complete(guest, rowFormat + 'b', rowFormat.length, 1, [])
     await complete(admin, rowFormat + 'f', rowFormat.length, 1, ['fixed'])
+    const rowDisplay = '/scoreboard players display '
+    await complete(admin, rowDisplay + 'n', rowDisplay.length, 1, ['name'])
+    await complete(guest, rowDisplay + 'n', rowDisplay.length, 1, [])
     const colorSlot = '/scoreboard objectives setdisplay sidebar.team.dark_'
     const colorSlotStart = '/scoreboard objectives setdisplay '.length
     await complete(admin, colorSlot, colorSlotStart, colorSlot.length - colorSlotStart,

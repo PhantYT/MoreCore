@@ -39,6 +39,7 @@ struct Objective {
     number_format: NumberFormat,
     scores: BTreeMap<String, i32>,
     row_formats: BTreeMap<String, NumberFormat>,
+    row_names: BTreeMap<String, Text>,
 }
 
 #[derive(Default)]
@@ -136,6 +137,7 @@ pub(super) enum Event {
         objective: String,
         holder: String,
         value: i32,
+        display_name: Option<Box<Text>>,
         number_format: NumberFormat,
     },
     Reset {
@@ -155,11 +157,13 @@ impl Clientbound for Wire<'_> {
                 objective,
                 holder,
                 value,
+                display_name,
                 number_format,
             } => SetScore {
                 objective,
                 holder,
                 value: *value,
+                display_name: display_name.as_deref(),
                 number_format: number_format.wire(),
             }
             .id(version),
@@ -211,11 +215,13 @@ impl Clientbound for Wire<'_> {
                 objective,
                 holder,
                 value,
+                display_name,
                 number_format,
             } => SetScore {
                 objective,
                 holder,
                 value: *value,
+                display_name: display_name.as_deref(),
                 number_format: number_format.wire(),
             }
             .encode_body(out, version),
@@ -284,6 +290,7 @@ impl Scoreboard {
                 number_format: NumberFormat::Default,
                 scores: BTreeMap::new(),
                 row_formats: BTreeMap::new(),
+                row_names: BTreeMap::new(),
             },
         );
         Ok(())
@@ -470,6 +477,11 @@ impl Scoreboard {
                     objective: objective.to_owned(),
                     holder: holder.to_owned(),
                     value,
+                    display_name: self.objectives[objective]
+                        .row_names
+                        .get(holder)
+                        .cloned()
+                        .map(Box::new),
                     number_format: self.objectives[objective]
                         .row_formats
                         .get(holder)
@@ -510,6 +522,7 @@ impl Scoreboard {
                 objective: objective.to_owned(),
                 holder: holder.to_owned(),
                 value,
+                display_name: state.row_names.get(holder).cloned().map(Box::new),
                 number_format: state.row_formats.get(holder).cloned().unwrap_or_default(),
             })
             .into_iter()
@@ -540,7 +553,39 @@ impl Scoreboard {
                 objective: objective.to_owned(),
                 holder: holder.to_owned(),
                 value,
+                display_name: state.row_names.get(holder).cloned().map(Box::new),
                 number_format: format,
+            })
+            .into_iter()
+            .collect())
+    }
+
+    /// Optional per-row display label; does not rename the holder key or change its score.
+    pub(super) fn set_row_name(
+        &mut self,
+        objective: &str,
+        holder: &str,
+        display_name: Option<Text>,
+    ) -> Result<Vec<Event>, Error> {
+        Self::checked_holder(holder)?;
+        let visible = self.is_displayed(objective);
+        let state = self.objectives.get_mut(objective).ok_or(Error::NotFound)?;
+        let value = *state.scores.get(holder).ok_or(Error::MissingScore)?;
+        if state.row_names.get(holder) == display_name.as_ref() {
+            return Ok(Vec::new());
+        }
+        if let Some(title) = &display_name {
+            state.row_names.insert(holder.to_owned(), title.clone());
+        } else {
+            state.row_names.remove(holder);
+        }
+        Ok(visible
+            .then(|| Event::Set {
+                objective: objective.to_owned(),
+                holder: holder.to_owned(),
+                value,
+                display_name: display_name.map(Box::new),
+                number_format: state.row_formats.get(holder).cloned().unwrap_or_default(),
             })
             .into_iter()
             .collect())
@@ -581,6 +626,7 @@ impl Scoreboard {
         let state = self.objectives.get_mut(objective).ok_or(Error::NotFound)?;
         state.scores.remove(holder).ok_or(Error::MissingScore)?;
         state.row_formats.remove(holder);
+        state.row_names.remove(holder);
         Ok(visible
             .then(|| Event::Reset {
                 objective: objective.to_owned(),
@@ -599,6 +645,7 @@ impl Scoreboard {
         for (name, objective) in &mut self.objectives {
             if objective.scores.remove(holder).is_some() {
                 objective.row_formats.remove(holder);
+                objective.row_names.remove(holder);
                 removed = true;
                 if self.slots.iter().flatten().any(|tracked| tracked == name) {
                     events.push(Event::Reset {
@@ -621,6 +668,7 @@ impl Scoreboard {
                 objective: objective.to_owned(),
                 holder: holder.clone(),
                 value: *value,
+                display_name: state.row_names.get(holder).cloned().map(Box::new),
                 number_format: state.row_formats.get(holder).cloned().unwrap_or_default(),
             }));
         }
@@ -837,12 +885,14 @@ mod tests {
                     objective: "a".into(),
                     holder: "a".into(),
                     value: -7,
+                    display_name: None,
                     number_format: NumberFormat::Default,
                 },
                 Event::Set {
                     objective: "a".into(),
                     holder: "z".into(),
                     value: i32::MIN,
+                    display_name: None,
                     number_format: NumberFormat::Default,
                 }
             ]
@@ -955,6 +1005,7 @@ mod tests {
                 objective: "v".into(),
                 holder: "absent".into(),
                 value: -3,
+                display_name: None,
                 number_format: NumberFormat::Default,
             }]
         );
@@ -1015,6 +1066,7 @@ mod tests {
             objective: "visible".into(),
             holder: holder.into(),
             value,
+            display_name: None,
             number_format: NumberFormat::Default,
         };
         assert_eq!(
@@ -1055,6 +1107,7 @@ mod tests {
                 objective: "a".into(),
                 holder: "holder".into(),
                 value: i32::MIN,
+                display_name: None,
                 number_format: NumberFormat::Default,
             }]
         );
@@ -1250,6 +1303,64 @@ mod tests {
             Event::Set {
                 value: 10,
                 number_format: NumberFormat::Default,
+                ..
+            }
+        ));
+    }
+    #[test]
+    fn row_label_keeps_holder_and_formats_until_score_is_reset() {
+        let mut board = Scoreboard::default();
+        for objective in ["one", "two"] {
+            board.create(objective, Text::literal(objective)).unwrap();
+            board.set_score(objective, "holder", 7).unwrap();
+        }
+        let label = Text::literal("Display only");
+        assert_eq!(
+            board.set_row_name("one", "missing", Some(label.clone())),
+            Err(Error::MissingScore)
+        );
+        assert!(
+            board
+                .set_row_name("one", "holder", Some(label.clone()))
+                .unwrap()
+                .is_empty()
+        );
+        board.display(ScoreSlot::Sidebar, Some("one")).unwrap();
+        board.display(ScoreSlot::List, Some("two")).unwrap();
+        assert!(
+            board
+                .set_row_name("one", "holder", Some(label.clone()))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            matches!(board.set_row_format("one", "holder", NumberFormat::Blank).unwrap()[0],
+            Event::Set { ref holder, value: 7, display_name: Some(ref shown), number_format: NumberFormat::Blank, .. }
+            if holder == "holder" && **shown == label)
+        );
+        assert!(
+            board
+                .snapshot()
+                .iter()
+                .any(|e| matches!(e, Event::Set { objective, display_name: None, .. } if objective == "two"))
+        );
+        board.reset_score("one", "holder").unwrap();
+        assert!(matches!(
+            board.set_score("one", "holder", 8).unwrap()[0],
+            Event::Set {
+                value: 8,
+                display_name: None,
+                number_format: NumberFormat::Default,
+                ..
+            }
+        ));
+        board.set_row_name("one", "holder", Some(label)).unwrap();
+        board.reset_holder("holder").unwrap();
+        assert!(matches!(
+            board.set_score("one", "holder", 9).unwrap()[0],
+            Event::Set {
+                value: 9,
+                display_name: None,
                 ..
             }
         ));

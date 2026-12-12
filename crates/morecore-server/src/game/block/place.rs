@@ -770,6 +770,14 @@ pub(in crate::game) fn isolated_tripwire_hook_uses_face(hook: BlockState, face: 
         && hook.get("powered") == Some("false")
 }
 
+/// A cake (even with a candle or missing slices) requires a solid block below.
+pub(in crate::game) fn cake_uses_stone_floor(cake: BlockState, support: BlockState, face: Direction) -> bool {
+    face == Up && cake.is_valid() && support.is_valid() && support.block().name == "stone" && {
+        let name = cake.block().name;
+        name == "cake" || name == "candle_cake" || name.ends_with("_candle_cake")
+    }
+}
+
 /// A dry amethyst growth faces away from the single sturdy face it rests on.
 pub(in crate::game) fn dry_amethyst_uses_face(crystal: BlockState, face: Direction) -> bool {
     crystal.is_valid()
@@ -1515,6 +1523,25 @@ mod soil_tests {
         }
         assert!(!isolated_tripwire_hook_uses_face(block("ladder"), East));
         assert!(!isolated_tripwire_hook_uses_face(BlockState(u16::MAX), West));
+    }
+
+    #[test]
+    fn exact_cakes_detach_only_from_known_stone_directly_below() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let stone = block("stone");
+        for name in [
+            "cake[bites=0]",
+            "cake[bites=6]",
+            "candle_cake[lit=false]",
+            "red_candle_cake[lit=true]",
+        ] {
+            for face in Direction::ALL {
+                assert_eq!(cake_uses_stone_floor(block(name), stone, face), face == Up);
+            }
+            assert!(!cake_uses_stone_floor(block(name), block("water"), Up));
+        }
+        assert!(!cake_uses_stone_floor(block("candle"), stone, Up));
+        assert!(!cake_uses_stone_floor(BlockState(u16::MAX), stone, Up));
     }
 
     #[test]

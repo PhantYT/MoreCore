@@ -80,7 +80,67 @@ pub(in crate::game) fn can_grow_naturally(state: BlockState) -> bool {
 }
 
 pub(in crate::game) fn can_grow_without_daylight(state: BlockState) -> bool {
-    natural_next(state).is_some_and(|(_, kind)| matches!(kind, NaturalCrop::NetherWart | NaturalCrop::Cocoa))
+    is_sugar_cane(state)
+        || natural_next(state)
+            .is_some_and(|(_, kind)| matches!(kind, NaturalCrop::NetherWart | NaturalCrop::Cocoa))
+}
+
+pub(in crate::game) fn is_sugar_cane(state: BlockState) -> bool {
+    super::sugar_cane_harvest::is_cane(state)
+}
+
+/// Vanilla increments the age of an exposed tip, then extends at 15 and
+/// resets its old tip. Check a surviving wet root conservatively; the
+/// supplied reader may return only owned, loaded, in-height terrain.
+pub(in crate::game) fn grow_sugar_cane(
+    pos: BlockPos,
+    state: BlockState,
+    mut read: impl FnMut(BlockPos) -> Option<BlockState>,
+) -> Option<(BlockState, Option<BlockState>)> {
+    if !is_sugar_cane(state) {
+        return None;
+    }
+    const CANE_AGES: [&str; 16] = [
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
+    ];
+    let current = state.get("age")?;
+    let age = CANE_AGES.iter().position(|&a| a == current)?;
+    if !read(pos.relative(Direction::Up)).is_some_and(|s| s.is_valid() && s.is_air()) {
+        return None;
+    }
+    let mut soil_pos = pos.relative(Direction::Down);
+    let mut soil = read(soil_pos).filter(|s| s.is_valid())?;
+    if is_sugar_cane(soil) {
+        soil_pos = soil_pos.relative(Direction::Down);
+        soil = read(soil_pos).filter(|s| s.is_valid())?;
+        // Three segments (the tip plus two below) never extend or age.
+        if is_sugar_cane(soil) {
+            return None;
+        }
+    }
+    if !(morecore_data::block_has_tag(soil.block_id(), "sand")
+        || morecore_data::block_has_tag(soil.block_id(), "dirt"))
+        || ![
+            Direction::North,
+            Direction::South,
+            Direction::East,
+            Direction::West,
+        ]
+        .into_iter()
+        .any(|face| {
+            read(soil_pos.relative(face)).is_some_and(|s| {
+                s.is_valid() && (matches!(s.block().name, "water" | "frosted_ice") || super::holds_water(s))
+            })
+        })
+    {
+        return None;
+    }
+    if age < 15 {
+        Some((state.with("age", CANE_AGES[age + 1])?, None))
+    } else {
+        let age_zero = state.with("age", "0")?;
+        Some((age_zero, Some(age_zero)))
+    }
 }
 
 /// Do not load unknown neighbors while checking a natural-growth candidate.
@@ -147,6 +207,75 @@ mod tests {
 
     fn block(name: &str) -> BlockState {
         BlockState::parse(name).unwrap()
+    }
+
+    #[test]
+    fn sugar_cane_ages_then_sprouts_once_and_requires_known_wet_support() {
+        let root = BlockPos::new(15, 4, 0);
+        let wet = root.offset(1, -1, 0);
+        let soil = root.relative(Direction::Down);
+        let tip = root.relative(Direction::Up);
+        let above_tip = tip.relative(Direction::Up);
+        let cane = block("sugar_cane");
+        let sand = block("sand");
+        let water = block("water[level=1]");
+        let plan = |pos, age: &str, cells: &[(BlockPos, BlockState)]| {
+            let state = cane.with("age", age).unwrap();
+            grow_sugar_cane(pos, state, |p| {
+                cells.iter().find(|(at, _)| *at == p).map(|(_, state)| *state)
+            })
+        };
+
+        assert!(can_grow_without_daylight(cane));
+        assert!(!can_grow_naturally(cane));
+        assert!(!can_fertilize(cane));
+        let base_open = [(tip, BlockState::AIR), (soil, sand), (wet, water)];
+        for age in 0..15 {
+            assert_eq!(
+                plan(root, &age.to_string(), &base_open),
+                Some((cane.with("age", &(age + 1).to_string()).unwrap(), None))
+            );
+        }
+        assert_eq!(plan(root, "15", &base_open), Some((cane, Some(cane))));
+        assert_eq!(plan(root, "15", &base_open[..2]), None);
+        assert_eq!(plan(root, "15", &[(soil, sand), (wet, water)]), None);
+        assert_eq!(
+            plan(root, "15", &[(tip, water), (soil, sand), (wet, water)]),
+            None
+        );
+        assert_eq!(
+            plan(
+                root,
+                "15",
+                &[(tip, BlockState::AIR), (soil, block("stone")), (wet, water)]
+            ),
+            None
+        );
+        assert_eq!(
+            plan(
+                tip,
+                "15",
+                &[
+                    (above_tip, BlockState::AIR),
+                    (root, cane),
+                    (soil, sand),
+                    (wet, water)
+                ]
+            ),
+            Some((cane, Some(cane)))
+        );
+        assert_eq!(
+            plan(
+                above_tip,
+                "15",
+                &[
+                    (above_tip.relative(Direction::Up), BlockState::AIR),
+                    (tip, cane),
+                    (root, cane)
+                ]
+            ),
+            None
+        );
     }
 
     #[test]
