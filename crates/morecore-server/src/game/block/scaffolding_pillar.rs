@@ -7,6 +7,16 @@ fn stone(state: BlockState) -> bool {
     state.is_valid() && state.block().name == "stone"
 }
 
+// Keep this placement-only addition separate from the stone-only
+// cantilever and scheduled grounding contracts.
+fn pillar_floor(state: BlockState) -> bool {
+    stone(state)
+        || (state.is_valid()
+            && state.block().name == "stone_slab"
+            && state.get("waterlogged") == Some("false")
+            && matches!(state.get("type"), Some("top" | "double")))
+}
+
 fn dry_scaffold(state: BlockState) -> bool {
     state.is_valid() && state.block().name == "scaffolding" && state.get("waterlogged") == Some("false")
 }
@@ -20,11 +30,11 @@ pub fn stable(
         return None;
     }
     let below = immediate?;
-    if stone(below)
+    if pillar_floor(below)
         || (dry_scaffold(below)
             && below.get("distance") == Some("0")
             && below.get("bottom") == Some("false")
-            && second().is_some_and(stone))
+            && second().is_some_and(pillar_floor))
     {
         new.with("distance", "0")?.with("bottom", "false")
     } else {
@@ -96,6 +106,23 @@ pub fn grounded(scaffold: BlockState, floor: Option<BlockState>) -> Option<Block
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_dry_upper_slab_face_grounds_direct_and_one_proved_vertical_placement() {
+        let read = |s: &str| BlockState::parse(s).unwrap();
+        let new = read("scaffolding[bottom=false,distance=7,waterlogged=false]");
+        let correct = new.with("distance", "0").unwrap();
+        for half in ["top", "double", "bottom"] {
+            let slab = read(&format!("stone_slab[type={half},waterlogged=false]"));
+            let want = (half != "bottom").then_some(correct);
+            assert_eq!(stable(new, Some(slab), || None), want);
+            assert_eq!(stable(new, Some(correct), || Some(slab)), want);
+            assert_eq!(grounded(new, Some(slab)), None);
+        }
+        let wet = read("stone_slab[type=top,waterlogged=true]");
+        assert_eq!(stable(new, Some(wet), || None), None);
+        assert_eq!(stable(new, Some(correct), || Some(wet)), None);
+    }
+
     #[test]
     fn one_rise_over_a_proved_arm_inherits_distance_but_not_its_bottom_brace() {
         let block = |s: &str| BlockState::parse(s).unwrap();

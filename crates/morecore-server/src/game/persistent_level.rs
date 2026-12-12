@@ -1347,6 +1347,29 @@ fn checked_import_paths(source: &Path, destination: &Path) -> Result<(PathBuf, P
     Ok((source, destination))
 }
 
+fn import_sidecar_position(name: &str) -> Option<morecore_types::ChunkPos> {
+    let (x, z) = name.strip_prefix("c.")?.strip_suffix(".mcc")?.split_once('.')?;
+    let pos = morecore_types::ChunkPos::new(x.parse().ok()?, z.parse().ok()?);
+    (format!("c.{}.{}.mcc", pos.x, pos.z) == name
+        && (-1_875_000..1_875_000).contains(&pos.x)
+        && (-1_875_000..1_875_000).contains(&pos.z))
+    .then_some(pos)
+}
+
+fn copy_import_file(from: &Path, to: &Path, revision: &ImportRegionRevision) -> io::Result<()> {
+    revision.verify(from.symlink_metadata()?)?;
+    let mut input = File::open(from)?;
+    revision.verify(input.metadata()?)?;
+    let mut output = OpenOptions::new().create_new(true).write(true).open(to)?;
+    let copied = io::copy(&mut (&mut input).take(revision.len + 1), &mut output)?;
+    if copied != revision.len {
+        return Err(io::Error::other("source terrain file changed during import"));
+    }
+    revision.verify(input.metadata()?)?;
+    revision.verify(from.symlink_metadata()?)?;
+    output.sync_all()
+}
+
 fn import_selected(
     source: &Path,
     destination: &Path,
@@ -1397,24 +1420,12 @@ fn import_selected(
     let source_region_dir = source_terrain.join("region");
     require_dir(&source_region_dir).map_err(|e| fmt(&e))?;
     let mut regions = Vec::new();
+    let mut sidecars = std::collections::BTreeMap::new();
     let mut bytes = 0u64;
     for entry in fs::read_dir(&source_region_dir).map_err(|e| fmt(&e))? {
         let entry = entry.map_err(|e| fmt(&e))?;
         let file_name = entry.file_name();
         let file = file_name.to_str().ok_or("non-UTF-8 terrain filename")?;
-        let parts: Vec<_> = file.split('.').collect();
-        let ["r", x, z, "mca"] = parts.as_slice() else {
-            return Err(format!(
-                "unsupported terrain entry {file}; external .mcc chunks are not imported"
-            ));
-        };
-        let pos = RegionPos {
-            x: x.parse().map_err(|_| format!("invalid region name: {file}"))?,
-            z: z.parse().map_err(|_| format!("invalid region name: {file}"))?,
-        };
-        if pos.x.unsigned_abs() > 58_594 || pos.z.unsigned_abs() > 58_594 || pos.file_name() != file {
-            return Err(format!("invalid or out-of-range region: {file}"));
-        }
         let path = entry.path();
         require_file(&path).map_err(|e| fmt(&e))?;
         let revision =
@@ -1423,6 +1434,29 @@ fn import_selected(
             .checked_add(revision.len)
             .filter(|n| *n <= (8u64 << 30))
             .ok_or("terrain import exceeds 8 GiB")?;
+        if let Some(pos) = pregen_only.then(|| import_sidecar_position(file)).flatten() {
+            if revision.len == 0 || revision.len > super::world_disk::MAX_COMPRESSED as u64 {
+                return Err(format!("invalid size of external terrain sidecar {file}"));
+            }
+            if sidecars.len() >= 4096 {
+                return Err("terrain import exceeds 4,096 external sidecars".into());
+            }
+            if sidecars.insert(pos, (path, revision)).is_some() {
+                return Err(format!("duplicate external terrain sidecar {file}"));
+            }
+            continue;
+        }
+        let parts: Vec<_> = file.split('.').collect();
+        let ["r", x, z, "mca"] = parts.as_slice() else {
+            return Err(format!("unsupported terrain entry {file}"));
+        };
+        let pos = RegionPos {
+            x: x.parse().map_err(|_| format!("invalid region name: {file}"))?,
+            z: z.parse().map_err(|_| format!("invalid region name: {file}"))?,
+        };
+        if pos.x.unsigned_abs() > 58_594 || pos.z.unsigned_abs() > 58_594 || pos.file_name() != file {
+            return Err(format!("invalid or out-of-range region: {file}"));
+        }
         regions.push((pos, path, revision));
         if regions.len() > 4096 {
             return Err("terrain import exceeds 4,096 regions".into());
@@ -1476,36 +1510,13 @@ fn import_selected(
         let mut protochunks = 0usize;
         let mut normalized = 0usize;
         let mut have_spawn_chunk = false;
+        let mut used_sidecars = std::collections::BTreeSet::new();
         for (region_pos, from, revision) in &regions {
             let region_pos = *region_pos;
             let path = region_dir.join(region_pos.file_name());
             let region_error = |e: io::Error| format!("{}: {e}", from.display());
-            revision
-                .verify(from.symlink_metadata().map_err(region_error)?)
-                .map_err(region_error)?;
-            let mut input = File::open(from).map_err(region_error)?;
-            revision
-                .verify(input.metadata().map_err(region_error)?)
-                .map_err(region_error)?;
-            let mut output = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&path)
-                .map_err(|e| fmt(&e))?;
-            let copied =
-                io::copy(&mut (&mut input).take(revision.len + 1), &mut output).map_err(|e| fmt(&e))?;
-            if copied != revision.len {
-                return Err(format!("source region changed during import: {}", from.display()));
-            }
-            revision
-                .verify(input.metadata().map_err(region_error)?)
-                .map_err(region_error)?;
-            revision
-                .verify(from.symlink_metadata().map_err(region_error)?)
-                .map_err(region_error)?;
-            output.sync_all().map_err(|e| fmt(&e))?;
-            drop(output);
-            if copied == 0 {
+            copy_import_file(from, &path, revision).map_err(region_error)?;
+            if revision.len == 0 {
                 // A canonical empty placeholder contains no slots to verify, normalize
                 // or filter. Preserve it byte-for-byte; only a later edit initializes it.
                 continue;
@@ -1526,18 +1537,47 @@ fn import_selected(
                     {
                         return Err(format!("chunk {}, {} is outside the world border", pos.x, pos.z));
                     }
-                    let ChunkPayload::Inline(encoded) = record.payload else {
-                        return Err(format!(
-                            "external terrain record at {}, {} is not supported",
-                            pos.x, pos.z
-                        ));
-                    };
                     let at_chunk = |e: &dyn std::fmt::Display| format!("chunk {}, {}: {e}", pos.x, pos.z);
+                    let (encoded, external) = match record.payload {
+                        ChunkPayload::Inline(encoded) => (encoded, false),
+                        ChunkPayload::External { file_name } if pregen_only => {
+                            let (from, revision) = sidecars.get(&pos).ok_or_else(|| {
+                                format!("missing referenced external terrain sidecar {file_name}")
+                            })?;
+                            let copied = region_dir.join(file_name);
+                            copy_import_file(from, &copied, revision).map_err(|e| at_chunk(&e))?;
+                            used_sidecars.insert(pos);
+                            let mut data = Vec::new();
+                            File::open(copied)
+                                .map_err(|e| at_chunk(&e))?
+                                .take(revision.len + 1)
+                                .read_to_end(&mut data)
+                                .map_err(|e| at_chunk(&e))?;
+                            if data.len() as u64 != revision.len {
+                                return Err(format!(
+                                    "copied external terrain size differs at {}, {}",
+                                    pos.x, pos.z
+                                ));
+                            }
+                            (data, true)
+                        }
+                        ChunkPayload::External { file_name } => {
+                            return Err(format!(
+                                "external terrain sidecar {file_name} requires pregen-only import"
+                            ));
+                        }
+                    };
                     let raw = inflate(record.compression, encoded).map_err(|e| at_chunk(&e))?;
                     let Some(terrain) =
                         canonical_import_record_in_dimension(&raw, pos, !pregen_only, dimension)
                             .map_err(|e| at_chunk(&e))?
                     else {
+                        if external {
+                            return Err(format!(
+                                "external terrain chunk {}, {} is not fully generated",
+                                pos.x, pos.z
+                            ));
+                        }
                         proto_slots.push((z * 32 + x) as u64);
                         continue;
                     };
@@ -1557,6 +1597,9 @@ fn import_selected(
                         have_spawn_chunk = true;
                     }
                     if let Cow::Owned(terrain) = terrain {
+                        if external {
+                            return Err("external terrain normalization is unsupported".into());
+                        }
                         let encoded = deflate(pos, &terrain).map_err(|e| at_chunk(&e))?;
                         region
                             .write_chunk(pos, Compression::Zlib, record.timestamp, &encoded)
@@ -1573,6 +1616,9 @@ fn import_selected(
                 RegionFile::open(&path, region_pos).map_err(|e| format!("{}: {e}", path.display()))?;
                 protochunks += proto_slots.len();
             }
+        }
+        if used_sidecars.len() != sidecars.len() {
+            return Err("source contains an unreferenced external terrain sidecar".into());
         }
         if chunks == 0 {
             return Err("source had no fully generated terrain chunks".into());
@@ -1608,7 +1654,12 @@ fn import_selected(
             &source_region_dir,
             regions
                 .iter()
-                .map(|(_, path, revision)| (path.as_path(), revision)),
+                .map(|(_, path, revision)| (path.as_path(), revision))
+                .chain(
+                    sidecars
+                        .values()
+                        .map(|(path, revision)| (path.as_path(), revision)),
+                ),
         )
         .map_err(|e| fmt(&e))?;
         if !LevelData::read(&level_path)
@@ -1623,6 +1674,7 @@ fn import_selected(
                 regions: regions
                     .into_iter()
                     .map(|(_, path, revision)| (path, revision))
+                    .chain(sidecars.into_values())
                     .collect(),
             });
             sync_dir(&destination);
@@ -2487,6 +2539,68 @@ mod tests {
             assert!(stage.exists());
             assert!(!stage.join("morecore.toml").exists());
         }
+
+        // Change just the selected owned source slot to its external Anvil layout.
+        // The encoded full chunk image is kept verbatim in the sidecar.
+        let dim = Dimension::End;
+        let region_dir = dimension_terrain_root(&vanilla.0, dim).join("region");
+        let region_path = region_dir.join("r.0.0.mca");
+        let sidecar = region_dir.join("c.0.0.mcc");
+        let mut bytes = fs::read(&region_path).unwrap();
+        let loc = u32::from_be_bytes(bytes[..4].try_into().unwrap());
+        let offset = ((loc >> 8) * 4096) as usize;
+        let size = u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+        assert_eq!(bytes[offset + 4], 2);
+        let encoded = bytes[offset + 5..offset + 4 + size].to_vec();
+        bytes[offset..offset + 4].copy_from_slice(&1u32.to_be_bytes());
+        bytes[offset + 4] |= 0x80;
+        bytes[offset + 5..offset + 4 + size].fill(0);
+        fs::write(&region_path, &bytes).unwrap();
+
+        let missing = server.0.join("missing-sidecar");
+        assert!(
+            import_pregen_dimension(&vanilla.0, &missing, "end", [3, 70, 3])
+                .unwrap_err()
+                .contains("missing referenced external terrain sidecar")
+        );
+        assert!(!missing.join("morecore.toml").exists());
+
+        fs::write(&sidecar, &encoded).unwrap();
+        let stray = region_dir.join("c.1.0.mcc");
+        fs::write(&stray, &encoded).unwrap();
+        let orphan = server.0.join("orphan-sidecar");
+        assert!(
+            import_pregen_dimension(&vanilla.0, &orphan, "end", [3, 70, 3])
+                .unwrap_err()
+                .contains("unreferenced external terrain sidecar")
+        );
+        assert!(!orphan.join("morecore.toml").exists());
+        fs::remove_file(stray).unwrap();
+
+        let accepted = server.0.join("external-end");
+        import_pregen_dimension(&vanilla.0, &accepted, "end", [3, 70, 3]).unwrap();
+        let managed = PersistentLevel::open_pregen_in_dimension(&accepted, dim).unwrap();
+        let saved_dir = dimension_terrain_root(managed.world_root(), dim).join("region");
+        assert_eq!(fs::read(saved_dir.join("r.0.0.mca")).unwrap(), bytes);
+        assert_eq!(fs::read(saved_dir.join("c.0.0.mcc")).unwrap(), encoded);
+        let mut disk = WorldDisk::open_in_dimension(managed.world_root(), dim).unwrap();
+        let mut chunk = disk
+            .load_chunk(
+                ChunkPos::new(0, 0),
+                dim.min_y(),
+                dim.height(),
+                morecore_data::biome_by_name("the_end").unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            chunk.chunk().block(3, 69, 3),
+            BlockState::parse("end_stone").unwrap()
+        );
+        assert_eq!(chunk.edit_block(BlockPos::new(3, 69, 3), BlockState::AIR), None);
+        assert!(disk.save_chunk(&mut chunk).is_err());
+        assert_eq!(fs::read(region_path).unwrap(), bytes);
+        assert_eq!(fs::read(sidecar).unwrap(), encoded);
     }
 
     #[test]

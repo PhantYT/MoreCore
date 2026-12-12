@@ -49,6 +49,7 @@ enum Ingredient {
     SugarCane,
     Coal,
     CoalBlock,
+    DriedKelp,
     Chest,
     TripwireHook,
 }
@@ -69,6 +70,7 @@ impl Ingredient {
             "sugar_cane" => Some(Self::SugarCane),
             "coal" => Some(Self::Coal),
             "coal_block" => Some(Self::CoalBlock),
+            "dried_kelp" => Some(Self::DriedKelp),
             "chest" => Some(Self::Chest),
             "tripwire_hook" => Some(Self::TripwireHook),
             // These canonical plank blocks share names with the matching vanilla
@@ -221,6 +223,7 @@ impl Workbench {
             }
             CELLS if materials == PISTON.map(Some) => ("piston", 1),
             CELLS if uniform(Ingredient::Coal) => ("coal_block", 1),
+            CELLS if uniform(Ingredient::DriedKelp) => ("dried_kelp_block", 1),
             m if m.count_ones() == 1 && uniform(Ingredient::CoalBlock) => ("coal", 9),
             _ => return None,
         };
@@ -1145,6 +1148,27 @@ mod tests {
         let plan = bench.craft_plan(false).unwrap();
         assert_eq!(plan.backpack[27], Some(item("coal", 10)));
         assert_eq!(plan.backpack[28], Some(item("coal_block", 2)));
+    }
+
+    #[test]
+    fn dried_kelp_requires_the_full_nine_and_preserves_a_tenth() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("dried_kelp", 10));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        for cell in 1..=8 {
+            assert!(bench.pickup(cell, 1));
+        }
+        assert!(bench.pickup(37, 0));
+        assert!(bench.result().is_none());
+        assert!(bench.pickup(37, 0));
+        assert!(bench.pickup(9, 1));
+        assert!(bench.pickup(37, 0));
+        assert_eq!(bench.result(), Some(item("dried_kelp_block", 1)));
+        bench.adopt(bench.craft_plan(false).unwrap());
+        assert_eq!(bench.backpack[27], Some(item("dried_kelp", 1)));
+        assert_eq!(bench.backpack[35], Some(item("dried_kelp_block", 1)));
+        assert!(bench.result().is_none());
     }
 
     #[test]

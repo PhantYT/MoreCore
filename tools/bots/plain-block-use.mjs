@@ -31,7 +31,8 @@ const wetWallHangingSignFixture = process.env.MC_PLAIN_WET_WALL_HANGING_SIGN_SUP
 const wetStandingSignFixture = wetWallHangingSignFixture || wetWallSignFixture || process.env.MC_PLAIN_WET_STANDING_SIGN_SUPPORT === '1'
 const wetLadderFixture = process.env.MC_PLAIN_WET_LADDER_SUPPORT === '1'
 const wetAmethystFixture = process.env.MC_PLAIN_WET_AMETHYST_SUPPORT === '1'
-const scaffoldPillarFixture = process.env.MC_PLAIN_SCAFFOLDING_STONE_PILLAR === '1'
+const scaffoldSlabPillarFixture = process.env.MC_PLAIN_SCAFFOLDING_SLAB_PILLAR === '1'
+const scaffoldPillarFixture = scaffoldSlabPillarFixture || process.env.MC_PLAIN_SCAFFOLDING_STONE_PILLAR === '1'
 const scaffoldArmRiseFixture = process.env.MC_PLAIN_SCAFFOLDING_ARM_RISE === '1'
 const scaffoldCantileverFixture = scaffoldArmRiseFixture || process.env.MC_PLAIN_SCAFFOLDING_STONE_CANTILEVER === '1'
 const scaffoldGroundingFixture = process.env.MC_PLAIN_SCAFFOLDING_GROUNDING === '1'
@@ -2772,16 +2773,24 @@ async function check (server, actor, viewer, enabled) {
     const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
     const scoped = (pos, distance) => have(pos, 'scaffolding') &&
       prop(pos, 'distance', distance) && prop(pos, 'bottom', false) && prop(pos, 'waterlogged', false)
-    await place('stone', 0, stone)
-    await place('dirt', 0, dirt)
+    const baseName = scaffoldSlabPillarFixture ? 'stone_slab' : 'stone'
+    const decoyName = scaffoldSlabPillarFixture ? 'stone_slab' : 'dirt'
+    await place(baseName, 0, stone)
+    if (scaffoldSlabPillarFixture) {
+      use(stone, 1, [0.5, 0.5, 0.5])
+      await wait(() => prop(stone, 'type', 'double'), 'actual scaffold base did not merge into double slab')
+    }
+    await place(decoyName, 0, dirt)
+    if (scaffoldSlabPillarFixture) assert.ok(prop(dirt, 'type', 'bottom'), 'negative scaffold bottom slab was not exact')
     await place('scaffolding', 1, scaffold)
     await place('scaffolding', 1, upper)
     await place('scaffolding', 1, uncertified)
     await sendFence()
     assert.ok(scoped(uncertified, 7), 'uncertified base unexpectedly acquired modeled stone support')
+    if (scaffoldSlabPillarFixture) console.log(`CONTROL ${actor.version}: actual double slab beneath two placed scaffolds, bottom slab negative.`)
     await wait(() => scoped(scaffold, enabled ? 0 : 7) && scoped(upper, enabled ? 0 : 7),
       'known stone and grounded vertical scaffold did not receive exact distance-zero state')
-    assert.ok(have(stone, 'stone') && have(dirt, 'dirt') && have(upper.offset(0, 1, 0), 'air'),
+    assert.ok(have(stone, baseName) && have(dirt, decoyName) && have(upper.offset(0, 1, 0), 'air'),
       'vertical placement changed the wrong block or extended more than one cell')
     console.log(`PASS ${actor.version}: ${enabled ? 'dry grounded scaffold and its vertical neighbor are exact distance zero' : 'scaffold pillar state remains disabled'}.`)
     return

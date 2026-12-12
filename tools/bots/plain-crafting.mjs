@@ -77,8 +77,10 @@ const testFurnaceShiftWhole = process.env.MC_PLAIN_FURNACE_SHIFT_STACK === '1'
 const testFurnaceStack = testFurnaceShiftWhole || testFurnaceMeal || testFurnaceRightSplit || testFurnacePotato || process.env.MC_PLAIN_FURNACE_STACK === '1'
 const testFurnaceOakPlanks = process.env.MC_PLAIN_FURNACE_OAK_PLANKS === '1'
 const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
+const testFurnaceKelpBlock = process.env.MC_PLAIN_FURNACE_KELP_BLOCK === '1'
 const testFurnaceCoalBlock = process.env.MC_PLAIN_FURNACE_COAL_BLOCK === '1'
-const testFurnace = testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceCoalBlock || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSmoothStone ||
+const testFurnaceSolidFuelCraft = testFurnaceKelpBlock || testFurnaceCoalBlock
+const testFurnace = testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceSolidFuelCraft || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSmoothStone ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceOakPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbenchDropper = process.env.MC_PLAIN_WORKBENCH_DROPPER === '1'
@@ -127,7 +129,7 @@ async function launch (label, experimental, stems) {
     '[world]\nexperimental-ground-items = true\nexperimental-plain-inventory = true\n' +
     (experimental ? 'experimental-plain-crafting = true\n' : '') +
     (testDeathGrid && experimental ? 'experimental-vitals = true\nexperimental-death = true\n' : '') +
-    ((testWorkbench || testFurnaceCoalBlock) && experimental ? 'experimental-workbench = true\n' : '') +
+    ((testWorkbench || testFurnaceSolidFuelCraft) && experimental ? 'experimental-workbench = true\n' : '') +
     (testCauldronWater && experimental ? 'experimental-block-use = true\nexperimental-survival-cauldron-water = true\n' : '') +
     ((label === 'lava-draw-on' || label === 'lava-refill-on') ? 'experimental-survival-cauldron-lava-draw = true\n' : '') +
     (label === 'lava-refill-on' ? 'experimental-survival-cauldron-lava-refill = true\n' : '') +
@@ -458,7 +460,12 @@ async function check (server, state, index, enabled, stems) {
       await wait(() => since(first, 'window_items', 0), 'closing did not reconcile real inventory')
     }
     if (testFurnace) {
-      if (testFurnaceCoalBlock) {
+      if (testFurnaceSolidFuelCraft) {
+        const ingredient = testFurnaceKelpBlock ? 'dried_kelp' : 'coal'
+        const fuel = testFurnaceKelpBlock ? 'dried_kelp_block' : 'coal_block'
+        const fuelDuration = testFurnaceKelpBlock ? 4000 : 16000
+        const packed = `${fuel}:1`
+        const spare = `${ingredient}:1`
         const station = new Vec3(table.x + 1, table.y, table.z)
         const mode = async value => {
           state.bot.chat('/gamemode ' + value)
@@ -476,38 +483,38 @@ async function check (server, state, index, enabled, stems) {
         state.bot._client.write('set_creative_slot', { slot: 42, item: Item.toNotch(null) })
         await wait(() => itemName(state.slots[42]) === null, 'creative setup did not clear its fixture item')
         await mode('survival')
-        await receiveFurnaceMaterial('coal', 10, 37, true)
+        await receiveFurnaceMaterial(ingredient, 10, 37, true)
         state.bot._client.write('held_item_slot', { slotId: 6 })
         let live = await open(station, false)
         live = await action(live, 38, 0, 0)
         for (const cell of [1, 2, 3, 4, 5, 6, 7, 8, 9]) live = await action(live, cell, 0, 1)
         live = await action(live, 38, 0, 0)
-        assert.equal(itemName(live.items[0]), 'coal_block:1', 'B204 prepared fuel recipe missing')
+        assert.equal(itemName(live.items[0]), packed, fuel + ': exact 3×3 recipe did not produce a preview')
         live = await action(live, 0, 1, 0)
         await close(live)
-        assert.deepEqual(liveState(), { 36: 'beef:2', 37: 'coal:1', 44: 'coal_block:1' })
-        console.log(`CONTROL ${state.version}: prepared one trusted coal block and kept one spare coal.`)
+        assert.deepEqual(liveState(), { 36: 'beef:2', 37: spare, 44: packed })
+        console.log(`CONTROL ${state.version}: prepared one trusted ${fuel} and kept one spare ${ingredient}.`)
         live = await open()
         live = await action(live, 30, 1, 0)
         const first = state.packets.length
         let started = performance.now()
         live = await action(live, 38, 1, 0)
-        assert.equal(itemName(live.items[1]), 'coal_block:1', 'prepared coal block did not route to fuel')
+        assert.equal(itemName(live.items[1]), packed, fuel + ': prepared block did not route to fuel')
         const id = live.windowId
         await wait(() => state.packets.slice(first).some(p => p.name === 'craft_progress_bar' &&
-          p.windowId === id && p.property === 1 && p.value === 16000), 'coal block duration was not 16,000 ticks')
+          p.windowId === id && p.property === 1 && p.value === fuelDuration), fuel + ': incorrect native burn duration')
         const awaitOutput = async baseline => {
           const snapshot = () => state.packets.slice(baseline).find(p => p.name === 'window_items' &&
             p.windowId === id && itemName(p.items[2]) === 'cooked_beef:1')
-          await wait(snapshot, 'paid coal block did not produce expected cooked beef')
-          assert.ok(performance.now() - started > 9000, 'coal block accelerated cook time')
+          await wait(snapshot, 'paid block did not produce expected cooked beef')
+          assert.ok(performance.now() - started > 9000, 'fuel block accelerated cook time')
           return snapshot()
         }
         live = await awaitOutput(first)
         assert.equal(itemName(live.items[1]), null)
-        assert.equal(itemName(live.items[31]), 'coal:1')
+        assert.equal(itemName(live.items[31]), spare)
         await wait(() => state.packets.slice(first).some(p => p.name === 'craft_progress_bar' &&
-          p.windowId === id && p.property === 0 && p.value === 15800), 'first result retained incorrect paid heat')
+          p.windowId === id && p.property === 0 && p.value === fuelDuration - 200), 'first result retained incorrect paid heat')
         live = await action(live, 2, 1, 0)
         const second = state.packets.length
         started = performance.now()
@@ -516,9 +523,9 @@ async function check (server, state, index, enabled, stems) {
         live = await awaitOutput(second)
         live = await action(live, 2, 1, 0)
         await close(live)
-        assert.deepEqual(liveState(), { 37: 'coal:1', 44: 'cooked_beef:2' })
+        assert.deepEqual(liveState(), { 37: spare, 44: 'cooked_beef:2' })
         assertFurnaceGround()
-        console.log(`PASS ${state.version}: coal block crafted in game buys 16,000 heat ticks once; two real furnace portions conserve spare coal.`)
+        console.log(`PASS ${state.version}: ${fuel} crafted in game buys ${fuelDuration} heat ticks once; two real furnace portions conserve the spare ingredient.`)
         return
       }
       if (testFurnaceOakPlanks) {
