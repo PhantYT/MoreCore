@@ -120,6 +120,7 @@ pub struct ServerConfig {
     pub experimental_concrete_water_contact: bool,
     pub experimental_lava_water_contact: bool,
     pub experimental_flowing_lava_water_contact: bool,
+    pub experimental_seagrass_support: bool,
     pub experimental_weighted_plates: bool,
     pub experimental_direct_redstone: bool,
     pub experimental_flat_wire: bool,
@@ -458,6 +459,7 @@ impl ServerConfig {
             experimental_flowing_lava_water_contact: core.world.experimental_flowing_lava_water_contact
                 && core.world.experimental_lava_water_contact
                 && !core.world.persistent,
+            experimental_seagrass_support: core.world.experimental_seagrass_support && !core.world.persistent,
             experimental_weighted_plates: core.world.experimental_weighted_plates
                 && core.world.experimental_pressure_plates
                 && core.world.experimental_direct_redstone

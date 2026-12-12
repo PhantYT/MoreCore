@@ -13,11 +13,12 @@ const COAL_TICKS: i16 = 1600;
 const OAK_PLANKS_TICKS: i16 = 300;
 const FIRST_BACKPACK: usize = 3;
 pub(super) const SLOTS: usize = FIRST_BACKPACK + 36;
-const RECIPES: [(&str, &str); 4] = [
+const RECIPES: [(&str, &str); 5] = [
     ("beef", "cooked_beef"),
     ("cobblestone", "stone"),
     ("sand", "glass"),
     ("potato", "baked_potato"),
+    ("oak_log", "charcoal"),
 ];
 
 fn recipe_output(item: u16) -> Option<u16> {
@@ -605,6 +606,45 @@ mod tests {
         assert_eq!(reopened.contents().0[2], None);
         assert_eq!(reopened.contents().0[30], Some(item("beef", 1)));
         assert_eq!(reopened.contents().0[38], Some(item("cooked_beef", 2)));
+    }
+
+    #[test]
+    fn smelted_charcoal_remains_canonical_fuel_after_close_and_reopen() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("oak_log", 2));
+        backpack[28] = Some(item("coal", 2));
+        backpack[29] = Some(item("beef", 2));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(f.click(30, 1, 0));
+        assert!(f.click(31, 1, 0));
+        for tick in 0..200 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(200).unwrap();
+        f.adopt(done);
+        assert_eq!(f.contents().0[2], Some(item("charcoal", 1)));
+        assert!(f.click(2, 0, 0));
+        assert_eq!(f.contents().1, Some(item("charcoal", 1)));
+        assert_eq!(f.contents().0[38], None);
+
+        let mut f = Furnace::new(2, f.pos, f.backpack);
+        assert_eq!(f.properties(201)[0], 0);
+        assert_eq!(f.contents().1, None);
+        assert_eq!(f.contents().0[38], Some(item("charcoal", 1)));
+        assert!(f.click(32, 1, 0));
+        assert!(f.click(38, 1, 0));
+        assert_eq!(f.contents().0[1], Some(item("charcoal", 1)));
+        for tick in 201..401 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(401).unwrap();
+        f.adopt(done);
+        assert_eq!(f.properties(401), [1400, 1600, 0, 200]);
+        assert_eq!(f.contents().0[2], Some(item("cooked_beef", 1)));
+        assert_eq!(f.backpack[27], Some(item("oak_log", 1)));
+        assert_eq!(f.backpack[28], Some(item("coal", 1)));
+        assert_eq!(f.backpack[29], Some(item("beef", 1)));
+        assert_eq!(f.backpack[35], Some(item("cooked_beef", 1)));
     }
 
     #[test]

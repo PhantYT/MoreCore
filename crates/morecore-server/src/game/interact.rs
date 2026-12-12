@@ -1299,6 +1299,23 @@ impl Region {
                 changes.push((test, BlockState::AIR));
             }
         }
+        if ctx.config.experimental_seagrass_support {
+            let limits = self.build_limits(ctx, &self.players[i]);
+            if let Some(y) = pos.y.checked_add(1).filter(|y| (limits.0..=limits.1).contains(y)) {
+                let upper = BlockPos::new(pos.x, y, pos.z);
+                if self.may_use(pos.chunk())
+                    && self.may_build_at(ctx, i, upper)
+                    && !changes.iter().any(|&(p, _)| p == upper)
+                    && let Some(water) = block::seagrass_support::after_floor_break(
+                        self.chunks.loaded_terrain_block(upper),
+                        self.chunks.loaded_terrain_block(pos),
+                        changes[0].1,
+                    )
+                {
+                    changes.push((upper, water));
+                }
+            }
+        }
         self.append_creative_attachment_updates(ctx, i, &mut changes);
         self.append_creative_crop_removals(ctx, i, &mut changes);
         let actor = self.players[i].id;
@@ -5268,6 +5285,21 @@ impl Region {
             };
             if let Some(concrete) = block::concrete_contact::harden(pos, state, loaded(pos), loaded) {
                 placement.parts[0].1 = concrete;
+            }
+        }
+        if creative
+            && ctx.config.experimental_seagrass_support
+            && placement.parts[0].1.block().name == "seagrass"
+        {
+            let (pos, _) = placement.parts[0];
+            let below = pos.relative(Direction::Down);
+            if !self.may_use(pos.chunk())
+                || !block::seagrass_support::can_place(
+                    self.chunks.loaded_terrain_block(pos),
+                    self.chunks.loaded_terrain_block(below),
+                )
+            {
+                return false;
             }
         }
         let (main_pos, main_state) = placement.parts[0];

@@ -50,9 +50,148 @@ pub fn squeeze(value: f64) -> Option<f64> {
     Some(x / 2.0 - x * x * x / 24.0)
 }
 
+/// One constant-valued knot of a Java-compatible cubic spline.
+#[derive(Clone, Copy, Debug)]
+pub struct SplineKnot {
+    pub at: f32,
+    pub value: f32,
+    pub derivative: f32,
+}
+
+/// A finite, bounded constant-knot spline. Nested spline values are not supported.
+#[derive(Clone, Debug)]
+pub struct ConstantSpline {
+    knots: Box<[SplineKnot]>,
+}
+
+impl ConstantSpline {
+    pub fn new(knots: &[SplineKnot]) -> Option<Self> {
+        if knots.is_empty()
+            || knots.len() > 32
+            || knots.iter().any(|k| {
+                !(-1024.0..=1024.0).contains(&k.at)
+                    || !(-64.0..=64.0).contains(&k.value)
+                    || !(-64.0..=64.0).contains(&k.derivative)
+            })
+            || knots.windows(2).any(|p| p[0].at >= p[1].at)
+        {
+            return None;
+        }
+        Some(Self { knots: knots.into() })
+    }
+
+    pub fn sample(&self, x: f32) -> Option<f32> {
+        if !(-1024.0..=1024.0).contains(&x) {
+            return None;
+        }
+        let upper = self.knots.partition_point(|k| k.at <= x);
+        let extrapolate = |k: SplineKnot| {
+            if k.derivative == 0.0 {
+                k.value
+            } else {
+                k.value + k.derivative * (x - k.at)
+            }
+        };
+        if upper == 0 {
+            return Some(extrapolate(self.knots[0]));
+        }
+        if upper == self.knots.len() {
+            return Some(extrapolate(self.knots[upper - 1]));
+        }
+        let left = self.knots[upper - 1];
+        let right = self.knots[upper];
+        let width = right.at - left.at;
+        let t = (x - left.at) / width;
+        let dv = right.value - left.value;
+        let p = left.derivative * width - dv;
+        let q = -right.derivative * width + dv;
+        let lerp = |a: f32, b: f32| a + t * (b - a);
+        Some(lerp(left.value, right.value) + t * (1.0 - t) * lerp(p, q))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_1_21_11_bounded_constant_spline() {
+        let fixtures = include_str!("../../../tools/datagen/worldgen-spline-1.21.11.txt");
+        assert_eq!(fixtures.lines().count(), 4);
+        let layouts: [&[(f32, f32, f32)]; 4] = [
+            &[(0.0, 0.0, 1.0), (1.0, 1.0, 1.0)],
+            &[
+                (-2.0, 0.75, -0.5),
+                (-0.5, -1.0, 1.3),
+                (0.4, 1.2, -0.7),
+                (2.0, -0.25, 3.0),
+            ],
+            &[(0.25, 0.33333334, -0.75)],
+            &[(-1.0, -0.0, -0.0), (0.0, 0.0, 0.0), (1.0, -0.0, 0.0)],
+        ];
+        for row in fixtures.lines() {
+            let mut fields = row.split_ascii_whitespace();
+            let index: usize = fields.next().unwrap().parse().unwrap();
+            let knots: Vec<_> = layouts[index]
+                .iter()
+                .map(|&(at, value, derivative)| SplineKnot {
+                    at,
+                    value,
+                    derivative,
+                })
+                .collect();
+            let spline = ConstantSpline::new(&knots).unwrap();
+            for x in [
+                -6.0,
+                -2.0,
+                f32::from_bits(0xbf000001),
+                -0.5,
+                f32::from_bits(0xbeffffff),
+                -0.3,
+                -0.0,
+                0.0,
+                0.125,
+                0.25,
+                0.4,
+                0.55,
+                1.0,
+                1.25,
+                2.0,
+                9.0,
+            ] {
+                assert_eq!(
+                    spline.sample(x).unwrap().to_bits(),
+                    u32::from_str_radix(fields.next().unwrap(), 16).unwrap(),
+                    "layout {index} at {x}",
+                );
+            }
+            assert!(fields.next().is_none());
+        }
+    }
+
+    #[test]
+    fn spline_refuses_invalid_layouts_and_queries() {
+        let knot = SplineKnot {
+            at: 0.0,
+            value: 0.5,
+            derivative: 1.0,
+        };
+        assert!(ConstantSpline::new(&[]).is_none());
+        assert!(ConstantSpline::new(&[knot; 33]).is_none());
+        assert!(ConstantSpline::new(&[knot, knot]).is_none());
+        assert!(ConstantSpline::new(&[knot, SplineKnot { at: -1.0, ..knot }]).is_none());
+        assert!(
+            ConstantSpline::new(&[SplineKnot {
+                derivative: f32::NAN,
+                ..knot
+            }])
+            .is_none()
+        );
+        assert!(ConstantSpline::new(&[SplineKnot { value: 65.0, ..knot }]).is_none());
+        let spline = ConstantSpline::new(&[knot]).unwrap();
+        assert_eq!(spline.sample(1024.1), None);
+        assert_eq!(spline.sample(f32::NAN), None);
+    }
 
     #[test]
     fn java_1_21_11_density_gradient_and_squeeze() {

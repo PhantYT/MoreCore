@@ -19,6 +19,7 @@ const concreteFlowing = process.env.MC_PLAIN_CONCRETE_FLOWING === '1'
 const lavaFixture = process.env.MC_PLAIN_LAVA_WATER === '1'
 const lavaCobble = process.env.MC_PLAIN_LAVA_COBBLE === '1'
 const lavaFlowing = lavaCobble || process.env.MC_PLAIN_LAVA_FLOWING === '1'
+const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -72,8 +73,10 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || concreteFixture || lavaFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || concreteFixture || lavaFixture || seagrassFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+      (seagrassFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
+      (seagrassFixture && experimental ? 'experimental-seagrass-support = true\n' : '') +
       (lavaFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:lava[level=${lavaFlowing ? 3 : 0}],minecraft:water[level=0]"\n` : '') +
       (lavaFixture && experimental ? 'experimental-lava-water-contact = true\n' : '') +
       (lavaFixture && experimental && lavaCobble ? 'experimental-flowing-lava-water-contact = true\n' : '') +
@@ -181,7 +184,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (concreteFixture || lavaFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (concreteFixture || lavaFixture || seagrassFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -216,6 +219,47 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (seagrassFixture) {
+    const plant = at(0, 2).offset(0, -1, 0)
+    const magma = at(0, -2).offset(0, -2, 0)
+    const bare = at(-2, 0).offset(0, -2, 0)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const source = pos => have(pos, 'water') && both(state => property(state, pos, 'level') === '0')
+    const hold = (name, slot) => {
+      const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
+      select(slot)
+    }
+    const dig = pos => actor.bot._client.write('block_dig', {
+      status: 0, location: pos, face: 1, sequence: ++actor.sequence
+    })
+    await place('seagrass', 0, plant)
+    dig(plant.offset(0, -1, 0))
+    await wait(() => have(plant.offset(0, -1, 0), 'air'), 'seagrass floor did not break')
+    if (enabled) {
+      await wait(() => source(plant), 'known seagrass floor loss did not restore its level-0 water')
+    } else {
+      await sendFence()
+      assert.ok(have(plant, 'seagrass'), 'default off unexpectedly ran seagrass support updates')
+    }
+    dig(magma)
+    dig(bare)
+    await wait(() => have(magma, 'air') && have(bare, 'air'), 'fixture did not expose empty floors')
+    await place('magma_block', 1, magma)
+    hold('seagrass', 2)
+    use(magma, 1, [0.5, 1, 0.5])
+    use(bare.offset(0, 1, 0), 1, [0.5, 1, 0.5])
+    if (enabled) {
+      await sendFence()
+      assert.ok(source(magma.offset(0, 1, 0)) && source(bare.offset(0, 1, 0)),
+        'unsupported/magma floor consumed source or planted seagrass')
+    } else {
+      await wait(() => have(magma.offset(0, 1, 0), 'seagrass'), 'default-off magma behavior changed')
+      assert.ok(source(bare.offset(0, 1, 0)), 'unsupported floor should stay unchanged')
+    }
+    console.log(`PASS ${actor.version}: ${enabled ? 'seagrass restores exact source after known floor loss and rejects magma' : 'seagrass support parity remains disabled'}.`)
+    return
   }
   if (lavaFixture) {
     const wet = at(0, 1).offset(0, -1, 0)
