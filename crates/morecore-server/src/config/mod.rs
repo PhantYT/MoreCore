@@ -139,6 +139,7 @@ pub struct ServerConfig {
     pub experimental_sloped_wire: bool,
     pub experimental_crop_soil: bool,
     pub experimental_bamboo_sapling_support: bool,
+    pub experimental_mushroom_special_floor: bool,
     pub experimental_tall_flower_soil: bool,
     pub experimental_chorus_flower_support: bool,
     pub experimental_crop_fertilization: bool,
@@ -546,6 +547,8 @@ impl ServerConfig {
                 && !core.world.persistent,
             experimental_single_magma_bubble: core.world.experimental_single_magma_bubble
                 && core.world.experimental_block_use
+                && !core.world.persistent,
+            experimental_mushroom_special_floor: core.world.experimental_mushroom_special_floor
                 && !core.world.persistent,
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces
                 && core.world.experimental_neighbor_connections

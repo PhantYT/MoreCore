@@ -22,6 +22,7 @@ const lavaFlowing = lavaCobble || process.env.MC_PLAIN_LAVA_FLOWING === '1'
 const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1'
 const farmlandWaterFixture = process.env.MC_PLAIN_FARMLAND_WATER_EDITS === '1'
 const bambooFixture = process.env.MC_PLAIN_BAMBOO_SAPLING === '1'
+const mushroomFloorFixture = process.env.MC_PLAIN_MUSHROOM_SPECIAL_FLOOR === '1'
 const flowerPotFixture = process.env.MC_PLAIN_FLOWER_POTS === '1'
 const composterFixture = process.env.MC_PLAIN_COMPOSTERS === '1'
 const spongeFixture = process.env.MC_PLAIN_SPONGE_POCKETS === '1'
@@ -126,6 +127,7 @@ async function launch (label, experimental) {
       (composterFixture && experimental ? 'experimental-plain-composters = true\nexperimental-ground-items = true\n' : '') +
       (flowerPotFixture && experimental ? 'experimental-plain-flower-pots = true\n' : '') +
       (bambooFixture && experimental ? 'experimental-bamboo-sapling-support = true\n' : '') +
+      (mushroomFloorFixture && experimental ? 'experimental-mushroom-special-floor = true\n' : '') +
       (farmlandWaterFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\nexperimental-farmland-tilling = true\n' : '') +
       (farmlandWaterFixture && experimental ? 'experimental-farmland-water-edits = true\n' : '') +
       (seagrassFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
@@ -1004,6 +1006,30 @@ async function check (server, actor, viewer, enabled) {
     clicks(second)
     await wait(() => have(second, 'potted_red_mushroom'), 'clear pot did not accept matching mushroom')
     console.log(`PASS ${actor.version}: filled and emptied exact flower pot once; occupied and obstructed controls unchanged.`)
+    return
+  }
+  if (mushroomFloorFixture) {
+    const fixtures = [
+      { floor: at(0, 2), substrate: 'podzol', mushroom: 'red_mushroom', special: true },
+      { floor: at(2, 0), substrate: 'mycelium', mushroom: 'brown_mushroom', special: true },
+      { floor: at(0, -2), substrate: 'stone', mushroom: 'brown_mushroom', special: false }
+    ]
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    for (const fixture of fixtures) {
+      fixture.plant = fixture.floor.offset(0, 1, 0)
+      await place(fixture.substrate, 0, fixture.floor)
+      await place(fixture.mushroom, 1, fixture.plant)
+    }
+    for (const [index, fixture] of fixtures.entries()) {
+      actor.bot._client.write('block_dig', { status: 0, location: fixture.floor, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(fixture.floor, 'air'), 'mushroom fixture substrate did not break')
+      await sendFence()
+      const expected = enabled && fixture.special ? 'air' : fixture.mushroom
+      await wait(() => have(fixture.plant, expected), `direct break of ${fixture.substrate} did not preserve its scoped mushroom rule`)
+      assert.ok(fixtures.slice(index + 1).every(other => have(other.plant, other.mushroom)),
+        'direct support loss caused unrelated mushroom updates')
+    }
+    console.log(`PASS ${actor.version}: ${enabled ? 'direct special substrate loss removes only its mushroom; ordinary soil is unchanged by the experiment' : 'mushroom special floor remains disabled'}.`)
     return
   }
   if (bambooFixture) {

@@ -3,6 +3,53 @@
 
 use morecore_data::BlockState;
 
+/// The mushroom-grow blocks permit either ordinary mushroom regardless of light.
+/// We only use this predicate for direct removal into air, not for judging
+/// a replacement surface that would instead depend on exact lighting.
+pub(in crate::game) fn mushroom_loses_special_floor(
+    plant: Option<BlockState>,
+    floor: Option<BlockState>,
+    replacement: BlockState,
+) -> bool {
+    replacement.is_air()
+        && plant.is_some_and(|s| s.is_valid() && matches!(s.block().name, "red_mushroom" | "brown_mushroom"))
+        && floor.is_some_and(|s| {
+            s.is_valid()
+                && matches!(
+                    s.block().name,
+                    "mycelium" | "podzol" | "crimson_nylium" | "warped_nylium"
+                )
+        })
+}
+
+#[cfg(test)]
+mod mushroom_floor_tests {
+    use super::*;
+
+    #[test]
+    fn only_known_mushrooms_lose_a_light_independent_floor_replaced_by_air() {
+        let air = BlockState::AIR;
+        let stone = BlockState::default_of("stone").unwrap();
+        for name in ["red_mushroom", "brown_mushroom"] {
+            let mushroom = BlockState::default_of(name);
+            for floor in ["mycelium", "podzol", "crimson_nylium", "warped_nylium"] {
+                let floor = BlockState::default_of(floor);
+                assert!(mushroom_loses_special_floor(mushroom, floor, air));
+                assert!(!mushroom_loses_special_floor(mushroom, floor, stone));
+            }
+            assert!(!mushroom_loses_special_floor(mushroom, Some(stone), air));
+            assert!(!mushroom_loses_special_floor(mushroom, None, air));
+        }
+        let floor = BlockState::default_of("mycelium");
+        assert!(!mushroom_loses_special_floor(
+            BlockState::default_of("warped_fungus"),
+            floor,
+            air
+        ));
+        assert!(!mushroom_loses_special_floor(None, floor, air));
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Plant {
     Crop,

@@ -650,6 +650,14 @@ mod tests {
         seed: i64,
         pos: morecore_types::ChunkPos,
     ) -> Option<(crate::Chunk, u64)> {
+        staged_nether_test_chunk(seed, pos, false)
+    }
+
+    fn staged_nether_test_chunk(
+        seed: i64,
+        pos: morecore_types::ChunkPos,
+        bedrock_only: bool,
+    ) -> Option<(crate::Chunk, u64)> {
         use crate::worldgen_climate::{LegacyNetherClimate, nether_biome};
         use morecore_data::{BlockState, biome_by_name};
 
@@ -673,7 +681,16 @@ mod tests {
                 digest = (digest ^ (i64::from(word) as u64)).wrapping_mul(0x0000_0100_0000_01b3);
             }
         }
-        let terrain = LegacyNetherDensity::from_seed(seed)?.base_slab(pos)?;
+        let mut terrain = LegacyNetherDensity::from_seed(seed)?.base_slab(pos)?;
+        if bedrock_only {
+            let mask = LegacyNetherBedrock::from_seed(seed).mask(pos, &terrain)?;
+            let bedrock = BlockState::default_of("bedrock")?;
+            for (b, replace) in terrain.iter_mut().zip(mask) {
+                if replace {
+                    *b = bedrock;
+                }
+            }
+        }
         let mut chunk = crate::Chunk::new_in_dimension(
             pos,
             0,
@@ -709,79 +726,81 @@ mod tests {
         use morecore_types::ChunkPos;
 
         let fixture = include_str!("../../../tools/datagen/worldgen-nether-mixed-bedrock-1.21.11.txt");
-        let mut cells = fixture.split_ascii_whitespace();
-        assert_eq!(cells.next(), Some("nether-mixed-bedrock"));
-        let seed = cells.next().unwrap().parse().unwrap();
-        let pos = ChunkPos::new(
-            cells.next().unwrap().parse().unwrap(),
-            cells.next().unwrap().parse().unwrap(),
-        );
-        let refs: [u64; 5] = std::array::from_fn(|_| u64::from_str_radix(cells.next().unwrap(), 16).unwrap());
-        let floor = cells.next().unwrap().parse::<usize>().unwrap();
-        let roof = cells.next().unwrap().parse::<usize>().unwrap();
-        let other = cells.next().unwrap().parse::<usize>().unwrap();
-        assert!(other > 0);
-        assert!(cells.next().is_none());
+        assert_eq!(fixture.lines().count(), 3);
+        for row in fixture.lines() {
+            let mut cells = row.split_ascii_whitespace();
+            assert_eq!(cells.next(), Some("nether-mixed-bedrock"));
+            let seed = cells.next().unwrap().parse().unwrap();
+            let pos = ChunkPos::new(
+                cells.next().unwrap().parse().unwrap(),
+                cells.next().unwrap().parse().unwrap(),
+            );
+            let refs: [u64; 5] =
+                std::array::from_fn(|_| u64::from_str_radix(cells.next().unwrap(), 16).unwrap());
+            let floor = cells.next().unwrap().parse::<usize>().unwrap();
+            let roof = cells.next().unwrap().parse::<usize>().unwrap();
+            let other = cells.next().unwrap().parse::<usize>().unwrap();
+            assert!(other > 0);
+            assert!(cells.next().is_none());
 
-        let (mut chunk, climate_hash) = base_chunk_with_unique_nether_biomes(seed, pos).unwrap();
-        assert_eq!(climate_hash, refs[1]);
-        let ids = NETHER_BIOME_KEYS.map(|key| biome_by_name(key).unwrap());
-        let hash_word = |h: u64, code: u64| (h ^ code).wrapping_mul(0x0000_0100_0000_01b3);
-        let hash_biomes = |c: &crate::Chunk| {
-            (0..512).fold(0xcbf2_9ce4_8422_2325, |h, i| {
-                let biome = c.sections()[i >> 6].biomes().get(i % 64);
-                hash_word(h, ids.iter().position(|&id| id == biome).unwrap() as u64)
-            })
-        };
-        assert_eq!(hash_biomes(&chunk), refs[2]);
+            let (chunk, climate_hash) = base_chunk_with_unique_nether_biomes(seed, pos).unwrap();
+            assert_eq!(climate_hash, refs[1]);
+            let ids = NETHER_BIOME_KEYS.map(|key| biome_by_name(key).unwrap());
+            let hash_word = |h: u64, code: u64| (h ^ code).wrapping_mul(0x0000_0100_0000_01b3);
+            let hash_biomes = |c: &crate::Chunk| {
+                (0..512).fold(0xcbf2_9ce4_8422_2325, |h, i| {
+                    let biome = c.sections()[i >> 6].biomes().get(i % 64);
+                    hash_word(h, ids.iter().position(|&id| id == biome).unwrap() as u64)
+                })
+            };
+            assert_eq!(hash_biomes(&chunk), refs[2]);
 
-        let at = |i: usize| [(i & 15) as i32, (i >> 8) as i32, ((i >> 4) & 15) as i32];
-        let base: Vec<_> = (0..32768)
-            .map(|i| {
-                let [x, y, z] = at(i);
-                chunk.block(x, y, z)
-            })
-            .collect();
-        let codes = [
-            BlockState::default_of("netherrack").unwrap(),
-            BlockState::parse("lava[level=0]").unwrap(),
-            BlockState::AIR,
-            BlockState::default_of("bedrock").unwrap(),
-        ];
-        let hash_blocks = |b: &[BlockState]| {
-            b.iter().fold(0xcbf2_9ce4_8422_2325, |h, &s| {
-                hash_word(h, codes.iter().position(|&p| p == s).unwrap() as u64)
-            })
-        };
-        assert_eq!(hash_blocks(&base), refs[0]);
+            let at = |i: usize| [(i & 15) as i32, (i >> 8) as i32, ((i >> 4) & 15) as i32];
+            let base: Vec<_> = (0..32768)
+                .map(|i| {
+                    let [x, y, z] = at(i);
+                    chunk.block(x, y, z)
+                })
+                .collect();
+            let codes = [
+                BlockState::default_of("netherrack").unwrap(),
+                BlockState::parse("lava[level=0]").unwrap(),
+                BlockState::AIR,
+                BlockState::default_of("bedrock").unwrap(),
+            ];
+            let hash_blocks = |b: &[BlockState]| {
+                b.iter().fold(0xcbf2_9ce4_8422_2325, |h, &s| {
+                    hash_word(h, codes.iter().position(|&p| p == s).unwrap() as u64)
+                })
+            };
+            assert_eq!(hash_blocks(&base), refs[0]);
 
-        let mask = LegacyNetherBedrock::from_seed(seed).mask(pos, &base).unwrap();
-        assert_eq!(mask[..5 * 256].iter().filter(|&&b| b).count(), floor);
-        assert_eq!(mask[123 * 256..].iter().filter(|&&b| b).count(), roof);
-        assert!(!mask[5 * 256..123 * 256].contains(&true));
-        let mask_hash = mask
-            .iter()
-            .fold(0xcbf2_9ce4_8422_2325, |h, &b| hash_word(h, u64::from(b)));
-        assert_eq!(mask_hash, refs[3]);
-        for (i, &replace) in mask.iter().enumerate() {
-            if replace {
-                let [x, y, z] = at(i);
-                assert_eq!(chunk.set_block_deferred_light(x, y, z, codes[3]), Some(codes[0]));
-            }
+            let mask = LegacyNetherBedrock::from_seed(seed).mask(pos, &base).unwrap();
+            assert_eq!(mask[..5 * 256].iter().filter(|&&b| b).count(), floor);
+            assert_eq!(mask[123 * 256..].iter().filter(|&&b| b).count(), roof);
+            assert!(!mask[5 * 256..123 * 256].contains(&true));
+            let mask_hash = mask
+                .iter()
+                .fold(0xcbf2_9ce4_8422_2325, |h, &b| hash_word(h, u64::from(b)));
+            assert_eq!(mask_hash, refs[3]);
+            let (after_chunk, after_climate) = staged_nether_test_chunk(seed, pos, true).unwrap();
+            assert_eq!(after_climate, refs[1]);
+            let after: Vec<_> = base
+                .iter()
+                .enumerate()
+                .map(|(i, &old)| {
+                    let [x, y, z] = at(i);
+                    let block = after_chunk.block(x, y, z);
+                    assert_eq!(block, if mask[i] { codes[3] } else { old });
+                    block
+                })
+                .collect();
+            assert_eq!(hash_blocks(&after), refs[4]);
+            assert_eq!(hash_biomes(&after_chunk), refs[2]);
         }
-        let after: Vec<_> = base
-            .iter()
-            .enumerate()
-            .map(|(i, &old)| {
-                let [x, y, z] = at(i);
-                let block = chunk.block(x, y, z);
-                assert_eq!(block, if mask[i] { codes[3] } else { old });
-                block
-            })
-            .collect();
-        assert_eq!(hash_blocks(&after), refs[4]);
-        assert_eq!(hash_biomes(&chunk), refs[2]);
-        assert!(base_chunk_with_unique_nether_biomes(0, ChunkPos::new(-12, 4)).is_none());
+        for (seed, x, z) in [(0, -12, 4), (-1, -11, -2), (-123456789012345, 4, 9)] {
+            assert!(staged_nether_test_chunk(seed, ChunkPos::new(x, z), true).is_none());
+        }
     }
 
     #[test]

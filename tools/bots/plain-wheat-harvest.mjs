@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-wheat-harvest-'))
 const binary = process.env.MC_PLAIN_WHEAT_HARVEST_BINARY
   ? resolve(process.env.MC_PLAIN_WHEAT_HARVEST_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const testHarvestExhaustion = process.env.MC_PLAIN_WHEAT_HARVEST_EXHAUSTION === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -56,6 +57,7 @@ async function launch (label, wheatEnabled, carrotEnabled, carrotPlanting, beetE
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nflat-layers = "bedrock,soul_sand,nether_wart[age=3],farmland,beetroots[age=3],grass_block"\nexperimental-crop-soil = true\nexperimental-crop-fertilization = true\n' +
     'experimental-ground-items = true\n' +
+    (testHarvestExhaustion ? 'experimental-vitals = true\n' : '') +
     (wheatEnabled ? 'experimental-wheat-harvest = true\nexperimental-survival-wheat-planting = true\n' : '') +
     (carrotEnabled ? 'experimental-carrot-harvest = true\n' : '') +
     (carrotPlanting ? 'experimental-survival-carrot-planting = true\n' : '') +
@@ -112,7 +114,7 @@ function problem (server, state) {
 
 function enter (server, profile) {
   const { name, version } = profile
-  const state = { name, version, legacy: version === '1.16.5', positions: 0, messages: [], fence: 0, sequence: 0 }
+  const state = { name, version, legacy: version === '1.16.5', positions: 0, messages: [], vitals: [], fence: 0, sequence: 0 }
   const bot = state.bot = mineflayer.createBot({
     host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
     logErrors: false, hideErrors: true, physicsEnabled: false
@@ -129,6 +131,7 @@ function enter (server, profile) {
     state.position = [p.x, p.y, p.z]
   })
   bot.on('messagestr', text => state.messages.push(text))
+  bot._client.on('update_health', packet => state.vitals.push([packet.health, packet.food, packet.foodSaturation]))
   return state
 }
 
@@ -701,12 +704,24 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
   }
   select(7)
   await sendFence()
+  const reachExhaustion = async (value, reply) => {
+    const mark = actor.messages.length
+    actor.bot.chat('/morecore test-vitals exhaust ' + value)
+    await wait(() => actor.messages.slice(mark).some(msg => msg.includes(reply)), 'could not seed exact exhaustion')
+  }
+  const healthMark = actor.vitals.length
+  if (testHarvestExhaustion) {
+    await wait(() => actor.vitals.length > 0, 'missing initial survival vitals')
+    assert.deepEqual(actor.vitals.at(-1), [20, 20, 5])
+    await reachExhaustion(3.997, 'No visible vitals change.')
+  }
   if (!wheatEnabled) {
     for (const plot of [mature, immature]) dig(plot.pos)
     await sendFence()
     assert.ok(has(mature.pos, 'wheat') && ageIs(mature.pos, 7) && has(immature.pos, 'wheat') &&
       ageIs(immature.pos, 0), 'unflagged Survival wheat unexpectedly broke')
     assert.ok(participants.every(state => at(state, mature.pos).length === 0 && at(state, immature.pos).length === 0))
+    if (testHarvestExhaustion) assert.equal(actor.vitals.length, healthMark, 'disabled crop harvest charged food')
     await prepareUntrusted('wheat_seeds')
     use(creative.soilAt)
     await wait(() => has(creative.pos, 'wheat') && ageIs(creative.pos, 0),
@@ -719,6 +734,11 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
   // eighth trusted stack slot. Keep an empty main hand for repeat digs.
   if (wartEnabled && potatoEnabled) await prepareUntrusted(null)
   const matureSeeds = await checkHarvest(mature, 'wheat', 1, 1, 4)
+  if (testHarvestExhaustion) {
+    await wait(() => actor.vitals.length > healthMark, 'committed wheat harvest did not charge food')
+    assert.deepEqual(actor.vitals.slice(healthMark), [[20, 20, 4]])
+    await reachExhaustion(3.994, 'No visible vitals change.')
+  }
   const wheatHand = actor.bot.inventory.items().find(item => item.name === 'wheat')
   assert.ok(wheatHand && wheatHand.slot >= 36 && wheatHand.slot < 45,
     'picked-up wheat was not selectable in the hotbar')
@@ -728,7 +748,14 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
   assert.ok(has(immature.pos, 'wheat') && ageIs(immature.pos, 0) &&
     participants.every(state => at(state, immature.pos).length === 0),
   'the empty-main-hand harvest path accepted a held item')
+  if (testHarvestExhaustion) assert.deepEqual(actor.vitals.slice(healthMark), [[20, 20, 4]],
+    'held-item refusals, replay or an extra mature loot stack charged food')
   const immatureSeeds = await checkHarvest(immature, 'wheat', 0, 1, 1)
+  if (testHarvestExhaustion) {
+    await wait(() => actor.vitals.length === healthMark + 2, 'seed-only harvest did not charge food')
+    assert.deepEqual(actor.vitals.slice(healthMark), [[20, 20, 4], [20, 20, 3]])
+    console.log(`PASS ${actor.version}: mature two-stack and immature seed-only harvest each charge 0.005 exhaustion once.`)
+  }
   assert.equal(inventory('wheat'), 1)
   assert.equal(inventory('wheat_seeds'), matureSeeds + immatureSeeds)
   assert.ok(has(occupied.pos, occupied.crop))
@@ -776,7 +803,7 @@ try {
     ['nether-wart-planting-only', false, false, false, false, false, false, false, false, true],
     ['all-enabled', true, true, true, true, true, true, true, true, true]
   ]
-  const cases = process.env.MC_PLAIN_COCOA_HARVEST === '1' ? [
+  const cases = testHarvestExhaustion ? vanillaCases.slice(0, 2) : process.env.MC_PLAIN_COCOA_HARVEST === '1' ? [
     ['cocoa-off', ...Array(9).fill(false), false],
     ['cocoa-on', ...Array(9).fill(false), true]
   ] : vanillaCases

@@ -933,6 +933,22 @@ impl Region {
             self.publish_block_change(ctx, cell, old, replacement, Some(actor));
         }
         self.notify_block_changes(ctx, changes);
+        // The harvested block, not the amount of produce or number of spawned
+        // stacks, accounts for one playerDestroy exhaustion increment.
+        if ctx.config.experimental_vitals
+            && matches!(
+                crop,
+                ManualHarvest::Wheat
+                    | ManualHarvest::Carrot
+                    | ManualHarvest::Beetroot
+                    | ManualHarvest::Potato
+            )
+        {
+            let player = &mut self.players[player];
+            if player.vitals.exhaust_for_mined_block() {
+                player.send_vitals();
+            }
+        }
         true
     }
 
@@ -1341,6 +1357,25 @@ impl Region {
                     )
                 {
                     changes.push((upper, BlockState::AIR));
+                }
+            }
+        }
+        if ctx.config.experimental_mushroom_special_floor
+            && changes[0].1.is_air()
+            && self.may_use(pos.chunk())
+        {
+            let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
+            if let Some(y) = pos.y.checked_add(1).filter(|y| (min_y..=max_y).contains(y)) {
+                let above = BlockPos::new(pos.x, y, pos.z);
+                if self.may_build_at(ctx, i, above)
+                    && !changes.iter().any(|&(p, _)| p == above)
+                    && block::crop_soil::mushroom_loses_special_floor(
+                        self.chunks.loaded_terrain_block(above),
+                        self.chunks.loaded_terrain_block(pos),
+                        changes[0].1,
+                    )
+                {
+                    changes.push((above, BlockState::AIR));
                 }
             }
         }
