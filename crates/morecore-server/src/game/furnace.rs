@@ -13,10 +13,11 @@ const COAL_TICKS: i16 = 1600;
 const OAK_PLANKS_TICKS: i16 = 300;
 const FIRST_BACKPACK: usize = 3;
 pub(super) const SLOTS: usize = FIRST_BACKPACK + 36;
-const RECIPES: [(&str, &str); 3] = [
+const RECIPES: [(&str, &str); 4] = [
     ("beef", "cooked_beef"),
     ("cobblestone", "stone"),
     ("sand", "glass"),
+    ("potato", "baked_potato"),
 ];
 
 fn recipe_output(item: u16) -> Option<u16> {
@@ -604,6 +605,35 @@ mod tests {
         assert_eq!(reopened.contents().0[2], None);
         assert_eq!(reopened.contents().0[30], Some(item("beef", 1)));
         assert_eq!(reopened.contents().0[38], Some(item("cooked_beef", 2)));
+    }
+
+    #[test]
+    fn stacked_potatoes_yield_one_baked_potato_per_exact_paid_cook() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("potato", 3));
+        backpack[28] = Some(item("coal", 2));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(f.click(30, 0, 0));
+        assert!(f.click(0, 0, 0));
+        assert!(f.click(31, 1, 0));
+        for tick in 0..200 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(200).unwrap();
+        f.adopt(done);
+        assert_eq!(f.contents().0[0], Some(item("potato", 2)));
+        assert_eq!(f.contents().0[2], Some(item("baked_potato", 1)));
+        assert!(f.click(2, 1, 0));
+        for tick in 201..401 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(401).unwrap();
+        f.adopt(done);
+        assert_eq!(f.contents().0[0], Some(item("potato", 1)));
+        assert_eq!(f.contents().0[2], Some(item("baked_potato", 1)));
+        assert_eq!(f.backpack[27], Some(item("potato", 1)));
+        assert_eq!(f.backpack[28], Some(item("coal", 1)));
+        assert_eq!(f.backpack[35], Some(item("baked_potato", 2)));
     }
 
     #[test]

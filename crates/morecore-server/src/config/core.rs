@@ -168,6 +168,7 @@ impl Default for ChunksSection {
 pub struct WorldSection {
     pub experimental_falling_blocks: bool,
     pub experimental_falling_concrete_powder: bool,
+    pub experimental_falling_powder_water_contact: bool,
     pub experimental_ground_items: bool,
     pub experimental_wheat_harvest: bool,
     pub experimental_carrot_harvest: bool,
@@ -258,6 +259,7 @@ impl Default for WorldSection {
         Self {
             experimental_falling_blocks: false,
             experimental_falling_concrete_powder: false,
+            experimental_falling_powder_water_contact: false,
             experimental_survival_mining: false,
             experimental_ripe_fruit_harvest: false,
             experimental_ground_items: false,

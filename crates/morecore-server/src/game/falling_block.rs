@@ -7,7 +7,10 @@ use morecore_types::{BlockPos, ChunkPos, ProtocolVersion};
 use morecore_world::gravity::{GravityFlight, GravityIntent, GravityStep, is_concrete_powder};
 use rustc_hash::FxHashSet;
 
-use super::block::{concrete_contact::CONTACT_FACES, holds_water};
+use super::block::{
+    concrete_contact::{CONTACT_FACES, free_source, harden},
+    holds_water,
+};
 use super::broadcast::Frames;
 use super::ground_item::GroundItem;
 use super::player::Player;
@@ -132,6 +135,66 @@ fn dry_neighborhood(pos: BlockPos, read: impl Fn(BlockPos) -> Option<BlockState>
                 state.is_valid() && !matches!(state.block().name, "water" | "lava") && !holds_water(state)
             })
     })
+}
+
+/// A swept, entity-clear air cell may harden beside an exact known source.
+fn contact_product(
+    pos: BlockPos,
+    powder: BlockState,
+    read: impl Fn(BlockPos) -> Option<BlockState>,
+) -> Option<BlockState> {
+    if !CONTACT_FACES.into_iter().all(|face| {
+        let neighbor = pos.relative(face);
+        neighbor.chunk() == pos.chunk()
+            && read(neighbor).is_some_and(|state| {
+                state.is_valid()
+                    && (free_source(state)
+                        || (!matches!(state.block().name, "water" | "lava") && !holds_water(state)))
+            })
+    }) {
+        return None;
+    }
+    harden(pos, powder, None, read)
+}
+
+// A falling powder uses its ordinary, already-authoritative sweep. A
+// contact may finalize in a swept air cell, never replacing the source.
+// Retain the same transactional Land path and existing reservation.
+fn powder_step(
+    plan: GravityStep,
+    powder: BlockState,
+    highest_contact_y: i32,
+    allow_contact: bool,
+    read: impl Fn(BlockPos) -> Option<BlockState>,
+) -> GravityStep {
+    let reads = match &plan {
+        GravityStep::Move { reads, .. } | GravityStep::Land { reads, .. } => reads,
+        GravityStep::Deferred => return plan,
+    };
+    if allow_contact {
+        for &(pos, existing) in reads {
+            if pos.y <= highest_contact_y
+                && existing.is_air()
+                && let Some(state) = contact_product(pos, powder, &read)
+            {
+                return GravityStep::Land {
+                    target: pos,
+                    state,
+                    reads: reads.clone(),
+                };
+            }
+            if !dry_neighborhood(pos, &read) {
+                // Refuse the first unsupported contact, rather than leap
+                // past it to a known source lower in the same sweep.
+                return GravityStep::Deferred;
+            }
+        }
+        plan
+    } else if reads.iter().all(|&(pos, _)| dry_neighborhood(pos, &read)) {
+        plan
+    } else {
+        GravityStep::Deferred
+    }
 }
 
 impl Region {
@@ -272,14 +335,14 @@ impl Region {
             } else {
                 GravityStep::Deferred
             };
-            let plan = if is_concrete_powder(entity.state)
-                && match &plan {
-                    GravityStep::Move { reads, .. } | GravityStep::Land { reads, .. } => reads
-                        .iter()
-                        .any(|&(pos, _)| !dry_neighborhood(pos, |p| self.chunks.loaded_terrain_block(p))),
-                    GravityStep::Deferred => false,
-                } {
-                GravityStep::Deferred
+            let plan = if is_concrete_powder(entity.state) {
+                powder_step(
+                    plan,
+                    entity.state,
+                    y,
+                    ctx.config.falling_powder_water_contact,
+                    |p| self.chunks.loaded_terrain_block(p),
+                )
             } else {
                 plan
             };
@@ -387,6 +450,49 @@ mod tests {
     use morecore_protocol::frame::FrameEncoder;
     use morecore_world::FlatSettings;
     use std::path::Path;
+
+    #[test]
+    fn falling_powder_water_contact_finalizes_only_matching_clear_air() {
+        let p = BlockPos::new(4, 8, 4);
+        let wet = p.relative(morecore_types::Direction::East);
+        let powder = BlockState::default_of("lime_concrete_powder").unwrap();
+        let water = BlockState::parse("water[level=0]").unwrap();
+        let flowing = BlockState::parse("water[level=3]").unwrap();
+        let read = |q| Some(if q == wet { water } else { BlockState::AIR });
+        let plan = |target, existing| GravityStep::Land {
+            target,
+            state: powder,
+            reads: vec![(target, existing)],
+        };
+        assert!(matches!(
+            powder_step(plan(p, BlockState::AIR), powder, p.y, true, read),
+            GravityStep::Land { target, state, .. } if target == p && state.block().name == "lime_concrete"
+        ));
+        assert_eq!(
+            powder_step(plan(p, BlockState::AIR), powder, p.y, false, read),
+            GravityStep::Deferred
+        );
+        assert_eq!(
+            powder_step(plan(p, BlockState::AIR), powder, p.y - 1, true, read),
+            GravityStep::Deferred
+        );
+        assert_eq!(
+            powder_step(plan(p, water), powder, p.y, true, read),
+            GravityStep::Deferred
+        );
+        assert_eq!(
+            contact_product(p, powder, |q| Some(if q == wet {
+                flowing
+            } else {
+                BlockState::AIR
+            })),
+            None
+        );
+        assert_eq!(
+            contact_product(p, powder, |q| (q != wet).then_some(BlockState::AIR)),
+            None
+        );
+    }
 
     #[test]
     fn powder_refuses_wet_unknown_and_chunk_edge_neighborhoods() {
