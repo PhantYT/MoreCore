@@ -21,6 +21,7 @@ const binary = process.env.MC_PLAIN_CRAFTING_BINARY
 const testOutputThrow = process.env.MC_PLAIN_CRAFTING_OUTPUT_THROW === '1'
 const testWorkbenchMulti = process.env.MC_PLAIN_WORKBENCH_MULTI === '1'
 const testWorkbenchOutput = process.env.MC_PLAIN_WORKBENCH_OUTPUT_CURSOR === '1'
+const testWorkbenchBucket = process.env.MC_PLAIN_WORKBENCH_BUCKET === '1'
 const testWorkbenchLadder = process.env.MC_PLAIN_WORKBENCH_LADDERS === '1'
 const testWorkbenchGridStack = process.env.MC_PLAIN_WORKBENCH_GRID_STACK === '1'
 const testWorkbenchShiftStack = process.env.MC_PLAIN_WORKBENCH_SHIFT_STACK === '1'
@@ -42,7 +43,7 @@ const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnace = testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceOakPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
-const testWorkbench = testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
+const testWorkbench = testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
   testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
@@ -155,7 +156,7 @@ function enter (server, profile) {
     if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
   })
   bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
-  if (testOutputThrow || testFurnace) {
+  if (testOutputThrow || testFurnace || testWorkbenchBucket) {
     state.dropItems = new Map()
     bot._client.on('entity_metadata', p => {
       const item = p.metadata?.find(entry => entry.key === (state.legacy ? 7 : 8))?.value
@@ -275,8 +276,8 @@ async function check (server, state, index, enabled, stems) {
 
   if (testWorkbench || testFurnace) {
     const stacked = testWorkbenchOutput || testWorkbenchGridStack || testWorkbenchShiftStack
-    const initial = (testFurnaceReuse || testFurnaceOutput || testFurnaceStack) ? 3 : testFurnace ? 2 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
-    const input = testFurnace && enabled ? (testFurnaceCharcoalRecipe ? 'oak_log' : testFurnacePotato ? 'potato' : testFurnacePork ? 'porkchop' : 'beef') : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
+    const initial = (testFurnaceReuse || testFurnaceOutput || testFurnaceStack) ? 3 : testFurnace ? 2 : testWorkbenchBucket ? 7 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
+    const input = testFurnace && enabled ? (testFurnaceCharcoalRecipe ? 'oak_log' : testFurnacePotato ? 'potato' : testFurnacePork ? 'porkchop' : 'beef') : testWorkbenchBucket && enabled ? 'iron_ingot' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
     // Other bots' fixtures can be visible at shared login spawn. Entering the
     // isolated plot starts our accounting; a respawn of the same ID is not a
     // duplicate item. Require each known ingredient's metadata AND real pickup.
@@ -306,7 +307,7 @@ async function check (server, state, index, enabled, stems) {
       })), [], 'unexpected ground item in isolated furnace plot')
       assert.deepEqual(new Set(observed.map(drop => drop.entityId)), furnaceFixtureIds)
     }
-    if (testFurnace) await receiveFurnaceMaterial(input, initial, 36)
+    if (testFurnace || testWorkbenchBucket) await receiveFurnaceMaterial(input, initial, 36)
     else await receive(input, initial)
     const table = { x: Math.floor(x + 2), y: 3, z: 5 }
     const interact = () => state.bot._client.write('block_place', {
@@ -321,7 +322,7 @@ async function check (server, state, index, enabled, stems) {
       await teleport(server, state, [x + 2, 4, 5.5])
       assert.equal(since(first, 'open_window'), undefined, 'menu opt-in must default to off')
       assert.equal(itemName(state.slots[36]), `cobblestone:${initial}`)
-      if (testFurnace) assertFurnaceGround()
+      if (testFurnace || testWorkbenchBucket) assertFurnaceGround()
       console.log(`PASS ${state.version}: no ${testFurnace ? 'furnace' : 'crafting-table'} screen without explicit opt-in.`)
       return
     }
@@ -439,7 +440,15 @@ async function check (server, state, index, enabled, stems) {
           live = await action(live, 2, 2, 3, false)
           assert.equal(itemName(live.items[33]), 'cooked_beef:1')
         }
-        await close(live)
+        if (testFurnaceOutputHotbar) {
+          const closing = state.packets.length
+          state.bot.chat('/give @s minecraft:stone 1')
+          await wait(() => since(closing, 'close_window', live.windowId) &&
+            since(closing, 'window_items', 0) && itemName(state.slots[40]) === 'stone:1',
+          'external edit did not cancel the next cook and reconcile authoritative inventory')
+        } else {
+          await close(live)
+        }
         assert.equal(itemName(state.slots[36]), 'beef:1')
         assert.equal(itemName(state.slots[37]), 'coal:1')
         assert.equal(itemName(state.slots[38]), 'dirt:1')
@@ -601,15 +610,26 @@ async function check (server, state, index, enabled, stems) {
         assert.equal(itemName(live.items[1]), null)
         live = await waitPortion(first, 1)
         assert.ok(performance.now() - started > 9000, 'second cook completed early')
+        if (testFurnacePork) {
+          // Cross B152 result escrow, B153 split/remerge and B154 consumption:
+          // claim the second cooked piece into digit 4, not its backing digit 9.
+          live = await action(live, 2, 2, 3)
+          await verifyCursor(live, null)
+          assert.equal(itemName(live.items[2]), null)
+          assert.equal(itemName(live.items[33]), 'cooked_porkchop:1')
+          assert.equal(itemName(live.items[38]), 'cooked_porkchop:1')
+        }
         await close(live)
         assert.equal(itemName(state.slots[36]), `${input}:1`)
         assert.equal(itemName(state.slots[37]), 'coal:1')
-        assert.equal(itemName(state.slots[44]), `${cooked}:2`)
+        assert.equal(itemName(state.slots[44]), `${cooked}:${testFurnacePork ? 1 : 2}`)
+        assert.equal(itemName(state.slots[39]), testFurnacePork ? `${cooked}:1` : null)
         live = await open()
         assert.equal(itemName(live.items[0]), null)
         assert.equal(itemName(live.items[2]), null)
         assert.equal(itemName(live.items[30]), `${input}:1`)
-        assert.equal(itemName(live.items[38]), `${cooked}:2`)
+        assert.equal(itemName(live.items[38]), `${cooked}:${testFurnacePork ? 1 : 2}`)
+        assert.equal(itemName(live.items[33]), testFurnacePork ? `${cooked}:1` : null)
         await close(live)
         if (testFurnacePork) {
           const health = []
@@ -620,13 +640,13 @@ async function check (server, state, index, enabled, stems) {
           state.bot.chat('/morecore test-vitals exhaust 4')
           await wait(() => health.some(p => p.health === 20 && p.food === 19 && p.foodSaturation === 0),
             'could not test genuinely hungry consumption')
-          state.bot._client.write('held_item_slot', { slotId: 8 })
+          state.bot._client.write('held_item_slot', { slotId: 3 })
           const eatStart = performance.now()
           const firstHealth = health.length
           state.bot._client.write('use_item', {
             hand: 0, sequence: ++state.action, rotation: { x: 0, y: 0 }
           })
-          await wait(() => itemName(state.slots[44]) === 'cooked_porkchop:1' &&
+          await wait(() => itemName(state.slots[39]) === null &&
             health.some(p => p.food === 20 && Math.abs(p.foodSaturation - 12.8) < 0.00001),
           'furnace output was not a trusted edible porkchop')
           assert.ok(performance.now() - eatStart > 1350, 'cooked food resolved too early')
@@ -634,6 +654,7 @@ async function check (server, state, index, enabled, stems) {
           assert.deepEqual(health.slice(firstHealth).map(p => [p.health, p.food]), [[20, 20]])
           assert.equal(itemName(state.slots[36]), 'porkchop:1')
           assert.equal(itemName(state.slots[37]), 'coal:1')
+          assert.equal(itemName(state.slots[39]), null)
           assert.equal(itemName(state.slots[44]), 'cooked_porkchop:1')
           console.log(`PASS ${state.version}: smelted pork was eaten once, restoring vanilla hunger and saturation with exact remaining stock.`)
         }
@@ -965,6 +986,33 @@ async function check (server, state, index, enabled, stems) {
       assert.equal(itemName(state.slots[44]), 'cooked_beef:2')
       assertFurnaceGround()
       console.log(`PASS ${state.version}: native furnace properties, 200-tick cook, exact coal/beef spending, cancellation and safe close/Shift.`)
+      return
+    }
+
+    if (testWorkbenchBucket) {
+      const stage = async (window, cells, copies) => {
+        let live = await action(window, 37, 0, 0)
+        for (const cell of cells) {
+          for (let i = 0; i < copies; i++) live = await action(live, cell, 0, 1)
+        }
+        return action(live, 37, 0, 0)
+      }
+      let live = await stage(await open(), [1, 2, 3], 1)
+      assert.equal(itemName(live.items[0]), null, 'flat row is not a bucket')
+      live = await action(live, 0, 1, 0, false)
+      await close(live)
+      assert.equal(itemName(state.slots[36]), 'iron_ingot:7')
+      live = await stage(await open(), [4, 6, 8], 2)
+      assert.equal(itemName(live.items[0]), 'bucket:1')
+      live = await action(live, 0, 1, 0)
+      assert.equal(itemName(live.items[0]), null)
+      assert.equal(itemName(live.items[45]), 'bucket:2')
+      live = await action(live, 0, 1, 0, false)
+      await close(live)
+      assert.equal(itemName(state.slots[36]), 'iron_ingot:1')
+      assert.equal(itemName(state.slots[44]), 'bucket:2')
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: lower V crafts two real stackable buckets; a flat row and repeated result are refused with exact iron accounting.`)
       return
     }
 

@@ -1,0 +1,93 @@
+//! A narrowly authenticated top-down Use Item lily-pad placement.
+
+use morecore_data::BlockState;
+use morecore_types::BlockPos;
+
+use super::concrete_contact::free_source;
+
+const REACH: f64 = 5.0;
+const WATER_SURFACE: f64 = 8.0 / 9.0;
+
+pub fn aimed_air_above_source(
+    eye: [f64; 3],
+    yaw: f32,
+    pitch: f32,
+    mut loaded: impl FnMut(BlockPos) -> Option<BlockState>,
+) -> Option<BlockPos> {
+    if !eye.iter().all(|v| v.is_finite() && v.abs() < 3.0e7)
+        || !yaw.is_finite()
+        || !(75.0..=90.0).contains(&pitch)
+    {
+        return None;
+    }
+    let [x, y, z] = eye;
+    let (yaw, pitch) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
+    let vertical = pitch.sin();
+    let horizontal = pitch.cos() * REACH;
+    let (cx, cz) = (x.floor() as i32, z.floor() as i32);
+    // A one-column slice, not a generic collision/shape ray. Any
+    // horizontal seam crossing is refused before it reads terrain.
+    if (x - yaw.sin() * horizontal).floor() as i32 != cx || (z + yaw.cos() * horizontal).floor() as i32 != cz
+    {
+        return None;
+    }
+    let last_y = (y - REACH * vertical).floor() as i32;
+    for cy in (last_y..=y.floor() as i32).rev() {
+        let pos = BlockPos::new(cx, cy, cz);
+        let state = loaded(pos).filter(|s| s.is_valid())?;
+        if state.is_air() {
+            continue;
+        }
+        let distance = (y - (f64::from(cy) + WATER_SURFACE)) / vertical;
+        if free_source(state) && (0.0..=REACH).contains(&distance) {
+            let at = BlockPos::new(cx, cy.checked_add(1)?, cz);
+            return loaded(at)
+                .is_some_and(|s| s.is_valid() && s.is_air())
+                .then_some(at);
+        }
+        return None;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_water_source_clear_column_and_reach_are_required() {
+        let water = BlockState::parse("water[level=0]").unwrap();
+        let flowing = BlockState::parse("water[level=3]").unwrap();
+        let stone = BlockState::default_of("stone").unwrap();
+        let source = BlockPos::new(4, 3, 5);
+        let target = BlockPos::new(4, 4, 5);
+        let eye = [4.5, 7.62, 5.5];
+        let read = |p| Some(if p == source { water } else { BlockState::AIR });
+        assert_eq!(aimed_air_above_source(eye, 0.0, 90.0, read), Some(target));
+        assert_eq!(aimed_air_above_source(eye, 0.0, 0.0, read), None);
+        assert_eq!(aimed_air_above_source(eye, 0.0, 75.0, read), None);
+        assert_eq!(aimed_air_above_source([4.5, 9.0, 5.5], 0.0, 90.0, read), None);
+        assert_eq!(
+            aimed_air_above_source(eye, 0.0, 90.0, |p| (p != target).then(|| read(p)).flatten()),
+            None
+        );
+        assert_eq!(
+            aimed_air_above_source(eye, 0.0, 90.0, |p| Some(if p == target {
+                stone
+            } else if p == source {
+                water
+            } else {
+                BlockState::AIR
+            })),
+            None
+        );
+        assert_eq!(
+            aimed_air_above_source(eye, 0.0, 90.0, |p| Some(if p == source {
+                flowing
+            } else {
+                BlockState::AIR
+            })),
+            None
+        );
+    }
+}

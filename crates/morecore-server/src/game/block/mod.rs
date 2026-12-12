@@ -23,6 +23,7 @@ pub(super) mod flower_pot;
 pub(super) mod fungus_harvest;
 pub(super) mod lamp_power;
 pub(super) mod lava_contact;
+pub(super) mod lily_pad;
 pub(super) mod nether_frame;
 pub(super) mod nether_roots_harvest;
 pub(super) mod nether_wart_harvest;

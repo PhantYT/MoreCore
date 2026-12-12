@@ -4401,6 +4401,87 @@ impl Region {
         self.change_blocks(ctx, &[(pos, next)], None)
     }
 
+    pub(super) fn try_place_plain_lily_pad(&mut self, ctx: &Shared<'_>, player: usize, hand: Hand) -> bool {
+        let p = &self.players[player];
+        if hand != Hand::Main
+            || p.game_mode != GameMode::Creative
+            || p.sneaking
+            || p.open_furnace.is_some()
+            || p.open_workbench.is_some()
+            || p.inventory.off_hand().is_some()
+        {
+            return false;
+        }
+        let Some(stack) = p.inventory.main_hand() else {
+            return false;
+        };
+        let Some(item) = morecore_data::ITEMS.get(usize::from(stack.item)) else {
+            return false;
+        };
+        if item.name != "lily_pad"
+            || stack.damage != 0
+            || !(1..=i32::from(item.max_stack)).contains(&stack.count)
+        {
+            return false;
+        }
+        let eye = [p.pos[0], p.pos[1] + eye_height(p), p.pos[2]];
+        let Some(target) = block::lily_pad::aimed_air_above_source(eye, p.yaw, p.pitch, |pos| {
+            ((ctx.world.min_y()..=ctx.world.max_y()).contains(&pos.y)
+                && self.may_use(pos.chunk())
+                && p.view.sent.contains(&pos.chunk()))
+            .then(|| self.chunks.loaded_terrain_block(pos))
+            .flatten()
+        }) else {
+            return true;
+        };
+        let below = target.relative(Direction::Down);
+        if !self.vetted_terrain_item_target(ctx, player, target)
+            || !self.vetted_terrain_item_target(ctx, player, below)
+            || self
+                .players
+                .iter()
+                .any(|other| other.game_mode != GameMode::Spectator && overlaps(other, target))
+        {
+            return true;
+        }
+        if let Some(pad) = BlockState::default_of("lily_pad") {
+            self.change_blocks(ctx, &[(target, pad)], None);
+        }
+        true
+    }
+
+    fn append_creative_pad_support_loss(
+        &self,
+        ctx: &Shared<'_>,
+        player: usize,
+        changes: &mut Vec<(BlockPos, BlockState)>,
+    ) {
+        use block::concrete_contact::free_source;
+        let original = changes.len();
+        if original > 16 {
+            return;
+        }
+        for i in 0..original {
+            let (support, after) = changes[i];
+            if free_source(after)
+                || !self.may_use(support.chunk())
+                || !self.chunks.loaded_terrain_block(support).is_some_and(free_source)
+            {
+                continue;
+            }
+            let target = support.relative(Direction::Up);
+            if self.may_build_at(ctx, player, target)
+                && !changes.iter().any(|&(pos, _)| pos == target)
+                && self
+                    .chunks
+                    .loaded_terrain_block(target)
+                    .is_some_and(|s| s.block().name == "lily_pad")
+            {
+                changes.push((target, BlockState::AIR));
+            }
+        }
+    }
+
     fn try_use_plain_composter(
         &mut self,
         ctx: &Shared<'_>,
@@ -5650,6 +5731,9 @@ impl Region {
                     .parts
                     .extend(pocket.into_iter().map(|pos| (pos, BlockState::AIR)));
             }
+        }
+        if creative && ctx.config.experimental_lily_pad_surface {
+            self.append_creative_pad_support_loss(ctx, i, &mut placement.parts);
         }
         self.append_creative_wall_bell_support_gain(ctx, i, &mut placement.parts);
         self.append_creative_crop_removals(ctx, i, &mut placement.parts);

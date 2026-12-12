@@ -25,6 +25,8 @@ const bambooFixture = process.env.MC_PLAIN_BAMBOO_SAPLING === '1'
 const flowerPotFixture = process.env.MC_PLAIN_FLOWER_POTS === '1'
 const composterFixture = process.env.MC_PLAIN_COMPOSTERS === '1'
 const spongeFixture = process.env.MC_PLAIN_SPONGE_POCKETS === '1'
+const lilyFixture = process.env.MC_PLAIN_LILY_PADS === '1'
+const lilyFlowing = process.env.MC_PLAIN_LILY_FLOWING === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -78,8 +80,10 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+      (lilyFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${lilyFlowing ? 3 : 0}]"\n` : '') +
+      (lilyFixture && experimental ? 'experimental-lily-pad-surface = true\n' : '') +
       (spongeFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
       (spongeFixture && experimental ? 'experimental-sponge-source-pockets = true\n' : '') +
       (composterFixture && experimental ? 'experimental-plain-composters = true\nexperimental-ground-items = true\n' : '') +
@@ -196,7 +200,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -231,6 +235,54 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (lilyFixture) {
+    const target = at(0, 2)
+    const support = target.offset(0, -1, 0)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const exactWater = () => have(support, 'water') && both(state => property(state, support, 'level') === (lilyFlowing ? '3' : '0'))
+    const item = new Item(actor.bot.registry.itemsByName.lily_pad.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 37, item: Item.toNotch(item) })
+    select(1)
+    const ground = actor.legacy ? { onGround: false } :
+      { flags: { onGround: false, hasHorizontalCollision: false } }
+    const look = pitch => actor.bot._client.write('look', { yaw: 0, pitch, ...ground })
+    const trigger = () => actor.bot._client.write('use_item', {
+      hand: 0, sequence: ++actor.sequence, rotation: { x: 0, y: 90 }
+    })
+    const sky = [target.x + 0.5, 6, target.z + 0.5]
+    const before = actor.positions
+    actor.bot.chat('/tp ' + sky.join(' '))
+    await wait(() => actor.positions > before && equal(actor.position, sky), 'missing eye-column teleport')
+    positionPacket(actor, sky, false)
+    look(0)
+    trigger()
+    await sendFence()
+    assert.ok(have(target, 'air') && exactWater(), 'lily pad accepted a horizontal server look')
+    const blocker = target.offset(0, 1, 0)
+    actor.bot.chat(`/setblock ${blocker.x} ${blocker.y} ${blocker.z} stone`)
+    await wait(() => have(blocker, 'stone'), 'eye-column obstruction fixture failed')
+    look(90)
+    trigger()
+    await sendFence()
+    assert.ok(have(target, 'air') && exactWater(), 'lily pad ray passed through a solid block')
+    actor.bot._client.write('block_dig', { status: 0, location: blocker, face: 1, sequence: ++actor.sequence })
+    await wait(() => have(blocker, 'air'), 'eye-column obstruction did not clear')
+    trigger()
+    if (enabled && !lilyFlowing) {
+      await wait(() => have(target, 'lily_pad') && exactWater(), 'real downward Use Item did not place lily pad above the free source')
+      const previous = actor.positions
+      actor.bot.chat('/tp ' + anchor.join(' '))
+      await wait(() => actor.positions > previous && equal(actor.position, anchor), 'missing support-edit teleport')
+      positionPacket(actor, anchor, true)
+      await place('stone', 2, support)
+      await wait(() => have(target, 'air'), 'direct source replacement did not detach its local lily pad')
+    } else {
+      await sendFence()
+      assert.ok(have(target, 'air') && exactWater(), 'disabled or flowing-water lily placement succeeded')
+    }
+    console.log(`PASS ${actor.version}: ${enabled && !lilyFlowing ? 'source-only lily pad placement and direct support loss' : 'lily pad guard leaves water unchanged'}.`)
+    return
   }
   if (spongeFixture) {
     const center = at(0, 2).offset(0, -1, 0)

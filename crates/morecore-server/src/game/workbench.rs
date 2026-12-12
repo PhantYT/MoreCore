@@ -12,6 +12,8 @@ const MAX_SHIFT_CRAFTS: i32 = 64;
 const CELLS: u16 = (1 << GRID) - 1;
 const FURNACE_RING: u16 = CELLS ^ (1 << 4);
 const LADDER_H: u16 = CELLS ^ ((1 << 1) | (1 << 7));
+const BUCKET_UPPER: u16 = (1 << 0) | (1 << 2) | (1 << 4);
+const BUCKET_LOWER: u16 = BUCKET_UPPER << 3;
 pub(super) const WORKBENCH_SLOTS: usize = FIRST_BACKPACK + BACKPACK;
 pub(super) type Backpack = [Option<ItemStack>; BACKPACK];
 
@@ -107,6 +109,7 @@ impl Workbench {
         let (output, count) = match mask {
             FURNACE_RING if uniform(Cobble) => ("furnace", 1),
             LADDER_H if uniform(Stick) => ("ladder", 3),
+            BUCKET_UPPER | BUCKET_LOWER if uniform(Iron) => ("bucket", 1),
             CELLS if materials == PISTON.map(Some) => ("piston", 1),
             _ => return None,
         };
@@ -364,6 +367,41 @@ mod tests {
         for slot in [1, 2, 3, 4, 6, 7, 8, 9] {
             assert!(bench.pickup(slot, 1));
         }
+    }
+
+    #[test]
+    fn bucket_accepts_both_v_offsets_and_debits_only_complete_iron_recipes() {
+        for cells in [[1, 3, 5], [4, 6, 8]] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("iron_ingot", 7));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for slot in cells {
+                assert!(bench.pickup(slot, 1));
+                assert!(bench.pickup(slot, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert_eq!(bench.contents().0[0], Some(item("bucket", 1)));
+            let plan = bench.craft_plan(false).unwrap();
+            assert_eq!(plan.backpack[27], Some(item("iron_ingot", 1)));
+            assert_eq!(plan.backpack[35], Some(item("bucket", 2)));
+            bench.adopt(plan);
+            assert_eq!(bench.contents().0[0], None);
+            assert!(bench.craft_plan(false).is_none());
+        }
+    }
+
+    #[test]
+    fn bucket_rejects_flat_rows_even_if_all_three_ingredients_are_iron() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("iron_ingot", 3));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        for slot in [1, 2, 3] {
+            assert!(bench.pickup(slot, 1));
+        }
+        assert!(bench.craft_plan(false).is_none());
+        assert_eq!(bench.backpack, backpack);
     }
 
     #[test]

@@ -126,9 +126,69 @@ pub fn unique_nearest(target: ClimateTarget, profiles: &[ClimateProfile]) -> Opt
     best
 }
 
+// Registry keys and quantized point parameters from the Java 1.21.11 Nether preset.
+const NETHER_BIOMES: [&str; 5] = [
+    "minecraft:nether_wastes",
+    "minecraft:soul_sand_valley",
+    "minecraft:crimson_forest",
+    "minecraft:warped_forest",
+    "minecraft:basalt_deltas",
+];
+
+const fn nether_profile(temperature: i32, humidity: i32, offset: i32) -> ClimateProfile {
+    let mut bands = [ClimateBand { lo: 0, hi: 0 }; 6];
+    bands[0] = ClimateBand {
+        lo: temperature,
+        hi: temperature,
+    };
+    bands[1] = ClimateBand {
+        lo: humidity,
+        hi: humidity,
+    };
+    ClimateProfile { bands, offset }
+}
+
+const NETHER_PROFILES: [ClimateProfile; 5] = [
+    nether_profile(0, 0, 0),
+    nether_profile(0, -5000, 0),
+    nether_profile(4000, 0, 0),
+    nether_profile(0, 5000, 3750),
+    nether_profile(-5000, 0, 1750),
+];
+
+/// The preset's uniquely closest biome key. Exact ties remain unresolved: the Java R-tree
+/// can return different winners for the same tied point depending on its prior lookup.
+pub fn nether_biome(target: ClimateTarget) -> Option<&'static str> {
+    unique_nearest(target, &NETHER_PROFILES).map(|i| NETHER_BIOMES[i])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_1_21_11_nether_climate_preset() {
+        let rows = include_str!("../../../tools/datagen/worldgen-nether-climate-1.21.11.txt");
+        let (mut unique, mut tied) = (0, 0);
+        for row in rows.lines() {
+            let mut fields = row.split_ascii_whitespace();
+            assert_eq!(fields.next(), Some("nether"));
+            let input = std::array::from_fn(|_| fields.next().unwrap().parse().unwrap());
+            let actual = nether_biome(ClimateTarget::new(input).unwrap());
+            match fields.next().unwrap() {
+                "-" => {
+                    assert_eq!(actual, None, "{row}");
+                    tied += 1;
+                }
+                expected => {
+                    assert_eq!(actual, Some(expected), "{row}");
+                    unique += 1;
+                }
+            }
+            assert!(fields.next().is_none());
+        }
+        assert_eq!((unique, tied), (18, 3));
+    }
 
     #[test]
     fn java_1_21_11_climate_quart_bridge() {

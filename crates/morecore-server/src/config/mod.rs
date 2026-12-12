@@ -124,6 +124,7 @@ pub struct ServerConfig {
     pub experimental_flowing_lava_water_contact: bool,
     pub experimental_seagrass_support: bool,
     pub experimental_sponge_source_pockets: bool,
+    pub experimental_lily_pad_surface: bool,
     pub experimental_weighted_plates: bool,
     pub experimental_direct_redstone: bool,
     pub experimental_flat_wire: bool,
@@ -475,6 +476,7 @@ impl ServerConfig {
             experimental_seagrass_support: core.world.experimental_seagrass_support && !core.world.persistent,
             experimental_sponge_source_pockets: core.world.experimental_sponge_source_pockets
                 && !core.world.persistent,
+            experimental_lily_pad_surface: core.world.experimental_lily_pad_surface && !core.world.persistent,
             experimental_weighted_plates: core.world.experimental_weighted_plates
                 && core.world.experimental_pressure_plates
                 && core.world.experimental_direct_redstone

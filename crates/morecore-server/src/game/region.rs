@@ -1765,7 +1765,9 @@ impl Region {
                 sequence,
             } => self.handle_use_item_on(ctx, i, hand, (pos, face, cursor), sequence),
             PlayPacket::UseItem { hand, sequence } => {
-                if ctx.config.experimental_food {
+                let placed =
+                    ctx.config.experimental_lily_pad_surface && self.try_place_plain_lily_pad(ctx, i, hand);
+                if ctx.config.experimental_food && !placed {
                     self.start_food(i, ctx.tick, hand);
                 }
                 self.ack_block_changes(i, sequence);
