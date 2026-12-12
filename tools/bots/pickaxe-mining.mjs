@@ -26,6 +26,7 @@ assert.ok([
   'stone', 'stone_bricks', 'polished_andesite', 'polished_granite', 'polished_diorite',
   'cracked_stone_bricks', 'mossy_stone_bricks', 'chiseled_stone_bricks',
   'basalt', 'polished_basalt', 'blackstone', 'end_stone', 'end_stone_bricks',
+  'nether_bricks', 'red_nether_bricks', 'chiseled_nether_bricks', 'cracked_nether_bricks',
   ...modernRocks
 ].includes(mineTarget), 'unsupported fixture target')
 const newerRock = modernRocks.includes(mineTarget)

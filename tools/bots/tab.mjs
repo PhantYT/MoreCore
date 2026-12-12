@@ -909,6 +909,33 @@ try {
       /commands.teleport.success.location.single/)
     await until(() => guest.x === 8.5 && guest.y === 64 && guest.z === 4.5 &&
       namedAngles.some(([yaw, pitch]) => yaw === -90 && pitch === 0), 'Absolute facing did not center whole X/Z')
+    const entityPrompt = facePrompt + 'facing entity '
+    const eyesPrompt = entityPrompt + admin.username + ' '
+    await complete(admin, facePrompt + 'facing e', (facePrompt + 'facing ').length, 1, ['entity'])
+    await complete(admin, entityPrompt + '@', entityPrompt.length, 1, ['@s'])
+    await complete(admin, eyesPrompt + 'e', eyesPrompt.length, 1, ['eyes'])
+    await complete(guest, eyesPrompt + 'e', eyesPrompt.length, 1, [])
+    await expectCommand(guest, `/tp ${admin.username} ~2 ~ ~ facing entity @s eyes`, /command.unknown.command/)
+    const beforeInvalidEntity = namedAngles.length
+    await expectCommand(admin, entityPrompt + '@a', /Expected one online player or @s to face/)
+    await expectCommand(admin, entityPrompt + 'Absent', /Expected one online player or @s to face/)
+    await expectCommand(admin, eyesPrompt + 'head', /Expected facing entity anchor feet or eyes/)
+    assert.equal(namedAngles.length, beforeInvalidEntity, 'Invalid look entity changed the target')
+    await expectCommand(admin, entityPrompt + '@s', /commands.teleport.success.location.single/)
+    await until(() => guest.x === senderX + 2 && namedAngles.slice(beforeInvalidEntity)
+      .some(([yaw, pitch]) => yaw === 90 && pitch === 0), 'Default feet aim did not use the watched operator')
+    const beforeEyes = namedAngles.length
+    const eyePitch = -Math.atan2(1.62, 2) * 180 / Math.PI
+    await expectCommand(admin, eyesPrompt + 'eyes', /commands.teleport.success.location.single/)
+    await until(() => namedAngles.slice(beforeEyes)
+      .some(([yaw, pitch]) => yaw === 90 && Math.abs(pitch - eyePitch) < 0.001), 'Standing eye aim used the wrong anchor')
+    await expectCommand(guest, '/me tp-entity-confirmed', /tp-entity-confirmed/)
+    const beforeOwnEyes = namedAngles.length
+    await expectCommand(admin, `/tp ${guest.username} ~3 ~ ~ facing entity ${guest.username} eyes`,
+      /commands.teleport.success.location.single/)
+    await until(() => guest.x === senderX + 3 && namedAngles.slice(beforeOwnEyes)
+      .some(([, pitch]) => pitch === -90), 'Self-facing must use the moved player’s new eye position')
+    assert.equal(admin.x, senderX, 'Entity-facing teleport moved its sender')
     guest.client.off('position', captureNamedAngles)
     await expectCommand(admin, `/tp ${guest.username} ${admin.username}`, /commands.teleport.success.entity.single/)
     await until(() => guest.x === senderX, 'Old named destination form failed')

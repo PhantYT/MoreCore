@@ -44,6 +44,7 @@ const DATA_GET_FIELDS: &[&str] = &[
     "foodSaturationLevel",
 ];
 const BLOCK_DATA_GET_FIELDS: &[&str] = &["x", "y", "z"];
+const TELEPORT_USAGE: &str = "/tp <x y z> [yaw pitch] | /tp <player> <target|x y z [yaw pitch|facing x y z|facing entity player [feet|eyes]]>";
 const PREGEN_MIN_RADIUS: u32 = 1;
 const PREGEN_MAX_RADIUS: u32 = 64;
 
@@ -101,7 +102,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["tp", "teleport"],
         level: 2,
-        usage: "/tp <x y z> [yaw pitch] | /tp <player> [target|x y z [yaw pitch|facing x y z]]",
+        usage: TELEPORT_USAGE,
     },
     Command {
         names: &["rotate"],
@@ -740,6 +741,11 @@ pub fn tree_for(level: u8) -> CommandTree {
                     t.argument(target_location, "targetRotation", Parser::Rotation, true);
                     let facing = t.literal(target_location, "facing", false);
                     t.argument(facing, "facingLocation", Parser::Vec3, true);
+                    let entity = t.literal(facing, "entity", false);
+                    let watched = t.server_argument(entity, "watched", word, true);
+                    for anchor in ["feet", "eyes"] {
+                        t.literal(watched, anchor, true);
+                    }
                 }
                 "rotate" => {
                     let root = t.literal(0, name, false);
@@ -1241,15 +1247,17 @@ fn options<'a>(
                 .collect();
         }
         ("rotate", [_]) => &["facing"],
-        ("rotate", [_, "facing"]) => &["entity"],
-        ("rotate", [_, "facing", "entity"]) => {
+        ("rotate", [_, "facing"]) | ("tp", [_, _, _, _, "facing"]) => &["entity"],
+        ("rotate", [_, "facing", "entity"]) | ("tp", [_, _, _, _, "facing", "entity"]) => {
             return player_names()
                 .into_iter()
                 .chain(["@s"])
                 .map(str::to_owned)
                 .collect();
         }
-        ("rotate", [_, "facing", "entity", _]) => &["feet", "eyes"],
+        ("rotate", [_, "facing", "entity", _]) | ("tp", [_, _, _, _, "facing", "entity", _]) => {
+            &["feet", "eyes"]
+        }
         ("title" | "tellraw" | "stopsound", []) => {
             return player_names()
                 .into_iter()
@@ -5623,13 +5631,13 @@ fn rotate_facing_angles(feet: [f64; 3], destination: [f64; 3]) -> (f32, f32) {
     (yaw as f32, pitch as f32)
 }
 
-fn rotate_facing_entity(
+fn facing_entity(
     g: &Game,
     src: Source,
     actor: PlayerId,
     target: &str,
     anchor: Option<&str>,
-) -> Result<LookAtEntity, &'static str> {
+) -> Result<(PlayerId, LookAtEntity), &'static str> {
     let anchor = match anchor {
         None | Some("feet") => LookAnchor::Feet,
         Some("eyes") => LookAnchor::Eyes,
@@ -5637,7 +5645,7 @@ fn rotate_facing_entity(
     };
     let id = exact_player_target(g, src, target).ok_or("Expected one online player or @s to face.")?;
     if g.dimension_of(actor) != g.dimension_of(id) {
-        return Err("The player to face must be in the rotating player's dimension.");
+        return Err("The player to face must be in the same dimension as the target.");
     }
     let watched = g.player(id);
     if watched.removed
@@ -5651,12 +5659,15 @@ fn rotate_facing_entity(
     if anchor == LookAnchor::Eyes {
         fallback_pos[1] += super::interact::eye_height(watched);
     }
-    Ok(LookAtEntity {
-        from: LookAnchor::Feet,
-        target_id: watched.entity_id,
-        target: anchor,
-        fallback_pos,
-    })
+    Ok((
+        id,
+        LookAtEntity {
+            from: LookAnchor::Feet,
+            target_id: watched.entity_id,
+            target: anchor,
+            fallback_pos,
+        },
+    ))
 }
 
 fn rotate_command(g: &mut Game, src: Source, args: &[&str]) {
@@ -5688,8 +5699,8 @@ fn rotate_command(g: &mut Game, src: Source, args: &[&str]) {
             rotation
         }
         ["facing", "entity", watched] | ["facing", "entity", watched, _] => {
-            let packet = match rotate_facing_entity(g, src, id, watched, rest.get(3).copied()) {
-                Ok(packet) => packet,
+            let packet = match facing_entity(g, src, id, watched, rest.get(3).copied()) {
+                Ok((_, packet)) => packet,
                 Err(reason) => {
                     error(g, src, Text::literal(reason));
                     return;
@@ -5795,6 +5806,49 @@ fn teleport_facing_pose(
     Ok((pos, rotate_facing_angles(pos, look)))
 }
 
+enum TeleportFacing<'a> {
+    Point([&'a str; 3]),
+    Entity {
+        watched: &'a str,
+        anchor: Option<&'a str>,
+    },
+}
+
+fn parse_teleport_facing<'a>(args: &[&'a str]) -> Option<TeleportFacing<'a>> {
+    match *args {
+        [_, _, _, _, "facing", "entity", watched] | [_, _, _, _, "facing", "entity", watched, _] => {
+            Some(TeleportFacing::Entity {
+                watched,
+                anchor: args.get(7).copied(),
+            })
+        }
+        [_, _, _, _, "facing", x, y, z] => Some(TeleportFacing::Point([x, y, z])),
+        _ => None,
+    }
+}
+
+fn teleport_facing_entity_pose(
+    g: &Game,
+    src: Source,
+    actor: PlayerId,
+    pos: [f64; 3],
+    watched: &str,
+    anchor: Option<&str>,
+) -> Result<([f64; 3], (f32, f32)), &'static str> {
+    let (id, packet) = facing_entity(g, src, actor, watched, anchor)?;
+    let look = if id == actor {
+        // Vanilla's look-at runs after moving: one's own anchor moves with the player.
+        let mut own = pos;
+        if packet.target == LookAnchor::Eyes {
+            own[1] += super::interact::eye_height(g.player(actor));
+        }
+        own
+    } else {
+        packet.fallback_pos
+    };
+    Ok((pos, rotate_facing_angles(pos, look)))
+}
+
 fn teleport_command(
     g: &mut Game,
     src: Source,
@@ -5802,22 +5856,26 @@ fn teleport_command(
     stamp: &mut Option<super::command_timing::Stamp>,
 ) {
     let not_found = |g: &mut Game| error(g, src, tr("argument.entity.notfound.player", Vec::new()));
-    let facing = match *args {
-        [_, _, _, _, "facing", x, y, z] => Some([x, y, z]),
-        _ => None,
-    };
+    let facing = parse_teleport_facing(args);
     match args {
-        [x, y, z] | [x, y, z, _, _] | [_, x, y, z] | [_, x, y, z, _, _] | [_, x, y, z, "facing", _, _, _] => {
-            let (i, origin) = if matches!(args.len(), 4 | 6 | 8) {
+        [x, y, z]
+        | [x, y, z, _, _]
+        | [_, x, y, z]
+        | [_, x, y, z, _, _]
+        | [_, x, y, z, "facing", "entity", _]
+        | [_, x, y, z, "facing", _, _, _] => {
+            let (i, origin) = if matches!(args.len(), 4 | 6) || facing.is_some() {
                 let target = args[0];
                 let self_facing = facing.is_some() && target == "@s";
                 if !self_facing && (target.starts_with(['@', '~', '^']) || !is_valid_name(target)) {
                     error(
                         g,
                         src,
-                        Text::literal(
-                            "Usage: /tp <player> <x y z> [yaw pitch|facing x y z] (one online player)",
-                        ),
+                        Text::literal(if facing.is_some() {
+                            "Expected one online player or @s for teleport with facing."
+                        } else {
+                            "Usage: /tp <player> <x y z> [yaw pitch] (one online player)"
+                        }),
                     );
                     return;
                 }
@@ -5847,7 +5905,15 @@ fn teleport_command(
                 (i, g.player(i).pos)
             };
             let (pos, rotation) = if let Some(look) = facing {
-                match teleport_facing_pose([x, y, z], look, origin) {
+                let pose = match look {
+                    TeleportFacing::Point(point) => teleport_facing_pose([x, y, z], point, origin),
+                    TeleportFacing::Entity { watched, anchor } => {
+                        rotate_facing_coordinates([x, y, z], origin)
+                            .map_err(|_| "Invalid teleport destination.")
+                            .and_then(|pos| teleport_facing_entity_pose(g, src, i, pos, watched, anchor))
+                    }
+                };
+                match pose {
                     Ok((pos, rotation)) => (pos, Some(rotation)),
                     Err(reason) => {
                         error(g, src, Text::literal(reason));
@@ -5913,13 +5979,7 @@ fn teleport_command(
             let b = Text::literal(g.player(to).profile.name.clone());
             reply(g, src, tr("commands.teleport.success.entity.single", vec![a, b]));
         }
-        _ => error(
-            g,
-            src,
-            Text::literal(
-                "Usage: /tp <x y z> [yaw pitch] | /tp <player> [target|x y z [yaw pitch|facing x y z]]",
-            ),
-        ),
+        _ => error(g, src, Text::literal(format!("Usage: {TELEPORT_USAGE}"))),
     }
 }
 
@@ -6276,6 +6336,33 @@ mod tests {
         assert_eq!(
             options(2, &["give", "Someone"], Vec::new, |_| Vec::new()),
             SAFE_COMMAND_ITEMS
+        );
+    }
+
+    #[test]
+    fn teleport_facing_entity_and_location_are_distinct_bounded_forms() {
+        assert!(matches!(
+            parse_teleport_facing(&["@s", "1", "2", "3", "facing", "entity", "Player"]),
+            Some(TeleportFacing::Entity {
+                watched: "Player",
+                anchor: None
+            })
+        ));
+        assert!(matches!(
+            parse_teleport_facing(&["Player", "1", "2", "3", "facing", "entity", "@s", "eyes"]),
+            Some(TeleportFacing::Entity {
+                watched: "@s",
+                anchor: Some("eyes")
+            })
+        ));
+        assert!(matches!(
+            parse_teleport_facing(&["Player", "1", "2", "3", "facing", "~", "~", "~"]),
+            Some(TeleportFacing::Point(["~", "~", "~"]))
+        ));
+        assert!(parse_teleport_facing(&["Player", "1", "2", "3", "facing", "entity"]).is_none());
+        assert!(
+            parse_teleport_facing(&["Player", "1", "2", "3", "facing", "entity", "X", "eyes", "extra"])
+                .is_none()
         );
     }
 

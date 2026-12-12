@@ -285,7 +285,6 @@ const FREE_STANDING: &[&str] = &[
 /// Blocks that hang from the block above (or from more of themselves).
 const HANGING: &[&str] = &[
     "hanging_roots",
-    "spore_blossom",
     "cave_vines",
     "weeping_vines",
     "pale_hanging_moss",
@@ -322,6 +321,14 @@ fn block_state(
             s = set(existing, "layers", &(layers + 1).min(8).to_string());
         }
         return Some(s);
+    }
+
+    if name == "spore_blossom" {
+        return (existing.is_valid()
+            && existing.block().name != "water"
+            && !holds_water(existing)
+            && spore_blossom_ceiling(world.block(target.relative(Up))))
+        .then_some(s);
     }
 
     // A regular floor candle, including a new candle in an existing stack,
@@ -874,6 +881,28 @@ pub(in crate::game) fn isolated_rail_uses_stone_floor(
                 })
             })
         })
+}
+
+/// A spore blossom hangs from the center of the ceiling face, excluding
+/// vanilla's unstable-bottom-center tag (notably fence gates).
+fn spore_blossom_ceiling(support: BlockState) -> bool {
+    support.is_valid()
+        && !morecore_data::block_has_tag(support.block_id(), "unstable_bottom_center")
+        && lantern_support(support, Down)
+}
+
+/// Direct loss is limited to the exact known subset of supported shapes.
+pub(in crate::game) fn spore_blossom_uses_ceiling(
+    blossom: BlockState,
+    support: BlockState,
+    face: Direction,
+) -> bool {
+    if face != Down || !blossom.is_valid() || blossom.block().name != "spore_blossom" || !support.is_valid() {
+        return false;
+    }
+    let name = support.block().name;
+    (matches!(name, "stone" | "chain" | "iron_chain") || is_slab(support) || name.ends_with("_stairs"))
+        && spore_blossom_ceiling(support)
 }
 
 /// Pickles can use any collision patch reaching the upper face. The raised
@@ -1904,6 +1933,58 @@ mod soil_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn spore_blossom_requires_a_centered_ceiling_and_a_dry_target() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let ceiling = BlockPos::new(8, 8, 8);
+        let target = ceiling.relative(Down);
+        let context = PlaceContext {
+            clicked: ceiling,
+            face: Down,
+            cursor: [0.5, 0.0, 0.5],
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking: false,
+            min_y: 0,
+            max_y: 128,
+        };
+        let mut world = rustc_hash::FxHashMap::default();
+        let blossom = block("spore_blossom");
+        let item = ItemBlock::Block(blossom.block_id());
+        for (support, valid) in [
+            ("stone", true),
+            ("oak_slab[type=bottom]", true),
+            ("oak_slab[type=top]", false),
+            ("oak_stairs[half=bottom]", true),
+            ("oak_stairs[half=top]", false),
+            ("iron_chain[axis=y]", true),
+            ("iron_chain[axis=z]", false),
+            ("oak_fence_gate", false),
+        ] {
+            world.clear();
+            let support = block(support);
+            world.insert(ceiling, support);
+            assert_eq!(
+                place(&mut world, item, &context).is_some_and(|p| p.parts == [(target, blossom)]),
+                valid
+            );
+            for face in Direction::ALL {
+                assert_eq!(
+                    spore_blossom_uses_ceiling(blossom, support, face),
+                    face == Down && valid
+                );
+            }
+        }
+        let stone = block("stone");
+        world.insert(ceiling, stone);
+        for liquid in ["water[level=0]", "water[level=4]"] {
+            world.insert(target, block(liquid));
+            assert!(place(&mut world, item, &context).is_none());
+        }
+        assert!(!spore_blossom_uses_ceiling(block("hanging_roots"), stone, Down));
+        assert!(!spore_blossom_uses_ceiling(blossom, BlockState(u16::MAX), Down));
     }
 
     #[test]

@@ -40,6 +40,10 @@ pub fn resolve(
         | "basalt"
         | "polished_basalt"
         | "blackstone"
+        | "nether_bricks"
+        | "red_nether_bricks"
+        | "chiseled_nether_bricks"
+        | "cracked_nether_bricks"
         | "end_stone"
         | "end_stone_bricks"
         | "cobbled_deepslate"
@@ -91,6 +95,10 @@ mod tests {
                 ("basalt", "basalt"),
                 ("polished_basalt", "polished_basalt"),
                 ("blackstone", "blackstone"),
+                ("nether_bricks", "nether_bricks"),
+                ("red_nether_bricks", "red_nether_bricks"),
+                ("chiseled_nether_bricks", "chiseled_nether_bricks"),
+                ("cracked_nether_bricks", "cracked_nether_bricks"),
                 ("end_stone", "end_stone"),
                 ("end_stone_bricks", "end_stone_bricks"),
                 ("deepslate", "cobbled_deepslate"),
@@ -143,6 +151,9 @@ mod tests {
             "deepslate_diamond_ore",
             "ancient_debris",
             "gilded_blackstone",
+            "netherrack",
+            "nether_brick_wall",
+            "red_nether_brick_stairs",
             "purpur_block",
         ] {
             assert_eq!(resolve(state(block), held, true), None, "{block}");

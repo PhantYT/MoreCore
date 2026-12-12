@@ -491,6 +491,10 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(states.every(client => block(client, topPillar)?.name === 'air'),
       'partial top slab underside accepted roots')
     console.log(`PASS ${actor.version}: hanging roots require full slab underside.`)
+    ladder(topCeiling, 0, 'spore_blossom')
+    await sendFence()
+    assert.ok(states.every(client => block(client, topPillar)?.name === 'air'),
+      'top slab underside incorrectly supported a spore blossom')
   } else {
     assert.equal(actor.version, '1.16.5', 'expected hanging roots item in supported modern version')
   }
@@ -1003,6 +1007,24 @@ async function check (server, actor, viewer, enabled) {
     'dry sea pickle floor break did not follow neighbor opt-in')
   if (!enabled) await dig(cakePos)
   console.log(`PASS ${actor.version}: sea pickles accept partial upper contact (neighbor flag ${enabled}).`)
+
+  if (actor.bot.registry.itemsByName.spore_blossom) {
+    await place('stone', 0, cakeFloor)
+    await place(chainItem, 0, cakePos)
+    await checkProps(cakePos, { axis: 'y' }, 'spore blossom ceiling chain')
+    await dig(cakeFloor)
+    ladder(cakePos, 0, 'spore_blossom')
+    await wait(() => states.every(client => block(client, cakeFloor)?.name === 'spore_blossom'),
+      'vertical chain center did not support a spore blossom')
+    await dig(cakePos)
+    await sendFence()
+    assert.ok(states.every(client => block(client, cakeFloor)?.name === (enabled ? 'air' : 'spore_blossom')),
+      'spore blossom ceiling break did not follow neighbor opt-in')
+    if (!enabled) await dig(cakeFloor)
+    console.log(`PASS ${actor.version}: spore blossom has centered ceiling support (neighbor flag ${enabled}).`)
+  } else {
+    assert.equal(actor.version, '1.16.5', 'expected spore blossom in both modern clients')
+  }
 
   const railFloor = at(-3, 3)
   const rail = railFloor.offset(0, 1, 0)

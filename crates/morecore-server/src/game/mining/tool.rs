@@ -95,6 +95,10 @@ pub fn is_supported_pickaxe_target(state: BlockState) -> bool {
                 | "basalt"
                 | "polished_basalt"
                 | "blackstone"
+                | "nether_bricks"
+                | "red_nether_bricks"
+                | "chiseled_nether_bricks"
+                | "cracked_nether_bricks"
                 | "end_stone"
                 | "end_stone_bricks"
                 | "deepslate"
@@ -215,6 +219,40 @@ mod tests {
             }
         }
         assert!(!is_supported_pickaxe_target(rock("purpur_block")));
+    }
+
+    #[test]
+    fn full_nether_bricks_have_the_same_tick_budget_for_every_tier() {
+        for (name, ticks) in [
+            ("wooden_pickaxe", 30),
+            ("stone_pickaxe", 15),
+            ("copper_pickaxe", 12),
+            ("iron_pickaxe", 10),
+            ("golden_pickaxe", 5),
+            ("diamond_pickaxe", 8),
+            ("netherite_pickaxe", 7),
+        ] {
+            for target in [
+                "nether_bricks",
+                "red_nether_bricks",
+                "chiseled_nether_bricks",
+                "cracked_nether_bricks",
+            ] {
+                let state = rock(target);
+                assert!(is_supported_pickaxe_target(state));
+                assert_eq!(
+                    pickaxe_break_ticks(state, item(name)),
+                    Some(ticks),
+                    "{name}, {target}"
+                );
+                assert_eq!(pickaxe_break_ticks(state, item("wooden_axe")), None);
+            }
+        }
+        // The narrower full-cube slice does not opt in decorative partial blocks or
+        // netherrack, which can use the vanilla client's immediate START-only path.
+        for target in ["nether_brick_fence", "red_nether_brick_slab", "netherrack"] {
+            assert!(!is_supported_pickaxe_target(rock(target)), "{target}");
+        }
     }
 
     #[test]
