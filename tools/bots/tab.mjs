@@ -426,6 +426,17 @@ try {
     await complete(admin, numberFormat + 'b', numberFormat.length, 1, ['blank'])
     await complete(guest, numberFormat + 'b', numberFormat.length, 1, [])
     await complete(admin, numberFormat + 'f', numberFormat.length, 1, ['fixed'])
+    const trigger = 'hintTrigger'
+    await complete(guest, '/trigger hin', 9, 3, [])
+    await expectCommand(admin, `/scoreboard objectives add ${trigger} trigger`, /not displayed/)
+    await expectCommand(admin, `/scoreboard players enable ${guest.username} ${trigger}`, /Scoreboard updated/)
+    await complete(guest, '/trigger hin', 9, 3, [trigger])
+    await complete(admin, '/trigger hin', 9, 3, [])
+    const triggerMode = '/trigger ' + trigger + ' '
+    await complete(guest, triggerMode + 's', triggerMode.length, 1, ['set'])
+    await expectCommand(guest, `/trigger ${trigger}`, /commands.trigger.simple.success/)
+    await complete(guest, '/trigger hin', 9, 3, [])
+    await expectCommand(admin, `/scoreboard objectives remove ${trigger}`, /Scoreboard updated/)
     const rowFormat = '/scoreboard players numberformat Holder Fixture '
     await complete(admin, rowFormat + 'b', rowFormat.length, 1, ['blank'])
     await complete(guest, rowFormat + 'b', rowFormat.length, 1, [])

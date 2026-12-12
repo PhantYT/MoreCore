@@ -1,4 +1,4 @@
-//! Bounded global dummy objectives. Inactive objectives are never announced.
+//! Bounded global dummy and trigger objectives. Inactive objectives are never announced.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -37,6 +37,8 @@ impl NumberFormat {
 
 struct Objective {
     title: Text,
+    trigger: bool,
+    enabled: BTreeSet<String>,
     render: ScoreRender,
     number_format: NumberFormat,
     scores: BTreeMap<String, i32>,
@@ -59,7 +61,15 @@ pub(super) enum Error {
     InvalidHolder,
     TooManyHolders,
     MissingScore,
+    InvalidTrigger,
+    TriggerNotEnabled,
     DivisionByZero,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TriggerChange {
+    Add(i32),
+    Set(i32),
 }
 
 #[derive(Clone, Copy)]
@@ -288,6 +298,8 @@ impl Scoreboard {
             name.to_owned(),
             Objective {
                 title,
+                trigger: false,
+                enabled: BTreeSet::new(),
                 render: ScoreRender::Integer,
                 number_format: NumberFormat::Default,
                 scores: BTreeMap::new(),
@@ -296,6 +308,64 @@ impl Scoreboard {
             },
         );
         Ok(())
+    }
+
+    pub(super) fn create_trigger(&mut self, name: &str, title: Text) -> Result<(), Error> {
+        self.create(name, title)?;
+        self.objectives
+            .get_mut(name)
+            .expect("just created objective")
+            .trigger = true;
+        Ok(())
+    }
+
+    pub(super) fn enabled_triggers<'a>(&'a self, holder: &'a str) -> impl Iterator<Item = &'a str> {
+        self.objectives
+            .iter()
+            .filter(move |(_, state)| state.enabled.contains(holder))
+            .map(|(name, _)| name.as_str())
+    }
+
+    pub(super) fn enable_trigger(&mut self, objective: &str, holder: &str) -> Result<Vec<Event>, Error> {
+        Self::checked_holder(holder)?;
+        let state = self.objectives.get(objective).ok_or(Error::NotFound)?;
+        if !state.trigger {
+            return Err(Error::InvalidTrigger);
+        }
+        let events = if state.scores.contains_key(holder) {
+            Vec::new()
+        } else {
+            // Reserve a bounded scoreboard row before unlocking it.
+            self.set_score(objective, holder, 0)?
+        };
+        self.objectives
+            .get_mut(objective)
+            .expect("validated trigger objective")
+            .enabled
+            .insert(holder.to_owned());
+        Ok(events)
+    }
+
+    pub(super) fn activate_trigger(
+        &mut self,
+        objective: &str,
+        holder: &str,
+        change: TriggerChange,
+    ) -> Result<Vec<Event>, Error> {
+        Self::checked_holder(holder)?;
+        let state = self.objectives.get_mut(objective).ok_or(Error::InvalidTrigger)?;
+        if !state.trigger {
+            return Err(Error::InvalidTrigger);
+        }
+        if !state.enabled.remove(holder) {
+            return Err(Error::TriggerNotEnabled);
+        }
+        // Every authorization is tied to an existing score, including no-op uses.
+        debug_assert!(state.scores.contains_key(holder));
+        match change {
+            TriggerChange::Add(value) => self.add_to_score(objective, holder, value),
+            TriggerChange::Set(value) => self.set_score(objective, holder, value),
+        }
     }
 
     pub(super) fn modify(
@@ -627,6 +697,7 @@ impl Scoreboard {
         let visible = self.is_displayed(objective);
         let state = self.objectives.get_mut(objective).ok_or(Error::NotFound)?;
         state.scores.remove(holder).ok_or(Error::MissingScore)?;
+        state.enabled.remove(holder);
         state.row_formats.remove(holder);
         state.row_names.remove(holder);
         Ok(visible
@@ -646,6 +717,7 @@ impl Scoreboard {
         let mut events = Vec::new();
         for (name, objective) in &mut self.objectives {
             if objective.scores.remove(holder).is_some() {
+                objective.enabled.remove(holder);
                 objective.row_formats.remove(holder);
                 objective.row_names.remove(holder);
                 removed = true;
@@ -798,6 +870,56 @@ mod tests {
                 display(ScoreSlot::Sidebar, Some("general"))
             ]
         );
+    }
+
+    #[test]
+    fn triggers_are_exact_once_only_cleared_on_reset_and_bounded_by_score_rows() {
+        let mut board = Scoreboard::default();
+        board.create("dummy", Text::literal("Dummy")).unwrap();
+        board.create_trigger("ready", Text::literal("Ready")).unwrap();
+        let prime = |b: &mut Scoreboard| b.enable_trigger("ready", "Actor");
+        let use_trigger = |b: &mut Scoreboard, change| b.activate_trigger("ready", "Actor", change);
+        assert_eq!(board.enable_trigger("dummy", "Actor"), Err(Error::InvalidTrigger));
+        assert_eq!(
+            use_trigger(&mut board, TriggerChange::Add(1)),
+            Err(Error::TriggerNotEnabled)
+        );
+        assert!(prime(&mut board).unwrap().is_empty());
+        assert_eq!(board.enabled_triggers("Actor").collect::<Vec<_>>(), ["ready"]);
+        assert_eq!(board.get_score("ready", "Actor"), Ok(0));
+        assert_eq!(
+            board.activate_trigger("ready", "Other", TriggerChange::Set(2)),
+            Err(Error::TriggerNotEnabled)
+        );
+        assert!(use_trigger(&mut board, TriggerChange::Set(0)).unwrap().is_empty());
+        assert_eq!(
+            use_trigger(&mut board, TriggerChange::Add(1)),
+            Err(Error::TriggerNotEnabled)
+        );
+        prime(&mut board).unwrap();
+        use_trigger(&mut board, TriggerChange::Add(-2)).unwrap();
+        assert_eq!(board.get_score("ready", "Actor"), Ok(-2));
+        for all in [false, true] {
+            prime(&mut board).unwrap();
+            if all {
+                board.reset_holder("Actor").unwrap();
+            } else {
+                board.reset_score("ready", "Actor").unwrap();
+            }
+            board.set_score("ready", "Actor", 5).unwrap();
+            assert_eq!(
+                use_trigger(&mut board, TriggerChange::Set(0)),
+                Err(Error::TriggerNotEnabled)
+            );
+        }
+        for i in 1..MAX_HOLDERS {
+            board.enable_trigger("ready", &format!("Actor{i}")).unwrap();
+        }
+        assert_eq!(
+            board.enable_trigger("ready", "Another"),
+            Err(Error::TooManyHolders)
+        );
+        assert_eq!(board.enabled_triggers("Another").count(), 0);
     }
 
     #[test]

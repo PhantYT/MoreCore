@@ -261,6 +261,44 @@ async function check (server, state, index, enabled, stems) {
     return
   }
 
+  if (process.env.MC_PLAIN_NETHER_MASONRY === '1') {
+    const takeIngredients = async (item, qty) => {
+      const source = await receiveMaterial(item, qty)
+      await act(source, { [source]: null, cursor: `${item}:${qty}` }, `take ${qty} ${item}`)
+    }
+    const placeIngredients = async (item, slots, preview = null) => {
+      for (const [index, slot] of slots.entries()) {
+        const left = slots.length - index - 1
+        await act(slot, { [slot]: `${item}:1`, cursor: left ? `${item}:${left}` : null,
+          0: left ? null : preview }, `place ${item} in ${slot}`, { mouseButton: left ? 1 : 0 })
+      }
+    }
+    const collect = async (result, count, destination) => {
+      await act(0, { 0: null, 1: null, 2: null, 3: null, 4: null, cursor: `${result}:1` },
+        `craft exactly one ${result} and consume all ingredients`)
+      await act(destination, { [destination]: `${result}:${count}`, cursor: null }, `store ${result}`)
+      await act(0, {}, 'empty result cannot be taken twice', {}, false)
+    }
+    await takeIngredients('nether_brick', 4)
+    for (const [index, slot] of [1, 2, 3].entries()) {
+      await act(slot, { [slot]: 'nether_brick:1', cursor: `nether_brick:${3 - index}` },
+        'incomplete square', { mouseButton: 1 })
+    }
+    await act(0, {}, 'three bricks do not craft', {}, false)
+    await act(4, { 4: 'nether_brick:1', 0: 'nether_bricks:1', cursor: null }, 'complete square')
+    await collect('nether_bricks', 1, 9)
+    for (const [brickSlots, wartSlots, total] of [[[1, 4], [2, 3], 1], [[2, 3], [1, 4], 2]]) {
+      await takeIngredients('nether_brick', 2)
+      await placeIngredients('nether_brick', brickSlots)
+      await takeIngredients('nether_wart', 2)
+      await placeIngredients('nether_wart', wartSlots, 'red_nether_bricks:1')
+      await collect('red_nether_bricks', total, 10)
+    }
+    assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, 5, 'only trusted ingredient sources may spawn drops')
+    console.log(`PASS ${state.version}: ordinary and both red Nether brick squares produce one brick block with no duplication.`)
+    return
+  }
+
   if (process.env.MC_PLAIN_COARSE_DIRT === '1') {
     const pair = async (item, first, second, result = null) => {
       const source = await receiveMaterial(item, 2)

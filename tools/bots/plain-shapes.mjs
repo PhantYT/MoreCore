@@ -1059,6 +1059,26 @@ async function check (server, actor, viewer, enabled) {
     console.log(`PASS ${actor.version}: pale hanging moss requires a full underside and updates the previous tip on extension.`)
   }
 
+  if (actor.bot.registry.itemsByName.glow_lichen) {
+    const lichenCeiling = cakePos.offset(0, 1, 0)
+    for (const pos of [cakeFloor, cakePos, lichenCeiling]) await place('stone', 0, pos)
+    await dig(cakePos)
+    ladder(cakeFloor, 1, 'glow_lichen')
+    await wait(() => states.every(client => block(client, cakePos)?.name === 'glow_lichen'),
+      'stone floor should support glow lichen')
+    await checkProps(cakePos, { down: true, up: false, waterlogged: false }, 'initial dry glow lichen face')
+    ladder(lichenCeiling, 0, 'glow_lichen')
+    await checkProps(cakePos, { down: true, up: true, waterlogged: false }, 'second lichen face')
+    await dig(cakeFloor)
+    await checkProps(cakePos, { down: !enabled, up: true, waterlogged: false }, 'remove only floor face')
+    await dig(lichenCeiling)
+    await sendFence()
+    assert.ok(states.every(client => block(client, cakePos)?.name === (enabled ? 'air' : 'glow_lichen')),
+      'last glow lichen face support break did not follow neighbor opt-in')
+    if (!enabled) await dig(cakePos)
+    console.log(`PASS ${actor.version}: direct lichen backing breaks remove only the supported face (neighbor flag ${enabled}).`)
+  }
+
   const railFloor = at(-3, 3)
   const rail = railFloor.offset(0, 1, 0)
   const nearbyFloor = railFloor.offset(1, 0, 0)

@@ -86,6 +86,25 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         0b1111 if materials == [Some("sand"); 4] => ("sandstone", 1),
         0b1111 if materials == [Some("red_sand"); 4] => ("red_sandstone", 1),
         0b1111 if materials == [Some("brick"); 4] => ("bricks", 1),
+        0b1111 if materials == [Some("nether_brick"); 4] => ("nether_bricks", 1),
+        0b1111
+            if matches!(
+                materials,
+                [
+                    Some("nether_brick"),
+                    Some("nether_wart"),
+                    Some("nether_wart"),
+                    Some("nether_brick")
+                ] | [
+                    Some("nether_wart"),
+                    Some("nether_brick"),
+                    Some("nether_brick"),
+                    Some("nether_wart")
+                ]
+            ) =>
+        {
+            ("red_nether_bricks", 1)
+        }
         0b1111 if materials == [Some("andesite"); 4] => ("polished_andesite", 4),
         0b1111 if materials == [Some("diorite"); 4] => ("polished_diorite", 4),
         0b1111 if materials == [Some("granite"); 4] => ("polished_granite", 4),
@@ -154,6 +173,33 @@ mod tests {
 
     fn item(name: &str, count: i32) -> ItemStack {
         ItemStack::new(item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn nether_masonry_requires_a_full_brick_square_or_a_wart_checkerboard() {
+        let brick = Some(item("nether_brick", 2));
+        let wart = Some(item("nether_wart", 3));
+        for (grid, output) in [
+            ([brick; 4], "nether_bricks"),
+            ([brick, wart, wart, brick], "red_nether_bricks"),
+            ([wart, brick, brick, wart], "red_nether_bricks"),
+        ] {
+            let crafted = plan(grid).unwrap();
+            assert_eq!(crafted.output, item(output, 1));
+            assert_eq!(
+                crafted.remaining,
+                grid.map(|slot| { slot.map(|stack| ItemStack::new(stack.item, stack.count - 1)) })
+            );
+        }
+        for grid in [
+            [brick, brick, brick, None],
+            [brick, brick, wart, wart],
+            [brick, wart, brick, wart],
+            [brick, wart, wart, Some(item("nether_bricks", 1))],
+            [Some(item("red_nether_bricks", 1)); 4],
+        ] {
+            assert_eq!(plan(grid), None);
+        }
     }
 
     #[test]

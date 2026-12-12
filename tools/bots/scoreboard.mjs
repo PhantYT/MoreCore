@@ -556,6 +556,40 @@ try {
     verifyRow(c, c.scoreEvents[n + 2], -1, false)
     verifyFormat(c, c.scoreEvents[n + 3], 2, false)
   }
+  const trigger = 'triggerVote'
+  const triggerStart = ops.map(c => [c, c.scoreEvents.length])
+  await expect(first, `/trigger ${trigger}`, 'commands.trigger.failed.invalid')
+  await expect(first, `/scoreboard objectives add ${trigger} trigger`, 'command.unknown.command')
+  await expect(admin, `/scoreboard objectives add ${trigger} trigger {"text":"Vote"}`, 'not displayed')
+  await expect(first, `/trigger ${trigger}`, 'commands.trigger.failed.unprimed')
+  await expect(admin, '/scoreboard players enable ScoreViewA styled', 'Expected a trigger scoreboard objective')
+  await expect(admin, `/scoreboard players enable @a ${trigger}`, 'Expected one online trigger target')
+  await expect(first, `/scoreboard players enable ScoreViewA ${trigger}`, 'command.unknown.command')
+  await expectCounts(triggerStart)
+  for (const [index, actor] of [admin, first, ops[2]].entries()) {
+    await expect(admin, `/scoreboard players enable ${actor.username} ${trigger}`, 'Scoreboard updated')
+    await expect(actor, `/trigger ${trigger} set 2147483648`, 'signed 32-bit value')
+    const verb = ['', ' add -3', ' set 9'][index]
+    const key = ['simple', 'add', 'set'][index]
+    await expect(actor, `/minecraft:trigger ${trigger}${verb}`, `commands.trigger.${key}.success`)
+    await expect(actor, `/trigger ${trigger}`, 'commands.trigger.failed.unprimed')
+    await expect(admin, `/scoreboard players get ${actor.username} ${trigger}`, `Scoreboard score: ${[1, -3, 9][index]}`)
+  }
+  await expectCounts(triggerStart)
+  await expect(admin, `/scoreboard objectives setdisplay sidebar.team.white ${trigger}`, 'Scoreboard updated')
+  await expectCounts(triggerStart.map(([c, n]) => [c, n + 5]))
+  await expect(admin, `/scoreboard players enable ScoreViewA ${trigger}`, 'Scoreboard updated')
+  await expect(first, `/trigger ${trigger}`, 'commands.trigger.simple.success')
+  await expectCounts(triggerStart.map(([c, n]) => [c, n + 6]))
+  for (const [c] of triggerStart) {
+    const event = c.scoreEvents.at(-1)
+    assert.deepEqual([event.kind, event.itemName, event.scoreName, event.value],
+      ['scoreboard_score', 'ScoreViewA', trigger, -2])
+  }
+  await expect(admin, `/scoreboard players enable ScoreViewA ${trigger}`, 'Scoreboard updated')
+  await expect(admin, `/scoreboard players reset ScoreViewA ${trigger}`, 'Scoreboard updated')
+  await expect(first, `/trigger ${trigger}`, 'commands.trigger.failed.unprimed')
+  console.log('PASS 1.16.5/1.21.4/1.21.11: exact one-use self-trigger, literal OP enable, reset clears lock and visible updates are native.')
   console.log('PASS native styled scoreboard objective and row; exact style NBT, legacy fallback, dedup and snapshots.')
   console.log('PASS native displayed score row label, exact holder, independent numeric format, reset and snapshot.')
   console.log('PASS native fixed score row, unchanged score, dedup, legacy numeric fallback and modern snapshot.')

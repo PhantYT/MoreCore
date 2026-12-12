@@ -165,6 +165,11 @@ const COMMANDS: &[Command] = &[
         usage: "/scoreboard <objectives ... | players list [holder] | players reset holder [objective] | players set|get|add|remove holder objective [score] | players operation target objective op source objective>",
     },
     Command {
+        names: &["trigger"],
+        level: 0,
+        usage: "/trigger <objective> [add|set <signed 32-bit value>]",
+    },
+    Command {
         names: &["bossbar"],
         level: 2,
         usage: "/bossbar <add id JSON | remove id | list | get id field | set id field ...>",
@@ -598,6 +603,14 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let empty = t.literal(root, "empty", false);
                     t.argument(empty, "team", word, true);
                 }
+                "trigger" => {
+                    let root = t.literal(0, name, false);
+                    let objective = t.server_argument(root, "objective", word, true);
+                    for action in ["add", "set"] {
+                        let action = t.literal(objective, action, false);
+                        t.argument(action, "value", Parser::Integer { min: None, max: None }, true);
+                    }
+                }
                 "scoreboard" => {
                     let root = t.literal(0, name, false);
                     let players = t.literal(root, "players", false);
@@ -613,6 +626,9 @@ pub fn tree_for(level: u8) -> CommandTree {
                             t.argument(objective, "score", Parser::Integer { min, max: None }, true);
                         }
                     }
+                    let enable = t.literal(players, "enable", false);
+                    let holder = t.server_argument(enable, "target", word, false);
+                    t.argument(holder, "objective", word, true);
                     let display = t.literal(players, "display", false);
                     let name = t.literal(display, "name", false);
                     let holder = t.argument(name, "holder", word, false);
@@ -637,8 +653,10 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let objectives = t.literal(root, "objectives", false);
                     let add = t.literal(objectives, "add", false);
                     let objective = t.argument(add, "objective", word, false);
-                    let dummy = t.literal(objective, "dummy", true);
-                    t.argument(dummy, "displayName", greedy, true);
+                    for criterion in ["dummy", "trigger"] {
+                        let criterion = t.literal(objective, criterion, true);
+                        t.argument(criterion, "displayName", greedy, true);
+                    }
                     let remove = t.literal(objectives, "remove", false);
                     t.argument(remove, "objective", word, true);
                     let modify = t.literal(objectives, "modify", false);
@@ -925,6 +943,8 @@ pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite",
 pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "dirt",
     "gravel",
+    "nether_brick",
+    "nether_wart",
     "oak_log",
     "coal",
     "charcoal",
@@ -1168,14 +1188,23 @@ fn options<'a>(
             "operation",
             "numberformat",
             "display",
+            "enable",
         ],
         ("scoreboard", ["players", "display"]) => &["name"],
+        ("scoreboard", ["players", "enable"]) => {
+            return player_names()
+                .into_iter()
+                .chain(["@s"])
+                .map(str::to_owned)
+                .collect();
+        }
+        ("trigger", [_]) => &["add", "set"],
         ("scoreboard", ["players", "numberformat", _, _]) => &["blank", "fixed", "styled"],
         ("scoreboard", ["objectives"]) => &["add", "remove", "list", "modify", "setdisplay"],
         ("scoreboard", ["objectives", "modify", _]) => &["displayname", "numberformat", "rendertype"],
         ("scoreboard", ["objectives", "modify", _, "numberformat"]) => &["blank", "fixed", "styled"],
         ("scoreboard", ["objectives", "modify", _, "rendertype"]) => &["integer", "hearts"],
-        ("scoreboard", ["objectives", "add", _]) => &["dummy"],
+        ("scoreboard", ["objectives", "add", _]) => &["dummy", "trigger"],
         ("scoreboard", ["objectives", "setdisplay"]) => {
             return score_slot_names().map(str::to_owned).collect();
         }
@@ -1348,27 +1377,36 @@ pub(super) fn suggest(g: &Game, player: PlayerId, transaction_id: i32, text: &st
     let mut matches: Vec<_> = if denied_text {
         Vec::new()
     } else {
-        options(
-            g.player(player).op_level,
-            &tokens,
-            || g.players().map(|p| p.name()).collect(),
-            |target| {
-                g.net
-                    .access
-                    .operator_target_hints(target, &lower, MAX_SUGGESTIONS)
-            },
-        )
-        .into_iter()
-        .filter(|option| !namespaced || has_vanilla_namespace(option))
-        .map(|option| {
-            if namespaced {
-                format!("minecraft:{option}")
-            } else {
-                option
-            }
-        })
-        .filter(|option| option.to_ascii_lowercase().starts_with(&lower))
-        .collect()
+        let candidates = if matches!(tokens.as_slice(), [name] if command_label(&name.to_ascii_lowercase()) == "trigger")
+        {
+            g.scoreboard
+                .enabled_triggers(g.player(player).name())
+                .map(str::to_owned)
+                .collect()
+        } else {
+            options(
+                g.player(player).op_level,
+                &tokens,
+                || g.players().map(|p| p.name()).collect(),
+                |target| {
+                    g.net
+                        .access
+                        .operator_target_hints(target, &lower, MAX_SUGGESTIONS)
+                },
+            )
+        };
+        candidates
+            .into_iter()
+            .filter(|option| !namespaced || has_vanilla_namespace(option))
+            .map(|option| {
+                if namespaced {
+                    format!("minecraft:{option}")
+                } else {
+                    option
+                }
+            })
+            .filter(|option| option.to_ascii_lowercase().starts_with(&lower))
+            .collect()
     };
     matches.sort_unstable_by_key(|name| name.to_ascii_lowercase());
     matches.dedup();
@@ -1689,6 +1727,60 @@ fn parse_score_number_style(input: &str) -> Option<morecore_protocol::packets::s
     Some(style)
 }
 
+fn parse_trigger<'a>(args: &[&'a str]) -> Option<(&'a str, super::scoreboard::TriggerChange)> {
+    use super::scoreboard::TriggerChange;
+
+    match args {
+        [objective] => Some((objective, TriggerChange::Add(1))),
+        [objective, "add", value] => Some((objective, TriggerChange::Add(value.parse().ok()?))),
+        [objective, "set", value] => Some((objective, TriggerChange::Set(value.parse().ok()?))),
+        _ => None,
+    }
+}
+
+fn trigger_command(g: &mut Game, src: Source, args: &[&str]) {
+    use super::scoreboard::{Error, TriggerChange, Wire};
+
+    let Source::Player(id) = src else {
+        error(g, src, tr("permissions.requires.player", Vec::new()));
+        return;
+    };
+    let Some((objective, change)) = parse_trigger(args) else {
+        error(
+            g,
+            src,
+            Text::literal("Expected /trigger <objective> [add|set <signed 32-bit value>]."),
+        );
+        return;
+    };
+    let holder = g.player(id).name().to_owned();
+    match g.scoreboard.activate_trigger(objective, &holder, change) {
+        Ok(events) => {
+            for event in &events {
+                g.broadcast(&Wire(event));
+            }
+            let mut args_text = vec![Text::literal(objective)];
+            let key = if args.len() == 1 {
+                "commands.trigger.simple.success"
+            } else {
+                match change {
+                    TriggerChange::Add(value) => {
+                        args_text.push(Text::literal(value.to_string()));
+                        "commands.trigger.add.success"
+                    }
+                    TriggerChange::Set(value) => {
+                        args_text.push(Text::literal(value.to_string()));
+                        "commands.trigger.set.success"
+                    }
+                }
+            };
+            reply(g, src, tr(key, args_text));
+        }
+        Err(Error::TriggerNotEnabled) => error(g, src, tr("commands.trigger.failed.unprimed", Vec::new())),
+        Err(_) => error(g, src, tr("commands.trigger.failed.invalid", Vec::new())),
+    }
+}
+
 fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
     use super::scoreboard::{Error as ScoreError, NumberFormat, OPERATIONS, Wire};
     use morecore_protocol::packets::scoreboard::{ScoreRender, ScoreSlot};
@@ -1843,6 +1935,14 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
         }
         ["players", "reset", holder] => g.scoreboard.reset_holder(holder),
         ["players", "reset", holder, objective] => g.scoreboard.reset_score(objective, holder),
+        ["players", "enable", target, objective] => {
+            let Some(id) = exact_player_target(g, src, target).filter(|&id| !g.player(id).removed) else {
+                fail(g, "Expected one online trigger target or @s.");
+                return;
+            };
+            let holder = g.player(id).name().to_owned();
+            g.scoreboard.enable_trigger(objective, &holder)
+        }
         ["players", "get", holder, objective] => {
             match g.scoreboard.get_score(objective, holder) {
                 Ok(value) => reply(g, src, Text::literal(format!("Scoreboard score: {value}"))),
@@ -1866,20 +1966,31 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             reply(g, src, Text::literal(message));
             return;
         }
-        ["objectives", "add", name, "dummy", text @ ..] => {
+        [
+            "objectives",
+            "add",
+            name,
+            criterion @ ("dummy" | "trigger"),
+            text @ ..,
+        ] => {
             let title = if text.is_empty() {
                 Text::literal(*name)
             } else {
                 let tail = rest["objectives".len()..].trim_start();
                 let tail = tail["add".len()..].trim_start();
                 let tail = tail[name.len()..].trim_start();
-                let Some(title) = parse_tellraw(tail["dummy".len()..].trim_start()) else {
+                let Some(title) = parse_tellraw(tail[criterion.len()..].trim_start()) else {
                     fail(g, "Expected a supported JSON display name.");
                     return;
                 };
                 title
             };
-            match g.scoreboard.create(name, title) {
+            let created = if *criterion == "trigger" {
+                g.scoreboard.create_trigger(name, title)
+            } else {
+                g.scoreboard.create(name, title)
+            };
+            match created {
                 Ok(()) => reply(
                     g,
                     src,
@@ -1986,6 +2097,7 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
         Err(ScoreError::TooManyHolders) => fail(g, "Scoreboard holder capacity reached (64)."),
         Err(ScoreError::MissingScore) => fail(g, "No such scoreboard score."),
         Err(ScoreError::DivisionByZero) => fail(g, "Cannot divide a scoreboard score by zero."),
+        Err(ScoreError::InvalidTrigger) => fail(g, "Expected a trigger scoreboard objective."),
         Err(_) => unreachable!("update returns only existence, arithmetic or bounds errors"),
     }
 }
@@ -5091,6 +5203,7 @@ pub(super) fn run_measured(
         "tag" => tag_command(g, src, &args),
         "team" => team_command(g, src, &args, rest),
         "scoreboard" => scoreboard_command(g, src, &args, rest),
+        "trigger" => trigger_command(g, src, &args),
         "bossbar" => bossbar_command(g, src, &args, rest),
         "particle" if !args.is_empty() => particle_command(g, src, args[0], &args[1..]),
         "playsound" if args.len() >= 3 => play_sound_command(g, src, args[0], args[1], args[2], &args[3..]),

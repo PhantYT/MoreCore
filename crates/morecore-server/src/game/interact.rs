@@ -1177,6 +1177,41 @@ impl Region {
             let Some(before) = self.chunks.loaded_terrain_block(support) else {
                 continue;
             };
+            // Merge multiple backing removals into the same staged face state,
+            // without altering a primary edit or reading unavailable terrain.
+            for face in Direction::ALL {
+                let [dx, dy, dz] = face.normal();
+                let (Some(x), Some(y), Some(z)) = (
+                    support.x.checked_add(dx),
+                    support.y.checked_add(dy).filter(|y| (min_y..=max_y).contains(y)),
+                    support.z.checked_add(dz),
+                ) else {
+                    continue;
+                };
+                let pos = BlockPos::new(x, y, z);
+                if !block::known_full_attachment_face(before, face)
+                    || !self.may_use(pos.chunk())
+                    || !self.may_build_at(ctx, player, pos)
+                {
+                    continue;
+                }
+                let pending = changes.iter().position(|&(changed, _)| changed == pos);
+                if pending.is_some_and(|j| j < original_len) {
+                    continue;
+                }
+                let attachment = pending
+                    .map(|j| changes[j].1)
+                    .or_else(|| self.chunks.loaded_terrain_block(pos));
+                if let Some(next) =
+                    attachment.and_then(|state| block::dry_multiface_after_support_loss(state, before, face))
+                {
+                    if let Some(j) = pending {
+                        changes[j].1 = next;
+                    } else {
+                        changes.push((pos, next));
+                    }
+                }
+            }
             for (dy, face) in [(1, Direction::Up), (-1, Direction::Down)] {
                 let Some(y) = support.y.checked_add(dy).filter(|y| (min_y..=max_y).contains(y)) else {
                     continue;
