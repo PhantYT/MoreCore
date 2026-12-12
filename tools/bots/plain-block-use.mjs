@@ -24,6 +24,7 @@ const farmlandWaterFixture = process.env.MC_PLAIN_FARMLAND_WATER_EDITS === '1'
 const bambooFixture = process.env.MC_PLAIN_BAMBOO_SAPLING === '1'
 const flowerPotFixture = process.env.MC_PLAIN_FLOWER_POTS === '1'
 const composterFixture = process.env.MC_PLAIN_COMPOSTERS === '1'
+const spongeFixture = process.env.MC_PLAIN_SPONGE_POCKETS === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -77,8 +78,10 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+      (spongeFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
+      (spongeFixture && experimental ? 'experimental-sponge-source-pockets = true\n' : '') +
       (composterFixture && experimental ? 'experimental-plain-composters = true\nexperimental-ground-items = true\n' : '') +
       (flowerPotFixture && experimental ? 'experimental-plain-flower-pots = true\n' : '') +
       (bambooFixture && experimental ? 'experimental-bamboo-sapling-support = true\n' : '') +
@@ -193,7 +196,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -228,6 +231,35 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (spongeFixture) {
+    const center = at(0, 2).offset(0, -1, 0)
+    const source = center.offset(1, 0, 0)
+    const open = at(0, -2).offset(0, -1, 0)
+    const outside = center.offset(3, 0, 0)
+    const overflow = open.offset(1, 0, 0)
+    const ring = [center.offset(-1, 0, 0), center.offset(0, 0, -1), center.offset(0, 0, 1),
+      source.offset(0, 0, -1), source.offset(0, 0, 1), source.offset(1, 0, 0)]
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const isSource = pos => have(pos, 'water') && both(state => property(state, pos, 'level') === '0')
+    for (const pos of ring) await place('stone', 0, pos)
+    assert.ok(isSource(source) && isSource(outside) && isSource(overflow))
+    const sponge = new Item(actor.bot.registry.itemsByName.sponge.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 37, item: Item.toNotch(sponge) })
+    select(1)
+    use(center.offset(0, -1, 0), 1, [0.5, 1, 0.5])
+    if (enabled) {
+      await wait(() => have(center, 'wet_sponge') && have(source, 'air'), 'bounded free source pocket did not absorb atomically')
+    } else {
+      await wait(() => have(center, 'sponge'), 'default off did not leave the sponge dry')
+      assert.ok(isSource(source), 'default off drained neighboring source')
+    }
+    await place('sponge', 1, open)
+    await sendFence()
+    assert.ok(isSource(outside) && isSource(overflow), 'absorption crossed the stone ring or partially drained oversize terrain')
+    assert.ok(ring.every(pos => have(pos, 'stone')), 'absorption mutated ring terrain')
+    console.log(`PASS ${actor.version}: ${enabled ? 'sealed source pocket absorbed; oversized pocket unchanged' : 'bounded sponge absorption remains disabled'}.`)
+    return
   }
   if (composterFixture) {
     const pot = at(0, 2)

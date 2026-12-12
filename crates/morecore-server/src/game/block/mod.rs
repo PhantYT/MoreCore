@@ -35,6 +35,7 @@ pub(super) mod potato_harvest;
 pub(super) mod repeater_state;
 pub(super) mod seagrass_support;
 pub(super) mod small_flower_harvest;
+pub(super) mod sponge_pocket;
 pub(super) mod stair_connections;
 pub(super) mod stem_harvest;
 pub(super) mod sugar_cane_harvest;

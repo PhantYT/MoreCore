@@ -5636,6 +5636,21 @@ impl Region {
             .experimental_placement_sound
             .then(|| self.chunks.block(main_pos))
             .flatten();
+        if creative && ctx.config.experimental_sponge_source_pockets && main_state.block().name == "sponge" {
+            let pocket = block::sponge_pocket::absorb(main_pos, |pos| {
+                ((ctx.world.min_y()..=ctx.world.max_y()).contains(&pos.y) && self.may_use(pos.chunk()))
+                    .then(|| self.chunks.loaded_terrain_block(pos))
+                    .flatten()
+            });
+            if let Some((wet, pocket)) = BlockState::default_of("wet_sponge").zip(pocket)
+                && pocket.iter().all(|&pos| self.may_build_at(ctx, i, pos))
+            {
+                placement.parts[0].1 = wet;
+                placement
+                    .parts
+                    .extend(pocket.into_iter().map(|pos| (pos, BlockState::AIR)));
+            }
+        }
         self.append_creative_wall_bell_support_gain(ctx, i, &mut placement.parts);
         self.append_creative_crop_removals(ctx, i, &mut placement.parts);
         if !self.change_blocks(ctx, &placement.parts, None) {

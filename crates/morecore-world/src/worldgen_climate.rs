@@ -31,6 +31,27 @@ impl ClimateBand {
     }
 }
 
+/// Java climate sampler callback order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClimateAxis {
+    Temperature,
+    Humidity,
+    Continentalness,
+    Erosion,
+    Depth,
+    Weirdness,
+}
+impl ClimateAxis {
+    pub const ORDER: [Self; 6] = [
+        Self::Temperature,
+        Self::Humidity,
+        Self::Continentalness,
+        Self::Erosion,
+        Self::Depth,
+        Self::Weirdness,
+    ];
+}
+
 /// Axis order: temperature, humidity, continentalness, erosion, depth, weirdness.
 #[derive(Clone, Copy, Debug)]
 pub struct ClimateTarget([i32; 6]);
@@ -42,6 +63,24 @@ impl ClimateTarget {
             *slot = quantize(value)?;
         }
         Some(Self(out))
+    }
+
+    /// Samples the lower block origin of a quart. Overflow is rejected before any density runs.
+    /// On unavailable or unsupported density, stops without exposing a partial target.
+    pub fn sample_quart(
+        [x, y, z]: [i32; 3],
+        mut density: impl FnMut(ClimateAxis, [i32; 3]) -> Option<f64>,
+    ) -> Option<Self> {
+        let block = [x.checked_mul(4)?, y.checked_mul(4)?, z.checked_mul(4)?];
+        let mut coordinates = [0; 6];
+        for (out, axis) in coordinates.iter_mut().zip(ClimateAxis::ORDER) {
+            *out = quantize(density(axis, block)? as f32)?;
+        }
+        Some(Self(coordinates))
+    }
+
+    pub fn quantized(self) -> [i32; 6] {
+        self.0
     }
 }
 
@@ -90,6 +129,63 @@ pub fn unique_nearest(target: ClimateTarget, profiles: &[ClimateProfile]) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_1_21_11_climate_quart_bridge() {
+        let rows = include_str!("../../../tools/datagen/worldgen-climate-quart-1.21.11.txt");
+        assert_eq!(rows.lines().count(), 9);
+        for row in rows.lines() {
+            let mut numbers = row.split_ascii_whitespace();
+            assert_eq!(numbers.next(), Some("quart"));
+            let mut numbers = numbers.map(|v| v.parse::<i32>().unwrap());
+            let quart = std::array::from_fn(|_| numbers.next().unwrap());
+            let expected = std::array::from_fn(|_| numbers.next().unwrap());
+            assert!(numbers.next().is_none());
+            let mut calls = Vec::new();
+            let target = ClimateTarget::sample_quart(quart, |axis, block @ [x, y, z]| {
+                assert_eq!(block, quart.map(|a| a * 4));
+                calls.push(axis);
+                Some(match axis {
+                    ClimateAxis::Temperature => f64::from(x % 97) / 113.0 + 0.0000999999997,
+                    ClimateAxis::Humidity => f64::from(z % 89) / 97.0 - 0.0001,
+                    ClimateAxis::Continentalness => f64::from(y % 101) / 123.0 + 0.0001,
+                    ClimateAxis::Erosion => f64::from(x % 31) / 90.0 - f64::from(z % 17) / 73.0,
+                    ClimateAxis::Depth => f64::from(y % 17) / 45.0 - f64::from(x % 23) / 91.0,
+                    ClimateAxis::Weirdness => f64::from(z % 29) / 71.0 + f64::from(y % 19) / 85.0,
+                })
+            })
+            .unwrap();
+            assert_eq!(calls, ClimateAxis::ORDER);
+            assert_eq!(target.quantized(), expected, "{row}");
+        }
+    }
+
+    #[test]
+    fn quart_bridge_checks_bounds_before_call_and_fails_closed() {
+        for quart in [
+            [536870912, 0, 0],
+            [-536870913, 0, 0],
+            [0, i32::MAX, 0],
+            [0, 0, i32::MIN],
+        ] {
+            assert!(ClimateTarget::sample_quart(quart, |_, _| panic!("overflowing context")).is_none());
+        }
+        for bad in [None, Some(f64::NAN), Some(9.0)] {
+            let mut calls = Vec::new();
+            assert!(
+                ClimateTarget::sample_quart([0, 0, 0], |axis, _| {
+                    calls.push(axis);
+                    if axis == ClimateAxis::Continentalness {
+                        bad
+                    } else {
+                        Some(0.0)
+                    }
+                })
+                .is_none()
+            );
+            assert_eq!(calls, ClimateAxis::ORDER[..3]);
+        }
+    }
 
     fn profiles() -> [ClimateProfile; 3] {
         let n = [-1.0, 1.0];
