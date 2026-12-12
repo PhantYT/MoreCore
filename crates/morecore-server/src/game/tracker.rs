@@ -674,6 +674,7 @@ mod tests {
             rejected_inventory_action: None,
             open_chest: None,
             open_workbench: None,
+            open_furnace: None,
             last_chest_window: 0,
             equipment_sent: Default::default(),
             block_ack: None,

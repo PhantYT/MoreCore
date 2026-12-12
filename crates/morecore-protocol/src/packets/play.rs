@@ -1740,6 +1740,52 @@ impl Clientbound for OpenCraftingScreen {
     }
 }
 
+/// Open the real furnace menu: input, fuel, result, and 36 ordinary slots.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenFurnaceScreen {
+    pub window_id: u8,
+    pub title: Text,
+}
+
+impl Clientbound for OpenFurnaceScreen {
+    const NAME: &'static str = "open_window";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::OpenWindow.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        write_menu_screen(out, v, self.window_id, &self.title, "furnace")
+    }
+}
+
+/// A live menu property: burn time and progress are signed 16-bit integers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetContainerProperty {
+    pub window_id: u8,
+    pub property: i16,
+    pub value: i16,
+}
+
+impl Clientbound for SetContainerProperty {
+    const NAME: &'static str = "craft_progress_bar";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::CraftProgressBar.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if v == V1_16_5 {
+            out.write_u8(self.window_id);
+        } else {
+            out.write_varint(i32::from(self.window_id));
+        }
+        out.write_i16(self.property);
+        out.write_i16(self.value);
+        Ok(())
+    }
+}
+
 fn write_menu_screen(
     out: &mut Vec<u8>,
     v: ProtocolVersion,

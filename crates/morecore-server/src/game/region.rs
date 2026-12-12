@@ -879,6 +879,9 @@ impl Region {
         if ctx.config.experimental_workbench {
             self.validate_workbenches();
         }
+        if ctx.config.experimental_furnace {
+            self.tick_furnaces(ctx.tick);
+        }
         if ctx.config.experimental_food {
             self.tick_food(ctx.tick, difficulty, ctx.config.experimental_saturated_regen);
         }
@@ -1458,7 +1461,9 @@ impl Region {
                 }
             }
             PlayPacket::ContainerClick(click) => {
-                if self.players[i].open_workbench.is_some() {
+                if self.players[i].open_furnace.is_some() {
+                    self.handle_furnace_click(i, click);
+                } else if self.players[i].open_workbench.is_some() {
                     self.handle_workbench_click(i, click);
                 } else if self.players[i].open_chest.is_some() {
                     if ctx.config.experimental_retained_chest_transfer {
@@ -1479,7 +1484,12 @@ impl Region {
             }
             PlayPacket::ContainerClose { window } => {
                 let p = &mut self.players[i];
-                if let Some(view) = &p.open_workbench {
+                if let Some(view) = &p.open_furnace {
+                    if window == i32::from(view.window_id) {
+                        p.close_furnace(false);
+                        Self::send_plain_inventory_snapshot(p);
+                    }
+                } else if let Some(view) = &p.open_workbench {
                     if window == i32::from(view.window_id) {
                         p.close_workbench(false);
                         Self::send_plain_inventory_snapshot(p);
@@ -1495,6 +1505,15 @@ impl Region {
             }
             PlayPacket::ContainerAck(ack) => {
                 let p = &mut self.players[i];
+                if let Some(view) = &mut p.open_furnace {
+                    if ack.accepted
+                        && ack.window == view.window_id as i8
+                        && view.legacy_rejection == Some(ack.action)
+                    {
+                        view.legacy_rejection = None;
+                    }
+                    return;
+                }
                 if let Some(view) = &mut p.open_workbench {
                     if ack.accepted
                         && ack.window == view.window_id as i8
@@ -1855,7 +1874,7 @@ impl Region {
         let id = p.next_teleport_id;
         p.awaiting_teleport = Some((id, ctx.tick));
         p.close_chest(true);
-        if p.close_workbench(true) {
+        if p.close_projected_menu(true) {
             Self::send_plain_inventory_snapshot(p);
         }
         p.cancel_mining();

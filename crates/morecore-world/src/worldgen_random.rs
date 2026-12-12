@@ -1,0 +1,160 @@
+//! Deterministic random streams matching the Java 1.21.11 Xoroshiro random source.
+//! A terrain-generation building block, not used by the flat generator or runtime simulation.
+
+const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
+const SILVER: u64 = 0x6a09_e667_f3bc_c909;
+
+fn mix_stafford13(mut bits: u64) -> u64 {
+    bits = (bits ^ (bits >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    bits = (bits ^ (bits >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    bits ^ (bits >> 31)
+}
+
+/// A world-generation stream. Not a source of cryptographic randomness.
+#[derive(Clone, Debug)]
+pub struct XoroshiroRandom {
+    lo: u64,
+    hi: u64,
+}
+
+impl XoroshiroRandom {
+    /// Expand a signed Java world seed as two independently mixed words.
+    pub fn from_seed(seed: i64) -> Self {
+        let start = seed as u64 ^ SILVER;
+        Self::from_words(mix_stafford13(start), mix_stafford13(start.wrapping_add(GOLDEN)))
+    }
+
+    fn from_words(lo: u64, hi: u64) -> Self {
+        if (lo | hi) == 0 {
+            Self {
+                lo: GOLDEN,
+                hi: SILVER,
+            }
+        } else {
+            Self { lo, hi }
+        }
+    }
+
+    /// The bit pattern of Java's signed `nextLong()`.
+    pub fn next_u64(&mut self) -> u64 {
+        let value = self
+            .lo
+            .wrapping_add(self.hi)
+            .rotate_left(17)
+            .wrapping_add(self.lo);
+        let x = self.hi ^ self.lo;
+        self.lo = self.lo.rotate_left(49) ^ x ^ (x << 21);
+        self.hi = x.rotate_left(28);
+        value
+    }
+
+    /// Java's `nextInt(bound)`, including rejection and its effect on subsequent draws.
+    /// A nonpositive bound returns `None` without consuming the stream.
+    pub fn next_bounded(&mut self, bound: i32) -> Option<i32> {
+        if bound <= 0 {
+            return None;
+        }
+        let bound = bound as u32;
+        let threshold = bound.wrapping_neg() % bound;
+        loop {
+            let product = u64::from(self.next_u64() as u32) * u64::from(bound);
+            if product as u32 >= threshold {
+                return Some((product >> 32) as i32);
+            }
+        }
+    }
+
+    pub fn next_f32(&mut self) -> f32 {
+        (self.next_u64() >> 40) as f32 * (1.0 / (1_u32 << 24) as f32)
+    }
+
+    pub fn next_f64(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 * (1.0 / (1_u64 << 53) as f64)
+    }
+
+    /// Draw two words to make a repeatable, order-independent coordinate stream factory.
+    pub fn fork_positional(&mut self) -> XoroshiroPositional {
+        XoroshiroPositional {
+            lo: self.next_u64(),
+            hi: self.next_u64(),
+        }
+    }
+}
+
+/// Coordinate streams of a single Java positional fork.
+#[derive(Clone, Debug)]
+pub struct XoroshiroPositional {
+    lo: u64,
+    hi: u64,
+}
+
+impl XoroshiroPositional {
+    pub fn at(&self, x: i32, y: i32, z: i32) -> XoroshiroRandom {
+        // Java sign-extends X *after* i32 wrapping, but Z *before* multiplication.
+        let linear = i64::from(x.wrapping_mul(3_129_871)) ^ (i64::from(z) * 116_129_781) ^ i64::from(y);
+        let mixed = linear
+            .wrapping_mul(linear)
+            .wrapping_mul(42_317_861)
+            .wrapping_add(linear.wrapping_mul(11));
+        XoroshiroRandom::from_words(self.lo ^ (mixed >> 16) as u64, self.hi)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn java_1_21_11_vectors() {
+        let vectors = include_str!("../../../tools/datagen/worldgen-random-1.21.11.txt");
+        assert_eq!(vectors.lines().count(), 18);
+        for row in vectors.lines() {
+            let mut fields = row.split_ascii_whitespace();
+            let kind = fields.next().unwrap();
+            let seed = u64::from_str_radix(fields.next().unwrap(), 16).unwrap() as i64;
+            let expected: Vec<_> = fields
+                .map(|word| u64::from_str_radix(word, 16).unwrap())
+                .collect();
+            let mut random = XoroshiroRandom::from_seed(seed);
+            let actual: Vec<_> = match kind {
+                "stream" => (0..6).map(|_| random.next_u64()).collect(),
+                "mixed" => {
+                    let mut words: Vec<_> = [1, 16, 255, 17, 1_073_741_825, 1_073_741_825, i32::MAX]
+                        .into_iter()
+                        .map(|n| random.next_bounded(n).unwrap() as u64)
+                        .collect();
+                    words.push(u64::from(random.next_f32().to_bits()));
+                    words.push(random.next_f64().to_bits());
+                    words.push(random.next_u64());
+                    words
+                }
+                "pos" => {
+                    let factory = random.fork_positional();
+                    let mut words: Vec<_> = [
+                        (0, 0, 0),
+                        (-31, -64, 16),
+                        (30_000_000, 319, -30_000_000),
+                        (i32::MIN, 0, i32::MAX),
+                        (-31, -64, 16),
+                    ]
+                    .into_iter()
+                    .map(|(x, y, z)| factory.at(x, y, z).next_u64())
+                    .collect();
+                    words.push(random.next_u64());
+                    words
+                }
+                _ => panic!("unknown vector format: {kind}"),
+            };
+            assert_eq!(actual, expected, "{kind} seed {seed}");
+        }
+    }
+
+    #[test]
+    fn invalid_bounds_do_not_advance_the_stream() {
+        let mut random = XoroshiroRandom::from_seed(99);
+        let mut same = random.clone();
+        assert_eq!(random.next_bounded(0), None);
+        assert_eq!(random.next_bounded(i32::MIN), None);
+        assert_eq!(random.next_u64(), same.next_u64());
+    }
+}

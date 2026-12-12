@@ -2072,6 +2072,29 @@ fn chest_open_and_container_close_match_independent_wire_fixtures() {
 }
 
 #[test]
+fn furnace_open_and_progress_use_native_protocol_fields() {
+    let open = OpenFurnaceScreen {
+        window_id: 20,
+        title: Text::literal("Furnace"),
+    };
+    let property = SetContainerProperty {
+        window_id: 200,
+        property: 2,
+        value: 199,
+    };
+    for (version, menu_id, property_id) in [(V1_16_5, 13, 0x14), (V1_21_4, 14, 0x14), (V1_21_11, 14, 0x13)] {
+        assert_eq!(&body(&open, version)[..2], &[20, menu_id]);
+        assert_eq!(property.id(version), Some(property_id));
+        let expected = if version == V1_16_5 {
+            b"\xc8\x00\x02\x00\xc7".as_slice()
+        } else {
+            b"\xc8\x01\x00\x02\x00\xc7".as_slice()
+        };
+        assert_eq!(body(&property, version), expected);
+    }
+}
+
+#[test]
 fn crafting_table_open_uses_the_native_menu_ids() {
     let open = OpenCraftingScreen {
         window_id: 20,

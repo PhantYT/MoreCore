@@ -137,6 +137,7 @@ pub struct ServerConfig {
     pub experimental_plain_inventory: bool,
     pub experimental_plain_crafting: bool,
     pub experimental_workbench: bool,
+    pub experimental_furnace: bool,
     pub experimental_vitals: bool,
     pub experimental_starvation: bool,
     pub experimental_melee: bool,
@@ -533,6 +534,9 @@ impl ServerConfig {
                 && core.world.experimental_plain_inventory
                 && !core.world.persistent,
             experimental_workbench: core.world.experimental_workbench
+                && core.world.experimental_plain_inventory
+                && !core.world.persistent,
+            experimental_furnace: core.world.experimental_furnace
                 && core.world.experimental_plain_inventory
                 && !core.world.persistent,
             // Ground entities do not survive restart yet.
@@ -1506,10 +1510,12 @@ mod tests {
         let mut core = CoreFile::default();
         for flags in 0..8 {
             core.world.experimental_workbench = flags & 1 != 0;
+            core.world.experimental_furnace = flags & 1 != 0;
             core.world.experimental_plain_inventory = flags & 2 != 0;
             core.world.persistent = flags & 4 != 0;
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
             assert_eq!(config.experimental_workbench, flags == 3);
+            assert_eq!(config.experimental_furnace, flags == 3);
         }
     }
 

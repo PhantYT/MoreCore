@@ -23,6 +23,7 @@ const testWorkbenchOutput = process.env.MC_PLAIN_WORKBENCH_OUTPUT_CURSOR === '1'
 const testWorkbenchLadder = process.env.MC_PLAIN_WORKBENCH_LADDERS === '1'
 const testWorkbenchGridStack = process.env.MC_PLAIN_WORKBENCH_GRID_STACK === '1'
 const testWorkbenchShiftStack = process.env.MC_PLAIN_WORKBENCH_SHIFT_STACK === '1'
+const testFurnace = process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbench = testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
   testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || process.env.MC_PLAIN_WORKBENCH === '1'
@@ -65,6 +66,8 @@ async function launch (label, experimental, stems) {
     (experimental ? 'experimental-plain-crafting = true\n' : '') +
     (testWorkbench && experimental ? 'experimental-workbench = true\n' : '') +
     (testWorkbench ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:crafting_table"\n' : '') +
+    (testFurnace ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:furnace"\n' : '') +
+    (testFurnace && experimental ? 'experimental-furnace = true\nexperimental-vitals = true\nexperimental-food = true\n' : '') +
     (testOutputThrow ? 'experimental-ground-drops = true\n' : '') +
     (stems !== undefined ? 'experimental-farmland-tilling = true\nexperimental-survival-farmland-tilling = true\n' : '') +
     (stems ? 'experimental-survival-stem-planting = true\n' : ''))
@@ -143,7 +146,8 @@ function enter (server, profile) {
   }
   state.slots = Array(46).fill(null)
   state.cursor = null
-  for (const name of ['set_slot', 'window_items', 'transaction', 'set_cursor_item', 'open_window', 'close_window']) {
+  for (const name of ['set_slot', 'window_items', 'transaction', 'set_cursor_item', 'open_window', 'close_window',
+    'craft_progress_bar']) {
     const observe = p => {
       if (p.windowId === 0 && p.stateId !== undefined) state.stateId = p.stateId
       if (name === 'window_items' && p.windowId === 0) {
@@ -184,7 +188,8 @@ async function teleport (server, state, at) {
   state.bot.chat('/tp ' + at.join(' '))
   await until(() => state.positions > previous && at.every((n, i) => n === state.position[i]),
     state.name + ': fixture teleport not observed', fail)
-  await until(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (testWorkbench ? 'crafting_table' : 'grass_block'),
+  const floor = testFurnace ? 'furnace' : testWorkbench ? 'crafting_table' : 'grass_block'
+  await until(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === floor,
     state.name + ': fixture terrain not loaded', fail)
   positionPacket(state, at)
   await sleep(130)
@@ -250,10 +255,10 @@ async function check (server, state, index, enabled, stems) {
     assert.deepEqual(liveState(), expected, message)
   }
 
-  if (testWorkbench) {
+  if (testWorkbench || testFurnace) {
     const stacked = testWorkbenchOutput || testWorkbenchGridStack || testWorkbenchShiftStack
-    const initial = testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
-    const input = testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
+    const initial = testFurnace ? 2 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
+    const input = testFurnace && enabled ? 'beef' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
     await receive(input, initial)
     const table = { x: Math.floor(x + 2), y: 3, z: 5 }
     const interact = () => state.bot._client.write('block_place', {
@@ -266,23 +271,23 @@ async function check (server, state, index, enabled, stems) {
       const first = state.packets.length
       interact()
       await teleport(server, state, [x + 2, 4, 5.5])
-      assert.equal(since(first, 'open_window'), undefined, 'workbench opt-in must default to off')
+      assert.equal(since(first, 'open_window'), undefined, 'menu opt-in must default to off')
       assert.equal(itemName(state.slots[36]), `cobblestone:${initial}`)
-      console.log(`PASS ${state.version}: no crafting-table screen without explicit opt-in.`)
+      console.log(`PASS ${state.version}: no ${testFurnace ? 'furnace' : 'crafting-table'} screen without explicit opt-in.`)
       return
     }
     const open = async () => {
       const first = state.packets.length
       interact()
       const opened = () => since(first, 'open_window')
-      await wait(opened, 'right-click did not open a true workbench window')
+      await wait(opened, 'right-click did not open the native menu')
       const { windowId, inventoryType } = opened()
-      assert.equal(inventoryType, state.legacy ? 11 : 12)
+      assert.equal(inventoryType, (state.legacy ? 11 : 12) + (testFurnace ? 2 : 0))
       const snapshot = () => since(first, 'window_items', windowId)
       await wait(() => snapshot() && state.bot.currentWindow?.id === windowId,
-        'native client did not receive crafting contents')
-      assert.equal(state.bot.currentWindow.type, 'minecraft:crafting')
-      assert.equal(state.bot.currentWindow.slots.length, 46)
+        'native client did not receive menu contents')
+      assert.equal(state.bot.currentWindow.type, testFurnace ? 'minecraft:furnace' : 'minecraft:crafting')
+      assert.equal(state.bot.currentWindow.slots.length, testFurnace ? 39 : 46)
       return snapshot()
     }
     const action = async (window, slot, mode, mouseButton, accepted = true, stateId = window.stateId) => {
@@ -313,6 +318,78 @@ async function check (server, state, index, enabled, stems) {
       state.bot._client.write('close_window', { windowId: window.windowId })
       await wait(() => since(first, 'window_items', 0), 'closing did not reconcile real inventory')
     }
+    if (testFurnace) {
+      await teleport(server, state, [x, 4, 5.5])
+      state.bot.chat('/morecore test-item coal 2')
+      await wait(() => state.drops.length === 2, 'trusted fuel was not spawned')
+      positionPacket(state, [x + 2, 4, 5.5])
+      await wait(() => itemName(state.slots[37]) === 'coal:2' && state.removals.includes(state.drops[1].entityId),
+        'fuel did not enter the real backpack')
+      const stage = async () => {
+        let view = await open()
+        const returnBeef = count(view.items[30]) > 1
+        const returnCoal = count(view.items[31]) > 1
+        view = await action(view, 30, 0, 0)
+        view = await action(view, 1, 0, 1, false)
+        view = await action(view, 0, 0, 1)
+        if (returnBeef) view = await action(view, 30, 0, 0)
+        view = await action(view, 31, 0, 0)
+        view = await action(view, 1, 0, 1)
+        if (returnCoal) view = await action(view, 31, 0, 0)
+        await verifyCursor(view, null)
+        assert.equal(itemName(view.items[0]), 'beef:1')
+        assert.equal(itemName(view.items[1]), 'coal:1')
+        assert.equal(itemName(view.items[2]), null)
+        return view
+      }
+      const progressSeen = (view, atLeast) => state.packets.some(p => p.name === 'craft_progress_bar' &&
+        p.windowId === view.windowId && p.property === 2 && p.value >= atLeast)
+      let view = await stage()
+      await wait(() => progressSeen(view, 20), 'furnace did not start server-side cooking')
+      const first = state.packets.length
+      state.bot.chat('/give @s minecraft:stone 1')
+      await wait(() => since(first, 'close_window', view.windowId) && since(first, 'window_items', 0),
+        'outside inventory edit did not abort and reconcile')
+      assert.equal(itemName(state.slots[36]), 'beef:2')
+      assert.equal(itemName(state.slots[37]), 'coal:2')
+      assert.equal(itemName(state.slots[38]), 'stone:1')
+      assert.equal(itemName(state.slots[44]), null)
+
+      const cook = async () => {
+        const view = await stage()
+        const started = performance.now()
+        await wait(() => progressSeen(view, 40), 'native cooking bar did not advance')
+        assert.ok(state.packets.filter(p => p.name === 'window_items' && p.windowId === view.windowId)
+          .every(p => itemName(p.items[2]) === null), 'furnace produced a result too early')
+        const done = () => state.packets.find(p => p.name === 'window_items' && p.windowId === view.windowId &&
+          itemName(p.items[2]) === 'cooked_beef:1')
+        await wait(done, '200 consecutive ticks did not produce the real cooked beef')
+        assert.ok(performance.now() - started > 9000, 'cooking finished in under nine seconds at 20 TPS')
+        assert.equal(itemName(done().items[0]), null)
+        assert.equal(itemName(done().items[1]), null)
+        return done()
+      }
+      view = await cook()
+      assert.equal(itemName(view.items[38]), null, 'unclaimed output was shown twice')
+      await close(view)
+      assert.equal(itemName(state.slots[36]), 'beef:1')
+      assert.equal(itemName(state.slots[37]), 'coal:1')
+      assert.equal(itemName(state.slots[44]), 'cooked_beef:1', 'unclaimed committed output lost on close')
+      view = await cook()
+      assert.equal(itemName(view.items[38]), 'cooked_beef:1', 'second reserved item should hide only itself')
+      view = await action(view, 2, 1, 0)
+      assert.equal(itemName(view.items[2]), null)
+      assert.equal(itemName(view.items[38]), 'cooked_beef:2')
+      view = await action(view, 2, 1, 0, false)
+      await close(view)
+      assert.equal(itemName(state.slots[36]), null)
+      assert.equal(itemName(state.slots[37]), null)
+      assert.equal(itemName(state.slots[44]), 'cooked_beef:2')
+      assert.equal(state.drops.length, 2)
+      console.log(`PASS ${state.version}: native furnace properties, 200-tick cook, exact coal/beef spending, cancellation and safe close/Shift.`)
+      return
+    }
+
     if (testWorkbenchPiston) {
       const receiveExtra = async (item, quantity) => {
         await teleport(server, state, [x, 4, 5.5])

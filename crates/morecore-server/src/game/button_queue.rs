@@ -150,6 +150,26 @@ impl ButtonQueue {
         self.ordered.get(self.by_position.get(&pos)?).copied()
     }
 
+    /// Rebind one repeater timer in-place after a legitimate delay-only edit.
+    /// No slot/ref is released; this also works when a merge filled the queue.
+    pub(super) fn rebind_repeater_delay(&mut self, pos: BlockPos, old: BlockState, new: BlockState) -> bool {
+        let Some(key) = self.by_position.get(&pos) else {
+            return false;
+        };
+        let Some(entry) = self.ordered.get_mut(key) else {
+            return false;
+        };
+        if entry.kind != ReleaseKind::Repeater || entry.expected != old {
+            return false;
+        }
+        let Some(released) = super::block::repeater_state::rebind_delay(old, entry.released, new) else {
+            return false;
+        };
+        entry.expected = new;
+        entry.released = released;
+        true
+    }
+
     fn insert(&mut self, entry: ButtonRelease) {
         let key = entry.key();
         self.by_position.insert(entry.pos, key);
@@ -222,6 +242,34 @@ mod tests {
             released,
             due,
         }
+    }
+
+    #[test]
+    fn delay_click_rebinds_exact_repeater_timer_without_moving_deadline_or_slot() {
+        let pos = BlockPos::new(0, 4, 0);
+        let old = BlockState::parse("repeater[delay=3,powered=false,locked=false]").unwrap();
+        let on = old.with("powered", "true").unwrap();
+        let new = old.with("delay", "4").unwrap();
+        let mut queue = ButtonQueue::default();
+        assert!(queue.schedule_repeater(pos, old, on, 10, 6));
+        for x in 1..ADMISSION_CAP as i32 {
+            assert!(queue.schedule_repeater(BlockPos::new(x, 4, 0), old, on, 0, 6));
+        }
+        assert!(!queue.rebind_repeater_delay(pos, old, new.with("locked", "true").unwrap()));
+        assert!(queue.rebind_repeater_delay(pos, old, new));
+        assert_eq!(
+            queue.peek(pos),
+            Some(ButtonRelease {
+                kind: ReleaseKind::Repeater,
+                pos,
+                expected: new,
+                released: new.with("powered", "true").unwrap(),
+                due: 16,
+            })
+        );
+        assert!(!queue.can_schedule(BlockPos::new(-1, 4, 0)));
+        assert!(queue.take_due(15).iter().all(|entry| entry.pos != pos));
+        assert_eq!(queue.take_due(16).len(), 1);
     }
 
     #[test]

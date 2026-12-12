@@ -87,6 +87,7 @@ pub struct Player {
     pub(super) rejected_inventory_action: Option<i16>,
     pub(super) open_chest: Option<super::chest_view::ChestView>,
     pub(super) open_workbench: Option<Box<super::workbench::Workbench>>,
+    pub(super) open_furnace: Option<Box<super::furnace::Furnace>>,
     pub(super) last_chest_window: u8,
     /// Held and worn items as last sent to viewers, in [`EquipmentSlot::ALL`] order.
     pub equipment_sent: [Option<ItemStack>; 6],
@@ -116,6 +117,23 @@ impl Player {
             });
         }
         true
+    }
+
+    pub(super) fn close_furnace(&mut self, notify: bool) -> bool {
+        let Some(view) = self.open_furnace.take() else {
+            return false;
+        };
+        if notify {
+            self.conn.send(&morecore_protocol::packets::play::CloseContainer {
+                window_id: view.window_id,
+            });
+        }
+        true
+    }
+
+    pub(super) fn close_projected_menu(&mut self, notify: bool) -> bool {
+        let workbench = self.close_workbench(notify);
+        self.close_furnace(notify) || workbench
     }
 
     pub(super) fn close_chest(&mut self, notify: bool) {

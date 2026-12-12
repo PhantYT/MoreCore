@@ -100,6 +100,21 @@ pub(in crate::game) fn cycle_delay(state: BlockState) -> Option<BlockState> {
     state.with("delay", next)
 }
 
+/// A delay-only use must not invalidate an admitted exact edge. Both old and
+/// rebound snapshots must still be a matching unlocked opposite power pair.
+pub(in crate::game) fn rebind_delay(
+    old: BlockState,
+    scheduled: BlockState,
+    new: BlockState,
+) -> Option<BlockState> {
+    if cycle_delay(old) != Some(new) {
+        return None;
+    }
+    let previous_target = mature_transition(old, scheduled, false)?;
+    let next = previous_target.with("delay", new.get("delay")?)?;
+    mature_transition(new, next, false)
+}
+
 /// Propose one powered-state transition and its delay in game ticks. Locked repeaters
 /// and states already matching their input have no transition.
 pub(in crate::game) fn transition(state: BlockState, input: bool) -> Option<(BlockState, u64)> {

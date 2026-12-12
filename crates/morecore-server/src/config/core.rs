@@ -50,6 +50,8 @@ experimental-comparators = false
 experimental-ground-items = false
 # 3x3 workbench furnace slice. Requires volatile experimental plain inventory.
 experimental-workbench = false
+# Session-only native furnace: beef with coal, requires volatile plain inventory.
+experimental-furnace = false
 # Optional starvation damage; requires volatile vitals, not experimental food.
 experimental-starvation = false
 # Faster vanilla-shaped regeneration only at full food with positive saturation.
@@ -220,6 +222,7 @@ pub struct WorldSection {
     pub experimental_plain_inventory: bool,
     pub experimental_plain_crafting: bool,
     pub experimental_workbench: bool,
+    pub experimental_furnace: bool,
     pub experimental_vitals: bool,
     pub experimental_starvation: bool,
     pub experimental_melee: bool,
@@ -304,6 +307,7 @@ impl Default for WorldSection {
             experimental_plain_inventory: false,
             experimental_plain_crafting: false,
             experimental_workbench: false,
+            experimental_furnace: false,
             experimental_vitals: false,
             experimental_starvation: false,
             experimental_melee: false,

@@ -30,6 +30,7 @@ mod end_gateway;
 mod fall;
 mod falling_block;
 mod food;
+mod furnace;
 mod ground_item;
 mod interact;
 pub mod inventory;
@@ -2757,6 +2758,7 @@ impl Game {
             rejected_inventory_action: None,
             open_chest: None,
             open_workbench: None,
+            open_furnace: None,
             last_chest_window: 0,
             equipment_sent: Default::default(),
             block_ack: None,
@@ -3223,7 +3225,7 @@ impl Game {
         // inventory and tab-list entry survive, without simulating a logout or new login.
         p.removed = false;
         p.close_chest(true);
-        if p.close_workbench(true) {
+        if p.close_projected_menu(true) {
             Region::send_plain_inventory_snapshot(&mut p);
         }
         if respawning {

@@ -255,9 +255,9 @@ def find_mapper(node, key_hint: str):
 # Supported menus with IDs taken from each version's official --reports registry dump.
 # minecraft-data's windows list does not contain modern numeric registry IDs.
 SUPPORTED_MENUS = {
-    "1.16.5": [[2, "generic_9x3"], [5, "generic_9x6"], [11, "crafting"]],
-    "1.21.4": [[2, "generic_9x3"], [5, "generic_9x6"], [12, "crafting"]],
-    "1.21.11": [[2, "generic_9x3"], [5, "generic_9x6"], [12, "crafting"]],
+    "1.16.5": [[2, "generic_9x3"], [5, "generic_9x6"], [11, "crafting"], [13, "furnace"]],
+    "1.21.4": [[2, "generic_9x3"], [5, "generic_9x6"], [12, "crafting"], [14, "furnace"]],
+    "1.21.11": [[2, "generic_9x3"], [5, "generic_9x6"], [12, "crafting"], [14, "furnace"]],
 }
 
 

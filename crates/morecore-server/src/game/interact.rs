@@ -2926,6 +2926,17 @@ impl Region {
         broken_by: Option<PlayerId>,
     ) {
         self.cancel_button(pos);
+        self.publish_block_change_after_timer(ctx, pos, old, new, broken_by);
+    }
+
+    fn publish_block_change_after_timer(
+        &mut self,
+        ctx: &Shared<'_>,
+        pos: BlockPos,
+        old: BlockState,
+        new: BlockState,
+        broken_by: Option<PlayerId>,
+    ) {
         self.retire_observer_lamp(pos);
         let chunk = pos.chunk();
         let center = [
@@ -3115,7 +3126,7 @@ impl Region {
         }
     }
 
-    fn workbench_accessible(&self, p: &Player, pos: BlockPos) -> bool {
+    fn projected_menu_accessible(&self, p: &Player, pos: BlockPos, name: &str) -> bool {
         !p.removed
             && p.vitals.is_alive()
             && matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
@@ -3127,14 +3138,14 @@ impl Region {
             && self
                 .chunks
                 .loaded_terrain_block(pos)
-                .is_some_and(|block| block.block().name == "crafting_table")
+                .is_some_and(|block| block.block().name == name)
     }
 
     fn try_open_workbench(&mut self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
         use super::{chest_view::next_window_id, workbench::Workbench};
         use morecore_protocol::packets::play::OpenCraftingScreen;
         let p = &self.players[i];
-        if !self.workbench_accessible(p, pos)
+        if !self.projected_menu_accessible(p, pos, "crafting_table")
             || !self.may_interact_at(ctx, i, pos)
             || p.rejected_inventory_action.is_some()
         {
@@ -3170,7 +3181,7 @@ impl Region {
         for i in 0..self.players.len() {
             let p = &self.players[i];
             if let Some(view) = &p.open_workbench {
-                if !self.workbench_accessible(p, view.pos)
+                if !self.projected_menu_accessible(p, view.pos, "crafting_table")
                     || p.inventory.workbench_backpack().as_ref() != Some(&view.backpack)
                 {
                     let p = &mut self.players[i];
@@ -3219,7 +3230,7 @@ impl Region {
         if click.window != i32::from(view.window_id) {
             return;
         }
-        if !self.workbench_accessible(p, view.pos)
+        if !self.projected_menu_accessible(p, view.pos, "crafting_table")
             || p.inventory.workbench_backpack().as_ref() != Some(&view.backpack)
         {
             let p = &mut self.players[i];
@@ -3269,6 +3280,172 @@ impl Region {
             });
         }
         Self::send_workbench_snapshot(p);
+    }
+
+    fn try_open_furnace(&mut self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
+        use super::{chest_view::next_window_id, furnace::Furnace};
+        use morecore_protocol::packets::play::OpenFurnaceScreen;
+
+        let p = &self.players[i];
+        if !self.projected_menu_accessible(p, pos, "furnace")
+            || !self.may_interact_at(ctx, i, pos)
+            || p.rejected_inventory_action.is_some()
+            || self
+                .players
+                .iter()
+                .any(|other| other.open_furnace.as_ref().is_some_and(|view| view.pos == pos))
+        {
+            return false;
+        }
+        let Some(backpack) = p.inventory.workbench_backpack() else {
+            return false;
+        };
+        if backpack
+            .iter()
+            .flatten()
+            .any(|stack| morecore_data::remap::item_substituted(p.version, stack.item))
+        {
+            return false;
+        }
+        let p = &mut self.players[i];
+        p.close_chest(true);
+        p.cancel_mining();
+        p.cancel_eating();
+        let _ = p.inventory.take_changes();
+        let window_id = next_window_id(p.last_chest_window);
+        p.last_chest_window = window_id;
+        p.open_furnace = Some(Box::new(Furnace::new(window_id, pos, backpack)));
+        p.conn.send(&OpenFurnaceScreen {
+            window_id,
+            title: Text::translatable("container.furnace", Vec::new()),
+        });
+        Self::send_furnace_snapshot(p);
+        Self::send_furnace_progress(p, ctx.tick);
+        true
+    }
+
+    fn send_furnace_snapshot(p: &mut Player) {
+        use morecore_protocol::packets::play::{SetContainerContent, SetContainerSlot};
+        let Some(view) = p.open_furnace.as_mut() else {
+            return;
+        };
+        view.state_id = (view.state_id + 1) & 0x7fff;
+        let (slots, carried) = view.contents();
+        p.conn.send(&SetContainerContent {
+            window_id: view.window_id,
+            state_id: view.state_id,
+            slots: &slots,
+            carried,
+        });
+        if p.version == ProtocolVersion::V1_16_5 {
+            p.conn.send(&SetContainerSlot {
+                window_id: -1,
+                state_id: view.state_id,
+                slot: -1,
+                item: carried,
+            });
+        }
+    }
+
+    fn send_furnace_progress(p: &mut Player, tick: u64) {
+        use morecore_protocol::packets::play::SetContainerProperty;
+        let Some(view) = p.open_furnace.as_mut() else {
+            return;
+        };
+        let properties = view.properties(tick);
+        if properties[2] % 5 != 0 || view.last_properties == Some(properties) {
+            return;
+        }
+        for (index, value) in properties.into_iter().enumerate() {
+            if view.last_properties.is_none_or(|old| old[index] != value) {
+                p.conn.send(&SetContainerProperty {
+                    window_id: view.window_id,
+                    property: index as i16,
+                    value,
+                });
+            }
+        }
+        view.last_properties = Some(properties);
+    }
+
+    pub(super) fn tick_furnaces(&mut self, tick: u64) {
+        for i in 0..self.players.len() {
+            let p = &self.players[i];
+            let Some(view) = p.open_furnace.as_ref() else {
+                continue;
+            };
+            if !self.projected_menu_accessible(p, view.pos, "furnace")
+                || p.inventory.workbench_backpack().as_ref() != Some(&view.backpack)
+            {
+                let p = &mut self.players[i];
+                p.close_furnace(true);
+                Self::send_plain_inventory_snapshot(p);
+                continue;
+            }
+            let p = &mut self.players[i];
+            let Some(view) = p.open_furnace.as_mut() else {
+                continue;
+            };
+            if let Some(done) = view.tick(tick) {
+                if !p
+                    .inventory
+                    .apply_workbench_backpack(&view.backpack, &done.backpack)
+                {
+                    p.close_furnace(true);
+                    Self::send_plain_inventory_snapshot(p);
+                    continue;
+                }
+                view.adopt(done);
+                let _ = p.inventory.take_changes();
+                Self::send_furnace_snapshot(p);
+            }
+            Self::send_furnace_progress(p, tick);
+        }
+    }
+
+    pub(super) fn handle_furnace_click(
+        &mut self,
+        i: usize,
+        click: morecore_protocol::packets::play::ContainerClick,
+    ) {
+        use morecore_protocol::packets::play::ContainerAck;
+        let p = &self.players[i];
+        let Some(view) = p.open_furnace.as_ref() else {
+            return;
+        };
+        if click.window != i32::from(view.window_id) {
+            return;
+        }
+        if !self.projected_menu_accessible(p, view.pos, "furnace")
+            || p.inventory.workbench_backpack().as_ref() != Some(&view.backpack)
+        {
+            let p = &mut self.players[i];
+            p.close_furnace(true);
+            Self::send_plain_inventory_snapshot(p);
+            return;
+        }
+        let p = &mut self.players[i];
+        let Some(view) = p.open_furnace.as_mut() else {
+            return;
+        };
+        let wire_ok = if p.version == ProtocolVersion::V1_16_5 {
+            click.action.is_some() && click.state_id.is_none()
+        } else {
+            click.action.is_none() && click.state_id == Some(view.state_id)
+        };
+        let accepted =
+            wire_ok && view.legacy_rejection.is_none() && view.click(click.slot, click.mode, click.button);
+        if let Some(action) = click.action {
+            if !accepted && view.legacy_rejection.is_none() {
+                view.legacy_rejection = Some(action);
+            }
+            p.conn.send(&ContainerAck {
+                window: view.window_id as i8,
+                action,
+                accepted,
+            });
+        }
+        Self::send_furnace_snapshot(p);
     }
 
     fn try_open_chest(&mut self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
@@ -4058,7 +4235,17 @@ impl Region {
         }
         if ctx.config.experimental_repeaters {
             if let Some(toggled) = block::repeater_state::cycle_delay(state) {
-                return self.change_blocks(ctx, &[(pos, toggled)], None);
+                let edit = [(pos, toggled)];
+                if !self.can_change_blocks_raw(ctx, &edit) || self.set_block(pos, toggled, ctx) != Some(state)
+                {
+                    return false;
+                }
+                if !self.buttons.rebind_repeater_delay(pos, state, toggled) {
+                    self.cancel_button(pos);
+                }
+                self.publish_block_change_after_timer(ctx, pos, state, toggled, None);
+                self.notify_block_changes(ctx, &edit);
+                return true;
             }
         }
         if ctx.config.experimental_comparators {
@@ -4112,7 +4299,7 @@ impl Region {
         let (pos, face, cursor) = hit;
         self.ack_block_changes(i, sequence);
         let p = &self.players[i];
-        if p.open_workbench.is_some() {
+        if p.open_workbench.is_some() || p.open_furnace.is_some() {
             return;
         }
         if !can_reach(p, pos) {
@@ -4135,6 +4322,9 @@ impl Region {
             && !p.dimension_switch_pending
             && p.inventory.cursor().is_none()
             && (!p.sneaking || (p.inventory.main_hand().is_none() && p.inventory.off_hand().is_none()));
+        if may_use_block && ctx.config.experimental_furnace && self.try_open_furnace(ctx, i, pos) {
+            return;
+        }
         if may_use_block && ctx.config.experimental_workbench && self.try_open_workbench(ctx, i, pos) {
             return;
         }
@@ -5237,7 +5427,7 @@ impl Region {
                     .send(&morecore_protocol::packets::play::BlockChangedAck { sequence });
             }
             if let Some(changes) = p.inventory.take_changes() {
-                if p.close_workbench(true) {
+                if p.close_projected_menu(true) {
                     Self::send_plain_inventory_snapshot(p);
                     continue;
                 }

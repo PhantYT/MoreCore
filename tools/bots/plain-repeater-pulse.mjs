@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const delayEditFixture = process.env.MC_PLAIN_REPEATER_DELAY_EDIT === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-repeater-pulse-'))
 const binary = process.env.MC_PLAIN_REPEATER_PULSE_BINARY
   ? resolve(process.env.MC_PLAIN_REPEATER_PULSE_BINARY)
@@ -249,6 +250,30 @@ async function check (server, actor, viewer, enabled) {
   for (const delay of [2, 3]) {
     clickRepeater()
     await wait(() => prop(repeater, 'delay', delay), 'wrong delay after click: expected ' + delay)
+  }
+  if (delayEditFixture) {
+    const on = edge(repeater, true).catch(error => error)
+    const off = edge(repeater, false).catch(error => error)
+    const start = edge(input, true)
+    const end = edge(input, false)
+    // All packet writes are ordered: arm a rise with delay 3, drop its rear
+    // input, then choose delay 4 before the scheduled high can occur.
+    lever()
+    lever()
+    clickRepeater()
+    const [riseStart, inputEnd] = await Promise.all([start, end])
+    await wait(() => prop(repeater, 'delay', 4), 'delay change was not delivered to both clients')
+    const outputOn = await on
+    if (outputOn instanceof Error) throw outputOn
+    assert.ok(outputOn > inputEnd && outputOn - riseStart >= 180,
+      'existing rise did not mature at its already booked delay')
+    await wait(() => powered(true) && lit(true), 'retained pulse was not delivered')
+    const outputOff = await off
+    if (outputOff instanceof Error) throw outputOff
+    assert.ok(outputOff - outputOn >= 275, 'forced fall did not use the newly selected delay')
+    await wait(() => powered(false) && lit(false), 'retained pulse left stale output')
+    console.log(`PASS ${actor.version}: delay edit retains pending rise and next fall uses new setting.`)
+    return
   }
   const shortRise = edge(repeater, true)
   const shortFall = edge(repeater, false)

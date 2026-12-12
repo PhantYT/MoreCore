@@ -15,6 +15,7 @@ pub mod palette;
 pub mod section;
 pub mod sky_light;
 pub mod state;
+pub mod worldgen_random;
 
 pub use chunk::nbt as chunk_nbt;
 pub use chunk::{Chunk, HeightmapKind};
