@@ -2267,21 +2267,32 @@ impl Region {
             previous[1].floor() as i32,
             previous[2].floor() as i32,
         );
-        if was_on_ground
-            && !on_ground
-            && (previous[1] - previous[1].round()).abs() < 0.001
-            && launch.y == feet.y
-            && (if straight {
-                clear_column
-            } else {
-                owned && super::fall::clear_cardinal_jump_span(launch, feet, air)
-            })
-            && dry_full_floor(launch).is_some()
-        {
-            changed |= p
-                .fall
-                .jump_cost(y - previous[1], distance, p.sprinting, ctx.tick)
-                .is_some_and(|cost| p.vitals.exhaust(cost));
+        let dry_slab_at_feet = |height_in_block| {
+            self.chunks
+                .loaded_terrain_block(feet)
+                .is_some_and(|state| super::mining::dry_stone_slab_floor(state, height_in_block))
+        };
+        if was_on_ground && !on_ground {
+            let full_jump = (previous[1] - previous[1].round()).abs() < 0.001
+                && launch.y == feet.y
+                && (if straight {
+                    clear_column
+                } else {
+                    owned && super::fall::clear_cardinal_jump_span(launch, feet, air)
+                })
+                && dry_full_floor(launch).is_some();
+            let slab_jump = !full_jump
+                && owned
+                && super::fall::centered_slab_jump_span(previous, next)
+                && dry_slab_at_feet(previous[1] - previous[1].floor())
+                && air(feet.relative(Direction::Up))
+                && air(feet.relative(Direction::Up).relative(Direction::Up));
+            if full_jump || slab_jump {
+                changed |= p
+                    .fall
+                    .jump_cost(y - previous[1], distance, p.sprinting, ctx.tick)
+                    .is_some_and(|cost| p.vitals.exhaust(cost));
+            }
         }
         // A small verified underwater slice: both eyes lie well inside source
         // water in one loaded chunk; the swept same or cardinal columns
@@ -2358,11 +2369,11 @@ impl Region {
                 changed |= p.vitals.exhaust(cost);
             }
         }
-        // A Landed partial surface is specifically the geometrically
-        // proven dry lower stone slab above. It already requires a single
-        // loaded/sent column with air above both samples.
+        // A partial Landed surface can also be the top of a fence;
+        // the slab-specific horizontal sprint budget needs the actual slab.
         let on_slab = partial_floor == Some(FallSurface::Landed)
-            && super::vitals::same_grounded_slab_height(previous[1], y, was_on_ground);
+            && super::vitals::same_grounded_slab_height(previous[1], y, was_on_ground)
+            && dry_slab_at_feet(y - y.floor());
         if p.sprinting
             && on_ground
             && (floor.is_some() || on_slab)

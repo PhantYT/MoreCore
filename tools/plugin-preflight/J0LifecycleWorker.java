@@ -102,6 +102,10 @@ public final class J0LifecycleWorker {
                 hooks.onQuit();
                 yield "OK EVENT quit";
             }
+            case "MESSAGE greet" -> {
+                if (state != State.ENABLED || !fixturePresent) yield "ERR STATE";
+                yield "OK MESSAGE \u041f\u0440\u0438\u0432\u0435\u0442, \u0438\u0433\u0440\u043e\u043a! \ud83c\udf0d";
+            }
             case "EVENTS" -> {
                 if (state == State.NEW || state == State.STOPPED) yield "ERR STATE";
                 yield hooks.eventTrace();
@@ -194,7 +198,8 @@ public final class J0LifecycleWorker {
                     else if (state == State.READY) state = State.FAILED_LOAD;
                     output = "ERR CALLBACK";
                 }
-                System.out.println(output);
+                // Protocol bytes must not depend on the JVM's default encoding.
+                System.out.writeBytes((output + "\n").getBytes(StandardCharsets.UTF_8));
                 System.out.flush();
                 if (state == State.STOPPED) return 0;
             }

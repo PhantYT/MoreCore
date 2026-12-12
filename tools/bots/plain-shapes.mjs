@@ -20,6 +20,7 @@ const binary = process.env.MC_PLAIN_SHAPES_BINARY
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const woodenButtonSupport = process.env.MC_PLAIN_WOODEN_BUTTON_SUPPORT === '1'
 const wetLichenSupport = process.env.MC_PLAIN_WET_LICHEN_SUPPORT === '1'
+const wallBellSlabGain = process.env.MC_PLAIN_WALL_BELL_SLAB_GAIN === '1'
 const snowSupport = process.env.MC_PLAIN_SNOW_SUPPORT === '1'
 const candleSupport = process.env.MC_PLAIN_CANDLE_SUPPORT === '1'
 const torchHarvest = process.env.MC_PLAIN_TORCH_HARVEST === '1'
@@ -29,7 +30,7 @@ const rootsHarvest = process.env.MC_PLAIN_NETHER_ROOTS_HARVEST === '1'
 const pickleHarvest = process.env.MC_PLAIN_SEA_PICKLE_HARVEST === '1'
 const tallFlowerHarvest = process.env.MC_PLAIN_TALL_FLOWER_HARVEST === '1'
 const selectedHarvests = [torchHarvest, flowerHarvest, fungusHarvest, rootsHarvest, pickleHarvest, tallFlowerHarvest].filter(Boolean).length
-if (selectedHarvests + Number(candleSupport) + Number(snowSupport) + Number(woodenButtonSupport) + Number(wetLichenSupport) > 1) throw new Error('select one special fixture at a time')
+if (selectedHarvests + Number(candleSupport) + Number(snowSupport) + Number(woodenButtonSupport) + Number(wetLichenSupport) + Number(wallBellSlabGain) > 1) throw new Error('select one special fixture at a time')
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -274,6 +275,30 @@ async function check (server, actor, viewer, enabled) {
   if (candleSupport) {
     await place('stone', 0, at(-3, 1))
     await checkCandles(at(-3, 0), at(-3, 1).offset(0, 1, 0))
+    return
+  }
+
+  if (wallBellSlabGain) {
+    const target = at(0, 2)
+    const backing = target.offset(-1, 0, 0)
+    const newWall = target.offset(1, 0, 0)
+    await place('stone', 0, backing)
+    ladder(backing, 5, 'bell')
+    await checkProps(target, { attachment: 'single_wall', facing: 'west', powered: false }, 'initial single-backed bell')
+    await place('stone_slab', 0, newWall)
+    await checkProps(newWall, { type: 'bottom' }, 'actual opposite partial slab first')
+    await sendFence()
+    await checkProps(target, { attachment: 'single_wall', facing: 'west', powered: false },
+      'partial opposite side incorrectly attached wall bell')
+    ladder(newWall, 1, 'stone_slab')
+    await checkProps(newWall, { type: 'double' }, 'actual opposite slab merge')
+    console.log(`CONTROL ${actor.version}: actual adjacent double slab formed beside a single west-backed bell (flag ${enabled}).`)
+    await checkProps(target, { attachment: enabled ? 'double_wall' : 'single_wall', facing: 'west', powered: false },
+      'opposite full slab did not add support according to opt-in')
+    await dig(newWall)
+    await checkProps(target, { attachment: 'single_wall', facing: 'west', powered: false },
+      'removing the newly added slab did not restore the original backing')
+    console.log(`PASS ${actor.version}: merged slab becomes second bell support only when opted in (${enabled}).`)
     return
   }
 

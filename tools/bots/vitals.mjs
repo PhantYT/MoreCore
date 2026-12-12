@@ -30,6 +30,7 @@ const testHayFall = process.env.MC_VITALS_HAY_FALL === '1'
 const testSlimeFall = process.env.MC_VITALS_SLIME_FALL === '1'
 const testCardinalFall = process.env.MC_VITALS_CARDINAL_FALL === '1'
 const testJumpCost = process.env.MC_VITALS_JUMP_COST === '1'
+const testSlabJump = process.env.MC_VITALS_SLAB_JUMP === '1'
 const testCardinalJump = process.env.MC_VITALS_CARDINAL_JUMP === '1'
 const testHotFloorExhaustion = process.env.MC_VITALS_HOT_FLOOR_EXHAUSTION === '1'
 const testHotFloor = testHotFloorExhaustion || process.env.MC_VITALS_HOT_FLOOR === '1'
@@ -573,6 +574,49 @@ async function check (server, state, index, enabled) {
     state.bot.chat('/gamemode ' + name)
     await wait(() => state.bot.game.gameMode === name, 'gamemode change not observed: ' + name)
     await sendFence()
+  }
+
+  if (testSlabJump) {
+    await mode('creative')
+    await tele(6)
+    const Item = prismarineItem(state.bot.registry)
+    const slab = new Item(state.bot.registry.itemsByName.stone_slab.id, 1)
+    await state.bot.creative.setInventorySlot(36, slab)
+    state.bot.setQuickBarSlot(0)
+    const surface = new Vec3(Math.floor(x), 4, Math.floor(z))
+    state.bot._client.write('block_place', {
+      hand: 0, location: surface.offset(0, -1, 0), direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+      insideBlock: false, worldBorderHit: false, sequence: 1
+    })
+    await wait(() => {
+      const placed = state.bot.blockAt(surface)
+      return placed?.name === 'stone_slab' && placed.getProperties().type === 'bottom' &&
+        placed.getProperties().waterlogged === false
+    }, 'native dry lower stone slab missing')
+    await mode('survival')
+    if (enabled) await command('exhaust 3.85', null, 'slab takeoff exhaustion prime must be hidden')
+    state.bot._client.write('entity_action', {
+      entityId: state.bot.entity.id, actionId: 'start_sprinting', jumpBoost: 0
+    })
+    const mark = state.health.length
+    const takeoff = height => {
+      positionPacket(state, [x, height, z], true)
+      positionPacket(state, [x, height + 0.42, z], false)
+      positionPacket(state, [x, height + 0.42, z], false)
+    }
+    takeoff(4.515)
+    await sendFence()
+    expectUnchanged(mark, 'offset start should not masquerade as confirmed slab support')
+    takeoff(4.5)
+    await sendFence()
+    if (enabled) {
+      await expectLast([20, 20, 4], 'real centered sprint jump from lower slab must spend one exact cost', mark)
+      await command('exhaust 3.8', null, 'repeat airborne packet must leave no extra charge')
+    } else {
+      expectUnchanged(mark, 'slab jump exhaustion remains disabled by default')
+    }
+    console.log(`PASS ${state.version}: backed lower slab sprint jump ${enabled ? 'charges once' : 'stays disabled'}; wrong height and repeats stay quiet.`)
+    return
   }
 
   if (testCardinalJump) {

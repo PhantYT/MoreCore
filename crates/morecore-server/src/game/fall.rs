@@ -53,6 +53,17 @@ pub(super) fn partial_landing_height(x: f64, y: f64, z: f64, height: f64) -> boo
     center(x) && center(z) && ((y - y.floor()) - height).abs() < 0.001
 }
 
+/// A stock jump off a half-height slab begins and ends in its block.
+/// Admit only endpoints in the stable center of that same dry column.
+pub(super) fn centered_slab_jump_span(from: [f64; 3], to: [f64; 3]) -> bool {
+    let center = |axis: f64| (0.25..=0.75).contains(&(axis - axis.floor()));
+    partial_landing_height(from[0], from[1], from[2], DRY_LOWER_STONE_SLAB_HEIGHT)
+        && (0..3).all(|axis| from[axis].floor() == to[axis].floor())
+        && center(to[0])
+        && center(to[2])
+        && (MIN_JUMP_RISE..=MAX_JUMP_RISE).contains(&(to[1] - from[1]))
+}
+
 /// A dry oak fence has a 1½-block-high post rising into the next
 /// cell. Only its centered 4/16-wide post is modeled, not the arms.
 pub(super) fn centered_oak_fence_landing(
@@ -199,6 +210,16 @@ impl FallTracker {
 #[cfg(test)]
 mod tests {
     use super::{FallSurface::*, *};
+
+    #[test]
+    fn slab_jump_span_requires_the_exact_top_and_same_centered_column() {
+        let start = [-4.5, 4.5, 5.5];
+        assert!(centered_slab_jump_span(start, [-4.45, 4.92, 5.55]));
+        assert!(!centered_slab_jump_span([-4.5, 4.515, 5.5], [-4.45, 4.935, 5.55]));
+        assert!(!centered_slab_jump_span(start, [-3.5, 4.92, 5.55]));
+        assert!(!centered_slab_jump_span(start, [-4.1, 4.92, 5.55]));
+        assert!(!centered_slab_jump_span(start, [-4.45, 4.60, 5.55]));
+    }
 
     #[test]
     fn exact_oak_fence_height_requires_a_dry_centered_post_below_air() {

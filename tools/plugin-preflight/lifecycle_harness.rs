@@ -20,6 +20,8 @@ fn run_worker(
     }
     let mut command = Command::new(java);
     command
+        // Intentionally differ from the wire encoding to catch accidental default-charset output.
+        .arg("-Dfile.encoding=US-ASCII")
         .arg("-cp")
         .arg(class_dir)
         .arg("J0LifecycleWorker")
@@ -203,6 +205,14 @@ fn main() {
         "OK READY\nOK LOAD\nERR STATE\nOK ENABLE\nERR STATE\nOK EVENT join\nERR STATE\nOK EVENT chat\nOK EVENT quit\nERR STATE\nERR STATE\nOK EVENT join\nOK DISABLE\nERR STATE\nERR STATE\nOK EVENTS 2 1 1\nOK TRACE 1 1 0 0 1\nOK STOP\n",
     );
     println!("J0 owned events: ordered join/chat/quit, no callbacks outside enabled participant lifetime");
+    transcript(
+        &java,
+        &classes,
+        b"HELLO J0-1\nLOAD\nENABLE\nMESSAGE greet\nEVENT join\nMESSAGE arbitrary\nMESSAGE greet\nEVENT quit\nMESSAGE greet\nDISABLE\nSTOP\n",
+        true,
+        "OK READY\nOK LOAD\nOK ENABLE\nERR STATE\nOK EVENT join\nERR OPCODE\nOK MESSAGE Привет, игрок! 🌍\nOK EVENT quit\nERR STATE\nOK DISABLE\nOK STOP\n",
+    );
+    println!("J0 owned message: fixed UTF-8 text reaches only an active fixture participant");
     transcript(&java, &classes, b"HELLO J0-1\n\xff\n", false, "OK READY\n");
     let mut oversized = b"HELLO J0-1\n".to_vec();
     oversized.extend_from_slice(&[b'X'; 65]);

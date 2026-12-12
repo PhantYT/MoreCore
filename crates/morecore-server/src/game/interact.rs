@@ -2128,7 +2128,7 @@ impl Region {
         }
     }
 
-    /// One-hop, same-transaction bell adjustment on ordinary stone placement.
+    /// One-hop, same-transaction bell adjustment on known full-side placement.
     fn append_creative_wall_bell_support_gain(
         &self,
         ctx: &Shared<'_>,
@@ -2142,7 +2142,7 @@ impl Region {
             return;
         }
         let (support, after) = changes[0];
-        if after.block().name != "stone" || !self.may_use(support.chunk()) {
+        if !matches!(after.block().name, "stone" | "stone_slab") || !self.may_use(support.chunk()) {
             return;
         }
         for face in [
@@ -2151,6 +2151,9 @@ impl Region {
             Direction::East,
             Direction::West,
         ] {
+            if !block::known_full_attachment_face(after, face) {
+                continue;
+            }
             let pos = support.relative(face);
             if !self.may_use(pos.chunk()) || !self.may_build_at(ctx, player, pos) {
                 continue;

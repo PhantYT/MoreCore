@@ -791,8 +791,8 @@ pub(in crate::game) fn single_wall_bell_uses_support(
 }
 
 /// A single-wall bell adopts the second full support on its empty side
-/// without changing orientation or powered state. Only known stone supports
-/// participate in this experimental one-hop placement update.
+/// without changing orientation or powered state. Both known full outward
+/// faces must be present; the new face is stone or a just-merged stone slab.
 pub(in crate::game) fn single_wall_bell_after_support_gain(
     bell: BlockState,
     new_support: BlockState,
@@ -805,11 +805,13 @@ pub(in crate::game) fn single_wall_bell_after_support_gain(
         && bell.get("attachment") == Some("single_wall")
         && bell.get("facing") == Some(from_support.name())
         && new_support.is_valid()
-        && new_support.block().name == "stone"
-        && backing.is_valid()
-        && backing.block().name == "stone")
-        .then(|| bell.with("attachment", "double_wall"))
-        .flatten()
+        && (new_support.block().name == "stone"
+            || (new_support.block().name == "stone_slab"
+                && new_support.get("type") == Some("double")
+                && new_support.get("waterlogged") == Some("false")))
+        && known_full_attachment_face(backing, from_support.opposite()))
+    .then(|| bell.with("attachment", "double_wall"))
+    .flatten()
 }
 
 /// A double-wall bell turns toward the surviving support on its axis.
@@ -2320,6 +2322,37 @@ mod soil_tests {
                         facing
                     ),
                     None
+                );
+                let solid = parse("stone_slab[type=double]");
+                assert_eq!(
+                    single_wall_bell_after_support_gain(single, solid, stone, facing),
+                    Some(expected)
+                );
+                assert_eq!(
+                    single_wall_bell_after_support_gain(single, stone, solid, facing),
+                    Some(expected)
+                );
+                assert_eq!(
+                    single_wall_bell_after_support_gain(single, solid, parse("stone_slab[type=top]"), facing),
+                    None
+                );
+                let stair = parse(&format!(
+                    "stone_stairs[facing={},half=bottom,shape=straight]",
+                    facing.name()
+                ));
+                assert_eq!(
+                    single_wall_bell_after_support_gain(single, stair, solid, facing),
+                    None
+                );
+                assert_eq!(
+                    single_wall_bell_after_support_gain(single, solid, stair, facing),
+                    None
+                );
+
+                let backing_stair = stair.with("facing", facing.opposite().name()).unwrap();
+                assert_eq!(
+                    single_wall_bell_after_support_gain(single, solid, backing_stair, facing),
+                    Some(expected)
                 );
                 assert_eq!(
                     single_wall_bell_after_support_gain(expected, stone, stone, facing),
