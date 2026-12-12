@@ -108,7 +108,8 @@ const noteTorchFixture = process.env.MC_PLAIN_NOTE_TORCH === '1'
 const notePowerFixture = process.env.MC_PLAIN_NOTE_POWER === '1'
 const familyNoteFixture = process.env.MC_PLAIN_NOTE_BASE_FAMILIES === '1'
 const extendedNoteFixture = process.env.MC_PLAIN_NOTE_EXTENDED_BASES === '1' || familyNoteFixture
-const campfireFixture = process.env.MC_PLAIN_CAMPFIRE_TOOLS === '1'
+const campfireBucketFixture = process.env.MC_PLAIN_CAMPFIRE_WATER_BUCKET === '1'
+const campfireFixture = campfireBucketFixture || process.env.MC_PLAIN_CAMPFIRE_TOOLS === '1'
 const pathFixture = process.env.MC_PLAIN_SHOVEL_PATH === '1'
 const carveFixture = process.env.MC_PLAIN_CARVE_PUMPKIN === '1'
 const stripFixture = process.env.MC_PLAIN_STRIP_PILLARS === '1'
@@ -3777,6 +3778,33 @@ async function check (server, actor, viewer, enabled) {
       click(relightSlot)
       await sendFence()
       await wait(() => exact(true), 'ignition item did not relight ' + name)
+    }
+    if (campfireBucketFixture) {
+      const bucket = new Item(actor.bot.registry.itemsByName.water_bucket.id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 44, item: Item.toNotch(bucket) })
+      const key = (pos, k, v) => both(state => property(state, pos, k) === String(v))
+      const have = (pos, name) => both(state => block(state, pos)?.name === name)
+      const fill = pos => { select(8); use(pos, 1, [0.5, 1, 0.5]) }
+      for (const [pos, name, relightSlot] of [[ordinary, 'campfire', 6], [soul, 'soul_campfire', 7]]) {
+        const facing = property(actor, pos, 'facing')
+        const signal = property(actor, pos, 'signal_fire')
+        const exact = wet => have(pos, name) && key(pos, 'lit', !wet) && key(pos, 'waterlogged', wet) &&
+          key(pos, 'facing', facing) && key(pos, 'signal_fire', signal)
+        assert.ok(exact(false), 'actual initial dry/lit campfire does not match')
+        fill(pos)
+        await sendFence()
+        if (pos === ordinary) console.log(`CONTROL ${actor.version}: actual water bucket click on lit dry campfire after normal shovel/ignition control.`)
+        await wait(() => exact(enabled), 'water bucket did not waterlog and extinguish ' + name)
+        fill(pos)
+        select(relightSlot)
+        use(pos, 1, [0.5, 1, 0.5])
+        await sendFence()
+        assert.ok(exact(enabled), 'repeat bucket or ignition changed the exact contained campfire')
+        actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+        await wait(() => enabled ? have(pos, 'water') && key(pos, 'level', 0) : have(pos, 'air'),
+          'breaking the campfire did not recover exact contained source/air')
+      }
+      console.log(`PASS ${actor.version}: normal and soul campfires contain source only with block-use enabled (${enabled}).`)
     }
     console.log(`PASS ${actor.version}: shovel and both ignition items change only normal/soul campfire flame (flag ${enabled}).`)
     return

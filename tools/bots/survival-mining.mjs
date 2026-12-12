@@ -20,6 +20,7 @@ const binary = process.env.MC_SURVIVAL_MINING_BINARY
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const testLanternCost = process.env.MC_SURVIVAL_MINING_SEA_LANTERN_EXHAUSTION === '1'
 const testLantern = testLanternCost || process.env.MC_SURVIVAL_MINING_SEA_LANTERN === '1'
+const testSlabFloor = process.env.MC_SURVIVAL_MINING_SLAB_FLOOR === '1'
 const initialBlock = testLantern ? 'sea_lantern' : 'stone'
 const servers = []
 const clients = new Set()
@@ -175,7 +176,7 @@ async function setup (server, profile) {
   await until(() => bot.entity && state.positions, label + ': expected initial join', fail)
   // Each test version gets an isolated chunk within the same private server fixture.
   const base = profile.index * 48
-  const anchor = state.anchor = [base + 5.5, 4, 2.5]
+  const anchor = state.anchor = [base + 5.5, 4, testSlabFloor ? 1.5 : 2.5]
   state.first = new Vec3(base + 4, 4, 4)
   state.second = new Vec3(base + 5, 4, 4)
   state.creative = new Vec3(base + 6, 4, 4)
@@ -203,6 +204,14 @@ async function setup (server, profile) {
   for (const pos of [state.first, state.second, state.creative]) await place(pos, initialBlock)
   bot.setQuickBarSlot(3)
   await place(state.unsupported, 'dirt')
+  if (testSlabFloor) {
+    await bot.creative.setInventorySlot(40, new Item(bot.registry.itemsByName.stone_slab.id, 1))
+    bot.setQuickBarSlot(4)
+    const slab = new Vec3(base + 5, 4, 2)
+    await place(slab, 'stone_slab')
+    assert.deepEqual(bot.blockAt(slab).getProperties(), { type: 'bottom', waterlogged: false })
+    state.anchor = [base + 5.5, 4.5, 2.5]
+  }
   bot.setQuickBarSlot(2)
   await gameMode(server, state, 'survival')
   assert.equal(bot.heldItem, null, label + ': mining hand is not empty')
@@ -250,6 +259,21 @@ async function checkDefault (server, state) {
   await sleep(stoneWaitMs)
   await dig(server, state, first, 2, 'stone')
   console.log(`PASS ${state.version}: default remains read-only in survival even after legal time.`)
+}
+
+async function checkSlabFloor (server, state, enabled) {
+  const { first } = state
+  const [x, y, z] = state.anchor
+  positionPacket(state, [x, y - 0.125, z])
+  await dig(server, state, first, 0)
+  await dig(server, state, first, 2, 'stone')
+  positionPacket(state, state.anchor)
+  await dig(server, state, first, 0)
+  await sleep(stoneWaitMs)
+  await dig(server, state, first, 2, enabled ? 'air' : 'stone')
+  await dig(server, state, first, 2)
+  assert.equal(state.drops.length, 0, 'wrong-tool stone or its replay created loot')
+  console.log(`PASS ${state.version}: exact dry lower slab support ${enabled ? 'permits one timed hand break' : 'keeps mining disabled'}.`)
 }
 
 async function checkOptIn (server, state) {
@@ -366,7 +390,7 @@ async function checkSeaLantern (server, state, enabled) {
 async function check (label, enabled) {
   const server = await launch(label, enabled)
   const states = await Promise.all(profiles.map(profile => setup(server, profile)))
-  await Promise.all(states.map(state => testLantern ? checkSeaLantern(server, state, enabled) : enabled ? checkOptIn(server, state) : checkDefault(server, state)))
+  await Promise.all(states.map(state => testSlabFloor ? checkSlabFloor(server, state, enabled) : testLantern ? checkSeaLantern(server, state, enabled) : enabled ? checkOptIn(server, state) : checkDefault(server, state)))
   await stop(server, true)
 }
 

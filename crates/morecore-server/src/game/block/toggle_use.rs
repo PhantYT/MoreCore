@@ -200,6 +200,17 @@ pub(in super::super) fn extinguish_placed_source_campfire(
     campfire.with("lit", "false")
 }
 
+/// Contain the bucket source in an exact ordinary or soul campfire and extinguish it.
+pub(in super::super) fn bucket_waterlog_campfire(state: BlockState) -> Option<BlockState> {
+    if !state.is_valid()
+        || !matches!(state.block().name, "campfire" | "soul_campfire")
+        || state.get("waterlogged") != Some("false")
+    {
+        return None;
+    }
+    state.with("waterlogged", "true")?.with("lit", "false")
+}
+
 /// Toggle one dry campfire's flame without editing its orientation, smoke flag or contents.
 pub(in super::super) fn toggle_campfire(state: BlockState, light: bool) -> Option<BlockState> {
     if !state.is_valid()
@@ -887,6 +898,34 @@ mod tests {
                 extinguish_placed_source_campfire(cold.unwrap(), Some(water)),
                 None
             );
+        }
+    }
+
+    #[test]
+    fn bucket_waterlogs_and_extinguishes_both_exact_campfires() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        for name in ["campfire", "soul_campfire"] {
+            for lit in [false, true] {
+                for signal in [false, true] {
+                    let dry = parse(&format!(
+                        "{name}[facing=west,lit={lit},signal_fire={signal},waterlogged=false]"
+                    ));
+                    let wet = parse(&format!(
+                        "{name}[facing=west,lit=false,signal_fire={signal},waterlogged=true]"
+                    ));
+                    assert_eq!(bucket_waterlog_campfire(dry), Some(wet));
+                    assert_eq!(bucket_waterlog_campfire(wet), None);
+                    assert_eq!(toggle_campfire(wet, true), None);
+                }
+            }
+        }
+        for state in [
+            parse("stone"),
+            parse("stone_slab"),
+            BlockState::AIR,
+            BlockState(u16::MAX),
+        ] {
+            assert_eq!(bucket_waterlog_campfire(state), None);
         }
     }
 

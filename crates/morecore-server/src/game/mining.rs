@@ -32,6 +32,15 @@ impl MiningSample {
     }
 }
 
+/// A narrow collision sample for ordinary dry lower stone slabs.
+pub(super) fn dry_stone_slab_floor(state: BlockState, height_in_block: f64) -> bool {
+    (height_in_block - 0.5).abs() <= 0.001
+        && state.is_valid()
+        && state.block().name == "stone_slab"
+        && state.get("type") == Some("bottom")
+        && state.get("waterlogged") == Some("false")
+}
+
 /// Common blocks with the same hardness in all three supported data tables, needing a pickaxe
 /// to harvest and yielding no items or experience when broken by hand. This deliberately does
 /// not infer no-drop behavior from the pickaxe tag alone (e.g. amethyst rules differ).
@@ -330,6 +339,24 @@ impl PickaxeMiningState {
 mod tests {
     use super::*;
     use morecore_data::item_by_name;
+
+    #[test]
+    fn exact_dry_stone_slab_support_checks_shape_water_and_half_height() {
+        let slab = |state| BlockState::parse(state).unwrap();
+        let lower = slab("stone_slab[type=bottom,waterlogged=false]");
+        assert!(dry_stone_slab_floor(lower, 0.5));
+        assert!(!dry_stone_slab_floor(lower, 0.499 - 0.001));
+        assert!(!dry_stone_slab_floor(lower, 0.51));
+        assert!(!dry_stone_slab_floor(lower, f64::NAN));
+        for other in [
+            "stone_slab[type=top,waterlogged=false]",
+            "stone_slab[type=bottom,waterlogged=true]",
+            "smooth_stone_slab[type=bottom,waterlogged=false]",
+            "stone",
+        ] {
+            assert!(!dry_stone_slab_floor(slab(other), 0.5), "{other}");
+        }
+    }
 
     #[test]
     fn timed_sea_lantern_uses_only_two_or_three_prismarine_crystals() {

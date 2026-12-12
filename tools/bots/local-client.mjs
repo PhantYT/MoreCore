@@ -4,7 +4,7 @@ import { connect } from 'node:net'
 
 export const versions = ['1.16.5', '1.21.4', '1.21.11']
 
-export function openClient (port, version, username, source = '127.0.0.1') {
+export function openClient (port, version, username, source = '127.0.0.1', clientSettings = {}) {
   if (!['127.0.0.1', '127.0.0.2'].includes(source)) throw new Error('test source must be loopback')
   const client = mc.createClient({
     host: '127.0.0.1',
@@ -12,7 +12,7 @@ export function openClient (port, version, username, source = '127.0.0.1') {
     username,
     version,
     auth: 'offline',
-    clientSettings: { viewDistance: 2 },
+    clientSettings: { viewDistance: 2, ...clientSettings },
     connect: c => c.setSocket(connect({ host: '127.0.0.1', port, localAddress: source }))
   })
   const state = { client, username, version, joined: false, chunks: 0, x: undefined, ended: false, error: undefined }

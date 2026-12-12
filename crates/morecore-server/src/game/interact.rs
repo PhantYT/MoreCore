@@ -1059,22 +1059,26 @@ impl Region {
         let [x, y, z] = p.pos;
         let block = |pos| self.chunks.block(pos);
         let air = |pos| block(pos).is_some_and(BlockState::is_air);
-        // A ground-flag packet alone is not proof of support. Only full-block floor and dry,
-        // clear feet/head are supported; no slabs, climbing, underwater or airborne mining yet.
-        if (y - y.round()).abs() > 0.001 {
-            return None;
-        }
-        let feet = BlockPos::new(x.floor() as i32, y.round() as i32, z.floor() as i32);
-        let floor = block(feet.relative(Direction::Down))?;
-        let info = morecore_world::state::StateInfo::of(floor.0);
-        if !info.blocks_motion()
-            || info.light_filter() != 15
-            || info.has_fluid()
-            || floor.block().name == "magma_block"
-            || !air(feet)
-            || !air(feet.relative(Direction::Up))
-            || !clear_mining_ray([x, y + eye_height(p), z], pos, face, air)
-        {
+        // A grounded flag alone is not support. Check the collision top and
+        // real clearance from already loaded terrain before starting a timer.
+        let column = |feet_y: i32| BlockPos::new(x.floor() as i32, feet_y, z.floor() as i32);
+        let supported = if (y - y.round()).abs() <= 0.001 {
+            let feet = column(y.round() as i32);
+            let floor = block(feet.relative(Direction::Down))?;
+            let info = morecore_world::state::StateInfo::of(floor.0);
+            info.blocks_motion()
+                && info.light_filter() == 15
+                && !info.has_fluid()
+                && floor.block().name != "magma_block"
+                && air(feet)
+                && air(feet.relative(Direction::Up))
+        } else {
+            let feet = column(y.floor() as i32);
+            super::mining::dry_stone_slab_floor(block(feet)?, y - y.floor())
+                && air(feet.relative(Direction::Up))
+                && air(feet.offset(0, 2, 0))
+        };
+        if !supported || !clear_mining_ray([x, y + eye_height(p), z], pos, face, air) {
             return None;
         }
         Some(MiningSample {
@@ -6220,7 +6224,8 @@ impl Region {
             return false;
         };
         let after = match item.name {
-            "water_bucket" => block::toggle_use::fill_water_cauldron(before),
+            "water_bucket" => block::toggle_use::fill_water_cauldron(before)
+                .or_else(|| block::toggle_use::bucket_waterlog_campfire(before)),
             "lava_bucket" if p.version != ProtocolVersion::V1_16_5 => {
                 block::toggle_use::fill_lava_cauldron(before)
             }
