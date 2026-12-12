@@ -22,7 +22,7 @@ const testSelectedStack = process.env.MC_GROUND_ITEM_SELECTED_STACK === '1'
 const testPickupBounds = process.env.MC_GROUND_ITEM_PICKUP_BOUNDS === '1'
 const testSharedPickup = process.env.MC_GROUND_ITEM_SHARED_PICKUP === '1'
 const testCollect = process.env.MC_GROUND_ITEM_COLLECT === '1'
-const testStaticMerge = process.env.MC_STATIC_ITEM_MERGING === '1'
+const testStaticMerge = process.env.MC_STATIC_ITEM_MERGING === '1' || process.env.MC_STATIC_ITEM_PARTIAL_MERGING === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `Ground${index}`, level: 3 }))
@@ -444,8 +444,8 @@ async function checkStaticMerge (enabled) {
     assert.equal(removalCount(state, first), 0)
     assert.equal(removalCount(state, excess), 0)
     assert.equal(removalCount(state, unrelated), 0)
-    assert.equal(stackEntries(state, first).at(-1)?.value?.itemCount, enabled ? 60 : 30)
-    assert.equal(stackEntries(state, excess).at(-1)?.value?.itemCount, 10)
+    assert.equal(stackEntries(state, first).at(-1)?.value?.itemCount, enabled ? 64 : 30)
+    assert.equal(stackEntries(state, excess).at(-1)?.value?.itemCount, enabled ? 6 : 10)
     assert.equal(stackEntries(state, unrelated).at(-1)?.value?.itemCount, 3)
   }
   positionPacket(actor, pickup)
@@ -454,7 +454,7 @@ async function checkStaticMerge (enabled) {
     inventoryCount(actor, 'stone') === 70 && inventoryCount(actor, 'cobblestone') === 3,
   'merged or ordinary pickup failed exact total/once-only removal')
   assert.deepEqual(states.slice(1).map(state => inventoryCount(state, 'stone')), [0, 0])
-  console.log(`PASS all three native watchers (merge=${enabled}): exact initial metadata, legal cap and material separation, conserved one-time pickup.`)
+  console.log(`PASS all three native watchers (merge=${enabled}): exact initial metadata, cap and live partial donor remainder, material separation, conserved one-time pickup.`)
   await stop(server, true)
 }
 

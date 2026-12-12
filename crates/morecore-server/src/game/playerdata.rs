@@ -1554,6 +1554,53 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the local Mojang-mapped 1.21.11 classpath"]
+    fn vanilla_player_dat_reopens_changed_hotbar_and_preserved_equipment() {
+        let dir =
+            std::env::temp_dir().join(format!("morecore-vanilla-player-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let path = dir.join(format!("{}.dat", uuid_string(PLAYER)));
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/PlayerDatInterop.java");
+        let cp = std::env::var_os("MORECORE_VANILLA_CP").expect("set MORECORE_VANILLA_CP");
+        let java = std::env::var_os("MORECORE_JAVA").unwrap_or_else(|| "java".into());
+        let run = |operation: &str| {
+            let output = std::process::Command::new(&java)
+                .arg("--class-path")
+                .arg(&cp)
+                .arg(&fixture)
+                .arg(operation)
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "vanilla {operation} failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        run("write");
+        let mut player = PlayerData::load(&dir, PLAYER).unwrap().unwrap();
+        assert_eq!(player.position, [1.5, 64.0, -31.25]);
+        assert_eq!(player.inventory.get(36), Some(item("stone", 12)));
+        assert_eq!(player.inventory.get(OFFHAND), Some(item("shield", 1)));
+        assert!(player.inventory_supported());
+
+        player.position[0] = -7.25;
+        player.inventory.set_known(37, Some(item("apple", 6)));
+        player.inventory.select(1);
+        player.save_if_changed(&dir).unwrap();
+        run("verify");
+    }
+
+    #[test]
     fn atomically_persists_by_uuid_and_rejects_mismatched_files() {
         let dir = std::env::temp_dir().join(format!("morecore-playerdata-{:016x}", rand::random::<u64>()));
         struct Cleanup(std::path::PathBuf);

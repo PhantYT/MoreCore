@@ -529,7 +529,11 @@ pub(in crate::game) fn direct_fence_gate_power(
         && Direction::ALL.into_iter().zip(neighbors).any(|(side, source)| {
             source.is_some_and(|s| super::repeater_state::powers_toward(s, side.opposite()))
         });
-    let input = if directed || adjacent_redstone_block(neighbors)? {
+    let lever = neighbors
+        .iter()
+        .flatten()
+        .any(|source| source.block().name == "lever" && source.get("powered") == Some("true"));
+    let input = if directed || lever || adjacent_redstone_block(neighbors)? {
         "true"
     } else {
         "false"
@@ -1813,6 +1817,31 @@ mod tests {
                 assert_eq!(on, off.with("powered", "true").unwrap());
                 assert_eq!(toggle_single(on), Some(off));
             }
+        }
+    }
+
+    #[test]
+    fn exact_adjacent_lever_controls_gate_edges_but_not_manual_unchanged_input() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let shut = parse("oak_fence_gate[facing=east,in_wall=true,open=false,powered=false]");
+        let opened = shut
+            .with("open", "true")
+            .unwrap()
+            .with("powered", "true")
+            .unwrap();
+        let manually_shut = opened.with("open", "false").unwrap();
+        let on = parse("lever[powered=true]");
+        let off = on.with("powered", "false").unwrap();
+        for face in 0..6 {
+            let mut cells = [Some(BlockState::AIR); 6];
+            cells[face] = Some(on);
+            assert_eq!(direct_fence_gate_power(shut, cells, false), Some(opened));
+            assert_eq!(direct_fence_gate_power(manually_shut, cells, false), None);
+            cells[face] = Some(off);
+            cells[(face + 1) % 6] = Some(parse("redstone_block"));
+            assert_eq!(direct_fence_gate_power(manually_shut, cells, false), None);
+            cells[(face + 1) % 6] = Some(BlockState::AIR);
+            assert_eq!(direct_fence_gate_power(opened, cells, false), Some(shut));
         }
     }
 

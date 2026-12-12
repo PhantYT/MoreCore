@@ -114,7 +114,8 @@ const woodTrapdoorFixture = copperTrapdoorFixture || process.env.MC_PLAIN_WOOD_T
 const gateRepeaterFixture = process.env.MC_PLAIN_GATE_REPEATER === '1'
 const diodeSlabFloorFixture = process.env.MC_PLAIN_DIODE_SLAB_FLOOR === '1'
 const diodeFloorFixture = diodeSlabFloorFixture || process.env.MC_PLAIN_DIODE_STONE_FLOOR === '1'
-const gatePowerFixture = gateRepeaterFixture || process.env.MC_PLAIN_FENCE_GATE_POWER === '1'
+const gateLeverFixture = process.env.MC_PLAIN_FENCE_GATE_LEVER === '1'
+const gatePowerFixture = gateLeverFixture || gateRepeaterFixture || process.env.MC_PLAIN_FENCE_GATE_POWER === '1'
 const hopperLeverFixture = process.env.MC_PLAIN_HOPPER_SIDE_LEVER === '1'
 const hopperLockFixture = hopperLeverFixture || process.env.MC_PLAIN_HOPPER_DIRECT_LOCK === '1'
 const railPowerPairFixture = process.env.MC_PLAIN_DIRECT_RAIL_PAIR === '1'
@@ -4084,6 +4085,33 @@ async function check (server, actor, viewer, enabled) {
     await wait(() => exact(false, false), 'last direct source loss did not close the gate')
     assert.ok(prop(gate, 'facing', facing) && prop(gate, 'in_wall', inWall),
       'input edge incorrectly changed gate orientation/wall geometry')
+    if (gateLeverFixture) {
+      await place('lever', 1, first)
+      const switchLever = () => { select(4); use(first, 1, [0.5, 1, 0.5]) }
+      assert.ok(prop(first, 'powered', false) && exact(false, false))
+      switchLever()
+      await wait(() => prop(first, 'powered', true), 'actual attached lever did not switch on')
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: actual adjacent lever is powered next to gate after ordinary source and manual controls.`)
+      await wait(() => exact(enabled, enabled), 'adjacent lever did not open and power the gate')
+      if (enabled) {
+        toggle()
+        await wait(() => exact(false, true), 'manual override could not close a powered gate')
+      }
+      await place('redstone_block', 1, redundant)
+      await sendFence()
+      assert.ok(exact(false, enabled), 'redundant input discarded exact manual gate position')
+      switchLever()
+      await wait(() => prop(first, 'powered', false), 'actual adjacent lever did not release')
+      assert.ok(exact(false, enabled), 'losing lever alone changed gate despite redundant source')
+      await remove(redundant)
+      await wait(() => exact(false, false), 'last input loss did not clear exact gate latch')
+      switchLever()
+      await wait(() => prop(first, 'powered', true) && exact(enabled, enabled), 'fresh lever edge failed')
+      switchLever()
+      await wait(() => prop(first, 'powered', false) && exact(false, false), 'ordinary lever release did not close the gate')
+      assert.ok(prop(gate, 'facing', facing) && prop(gate, 'in_wall', inWall), 'lever changed geometry')
+    }
     console.log(`PASS ${actor.version}: ${enabled ? 'direct rising/falling gate edges preserve manual no-edge and redundant-source behavior' : 'direct gate power remains disabled'}.`)
     return
   }

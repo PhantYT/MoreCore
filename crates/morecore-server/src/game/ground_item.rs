@@ -231,8 +231,9 @@ impl GroundItem {
             .then(|| (self.pos.map(f64::to_bits), self.stack.item))
     }
 
-    /// Take a complete compatible donor only when both whole counts fit.
-    /// Keep the oldest expiry, so merging cannot refresh item lifetime.
+    /// Transfer only what fits in the compatible survivor. The donor
+    /// keeps any remainder in its own entity, with unchanged age.
+    /// The survivor keeps the oldest expiry, never a new lifetime.
     pub(super) fn merge_static_from(&mut self, donor: &mut Self, now: u64) -> bool {
         let Some(key) = self.static_merge_key(now) else {
             return false;
@@ -241,17 +242,13 @@ impl GroundItem {
             return false;
         }
         let max = i32::from(ITEMS[usize::from(self.stack.item)].max_stack);
-        let Some(count) = self
-            .stack
-            .count
-            .checked_add(donor.stack.count)
-            .filter(|count| *count <= max)
-        else {
+        let moved = donor.stack.count.min(max - self.stack.count);
+        if moved <= 0 {
             return false;
-        };
-        self.stack.count = count;
+        }
+        self.stack.count += moved;
         self.born = self.born.min(donor.born);
-        donor.stack.count = 0;
+        donor.stack.count -= moved;
         true
     }
 
@@ -336,12 +333,13 @@ mod tests {
     }
 
     #[test]
-    fn static_merge_refuses_moving_different_half_capacity_and_nearby_items() {
+    fn static_merge_refuses_moving_different_full_capacity_and_nearby_items() {
         let mut dst = drop_at(0);
-        dst.stack = gold(60);
+        dst.stack = gold(64);
         let mut src = drop_at(0);
         assert!(!dst.merge_static_from(&mut src, 10));
-        assert_eq!(dst.stack(), Some(gold(60)));
+        assert_eq!(dst.stack(), Some(gold(64)));
+        dst.stack = gold(60);
         assert_eq!(src.stack(), Some(gold(5)));
         src.pos[0] += 0.001;
         src.stack = gold(1);
@@ -352,6 +350,33 @@ mod tests {
         src.stack = gold(1);
         src.enable_fall();
         assert!(!dst.merge_static_from(&mut src, 10));
+    }
+
+    #[test]
+    fn static_partial_merge_conserves_both_counts_and_expiries() {
+        let mut dst = drop_at(10);
+        let mut src = drop_at(0);
+        src.entity_id = 43;
+        dst.stack = gold(60);
+        src.stack = gold(10);
+        assert!(dst.merge_static_from(&mut src, 20));
+        assert_eq!(dst.stack(), Some(gold(64)));
+        assert_eq!(src.stack(), Some(gold(6)));
+        assert_eq!(src.entity_id, 43);
+        assert!(!dst.merge_static_from(&mut src, 20));
+        assert!(!src.expired(5999));
+        assert!(!dst.expired(5999));
+        assert!(src.expired(6000));
+        assert!(dst.expired(6000));
+
+        let mut dst = drop_at(0);
+        let mut src = drop_at(10);
+        dst.stack = gold(60);
+        src.stack = gold(10);
+        assert!(dst.merge_static_from(&mut src, 20));
+        assert!(dst.expired(6000));
+        assert!(!src.expired(6000));
+        assert!(src.expired(6010));
     }
 
     #[test]

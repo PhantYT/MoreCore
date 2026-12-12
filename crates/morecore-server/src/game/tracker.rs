@@ -58,7 +58,12 @@ fn merge_static_drops(items: &mut [GroundItem], now: u64) -> FxHashSet<i32> {
             let dst: &mut GroundItem = &mut before[survivor];
             if dst.merge_static_from(&mut live[0], now) {
                 changed.insert(dst.entity_id);
-                continue;
+                if live[0].stack().is_none() {
+                    continue;
+                }
+                // Donor still exists: publish its remainder and make it
+                // the next candidate instead of the now-full survivor.
+                changed.insert(live[0].entity_id);
             }
         }
         candidates.insert(key, index);
