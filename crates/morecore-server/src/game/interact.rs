@@ -2344,8 +2344,19 @@ impl Region {
         }
     }
 
-    pub(super) fn dry_coral_replacement(&self, pos: BlockPos, state: BlockState) -> Option<BlockState> {
-        block::coral_decay::dry_replacement(pos, state, |p| self.chunks.loaded_terrain_block(p))
+    pub(super) fn dry_coral_replacement(
+        &self,
+        ctx: &Shared<'_>,
+        pos: BlockPos,
+        state: BlockState,
+    ) -> Option<BlockState> {
+        block::coral_decay::dry_replacement(
+            pos,
+            state,
+            ctx.config.experimental_dry_coral_decay,
+            ctx.config.experimental_dry_coral_fan_decay,
+            |p| self.chunks.loaded_terrain_block(p),
+        )
     }
 
     fn refresh_dry_coral(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
@@ -2375,7 +2386,7 @@ impl Region {
                 continue;
             }
             let plan = self.chunks.loaded_terrain_block(pos).and_then(|current| {
-                self.dry_coral_replacement(pos, current)
+                self.dry_coral_replacement(ctx, pos, current)
                     .map(|dead| (current, dead))
             });
             if self.buttons.peek(pos).is_some_and(|entry| {
@@ -2402,7 +2413,7 @@ impl Region {
         if ctx.config.experimental_concrete_water_contact {
             self.refresh_concrete_contact(ctx, changes);
         }
-        if ctx.config.experimental_dry_coral_decay {
+        if ctx.config.experimental_dry_coral_decay || ctx.config.experimental_dry_coral_fan_decay {
             self.refresh_dry_coral(ctx, changes);
         }
         if ctx.config.experimental_empty_pistons {

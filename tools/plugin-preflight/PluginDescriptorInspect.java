@@ -9,7 +9,6 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -45,6 +44,13 @@ public final class PluginDescriptorInspect {
         "description", "prefix", "author", "authors", "contributors", "website", "libraries"
     );
 
+    private static final Set<String> PAPER_FIELDS = Set.of(
+        "name", "main", "version", "api-version", "bootstrapper", "loader", "dependencies",
+        "description", "prefix", "author", "authors", "contributors", "website"
+    );
+    private static final Set<String> PAPER_PHASES = Set.of("bootstrap", "server");
+    private static final Set<String> PAPER_DEP_FIELDS = Set.of("load", "required", "join-classpath");
+
     private static class Refused extends Exception {
         Refused(String reason) { super(reason); }
     }
@@ -56,28 +62,34 @@ public final class PluginDescriptorInspect {
         if (!valid) throw new Refused(reason);
     }
 
-    private static String descriptor(Path path) throws Exception {
+    private record DescriptorText(String text, boolean legacyPresent) { }
+    private record PaperDependency(String phase, String name, String order, boolean required, boolean joinClasspath) { }
+
+    private static DescriptorText descriptor(Path path, boolean reportPaper) throws Exception {
         // Intended for a stable, caller-supplied fixture path, not a watched directory.
         var attributes = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         require(attributes.isRegularFile() && attributes.size() <= MAX_JAR, "jar-not-regular-or-too-large");
         try (var jar = new ZipFile(path.toFile(), StandardCharsets.UTF_8)) {
             require(jar.size() <= MAX_ENTRIES, "too-many-zip-entries");
-            ZipEntry chosen = null;
-            boolean paper = false;
+            ZipEntry legacy = null, paper = null;
             var iter = jar.entries();
             while (iter.hasMoreElements()) {
                 var entry = iter.nextElement();
                 switch (entry.getName()) {
                     case "plugin.yml" -> {
-                        require(chosen == null && !entry.isDirectory(), "duplicate-or-invalid-plugin-yml");
-                        chosen = entry;
+                        require(legacy == null && !entry.isDirectory(), "duplicate-or-invalid-plugin-yml");
+                        legacy = entry;
                     }
-                    case "paper-plugin.yml" -> paper = true;
+                    case "paper-plugin.yml" -> {
+                        require(paper == null && !entry.isDirectory(), "duplicate-or-invalid-paper-plugin-yml");
+                        paper = entry;
+                    }
                     default -> { } // No other entry is opened or extracted.
                 }
             }
-            require(!paper, "paper-descriptor-not-covered");
-            require(chosen != null, "missing-root-plugin-yml");
+            require(reportPaper || paper == null, "paper-descriptor-requires-report-mode");
+            ZipEntry chosen = reportPaper ? paper : legacy;
+            require(chosen != null, "missing-requested-root-descriptor");
             long declared = chosen.getSize();
             require(declared >= 0 && declared <= MAX_DESCRIPTOR, "descriptor-size");
             byte[] bytes;
@@ -88,7 +100,8 @@ public final class PluginDescriptorInspect {
             var crc = new CRC32();
             crc.update(bytes);
             require(crc.getValue() == chosen.getCrc(), "descriptor-crc-mismatch");
-            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+            String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+            return new DescriptorText(text, legacy != null);
         }
     }
 
@@ -172,7 +185,7 @@ public final class PluginDescriptorInspect {
         return phase;
     }
 
-    private static Metadata parse(String text) throws Refused {
+    private static Node compose(String text) throws Refused {
         var limits = new LoaderOptions();
         limits.setAllowDuplicateKeys(false);
         limits.setMaxAliasesForCollections(0);
@@ -184,16 +197,24 @@ public final class PluginDescriptorInspect {
             if (event instanceof NodeEvent n) require(n.getAnchor() == null, "yaml-alias-or-anchor");
         }
         // Compose, never load: only inert node types are interpreted by this allowlist.
-        var root = yaml.compose(new StringReader(text));
-        if (!(root instanceof MappingNode m) || !m.getTag().equals(Tag.MAP)) {
-            throw new Refused("root-mapping-required");
+        return yaml.compose(new StringReader(text));
+    }
+
+    private static java.util.Map<String, Node> map(Node node, Set<String> allowed, int cap) throws Refused {
+        if (!(node instanceof MappingNode m) || !m.getTag().equals(Tag.MAP)) {
+            throw new Refused("mapping-required");
         }
-        var values = new HashMap<String, Node>();
+        require(m.getValue().size() <= cap, "mapping-too-large");
+        var values = new java.util.TreeMap<String, Node>();
         for (var pair : m.getValue()) {
             String key = scalar(pair.getKeyNode(), NAME, 64, false);
-            require(FIELDS.contains(key), "field-outside-legacy-subset");
+            require(allowed == null || allowed.contains(key), "field-outside-descriptor-subset");
             require(values.putIfAbsent(key, pair.getValueNode()) == null, "duplicate-field");
         }
+        return values;
+    }
+
+    private static void informative(java.util.Map<String, Node> values) throws Refused {
         info(values.get("description"), 4096, true);
         info(values.get("prefix"), 128, false);
         info(values.get("author"), 128, false);
@@ -201,6 +222,11 @@ public final class PluginDescriptorInspect {
         infoList(values.get("authors"));
         infoList(values.get("contributors"));
         // Informational fields are not returned, evaluated, logged or used to make requests.
+    }
+
+    private static Metadata parse(String text) throws Refused {
+        var values = map(compose(text), FIELDS, FIELDS.size());
+        informative(values);
         Node apiVersion = values.get("api-version");
         return new Metadata(
             scalar(values.get("name"), NAME, 64, false),
@@ -212,13 +238,68 @@ public final class PluginDescriptorInspect {
         );
     }
 
+    private static boolean paperBoolean(Node node) throws Refused {
+        if (node == null) return true;
+        if (!(node instanceof ScalarNode s) || !s.getTag().equals(Tag.BOOL) ||
+            !(s.getValue().equals("true") || s.getValue().equals("false"))) {
+            throw new Refused("literal-paper-dependency-boolean-required");
+        }
+        return s.getValue().equals("true");
+    }
+
+    private static String optionalClass(Node node) throws Refused {
+        return node == null ? "" : scalar(node, CLASS, 256, false);
+    }
+
+    private static void reportPaper(DescriptorText descriptor) throws Refused {
+        var values = map(compose(descriptor.text()), PAPER_FIELDS, PAPER_FIELDS.size());
+        informative(values);
+        String name = scalar(values.get("name"), NAME, 64, false);
+        String main = scalar(values.get("main"), CLASS, 256, false);
+        String version = scalar(values.get("version"), VERSION, 64, true);
+        String api = scalar(values.get("api-version"), API, 16, true);
+        String bootstrapper = optionalClass(values.get("bootstrapper"));
+        String loader = optionalClass(values.get("loader"));
+        var deps = new ArrayList<PaperDependency>();
+        if (values.containsKey("dependencies")) {
+            var phases = map(values.get("dependencies"), PAPER_PHASES, 2);
+            for (var phase : phases.entrySet()) {
+                var byName = map(phase.getValue(), null, 32);
+                var seen = new HashSet<String>();
+                for (var dependency : byName.entrySet()) {
+                    require(seen.add(dependency.getKey().toLowerCase(Locale.ROOT)), "duplicate-paper-dependency");
+                    require(!dependency.getKey().equalsIgnoreCase(name), "paper-self-dependency");
+                    var options = map(dependency.getValue(), PAPER_DEP_FIELDS, 3);
+                    Node rawOrder = options.get("load");
+                    String order = rawOrder == null ? "UNSPECIFIED" : scalar(rawOrder, NAME, 16, false);
+                    require(rawOrder == null || Set.of("BEFORE", "AFTER", "OMIT").contains(order), "invalid-paper-dependency-order");
+                    deps.add(new PaperDependency(phase.getKey(), dependency.getKey(), order,
+                        paperBoolean(options.get("required")), paperBoolean(options.get("join-classpath"))));
+                }
+            }
+        }
+        // Separate report prefix: the legacy Rust planner must reject this format.
+        System.out.printf("format=paper-report%nlegacy-descriptor-present=%s%nname=%s%nmain=%s%nversion=%s%napi-version=%s%nbootstrapper=%s%nloader=%s%n",
+            descriptor.legacyPresent(), name, main, version, api, bootstrapper, loader);
+        for (var dependency : deps) {
+            System.out.printf("dependency.%s=%s,load:%s,required:%s,join-classpath:%s%n", dependency.phase(),
+                dependency.name(), dependency.order(), dependency.required(), dependency.joinClasspath());
+        }
+    }
+
     public static void main(String[] args) {
-        if (args.length != 1) {
-            System.err.println("Usage: PluginDescriptorInspect.java <jar>");
+        boolean reportPaper = args.length == 2 && args[0].equals("--paper");
+        if (args.length != 1 && !reportPaper) {
+            System.err.println("Usage: PluginDescriptorInspect.java [--paper] <jar>");
             System.exit(2);
         }
         try {
-            var m = parse(descriptor(Path.of(args[0])));
+            var descriptor = descriptor(Path.of(args[reportPaper ? 1 : 0]), reportPaper);
+            if (reportPaper) {
+                reportPaper(descriptor);
+                return;
+            }
+            var m = parse(descriptor.text());
             System.out.printf("name=%s%nmain=%s%nversion=%s%napi-version=%s%ndepend=%s%nsoftdepend=%s%nloadbefore=%s%n",
                 m.name(), m.main(), m.version(), m.api(), String.join(",", m.depend()),
                 String.join(",", m.softdepend()), String.join(",", m.loadbefore()));

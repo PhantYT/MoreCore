@@ -80,3 +80,15 @@ morecore plugin-plan fixture.txt other-fixture.txt
 Эти строки не меняют порядок плагинов, не запускают загрузку из Maven
 и не изменяют classpath.
 [Механизм libraries в Paper](https://docs.papermc.io/paper/dev/plugin-yml/#libraries)
+
+## Отдельный отчёт Paper
+
+Для `paper-plugin.yml` нужна явная опция `--paper` перед архивом.
+Отчёт указывает, присутствует ли также `plugin.yml`, но не разбирает его
+в этом режиме. Описатели `bootstrap` и `server` не смешиваются; для
+каждой зависимости выводятся отдельно порядок, обязательность и доступ
+к classpath. Неуказанный порядок сохраняется как `UNSPECIFIED`.
+`bootstrapper` и `loader` показываются только как имена классов.
+Формат начинается с `format=paper-report`, поэтому старая команда
+`plugin-plan` его отклоняет: порядок запуска Paper-плагинов не вычисляется.
+[Описание двух фаз Paper](https://docs.papermc.io/paper/dev/getting-started/paper-plugins/#dependency-declaration)

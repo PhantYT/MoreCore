@@ -100,6 +100,17 @@ def run(binary, yaml, jdk):
         broken = root / "forged-library.txt"
         broken.write_bytes(legacy.read_bytes() + b"libraries=org.example:test:1.0-SNAPSHOT\n")
         execute([needs, broken])
+        paper_jar = root / "Modern.jar"
+        with zipfile.ZipFile(paper_jar, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("paper-plugin.yml", "name: Modern\nmain: net.acme.Main\nversion: 1.00\n"
+                       "api-version: 1.21\ndependencies:\n  server:\n    Other: {load: AFTER}\n")
+        p = subprocess.run([java, "-cp", cp, "PluginDescriptorInspect", "--paper", str(paper_jar)],
+                           capture_output=True, check=True, timeout=10)
+        paper_receipt = root / "modern.txt"
+        assert p.stdout.startswith(b"format=paper-report")
+        paper_receipt.write_bytes(p.stdout)
+        execute([paper_receipt, distinct])
+        print("Offline plugin plan: Paper report refused by legacy planner")
         print("Offline plugin plan: fixed library declarations stay unresolved")
         print("Offline plugin plan: informational descriptor fields and legacy status passed")
         print("Offline plugin plan: phase partition and reverse-edge rejection passed")

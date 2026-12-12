@@ -863,10 +863,9 @@ impl Region {
                 continue;
             }
             if entry.kind == ReleaseKind::CoralDry {
-                if ctx.config.experimental_dry_coral_decay
-                    && self.may_use(entry.pos.chunk())
+                if self.may_use(entry.pos.chunk())
                     && self.chunks.loaded_terrain_block(entry.pos) == Some(entry.expected)
-                    && self.dry_coral_replacement(entry.pos, entry.expected) == Some(entry.released)
+                    && self.dry_coral_replacement(ctx, entry.pos, entry.expected) == Some(entry.released)
                 {
                     self.change_blocks(ctx, &[(entry.pos, entry.released)], None);
                 }
@@ -1985,10 +1984,11 @@ impl Region {
                     .block(feet.relative(Direction::Down))
                     .is_some_and(|floor| floor.block().name == "magma_block")
                 && p.vitals.hot_floor_due(ctx.tick)
-                && p.apply_hurt(
+                && p.apply_hurt_with_exhaustion(
                     1.0,
                     ctx.config.experimental_death,
                     "You discovered the floor was lava.",
+                    Some(0.1), // Java minecraft:hot_floor damage source exhaustion.
                 )
             {
                 hurt.push(index);

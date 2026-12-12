@@ -37,8 +37,8 @@ def run(library, jdk):
                     jar.writestr(*entry)
             return path
 
-        def expect(path, lines=None):
-            p = subprocess.run(command + [str(path)], capture_output=True, text=True, timeout=10)
+        def expect(path, lines=None, paper=False):
+            p = subprocess.run(command + (["--paper"] if paper else []) + [str(path)], capture_output=True, text=True, timeout=10)
             if lines is None:
                 assert p.returncode == 1 and not p.stdout and p.stderr.startswith(
                     "Plugin descriptor refused:"), (path.name, p.stdout, p.stderr, p.returncode)
@@ -100,7 +100,40 @@ def run(library, jdk):
         bad_zip = root / "not-zip.jar"
         bad_zip.write_bytes(b"not a zip")
         expect(bad_zip)
-        print(f"Plugin descriptor inspector: {5 + len(zip_cases) + len(yaml_cases) + 1} offline cases passed")
+        modern = VALID[:VALID.index(b"depend:")] + b"""bootstrapper: net.acme.Init
+loader: net.acme.Loader
+dependencies:
+  bootstrap:
+    Network: {load: BEFORE, required: true, join-classpath: false}
+  server:
+    Network: {load: AFTER, required: false}
+    Optional: {load: OMIT, required: false, join-classpath: false}
+    Default: {}
+"""
+        report = ["format=paper-report", "legacy-descriptor-present=false", *OUTPUT[:4],
+                  "bootstrapper=net.acme.Init", "loader=net.acme.Loader",
+                  "dependency.bootstrap=Network,load:BEFORE,required:true,join-classpath:false",
+                  "dependency.server=Default,load:UNSPECIFIED,required:true,join-classpath:true",
+                  "dependency.server=Network,load:AFTER,required:false,join-classpath:true",
+                  "dependency.server=Optional,load:OMIT,required:false,join-classpath:false"]
+        expect(archive("paper-report", [("paper-plugin.yml", modern), ("net/acme/Init.class", b"not a class")]),
+               report, paper=True)
+        expect(archive("dual-report", [("plugin.yml", b"not parsed"), ("paper-plugin.yml", modern)]),
+               [report[0], "legacy-descriptor-present=true", *report[2:]], paper=True)
+        paper_cases = [
+            ("paper-absent-root", [root_yml]),
+            ("paper-duplicate-root", [("paper-plugin.yml", modern), ("paper-plugin.yml", modern)]),
+            ("paper-wrong-phase", [("paper-plugin.yml", modern.replace(b"  bootstrap:", b"  init:"))]),
+            ("paper-legacy-fields", [("paper-plugin.yml", modern + b"depend: [Legacy]\n")]),
+            ("paper-boolean-coercion", [("paper-plugin.yml", modern.replace(b"required: true", b"required: yes"))]),
+            ("paper-invalid-order", [("paper-plugin.yml", modern.replace(b"load: BEFORE", b"load: STARTUP"))]),
+            ("paper-self-dependency", [("paper-plugin.yml", modern.replace(b"    Default:", b"    LogicNet:"))]),
+            ("paper-case-collision", [("paper-plugin.yml", modern.replace(b"    Default:", b"    network:"))]),
+            ("paper-bad-loader", [("paper-plugin.yml", modern.replace(b"net.acme.Loader", b"Unqualified"))]),
+        ]
+        for name, entries in paper_cases:
+            expect(archive(name, entries), paper=True)
+        print(f"Plugin descriptor inspector: {7 + len(zip_cases) + len(yaml_cases) + len(paper_cases) + 1} offline cases passed")
 
 
 if __name__ == "__main__":

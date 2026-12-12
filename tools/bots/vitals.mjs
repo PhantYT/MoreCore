@@ -24,7 +24,8 @@ const testStarvation = process.env.MC_VITALS_STARVATION === '1'
 const testEnvironmentalHurt = process.env.MC_VITALS_ENVIRONMENT_HURT === '1'
 const testHayFall = process.env.MC_VITALS_HAY_FALL === '1'
 const testJumpCost = process.env.MC_VITALS_JUMP_COST === '1'
-const testHotFloor = process.env.MC_VITALS_HOT_FLOOR === '1'
+const testHotFloorExhaustion = process.env.MC_VITALS_HOT_FLOOR_EXHAUSTION === '1'
+const testHotFloor = testHotFloorExhaustion || process.env.MC_VITALS_HOT_FLOOR === '1'
 const testAirRecovery = process.env.MC_VITALS_AIR_RECOVERY === '1'
 const testPlainHelmetAir = process.env.MC_VITALS_PLAIN_HELMET_AIR === '1'
 const testAirProtocol = process.env.MC_VITALS_AIR_PROTOCOL === '1'
@@ -571,6 +572,9 @@ async function check (server, state, index, enabled) {
     exit()
     await sendFence()
     await mode('survival')
+    if (enabled && testHotFloorExhaustion) {
+      await command('exhaust 3.85', null, 'priming magma exhaustion must be below the wire threshold')
+    }
     await quiet('airborne sample alone cannot start magma contact', () => contact(false))
     sneak(true)
     await quiet('sneaking over magma stays safe', () => contact(true))
@@ -582,12 +586,18 @@ async function check (server, state, index, enabled) {
       contact(true)
       await wait(() => same(state.health.at(-1), [19, 20, 5]), 'first contact must deal one damage')
       const first = performance.now()
-      await wait(() => same(state.health.at(-1), [18, 20, 5]), 'stationary magma contact must repeat')
+      await wait(() => state.health.at(-1)?.[0] === 18, 'stationary magma contact must repeat')
+      const second = [18, 20, testHotFloorExhaustion ? 4 : 5]
+      assert.deepEqual(state.health.at(-1), second, 'second magma hit must publish health and damage-source exhaustion together')
       assert.ok(performance.now() - first >= 380, 'hot-floor damage ignored its 10-tick rate')
       exit()
       await sleep(650)
       await sendFence()
-      assert.deepEqual(state.health.slice(mark), [[19, 20, 5], [18, 20, 5]], 'stepping off magma must leave no damage debt')
+      assert.deepEqual(state.health.slice(mark), [[19, 20, 5], second], 'stepping off magma must leave no damage debt')
+      if (testHotFloorExhaustion) {
+        await command('exhaust 3.875', null, 'airborne, sneaking and exit must not accumulate hidden exhaustion')
+        console.log(`PASS ${state.version}: two legal magma hits charge their exact exhaustion in the damage update.`)
+      }
     } else {
       await quiet('hot-floor damage disabled without opt-in', () => contact(true))
     }

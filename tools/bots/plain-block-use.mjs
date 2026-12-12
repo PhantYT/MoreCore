@@ -21,7 +21,8 @@ const lavaCobble = process.env.MC_PLAIN_LAVA_COBBLE === '1'
 const lavaFlowing = lavaCobble || process.env.MC_PLAIN_LAVA_FLOWING === '1'
 const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1'
 const seaPickleWetFixture = process.env.MC_PLAIN_WET_SEA_PICKLE_SUPPORT === '1'
-const coralDecayFixture = process.env.MC_PLAIN_DRY_CORAL_DECAY === '1'
+const coralFanFixture = process.env.MC_PLAIN_DRY_CORAL_FAN_DECAY === '1'
+const coralDecayFixture = process.env.MC_PLAIN_DRY_CORAL_DECAY === '1' || coralFanFixture
 const farmlandWaterFixture = process.env.MC_PLAIN_FARMLAND_WATER_EDITS === '1'
 const bambooFixture = process.env.MC_PLAIN_BAMBOO_SAPLING === '1'
 const mushroomFloorFixture = process.env.MC_PLAIN_MUSHROOM_SPECIAL_FLOOR === '1'
@@ -157,7 +158,7 @@ async function launch (label, experimental) {
       (seagrassFixture || seaPickleWetFixture || coralDecayFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
       (seagrassFixture && experimental ? 'experimental-seagrass-support = true\n' : '') +
       (seaPickleWetFixture && experimental ? 'experimental-wet-sea-pickle-support = true\n' : '') +
-      (coralDecayFixture && experimental ? 'experimental-dry-coral-decay = true\n' : '') +
+      (coralDecayFixture && experimental ? `experimental-dry-coral${coralFanFixture ? '-fan' : ''}-decay = true\n` : '') +
       (lavaFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:lava[level=${lavaFlowing ? 3 : 0}],minecraft:water[level=0]"\n` : '') +
       (lavaFixture && experimental ? 'experimental-lava-water-contact = true\n' : '') +
       (lavaFixture && experimental && lavaCobble ? 'experimental-flowing-lava-water-contact = true\n' : '') +
@@ -1617,24 +1618,37 @@ async function check (server, actor, viewer, enabled) {
     const dry = at(0, 2)
     const wet = at(0, -2).offset(0, -1, 0)
     const replaced = at(-2, 0)
+    const fullControl = at(2, 0)
+    const suffix = coralFanFixture ? 'fan' : 'block'
+    const dryName = `tube_coral_${suffix}`
+    const wetName = `brain_coral_${suffix}`
+    const replacedName = `horn_coral_${suffix}`
     const under = p => p.offset(0, -1, 0)
     const have = (pos, b) => both(state => block(state, pos)?.name === b)
     await place('stone', 0, under(dry))
     await place('stone', 0, under(replaced))
-    await place('brain_coral_block', 1, wet)
-    await place('horn_coral_block', 1, replaced)
-    await place('tube_coral_block', 1, dry)
+    if (coralFanFixture) {
+      await place('stone', 0, under(fullControl))
+      await place('brain_coral_block', 1, fullControl)
+    }
+    await place(wetName, 1, wet)
+    await place(replacedName, 1, replaced)
+    await place(dryName, 1, dry)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    if (coralFanFixture) assert.ok(prop(wet, 'waterlogged', true) &&
+      prop(dry, 'waterlogged', false), 'actual wet/dry coral fan states were not established')
     actor.bot._client.write('block_dig', { status: 0, location: replaced, face: 1, sequence: ++actor.sequence })
     await wait(() => have(replaced, 'air'), 'scheduled coral fixture replacement did not break')
     await place('stone', 0, replaced)
     await sleep(900)
-    assert.ok(have(dry, 'tube_coral_block'), 'dry coral changed before the scheduled window')
+    assert.ok(have(dry, dryName), 'dry coral changed before the scheduled window')
     if (enabled) {
-      await wait(() => have(dry, 'dead_tube_coral_block'), 'known dry coral did not mature to its exact dead variant')
+      await wait(() => have(dry, `dead_${dryName}`) && (!coralFanFixture || prop(dry, 'waterlogged', false)), 'known dry coral did not mature to its exact dead variant')
     }
     await sleep(4600)
-    assert.ok(have(wet, 'brain_coral_block') && have(replaced, 'stone') &&
-      have(dry, enabled ? 'dead_tube_coral_block' : 'tube_coral_block'),
+    assert.ok(have(wet, wetName) && have(replaced, 'stone') &&
+      (!coralFanFixture || have(fullControl, 'brain_coral_block')) &&
+      have(dry, enabled ? `dead_${dryName}` : dryName),
     'wet coral, replaced coral, or default-off control changed')
     console.log(`PASS ${actor.version}: ${enabled ? 'dry coral dies after delay; wet contact and replaced timers stay correct' : 'dry-coral timer remains disabled'}.`)
     return
