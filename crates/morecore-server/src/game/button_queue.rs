@@ -26,6 +26,7 @@ pub(super) enum ReleaseKind {
     DirtPathCover,
     SoulBubble,
     CoralDry,
+    ScaffoldGrounded,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

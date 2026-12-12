@@ -25,6 +25,7 @@ const wetLanternFixture = process.env.MC_PLAIN_WET_LANTERN_SUPPORT === '1'
 const wetLadderFixture = process.env.MC_PLAIN_WET_LADDER_SUPPORT === '1'
 const scaffoldPillarFixture = process.env.MC_PLAIN_SCAFFOLDING_STONE_PILLAR === '1'
 const scaffoldCantileverFixture = process.env.MC_PLAIN_SCAFFOLDING_STONE_CANTILEVER === '1'
+const scaffoldGroundingFixture = process.env.MC_PLAIN_SCAFFOLDING_GROUNDING === '1'
 const coralFanFixture = process.env.MC_PLAIN_DRY_CORAL_FAN_DECAY === '1'
 const coralWallFanFixture = process.env.MC_PLAIN_DRY_WALL_CORAL_FAN_DECAY === '1'
 const coralDecayFixture = process.env.MC_PLAIN_DRY_CORAL_DECAY === '1' || coralFanFixture || coralWallFanFixture
@@ -132,7 +133,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -186,8 +187,9 @@ async function launch (label, experimental) {
       (seaPickleWetFixture && experimental ? 'experimental-wet-sea-pickle-support = true\n' : '') +
       (wetLanternFixture && experimental ? 'experimental-wet-lantern-support = true\n' : '') +
       (wetLadderFixture && experimental ? 'experimental-wet-ladder-support = true\n' : '') +
-      ((scaffoldPillarFixture && experimental) || scaffoldCantileverFixture ? 'experimental-scaffolding-stone-pillar = true\n' : '') +
-      (scaffoldCantileverFixture && experimental ? 'experimental-scaffolding-stone-cantilever = true\n' : '') +
+      ((scaffoldPillarFixture && experimental) || scaffoldCantileverFixture || scaffoldGroundingFixture ? 'experimental-scaffolding-stone-pillar = true\n' : '') +
+      ((scaffoldCantileverFixture && experimental) || scaffoldGroundingFixture ? 'experimental-scaffolding-stone-cantilever = true\n' : '') +
+      (scaffoldGroundingFixture && experimental ? 'experimental-scaffolding-grounding = true\n' : '') +
       (coralDecayFixture && experimental ? `experimental-dry-${coralWallFanFixture ? 'wall-' : ''}coral${coralFanFixture || coralWallFanFixture ? '-fan' : ''}-decay = true\n` : '') +
       (lavaFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:lava[level=${lavaFlowing ? 3 : 0}],minecraft:water[level=0]"\n` : '') +
       (lavaFixture && experimental ? 'experimental-lava-water-contact = true\n' : '') +
@@ -2094,6 +2096,52 @@ async function check (server, actor, viewer, enabled) {
       have(dry, enabled ? `dead_${dryName}` : dryName),
     'wet coral, replaced coral, or default-off control changed')
     console.log(`PASS ${actor.version}: ${enabled ? 'dry coral dies after delay; wet contact and replaced timers stay correct' : 'dry-coral timer remains disabled'}.`)
+    return
+  }
+  if (scaffoldGroundingFixture) {
+    const stone = at(0, 2)
+    const anchor = stone.offset(0, 1, 0)
+    const arm = anchor.offset(1, 0, 0)
+    const other = anchor.offset(-1, 0, 0)
+    const lateral = arm.offset(0, 0, 1)
+    const below = p => p.offset(0, -1, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const exact = (pos, dist, bottom) => have(pos, 'scaffolding') &&
+      prop(pos, 'distance', dist) && prop(pos, 'bottom', bottom) && prop(pos, 'waterlogged', false)
+    await place('stone', 0, stone)
+    await place('scaffolding', 1, anchor)
+    await wait(() => exact(anchor, 0, false), 'grounding fixture anchor did not acquire exact known support')
+    const sneak = value => {
+      if (actor.legacy) {
+        actor.bot._client.write('entity_action', {
+          entityId: actor.bot.entity.id, actionId: value ? 'start_sneaking' : 'stop_sneaking', jumpBoost: 0
+        })
+      } else {
+        actor.bot._client.write('player_input', { inputs: { shift: value } })
+      }
+    }
+    sneak(true)
+    use(anchor, 5, [1, 0.5, 0.5])
+    use(anchor, 4, [0, 0.5, 0.5])
+    await wait(() => have(arm, 'scaffolding') && have(other, 'scaffolding'), 'native side placement did not create both controls')
+    sneak(false)
+    const starting = [arm, other].map(pos => [
+      Number(property(actor, pos, 'distance')), property(actor, pos, 'bottom') === 'true'
+    ])
+    assert.ok(starting.every(([n, bottom]) => (n === 1 && bottom) || (n === 7 && !bottom)),
+      'expected known brace or pre-cantilever baseline state')
+    await place('stone', 0, below(lateral))
+    await place('stone', 0, lateral)
+    await sendFence()
+    assert.ok(exact(arm, ...starting[0]) && exact(other, ...starting[1]),
+      'a sideways stone edit incorrectly grounded scaffolding')
+    await place('stone', 0, below(arm))
+    await wait(() => enabled ? exact(arm, 0, false) : exact(arm, ...starting[0]),
+      'new exact stone directly below the scaffold did not ground and clear the brace')
+    await sendFence()
+    assert.ok(exact(other, ...starting[1]) && exact(anchor, 0, false), 'grounding changed a separate unsupported cell')
+    console.log(`PASS ${actor.version}: ${enabled ? 'new stone floor grounds present dry scaffolding without affecting neighbors' : 'scaffold grounding remains disabled'}.`)
     return
   }
   if (scaffoldCantileverFixture) {

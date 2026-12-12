@@ -52,9 +52,33 @@ pub fn cantilever(
     new.with("distance", "1")?.with("bottom", "true")
 }
 
+/// Neighbor updates ground a dry scaffold one tick after a known stone
+/// arrives immediately below it. The caller rechecks both exact cells.
+pub const GROUNDING_TICKS: u64 = 1;
+
+pub fn grounded(scaffold: BlockState, floor: Option<BlockState>) -> Option<BlockState> {
+    if !dry_scaffold(scaffold) || !floor.is_some_and(stone) {
+        return None;
+    }
+    let next = scaffold.with("distance", "0")?.with("bottom", "false")?;
+    (next != scaffold).then_some(next)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn newly_grounded_scaffold_loses_its_brace_but_unchanged_or_wet_do_not_transition() {
+        let arm = BlockState::parse("scaffolding[bottom=true,distance=1,waterlogged=false]").unwrap();
+        let base = BlockState::parse("scaffolding[bottom=false,distance=0,waterlogged=false]").unwrap();
+        let stone = BlockState::default_of("stone");
+        assert_eq!(grounded(arm, stone), Some(base));
+        assert_eq!(grounded(base, stone), None);
+        assert_eq!(grounded(arm, None), None);
+        assert_eq!(grounded(arm, Some(BlockState::AIR)), None);
+        assert_eq!(grounded(arm.with("waterlogged", "true").unwrap(), stone), None);
+    }
+
     #[test]
     fn one_braced_horizontal_step_needs_a_grounded_anchor_and_open_below() {
         let new = BlockState::parse("scaffolding[bottom=false,distance=7,waterlogged=false]").unwrap();

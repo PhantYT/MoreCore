@@ -310,6 +310,45 @@ impl Workbench {
         self.grid[slot as usize - 1].take().is_some()
     }
 
+    /// Quick-move an attested backpack stack into the grid's first matching
+    /// cell, or its first empty cell. Cross-source merges are not projected.
+    pub(super) fn shift_stage_grid(&mut self, slot: i16) -> bool {
+        if self.cursor.is_some()
+            || self.output_home.is_some()
+            || !(FIRST_BACKPACK as i16..=45).contains(&slot)
+        {
+            return false;
+        }
+        let source = slot as usize - FIRST_BACKPACK;
+        let Some(stack) = self.source_visible(source) else {
+            return false;
+        };
+        if Ingredient::from_item(stack.item).is_none() {
+            return false;
+        }
+        if let Some(cell) = self
+            .grid
+            .iter_mut()
+            .flatten()
+            .find(|cell| self.backpack[cell.source].is_some_and(|backing| backing.item == stack.item))
+        {
+            if cell.source != source {
+                return false;
+            }
+            // Both the staged units and the visible units already belong to
+            // this one canonical stack, so their sum cannot overfill a cell.
+            cell.count += stack.count;
+        } else if let Some(cell) = self.grid.iter_mut().find(|cell| cell.is_none()) {
+            *cell = Some(IngredientCell {
+                source,
+                count: stack.count,
+            });
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// Native number-key movement between a grid cell and an empty endpoint.
     /// Returned ingredients go only to their own original numbered slot.
     pub(super) fn hotbar_grid(&mut self, slot: i16, key: i8) -> bool {
@@ -1035,6 +1074,29 @@ mod tests {
         assert_eq!(bench.contents().0[2], Some(item("cobblestone", 1)));
         assert_eq!(bench.contents().0[37], Some(item("cobblestone", 8)));
         assert_eq!(bench.contents().0[38], Some(item("cobblestone", 2)));
+        assert_eq!(bench.backpack, backpack);
+    }
+
+    #[test]
+    fn shift_stage_uses_first_cell_and_never_merges_provenance_across_sources() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("cobblestone", 9));
+        backpack[28] = Some(item("cobblestone", 2));
+        backpack[29] = Some(item("redstone", 1));
+        backpack[30] = Some(item("dirt", 1));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 1));
+        assert!(bench.pickup(1, 1));
+        assert!(!bench.shift_stage_grid(37));
+        assert!(bench.pickup(37, 0));
+        assert!(bench.shift_stage_grid(37));
+        assert!(!bench.shift_stage_grid(38));
+        assert!(bench.shift_stage_grid(39));
+        assert!(!bench.shift_stage_grid(40));
+        assert_eq!(bench.contents().0[1], Some(item("cobblestone", 9)));
+        assert_eq!(bench.contents().0[2], Some(item("redstone", 1)));
+        assert_eq!(bench.contents().0[38], Some(item("cobblestone", 2)));
+        assert_eq!(bench.contents().0[40], Some(item("dirt", 1)));
         assert_eq!(bench.backpack, backpack);
     }
 

@@ -862,6 +862,16 @@ impl Region {
                 self.sample_due_weighted_plate(ctx, entry);
                 continue;
             }
+            if entry.kind == ReleaseKind::ScaffoldGrounded {
+                if ctx.config.experimental_scaffolding_grounding
+                    && self.may_use(entry.pos.chunk())
+                    && self.chunks.loaded_terrain_block(entry.pos) == Some(entry.expected)
+                    && self.grounded_scaffold(entry.pos, entry.expected) == Some(entry.released)
+                {
+                    self.change_blocks(ctx, &[(entry.pos, entry.released)], None);
+                }
+                continue;
+            }
             if entry.kind == ReleaseKind::CoralDry {
                 if self.may_use(entry.pos.chunk())
                     && self.chunks.loaded_terrain_block(entry.pos) == Some(entry.expected)

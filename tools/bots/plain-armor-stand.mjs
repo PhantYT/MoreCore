@@ -12,6 +12,7 @@ import { openClient, versions } from './local-client.mjs'
 
 const binary = resolve(process.env.MC_ARMOR_STAND_BINARY ?? 'target/debug/morecore')
 const testArms = process.env.MC_ARMOR_STAND_ARMS === '1'
+const testLifecycle = process.env.MC_ARMOR_STAND_LIFECYCLE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-armor-stand-'))
 const ops = versions.map((_, i) => {
   const name = `StandOp${i}`
@@ -27,7 +28,8 @@ async function run (enabled) {
   await mkdir(cwd)
   await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
   await writeFile(join(cwd, 'server.properties'), 'online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nview-distance=2\n')
-  await writeFile(join(cwd, 'morecore.toml'), `[world]\nexperimental-static-armor-stand = ${enabled}\n`)
+  await writeFile(join(cwd, 'morecore.toml'), `[world]\nexperimental-static-armor-stand = ${enabled}\n` +
+    (testLifecycle ? 'multiworld = true\n' : ''))
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(ops))
   const proc = spawn(binary, [], { cwd, stdio: ['pipe', 'pipe', 'pipe'] })
   const exit = new Promise(resolve => proc.once('close', resolve))
@@ -48,7 +50,7 @@ async function run (enabled) {
     const end = performance.now() + 10_000
     while (!predicate()) {
       if (failure) throw failure
-      const broken = clients.find(c => c.error)
+      const broken = clients.find(c => c.error && !c.expectedEnd)
       if (broken) throw broken.error
       if (performance.now() > end) throw new Error(`${label}: ${logs.slice(-10).join(' | ')}`)
       await sleep(20)
@@ -75,8 +77,12 @@ async function run (enabled) {
         c.lifecycle.push(['metadata', p.entityId])
       } else if (meta.name === 'entity_destroy') {
         c.destroyed.push(...p.entityIds)
-      } else if (meta.name === 'map_chunk' && p.x === 0 && p.z === 0) {
-        c.ordered.push('terrain')
+        for (const id of p.entityIds) c.lifecycle.push(['remove', id])
+      } else if (meta.name === 'respawn') {
+        c.lifecycle.push(['respawn', null])
+      } else if (meta.name === 'map_chunk') {
+        c.lifecycle.push(['terrain', null])
+        if (p.x === 0 && p.z === 0) c.ordered.push('terrain')
       } else if (['chat', 'system_chat'].includes(meta.name)) {
         c.responses.push(JSON.stringify(p))
       }
@@ -146,7 +152,7 @@ async function run (enabled) {
         await until(() => arms(owner).length === 2, 'Returning stand did not recover its arms')
         assert.deepEqual(arms(owner), [4, 4])
         assert.deepEqual(owner.lifecycle.filter(([, id]) => id === first.id).map(([kind]) => kind),
-          ['spawn', 'metadata', 'spawn', 'metadata'])
+          ['spawn', 'metadata', 'remove', 'spawn', 'metadata'])
         say(owner, 'arms off')
         await until(() => arms(owner).length === 3, 'Visible stand did not clear arms')
         assert.deepEqual(arms(owner), [4, 4, 0])
@@ -161,8 +167,61 @@ async function run (enabled) {
       console.log(`PASS ${owner.version}: one owner-only armor stand, exact native pose, balanced untrack/retrack/remove.`)
       if (testArms) console.log(`PASS ${owner.version}: owner-only arm flags on, no-op repeat, re-track, and off.`)
     }
+    if (enabled && testLifecycle) {
+      // Modern dimension changes are verified as raw native packets, not by a client render.
+      const owner = clients[1]
+      const other = clients[2]
+      const spawnStand = async c => {
+        const before = c.stands.length
+        say(c, 'spawn')
+        await until(() => c.stands.length > before, c.version + ': fresh owned stand did not spawn')
+        return c.stands[before].id
+      }
+      const relocate = async (c, dimension) => {
+        const before = c.lifecycle.length
+        let position = false
+        c.client.once('position', () => { position = true })
+        proc.stdin.write(`morecore dimension ${dimension} ${c.username}\n`)
+        await until(() => c.lifecycle.slice(before).some(([kind]) => kind === 'respawn'),
+          dimension + ': no native dimension respawn')
+        const respawn = c.lifecycle.findIndex(([kind], i) => i >= before && kind === 'respawn')
+        await until(() => position && c.lifecycle.slice(respawn + 1).some(([kind]) => kind === 'terrain'),
+          dimension + ': no new native position and terrain')
+        const replies = c.responses.length
+        c.client.chat('/list')
+        await until(() => c.responses.slice(replies).some(reply => reply.includes('commands.list.players')),
+          dimension + ': confirmation and command fence not reached')
+        return { before, respawn }
+      }
+      const firstId = await spawnStand(owner)
+      const exit = await relocate(owner, 'nether')
+      assert.equal(owner.lifecycle.slice(exit.before, exit.respawn)
+        .filter(([kind, id]) => kind === 'remove' && id === firstId).length, 1,
+      'Source stand must be removed exactly once before the dimension respawn packet')
+      const otherId = await spawnStand(other)
+      assert.notEqual(otherId, firstId)
+      say(other, 'remove')
+      await until(() => other.destroyed.includes(otherId), 'New owner could not clear their own stand')
+      await relocate(owner, 'overworld')
+      assert.equal(owner.stands.filter(stand => stand.id === firstId).length, 1,
+        'Retired fixture reappeared after changing dimension back')
+
+      const disconnectedId = await spawnStand(owner)
+      assert.notEqual(disconnectedId, firstId)
+      owner.expectedEnd = true
+      owner.client.end('stand fixture reconnect')
+      await until(() => owner.ended && logs.some(line => line.includes(owner.username + ' left the game')),
+        'Old owner connection was not closed')
+      const fresh = connect(owner.version, owner.username)
+      await until(() => fresh.joined && fresh.centerChunkReady, 'Reconnected owner did not receive terrain')
+      const newId = await spawnStand(fresh)
+      assert.notEqual(newId, disconnectedId)
+      assert.notEqual(newId, firstId)
+      assert.deepEqual(fresh.stands.map(stand => stand.id), [newId])
+      console.log('PASS stand lifecycle: removal precedes dimension change; return and rejoin never inherit a retired stand.')
+    }
   } finally {
-    for (const c of clients) c.client.end()
+    for (const c of clients) if (!c.ended) c.client.end()
     proc.stdin.end('stop\n')
     await Promise.race([exit, sleep(3000)])
     if (proc.exitCode === null) proc.kill()

@@ -2557,6 +2557,48 @@ impl Region {
         }
     }
 
+    pub(super) fn grounded_scaffold(&self, pos: BlockPos, state: BlockState) -> Option<BlockState> {
+        block::scaffolding_pillar::grounded(
+            state,
+            self.chunks.loaded_terrain_block(pos.relative(Direction::Down)),
+        )
+    }
+
+    fn refresh_scaffold_grounding(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
+        use super::button_queue::{ButtonRelease, ReleaseKind};
+
+        if changed.len() > 32 {
+            return;
+        }
+        let Some(due) = ctx.tick.checked_add(block::scaffolding_pillar::GROUNDING_TICKS) else {
+            return;
+        };
+        for &(stone, after) in changed {
+            if after.block().name != "stone"
+                || !self.may_use(stone.chunk())
+                || self.chunks.loaded_terrain_block(stone) != Some(after)
+            {
+                continue;
+            }
+            let Some(y) = stone.y.checked_add(1).filter(|&y| y <= ctx.world.max_y()) else {
+                continue;
+            };
+            let pos = BlockPos::new(stone.x, y, stone.z);
+            if let Some(expected) = self.chunks.loaded_terrain_block(pos)
+                && let Some(released) = self.grounded_scaffold(pos, expected)
+                && self.buttons.peek(pos).is_none()
+            {
+                self.schedule_button(ButtonRelease {
+                    pos,
+                    expected,
+                    released,
+                    due,
+                    kind: ReleaseKind::ScaffoldGrounded,
+                });
+            }
+        }
+    }
+
     fn notify_ordinary_block_changes(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
         if ctx.config.experimental_concrete_water_contact {
             self.refresh_concrete_contact(ctx, changes);
@@ -2569,6 +2611,9 @@ impl Region {
         }
         if ctx.config.experimental_empty_pistons {
             self.refresh_empty_pistons(ctx, changes);
+        }
+        if ctx.config.experimental_scaffolding_grounding {
+            self.refresh_scaffold_grounding(ctx, changes);
         }
         if ctx.config.experimental_stem_fruit {
             self.repair_attached_stems(ctx, changes);
@@ -4318,7 +4363,12 @@ impl Region {
             && if click.mode == 0 && click.slot != 0 && !view.has_output_cursor() {
                 matches!(click.button, 0 | 1) && view.pickup(click.slot, click.button)
             } else if click.mode == 1 && click.slot != 0 {
-                matches!(click.button, 0 | 1) && view.shift_return_grid(click.slot)
+                matches!(click.button, 0 | 1)
+                    && if click.slot <= 9 {
+                        view.shift_return_grid(click.slot)
+                    } else {
+                        view.shift_stage_grid(click.slot)
+                    }
             } else if click.mode == 2 && click.slot != 0 {
                 view.hotbar_grid(click.slot, click.button)
             } else {

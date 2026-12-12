@@ -3001,6 +3001,10 @@ impl Game {
         if let Some(entity) = &mut self.passive_chicken {
             entity.forget(id);
         }
+        if self.passive_stand.as_ref().is_some_and(|stand| stand.owner == id) {
+            // The closing connection needs no packet, and the next join gets a new identity.
+            self.passive_stand = None;
+        }
         let Some((dim, region)) = self.index.remove(&id) else {
             if let Some(io) = &mut self.player_io {
                 io.cancel_join(id);
@@ -3338,6 +3342,17 @@ impl Game {
         }
         if let Some(entity) = &mut self.passive_chicken {
             entity.leave(&mut p);
+        }
+
+        if let Some(stand) = self.passive_stand.as_mut().filter(|stand| stand.owner == id) {
+            if stand.visible {
+                p.conn.send_remove_entity(stand.id);
+                stand.visible = false;
+            }
+            if dimension != Dimension::Overworld {
+                // A fixture belongs to the source Overworld, not to the connecting identity.
+                self.passive_stand = None;
+            }
         }
 
         // All world-specific state belongs to the source view. The connection, entity identity,
