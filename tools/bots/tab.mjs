@@ -581,7 +581,7 @@ try {
     assert.deepEqual([scatter.offsetX, scatter.offsetY, scatter.offsetZ, scatter.particleData ?? scatter.velocityOffset, scatter.particles ?? scatter.amount],
       [-1, 0.25, 4, 1.5, 3])
     await expectCommand(admin, '/particle smoke 1 ~ -1 0 0 0 0 33', /count 0..32/)
-    await expectCommand(admin, '/particle smoke 1 ~ -1 0 0 0 0 1 force', /count 0..32/)
+    await expectCommand(admin, '/particle smoke 1 ~ -1 0 0 0 0 1 invalid', /count 0..32/)
     assert.ok(clients.every(c => c.particles.length === preParticles.get(c) + 2))
     const particleNormal = '/particle smoke 1 ~ -1 0 0 0 0 0 normal'
     const particlePrompt = particleNormal + ' @'
@@ -597,6 +597,21 @@ try {
     assert.equal(guest.particles.length, preParticles.get(guest) + 3)
     assert.equal(admin.particles.length, preParticles.get(admin) + 3)
     assert.ok(clients.filter(c => c !== admin && c !== guest).every(c => c.particles.length === preParticles.get(c) + 2))
+    const distant = '/particle smoke 128 ~ -1 0 0 0 0 0 '
+    await complete(admin, distant + 'f', distant.length, 1, ['force'])
+    await complete(guest, distant + 'f', distant.length, 1, [])
+    const forcePrompt = distant + 'force @'
+    await complete(admin, forcePrompt, forcePrompt.length - 1, 1, ['@a', '@s'])
+    await expectCommand(guest, distant + 'force @s', /command.unknown.command/)
+    const beforeForce = new Map(clients.map(c => [c, c.particles.length]))
+    await expectCommand(admin, distant + 'normal ' + guest.username, /commands.particle.failed/)
+    await expectCommand(admin, '/particle smoke 1024 ~ 1024 0 0 0 0 0 force @a', /commands.particle.failed/)
+    await expectCommand(admin, distant + 'force @a[limit=1]', /argument.entity.notfound.player/)
+    await expectCommand(admin, distant + 'force ' + guest.username, /commands.particle.success/)
+    await until(() => guest.particles.length === beforeForce.get(guest) + 1, 'Force did not reach named viewer beyond 32 blocks')
+    assert.deepEqual([guest.particles.at(-1).x, guest.particles.at(-1).longDistance], [128.5, true])
+    if (version !== '1.16.5') assert.equal(guest.particles.at(-1).alwaysShow, false)
+    assert.ok(clients.filter(c => c !== guest).every(c => c.particles.length === beforeForce.get(c)))
     assert.match(JSON.stringify(admin.tree), /"playsound"/)
     assert.doesNotMatch(JSON.stringify(guest.tree), /"playsound"/)
     await complete(admin, '/playsound block.note_block.harp music @', 39, 1, ['@a', '@s'])

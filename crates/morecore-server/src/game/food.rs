@@ -41,7 +41,7 @@ pub(super) fn food(stack: ItemStack) -> Option<Food> {
         "cooked_salmon" => (6, 9.6),
         "cookie" | "sweet_berries" => (2, 0.4),
         "melon_slice" => (2, 1.2),
-        "mushroom_stew" if item.max_stack == 1 => (6, 7.200_000_3),
+        "mushroom_stew" | "beetroot_soup" if item.max_stack == 1 => (6, 7.200_000_3),
         "rabbit_stew" if item.max_stack == 1 => (10, 12.0),
         "golden_carrot" => (6, 14.400_001),
         _ => return None,
@@ -54,7 +54,7 @@ pub(super) fn food(stack: ItemStack) -> Option<Food> {
         } else {
             DEFAULT_EAT_TICKS
         },
-        remainder: if matches!(item.name, "mushroom_stew" | "rabbit_stew") {
+        remainder: if matches!(item.name, "mushroom_stew" | "rabbit_stew" | "beetroot_soup") {
             Some(ItemStack::new(item_by_name("bowl")?, 1))
         } else {
             None
@@ -193,9 +193,13 @@ mod tests {
     }
 
     #[test]
-    fn both_stews_finish_once_with_a_bowl_in_the_same_hotbar_slot() {
+    fn stews_and_soup_finish_once_with_a_bowl_in_the_same_hotbar_slot() {
         let bowl = stack("bowl", 1);
-        for (name, nutrition, saturation) in [("mushroom_stew", 6, 7.200_000_3), ("rabbit_stew", 10, 12.0)] {
+        for (name, nutrition, saturation) in [
+            ("mushroom_stew", 6, 7.200_000_3),
+            ("rabbit_stew", 10, 12.0),
+            ("beetroot_soup", 6, 7.200_000_3),
+        ] {
             let stew = stack(name, 1);
             assert_eq!(
                 food(stew),

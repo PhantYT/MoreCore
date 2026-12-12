@@ -141,6 +141,19 @@ fn place_inner(
         }
     };
     let mut parts = vec![(target, state)];
+    if pale_hanging_moss(state) {
+        let above = target.relative(Up);
+        if ctx.in_height(above) {
+            let previous = world.block(above);
+            if pale_hanging_moss(previous) && previous.get("tip") == Some("true") {
+                parts.push((above, set(previous, "tip", "false")));
+            }
+        }
+        let below = target.relative(Down);
+        if ctx.in_height(below) && pale_hanging_moss(world.block(below)) {
+            parts[0].1 = set(state, "tip", "false");
+        }
+    }
     match second_part(world, item, ctx, target, state) {
         SecondPart::None => {}
         SecondPart::At(pos, s) => parts.push((pos, s)),
@@ -283,12 +296,7 @@ const FREE_STANDING: &[&str] = &[
 ];
 
 /// Blocks that hang from the block above (or from more of themselves).
-const HANGING: &[&str] = &[
-    "hanging_roots",
-    "cave_vines",
-    "weeping_vines",
-    "pale_hanging_moss",
-];
+const HANGING: &[&str] = &["hanging_roots", "cave_vines", "weeping_vines"];
 
 /// Blocks with a collision box that must stand on a floor.
 fn needs_floor_despite_collision(name: &str) -> bool {
@@ -321,6 +329,10 @@ fn block_state(
             s = set(existing, "layers", &(layers + 1).min(8).to_string());
         }
         return Some(s);
+    }
+
+    if name == "pale_hanging_moss" {
+        return pale_hanging_moss_ceiling(world.block(target.relative(Up))).then_some(s);
     }
 
     if name == "spore_blossom" {
@@ -894,6 +906,18 @@ pub(in crate::game) fn isolated_rail_uses_floor(
                 neighbor(side, dy).is_some_and(|state| state.is_valid() && !is_rail_name(state.block().name))
             })
         })
+}
+
+fn pale_hanging_moss(state: BlockState) -> bool {
+    state.is_valid() && state.block().name == "pale_hanging_moss"
+}
+
+/// Pale hanging moss requires a full lower face or another segment.
+/// Known partial surfaces are treated by face, not by whether they collide.
+fn pale_hanging_moss_ceiling(support: BlockState) -> bool {
+    support.is_valid()
+        && !matches!(support.block().name, "chain" | "iron_chain")
+        && (pale_hanging_moss(support) || button_or_lever_support(support, Down))
 }
 
 /// A spore blossom hangs from the center of the ceiling face, excluding
@@ -2000,6 +2024,42 @@ mod soil_tests {
             Up,
             |_, _| Some(BlockState::AIR),
         ));
+    }
+
+    #[test]
+    fn pale_hanging_moss_checks_the_ceiling_and_updates_the_previous_tip() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let item = super::super::item_block(item_by_name("pale_hanging_moss").unwrap()).unwrap();
+        let ceiling = BlockPos::new(0, 3, 0);
+        let first = ceiling.relative(Down);
+        let second = first.relative(Down);
+        let click = |clicked| PlaceContext {
+            clicked,
+            face: Down,
+            cursor: [0.5, 0.0, 0.5],
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking: false,
+            min_y: 0,
+            max_y: 10,
+        };
+        let tip = block("pale_hanging_moss[tip=true]");
+        let middle = block("pale_hanging_moss[tip=false]");
+        for (base, accepted) in [
+            ("oak_slab[type=top]", false),
+            ("oak_slab[type=bottom]", true),
+            ("iron_chain[axis=y]", false),
+            ("stone", true),
+        ] {
+            let mut world = rustc_hash::FxHashMap::from_iter([(ceiling, block(base))]);
+            let placed = place(&mut world, item, &click(ceiling)).map(|p| p.parts);
+            assert_eq!(placed, accepted.then(|| vec![(first, tip)]), "{base}");
+        }
+        let mut world = rustc_hash::FxHashMap::from_iter([(ceiling, block("stone")), (first, tip)]);
+        assert_eq!(
+            place(&mut world, item, &click(first)).unwrap().parts,
+            vec![(second, tip), (first, middle)]
+        );
     }
 
     #[test]

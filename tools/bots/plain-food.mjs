@@ -32,6 +32,7 @@ const variants = new Map([
   ['melon_slice', [2, 1.2]],
   ['mushroom_stew', [6, 7.2000003, 'bowl']],
   ['rabbit_stew', [10, 12, 'bowl']],
+  ['beetroot_soup', [6, 7.2000003, 'bowl']],
   ['golden_carrot', [6, 14.400001]],
   ['dried_kelp', [1, 0.6, null, 16]],
   ['beef', [3, 1.8000001]],

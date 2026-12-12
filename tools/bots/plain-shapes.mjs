@@ -1026,6 +1026,39 @@ async function check (server, actor, viewer, enabled) {
     assert.equal(actor.version, '1.16.5', 'expected spore blossom in both modern clients')
   }
 
+  if (actor.bot.registry.itemsByName.pale_hanging_moss) {
+    // Reuse the cleared ceiling fixture, one block above air for two segments.
+    const mossCeiling = cakePos.offset(0, 1, 0)
+    await place('stone', 0, cakeFloor)
+    await place('stone', 0, cakePos)
+    await place(chainItem, 0, mossCeiling)
+    await checkProps(mossCeiling, { axis: 'y' }, 'pale moss bad chain ceiling')
+    await dig(cakePos)
+    ladder(mossCeiling, 0, 'pale_hanging_moss')
+    await sendFence()
+    assert.ok(states.every(client => block(client, cakePos)?.name === 'air'),
+      'a vertical chain should not support pale hanging moss')
+    await dig(mossCeiling)
+    await place('stone', 0, cakePos)
+    await place('oak_slab', 0, mossCeiling)
+    await checkProps(mossCeiling, { type: 'bottom' }, 'pale moss full slab underside')
+    await dig(cakePos)
+    await dig(cakeFloor)
+    ladder(mossCeiling, 0, 'pale_hanging_moss')
+    await wait(() => states.every(client => block(client, cakePos)?.name === 'pale_hanging_moss'),
+      'full slab underside should support pale hanging moss')
+    await checkProps(cakePos, { tip: true }, 'standalone pale moss tip')
+    ladder(cakePos, 0, 'pale_hanging_moss')
+    await wait(() => states.every(client => block(client, cakeFloor)?.name === 'pale_hanging_moss'),
+      'pale hanging moss should extend below itself')
+    await checkProps(cakePos, { tip: false }, 'extended strand should replace the previous tip')
+    await checkProps(cakeFloor, { tip: true }, 'new moss tip')
+    await dig(cakeFloor)
+    await dig(cakePos)
+    await dig(mossCeiling)
+    console.log(`PASS ${actor.version}: pale hanging moss requires a full underside and updates the previous tip on extension.`)
+  }
+
   const railFloor = at(-3, 3)
   const rail = railFloor.offset(0, 1, 0)
   const nearbyFloor = railFloor.offset(1, 0, 0)

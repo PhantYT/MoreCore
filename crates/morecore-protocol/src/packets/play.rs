@@ -1466,10 +1466,11 @@ impl PlainParticleKind {
     }
 }
 
-/// Bounded plain particles with normal client limiter and no type-specific payload.
+/// Bounded plain particles with optional long-distance delivery and no type-specific payload.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlainParticle {
     pub kind: PlainParticleKind,
+    pub long_distance: bool,
     pub pos: [f64; 3],
     pub delta: [f32; 3],
     pub speed: f32,
@@ -1507,7 +1508,7 @@ impl Clientbound for PlainParticle {
         if v == V1_16_5 {
             out.write_i32(kind);
         }
-        out.write_bool(false); // long distance / override limiter
+        out.write_bool(self.long_distance); // long distance / override limiter
         if v != V1_16_5 {
             out.write_bool(false); // always show
         }

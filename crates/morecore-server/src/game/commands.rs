@@ -207,7 +207,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["particle"],
         level: 2,
-        usage: "/particle <crit|flame|happy_villager|heart|note|smoke> [x y z [dx dy dz speed count [normal [player|@a|@s]]]]",
+        usage: "/particle <crit|flame|happy_villager|heart|note|smoke> [x y z [dx dy dz speed count [normal|force [player|@a|@s]]]]",
     },
     Command {
         names: &["playsound"],
@@ -491,8 +491,10 @@ pub fn tree_for(level: u8) -> CommandTree {
                         },
                         true,
                     );
-                    let normal = t.literal(count, "normal", true);
-                    t.server_argument(normal, "viewers", word, true);
+                    for mode in ["normal", "force"] {
+                        let mode = t.literal(count, mode, true);
+                        t.server_argument(mode, "viewers", word, true);
+                    }
                 }
                 "playsound" => {
                     let root = t.literal(0, name, false);
@@ -911,6 +913,7 @@ pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &[
     "melon_slice",
     "mushroom_stew",
     "rabbit_stew",
+    "beetroot_soup",
     "golden_carrot",
     "dried_kelp",
     "beef",
@@ -1212,8 +1215,8 @@ fn options<'a>(
         ("setblock", [_, _, _, _]) => &["replace", "keep"],
         ("fill", [_, _, _, _, _, _, _]) => &["replace", "keep", "outline", "hollow"],
         ("fill", [_, _, _, _, _, _, _, "replace"]) => SAFE_COMMAND_BLOCKS,
-        ("particle", [_, _, _, _, _, _, _, _, _]) => &["normal"],
-        ("particle", [_, _, _, _, _, _, _, _, _, "normal"]) => {
+        ("particle", [_, _, _, _, _, _, _, _, _]) => &["force", "normal"],
+        ("particle", [_, _, _, _, _, _, _, _, _, "normal" | "force"]) => {
             return player_names()
                 .into_iter()
                 .chain(["@a", "@s"])
@@ -4258,17 +4261,19 @@ fn setblock_command(g: &mut Game, src: Source, args: &[&str]) {
     }
 }
 
-fn particle_reaches(pos: [f64; 3], viewer: [f64; 3]) -> bool {
+fn particle_reaches(pos: [f64; 3], viewer: [f64; 3], long_distance: bool) -> bool {
+    let radius = if long_distance { 512.0 } else { 32.0 };
     pos.into_iter()
         .zip(viewer)
         .map(|(particle, viewer)| (particle - (viewer.floor() + 0.5)).powi(2))
         .sum::<f64>()
-        < 32.0 * 32.0
+        < radius * radius
 }
 
 fn parse_particle_options(kind: PlainParticleKind, origin: [f64; 3], args: &[&str]) -> Option<PlainParticle> {
     let mut packet = PlainParticle {
         kind,
+        long_distance: false,
         pos: origin,
         delta: [0.0; 3],
         speed: 0.0,
@@ -4320,20 +4325,20 @@ fn particle_command(g: &mut Game, src: Source, name: &str, args: &[&str]) {
         return;
     };
     let (dimension, origin) = command_source_position(g, src);
-    let (args, viewer) = match args.get(8..) {
-        None | Some([]) => (args, "@a"),
-        Some(["normal"]) => (&args[..8], "@a"),
-        Some(["normal", viewer]) => (&args[..8], *viewer),
+    let (args, long_distance, viewer) = match args.get(8..) {
+        None | Some([]) => (args, false, "@a"),
+        Some([mode @ ("normal" | "force")]) => (&args[..8], *mode == "force", "@a"),
+        Some([mode @ ("normal" | "force"), viewer]) => (&args[..8], *mode == "force", *viewer),
         _ => {
             error(
                 g,
                 src,
-                Text::literal("Expected count 0..32 with optional normal [viewer]."),
+                Text::literal("Expected count 0..32 with optional normal|force [viewer]."),
             );
             return;
         }
     };
-    let Some(packet) = parse_particle_options(kind, origin, args) else {
+    let Some(mut packet) = parse_particle_options(kind, origin, args) else {
         error(
             g,
             src,
@@ -4343,6 +4348,7 @@ fn particle_command(g: &mut Game, src: Source, name: &str, args: &[&str]) {
         );
         return;
     };
+    packet.long_distance = long_distance;
     let viewer_id = match (viewer, src) {
         ("@a", _) => None,
         ("@s", Source::Player(id)) => Some(id),
@@ -4358,7 +4364,7 @@ fn particle_command(g: &mut Game, src: Source, name: &str, args: &[&str]) {
         .filter(|player| {
             viewer_id.is_none_or(|id| id == player.id)
                 && dimension == g.dimension_of(player.id)
-                && particle_reaches(packet.pos, player.pos)
+                && particle_reaches(packet.pos, player.pos, packet.long_distance)
         })
         .map(|player| player.id)
         .collect();
@@ -6658,20 +6664,28 @@ mod tests {
     }
 
     #[test]
-    fn particle_view_suggestions_require_operator_and_normal_literal() {
+    fn particle_view_suggestions_require_operator_and_known_mode() {
         let prompt = [
             "particle", "smoke", "0", "0", "0", "0", "0", "0", "0", "3", "normal",
         ];
         let players = || vec!["Example"];
         assert!(options(0, &prompt, players, |_| Vec::new()).is_empty());
-        assert_eq!(options(2, &prompt[..10], players, |_| Vec::new()), ["normal"]);
+        assert_eq!(
+            options(2, &prompt[..10], players, |_| Vec::new()),
+            ["force", "normal"]
+        );
         assert_eq!(
             options(2, &prompt, players, |_| Vec::new()),
             ["Example", "@a", "@s"]
         );
-        let mut bad = prompt;
-        bad[10] = "force";
-        assert!(options(2, &bad, players, |_| Vec::new()).is_empty());
+        let mut other_mode = prompt;
+        other_mode[10] = "force";
+        assert_eq!(
+            options(2, &other_mode, players, |_| Vec::new()),
+            ["Example", "@a", "@s"]
+        );
+        other_mode[10] = "invalid";
+        assert!(options(2, &other_mode, players, |_| Vec::new()).is_empty());
     }
 
     #[test]
@@ -6700,12 +6714,16 @@ mod tests {
     }
 
     #[test]
-    fn particle_normal_range_uses_listener_block_center_and_strict_edge() {
+    fn particle_modes_use_listener_block_center_and_strict_edges() {
         let viewer = [0.1, 64.9, -0.3];
-        assert!(particle_reaches([32.499, 64.5, -0.5], viewer));
-        assert!(!particle_reaches([32.5, 64.5, -0.5], viewer));
-        assert!(!particle_reaches([0.5, 32.5, -0.5], viewer));
-        assert!(particle_reaches([0.5, 40.0, -0.5], viewer));
+        assert!(particle_reaches([32.499, 64.5, -0.5], viewer, false));
+        assert!(!particle_reaches([32.5, 64.5, -0.5], viewer, false));
+        assert!(!particle_reaches([0.5, 32.5, -0.5], viewer, false));
+        assert!(particle_reaches([0.5, 40.0, -0.5], viewer, false));
+        assert!(particle_reaches([128.5, 64.5, -0.5], viewer, true));
+        assert!(particle_reaches([512.499, 64.5, -0.5], viewer, true));
+        assert!(!particle_reaches([512.5, 64.5, -0.5], viewer, true));
+        assert!(!particle_reaches([0.5, -447.5, -0.5], viewer, true));
     }
 
     #[test]

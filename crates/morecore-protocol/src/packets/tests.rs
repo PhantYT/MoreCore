@@ -471,6 +471,7 @@ fn player_info_remove() {
 fn plain_particle_wire_uses_versioned_ids_and_no_option_payload() {
     let packet = PlainParticle {
         kind: PlainParticleKind::Smoke,
+        long_distance: false,
         pos: [1.5, 65.0, -0.5],
         delta: [-1.0, 0.25, 4.0],
         speed: 1.5,
@@ -502,6 +503,16 @@ fn plain_particle_wire_uses_versioned_ids_and_no_option_payload() {
             assert_eq!(reader.varint().unwrap(), id);
         }
         reader.finish().unwrap();
+        let forced = body(
+            &PlainParticle {
+                long_distance: true,
+                ..packet
+            },
+            v,
+        );
+        let mut expected = bytes;
+        expected[if v == V1_16_5 { 4 } else { 0 }] = 1;
+        assert_eq!(forced, expected, "only the override-limiter flag changes");
         for kind in PlainParticleKind::ALL {
             assert!(morecore_data::registry::id(v, "particle_type", kind.name()).is_some());
         }
