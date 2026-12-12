@@ -117,6 +117,7 @@ pub struct ServerConfig {
     pub experimental_plain_composters: bool,
     pub experimental_floor_bell_ring: bool,
     pub experimental_redstone_ore_touch: bool,
+    pub experimental_redstone_ore_step: bool,
     pub experimental_placement_sound: bool,
     pub experimental_chests: bool,
     pub experimental_retained_chest_view: bool,
@@ -480,6 +481,8 @@ impl ServerConfig {
                 && !core.world.persistent,
             experimental_block_use: core.world.experimental_block_use && !core.world.persistent,
             experimental_plain_flower_pots: core.world.experimental_plain_flower_pots
+                && !core.world.persistent,
+            experimental_redstone_ore_step: core.world.experimental_redstone_ore_step
                 && !core.world.persistent,
             experimental_plain_composters: core.world.experimental_plain_composters
                 && core.world.experimental_block_use

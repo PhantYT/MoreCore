@@ -46,6 +46,7 @@ const bubbleDirection = magmaBubbleFixture ? 'downward' : 'upward'
 const soulBubbleFlowing = process.env.MC_PLAIN_SOUL_BUBBLE_FLOWING === '1'
 const floorBellFixture = process.env.MC_PLAIN_FLOOR_BELL_RING === '1'
 const redstoneOreTouchFixture = process.env.MC_PLAIN_REDSTONE_ORE_TOUCH === '1'
+const redstoneOreStepFixture = process.env.MC_PLAIN_REDSTONE_ORE_STEP === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -103,6 +104,7 @@ async function launch (label, experimental) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (redstoneOreTouchFixture && experimental ? 'experimental-redstone-ore-touch = true\n' : '') +
+      (redstoneOreStepFixture && experimental ? 'experimental-redstone-ore-step = true\n' : '') +
       (soulBubbleFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${soulBubbleFlowing ? 3 : 0}]"\n` : '') +
       (soulBubbleFixture && experimental ? `experimental-single-${magmaBubbleFixture ? 'magma' : 'soul'}-bubble = true\n` : '') +
       (vineSupportFixture ? 'experimental-neighbor-connections = true\n' : '') +
@@ -275,6 +277,49 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (redstoneOreStepFixture) {
+    const positions = [at(0, 2), at(2, 0)]
+    const oreNames = ['redstone_ore']
+    if (actor.bot.registry.itemsByName.deepslate_redstone_ore) oreNames.push('deepslate_redstone_ore')
+    const sneak = value => {
+      if (actor.legacy) {
+        actor.bot._client.write('entity_action', {
+          entityId: actor.bot.entity.id, actionId: value ? 'start_sneaking' : 'stop_sneaking', jumpBoost: 0
+        })
+      } else {
+        actor.bot._client.write('player_input', { inputs: { shift: value } })
+      }
+    }
+    for (const [index, name] of oreNames.entries()) {
+      const ore = positions[index]
+      const contact = [ore.x + 0.5, ore.y + 1, ore.z + 0.5]
+      const lit = value => both(state => block(state, ore)?.name === name &&
+        property(state, ore, 'lit') === String(value))
+      await place(name, index, ore)
+      assert.ok(lit(false))
+      positionPacket(actor, contact, false)
+      await sendFence()
+      assert.ok(lit(false), 'airborne position lit ore')
+      positionPacket(actor, anchor, true)
+      sneak(true)
+      positionPacket(actor, contact, true)
+      await sendFence()
+      assert.ok(lit(false), 'sneaking step lit ore')
+      positionPacket(actor, anchor, true)
+      sneak(false)
+      positionPacket(actor, [ore.x + 0.1, contact[1], contact[2]], true)
+      await sendFence()
+      assert.ok(lit(false), 'unproven off-centre contact lit ore')
+      positionPacket(actor, contact, true)
+      if (enabled) await wait(() => lit(true), `grounded non-sneaking movement did not light ${name}`)
+      await sendFence()
+      assert.ok(lit(enabled), 'ore step option or exact family state was not honoured')
+      positionPacket(actor, anchor, true)
+      await sendFence()
+    }
+    console.log(`PASS ${actor.version}: ${enabled ? 'actual grounded centre steps light ore; flight, sneaking and off-centre controls stay unlit' : 'ore steps remain disabled'}.`)
+    return
   }
   if (redstoneOreTouchFixture) {
     const floor = at(0, 2)

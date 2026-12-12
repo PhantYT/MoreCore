@@ -39,6 +39,7 @@ const minedDrop = new Map([
   ['stone', 'cobblestone'],
   ['deepslate', 'cobbled_deepslate']
 ]).get(mineTarget) ?? mineTarget
+const testMiningExhaustion = process.env.MC_PICKAXE_MINING_EXHAUSTION === '1'
 const servers = []
 const clients = new Set()
 const allowedTools = highTierRock ? ['diamond_pickaxe', 'netherite_pickaxe']
@@ -92,7 +93,7 @@ async function launch (label, experimental) {
   if (experimental) {
     await writeFile(join(cwd, 'morecore.toml'), [
       '[world]', 'experimental-survival-mining = true', 'experimental-ground-items = true',
-      'experimental-pickaxe-mining = true', ''
+      'experimental-pickaxe-mining = true', ...(testMiningExhaustion ? ['experimental-vitals = true'] : []), ''
     ].join('\n'))
   }
   const proc = spawn(binary, [], {
@@ -141,7 +142,7 @@ function problem (server, state) {
 
 function enter (server, profile) {
   const { name, version } = profile
-  const state = { name, version, legacy: version === '1.16.5', sequence: 0, changed: [], acks: [], drops: [], stacks: [], slots: [], removals: [], messages: [] }
+  const state = { name, version, legacy: version === '1.16.5', sequence: 0, changed: [], acks: [], drops: [], stacks: [], slots: [], removals: [], messages: [], vitals: [] }
   const bot = state.bot = mineflayer.createBot({
     host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
     logErrors: false, hideErrors: true, physicsEnabled: false
@@ -166,6 +167,7 @@ function enter (server, profile) {
     if (state.changed.length > 100) state.changed.shift()
   })
   bot.on('messagestr', text => state.messages.push(text))
+  bot._client.on('update_health', p => state.vitals.push([p.health, p.food, p.foodSaturation]))
   bot._client.on('spawn_entity', p => {
     if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
   })
@@ -352,10 +354,23 @@ async function checkOptIn (server, state) {
     label + 'trusted test tool not received', fail)
   assert.equal(damage(state, toolSlotUpdates(state, toolSlot).at(-1).item), 0)
 
+  const reachExhaustion = async (value, reply) => {
+    const mark = state.messages.length
+    bot.chat('/morecore test-vitals exhaust ' + value)
+    await until(() => state.messages.slice(mark).some(msg => msg.includes(reply)),
+      label + 'fixture could not arm exhaustion threshold', fail)
+  }
+  const healthMark = state.vitals.length
+  if (testMiningExhaustion) {
+    assert.deepEqual(state.vitals.at(-1), [20, 20, 5])
+    await reachExhaustion(3.997, 'No visible vitals change.')
+  }
   const beforeEarly = toolSlotUpdates(state, toolSlot).length
   await dig(server, state, first, 2, mineTarget, true)
   assert.equal(toolSlotUpdates(state, toolSlot).length, beforeEarly, label + 'early stop caused wear')
   assert.equal(itemsAtTarget(state, first).length, 0, label + 'early stop created a drop')
+
+  if (testMiningExhaustion) assert.equal(state.vitals.length, healthMark, label + 'early finish charged food')
 
   await dig(server, state, first, 0)
   await sleep(toolWaitMs)
@@ -373,6 +388,11 @@ async function checkOptIn (server, state) {
   assert.equal(inventoryCount(state, minedDrop), 0, label + 'drop reached inventory before pickup')
   assert.equal(state.removals.filter(id => id === itemId).length, 0, label + 'item despawned before pickup')
 
+  if (testMiningExhaustion) {
+    await until(() => state.vitals.length > healthMark, label + 'committed harvest did not charge food', fail)
+    assert.deepEqual(state.vitals.slice(healthMark), [[20, 20, 4]])
+  }
+
   // Replaying the same target's stop must not recreate loot or charge a second durability point.
   await dig(server, state, first, 2)
   positionPacket(state, [first.x + 0.5, first.y, first.z + 0.5])
@@ -383,6 +403,14 @@ async function checkOptIn (server, state) {
   assert.equal(itemsAtTarget(state, first).length, 1, label + 'duplicate loot spawned')
   assert.equal(state.removals.filter(id => id === itemId).length, 1, label + 'duplicate removal')
   assert.equal(inventoryCount(state, minedDrop), 1, label + 'loot duplicated in inventory')
+  if (testMiningExhaustion) {
+    await reachExhaustion(3.994, 'No visible vitals change.')
+    assert.deepEqual(state.vitals.slice(healthMark), [[20, 20, 4]], 'rejected replay charged food')
+    await reachExhaustion(0.005, 'Vitals changed.')
+    await until(() => state.vitals.length === healthMark + 2, label + 'second threshold not published', fail)
+    assert.deepEqual(state.vitals.at(-1), [20, 20, 3])
+    console.log(`PASS ${state.version}: only the committed pickaxe harvest charges the verified exhaustion increment.`)
+  }
   const damages = toolSlotUpdates(state, toolSlot).map(p => damage(state, p.item))
   assert.deepEqual(damages, [0, 1], label + 'tool should wear exactly once')
   console.log(`PASS ${state.version}: opt-in trusted pickaxe only, early stop neutral, ${mineTarget} → one ${minedDrop}; durability incremented once, pickup removes entity, replay is harmless.`)

@@ -326,6 +326,11 @@ impl Vitals {
         self.wire.health != previous
     }
 
+    /// One harvested block costs 0.005 exhaustion (Java Block.playerDestroy).
+    pub(super) fn exhaust_for_mined_block(&mut self) -> bool {
+        self.exhaust(0.005)
+    }
+
     /// One accepted player attack costs 0.1 exhaustion (Java 1.21.11 Player.attack).
     pub(super) fn exhaust_for_melee(&mut self) -> bool {
         self.exhaust(0.1)
@@ -470,6 +475,18 @@ fn valid_amount(amount: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn harvested_block_exhaustion_uses_exact_vanilla_increment() {
+        let mut v = Vitals::default();
+        assert!(!v.exhaust(3.997));
+        assert!(v.exhaust_for_mined_block());
+        assert_eq!(v.snapshot().saturation, 4.0);
+        assert!((v.saved_exhaustion() - 0.002).abs() < 0.000_001);
+        assert!(!v.exhaust(3.994));
+        assert!(v.exhaust_for_mined_block());
+        assert_eq!(v.snapshot().saturation, 3.0);
+    }
 
     #[test]
     fn exact_source_water_eye_height_requires_known_cap_for_edge_cases() {

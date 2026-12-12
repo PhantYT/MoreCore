@@ -1899,6 +1899,41 @@ impl Region {
         if ctx.config.experimental_pressure_plates && (new != previous || was_on_ground != m.on_ground) {
             self.activate_plate(ctx, i);
         }
+        if ctx.config.experimental_redstone_ore_step && m.on_ground && (new != previous || !was_on_ground) {
+            self.step_on_redstone_ore(ctx, i, previous, was_on_ground);
+        }
+    }
+
+    fn step_on_redstone_ore(&mut self, ctx: &Shared<'_>, i: usize, previous: [f64; 3], was_on_ground: bool) {
+        use super::block::redstone_ore_touch::{lit, standing_cell};
+        use morecore_types::Direction;
+
+        let p = &self.players[i];
+        let Some(feet) = standing_cell(p.pos) else { return };
+        let chunk = feet.chunk();
+        if p.game_mode != GameMode::Creative
+            || p.sneaking
+            || !Self::plate_player_ready(p, feet)
+            || (was_on_ground && standing_cell(previous) == Some(feet))
+            || !(ctx.world.min_y() + 1..ctx.world.max_y()).contains(&feet.y)
+            || !self.may_use(chunk)
+        {
+            return;
+        }
+        if ![feet, feet.relative(Direction::Up)].into_iter().all(|pos| {
+            self.chunks
+                .loaded_terrain_block(pos)
+                .is_some_and(BlockState::is_air)
+        }) {
+            return;
+        }
+        let floor = feet.relative(Direction::Down);
+        let Some(current) = self.chunks.loaded_terrain_block(floor) else {
+            return;
+        };
+        if let Some(next) = lit(current).filter(|&next| next != current) {
+            self.change_blocks(ctx, &[(floor, next)], None);
+        }
     }
 
     /// One conservative hot-floor contact: grounded over the centre of an owned,

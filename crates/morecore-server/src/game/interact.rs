@@ -1160,6 +1160,10 @@ impl Region {
             debug_assert!(worn);
             debug_assert_eq!(self.players[i].inventory.main_hand(), plan.tool_after);
             self.add_ground_item(entity);
+            let player = &mut self.players[i];
+            if ctx.config.experimental_vitals && player.vitals.exhaust_for_mined_block() {
+                player.send_vitals();
+            }
             return true;
         }
         if !finished {
