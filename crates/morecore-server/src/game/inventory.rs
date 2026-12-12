@@ -660,13 +660,24 @@ impl Inventory {
     /// Insert a stack independently known by the caller to have no custom components.
     ///
     /// First merge into the selected matching known-plain stack, then other
-    /// known-plain stacks and finally empty slots in ordinary inventory order. Crafting, armour and
-    /// offhand are never pickup destinations. Generic writes (including restores) leave
+    /// known-plain ordinary stacks and finally empty slots in inventory order. Crafting, armour
+    /// and offhand are never destinations on this generic insertion path. Generic writes (including restores) leave
     /// a stack's original components unknown, so such stacks cannot be merged here.
     ///
     /// Returns any remainder for the caller to keep, or the unchanged input if invalid or worn.
     /// No inventory slot is changed except through the authoritative dirty-slot path.
     pub fn insert_plain(&mut self, stack: ItemStack) -> Option<ItemStack> {
+        self.insert_plain_in_order(stack, false)
+    }
+
+    /// Ground pickup can fill an already-matching attested offhand stack after
+    /// the selected stack, before other inventory sections. It never uses an
+    /// empty offhand. Non-ground sources keep their former insertion contract.
+    pub(super) fn insert_plain_pickup(&mut self, stack: ItemStack) -> Option<ItemStack> {
+        self.insert_plain_in_order(stack, true)
+    }
+
+    fn insert_plain_in_order(&mut self, stack: ItemStack, merge_offhand: bool) -> Option<ItemStack> {
         let item = stack.item;
         let max = ITEMS
             .get(usize::from(item))
@@ -677,7 +688,10 @@ impl Inventory {
 
         let mut remaining = stack.count;
         let selected = self.selected_slot();
-        for slot in std::iter::once(selected).chain(search_order().filter(|&slot| slot != selected)) {
+        let merge_order = std::iter::once(selected)
+            .chain(merge_offhand.then_some(OFFHAND))
+            .chain(search_order().filter(|&slot| slot != selected));
+        for slot in merge_order {
             let Some((current, room)) = self.plain_merge_space(slot, item, max) else {
                 continue;
             };
@@ -2800,6 +2814,30 @@ mod tests {
         assert!(inventory.insert_plain(named("stone", 1)).is_none());
         assert_eq!(inventory.get(HOTBAR_START + 3), Some(named("stone", 31)));
         assert_eq!(inventory.get(HOTBAR_START), Some(named("stone", 6)));
+    }
+
+    #[test]
+    fn ground_pickup_merges_offhand_after_selected_only_when_backed_and_matching() {
+        let mut inventory = Inventory::default();
+        inventory.set_plain(HOTBAR_START, named("stone", 7));
+        inventory.set_plain(HOTBAR_START + 1, named("stone", 63));
+        inventory.set_plain(OFFHAND, named("stone", 4));
+        inventory.select(1);
+        assert!(inventory.insert_plain_pickup(named("stone", 2)).is_none());
+        assert_eq!(inventory.get(HOTBAR_START + 1), Some(named("stone", 64)));
+        assert_eq!(inventory.off_hand(), Some(named("stone", 5)));
+        assert_eq!(inventory.get(HOTBAR_START), Some(named("stone", 7)));
+        assert!(inventory.insert_plain(named("stone", 1)).is_none());
+        assert_eq!(inventory.get(HOTBAR_START), Some(named("stone", 8)));
+        assert_eq!(inventory.off_hand(), Some(named("stone", 5)));
+        inventory.set(OFFHAND, Some(named("stone", 5)));
+        assert!(inventory.insert_plain_pickup(named("stone", 1)).is_none());
+        assert_eq!(inventory.off_hand(), Some(named("stone", 5)));
+        assert_eq!(inventory.get(HOTBAR_START), Some(named("stone", 9)));
+        inventory.set(OFFHAND, None);
+        assert!(inventory.insert_plain_pickup(named("stone", 1)).is_none());
+        assert!(inventory.off_hand().is_none());
+        assert_eq!(inventory.get(HOTBAR_START), Some(named("stone", 10)));
     }
 
     #[test]

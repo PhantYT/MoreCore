@@ -181,7 +181,7 @@ pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
                 {
                     continue;
                 }
-                let remaining = p.inventory.insert_plain(stack);
+                let remaining = p.inventory.insert_plain_pickup(stack);
                 let accepted = stack.count - remaining.map_or(0, |stack| stack.count);
                 if accepted <= 0 {
                     continue;

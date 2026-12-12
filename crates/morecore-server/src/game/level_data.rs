@@ -289,9 +289,15 @@ impl LevelData {
         integer(self.data(), "Time")
     }
 
-    /// Vanilla uses Time as the fallback when the separate day clock is absent.
+    /// Use Time when the separate day clock is absent. A present non-integral
+    /// value is not a missing value: managed metadata must stop rather than
+    /// silently normalizing it on the next checkpoint.
     pub fn day_time(&self) -> Option<i64> {
-        integer(self.data(), "DayTime").or_else(|| self.time())
+        if self.data().get("DayTime").is_some() {
+            integer(self.data(), "DayTime")
+        } else {
+            self.time()
+        }
     }
 
     pub fn game_mode(&self) -> Option<GameMode> {
@@ -669,6 +675,29 @@ mod tests {
                 .with("spawn", modern_spawn),
         );
         assert_eq!(current.spawn().unwrap().position, BlockPos::new(-20, 64, -137));
+    }
+
+    #[test]
+    fn omitted_day_clock_uses_age_but_present_malformed_clock_is_refused() {
+        let age = 9_000_000_000i64;
+        let fixture = |clock: Option<Tag>| {
+            let mut data = Compound::new()
+                .with("DataVersion", DATA_VERSION_1_21_11)
+                .with("Time", age);
+            if let Some(clock) = clock {
+                data.insert("DayTime", clock);
+            }
+            let level = LevelData::from_root("Owned".into(), Compound::new().with("Data", data)).unwrap();
+            LevelData::decode_gzip(&level.encode_gzip().unwrap()).unwrap()
+        };
+        assert_eq!(fixture(None).day_time(), Some(age));
+        assert_eq!(fixture(Some(Tag::Long(-17))).day_time(), Some(-17));
+        for malformed in [Tag::String("42".into()), Tag::Double(42.0)] {
+            let level = fixture(Some(malformed.clone()));
+            assert_eq!(level.time(), Some(age));
+            assert_eq!(level.day_time(), None);
+            assert_eq!(level.data().get("DayTime"), Some(&malformed));
+        }
     }
 
     #[test]

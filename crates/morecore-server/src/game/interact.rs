@@ -2008,6 +2008,7 @@ impl Region {
                     {
                         changes.push((pos, BlockState::AIR));
                     } else if let Some(water) = block::wet_amethyst_after_stone_loss(attachment, before, face)
+                        .or_else(|| block::wet_floor_candle_after_support_loss(attachment, before, face))
                         && !changes.iter().any(|&(changed, _)| changed == pos)
                         && self.may_build_at(ctx, player, pos)
                     {

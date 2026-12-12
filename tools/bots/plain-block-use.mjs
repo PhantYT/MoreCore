@@ -153,7 +153,8 @@ const woodFixture = process.env.MC_PLAIN_WOOD_USE === '1'
 const multipartCollision = process.env.MC_PLAIN_MULTIPART_COLLISION === '1'
 const cakeOffhandFixture = process.env.MC_PLAIN_CAKE_OFFHAND_FOOD === '1'
 const cakeHeldFixture = cakeOffhandFixture || process.env.MC_PLAIN_CAKE_HELD_FOOD === '1'
-const candleBucketFixture = process.env.MC_PLAIN_CANDLE_WATER_BUCKET === '1'
+const wetCandleFloorFixture = process.env.MC_PLAIN_WET_CANDLE_FLOOR === '1'
+const candleBucketFixture = wetCandleFloorFixture || process.env.MC_PLAIN_CANDLE_WATER_BUCKET === '1'
 const cakeFixture = cakeHeldFixture || process.env.MC_PLAIN_CAKE_USE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-block-use-'))
 const binary = process.env.MC_PLAIN_BLOCK_USE_BINARY
@@ -195,7 +196,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -209,7 +210,7 @@ async function launch (label, experimental) {
       (redstoneOreStepFixture && experimental ? 'experimental-redstone-ore-step = true\n' : '') +
       (soulBubbleFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${soulBubbleFlowing ? 3 : 0}]"\n` : '') +
       (soulBubbleFixture && experimental ? `experimental-single-${magmaBubbleFixture ? 'magma' : 'soul'}-bubble = true\n` : '') +
-      (vineSupportFixture || vineCeilingFixture || ((diodeFloorFixture || railPowerFixture || wetAmethystFixture) && experimental) ? 'experimental-neighbor-connections = true\n' : '') +
+      (vineSupportFixture || vineCeilingFixture || ((diodeFloorFixture || railPowerFixture || wetAmethystFixture || wetCandleFloorFixture) && experimental) ? 'experimental-neighbor-connections = true\n' : '') +
       (vineSupportFixture && experimental ? 'experimental-vine-support-loss = true\n' : '') +
       (netherVineTipFixture && experimental ? `experimental-nether-vine-${netherVineExtendFixture ? 'extension' : 'tip-support'} = true\n` : '') +
       (netherVineReformFixture || netherVineChainFixture ? 'flat-layers = "minecraft:bedrock,minecraft:netherrack,minecraft:twisting_vines_plant,minecraft:twisting_vines,minecraft:air,minecraft:weeping_vines,minecraft:weeping_vines_plant,minecraft:netherrack"\n' : '') +
@@ -269,7 +270,7 @@ async function launch (label, experimental) {
       (concreteWetSlabFixture ? 'experimental-water-bucket-slab = true\n' : '') +
       (concreteFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       ((concreteFixture || concreteWetSlabFixture) && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
-      (experimental || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
+      (experimental || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
       (liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
       (hopperLockFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
@@ -4727,6 +4728,7 @@ async function check (server, actor, viewer, enabled) {
     return
   }
   if (candleBucketFixture) {
+    const useEnabled = enabled || wetCandleFloorFixture
     const cauldron = at(0, -2)
     const cake = at(-1, 0)
     const pots = [['red_candle', at(0, 2), 2], ['candle', at(2, 0), 1]]
@@ -4741,47 +4743,62 @@ async function check (server, actor, viewer, enabled) {
     equip('water_bucket', 6)
     use(cauldron, 1, [0.5, 1, 0.5])
     await sendFence()
-    const cauldronName = actor.legacy || !enabled ? 'cauldron' : 'water_cauldron'
+    const cauldronName = actor.legacy || !useEnabled ? 'cauldron' : 'water_cauldron'
     await wait(() => have(cauldron, cauldronName) &&
-      (enabled ? prop(cauldron, 'level', 3) : !actor.legacy || prop(cauldron, 'level', 0)),
+      (useEnabled ? prop(cauldron, 'level', 3) : !actor.legacy || prop(cauldron, 'level', 0)),
     'ordinary bucket/cauldron control did not match block-use setting')
     if (actor.legacy) {
       assert.ok(!actor.bot.registry.itemsByName.candle, 'later candle is not a legacy item')
-      console.log(`PASS 1.16.5: actual legacy water bucket and cauldron unchanged (flag ${enabled}).`)
+      console.log(`PASS 1.16.5: actual legacy water bucket and cauldron unchanged (flag ${useEnabled}).`)
       return
     }
     await place('cake', 0, cake)
     equip('red_candle', 5)
     use(cake, 1)
-    await wait(() => have(cake, enabled ? 'red_candle_cake' : 'cake'), 'cake control did not match block-use flag')
+    await wait(() => have(cake, useEnabled ? 'red_candle_cake' : 'cake'), 'cake control did not match block-use flag')
     select(6)
     use(cake, 1, [0.5, 0.8, 0.5])
     await sendFence()
-    assert.ok(have(cake, enabled ? 'red_candle_cake' : 'cake') && have(cake.offset(0, 1, 0), 'air'),
+    assert.ok(have(cake, useEnabled ? 'red_candle_cake' : 'cake') && have(cake.offset(0, 1, 0), 'air'),
       'water bucket edited the decorative cake control')
     equip('flint_and_steel', 7)
     for (const [name, pos, stack] of pots) {
       const exact = (wet, lit) => have(pos, name) && prop(pos, 'candles', stack) &&
         prop(pos, 'waterlogged', wet) && prop(pos, 'lit', lit)
+      if (wetCandleFloorFixture) {
+        const floor = pos.offset(0, -1, 0)
+        actor.bot._client.write('block_dig', { status: 0, location: floor, face: 1, sequence: ++actor.sequence })
+        await wait(() => have(floor, 'air'), 'grass did not clear for exact stone support')
+        await place('stone', 0, floor)
+      }
       await place(name, 5, pos)
       if (stack === 2) use(pos, 1)
       await wait(() => exact(false, false), 'actual dry candle stack did not form')
       select(7)
       use(pos, 1)
-      await wait(() => exact(false, enabled), 'flint control did not match expected candle lit state')
+      await wait(() => exact(false, useEnabled), 'flint control did not match expected candle lit state')
       select(6)
       use(pos, 1)
       await sendFence()
       if (stack === 2) console.log(`CONTROL ${actor.version}: actual water bucket on native stacked red candles after flint/cauldron controls.`)
-      await wait(() => exact(enabled, false), 'water bucket did not waterlog and extinguish the exact candle stack')
+      await wait(() => exact(useEnabled, false), 'water bucket did not waterlog and extinguish the exact candle stack')
       use(pos, 1)
       select(7)
       use(pos, 1)
       await sendFence()
-      assert.ok(exact(enabled, false), 'repeated bucket or ignition changed the exact wet candle stack')
-      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
-      await wait(() => enabled ? have(pos, 'water') && prop(pos, 'level', 0) : have(pos, 'air'),
-        'candle removal did not preserve exactly the contained source or dry air')
+      assert.ok(exact(useEnabled, false), 'repeated bucket or ignition changed the exact wet candle stack')
+      const remove = wetCandleFloorFixture ? pos.offset(0, -1, 0) : pos
+      actor.bot._client.write('block_dig', { status: 0, location: remove, face: 1, sequence: ++actor.sequence })
+      if (wetCandleFloorFixture) {
+        await wait(() => have(remove, 'air'), 'actual centered stone floor did not break')
+        console.log(`CONTROL ${actor.version}: actual stone floor broke below the exact wet ${name} (flag ${enabled}).`)
+        await sendFence()
+        await wait(() => enabled ? have(pos, 'water') && prop(pos, 'level', 0) : exact(true, false),
+          'wet candle did not restore its exact source on direct floor removal')
+      } else {
+        await wait(() => enabled ? have(pos, 'water') && prop(pos, 'level', 0) : have(pos, 'air'),
+          'candle removal did not preserve exactly the contained source or dry air')
+      }
     }
     console.log(`PASS ${actor.version}: direct bucket contains water in ordinary candles and preserves color/count (flag ${enabled}).`)
     return

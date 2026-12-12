@@ -18,7 +18,8 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-ground-items-'))
 const binary = process.env.MC_GROUND_ITEMS_BINARY
   ? resolve(process.env.MC_GROUND_ITEMS_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
-const testSelectedStack = process.env.MC_GROUND_ITEM_SELECTED_STACK === '1'
+const testOffhandStack = process.env.MC_GROUND_ITEM_OFFHAND_STACK === '1'
+const testSelectedStack = testOffhandStack || process.env.MC_GROUND_ITEM_SELECTED_STACK === '1'
 const testPickupBounds = process.env.MC_GROUND_ITEM_PICKUP_BOUNDS === '1'
 const testSharedPickup = process.env.MC_GROUND_ITEM_SHARED_PICKUP === '1'
 const testCollect = process.env.MC_GROUND_ITEM_COLLECT === '1'
@@ -346,16 +347,31 @@ async function checkSelectedStack () {
     const swap = sequence => state.bot._client.write('block_dig', {
       status: 6, location: { x: 0, y: 0, z: 0 }, face: 0, sequence
     })
-    state.bot.chat('/give @s minecraft:stone 63')
-    await wait(() => stoneAt(36) === 63, 'first backed stack did not arrive')
-    swap(1)
-    await wait(() => stoneAt(45) === 63 && stoneAt(36) === 0, 'first stack was not moved into offhand')
-    state.bot.chat('/give @s minecraft:stone 4')
-    await wait(() => stoneAt(36) === 4, 'second backed stack did not arrive')
-    state.bot._client.write('held_item_slot', { slotId: 1 })
-    swap(2)
-    await wait(() => stoneAt(37) === 63 && stoneAt(45) === 0, 'first stack was not moved into selected hotbar')
-    assert.equal(stoneAt(36), 4)
+    if (testOffhandStack) {
+      state.bot.chat('/give @s minecraft:stone 4')
+      await wait(() => stoneAt(36) === 4, 'offhand fixture stack did not arrive')
+      swap(1)
+      await wait(() => stoneAt(45) === 4 && stoneAt(36) === 0, 'spare trusted stack did not move to offhand')
+      for (const [amount, primary, other] of [[64, 64, 0], [7, 64, 7]]) {
+        state.bot.chat('/give @s minecraft:stone ' + amount)
+        await wait(() => stoneAt(36) === primary && stoneAt(37) === other && stoneAt(45) === 4,
+          'ordinary give should not merge offhand')
+      }
+      state.bot.chat('/clear @s minecraft:stone 1')
+      await wait(() => stoneAt(36) === 63 && stoneAt(37) === 7 && stoneAt(45) === 4,
+        'selected backed stack did not gain exactly one free space')
+    } else {
+      state.bot.chat('/give @s minecraft:stone 63')
+      await wait(() => stoneAt(36) === 63, 'first backed stack did not arrive')
+      swap(1)
+      await wait(() => stoneAt(45) === 63 && stoneAt(36) === 0, 'first stack was not moved into offhand')
+      state.bot.chat('/give @s minecraft:stone 4')
+      await wait(() => stoneAt(36) === 4, 'second backed stack did not arrive')
+      state.bot._client.write('held_item_slot', { slotId: 1 })
+      swap(2)
+      await wait(() => stoneAt(37) === 63 && stoneAt(45) === 0, 'first stack was not moved into selected hotbar')
+      assert.equal(stoneAt(36), 4)
+    }
 
     state.bot.chat('/morecore test-item stone 2')
     const drop = () => state.drops.find(p => p.x === x + 2 && p.y === y + 0.125 && p.z === z)
@@ -363,13 +379,17 @@ async function checkSelectedStack () {
       'exact nearby drop did not appear')
     const id = drop().entityId
     positionPacket(state, [x + 2, y, z])
-    await wait(() => inventoryCount(state, 'stone') === 69 && removalCount(state, id) === 1,
+    const total = testOffhandStack ? 76 : 69
+    const backedCount = () => inventoryCount(state, 'stone') + stoneAt(45)
+    await wait(() => backedCount() === total && removalCount(state, id) === 1,
       'ground pickup did not consume both backed stones once')
-    assert.deepEqual([stoneAt(36), stoneAt(37)], [5, 64], 'pickup did not fill held stack before the other stack')
+    const expected = testOffhandStack ? [64, 7, 5] : [5, 64, 0]
+    assert.deepEqual([stoneAt(36), stoneAt(37), stoneAt(45)], expected,
+      'pickup priority must be selected, matching backed offhand, then backpack')
     await sleep(220)
-    assert.equal(inventoryCount(state, 'stone'), 69)
+    assert.equal(backedCount(), total)
     assert.equal(removalCount(state, id), 1)
-    console.log(`PASS ${state.version}: picked up two stones once, filling the exact selected stack before its neighbor.`)
+    console.log(`PASS ${state.version}: picked up two stones once, filling the exact selected stack before ${testOffhandStack ? 'matching offhand' : 'its neighbor'}.`)
   }))
   await stop(server, true)
 }

@@ -738,6 +738,22 @@ pub(in crate::game) fn dry_floor_candle_uses_support(
         && lantern_support(support, face)
 }
 
+/// A waterlogged floor candle leaves its exact contained source when the
+/// same proved centered support as a dry candle disappears.
+pub(in crate::game) fn wet_floor_candle_after_support_loss(
+    candle: BlockState,
+    support: BlockState,
+    face: Direction,
+) -> Option<BlockState> {
+    (candle.is_valid()
+        && candle.get("waterlogged") == Some("true")
+        && candle
+            .with("waterlogged", "false")
+            .is_some_and(|dry| dry_floor_candle_uses_support(dry, support, face)))
+    .then(|| BlockState::parse("water[level=0]"))
+    .flatten()
+}
+
 /// A floor bell needs a full top face. For ceiling bells, a known
 /// centered support also accepts a vertical chain.
 pub(in crate::game) fn vertical_bell_uses_support(
@@ -3096,6 +3112,30 @@ mod soil_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn exact_waterlogged_candle_keeps_source_only_when_its_centered_floor_is_lost() {
+        let read = |s: &str| BlockState::parse(s).unwrap();
+        let wet = read("red_candle[candles=2,lit=false,waterlogged=true]");
+        let dry = wet.with("waterlogged", "false").unwrap();
+        let stone = read("stone");
+        let water = Some(read("water[level=0]"));
+        assert_eq!(wet_floor_candle_after_support_loss(wet, stone, Up), water);
+        assert_eq!(
+            wet_floor_candle_after_support_loss(wet, read("stone_slab[type=top]"), Up),
+            water
+        );
+        assert_eq!(
+            wet_floor_candle_after_support_loss(wet, read("stone_slab[type=bottom]"), Up),
+            None
+        );
+        assert_eq!(wet_floor_candle_after_support_loss(wet, stone, East), None);
+        assert_eq!(wet_floor_candle_after_support_loss(dry, stone, Up), None);
+        assert_eq!(
+            wet_floor_candle_after_support_loss(read("red_candle_cake"), stone, Up),
+            None
+        );
     }
 
     #[test]
