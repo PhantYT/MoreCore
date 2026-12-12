@@ -209,6 +209,29 @@ async function check (server, actor, viewer, enabled) {
   const drumNote = drumBase.offset(0, 1, 0)
   await place('stone', 8, drumBase)
   await place('note_block', 7, drumNote)
+  const additionalNotes = [
+    { base: at(-3, 0), material: 'oak_planks', instrument: 'bass' },
+    { base: at(3, -1), material: 'sand', instrument: 'snare' }
+  ]
+  for (const note of additionalNotes) {
+    note.position = note.base.offset(0, 1, 0)
+    await place(note.material, 8, note.base)
+    await place('note_block', 7, note.position)
+  }
+  const specialSounds = Object.fromEntries(['bass', 'snare', 'hat'].map(instrument => [
+    instrument,
+    states.map(state => {
+      const received = []
+      for (const packet of ['named_sound_effect', 'sound_effect']) {
+        state.bot._client.on(packet, event => {
+          if ((event.soundName ?? event.sound?.data?.soundName) === 'minecraft:block.note_block.' + instrument) {
+            received.push(event)
+          }
+        })
+      }
+      return received
+    })
+  ]))
   const drum = states.map(state => {
     const notes = []
     for (const packet of ['named_sound_effect', 'sound_effect']) {
@@ -299,6 +322,37 @@ async function check (server, actor, viewer, enabled) {
       drum.every(notes => notes.length === (enabled ? 1 : 0)), 'base edit unexpectedly played a sound')
   }
   if (enabled) console.log(`PASS ${actor.version}: note instrument follows stone/dirt base edits silently.`)
+
+  actor.bot.chat(`/setblock ${baseCoordinates} glass`)
+  await wait(() => both(state => block(state, drumBase)?.name === 'glass') &&
+    checkSingle(drumNote, 'instrument', enabled ? 'hat' : 'harp'),
+  'glass base edit did not silently select hat')
+  await sendFence(actor)
+  assert.ok(specialSounds.hat.every(events => events.length === 0))
+  for (const { position, instrument, before } of [
+    ...additionalNotes.map(note => ({ ...note, before: 0 })),
+    { position: drumNote, instrument: 'hat', before: enabled ? 1 : 0 }
+  ]) {
+    assert.ok(checkSingle(position, 'instrument', enabled ? instrument : 'harp'))
+    assert.ok(checkSingle(position, 'note', before))
+    use(position, 1)
+    if (enabled) {
+      await wait(() => checkSingle(position, 'note', before + 1) &&
+        specialSounds[instrument].every(events => events.length === 1), instrument + ' tune did not play exactly once')
+    }
+    await sendFence(actor)
+    await sendFence(viewer)
+    assert.ok(checkSingle(position, 'note', before + Number(enabled)))
+    for (const events of specialSounds[instrument]) {
+      assert.equal(events.length, Number(enabled))
+      if (enabled) {
+        assert.equal(events[0].soundCategory, actor.legacy ? 2 : 'record')
+        assert.equal(events[0].volume, 3)
+        assert.equal(events[0].pitch, Math.fround(2 ** ((before + 1 - 12) / 12)))
+      }
+    }
+  }
+  console.log(`PASS ${actor.version}: plank bass, sand snare and glass hat use exact state and sound (block-use flag ${enabled}).`)
 
   if (!enabled) {
     use(doorTop, 2, [0.5, 0.5, 0])

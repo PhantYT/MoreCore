@@ -17,6 +17,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-inventory-'))
 const binary = process.env.MC_PLAIN_INVENTORY_BINARY
   ? resolve(process.env.MC_PLAIN_INVENTORY_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const testHotbarSwap = process.env.MC_PLAIN_HOTBAR_SWAP === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainInv${index}`, level: 3 }))
@@ -234,12 +235,54 @@ async function check (server, state, index, enabled) {
   }
 
   if (!enabled) {
-    click(state, 36, { forged: true })
+    if (testHotbarSwap) click(state, 9, { mode: 2, mouseButton: 0, forged: true })
+    else click(state, 36, { forged: true })
     // A following command on the same connection proves the ignored click has
     // had a chance to run; default vanilla compatibility sends no new ACK.
     await teleport(server, state, [x, 4, 7.5])
     inventory(5, 0, 0, 'feature off')
     console.log(`PASS ${state.version}: no inventory movement without opt-in.`)
+    return
+  }
+
+  if (testHotbarSwap) {
+    await perform(36, {}, true, [0, 0, 5], 'pick up trusted stone for the main slot')
+    await perform(9, {}, true, [0, 5, 0], 'park trusted stone in main inventory')
+    await teleport(server, state, [x, 4, 5.5])
+    state.bot.chat('/morecore test-item cobblestone 3')
+    await wait(() => new Set(state.drops.map(drop => drop.entityId)).size === 2, 'second trusted stack did not spawn')
+    positionPacket(state, [x + 2, 4, 5.5])
+    const stone = state.bot.registry.itemsByName.stone.id
+    const cobble = state.bot.registry.itemsByName.cobblestone.id
+    const at = slot => { const item = state.slots[slot]; return count(item) ? [item.itemId, count(item)] : null }
+    await wait(() => at(36)?.[0] === cobble && at(36)?.[1] === 3, 'could not collect cobblestone into the hotbar')
+    const before = state.stateId
+    const checkSwap = async (target, key, accepted, expected, stateId = state.stateId) => {
+      const first = state.packets.length
+      const action = click(state, target, { mouseButton: key, mode: 2, stateId, forged: true })
+      await wait(() => state.packets.slice(first).some(packet => packet.name === 'window_items'),
+        'no authoritative inventory after number-key swap')
+      if (state.legacy) {
+        const ack = state.packets.slice(first).find(packet => packet.name === 'transaction' && packet.action === action)
+        assert.equal(ack?.accepted, accepted, 'legacy exact swap acknowledgement')
+        if (!accepted) state.bot._client.write('transaction', { windowId: 0, action, accepted: true })
+      }
+      assert.deepEqual([at(9), at(36), at(44)], expected)
+      assert.equal(count(state.cursor), 0, 'swap must not involve cursor')
+      assert.equal(state.slots.reduce((sum, item) => sum + count(item), 0), 8, 'swap changed total item count')
+    }
+    await checkSwap(9, 0, true, [[cobble, 3], [stone, 5], null])
+    if (!state.legacy) {
+      assert.notEqual(state.stateId, before, 'swap did not advance window state')
+      await checkSwap(9, 0, false, [[cobble, 3], [stone, 5], null], before)
+    }
+    await checkSwap(9, 40, false, [[cobble, 3], [stone, 5], null])
+    await checkSwap(5, 0, false, [[cobble, 3], [stone, 5], null])
+    await checkSwap(36, 8, true, [[cobble, 3], null, [stone, 5]])
+    await checkSwap(44, 8, true, [[cobble, 3], null, [stone, 5]])
+    await checkSwap(44, 0, true, [[cobble, 3], [stone, 5], null])
+    assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, 2, 'swap spawned a ghost ground stack')
+    console.log(`PASS ${state.version}: number keys swap exact trusted stacks with occupied/empty hotbar slots, ignore forged cursor, refuse stale and special slots.`)
     return
   }
 

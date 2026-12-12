@@ -950,6 +950,48 @@ impl Inventory {
         true
     }
 
+    /// Window 0 number-key swap for ordinary attested inventory/hotbar slots.
+    /// Two occupied endpoints are validated before mutating either, and the
+    /// authoritative write invalidates any selected-stack transaction token.
+    pub(super) fn click_plain_hotbar_swap(&mut self, slot: i16, key: i8) -> bool {
+        if self.plain_cursor.is_some() {
+            return false;
+        }
+        let Some(slot) = Self::window_click_slot(slot) else {
+            return false;
+        };
+        let Ok(key) = usize::try_from(key) else {
+            return false;
+        };
+        if key >= OFFHAND - HOTBAR_START {
+            return false;
+        }
+        let hotbar = HOTBAR_START + key;
+        let endpoint = |slot: usize| {
+            let item = self.get(slot);
+            if item.is_none() {
+                Some(None)
+            } else {
+                self.known_window_stack(slot).map(|(stack, _)| Some(stack))
+            }
+        };
+        let (Some(left), Some(right)) = (endpoint(slot), endpoint(hotbar)) else {
+            return false;
+        };
+        // Same endpoint or byte-identical ordinary content needs no new state id.
+        if slot == hotbar || left == right {
+            return true;
+        }
+        for (destination, item) in [(slot, right), (hotbar, left)] {
+            if let Some(stack) = item {
+                self.set_plain(destination, stack);
+            } else {
+                self.set(destination, None);
+            }
+        }
+        true
+    }
+
     /// Authoritative shift click with an empty cursor. Moves towards the opposite band
     /// (main/hotbar) in ascending order, after computing the complete edit without side effects.
     pub(super) fn click_plain_shift(&mut self, slot: i16) -> bool {
@@ -2034,6 +2076,64 @@ mod tests {
         assert_eq!(inv.main_hand(), Some(named("stone", 64)));
         assert_eq!(inv.get(HOTBAR_START + 1), Some(named("stone", 29)));
         assert_eq!(inv.cursor(), None);
+    }
+
+    #[test]
+    fn plain_hotbar_number_swap_preserves_counts_but_revokes_selection_tokens() {
+        let mut inv = Inventory::default();
+        let hotbar = HOTBAR_START;
+        let ordinary = MAIN_START;
+        let stone = named("stone", 5);
+        let cobble = named("cobblestone", 3);
+        inv.set_plain(hotbar, stone);
+        inv.set_plain(ordinary, cobble);
+        let before = inv.plan_plain_drop(false).unwrap();
+        assert!(inv.click_plain_hotbar_swap(ordinary as i16, 0));
+        assert_eq!(inv.get(ordinary), Some(stone));
+        assert_eq!(inv.main_hand(), Some(cobble));
+        assert!(!inv.commit_plain_drop(before), "stale selected token");
+        assert_eq!(
+            inv.plan_plain_drop(false).unwrap().stack(),
+            named("cobblestone", 1)
+        );
+        assert!(inv.click_plain_hotbar_swap(hotbar as i16, 8));
+        assert_eq!(inv.get(HOTBAR_START + 8), Some(cobble));
+        assert_eq!(inv.main_hand(), None);
+        assert!(inv.click_plain_hotbar_swap((HOTBAR_START + 8) as i16, 8));
+        assert_eq!(inv.get(HOTBAR_START + 8), Some(cobble));
+    }
+
+    #[test]
+    fn hotbar_swap_rejects_special_or_opaque_items_and_occupied_cursor_without_edits() {
+        let mut inv = Inventory::default();
+        let stone = named("stone", 5);
+        inv.set_plain(MAIN_START, stone);
+        inv.set(HOTBAR_START, Some(named("cobblestone", 3)));
+        assert!(!inv.click_plain_hotbar_swap(MAIN_START as i16, 0));
+        inv.set(HOTBAR_START, None);
+        assert!(inv.issue_pickaxe(HOTBAR_START, named("diamond_pickaxe", 1).item));
+        let trusted = inv.main_hand();
+        assert!(!inv.click_plain_hotbar_swap(MAIN_START as i16, 0));
+        assert_eq!(inv.main_hand(), trusted);
+        assert_eq!(inv.get(MAIN_START), Some(stone));
+        inv.set(HOTBAR_START, None);
+        for (slot, key) in [
+            (0, 0),
+            (5, 0),
+            (OFFHAND as i16, 0),
+            (MAIN_START as i16, 40),
+            (MAIN_START as i16, 9),
+            (MAIN_START as i16, -1),
+            (-999, 0),
+        ] {
+            assert!(!inv.click_plain_hotbar_swap(slot, key));
+        }
+        assert!(inv.click_plain_left(MAIN_START as i16));
+        assert!(!inv.click_plain_hotbar_swap(MAIN_START as i16, 0));
+        assert_eq!(inv.cursor(), Some(stone));
+        assert!(inv.close_plain_cursor());
+        assert_eq!(inv.get(MAIN_START), Some(stone));
+        assert_eq!(inv.main_hand(), None);
     }
 
     #[test]

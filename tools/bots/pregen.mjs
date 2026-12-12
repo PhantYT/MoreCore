@@ -18,6 +18,7 @@ const binary = process.env.MC_PREGEN_BINARY
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const world = 'morecore-world'
 const overlap = process.env.MC_PREGEN_OVERLAP === '1'
+const dimensionalCancel = process.env.MC_PREGEN_DIMENSIONAL_CANCEL === '1'
 const clients = new Set()
 let running
 
@@ -110,8 +111,8 @@ function hash (bytes) {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
-async function terrain (cwd, inspect) {
-  const regionDir = join(cwd, world, 'region')
+async function terrain (cwd, inspect, path = join(world, 'region')) {
+  const regionDir = join(cwd, path)
   let files
   try { files = await readdir(regionDir) } catch (error) {
     if (error.code === 'ENOENT') return { digest: {}, positions: [] }
@@ -231,6 +232,68 @@ async function verifyOverlap () {
   console.log('PASS checkpointed operator edit survives larger pregen after restart: 16 new, 9 unchanged Anvil slots, repeat byte-identical.')
 }
 
+async function verifyDimensionCancellation () {
+  const cwd = await fixture('dimension-cancel')
+  await writeFile(join(cwd, 'morecore.toml'),
+    '[threading]\ntick-threads = 2\n[world]\npersistent = true\nmultiworld = true\n')
+  const s = await start(cwd)
+  const group = 'morecore-multiworld'
+  const overworld = join(group, world, 'region')
+  const nether = join(group, 'morecore-world-nether', 'DIM-1', 'region')
+  const end = join(group, 'morecore-world-end', 'DIM1', 'region')
+  const consoleInitial = await lineAfter(s, command(s, 'morecore pregen 1'), /Pregen complete/i)
+  totals(consoleInitial, 9, 0, 0)
+  const overworldBefore = await terrain(cwd, undefined, overworld)
+
+  const operator = openClient(s.port, '1.21.11', 'PregenDimension')
+  clients.add(operator.client)
+  const messages = []
+  let currentWorld
+  operator.client.on('system_chat', packet => messages.push(JSON.stringify(packet)))
+  operator.client.on('respawn', packet => { currentWorld = (packet.worldState ?? packet).name })
+  const fail = () => operator.error ? new Error(operator.error) : serverError(s)
+  await until(() => operator.centerChunkReady, 'Pregen operator did not receive spawn terrain', fail)
+  await lineAfter(s, command(s, 'op PregenDimension'), /commands\.op\.success PregenDimension/)
+  command(s, 'morecore dimension nether PregenDimension')
+  await until(() => currentWorld === 'minecraft:the_nether', 'Pregen operator did not enter the Nether', fail)
+
+  const report = async (tail, wanted) => {
+    const before = messages.length
+    let response
+    operator.client.chat('/morecore pregen ' + tail)
+    await until(() => (response = messages.slice(before).find(line => wanted.test(line))),
+      `No Nether pregen response for ${tail}`, fail)
+    return response
+  }
+  await report('64', /Pregen started/i)
+  await until(async () => /created [1-9]\d*/.test(await report('status', /Pregen (started|running)/i)),
+    'Nether pregen did not write any records before cancellation', fail)
+  await lineAfter(s, command(s, 'morecore pregen 5'), /Pregen (started|running)/i)
+  const stopping = await report('cancel', /Pregen cancell?ing|Pregen cancelled/i)
+  if (!stopping.includes('pending 0')) {
+    await until(async () => /Pregen cancelled: .*pending 0/i.test(await report('status', /Pregen cancell/i)),
+      'Nether cancellation did not drain its disk queue', fail)
+  }
+  const stopped = await terrain(cwd, ({ chunk }) => {
+    assert.equal(blockFromRecord(chunk, 4, 63, 4), 'minecraft:netherrack')
+  }, nether)
+  assert.ok(stopped.positions.length > 0 && stopped.positions.length < 129 ** 2,
+    'Wrong number of Nether records after cancellation')
+
+  const completed = await lineAfter(s, command(s, 'morecore pregen status'), /Pregen complete: .*pending 0/i)
+  assert.match(completed, /selected 121\/121/, 'Console did not report completed Overworld job')
+  const after = await terrain(cwd, ({ chunk }) => {
+    assert.equal(blockFromRecord(chunk, 4, 3, 4), 'minecraft:grass_block')
+  }, overworld)
+  assert.ok(after.positions.length > overworldBefore.positions.length &&
+    overworldBefore.positions.every(p => after.positions.includes(p)), 'Overworld did not finish non-overlapping new writes')
+  assert.deepEqual(await terrain(cwd, undefined, nether), stopped, 'Nether disk changed after cancellation acknowledgement')
+  assert.deepEqual(await terrain(cwd, undefined, end), { positions: [], digest: {} }, 'Unselected End received pregen writes')
+  await report('status', /Pregen cancelled: .*pending 0/i)
+  await stop(s)
+  console.log('PASS concurrent managed-world pregen: Nether cancels cleanly, Overworld finishes, no late Nether or unrelated End writes.')
+}
+
 try {
   const cwd = await fixture('persistent')
   const server = await start(cwd)
@@ -309,6 +372,7 @@ try {
   await stop(brokenServer)
   console.log('PASS corrupt region stops pregeneration without rewriting its bytes.')
   if (overlap) await verifyOverlap()
+  if (dimensionalCancel) await verifyDimensionCancellation()
 } catch (error) {
   if (running) console.error(running.lines.slice(-20).join('\n'))
   throw error

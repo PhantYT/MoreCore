@@ -108,6 +108,20 @@ pub(in crate::game) fn plain_note_instrument(base: BlockState) -> Option<&'stati
     match base.block().name {
         "dirt" | "grass_block" => Some("harp"),
         "stone" => Some("basedrum"),
+        "oak_planks" => Some("bass"),
+        "sand" => Some("snare"),
+        "glass" => Some("hat"),
+        _ => None,
+    }
+}
+
+fn plain_note_sound(instrument: &str) -> Option<&'static str> {
+    match instrument {
+        "harp" => Some("minecraft:block.note_block.harp"),
+        "basedrum" => Some("minecraft:block.note_block.basedrum"),
+        "bass" => Some("minecraft:block.note_block.bass"),
+        "snare" => Some("minecraft:block.note_block.snare"),
+        "hat" => Some("minecraft:block.note_block.hat"),
         _ => None,
     }
 }
@@ -117,22 +131,16 @@ pub(in crate::game) fn tune_plain_note(
     state: BlockState,
     base: BlockState,
 ) -> Option<(BlockState, f32, &'static str)> {
-    if !state.is_valid()
-        || state.block().name != "note_block"
-        || !matches!(state.get("instrument"), Some("harp" | "basedrum"))
-    {
+    if !state.is_valid() || state.block().name != "note_block" {
         return None;
     }
+    plain_note_sound(state.get("instrument")?)?;
     let note: u8 = state.get("note")?.parse().ok()?;
     if note > 24 {
         return None;
     }
     let instrument = plain_note_instrument(base)?;
-    let sound = match instrument {
-        "harp" => "minecraft:block.note_block.harp",
-        "basedrum" => "minecraft:block.note_block.basedrum",
-        _ => return None,
-    };
+    let sound = plain_note_sound(instrument)?;
     let next = (note + 1) % 25;
     let tuned = state
         .with("instrument", instrument)?
@@ -142,12 +150,10 @@ pub(in crate::game) fn tune_plain_note(
 
 /// Rebind only the instrument; this is also used for silent neighbor edits.
 pub(in crate::game) fn learn_plain_note_base(state: BlockState, base: BlockState) -> Option<BlockState> {
-    if !state.is_valid()
-        || state.block().name != "note_block"
-        || !matches!(state.get("instrument"), Some("harp" | "basedrum"))
-    {
+    if !state.is_valid() || state.block().name != "note_block" {
         return None;
     }
+    plain_note_sound(state.get("instrument")?)?;
     state.with("instrument", plain_note_instrument(base)?)
 }
 
@@ -170,7 +176,14 @@ mod tests {
     #[test]
     fn plain_notes_learn_known_base_wrap_and_keep_power() {
         let block = |name| BlockState::parse(name).unwrap();
-        for (base, instrument) in [("dirt", "harp"), ("grass_block", "harp"), ("stone", "basedrum")] {
+        for (base, instrument) in [
+            ("dirt", "harp"),
+            ("grass_block", "harp"),
+            ("stone", "basedrum"),
+            ("oak_planks", "bass"),
+            ("sand", "snare"),
+            ("glass", "hat"),
+        ] {
             assert_eq!(plain_note_instrument(block(base)), Some(instrument));
             for powered in ["false", "true"] {
                 for note in 0..=24 {
@@ -199,8 +212,14 @@ mod tests {
             }
         }
         let harp = block("note_block[instrument=harp]");
-        assert!(tune_plain_note(harp, block("sand")).is_none());
-        assert!(tune_plain_note(block("note_block[instrument=bass]"), block("stone")).is_none());
+        assert!(tune_plain_note(harp, block("clay")).is_none());
+        assert!(tune_plain_note(block("note_block[instrument=flute]"), block("stone")).is_none());
+        let bass = block("note_block[instrument=bass,note=17,powered=true]");
+        let hat = learn_plain_note_base(bass, block("glass")).unwrap();
+        assert_eq!(hat, block("note_block[instrument=hat,note=17,powered=true]"));
+        let (snare, _, sound) = tune_plain_note(hat, block("sand")).unwrap();
+        assert_eq!(snare, block("note_block[instrument=snare,note=18,powered=true]"));
+        assert_eq!(sound, "minecraft:block.note_block.snare");
         assert!(tune_plain_note(harp, BlockState(u16::MAX)).is_none());
     }
 
