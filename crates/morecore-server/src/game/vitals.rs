@@ -11,6 +11,8 @@ const REGEN_INTERVAL_TICKS: u64 = 80;
 const REGEN_SATURATED_INTERVAL_TICKS: u64 = 10;
 const REGEN_EXHAUSTION: f32 = 6.0;
 const STARVATION_INTERVAL_TICKS: u64 = 80;
+const HOT_FLOOR_INTERVAL_TICKS: u64 = 10;
+const HOT_FLOOR_SAMPLE_TICKS: u64 = 25;
 
 /// The fields of the health packet. Exhaustion is deliberately not part of this snapshot.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,6 +28,9 @@ pub(super) struct Vitals {
     exhaustion: f32,
     /// Volatile countdown only; it is deliberately not stored in player data.
     starvation: Option<(u64, u64)>,
+    /// Runtime-only, never reconstructed from a saved location or an old teleport.
+    hot_floor_sample: Option<u64>,
+    last_hot_floor_damage: Option<u64>,
 }
 
 /// Result of a lethal-capable damage attempt, computed from wire-visible health.
@@ -46,6 +51,8 @@ impl Default for Vitals {
             },
             exhaustion: 0.0,
             starvation: None,
+            hot_floor_sample: None,
+            last_hot_floor_damage: None,
         }
     }
 }
@@ -70,6 +77,8 @@ impl Vitals {
             },
             exhaustion,
             starvation: None,
+            hot_floor_sample: None,
+            last_hot_floor_damage: None,
         })
     }
 
@@ -131,6 +140,32 @@ impl Vitals {
             3 => can_die || self.wire.health > 1.0,
             _ => false,
         }
+    }
+
+    pub(super) fn set_hot_floor_sample(&mut self, sample: Option<u64>) {
+        self.hot_floor_sample = sample;
+    }
+
+    pub(super) fn has_recent_hot_floor_sample(&self, now: u64) -> bool {
+        self.hot_floor_sample
+            .and_then(|then| now.checked_sub(then))
+            .is_some_and(|age| age <= HOT_FLOOR_SAMPLE_TICKS)
+    }
+
+    /// Attempts on stationary hot blocks share one per-player cadence. Walking off
+    /// does not reset the last applied opportunity or permit a rapid return to bypass it.
+    pub(super) fn hot_floor_due(&mut self, now: u64) -> bool {
+        if !self.is_alive()
+            || !self.has_recent_hot_floor_sample(now)
+            || self.last_hot_floor_damage.is_some_and(|then| {
+                now.checked_sub(then)
+                    .is_none_or(|age| age < HOT_FLOOR_INTERVAL_TICKS)
+            })
+        {
+            return false;
+        }
+        self.last_hot_floor_damage = Some(now);
+        true
     }
 
     /// Apply damage without entering a death state. Returns whether the health packet changed.
@@ -256,6 +291,26 @@ fn valid_amount(amount: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hot_floor_requires_recent_grounded_sample_and_does_not_stack_on_reentry() {
+        let mut vitals = Vitals::default();
+        assert!(!vitals.hot_floor_due(100));
+        vitals.set_hot_floor_sample(Some(100));
+        assert!(vitals.hot_floor_due(100));
+        assert!(!vitals.hot_floor_due(100));
+        assert!(!vitals.hot_floor_due(109));
+        vitals.set_hot_floor_sample(None);
+        assert!(!vitals.hot_floor_due(110));
+        vitals.set_hot_floor_sample(Some(108));
+        assert!(!vitals.hot_floor_due(108));
+        assert!(vitals.hot_floor_due(110));
+        assert!(!vitals.hot_floor_due(134));
+        vitals.set_hot_floor_sample(Some(134));
+        assert!(vitals.hot_floor_due(134));
+        let restored = Vitals::from_saved(20.0, 20, 5.0, 0.0).unwrap();
+        assert!(!restored.has_recent_hot_floor_sample(134));
+    }
 
     #[test]
     fn saturated_regeneration_uses_ten_ticks_and_fractional_vanilla_amount() {

@@ -26,6 +26,12 @@ const worlds = {
   end: { id: 'minecraft:the_end', ground: 'end_stone', y: 64, name: 'end', file: 'morecore-world-end/DIM1/region/r.0.0.mca', block: 'stone' }
 }
 const clients = new Set()
+const negativeNether = process.env.MC_MULTIWORLD_STORAGE_NEGATIVE_NETHER === '1'
+const signedMarkers = [
+  { pos: new Vec3(-2, worlds.nether.y, -2), name: 'obsidian', file: 'r.-1.-1.mca', slot: 1023 },
+  { pos: new Vec3(-514, worlds.nether.y, -514), name: 'gold_block', file: 'r.-2.-2.mca', slot: 1023 }
+]
+
 
 function uuid (name) {
   const b = createHash('md5').update(`OfflinePlayer:${name}`).digest()
@@ -199,6 +205,52 @@ async function waitForWorld (server, state, world) {
     () => problem(server, [state]))
 }
 
+async function goToSignedMarker (server, state, p) {
+  const x = p.x + 0.5
+  const y = p.y
+  const z = p.z + 2.5
+  const old = state.positions
+  state.bot.chat(`/tp ${x} ${y} ${z}`)
+  await until(() => state.positions > old && state.position?.[0] === x &&
+    state.position?.[1] === y && state.position?.[2] === z &&
+    state.bot.blockAt(p.offset(0, -1, 0))?.name === 'netherrack',
+  `Missing signed Nether terrain at ${p}`, () => problem(server, [state]))
+  await sleep(150)
+}
+
+async function checkSignedNether (server, state, edit) {
+  for (const { pos, name } of signedMarkers) {
+    await goToSignedMarker(server, state, pos)
+    if (edit) {
+      assert.equal(state.bot.blockAt(pos)?.name, 'air')
+      await inject(state, 36, name, 1)
+      state.bot.setQuickBarSlot(0)
+      state.bot._client.write('block_place', {
+        hand: 0, location: pos.offset(0, -1, 0), direction: 1,
+        cursorX: 0.5, cursorY: 1, cursorZ: 0.5, insideBlock: false, worldBorderHit: false, sequence: 10
+      })
+    }
+    await until(() => state.bot.blockAt(pos)?.name === name,
+      `Missing ${name} at signed Nether coordinate ${pos}`, () => problem(server, [state]))
+  }
+}
+
+async function signedRegionDigests () {
+  const result = []
+  for (const { file, slot } of signedMarkers) {
+    const dir = join(grouped, 'morecore-world-nether', 'DIM-1', 'region')
+    const bytes = await readFile(join(dir, file))
+    const record = bytes.readUInt32BE(slot * 4)
+    assert.ok((record >>> 8) >= 2 && (record & 255) > 0, `Invalid Anvil location for ${file} slot ${slot}`)
+    assert.ok((record >>> 8) * 4096 + (record & 255) * 4096 <= bytes.length,
+      `Anvil location outside ${file}`)
+    await assert.rejects(readFile(join(grouped, 'morecore-world', 'region', file)), { code: 'ENOENT' })
+    await assert.rejects(readFile(join(grouped, 'morecore-world-end', 'DIM1', 'region', file)), { code: 'ENOENT' })
+    result.push(createHash('sha256').update(bytes).digest('hex'))
+  }
+  return result
+}
+
 async function rejectUnownedGroup () {
   const working = join(root, 'unowned-fixture')
   const target = join(working, 'morecore-multiworld')
@@ -305,6 +357,7 @@ try {
     })
     await until(() => state.bot.blockAt(p)?.name === world.block, `${state.name}: could not place world marker in ${world.id}`,
       () => problem(server, states))
+    if (negativeNether && world === worlds.nether) await checkSignedNether(server, state, true)
     await inject(state, 37, item(i), count(i))
     state.bot.setQuickBarSlot(1)
     // Use this same client connection to order the slot update before the position update.
@@ -327,6 +380,8 @@ try {
     assert.ok(region.readUInt32BE(0) > 0, 'Expected a persisted chunk at 0,0')
   }
 
+  const signedBefore = negativeNether ? await signedRegionDigests() : []
+
   server = await start(true)
   states = profiles.map(p => enter(server, p))
   await Promise.all(states.map((state, i) => waitForWorld(server, state, destinations[i])))
@@ -342,6 +397,7 @@ try {
     console.log(`PASS ${state.version}: direct login to ${world.id} after restart, restored block/pose/selected inventory.`)
   }
   // Inspect the other realm in the same live session after reopening; x/z is identical.
+  if (negativeNether) await checkSignedNether(server, states[0], false)
   const visitor = states[0]
   await transfer(server, visitor, worlds.end, () => visitor.bot.chat('/morecore dimension end'))
   assert.equal(visitor.bot.blockAt(marker(worlds.end))?.name, worlds.end.block, 'Nether edit leaked into End')
@@ -349,6 +405,10 @@ try {
   assert.equal(visitor.bot.heldItem?.count, count(0))
   assert.deepEqual(states[1].respawns, [], 'Already present End client should not be moved')
   await stop(server, true)
+  if (negativeNether) {
+    assert.deepEqual(await signedRegionDigests(), signedBefore, 'Read-only reboot changed signed Nether regions')
+    console.log('PASS signed Nether regions: two exact negative Anvil slots, original states after restart, unchanged region bytes and no leakage to other dimensions.')
+  }
   assert.deepEqual(await snapshots(standalone), standaloneBaseline, 'Grouped run modified standalone world bytes')
   console.log('PASS isolated terrain roots, shared player profiles and byte-identical standalone save.')
   await rejectUnownedGroup()

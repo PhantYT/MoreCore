@@ -20,6 +20,7 @@ const binary = process.env.MC_VITALS_BINARY
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const testStarvation = process.env.MC_VITALS_STARVATION === '1'
 const testHayFall = process.env.MC_VITALS_HAY_FALL === '1'
+const testHotFloor = process.env.MC_VITALS_HOT_FLOOR === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `Vitals${index}`, level: 3 }))
@@ -220,6 +221,65 @@ async function check (server, state, index, enabled) {
     state.bot.chat('/gamemode ' + name)
     await wait(() => state.bot.game.gameMode === name, 'gamemode change not observed: ' + name)
     await sendFence()
+  }
+
+  if (testHotFloor) {
+    await mode('creative')
+    await tele(6)
+    const Item = prismarineItem(state.bot.registry)
+    const magma = new Item(state.bot.registry.itemsByName.magma_block.id, 1)
+    state.bot._client.write('set_creative_slot', { slot: 36, item: Item.toNotch(magma) })
+    state.bot._client.write('held_item_slot', { slotId: 0 })
+    const ground = new Vec3(Math.floor(x), 3, Math.floor(z))
+    state.bot._client.write('block_place', {
+      hand: 0, location: ground, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+      insideBlock: false, worldBorderHit: false, sequence: 1
+    })
+    await wait(() => state.bot.blockAt(ground.offset(0, 1, 0))?.name === 'magma_block', 'fixture magma not placed')
+    const sneak = value => {
+      if (state.legacy) {
+        state.bot._client.write('entity_action', {
+          entityId: state.bot.entity.id, actionId: value ? 'start_sneaking' : 'stop_sneaking', jumpBoost: 0
+        })
+      } else {
+        state.bot._client.write('player_input', { inputs: { shift: value } })
+      }
+    }
+    const contact = grounded => positionPacket(state, [x, 5, z], grounded)
+    const exit = () => positionPacket(state, [x + 1, 4, z], true)
+    const quiet = async (label, action) => {
+      const mark = state.health.length
+      action()
+      await sleep(650)
+      await sendFence()
+      expectUnchanged(mark, label)
+    }
+    await quiet('Creative is immune to magma contact', () => contact(true))
+    exit()
+    await sendFence()
+    await mode('survival')
+    await quiet('airborne sample alone cannot start magma contact', () => contact(false))
+    sneak(true)
+    await quiet('sneaking over magma stays safe', () => contact(true))
+    exit()
+    sneak(false)
+    await sendFence()
+    if (enabled) {
+      const mark = state.health.length
+      contact(true)
+      await wait(() => same(state.health.at(-1), [19, 20, 5]), 'first contact must deal one damage')
+      const first = performance.now()
+      await wait(() => same(state.health.at(-1), [18, 20, 5]), 'stationary magma contact must repeat')
+      assert.ok(performance.now() - first >= 380, 'hot-floor damage ignored its 10-tick rate')
+      exit()
+      await sleep(650)
+      await sendFence()
+      assert.deepEqual(state.health.slice(mark), [[19, 20, 5], [18, 20, 5]], 'stepping off magma must leave no damage debt')
+    } else {
+      await quiet('hot-floor damage disabled without opt-in', () => contact(true))
+    }
+    console.log(`PASS ${state.version}: known grounded magma contact ${enabled ? 'deals exact spaced damage and stops on exit' : 'is disabled by default'}; Creative, airborne and sneak stay quiet.`)
+    return
   }
 
   if (testHayFall) {

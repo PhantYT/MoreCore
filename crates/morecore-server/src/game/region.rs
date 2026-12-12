@@ -850,6 +850,9 @@ impl Region {
             self.tick_observer_pulses(ctx);
         }
         self.process_inboxes(ctx);
+        if ctx.config.experimental_vitals {
+            self.tick_hot_floor(ctx);
+        }
         if ctx.config.experimental_chests || ctx.config.experimental_retained_chest_view {
             self.validate_chest_views();
         }
@@ -1508,6 +1511,9 @@ impl Region {
         p.on_ground = m.on_ground;
         if !m.on_ground {
             p.cancel_mining();
+            if ctx.config.experimental_vitals {
+                p.vitals.set_hot_floor_sample(None);
+            }
         }
         let Some(new) = m.pos else {
             if ctx.config.experimental_pressure_plates && m.on_ground && !was_on_ground {
@@ -1542,14 +1548,66 @@ impl Region {
         let previous = p.pos;
         p.visibility_moved |= (new[0], new[2]) != (previous[0], previous[2]);
         p.pos = new;
-        if ctx.config.experimental_vitals && (new != previous || was_on_ground != m.on_ground) {
-            self.observe_vitals(ctx, i, previous, new, m.on_ground);
+        if ctx.config.experimental_vitals {
+            p.vitals.set_hot_floor_sample(m.on_ground.then_some(ctx.tick));
+            if new != previous || was_on_ground != m.on_ground {
+                self.observe_vitals(ctx, i, previous, new, m.on_ground);
+            }
         }
         if self.players[i].chunk() != old_chunk {
             self.update_view(ctx, i);
         }
         if ctx.config.experimental_pressure_plates && (new != previous || was_on_ground != m.on_ground) {
             self.activate_plate(ctx, i);
+        }
+    }
+
+    /// One conservative hot-floor contact: grounded over the centre of an owned,
+    /// already-sent magma block, with air at feet and head. Never loads terrain.
+    fn tick_hot_floor(&mut self, ctx: &Shared<'_>) {
+        use morecore_types::{Direction, GameMode};
+
+        for p in &mut self.players {
+            if p.removed
+                || !p.vitals.is_alive()
+                || p.awaiting_teleport.is_some()
+                || p.dimension_switch_pending
+                || !p.on_ground
+                || p.sneaking
+                || !matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
+                || !p.vitals.has_recent_hot_floor_sample(ctx.tick)
+            {
+                continue;
+            }
+            let [x, y, z] = p.pos;
+            if (y - y.round()).abs() >= 0.001
+                || !(0.3..=0.7).contains(&(x - x.floor()))
+                || !(0.3..=0.7).contains(&(z - z.floor()))
+            {
+                continue;
+            }
+            let feet = BlockPos::new(x.floor() as i32, y.round() as i32, z.floor() as i32);
+            let chunk = feet.chunk();
+            if !self.sections.owns(SectionPos::of(chunk)) || !p.view.sent.contains(&chunk) {
+                continue;
+            }
+            if self.chunks.block(feet).is_some_and(BlockState::is_air)
+                && self
+                    .chunks
+                    .block(feet.relative(Direction::Up))
+                    .is_some_and(BlockState::is_air)
+                && self
+                    .chunks
+                    .block(feet.relative(Direction::Down))
+                    .is_some_and(|floor| floor.block().name == "magma_block")
+                && p.vitals.hot_floor_due(ctx.tick)
+            {
+                p.apply_hurt(
+                    1.0,
+                    ctx.config.experimental_death,
+                    "You discovered the floor was lava.",
+                );
+            }
         }
     }
 
@@ -1664,6 +1722,7 @@ impl Region {
         p.eating.cancel();
         p.regen.reset();
         p.vitals.reset_starvation();
+        p.vitals.set_hot_floor_sample(None);
         p.pos = pos;
         p.yaw = yaw;
         p.pitch = pitch;

@@ -1865,6 +1865,16 @@ impl Region {
         if !source.is_valid() {
             return None;
         }
+        if config.experimental_comparators
+            && block::comparator_state::output_direction(source) == Some(input.opposite())
+        {
+            // The neighboring block's visual powered bit is not authoritative.
+            // If its analog value was retired or not sampled yet, hold the
+            // existing repeater output rather than inventing a falling edge.
+            return self
+                .comparator_strength_at(behind, source, input.opposite())
+                .map(|strength| strength > 0);
+        }
         Some(
             block::wire_state::direct_source(source)
                 || block::wire_state::wire_power(source).is_some_and(|p| p > 0)

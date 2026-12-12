@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const rearFixture = process.env.MC_PLAIN_REPEATER_REAR_COMPARATOR === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-repeater-lock-'))
 const binary = process.env.MC_PLAIN_REPEATER_LOCK_BINARY
   ? resolve(process.env.MC_PLAIN_REPEATER_LOCK_BINARY)
@@ -134,7 +135,7 @@ const equal = (a, b) => a?.length === b.length && b.every((value, i) => value ==
 
 async function check (server, actor, viewer, enabled) {
   const x = 5.5 + Number(actor.name.at(-1)) * 160
-  const anchor = [x, 4, 5.5]
+  const anchor = [rearFixture ? x - 1.5 : x, 4, 5.5]
   const wait = (ready, message, timeout) => until(ready, actor.version + ': ' + message,
     () => problem(server, actor) ?? problem(server, viewer), timeout)
   const sendFence = async (state = actor) => {
@@ -199,6 +200,36 @@ async function check (server, actor, viewer, enabled) {
   await place('redstone_lamp', 1, output)
   assert.ok(lit(false))
 
+  if (rearFixture) {
+    // North-facing comparator sends south into the repeater's rear (north)
+    // input. A complete cake source provides strength 14, not just 15.
+    const cake = input.offset(0, 0, -1)
+    await place('comparator', 3, input)
+    assert.ok(prop(input, 'facing', 'north'))
+    await place('cake', 2, cake)
+    await wait(() => prop(input, 'powered', true), 'aligned cake comparator did not become active')
+    if (enabled) {
+      await wait(() => powered(true) && lit(true),
+        'aligned rear analog comparator did not power repeater and its lamp')
+    } else {
+      await sendFence()
+      assert.ok(powered(false) && lit(false), 'comparator activated a default-off repeater')
+    }
+    await dig(cake)
+    await wait(() => prop(input, 'powered', false) && powered(false) && lit(false),
+      'repeater or lamp kept power after rear comparator fell to zero')
+    await dig(input)
+    look(90)
+    await place('comparator', 3, input)
+    assert.ok(prop(input, 'facing', 'east'))
+    await place('redstone_block', 2, input.offset(1, 0, 0))
+    await wait(() => prop(input, 'powered', true), 'sideways comparator control never powered')
+    await sendFence()
+    assert.ok(locked(false) && powered(false) && lit(false),
+      'sideways comparator must not act as a rear source')
+    console.log(`PASS ${actor.version}: rear repeater reads only aligned sampled comparator output, not perpendicular power (repeater flag ${enabled}).`)
+    return
+  }
   if (!enabled) {
     // A powered, correctly oriented comparator is allowed in this fixture;
     // it must not enable an otherwise default-off repeater or its side lock.
