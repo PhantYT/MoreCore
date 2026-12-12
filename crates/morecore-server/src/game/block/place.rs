@@ -988,18 +988,24 @@ pub(in crate::game) fn diode_uses_stone_floor(
 }
 
 /// A dry flat rail uses a known rigid floor. No adjacent track may exist at
-/// any of the three connection heights. Powered specialized rails, slopes,
-/// and liquids are left to their own update rules.
+/// any of the three connection heights. Only the powered/activator rail
+/// experiment allows removing a powered rail from exact stone; no slopes or water.
 pub(in crate::game) fn isolated_rail_uses_floor(
     rail: BlockState,
     support: BlockState,
     face: Direction,
+    allow_powered: bool,
     mut neighbor: impl FnMut(Direction, i32) -> Option<BlockState>,
 ) -> bool {
     face == Up
         && rail.is_valid()
+        && support.is_valid()
         && is_rail_name(rail.block().name)
-        && (rail.block().name == "rail" || rail.get("powered") == Some("false"))
+        && (rail.block().name == "rail"
+            || rail.get("powered") == Some("false")
+            || (allow_powered
+                && matches!(rail.block().name, "powered_rail" | "activator_rail")
+                && support.block().name == "stone"))
         && known_rail_floor(support) == Some(true)
         && matches!(
             rail.get("shape"),
@@ -2506,19 +2512,33 @@ mod soil_tests {
 
     #[test]
     fn only_dry_flat_inactive_rail_without_known_connections_uses_rigid_floor() {
-        let block = |name| BlockState::parse(name).unwrap();
+        let block = |name: &str| BlockState::parse(name).unwrap();
         let support = block("stone");
         let rail = block("rail[shape=east_west,waterlogged=false]");
         let clear = |_, _| Some(BlockState::AIR);
-        assert!(isolated_rail_uses_floor(rail, support, Up, clear));
-        assert!(!isolated_rail_uses_floor(rail, support, North, clear));
+        assert!(isolated_rail_uses_floor(rail, support, Up, false, clear));
+        for name in ["powered_rail", "activator_rail", "detector_rail"] {
+            let on = block(&format!("{name}[shape=east_west,powered=true,waterlogged=false]"));
+            assert_eq!(
+                isolated_rail_uses_floor(on, support, Up, true, clear),
+                name != "detector_rail"
+            );
+            assert!(!isolated_rail_uses_floor(on, support, Up, false, clear));
+        }
+        assert!(!isolated_rail_uses_floor(rail, support, North, false, clear));
         for eligible in [
             "rail[shape=north_west,waterlogged=false]",
             "powered_rail[shape=east_west,powered=false,waterlogged=false]",
             "detector_rail[shape=north_south,powered=false,waterlogged=false]",
             "activator_rail[shape=north_south,powered=false,waterlogged=false]",
         ] {
-            assert!(isolated_rail_uses_floor(block(eligible), support, Up, clear));
+            assert!(isolated_rail_uses_floor(
+                block(eligible),
+                support,
+                Up,
+                false,
+                clear
+            ));
         }
         for other in [
             "rail[shape=ascending_east,waterlogged=false]",
@@ -2528,12 +2548,12 @@ mod soil_tests {
             "activator_rail[shape=north_south,powered=false,waterlogged=true]",
             "powered_rail[shape=ascending_west,powered=false,waterlogged=false]",
         ] {
-            assert!(!isolated_rail_uses_floor(block(other), support, Up, clear));
+            assert!(!isolated_rail_uses_floor(block(other), support, Up, false, clear));
         }
         for side in [North, South, East, West] {
             for dy in -1..=1 {
                 for adjacent in [None, Some(block("detector_rail"))] {
-                    assert!(!isolated_rail_uses_floor(rail, support, Up, |d, y| {
+                    assert!(!isolated_rail_uses_floor(rail, support, Up, false, |d, y| {
                         if (d, y) == (side, dy) {
                             adjacent
                         } else {
@@ -2582,7 +2602,7 @@ mod soil_tests {
                 );
                 let rail = block(name);
                 assert_eq!(
-                    isolated_rail_uses_floor(rail, floor, Up, |_, _| Some(BlockState::AIR)),
+                    isolated_rail_uses_floor(rail, floor, Up, false, |_, _| Some(BlockState::AIR)),
                     valid
                 );
             }
@@ -2591,6 +2611,7 @@ mod soil_tests {
             block("rail"),
             BlockState(u16::MAX),
             Up,
+            false,
             |_, _| Some(BlockState::AIR),
         ));
     }

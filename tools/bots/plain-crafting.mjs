@@ -34,7 +34,8 @@ const testWorkbenchRedSandstoneSlab = process.env.MC_PLAIN_WORKBENCH_RED_SANDSTO
 const testWorkbenchPaper = process.env.MC_PLAIN_WORKBENCH_PAPER === '1'
 const testWorkbenchCoalBlock = process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchCompass = process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
-const testCauldronRefill = process.env.MC_PLAIN_SURVIVAL_CAULDRON_REFILL === '1'
+const testCauldronOffhand = process.env.MC_PLAIN_SURVIVAL_CAULDRON_OFFHAND === '1'
+const testCauldronRefill = testCauldronOffhand || process.env.MC_PLAIN_SURVIVAL_CAULDRON_REFILL === '1'
 const testCauldronWater = testCauldronRefill || process.env.MC_PLAIN_SURVIVAL_CAULDRON_WATER === '1'
 const testWorkbenchHotbarResult = process.env.MC_PLAIN_WORKBENCH_HOTBAR_RESULT === '1'
 const testWorkbenchBucket = testWorkbenchHotbarResult || testCauldronWater || process.env.MC_PLAIN_WORKBENCH_BUCKET === '1'
@@ -1682,8 +1683,8 @@ async function check (server, state, index, enabled, stems) {
           state.bot._client.write('set_creative_slot', { slot: 42, item: Item.toNotch(item) })
           state.bot._client.write('held_item_slot', { slotId: 6 })
         }
-        const use = (location, sequence = ++state.action) => state.bot._client.write('block_place', {
-          direction: 1, hand: 0, location, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+        const use = (location, sequence = ++state.action, hand = 0) => state.bot._client.write('block_place', {
+          direction: 1, hand, location, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
           insideBlock: false, worldBorderHit: false, sequence
         })
         await mode('creative')
@@ -1717,24 +1718,42 @@ async function check (server, state, index, enabled, stems) {
         await perform(41, {}, true,
           { 36: 'iron_ingot:1', 41: 'bucket:1', 44: 'bucket:1' }, 'store a singleton bucket')
         state.bot._client.write('held_item_slot', { slotId: 5 })
-        use(target)
+        const hand = testCauldronOffhand ? 1 : 0
+        const bucketSlot = testCauldronOffhand ? 45 : 41
+        if (testCauldronOffhand) {
+          state.bot._client.write('block_dig', {
+            status: 6, location: { x: 0, y: 0, z: 0 }, face: 0, sequence: ++state.action
+          })
+          await wait(() => itemName(state.slots[45]) === 'bucket:1' && itemName(state.slots[41]) === null,
+            'authoritative offhand bucket was not equipped')
+          state.bot._client.write('held_item_slot', { slotId: 8 })
+          use(target, ++state.action, 1)
+          await packetFence()
+          assert.equal(Number(block()?.getProperties()?.level), 3, 'occupied main hand must not yield the offhand action')
+          assert.equal(itemName(state.slots[45]), 'bucket:1')
+          state.bot._client.write('held_item_slot', { slotId: 5 })
+          use(target, ++state.action, 0)
+          await packetFence()
+          assert.equal(Number(block()?.getProperties()?.level), 3, 'empty main-hand packet used offhand bucket')
+        }
+        use(target, ++state.action, hand)
         await wait(() => block()?.name === 'cauldron' && Number(block().getProperties()?.level ?? 0) === 0 &&
-          itemName(state.slots[41]) === 'water_bucket:1', 'trusted survival bucket did not draw exact water')
-        use(target, state.action)
+          itemName(state.slots[bucketSlot]) === 'water_bucket:1', 'trusted survival bucket did not draw exact water')
+        use(target, state.action, hand)
         await packetFence()
         assert.equal(block()?.name, 'cauldron')
         assert.equal(Number(block().getProperties()?.level ?? 0), 0)
-        assert.deepEqual(liveState(), { 36: 'iron_ingot:1', 41: 'water_bucket:1', 44: 'bucket:1' })
+        assert.deepEqual(liveState(), { 36: 'iron_ingot:1', [bucketSlot]: 'water_bucket:1', 44: 'bucket:1' })
         if (testCauldronRefill) {
           await sleep(550)
-          use(target)
+          use(target, ++state.action, hand)
           await wait(() => Number(block()?.getProperties()?.level) === 3 &&
-            itemName(state.slots[41]) === 'bucket:1', 'trusted water bucket did not refill the cauldron')
-          use(target, state.action)
+            itemName(state.slots[bucketSlot]) === 'bucket:1', 'trusted water bucket did not refill the cauldron')
+          use(target, state.action, hand)
           await packetFence()
           assert.equal(Number(block()?.getProperties()?.level), 3, 'duplicate use reversed the refill')
-          assert.deepEqual(liveState(), { 36: 'iron_ingot:1', 41: 'bucket:1', 44: 'bucket:1' })
-          console.log(`PASS ${state.version}: one Survival draw/refill cycle conserved a single water volume; duplicate inputs did not reverse either action.`)
+          assert.deepEqual(liveState(), { 36: 'iron_ingot:1', [bucketSlot]: 'bucket:1', 44: 'bucket:1' })
+          console.log(`PASS ${state.version}: one Survival ${testCauldronOffhand ? 'offhand' : 'main-hand'} draw/refill cycle conserved a single water volume; duplicate inputs did not reverse either action.`)
         } else {
           console.log(`PASS ${state.version}: real crafted singleton bucket draws full cauldron once, stacked bucket refuses.`)
         }

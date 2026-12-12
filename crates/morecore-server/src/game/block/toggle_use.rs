@@ -392,6 +392,41 @@ pub(in crate::game) fn direct_note_power(
     Some((state.with("powered", if new { "true" } else { "false" })?, new))
 }
 
+/// Only an isolated dry flat powered/activator rail above known stone
+/// follows adjacent redstone blocks. No rail-to-rail power propagation.
+pub(in crate::game) fn direct_powered_rail(
+    state: BlockState,
+    neighbors: [Option<BlockState>; 6],
+) -> Option<BlockState> {
+    if !state.is_valid()
+        || !matches!(state.block().name, "powered_rail" | "activator_rail")
+        || state.get("waterlogged") != Some("false")
+        || !matches!(state.get("shape"), Some("north_south" | "east_west"))
+        || !neighbors[Direction::Down.id() as usize]
+            .is_some_and(|s| s.is_valid() && s.block().name == "stone")
+        || !neighbors.iter().all(|neighbor| {
+            neighbor.is_some_and(|s| {
+                s.is_valid()
+                    && !matches!(
+                        s.block().name,
+                        "rail" | "powered_rail" | "activator_rail" | "detector_rail"
+                    )
+            })
+        })
+    {
+        return None;
+    }
+    let next = if adjacent_redstone_block(neighbors)? {
+        "true"
+    } else {
+        "false"
+    };
+    if state.get("powered")? == next {
+        return None;
+    }
+    state.with("powered", next)
+}
+
 /// A hopper stores an inverted lock bit. Only a complete known neighborhood
 /// and exact direct redstone blocks are read; this doesn't transfer items.
 pub(in crate::game) fn direct_hopper_lock(
@@ -642,6 +677,38 @@ pub(in crate::game) fn bite_plain_cake(state: BlockState) -> Option<BlockState> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_powered_rail_inputs_do_not_propagate_or_change_shape() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let mut air = [Some(BlockState::AIR); 6];
+        air[Direction::Down.id() as usize] = Some(parse("stone"));
+        let mut powered = air;
+        powered[Direction::East.id() as usize] = Some(parse("redstone_block"));
+        for name in ["powered_rail", "activator_rail"] {
+            let off = parse(&format!(
+                "{name}[shape=east_west,powered=false,waterlogged=false]"
+            ));
+            let on = off.with("powered", "true").unwrap();
+            assert_eq!(direct_powered_rail(off, powered), Some(on));
+            assert_eq!(direct_powered_rail(on, air), Some(off));
+            assert_eq!(direct_powered_rail(on, powered), None);
+            assert_eq!(
+                direct_powered_rail(off.with("waterlogged", "true").unwrap(), powered),
+                None
+            );
+            assert_eq!(
+                direct_powered_rail(off.with("shape", "ascending_east").unwrap(), powered),
+                None
+            );
+            let mut uncertain = powered;
+            uncertain[Direction::West.id() as usize] = None;
+            assert_eq!(direct_powered_rail(off, uncertain), None);
+            uncertain[Direction::West.id() as usize] = Some(parse("detector_rail"));
+            assert_eq!(direct_powered_rail(off, uncertain), None);
+        }
+        assert_eq!(direct_powered_rail(parse("detector_rail"), powered), None);
+    }
 
     #[test]
     fn fence_gate_consumes_only_enabled_facing_repeater_edges() {

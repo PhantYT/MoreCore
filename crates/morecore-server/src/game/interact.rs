@@ -1885,20 +1885,27 @@ impl Region {
                                 .map(|&(_, state)| state)
                                 .or_else(|| self.chunks.loaded_terrain_block(above))
                         })
-                        || block::isolated_rail_uses_floor(attachment, before, face, |side, dy| {
-                            let [dx, _, dz] = side.normal();
-                            let y = pos.y.checked_add(dy)?;
-                            // Outside build height no rail can exist. In-bounds unknown or unowned
-                            // terrain is not evidence that the track is isolated.
-                            if !(min_y..=max_y).contains(&y) {
-                                return Some(BlockState::AIR);
-                            }
-                            let neighbor = BlockPos::new(pos.x.checked_add(dx)?, y, pos.z.checked_add(dz)?);
-                            if !self.may_use(neighbor.chunk()) {
-                                return None;
-                            }
-                            self.chunks.loaded_terrain_block(neighbor)
-                        })
+                        || block::isolated_rail_uses_floor(
+                            attachment,
+                            before,
+                            face,
+                            ctx.config.experimental_direct_powered_rails,
+                            |side, dy| {
+                                let [dx, _, dz] = side.normal();
+                                let y = pos.y.checked_add(dy)?;
+                                // Outside build height no rail can exist. In-bounds unknown or unowned
+                                // terrain is not evidence that the track is isolated.
+                                if !(min_y..=max_y).contains(&y) {
+                                    return Some(BlockState::AIR);
+                                }
+                                let neighbor =
+                                    BlockPos::new(pos.x.checked_add(dx)?, y, pos.z.checked_add(dz)?);
+                                if !self.may_use(neighbor.chunk()) {
+                                    return None;
+                                }
+                                self.chunks.loaded_terrain_block(neighbor)
+                            },
+                        )
                         || block::simple_pressure_plate_uses_support(attachment, before, face)
                         || ((block::inactive_switch_uses_face(attachment, face)
                             || block::dry_amethyst_uses_face(attachment, face))
@@ -2525,6 +2532,20 @@ impl Region {
                         .flatten()
                 });
                 if let Some(replacement) = block::toggle_use::direct_wooden_trapdoor_power(state, neighbors) {
+                    self.change_blocks_raw(ctx, &[(pos, replacement)], None);
+                }
+                continue;
+            }
+            if ctx.config.experimental_direct_powered_rails
+                && matches!(state.block().name, "powered_rail" | "activator_rail")
+            {
+                let neighbors = Direction::ALL.map(|side| {
+                    let neighbor = pos.relative(side);
+                    (neighbor.chunk() == pos.chunk())
+                        .then(|| read(neighbor))
+                        .flatten()
+                });
+                if let Some(replacement) = block::toggle_use::direct_powered_rail(state, neighbors) {
                     self.change_blocks_raw(ctx, &[(pos, replacement)], None);
                 }
                 continue;
@@ -6073,8 +6094,8 @@ impl Region {
         &mut self,
         ctx: &Shared<'_>,
         player: usize,
-        pos: BlockPos,
-        face: Direction,
+        hand: Hand,
+        (pos, face): (BlockPos, Direction),
         sequence: i32,
     ) -> bool {
         use super::inventory::CauldronBucketUse;
@@ -6093,7 +6114,12 @@ impl Region {
         if !matches!(state.block().name, "cauldron" | "water_cauldron") {
             return false;
         }
-        let Some(held) = p.inventory.main_hand() else {
+        // An offhand click is only admitted when the main hand would have
+        // offered no competing item action.
+        if hand == Hand::Off && p.inventory.main_hand().is_some() {
+            return false;
+        }
+        let Some(held) = p.inventory.get(p.inventory.hand_slot(hand)) else {
             return false;
         };
         let Some(info) = morecore_data::ITEMS.get(usize::from(held.item)) else {
@@ -6120,7 +6146,7 @@ impl Region {
                     .loaded_terrain_block(sample)
                     .is_some_and(BlockState::is_air)
         });
-        let plan = p.inventory.plan_cauldron_bucket(action);
+        let plan = p.inventory.plan_cauldron_bucket(hand, action);
         let after = match action {
             CauldronBucketUse::Draw => block::toggle_use::bucket_cauldron(state, false),
             CauldronBucketUse::Refill if state.block().name == "cauldron" => {
@@ -6137,7 +6163,7 @@ impl Region {
                 p.last_cauldron_use = Some((ctx.tick, sequence));
                 debug_assert!(
                     committed,
-                    "preflighted singleton bucket stays selected during block edit"
+                    "preflighted singleton bucket stays in its hand during block edit"
                 );
                 self.publish_block_change(ctx, pos, old, after, None);
                 self.notify_block_changes(ctx, &[(pos, after)]);
@@ -6145,7 +6171,7 @@ impl Region {
             }
         }
         let inventory = &mut self.players[player].inventory;
-        inventory.sync_slot(inventory.selected_slot());
+        inventory.sync_slot(inventory.hand_slot(hand));
         self.resend_block(ctx, player, pos);
         true
     }
@@ -6508,8 +6534,7 @@ impl Region {
         }
         if may_use_block
             && ctx.config.experimental_survival_cauldron_water
-            && hand == Hand::Main
-            && self.try_exchange_cauldron_water(ctx, i, pos, face, sequence)
+            && self.try_exchange_cauldron_water(ctx, i, hand, (pos, face), sequence)
         {
             return;
         }

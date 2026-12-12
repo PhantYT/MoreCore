@@ -107,21 +107,28 @@ impl NetShared {
         let Some(window) = self.config.connection_throttle else {
             return false;
         };
-        if ip.to_canonical().is_loopback() {
+        let Some(ip) = throttle_ip(ip) else {
             return false;
-        }
-        let now = Instant::now();
+        };
         let Ok(mut map) = self.throttle.lock() else {
             return false;
         };
-        if map.len() > 4096 {
-            map.retain(|_, t| now.duration_since(*t) < window);
-        }
-        match map.insert(ip, now) {
-            Some(prev) => now.duration_since(prev) < window,
-            None => false,
-        }
+        // Capture the time in the same order as updates to the shared map.
+        record_throttle(&mut map, ip, Instant::now(), window)
     }
+}
+
+fn throttle_ip(ip: IpAddr) -> Option<IpAddr> {
+    let canonical = ip.to_canonical();
+    (!canonical.is_loopback()).then_some(canonical)
+}
+
+fn record_throttle(map: &mut HashMap<IpAddr, Instant>, ip: IpAddr, now: Instant, window: Duration) -> bool {
+    if map.len() > 4096 {
+        map.retain(|_, t| now.duration_since(*t) < window);
+    }
+    map.insert(ip, now)
+        .is_some_and(|prev| now.duration_since(prev) < window)
 }
 
 async fn wait_for_listener_shutdown(shutdown: &mut watch::Receiver<bool>) {
@@ -382,6 +389,45 @@ pub fn play_encoder(config: &ServerConfig) -> FrameEncoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconnect_throttle_shares_a_bucket_for_native_and_mapped_ipv4() {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+
+        let native = Ipv4Addr::new(192, 0, 2, 6);
+        let mapped = native.to_ipv6_mapped();
+        let other = Ipv4Addr::new(192, 0, 2, 7);
+        let window = Duration::from_secs(3);
+        let now = Instant::now();
+        let native = throttle_ip(native.into()).unwrap();
+        let mapped = throttle_ip(mapped.into()).unwrap();
+        let other = throttle_ip(other.into()).unwrap();
+        assert_eq!(native, mapped);
+        assert!(throttle_ip(Ipv4Addr::LOCALHOST.to_ipv6_mapped().into()).is_none());
+        assert!(throttle_ip(Ipv6Addr::LOCALHOST.into()).is_none());
+
+        let mut map = HashMap::new();
+        assert!(!record_throttle(&mut map, native, now, window));
+        assert!(record_throttle(
+            &mut map,
+            mapped,
+            now + Duration::from_secs(1),
+            window
+        ));
+        assert!(!record_throttle(
+            &mut map,
+            other,
+            now + Duration::from_secs(2),
+            window
+        ));
+        assert!(!record_throttle(
+            &mut map,
+            native,
+            now + Duration::from_secs(4),
+            window
+        ));
+        assert_eq!(map.len(), 2);
+    }
 
     #[tokio::test]
     async fn listener_shutdown_observes_current_flag_and_owner_drop() {

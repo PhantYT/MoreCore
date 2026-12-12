@@ -787,8 +787,12 @@ impl Inventory {
         true
     }
 
-    pub(super) fn plan_cauldron_bucket(&self, action: CauldronBucketUse) -> Option<PlainDropPlan> {
-        let plan = self.plan_plain_hand(Hand::Main, false)?;
+    pub(super) fn plan_cauldron_bucket(
+        &self,
+        hand: Hand,
+        action: CauldronBucketUse,
+    ) -> Option<PlainDropPlan> {
+        let plan = self.plan_plain_hand(hand, false)?;
         let (input, output) = action.item_names();
         let bucket = morecore_data::item_by_name(input)?;
         morecore_data::item_by_name(output)?;
@@ -800,7 +804,7 @@ impl Inventory {
         plan: PlainDropPlan,
         action: CauldronBucketUse,
     ) -> bool {
-        if self.plan_cauldron_bucket(action) != Some(plan) {
+        if self.plan_cauldron_bucket(plan.hand(), action) != Some(plan) {
             return false;
         }
         let Some(replacement) = morecore_data::item_by_name(action.item_names().1) else {
@@ -1748,23 +1752,74 @@ mod tests {
         let bucket = ItemStack::new(morecore_data::item_by_name("bucket").unwrap(), 1);
         let water_bucket = ItemStack::new(morecore_data::item_by_name("water_bucket").unwrap(), 1);
         inventory.set(HOTBAR_START, Some(bucket));
-        assert!(inventory.plan_cauldron_bucket(CauldronBucketUse::Draw).is_none());
+        assert!(
+            inventory
+                .plan_cauldron_bucket(Hand::Main, CauldronBucketUse::Draw)
+                .is_none()
+        );
         inventory.set_plain(HOTBAR_START, ItemStack { count: 2, ..bucket });
-        assert!(inventory.plan_cauldron_bucket(CauldronBucketUse::Draw).is_none());
+        assert!(
+            inventory
+                .plan_cauldron_bucket(Hand::Main, CauldronBucketUse::Draw)
+                .is_none()
+        );
         inventory.set_plain(HOTBAR_START, bucket);
-        let first = inventory.plan_cauldron_bucket(CauldronBucketUse::Draw).unwrap();
+        let first = inventory
+            .plan_cauldron_bucket(Hand::Main, CauldronBucketUse::Draw)
+            .unwrap();
         inventory.select(1);
         inventory.select(0);
         assert!(!inventory.exchange_cauldron_bucket(first, CauldronBucketUse::Draw));
-        let current = inventory.plan_cauldron_bucket(CauldronBucketUse::Draw).unwrap();
+        let current = inventory
+            .plan_cauldron_bucket(Hand::Main, CauldronBucketUse::Draw)
+            .unwrap();
         assert!(inventory.exchange_cauldron_bucket(current, CauldronBucketUse::Draw));
         assert_eq!(inventory.get(HOTBAR_START), Some(water_bucket));
         assert!(!inventory.exchange_cauldron_bucket(current, CauldronBucketUse::Draw));
-        let refill = inventory.plan_cauldron_bucket(CauldronBucketUse::Refill).unwrap();
+        let refill = inventory
+            .plan_cauldron_bucket(Hand::Main, CauldronBucketUse::Refill)
+            .unwrap();
         assert!(!inventory.exchange_cauldron_bucket(refill, CauldronBucketUse::Draw));
         assert!(inventory.exchange_cauldron_bucket(refill, CauldronBucketUse::Refill));
         assert_eq!(inventory.get(HOTBAR_START), Some(bucket));
         assert!(!inventory.exchange_cauldron_bucket(refill, CauldronBucketUse::Refill));
+    }
+
+    #[test]
+    fn cauldron_offhand_uses_only_its_attestation_and_own_slot() {
+        let mut inv = Inventory::default();
+        let bucket = ItemStack::new(morecore_data::item_by_name("bucket").unwrap(), 1);
+        let full = ItemStack::new(morecore_data::item_by_name("water_bucket").unwrap(), 1);
+        inv.set(OFFHAND, Some(bucket));
+        assert!(
+            inv.plan_cauldron_bucket(Hand::Off, CauldronBucketUse::Draw)
+                .is_none()
+        );
+        inv.set_plain(OFFHAND, bucket);
+        assert!(
+            inv.plan_cauldron_bucket(Hand::Main, CauldronBucketUse::Draw)
+                .is_none()
+        );
+        let stale = inv
+            .plan_cauldron_bucket(Hand::Off, CauldronBucketUse::Draw)
+            .unwrap();
+        inv.swap_hands();
+        inv.swap_hands();
+        assert!(!inv.exchange_cauldron_bucket(stale, CauldronBucketUse::Draw));
+        let draw = inv
+            .plan_cauldron_bucket(Hand::Off, CauldronBucketUse::Draw)
+            .unwrap();
+        inv.select(1);
+        assert!(inv.exchange_cauldron_bucket(draw, CauldronBucketUse::Draw));
+        assert_eq!(inv.off_hand(), Some(full));
+        assert_eq!(inv.main_hand(), None);
+        let refill = inv
+            .plan_cauldron_bucket(Hand::Off, CauldronBucketUse::Refill)
+            .unwrap();
+        assert!(inv.exchange_cauldron_bucket(refill, CauldronBucketUse::Refill));
+        assert_eq!(inv.off_hand(), Some(bucket));
+        assert_eq!(inv.main_hand(), None);
+        assert!(!inv.exchange_cauldron_bucket(refill, CauldronBucketUse::Refill));
     }
 
     #[test]
