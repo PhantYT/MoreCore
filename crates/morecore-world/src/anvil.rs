@@ -128,6 +128,22 @@ pub struct RegionFile {
     publication_failed: bool,
 }
 
+#[cfg(unix)]
+fn require_unshared_file(file: &File) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = file.metadata()?;
+    if metadata.is_file() && metadata.nlink() == 1 {
+        Ok(())
+    } else {
+        Err(invalid("Anvil write requires an unshared regular file"))
+    }
+}
+
+#[cfg(not(unix))]
+fn require_unshared_file(_file: &File) -> io::Result<()> {
+    Ok(())
+}
+
 impl RegionFile {
     /// Read an existing region without modifying it.
     pub fn open(path: impl AsRef<Path>, pos: RegionPos) -> io::Result<Self> {
@@ -135,6 +151,7 @@ impl RegionFile {
     }
 
     /// Open a writable region or initialize its empty header. The parent directory must exist.
+    /// On Unix the writable inode must not have hard links to other names.
     pub fn open_or_create(path: impl AsRef<Path>, pos: RegionPos) -> io::Result<Self> {
         let file = OpenOptions::new()
             .read(true)
@@ -142,6 +159,7 @@ impl RegionFile {
             .create(true)
             .truncate(false)
             .open(path)?;
+        require_unshared_file(&file)?;
         Self::load(file, pos, true)
     }
 
@@ -260,6 +278,9 @@ impl RegionFile {
                 "Anvil region is read-only",
             ));
         }
+        // Also check during a long-lived write handle: a hard-linked snapshot
+        // made after opening must not follow later in-place Anvil publication.
+        require_unshared_file(&self.file)?;
         let slot = self.pos.slot(pos)?;
         if encoded.len() > MAX_INLINE_BYTES {
             return Err(io::Error::new(

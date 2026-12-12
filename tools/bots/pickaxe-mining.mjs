@@ -19,6 +19,8 @@ const binary = process.env.MC_PICKAXE_MINING_BINARY
   ? resolve(process.env.MC_PICKAXE_MINING_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const mineTarget = process.env.MC_PICKAXE_MINING_BLOCK ?? 'stone'
+const tierRocks = ['obsidian', 'crying_obsidian', 'ancient_debris']
+const highTierRock = tierRocks.includes(mineTarget)
 const modernRocks = [
   'deepslate', 'cobbled_deepslate', 'polished_deepslate', 'deepslate_bricks', 'deepslate_tiles'
 ]
@@ -27,7 +29,7 @@ assert.ok([
   'cracked_stone_bricks', 'mossy_stone_bricks', 'chiseled_stone_bricks',
   'basalt', 'polished_basalt', 'blackstone', 'end_stone', 'end_stone_bricks',
   'nether_bricks', 'red_nether_bricks', 'chiseled_nether_bricks', 'cracked_nether_bricks',
-  ...modernRocks
+  ...modernRocks, ...tierRocks
 ].includes(mineTarget), 'unsupported fixture target')
 const newerRock = modernRocks.includes(mineTarget)
 const minedDrop = new Map([
@@ -36,10 +38,12 @@ const minedDrop = new Map([
 ]).get(mineTarget) ?? mineTarget
 const servers = []
 const clients = new Set()
-// These harder rocks can take up to 21 ticks with copper; allow loopback jitter.
-const toolWaitMs = newerRock || mineTarget.startsWith('end_stone') ? 1500 : 700
-const requestedTool = process.env.MC_PICKAXE_MINING_TOOL ?? 'golden_pickaxe'
-assert.ok(['golden_pickaxe', 'copper_pickaxe'].includes(requestedTool), 'unsupported fixture tool')
+const requestedTool = process.env.MC_PICKAXE_MINING_TOOL ?? (highTierRock ? 'diamond_pickaxe' : 'golden_pickaxe')
+assert.ok((highTierRock ? ['diamond_pickaxe', 'netherite_pickaxe'] : ['golden_pickaxe', 'copper_pickaxe']).includes(requestedTool), 'unsupported fixture tool')
+const highTierTicks = Math.ceil(30 * (mineTarget === 'ancient_debris' ? 30 : 50) /
+  (requestedTool === 'netherite_pickaxe' ? 9 : 8))
+const toolWaitMs = highTierRock ? highTierTicks * 50 + 550 :
+  newerRock || mineTarget.startsWith('end_stone') ? 1500 : 700
 const toolFor = state => requestedTool === 'copper_pickaxe' && state.version !== '1.21.11' ? 'golden_pickaxe' : requestedTool
 const profiles = versions.map((version, index) => ({ version, index, name: `PickTest${index}` }))
   .filter(profile => !newerRock || profile.version !== '1.16.5')
@@ -287,7 +291,7 @@ async function checkUntrusted (server, state) {
   assert.equal(bot.heldItem?.name, toolFor(state), state.version + ': creative fixture did not inject tool')
   const before = state.slots.length
   await dig(server, state, first, 0)
-  await sleep(toolWaitMs)
+  await sleep(highTierRock ? 200 : toolWaitMs)
   await dig(server, state, first, 2, mineTarget)
   assert.equal(itemsAtTarget(state, first).length, 0, 'Untrusted creative tool created a drop')
   assert.ok(state.slots.slice(before).every(p => damage(state, p.item) === 0),
@@ -312,6 +316,18 @@ async function checkOptIn (server, state) {
   const toolSlot = 38 // Hotbar index 2, empty and selected by setup.
   const label = state.version + ': '
   await checkUntrusted(server, state)
+  if (highTierRock) {
+    await switchSlot(state, 4)
+    bot.chat('/morecore test-pickaxe golden_pickaxe')
+    await until(() => bot.heldItem?.name === 'golden_pickaxe', label + 'wrong-tier fixture not received', fail)
+    const wrongToolWrites = state.slots.length
+    await dig(server, state, first, 0)
+    await dig(server, state, first, 2, mineTarget)
+    assert.equal(itemsAtTarget(state, first).length, 0, label + 'wrong tier dropped a block')
+    assert.ok(state.slots.slice(wrongToolWrites).every(p => damage(state, p.item) === 0),
+      label + 'wrong tier gained wear')
+    await switchSlot(state, 2)
+  }
   if (requestedTool !== toolFor(state)) {
     const before = state.slots.length
     state.bot.chat('/morecore test-pickaxe ' + requestedTool)

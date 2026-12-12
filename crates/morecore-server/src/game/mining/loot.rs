@@ -3,7 +3,7 @@
 use morecore_data::{BlockState, item_by_name};
 use morecore_protocol::packets::play::ItemStack;
 
-use super::tool::{is_supported_pickaxe, is_supported_pickaxe_target};
+use super::tool::can_harvest;
 
 /// Resolve exactly one ordinary mined block. The held stack format does not retain
 /// enchantments or custom components: its caller must independently verify a plain vanilla
@@ -14,15 +14,11 @@ pub fn resolve(
     tool: Option<ItemStack>,
     tool_known_unenchanted: bool,
 ) -> Option<ItemStack> {
-    if !tool_known_unenchanted
-        || !is_supported_pickaxe_target(state)
-        || !tool.is_some_and(is_supported_pickaxe)
-    {
+    if !tool_known_unenchanted || !tool.is_some_and(|tool| can_harvest(state, tool)) {
         return None;
     }
     // Verified against the separate vanilla 1.21.11 block loot tables.
-    // Same outcome on an ordinary pickaxe of any stock tier. The Silk Touch
-    // branch is out of scope; ores and other blocks are deliberately not inferred.
+    // Silk Touch and Fortune are out of scope; no other ore drop is inferred.
     let drop = match state.block().name {
         "stone" => "cobblestone",
         "deepslate" => "cobbled_deepslate",
@@ -49,7 +45,10 @@ pub fn resolve(
         | "cobbled_deepslate"
         | "polished_deepslate"
         | "deepslate_bricks"
-        | "deepslate_tiles") => name,
+        | "deepslate_tiles"
+        | "obsidian"
+        | "crying_obsidian"
+        | "ancient_debris") => name,
         _ => return None,
     };
     Some(ItemStack::new(item_by_name(drop)?, 1))
@@ -117,6 +116,28 @@ mod tests {
     }
 
     #[test]
+    fn high_tier_rocks_drop_only_after_the_right_tool() {
+        for name in ["obsidian", "crying_obsidian", "ancient_debris"] {
+            for tool in [
+                "wooden_pickaxe",
+                "stone_pickaxe",
+                "copper_pickaxe",
+                "iron_pickaxe",
+                "golden_pickaxe",
+            ] {
+                assert_eq!(resolve(state(name), Some(item(tool, 1)), true), None);
+            }
+            for tool in ["diamond_pickaxe", "netherite_pickaxe"] {
+                assert_eq!(
+                    resolve(state(name), Some(item(tool, 1)), true),
+                    Some(item(name, 1))
+                );
+                assert_eq!(resolve(state(name), Some(item(tool, 1)), false), None);
+            }
+        }
+    }
+
+    #[test]
     fn refuses_unknown_or_nonordinary_tools_and_invalid_counts() {
         let stone = state("stone");
         let pickaxe = item("diamond_pickaxe", 1);
@@ -149,7 +170,6 @@ mod tests {
             "coal_ore",
             "diamond_ore",
             "deepslate_diamond_ore",
-            "ancient_debris",
             "gilded_blackstone",
             "netherrack",
             "nether_brick_wall",

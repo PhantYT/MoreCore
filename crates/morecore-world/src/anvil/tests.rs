@@ -238,3 +238,44 @@ fn vanilla_regionfile_reads_and_writes_our_container() {
     drop(writer);
     run("verify", &other);
 }
+
+#[cfg(unix)]
+#[test]
+fn linked_file_refuses_header_initialization_and_open_handle_writes() {
+    let dir = Temp::new();
+    let path = dir.file(REGION);
+    let linked = dir.0.join("linked.mca");
+    std::fs::write(&path, []).unwrap();
+    std::fs::hard_link(&path, &linked).unwrap();
+    assert!(matches!(
+        RegionFile::open_or_create(&path, REGION),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData
+    ));
+    assert!(std::fs::read(&linked).unwrap().is_empty());
+    assert_eq!(
+        RegionFile::open(&path, REGION).unwrap().read_chunk(A).unwrap(),
+        None
+    );
+
+    std::fs::remove_file(&linked).unwrap();
+    let mut writer = RegionFile::open_or_create(&path, REGION).unwrap();
+    writer
+        .write_chunk(A, Compression::Uncompressed, 1, b"before")
+        .unwrap();
+    std::fs::hard_link(&path, &linked).unwrap();
+    let prior = std::fs::read(&linked).unwrap();
+    assert_eq!(
+        writer
+            .write_chunk(A, Compression::Uncompressed, 2, b"after")
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), prior);
+    assert_eq!(std::fs::read(&linked).unwrap(), prior);
+    std::fs::remove_file(&linked).unwrap();
+    writer
+        .write_chunk(A, Compression::Uncompressed, 2, b"after")
+        .unwrap();
+    assert_ne!(std::fs::read(&path).unwrap(), prior);
+}

@@ -1573,6 +1573,28 @@ impl Region {
                     }
                 }
             }
+            // The bounded exposed-column helper validates the complete edit first.
+            // A tall or covered column is left untouched, not partly removed.
+            if after.is_air()
+                && before.is_valid()
+                && (block::sugar_cane_harvest::is_cane(before)
+                    || ["sand", "dirt"]
+                        .iter()
+                        .any(|tag| morecore_data::block_has_tag(before.block_id(), tag)))
+            {
+                let root = support.relative(Direction::Up);
+                let read = |pos: BlockPos| self.chunks.loaded_terrain_block(pos);
+                if let Some((column, len)) = block::sugar_cane_harvest::exposed_column(root, read) {
+                    let positions = &column[..len];
+                    if positions.iter().all(|pos| {
+                        (min_y..=max_y).contains(&pos.y)
+                            && !changes.iter().any(|&(changed, _)| changed == *pos)
+                            && self.may_build_at(ctx, player, *pos)
+                    }) {
+                        changes.extend(positions.iter().map(|pos| (*pos, BlockState::AIR)));
+                    }
+                }
+            }
             let jungle_support = |state: BlockState| {
                 state.is_valid() && morecore_data::block_has_tag(state.block_id(), "jungle_logs")
             };

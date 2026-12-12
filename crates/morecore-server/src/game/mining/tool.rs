@@ -50,7 +50,7 @@ impl PickaxeTier {
     }
 
     /// Effective speed from the Java 1.21.11 generated item report (`minecraft:tool`).
-    /// Gold is fastest, but does not harvest higher-tier blocks; no ores are admitted below.
+    /// Gold is fastest, but does not harvest higher-tier blocks.
     const fn speed(self) -> u8 {
         match self {
             Self::Wood => 2,
@@ -74,7 +74,7 @@ pub fn is_supported_pickaxe(tool: ItemStack) -> bool {
     pickaxe_max_damage(tool).is_some_and(|max| tool.damage < max)
 }
 
-/// This slice covers only ordinary rocks that even the lowest pickaxe tier can harvest.
+/// Only explicitly supported full-block targets with deterministic drops.
 pub fn is_supported_pickaxe_target(state: BlockState) -> bool {
     state.is_valid()
         && state.block().diggable()
@@ -106,18 +106,35 @@ pub fn is_supported_pickaxe_target(state: BlockState) -> bool {
                 | "polished_deepslate"
                 | "deepslate_bricks"
                 | "deepslate_tiles"
+                | "obsidian"
+                | "crying_obsidian"
+                | "ancient_debris"
         )
         && block_has_tag(state.block_id(), "mineable/pickaxe")
+}
+
+/// The experimental path does not mutate terrain for a wrong tool. Both timing and
+/// loot consult this same policy; a faster gold pickaxe never harvests these blocks.
+pub(super) fn can_harvest(state: BlockState, tool: ItemStack) -> bool {
+    is_supported_pickaxe(tool)
+        && is_supported_pickaxe_target(state)
+        && (!matches!(
+            state.block().name,
+            "obsidian" | "crying_obsidian" | "ancient_debris"
+        ) || matches!(
+            PickaxeTier::from_stack(tool),
+            Some(PickaxeTier::Diamond | PickaxeTier::Netherite)
+        ))
 }
 
 /// Nominal whole-tick break budget: correct-tool damage per tick is speed/(30 × hardness).
 /// The wrong-tool divisor from empty-hand mining is intentionally not used here. Return
 /// `None` if either canonical input is outside this explicitly supported subset.
 pub fn pickaxe_break_ticks(state: BlockState, tool: ItemStack) -> Option<u64> {
-    let tier = PickaxeTier::from_stack(tool)?;
-    if tool.damage >= tier.max_damage() || !is_supported_pickaxe_target(state) {
+    if !can_harvest(state, tool) {
         return None;
     }
+    let tier = PickaxeTier::from_stack(tool)?;
     let ticks = (30.0 * f64::from(state.block().hardness) / f64::from(tier.speed())).ceil();
     (1.0..=600.0).contains(&ticks).then_some(ticks as u64)
 }
@@ -358,6 +375,27 @@ mod tests {
     }
 
     #[test]
+    fn obsidian_and_ancient_debris_require_diamond_or_netherite() {
+        for (target, diamond, netherite) in [
+            ("obsidian", 188, 167),
+            ("crying_obsidian", 188, 167),
+            ("ancient_debris", 113, 100),
+        ] {
+            let state = rock(target);
+            assert!(is_supported_pickaxe_target(state));
+            for tier in ["wooden", "stone", "copper", "iron", "golden"] {
+                let held = item(&format!("{tier}_pickaxe"));
+                assert_eq!(pickaxe_break_ticks(state, held), None, "{target}, {tier}");
+            }
+            assert_eq!(pickaxe_break_ticks(state, item("diamond_pickaxe")), Some(diamond));
+            assert_eq!(
+                pickaxe_break_ticks(state, item("netherite_pickaxe")),
+                Some(netherite)
+            );
+        }
+    }
+
+    #[test]
     fn effective_pickaxe_tag_does_not_add_unimplemented_blocks() {
         let diamond = item("diamond_pickaxe");
         for bad in [
@@ -365,7 +403,6 @@ mod tests {
             rock("polished_granite_slab"),
             rock("polished_diorite_stairs"),
             rock("infested_stone_bricks"),
-            rock("obsidian"),
             rock("cobbled_deepslate_slab"),
             rock("bedrock"),
             rock("air"),

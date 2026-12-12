@@ -768,6 +768,48 @@ mod tests {
         disk.load_chunk(POS, MIN_Y, HEIGHT, biome())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn hard_linked_region_is_readable_but_refuses_edits_to_either_name() {
+        let f = Fixture::new();
+        let other = Fixture::new();
+        let mut disk = f.open();
+        disk.save_chunk(&mut fresh()).unwrap();
+        let (_, path) = f.region(POS);
+        let copy = other.0.join("saved-copy.mca");
+        let before = fs::read(&path).unwrap();
+        fs::hard_link(&path, &copy).unwrap();
+
+        let mut update = load(&mut disk).unwrap().unwrap();
+        let at = BlockPos {
+            x: POS.x * 16,
+            y: 0,
+            z: POS.z * 16,
+        };
+        update.edit_block(at, stone()).unwrap();
+        assert!(matches!(
+            disk.save_chunk(&mut update),
+            Err(WorldDiskError::Io(error)) if error.kind() == io::ErrorKind::InvalidData
+        ));
+        assert_eq!(fs::read(&copy).unwrap(), before);
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        // A separate copy is writable again and the same retained revision can commit.
+        fs::remove_file(&copy).unwrap();
+        fs::write(&copy, &before).unwrap();
+        disk.save_chunk(&mut update).unwrap();
+        assert_ne!(fs::read(&path).unwrap(), before);
+        assert_eq!(fs::read(&copy).unwrap(), before);
+        assert_eq!(
+            load(&mut disk)
+                .unwrap()
+                .unwrap()
+                .chunk()
+                .block(at.x & 15, at.y, at.z & 15),
+            stone()
+        );
+    }
+
     #[test]
     fn dimension_paths_keep_same_coordinates_isolated_and_decode_their_sky() {
         let f = Fixture::new();

@@ -21,7 +21,8 @@ const binary = process.env.MC_PLAIN_CROP_SOIL_BINARY
 const caneColumn = process.env.MC_PLAIN_SUGAR_CANE_COLUMN_HARVEST === '1'
 const caneHarvest = caneColumn || process.env.MC_PLAIN_SUGAR_CANE_HARVEST === '1'
 const caneGrowth = process.env.MC_PLAIN_SUGAR_CANE_GROWTH === '1'
-const cane = caneGrowth || caneHarvest || process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
+const caneSupport = process.env.MC_PLAIN_CANE_SUPPORT_LOSS === '1'
+const cane = caneSupport || caneGrowth || caneHarvest || process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
 const cactusGrowth = process.env.MC_PLAIN_CACTUS_GROWTH === '1'
 const growth = caneGrowth || cactusGrowth
 const cactus = cactusGrowth || process.env.MC_PLAIN_CROP_SOIL_CACTUS === '1'
@@ -400,6 +401,18 @@ async function check (server, actor, viewer, enabled) {
       } else {
         await wait(() => has(up(soil), 'sugar_cane'), 'disabled soil rule altered permissive cane')
       }
+    }
+    if (caneSupport) {
+      const third = wet.offset(0, 3, 0)
+      place('sugar_cane', 1, wet.offset(0, 2, 0))
+      await wait(() => has(third, 'sugar_cane'), 'third cane segment did not load')
+      actor.bot._client.write('block_dig', { status: 0, location: wet, face: 1, sequence: ++actor.sequence })
+      await wait(() => has(wet, 'air'), 'cane substrate break did not replicate')
+      const expected = enabled ? 'air' : 'sugar_cane'
+      await wait(() => [1, 2, 3].every(dy => has(wet.offset(0, dy, 0), expected)), 'cane column did not follow support gate')
+      assert.ok(has(wet.offset(1, 0, 0), 'water'), 'cane collapse changed neighboring water')
+      console.log(`PASS ${actor.version}: direct sand loss handles all three exposed cane segments (soil flag ${enabled}).`)
+      return
     }
     if (caneColumn) {
       // Three legitimate placed segments plus a second three-segment column and a
