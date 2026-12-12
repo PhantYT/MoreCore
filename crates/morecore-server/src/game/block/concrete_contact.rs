@@ -1,4 +1,4 @@
-//! Same-chunk contact with a known source; no fluid ticks or flow.
+//! Same-chunk contact with known water; no fluid ticks or generation.
 
 use morecore_data::BlockState;
 use morecore_types::{BlockPos, Direction};
@@ -26,6 +26,22 @@ pub fn contact_source(state: BlockState) -> bool {
     free_source(state) || exposed_wet_stone_slab(state)
 }
 
+/// Existing horizontal free water is valid for powder, independently of
+/// lava cooling and the separately bounded falling-entity scan.
+pub fn powder_free_water(state: BlockState) -> bool {
+    state.is_valid()
+        && state.block().name == "water"
+        && matches!(
+            state.get("level"),
+            Some("0" | "1" | "2" | "3" | "4" | "5" | "6" | "7")
+        )
+}
+
+/// The actual face of a changed neighbor that can wake nearby powder.
+pub fn powder_contact_face(state: BlockState, side: Direction) -> bool {
+    powder_free_water(state) || (side.is_horizontal() && exposed_wet_stone_slab(state))
+}
+
 pub fn harden(
     pos: BlockPos,
     powder: BlockState,
@@ -36,13 +52,11 @@ pub fn harden(
     if !name.ends_with("_concrete") {
         return None;
     }
-    (replaced.is_some_and(free_source)
+    (replaced.is_some_and(powder_free_water)
         || CONTACT_FACES.into_iter().any(|side| {
             let neighbor = pos.relative(side);
             neighbor.chunk() == pos.chunk()
-                && loaded(neighbor).is_some_and(|state| {
-                    free_source(state) || (side.is_horizontal() && exposed_wet_stone_slab(state))
-                })
+                && loaded(neighbor).is_some_and(|state| powder_contact_face(state, side))
         }))
     .then(|| BlockState::default_of(name))
     .flatten()
@@ -76,7 +90,7 @@ mod tests {
     }
 
     #[test]
-    fn concrete_contact_requires_exact_free_source_and_keeps_color() {
+    fn concrete_contact_hardens_from_free_horizontal_flow_and_keeps_color() {
         let p = BlockPos::new(0, 4, 5);
         let red = BlockState::default_of("red_concrete_powder").unwrap();
         let solid = BlockState::default_of("red_concrete");
@@ -99,8 +113,17 @@ mod tests {
                 .then_some(water)),
             None
         );
-        assert_eq!(harden(p, red, Some(flowing), |_| Some(wet)), None);
-        assert_eq!(harden(p, red, Some(wet), |_| Some(flowing)), None);
+        assert_eq!(harden(p, red, Some(flowing), |_| Some(wet)), solid);
+        assert_eq!(harden(p, red, Some(wet), |_| Some(flowing)), solid);
+        assert!(
+            !contact_source(flowing),
+            "lava source classifier must remain separate"
+        );
+        assert!(!powder_contact_face(wet, Direction::Up));
+        for level in [8, 15] {
+            let falling = BlockState::parse(&format!("water[level={level}]")).unwrap();
+            assert_eq!(harden(p, red, Some(falling), |_| Some(falling)), None);
+        }
         assert_eq!(harden(p, red, None, |_| None), None);
     }
 }

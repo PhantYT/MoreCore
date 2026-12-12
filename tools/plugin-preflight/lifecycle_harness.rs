@@ -195,6 +195,14 @@ fn main() {
         "OK READY\nOK LOAD\nOK ENABLE\nOK SCHEDULE\nOK TICK idle\nOK TRACE 1 1 0 0 0\nERR CALLBACK\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nOK TRACE 1 1 0 1 1\nOK STOP\n",
     );
     println!("J0 owned scheduler failure: callback attempted once, no repeat, teardown completed");
+    transcript(
+        &java,
+        &classes,
+        b"HELLO J0-1\nLOAD\nEVENT join\nENABLE\nEVENT chat\nEVENT join\nEVENT join\nEVENT chat\nEVENT quit\nEVENT quit\nEVENT chat\nEVENT join\nDISABLE\nEVENT quit\nEVENT chat\nEVENTS\nTRACE\nSTOP\n",
+        true,
+        "OK READY\nOK LOAD\nERR STATE\nOK ENABLE\nERR STATE\nOK EVENT join\nERR STATE\nOK EVENT chat\nOK EVENT quit\nERR STATE\nERR STATE\nOK EVENT join\nOK DISABLE\nERR STATE\nERR STATE\nOK EVENTS 2 1 1\nOK TRACE 1 1 0 0 1\nOK STOP\n",
+    );
+    println!("J0 owned events: ordered join/chat/quit, no callbacks outside enabled participant lifetime");
     transcript(&java, &classes, b"HELLO J0-1\n\xff\n", false, "OK READY\n");
     let mut oversized = b"HELLO J0-1\n".to_vec();
     oversized.extend_from_slice(&[b'X'; 65]);

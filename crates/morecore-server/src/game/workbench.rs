@@ -205,6 +205,7 @@ impl Workbench {
                 ("repeater", 1)
             }
             BUCKET_UPPER | BUCKET_LOWER if uniform(Iron) => ("bucket", 1),
+            BUCKET_UPPER | BUCKET_LOWER if uniform(Plank) => ("bowl", 4),
             COMPASS_CROSS
                 if [1, 3, 5, 7].iter().all(|index| materials[*index] == Some(Iron))
                     && materials[4] == Some(Redstone) =>
@@ -1160,6 +1161,32 @@ mod tests {
         let plan = bench.craft_plan(false).unwrap();
         assert_eq!(plan.backpack[27], Some(item("coal", 10)));
         assert_eq!(plan.backpack[28], Some(item("coal_block", 2)));
+    }
+
+    #[test]
+    fn exact_bowl_v_accepts_mixed_planks_in_either_row_pair_and_preserves_a_spare() {
+        for start in [0_i16, 3] {
+            let make = |correct| {
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item("oak_planks", 3));
+                backpack[28] = Some(item("birch_planks", 1));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(1 + start, 1));
+                assert!(bench.pickup(3 + start, 1));
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(38, 0));
+                assert!(bench.pickup(if correct { 5 + start } else { 2 + start }, 1));
+                bench
+            };
+            assert!(make(false).craft_plan(false).is_none());
+            let mut bench = make(true);
+            assert_eq!(bench.result(), Some(item("bowl", 4)));
+            bench.adopt(bench.craft_plan(false).unwrap());
+            assert_eq!(bench.backpack[27], Some(item("oak_planks", 1)));
+            assert_eq!(bench.backpack[28], None);
+            assert_eq!(bench.backpack[35], Some(item("bowl", 4)));
+        }
     }
 
     #[test]

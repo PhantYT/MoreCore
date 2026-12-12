@@ -3325,7 +3325,16 @@ async function check (server, actor, viewer, enabled) {
     }
     dig(red)
     await wait(() => have(red, 'air'), 'could not expose isolated powder placement cell')
-    await place('red_concrete_powder', 1, red)
+    if (concreteFlowing) {
+      hold('red_concrete_powder', 1)
+      use(red.offset(0, -1, 0), 1, [0.5, 1, 0.5])
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: genuine powder placement alongside exact free level-three water.`)
+      await wait(() => have(red, enabled ? 'red_concrete' : 'red_concrete_powder'),
+        'lateral horizontal flow did not match opt-in powder hardening')
+    } else {
+      await place('red_concrete_powder', 1, red)
+    }
     if (!concreteFlowing) {
       dig(wet)
       await wait(() => have(wet, 'water') && prop(wet, 'level', 0), 'breaking wet slab did not publish free source')
@@ -3340,14 +3349,14 @@ async function check (server, actor, viewer, enabled) {
     }
     hold('blue_concrete_powder', 2)
     use(blue.offset(0, -1, 0), 1, [0.5, 1, 0.5])
-    const blueName = enabled && !concreteFlowing ? 'blue_concrete' : 'blue_concrete_powder'
+    const blueName = enabled ? 'blue_concrete' : 'blue_concrete_powder'
     await wait(() => have(blue, blueName), 'direct replacement of free source produced wrong blue state')
     await set(support, 'stone')
     hold('white_concrete_powder', 3)
     use(support, 4, [0, 0.5, 0.5])
     await wait(() => have(white, 'white_concrete_powder'), 'liquid only below unexpectedly hardened white powder')
     assert.ok(have(white.offset(0, -1, 0), 'water'))
-    console.log(`PASS ${actor.version}: ${enabled ? 'opt-in' : 'default-off'} concrete water contact (${concreteFlowing ? 'flowing negative' : 'free source and contained/below controls'}).`)
+    console.log(`PASS ${actor.version}: ${enabled ? 'opt-in' : 'default-off'} concrete water contact (${concreteFlowing ? 'horizontal flow and below control' : 'free source and contained/below controls'}).`)
     return
   }
   if (pistonPushFixture) {

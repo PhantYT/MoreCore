@@ -9,6 +9,7 @@ public final class J0LifecycleWorker {
     private int due;
     private int period;
     private boolean failScheduled;
+    private boolean fixturePresent;
     private final FixtureHooks hooks = new FixtureHooks();
 
     private static final class FixtureCallbackFailure extends RuntimeException {
@@ -17,6 +18,7 @@ public final class J0LifecycleWorker {
 
     private static final class FixtureHooks {
         int loaded, enabled, commands, scheduled, disabled;
+        int joins, chats, quits;
         void onLoad(boolean fail) {
             ++loaded;
             if (fail) throw new FixtureCallbackFailure();
@@ -39,6 +41,10 @@ public final class J0LifecycleWorker {
             ++disabled;
             if (fail) throw new FixtureCallbackFailure();
         }
+        void onJoin() { ++joins; }
+        void onChat() { ++chats; }
+        void onQuit() { ++quits; }
+        String eventTrace() { return "OK EVENTS " + joins + " " + chats + " " + quits; }
         String trace() {
             return "OK TRACE " + loaded + " " + enabled + " " + commands + " " + scheduled + " " + disabled;
         }
@@ -77,6 +83,28 @@ public final class J0LifecycleWorker {
                 if (state != State.ENABLED) yield "ERR STATE";
                 hooks.onFailedCommand();
                 yield "OK UNEXPECTED";
+            }
+            // One in-memory fixture participant, never a connection or real player.
+            case "EVENT join" -> {
+                if (state != State.ENABLED || fixturePresent) yield "ERR STATE";
+                fixturePresent = true;
+                hooks.onJoin();
+                yield "OK EVENT join";
+            }
+            case "EVENT chat" -> {
+                if (state != State.ENABLED || !fixturePresent) yield "ERR STATE";
+                hooks.onChat();
+                yield "OK EVENT chat";
+            }
+            case "EVENT quit" -> {
+                if (state != State.ENABLED || !fixturePresent) yield "ERR STATE";
+                fixturePresent = false;
+                hooks.onQuit();
+                yield "OK EVENT quit";
+            }
+            case "EVENTS" -> {
+                if (state == State.NEW || state == State.STOPPED) yield "ERR STATE";
+                yield hooks.eventTrace();
             }
             case "SCHEDULE 2", "SCHEDULE repeat", "SCHEDULE repeat-fail" -> {
                 if (state != State.ENABLED) yield "ERR STATE";
@@ -131,6 +159,7 @@ public final class J0LifecycleWorker {
 
     private void disable(boolean fail) {
         clearSchedule();
+        fixturePresent = false;
         // Revoke callback admission before teardown; even a failing teardown
         // does not reactivate this fixture or cause a second disable attempt.
         state = State.DISABLED;

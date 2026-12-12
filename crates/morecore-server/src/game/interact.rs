@@ -2865,7 +2865,9 @@ impl Region {
     }
 
     fn refresh_concrete_contact(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
-        use block::concrete_contact::{CONTACT_FACES, contact_source, harden};
+        use block::concrete_contact::{
+            CONTACT_FACES, contact_source, harden, powder_contact_face, powder_free_water,
+        };
 
         if changes.len() > 32 {
             return;
@@ -2881,8 +2883,11 @@ impl Region {
             if loaded(edited) != Some(new) {
                 continue;
             }
-            if contact_source(new) {
+            if contact_source(new) || powder_free_water(new) {
                 for side in CONTACT_FACES {
+                    if !powder_contact_face(new, side) {
+                        continue;
+                    }
                     let pos = edited.relative(side.opposite());
                     if pos.chunk() == edited.chunk()
                         && let Some(powder) = loaded(pos)
