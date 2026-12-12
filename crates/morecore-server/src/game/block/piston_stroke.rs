@@ -1,4 +1,4 @@
-//! Bounded ownership of horizontal piston strokes. An independently opted-in
+//! Bounded ownership of ordinary piston strokes. An independently opted-in
 //! exact stone move neither pushes a chain nor supports sticky pull, moving
 //! block entities, or quasi-connectivity.
 
@@ -20,7 +20,13 @@ pub(in crate::game) struct Pair {
 }
 
 impl Pair {
-    pub(in crate::game) fn new(base: BlockPos, rest: BlockState, min_y: i32, max_y: i32) -> Option<Self> {
+    pub(in crate::game) fn new(
+        base: BlockPos,
+        rest: BlockState,
+        min_y: i32,
+        max_y: i32,
+        allow_vertical: bool,
+    ) -> Option<Self> {
         if !rest.is_valid()
             || rest.block().name != "piston"
             || rest.get("extended") != Some("false")
@@ -30,9 +36,9 @@ impl Pair {
         {
             return None;
         }
-        let facing = Direction::ALL
-            .into_iter()
-            .find(|side| side.is_horizontal() && rest.get("facing") == Some(side.name()))?;
+        let facing = Direction::ALL.into_iter().find(|side| {
+            (side.is_horizontal() || allow_vertical) && rest.get("facing") == Some(side.name())
+        })?;
         let head = base.relative(facing);
         let head_state = BlockState::from_properties(
             "piston_head",
@@ -83,7 +89,7 @@ impl Pair {
             return Some(Extension::Empty);
         }
         let stone = BlockState::default_of("stone")?;
-        if !allow_stone || front != stone {
+        if !self.facing.is_horizontal() || !allow_stone || front != stone {
             return None;
         }
         let destination = self.head.relative(self.facing);
@@ -201,7 +207,6 @@ impl<P> Strokes<P> {
         protected(pos)
             || Direction::ALL
                 .into_iter()
-                .filter(|d| d.is_horizontal())
                 .any(|side| protected(pos.relative(side)))
     }
 
@@ -267,7 +272,7 @@ mod tests {
     fn exact_two_state_stroke_never_overwrites_a_block() {
         let p = BlockPos::new(8, 4, 8);
         let body = BlockState::parse("piston[facing=east,extended=false]").unwrap();
-        let pair = Pair::new(p, body, -64, 319).unwrap();
+        let pair = Pair::new(p, body, -64, 319, false).unwrap();
         let stone = BlockState::default_of("stone").unwrap();
         assert_eq!(pair.head, p.relative(Direction::East));
         assert_eq!(pair.extend(body, stone), None);
@@ -277,17 +282,56 @@ mod tests {
             pair.retract(pair.extended, pair.head_state),
             Some([(pair.head, BlockState::AIR), (pair.base, body)])
         );
-        assert!(Pair::new(BlockPos::new(-16, 4, 8), body, -64, 319).is_none());
-        assert!(Pair::new(p, body.with("facing", "up").unwrap(), -64, 319).is_none());
-        assert!(Pair::new(p, BlockState::default_of("sticky_piston").unwrap(), -64, 319).is_none());
-        assert!(Pair::new(p, body, 4, 319).is_none());
+        assert!(Pair::new(BlockPos::new(-16, 4, 8), body, -64, 319, false).is_none());
+        assert!(Pair::new(p, body.with("facing", "up").unwrap(), -64, 319, false).is_none());
+        assert!(
+            Pair::new(
+                p,
+                BlockState::default_of("sticky_piston").unwrap(),
+                -64,
+                319,
+                false
+            )
+            .is_none()
+        );
+        assert!(Pair::new(p, body, 4, 319, false).is_none());
+    }
+
+    #[test]
+    fn vertical_empty_stroke_needs_its_opt_in_and_protects_the_head() {
+        let p = BlockPos::new(8, 4, 8);
+        let stone = BlockState::default_of("stone").unwrap();
+        for face in [Direction::Up, Direction::Down] {
+            let body = BlockState::parse(&format!("piston[facing={},extended=false]", face.name())).unwrap();
+            assert!(Pair::new(p, body, -64, 319, false).is_none());
+            let pair = Pair::new(p, body, -64, 319, true).unwrap();
+            assert_eq!(pair.head, p.relative(face));
+            assert_eq!(pair.head_state.get("facing"), Some(face.name()));
+            assert!(
+                pair.plan_extension(stone, true, |_| Some(BlockState::AIR))
+                    .is_none()
+            );
+            assert!(pair.extend(pair.rest, BlockState::AIR).is_some());
+            assert!(pair.retract(pair.extended, pair.head_state).is_some());
+            let budget = PulseBudget::default();
+            let mut strokes = Strokes::default();
+            strokes
+                .arm(&budget, pair, Extension::Empty, 0, || Some(()))
+                .unwrap();
+            assert!(!strokes.protects(pair.head));
+            let mut stroke = strokes.take(pair.base).unwrap();
+            stroke.phase = Phase::Extended { due: None };
+            strokes.put(stroke);
+            assert!(strokes.protects(pair.base) && strokes.protects(pair.head));
+            assert!(!strokes.protects(pair.head.relative(face)));
+        }
     }
 
     #[test]
     fn exact_single_stone_plan_refuses_chain_and_cross_chunk_and_keeps_cargo_on_retraction() {
         let p = BlockPos::new(8, 4, 8);
         let body = BlockState::parse("piston[facing=east,extended=false]").unwrap();
-        let pair = Pair::new(p, body, -64, 319).unwrap();
+        let pair = Pair::new(p, body, -64, 319, false).unwrap();
         let stone = BlockState::default_of("stone").unwrap();
         let chest = BlockState::default_of("chest").unwrap();
         let far = p.relative(Direction::East).relative(Direction::East);
@@ -296,7 +340,7 @@ mod tests {
         assert!(pair.plan_extension(chest, true, clear).is_none());
         assert!(pair.plan_extension(stone, true, |_| Some(stone)).is_none());
         assert!(pair.plan_extension(stone, true, |_| None).is_none());
-        let seam = Pair::new(BlockPos::new(-2, 4, 8), body, -64, 319).unwrap();
+        let seam = Pair::new(BlockPos::new(-2, 4, 8), body, -64, 319, false).unwrap();
         assert!(seam.plan_extension(stone, true, |_| unreachable!()).is_none());
         let plan = pair.plan_extension(stone, true, clear).unwrap();
         assert_eq!(plan.destination(), Some(far));
@@ -326,7 +370,7 @@ mod tests {
     fn held_pair_protection_and_ticket_follow_region_ownership() {
         let p = BlockPos::new(8, 4, 8);
         let body = BlockState::parse("piston[facing=east,extended=false]").unwrap();
-        let pair = Pair::new(p, body, -64, 319).unwrap();
+        let pair = Pair::new(p, body, -64, 319, false).unwrap();
         let budget = PulseBudget::default();
         let mut region = Strokes::default();
         assert_eq!(
@@ -358,7 +402,7 @@ mod tests {
     fn front_power_is_ignored_and_unknown_is_not_a_fall() {
         let p = BlockPos::new(8, 4, 8);
         let body = BlockState::parse("piston[facing=east,extended=false]").unwrap();
-        let pair = Pair::new(p, body, -64, 319).unwrap();
+        let pair = Pair::new(p, body, -64, 319, false).unwrap();
         let redstone = BlockState::default_of("redstone_block").unwrap();
         assert_eq!(
             pair.power(|at| Some(if at == pair.head {

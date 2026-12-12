@@ -851,14 +851,40 @@ fn create_owned_file(path: &Path, contents: &[u8]) -> io::Result<()> {
 /// A configuration is the last import step. Do not expose a writable prefix
 /// under its final name, or overwrite a file left by another operation.
 fn publish_import_config(path: &Path, contents: &[u8]) -> io::Result<()> {
-    publish_import_config_with(path, contents, |stage, destination| {
+    publish_import_config_with(path, contents, fence_import_destination, |stage, destination| {
         fs::hard_link(stage, destination)
     })
+}
+
+fn fence_import_destination(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let dir = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
+        // Flush the complete staging directory and then the entry naming this
+        // new instance. A failure at either step must not enable an import.
+        File::open(dir)?.sync_all()?;
+        if let Some(parent) = dir.parent() {
+            let parent = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            File::open(parent)?.sync_all()?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
 fn publish_import_config_with(
     path: &Path,
     contents: &[u8],
+    fence: impl FnOnce(&Path) -> io::Result<()>,
     install: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let dir = path
@@ -869,7 +895,7 @@ fn publish_import_config_with(
         rand::random::<u128>()
     ));
     create_owned_file(&stage, contents)?;
-    let result = install(&stage, path);
+    let result = fence(dir).and_then(|()| install(&stage, path));
     if let Err(error) = fs::remove_file(&stage) {
         // If link creation succeeded, the complete configuration is already visible.
         tracing::warn!(%error, stage = %stage.display(), "could not clean up temporary import configuration");
@@ -1729,32 +1755,71 @@ mod tests {
         let f = Fixture::new();
         let final_path = f.0.join("morecore.toml");
         let body = b"[world]\ndimension = \"overworld\"\npersistent = true\ngenerator = \"pregen-only\"\n";
-        let result = publish_import_config_with(&final_path, body, |stage, final_name| {
-            assert_eq!(stage.parent(), final_name.parent());
-            assert!(matches!(final_name.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound));
-            assert_eq!(fs::read(stage)?, body);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                assert_eq!(stage.metadata()?.permissions().mode() & 0o777, 0o600);
-            }
-            Err(io::Error::other("injected final link failure"))
-        });
+        let result = publish_import_config_with(
+            &final_path,
+            body,
+            fence_import_destination,
+            |stage, final_name| {
+                assert_eq!(stage.parent(), final_name.parent());
+                assert!(
+                    matches!(final_name.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
+                );
+                assert_eq!(fs::read(stage)?, body);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    assert_eq!(stage.metadata()?.permissions().mode() & 0o777, 0o600);
+                }
+                Err(io::Error::other("injected final link failure"))
+            },
+        );
         assert!(matches!(result, Err(error) if error.to_string() == "injected final link failure"));
         assert!(!final_path.exists());
         assert_eq!(fs::read_dir(&f.0).unwrap().count(), 0);
 
         let foreign = b"existing configuration belongs to another operation";
-        let result = publish_import_config_with(&final_path, body, |stage, final_name| {
-            assert!(!final_name.exists());
-            assert_eq!(fs::read(stage)?, body);
-            create_owned_file(final_name, foreign)?;
-            fs::hard_link(stage, final_name)
-        });
+        let result = publish_import_config_with(
+            &final_path,
+            body,
+            fence_import_destination,
+            |stage, final_name| {
+                assert!(!final_name.exists());
+                assert_eq!(fs::read(stage)?, body);
+                create_owned_file(final_name, foreign)?;
+                fs::hard_link(stage, final_name)
+            },
+        );
         assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::AlreadyExists));
         assert_eq!(fs::read(&final_path).unwrap(), foreign);
         assert_eq!(fs::read_dir(&f.0).unwrap().count(), 1);
         fs::remove_file(&final_path).unwrap();
+
+        publish_import_config(&final_path, body).unwrap();
+        assert_eq!(fs::read(&final_path).unwrap(), body);
+        assert_eq!(fs::read_dir(&f.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn import_configuration_sync_failure_keeps_final_name_hidden_and_cleans_stage() {
+        let f = Fixture::new();
+        let final_path = f.0.join("morecore.toml");
+        let body = b"[world]\npersistent = true\n";
+        let result = publish_import_config_with(
+            &final_path,
+            body,
+            |dir| {
+                assert_eq!(dir, f.0);
+                assert!(!final_path.exists());
+                let files = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
+                assert_eq!(files.len(), 1);
+                assert_eq!(fs::read(files[0].path())?, body);
+                Err(io::Error::other("injected directory sync failure"))
+            },
+            |_, _| panic!("the final name must not be published after a sync failure"),
+        );
+        assert!(matches!(result, Err(error) if error.to_string() == "injected directory sync failure"));
+        assert!(!final_path.exists());
+        assert_eq!(fs::read_dir(&f.0).unwrap().count(), 0);
 
         publish_import_config(&final_path, body).unwrap();
         assert_eq!(fs::read(&final_path).unwrap(), body);

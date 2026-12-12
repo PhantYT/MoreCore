@@ -188,6 +188,7 @@ pub struct ServerConfig {
     pub experimental_observer_pulses: bool,
     pub experimental_observer_lamps: bool,
     pub experimental_empty_pistons: bool,
+    pub experimental_vertical_empty_pistons: bool,
     pub experimental_piston_single_push: bool,
     pub experimental_redstone_torches: bool,
     pub experimental_neighbor_connections: bool,
@@ -725,6 +726,11 @@ impl ServerConfig {
                 && core.world.experimental_block_use
                 && !core.world.persistent,
             experimental_observer_pulses: core.world.experimental_observer_pulses && !core.world.persistent,
+            experimental_vertical_empty_pistons: core.world.experimental_vertical_empty_pistons
+                && core.world.experimental_empty_pistons
+                && core.world.experimental_direct_redstone
+                && core.world.experimental_block_use
+                && !core.world.persistent,
             experimental_piston_single_push: core.world.experimental_piston_single_push
                 && core.world.experimental_empty_pistons
                 && core.world.experimental_direct_redstone

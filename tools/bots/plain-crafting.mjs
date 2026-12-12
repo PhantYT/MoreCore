@@ -55,6 +55,7 @@ const testFurnacePork = process.env.MC_PLAIN_FURNACE_PORK === '1'
 const testFurnaceCod = process.env.MC_PLAIN_FURNACE_COD === '1'
 const testFurnaceSalmon = process.env.MC_PLAIN_FURNACE_SALMON === '1'
 const testFurnaceKelp = process.env.MC_PLAIN_FURNACE_KELP === '1'
+const testFurnaceCursorClock = process.env.MC_PLAIN_FURNACE_CURSOR_CLOCK === '1'
 const testFurnaceMeal = testFurnacePork || testFurnaceCod || testFurnaceSalmon || testFurnaceKelp
 const testFurnaceRightSplit = process.env.MC_PLAIN_FURNACE_RIGHT_SPLIT === '1'
 const testFurnaceShiftWhole = process.env.MC_PLAIN_FURNACE_SHIFT_STACK === '1'
@@ -62,7 +63,7 @@ const testFurnaceStack = testFurnaceShiftWhole || testFurnaceMeal || testFurnace
 const testFurnaceOakPlanks = process.env.MC_PLAIN_FURNACE_OAK_PLANKS === '1'
 const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnaceCoalBlock = process.env.MC_PLAIN_FURNACE_COAL_BLOCK === '1'
-const testFurnace = testFurnaceCoalBlock || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceSmoothStone ||
+const testFurnace = testFurnaceCursorClock || testFurnaceCoalBlock || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceSmoothStone ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceOakPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbenchDropper = process.env.MC_PLAIN_WORKBENCH_DROPPER === '1'
@@ -675,6 +676,42 @@ async function check (server, state, index, enabled, stems) {
           console.log(`PASS ${state.version}: oak log produces canonical charcoal; cursor close reconciles it once, and it fuels the next fresh window.`)
         }
         assertFurnaceGround()
+        return
+      }
+      if (testFurnaceCursorClock) {
+        let live = await open()
+        live = await action(live, 30, 1, 0)
+        live = await action(live, 31, 1, 0)
+        assert.equal(itemName(live.items[0]), 'beef:1')
+        assert.equal(itemName(live.items[1]), 'coal:1')
+        assert.equal(itemName(live.items[31]), 'coal:1')
+        const id = live.windowId
+        const hasProgress = (after, match) => state.packets.slice(after).some(p => p.name === 'craft_progress_bar' &&
+          p.windowId === id && p.property === 2 && match(p.value))
+        await wait(() => hasProgress(0, value => value >= 20), 'initial furnace clock did not advance')
+        const lifted = state.packets.length
+        live = await action(live, 31, 0, 0)
+        await verifyCursor(live, 'coal:1')
+        assert.equal(itemName(live.items[0]), 'beef:1')
+        assert.equal(itemName(live.items[1]), 'coal:1')
+        assert.equal(itemName(live.items[31]), null)
+        await wait(() => hasProgress(lifted, value => value >= 21 || value === 0),
+          'furnace clock did not report progress after a backpack-only click')
+        assert.ok(!hasProgress(lifted, value => value === 0), 'unrelated cursor click reset the furnace clock')
+        await wait(() => hasProgress(lifted, value => value === 200), 'furnace clock did not reach its ready boundary')
+        assert.equal(state.packets.slice(lifted).filter(p => p.name === 'window_items' && p.windowId === id)
+          .some(p => itemName(p.items[2]) !== null), false, 'result committed while cursor had a reservation')
+        const restored = state.packets.length
+        live = await action(live, 31, 0, 0)
+        const result = () => state.packets.slice(restored).find(p => p.name === 'window_items' &&
+          p.windowId === id && itemName(p.items[2]) === 'cooked_beef:1')
+        await wait(result, 'ready cook did not commit when exact spare coal was returned')
+        assert.ok(!hasProgress(restored, value => value > 0 && value < 200), 'ready cook restarted after cursor restitution')
+        live = await action(result(), 2, 1, 0)
+        await close(live)
+        assert.deepEqual(liveState(), { 36: 'beef:1', 37: 'coal:1', 44: 'cooked_beef:1' })
+        assertFurnaceGround()
+        console.log(`PASS ${state.version}: backed furnace retains exact progress across cursor-only actions without spending early.`)
         return
       }
       if (testFurnaceStack) {

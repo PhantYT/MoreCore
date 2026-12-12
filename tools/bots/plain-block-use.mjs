@@ -84,7 +84,8 @@ const setblockTorchFixture = process.env.MC_PLAIN_SETBLOCK_WALL_TORCH === '1'
 const redstoneOreTouchFixture = process.env.MC_PLAIN_REDSTONE_ORE_TOUCH === '1'
 const redstoneOreStepFixture = process.env.MC_PLAIN_REDSTONE_ORE_STEP === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
-const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
+const verticalPistonFixture = process.env.MC_PLAIN_VERTICAL_EMPTY_PISTON === '1'
+const emptyPistonFixture = verticalPistonFixture || process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const wetIronTrapdoorFixture = process.env.MC_PLAIN_WET_IRON_TRAPDOOR_POWER === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
 const woodTrapdoorFixture = process.env.MC_PLAIN_WOOD_TRAPDOOR_POWER === '1'
@@ -223,7 +224,8 @@ async function launch (label, experimental) {
       (noteTorchFixture || noteRepeaterFixture ? 'experimental-flat-wire = true\n' : '') +
       (noteTorchFixture && experimental ? 'experimental-redstone-torches = true\n' : '') +
       (noteRepeaterFixture && experimental ? 'experimental-repeaters = true\n' : '') +
-      ((emptyPistonFixture && experimental) || pistonPushFixture ? 'experimental-empty-pistons = true\n' : '') +
+      ((emptyPistonFixture && experimental) || pistonPushFixture || verticalPistonFixture ? 'experimental-empty-pistons = true\n' : '') +
+      (verticalPistonFixture && experimental ? 'experimental-vertical-empty-pistons = true\n' : '') +
       (pistonPushFixture && experimental ? 'experimental-piston-single-push = true\n' : '') +
       (cakeFixture ? 'experimental-vitals = true\nexperimental-food = true\n' : ''))
   }
@@ -2808,6 +2810,56 @@ async function check (server, actor, viewer, enabled) {
     await clear(source)
     await wait(() => state(false, 'air', 'stone'), 'retraction erased or pulled the moved stone')
     console.log(`PASS ${actor.version}: opted-in piston moves one stone once, rejects occupied targets, and retracts without pulling.`)
+    return
+  }
+  if (verticalPistonFixture) {
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, val) => both(state => property(state, pos, key) === String(val))
+    const ground = actor.legacy ? { onGround: true } :
+      { flags: { onGround: true, hasHorizontalCollision: false } }
+    const dig = pos => {
+      select(4)
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+    }
+    const clear = async pos => { dig(pos); await wait(() => have(pos, 'air'), 'vertical piston control edit did not clear') }
+    for (const [direction, sign, pitch, piston, source] of [
+      ['up', 1, 90, at(0, 2), at(1, 2)],
+      ['down', -1, -90, at(0, -2).offset(0, 1, 0), at(1, -2).offset(0, 1, 0)]
+    ]) {
+      const head = piston.offset(0, sign, 0)
+      const resting = () => have(piston, 'piston') && prop(piston, 'extended', false) &&
+        prop(piston, 'facing', direction)
+      const extended = () => have(piston, 'piston') && prop(piston, 'extended', true) &&
+        prop(piston, 'facing', direction) && have(head, 'piston_head') &&
+        prop(head, 'facing', direction) && prop(head, 'type', 'normal')
+      if (sign < 0) {
+        await place('stone', 1, head)
+        await place('stone', 1, source.offset(0, -1, 0))
+      }
+      actor.bot._client.write('look', { yaw: 0, pitch, ...ground })
+      await place('piston', 0, piston)
+      assert.ok(resting(), 'expected an exact upward/downward piston placement')
+      if (sign > 0) await place('stone', 1, head)
+      await place('redstone_block', 1, source)
+      await sendFence()
+      assert.ok(resting() && have(head, 'stone'), 'vertical stroke moved a blocked head')
+      console.log(`CONTROL ${actor.version}: direct side power reached an exact ${direction} piston with its stone cover intact.`)
+      dig(head)
+      if (enabled) {
+        await wait(extended, `clear vertical ${direction} piston did not publish an expected head`)
+        dig(head)
+        dig(piston)
+        await sendFence()
+        assert.ok(extended(), 'ordinary edits split an active vertical base/head pair')
+      } else {
+        await wait(() => have(head, 'air'), 'blocked-head control did not remove the stone')
+        await sendFence()
+        assert.ok(resting() && have(head, 'air'), 'vertical piston extended without its own opt-in')
+      }
+      await clear(source)
+      await wait(() => resting() && have(head, 'air'), 'vertical piston did not retract the exact head after source loss')
+    }
+    console.log(`PASS ${actor.version}: exact empty vertical strokes keep both heads/base reservations (opt-in ${enabled}).`)
     return
   }
   if (emptyPistonFixture) {

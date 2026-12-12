@@ -284,7 +284,12 @@ impl Furnace {
             }
             _ => return false,
         }
-        self.timing = None;
+        // A backpack-only click moves just the projected cursor, not the
+        // backed input or fuel. Keep the existing clock, but plan() still
+        // withholds any commit while that cursor has a reservation.
+        if slot < FIRST_BACKPACK {
+            self.timing = None;
+        }
         true
     }
 
@@ -527,6 +532,36 @@ mod tests {
         assert!(f.click(31, 0, 0));
         assert!(f.click(1, 0, 1));
         assert!(f.click(31, 0, 0));
+    }
+
+    #[test]
+    fn unrelated_furnace_cursor_preserves_progress_but_blocks_commit_until_returned() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("beef", 2));
+        backpack[28] = Some(item("coal", 2));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        stage(&mut f);
+        for tick in 10..=110 {
+            assert!(f.tick(tick).is_none());
+        }
+        assert_eq!(f.properties(110)[2], 100);
+        assert!(f.click(31, 0, 0)); // Lift the spare coal, not the staged fuel.
+        assert_eq!(f.contents().1, Some(item("coal", 1)));
+        assert_eq!(f.properties(110)[2], 100);
+        for tick in 111..=210 {
+            assert!(f.tick(tick).is_none());
+        }
+        assert_eq!(f.properties(210)[2], 200);
+        assert_eq!(f.backpack, backpack);
+        assert_eq!(f.contents().0[2], None);
+        assert!(f.click(31, 0, 0));
+        assert_eq!(f.contents().1, None);
+        let done = f.tick(211).unwrap();
+        f.adopt(done);
+        assert_eq!(f.contents().0[2], Some(item("cooked_beef", 1)));
+        assert_eq!(f.backpack[27], Some(item("beef", 1)));
+        assert_eq!(f.backpack[28], Some(item("coal", 1)));
+        assert!(f.tick(211).is_none());
     }
 
     #[test]

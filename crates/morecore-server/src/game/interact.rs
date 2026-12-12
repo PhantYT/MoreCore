@@ -3040,7 +3040,13 @@ impl Region {
             let Some(state) = self.chunks.loaded_terrain_block(pos) else {
                 continue;
             };
-            let Some(pair) = Pair::new(pos, state, ctx.world.min_y(), ctx.world.max_y()) else {
+            let Some(pair) = Pair::new(
+                pos,
+                state,
+                ctx.world.min_y(),
+                ctx.world.max_y(),
+                ctx.config.experimental_vertical_empty_pistons,
+            ) else {
                 continue;
             };
             let read = |p| self.chunks.loaded_terrain_block(p);
