@@ -129,7 +129,11 @@ function enter (server, profile) {
 
 const overworld = 'minecraft:overworld'
 const end = 'minecraft:the_end'
-const marker = (x, z) => new Vec3(x, 4, z)
+const upperBody = process.env.MC_END_PORTAL_UPPER === '1'
+const plane = upperBody ? 6 : 4
+const above = [3.5, plane + 2, 3.5]
+const contactY = upperBody ? 4.25 : plane
+const marker = (x, z) => new Vec3(x, plane, z)
 const sides = [
   { facing: 'south', yaw: 180, frames: [2, 3, 4].map(x => marker(x, 1)) },
   { facing: 'north', yaw: 0, frames: [2, 3, 4].map(x => marker(x, 5)) },
@@ -178,6 +182,14 @@ async function construct (server, state) {
   await inject(state, 36, 'end_portal_frame', 64)
   await inject(state, 37, 'ender_eye', 12)
   state.bot.setQuickBarSlot(0)
+  if (upperBody) {
+    for (const p of sides.flatMap(side => side.frames)) {
+      const support = p.offset(0, -1, 0)
+      state.bot.chat('/setblock ' + [support.x, support.y, support.z].join(' ') + ' stone')
+      await until(() => state.bot.blockAt(support)?.name === 'stone',
+        'Raised End frame support did not place at ' + support, () => problem(server, [state]))
+    }
+  }
   async function put (p, yaw, facing) {
     look(state, yaw)
     click(state, p.offset(0, -1, 0))
@@ -236,21 +248,21 @@ async function activate (server, state) {
 }
 
 async function enterPortal (server, state, others) {
-  await teleport(server, state, [3.5, 6, 3.5])
+  await teleport(server, state, above)
   state.bot.setQuickBarSlot(2)
   const positions = state.positions
   const loads = state.loads
   const peers = others.map(s => s.respawns.length)
   assert.equal(state.respawns.length, 0, 'Above the End portal without touching it')
   // Mineflayer can send position reports even with physics disabled.
-  state.bot.entity.position.set(3.5, 4, 3.5)
+  state.bot.entity.position.set(3.5, contactY, 3.5)
   state.bot._client.write('position', {
-    x: 3.5, y: 4, z: 3.5, onGround: false,
+    x: 3.5, y: contactY, z: 3.5, onGround: false,
     flags: { onGround: false, hasHorizontalCollision: false }
   })
   await until(() => state.respawns.length && state.loads > loads && state.positions > positions &&
       state.bot.blockAt(new Vec3(8, 63, 8))?.name === 'end_stone',
-    `${state.name}: portal contact did not transfer to fresh End terrain (${JSON.stringify(state.respawns)})`,
+    `${state.name}: ${upperBody ? 'Upper-body End portal contact' : 'Portal contact'} did not transfer to fresh End terrain (${JSON.stringify(state.respawns)})`,
     () => problem(server, others))
   assert.deepEqual(state.respawns, [{ key: end, type: end, keep: state.version === '1.16.5' ? true : 3 }])
   await sleep(150)
@@ -281,7 +293,7 @@ try {
   'One or more clients did not arrive in the Overworld', () => problem(server, states))
   for (const state of states) await inject(state, 38, 'apple', 6)
   await construct(server, states[0])
-  await teleport(server, states[0], [3.5, 6, 3.5])
+  await teleport(server, states[0], above)
   await activate(server, states[1])
   for (const state of states) await enterPortal(server, state, states)
   await stop(server, true)

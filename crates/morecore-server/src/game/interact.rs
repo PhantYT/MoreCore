@@ -6283,10 +6283,9 @@ impl Region {
         if p.game_mode != GameMode::Creative
             || !self.vetted_terrain_item_target(ctx, player, pos)
             || !p.inventory.main_hand().is_some_and(|held| {
-                held.count == 1
-                    && morecore_data::ITEMS
-                        .get(usize::from(held.item))
-                        .is_some_and(|i| i.name == "flint_and_steel")
+                morecore_data::ITEMS
+                    .get(usize::from(held.item))
+                    .is_some_and(|i| block::soul_fire::is_igniter(i.name, held.count, held.damage))
             })
         {
             return false;

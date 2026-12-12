@@ -243,6 +243,14 @@ impl Player {
         self.vitals = after;
         self.send_vitals();
         if result == VitalDamage::Died {
+            // Menus belong to the living interaction, not the death screen.
+            // Their transient projections must not survive until respawn. The
+            // canonical inventory (including already paid output) stays intact.
+            let had_chest = self.open_chest.is_some();
+            self.close_chest(true);
+            if self.close_projected_menu(true) || had_chest {
+                super::region::Region::send_plain_inventory_snapshot(self);
+            }
             self.cancel_mining();
             self.cancel_eating();
             self.regen.reset();

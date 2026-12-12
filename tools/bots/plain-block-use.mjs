@@ -82,7 +82,8 @@ const ceilingBellFixture = process.env.MC_PLAIN_CEILING_BELL_RING === '1'
 const bellAnimationFixture = process.env.MC_PLAIN_BELL_ANIMATION === '1'
 const wallBellFixture = bellAnimationFixture || process.env.MC_PLAIN_WALL_BELL_RING === '1'
 const dragonEggFixture = process.env.MC_PLAIN_DRAGON_EGG_TELEPORT === '1'
-const soulFireFixture = process.env.MC_PLAIN_SOUL_FIRE_IGNITION === '1'
+const soulFireChargeFixture = process.env.MC_PLAIN_SOUL_FIRE_CHARGE === '1'
+const soulFireFixture = soulFireChargeFixture || process.env.MC_PLAIN_SOUL_FIRE_IGNITION === '1'
 const soulFireSideFixture = process.env.MC_PLAIN_SOUL_FIRE_SIDE === '1'
 const setblockTorchFixture = process.env.MC_PLAIN_SETBLOCK_WALL_TORCH === '1'
 const redstoneOreTouchFixture = process.env.MC_PLAIN_REDSTONE_ORE_TOUCH === '1'
@@ -630,6 +631,16 @@ async function check (server, actor, viewer, enabled) {
     await place('stone', 0, cap)
     const tool = new Item(actor.bot.registry.itemsByName.flint_and_steel.id, 1)
     actor.bot._client.write('set_creative_slot', { slot: 37, item: Item.toNotch(tool) })
+    if (soulFireChargeFixture) {
+      const charge = new Item(actor.bot.registry.itemsByName.fire_charge.id, 3)
+      actor.bot._client.write('set_creative_slot', { slot: 38, item: Item.toNotch(charge) })
+      select(2)
+      use(sand, 1, [0.5, 1, 0.5])
+      use(normal, 1, [0.5, 1, 0.5])
+      await sendFence()
+      assert.ok(posMatches(cap, 'stone') && posMatches(normal.offset(0, 1, 0), 'air'),
+        'charge overwrote occupied cell or ignited ordinary stone')
+    }
     select(1)
     use(sand, 1, [0.5, 1, 0.5])
     use(soil, 5, [1, 0.5, 0.5])
@@ -640,10 +651,16 @@ async function check (server, actor, viewer, enabled) {
     'occupied, side-face or ordinary substrate control produced an edit')
     await mine(cap)
     use(sand, 1, [0.5, 1, 0.5])
+    if (soulFireChargeFixture) {
+      await wait(() => posMatches(cap, enabled ? 'soul_fire' : 'air'), 'normal flint ignition control failed')
+      select(2)
+    }
     use(soil, 1, [0.5, 1, 0.5])
     await sendFence()
+    if (soulFireChargeFixture) console.log(`CONTROL ${actor.version}: actual fire-charge stack used on exposed soul soil after flint/sand control.`)
     await wait(() => [cap, soilFire].every(pos => posMatches(pos, enabled ? 'soul_fire' : 'air')),
-      'exact soul-sand and soul-soil top faces did not ignite')
+      soulFireChargeFixture ? 'fire charge did not ignite the exact exposed soul-soil top face' :
+        'exact soul-sand and soul-soil top faces did not ignite')
     await mine(sand)
     await wait(() => posMatches(cap, 'air'), 'soul fire remained after its exact floor was removed')
     assert.ok(posMatches(soilFire, enabled ? 'soul_fire' : 'air'), 'fire on another base changed')

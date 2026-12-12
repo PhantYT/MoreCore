@@ -18,6 +18,7 @@ const binary = process.env.MC_PLAIN_RESPAWN_BINARY
   ? resolve(process.env.MC_PLAIN_RESPAWN_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const commandKill = process.env.MC_PLAIN_RESPAWN_KILL === '1'
+const testDeathWorkbench = process.env.MC_PLAIN_RESPAWN_WORKBENCH === '1'
 const commandWeather = process.env.MC_PLAIN_RESPAWN_WEATHER === '1'
 const commandSpawn = process.env.MC_PLAIN_RESPAWN_SPAWN === '1'
 const commandPersonal = process.env.MC_PLAIN_RESPAWN_PERSONAL === '1'
@@ -61,6 +62,9 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'morecore.toml'),
     '[world]\nexperimental-vitals = true\nexperimental-ground-items = true\nexperimental-ground-drops = true\n' +
     (experimental ? 'experimental-death = true\n' : '') +
+    (experimental && testDeathWorkbench
+      ? 'experimental-plain-inventory = true\nexperimental-plain-crafting = true\nexperimental-workbench = true\nflat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:crafting_table"\n'
+      : '') +
     (experimental && commandWeather ? 'experimental-weather = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -138,8 +142,22 @@ function enter (server, profile) {
   bot._client.on('window_items', p => {
     if (p.windowId === 0) state.slots = [...p.items]
   })
+  if (testDeathWorkbench) {
+    state.menus = []
+    state.menuSnapshots = []
+    state.menuLifecycle = []
+    bot._client.on('open_window', p => state.menus.push(p))
+    bot._client.on('window_items', p => {
+      if (p.windowId !== 0) state.menuSnapshots.push(p)
+      else state.menuLifecycle.push(['inventory', p.items[36]?.itemCount ?? 0])
+    })
+    bot._client.on('close_window', p => state.menuLifecycle.push(['close', p.windowId]))
+  }
   bot._client.on(state.legacy ? 'combat_event' : 'death_combat_event', p => {
-    if (!state.legacy || p.event === 2) state.deaths.push(p)
+    if (!state.legacy || p.event === 2) {
+      state.deaths.push(p)
+      if (testDeathWorkbench) state.menuLifecycle.push(['death'])
+    }
   })
   bot._client.on('game_state_change', ({ reason, gameMode }) => {
     if (weatherReasons.has(reason)) state.atmospheric.push([reason, gameMode])
@@ -168,6 +186,7 @@ const same = (values, expected) => values?.length === expected.length &&
 async function check (server, state, index, enabled) {
   const x = 5.5 + index * 160
   const z = 5.5
+  const fixtureFloor = enabled && testDeathWorkbench ? 'crafting_table' : 'grass_block'
   const fail = () => problem(server, state)
   const wait = (ready, message) => until(ready, state.version + ': ' + message, fail)
   await wait(() => state.bot.entity && state.positions && state.health.some(p => same(p, [20, 20, 5])),
@@ -227,7 +246,7 @@ async function check (server, state, index, enabled) {
   const anchor = [x, 4, z]
   state.bot.chat('/tp ' + anchor.join(' '))
   await wait(() => state.positions > previous && same(state.position, anchor), 'fixture teleport not observed')
-  await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), 3, Math.floor(z)))?.name === 'grass_block',
+  await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), 3, Math.floor(z)))?.name === fixtureFloor,
     'flat grass terrain not loaded')
   await sendFence()
   state.bot.chat('/morecore test-item stone 3')
@@ -241,6 +260,30 @@ async function check (server, state, index, enabled) {
     'cannot pick up server-known stack before death')
   await command('exhaust 20', [20, 20, 0])
   await command('exhaust 4', [20, 19, 0])
+  let deathWindow
+  let lifecycleMark
+  if (testDeathWorkbench) {
+    state.bot._client.write('block_place', {
+      hand: 0, location: { x: Math.floor(x + 2), y: 3, z: Math.floor(z) },
+      direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+      insideBlock: false, worldBorderHit: false, sequence: ++state.sequence
+    })
+    await wait(() => state.menus.length === 1, 'real workbench menu did not open')
+    deathWindow = state.menus[0].windowId
+    const initial = () => state.menuSnapshots.find(row => row.windowId === deathWindow)
+    await wait(() => initial()?.items[37]?.itemCount === 3, 'canonical stack not projected into workbench')
+    if (state.legacy) state.bot._client.removeAllListeners('transaction')
+    const click = { windowId: deathWindow, slot: 37, mouseButton: 0, mode: 0 }
+    state.bot._client.write('window_click', state.legacy
+      ? { ...click, action: 1, item: { present: false } }
+      : { ...click, stateId: initial().stateId, changedSlots: [],
+          cursorItem: state.version === '1.21.4' ? { itemCount: 0 } : undefined })
+    await wait(() => state.menuSnapshots.slice(1).some(row =>
+      row.windowId === deathWindow && !row.items[37]?.itemCount), 'genuine projected cursor did not reserve the stack')
+    lifecycleMark = state.menuLifecycle.length
+    await command('damage 1', [19, 19, 0])
+    assert.deepEqual(state.menuLifecycle.slice(lifecycleMark), [], 'nonlethal damage closed the workbench')
+  }
   if (commandKill) {
     const before = state.health.length
     state.bot.chat('/kill @a')
@@ -257,6 +300,12 @@ async function check (server, state, index, enabled) {
   assert.equal(state.deaths[0].playerId, entityId, 'death event player ID')
   assert.ok(state.deaths[0].message, 'death event has no message')
 
+  if (testDeathWorkbench) {
+    assert.deepEqual(state.menuLifecycle.slice(lifecycleMark),
+      [['close', deathWindow], ['inventory', 3], ['death']],
+      'death did not close the workbench and restore the canonical stack before its death packet')
+    assert.equal(state.respawns.length, 0, 'workbench closed only after an unexpected respawn')
+  }
   const nearbyDrops = () => state.drops.filter(p => Math.hypot(p.x - (x + 2), p.z - z) < 4).length
   const stillDead = { packets: state.positions, health: state.health.length, drops: nearbyDrops() }
   // This large but finite move would normally produce a movement correction.
@@ -299,7 +348,7 @@ async function check (server, state, index, enabled) {
   await wait(() => state.positions > restoredPositions && same(state.position, destination),
     'could not teleport once alive again')
   await wait(() => state.chunks > chunks &&
-    state.bot.blockAt(new Vec3(Math.floor(destination[0]), 3, Math.floor(destination[2])))?.name === 'grass_block',
+    state.bot.blockAt(new Vec3(Math.floor(destination[0]), 3, Math.floor(destination[2])))?.name === fixtureFloor,
     'no chunks available to the revived player')
   await sendFence()
   dropWhole()
