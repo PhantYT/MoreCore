@@ -22,6 +22,7 @@ const testOutputThrow = process.env.MC_PLAIN_CRAFTING_OUTPUT_THROW === '1'
 const testWorkbenchMulti = process.env.MC_PLAIN_WORKBENCH_MULTI === '1'
 const testWorkbenchOutput = process.env.MC_PLAIN_WORKBENCH_OUTPUT_CURSOR === '1'
 const testWorkbenchCursorRemainder = process.env.MC_PLAIN_WORKBENCH_CURSOR_REMAINDER === '1'
+const testWorkbenchPickup = process.env.MC_PLAIN_WORKBENCH_OPEN_PICKUP === '1'
 const testTrappedChest = process.env.MC_PLAIN_WORKBENCH_TRAPPED_CHEST === '1'
 const testWorkbenchChest = testTrappedChest || process.env.MC_PLAIN_WORKBENCH_CHEST === '1'
 const testWorkbenchTripwire = process.env.MC_PLAIN_WORKBENCH_TRIPWIRE === '1'
@@ -73,7 +74,7 @@ const testWorkbenchHotbarGrid = process.env.MC_PLAIN_WORKBENCH_HOTBAR_GRID === '
 const testWorkbenchBackpackSplit = process.env.MC_PLAIN_WORKBENCH_BACKPACK_SPLIT === '1'
 const testWorkbenchShiftReturn = process.env.MC_PLAIN_WORKBENCH_SHIFT_RETURN === '1'
 const testWorkbenchShiftStage = process.env.MC_PLAIN_WORKBENCH_SHIFT_STAGE === '1'
-const testWorkbench = testWorkbenchCoalBlock || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchGlassPane || testWorkbenchShiftStage || testWorkbenchShiftReturn || testWorkbenchBackpackSplit || testWorkbenchNoteBlock || testWorkbenchRepeater || testWorkbenchChest || testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchCursorRemainder || testWorkbenchOutput ||
+const testWorkbench = testWorkbenchCoalBlock || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchGlassPane || testWorkbenchShiftStage || testWorkbenchShiftReturn || testWorkbenchBackpackSplit || testWorkbenchNoteBlock || testWorkbenchRepeater || testWorkbenchChest || testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchPickup || testWorkbenchCursorRemainder || testWorkbenchOutput ||
   testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || testWorkbenchDropper || testWorkbenchHotbarGrid || process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
@@ -2018,6 +2019,39 @@ async function check (server, state, index, enabled, stems) {
       assert.equal(itemName(state.cursor), null)
       assert.equal(state.drops.length, 1, 'recipe spawned an unexpected ground item')
       console.log(`PASS ${state.version}: seven sticks in an H yield three ladders; split pickup and Shift both conserve exact counts.`)
+      return
+    }
+
+    if (testWorkbenchPickup) {
+      let live = await open()
+      assert.equal(itemName(live.items[37]), 'cobblestone:9')
+      const pickup = async (item, destination, playerX = destination) => {
+        const first = state.drops.length
+        state.bot.chat('/morecore test-item ' + item + ' 1')
+        const drop = () => state.drops.slice(first).find(p => p.x === destination && p.y === 4.125 && p.z === 5.5)
+        await wait(drop, 'exact named pickup fixture did not spawn')
+        positionPacket(state, [playerX, 4, 5.5])
+        await wait(() => state.removals.includes(drop().entityId), 'ordinary pickup fixture did not reconcile')
+      }
+      const first = state.packets.length
+      await pickup('stone', x + 4)
+      const refreshed = () => since(first, 'window_items', live.windowId)
+      await wait(() => refreshed() || since(first, 'close_window', live.windowId),
+        'did not observe the workbench pickup consequence')
+      assert.equal(since(first, 'close_window', live.windowId), undefined, 'pristine workbench closed on ordinary pickup')
+      live = refreshed()
+      assert.equal(itemName(live.items[38]), 'stone:1')
+      live = await action(live, 37, 0, 0)
+      live = await action(live, 1, 0, 1)
+      live = await action(live, 37, 0, 0)
+      assert.equal(itemName(live.items[1]), 'cobblestone:1')
+      const staged = state.packets.length
+      await pickup('andesite', x + 6, x + 5.3)
+      await wait(() => since(staged, 'close_window', live.windowId) && since(staged, 'window_items', 0),
+        'staged projection did not close and restore on authoritative pickup')
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'stone:1', 38: 'andesite:1' })
+      assert.equal(state.drops.length, 3)
+      console.log(`PASS ${state.version}: ordinary pickup refreshes only a pristine workbench; busy grid closes without losing ingredients.`)
       return
     }
 

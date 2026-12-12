@@ -124,6 +124,20 @@ impl Workbench {
         }
     }
 
+    /// Rebase only a pristine projection. Pending ingredient claims, output
+    /// escrow and legacy rejected-action fencing keep the existing close path.
+    pub(super) fn refresh_unreserved_backpack(&mut self, backpack: Backpack) -> bool {
+        if self.cursor.is_some()
+            || self.output_home.is_some()
+            || self.legacy_rejection.is_some()
+            || self.grid.iter().any(Option::is_some)
+        {
+            return false;
+        }
+        self.backpack = backpack;
+        true
+    }
+
     fn result(&self) -> Option<ItemStack> {
         let mask = self.grid.iter().enumerate().fold(0, |mask, (cell, source)| {
             mask | (u16::from(source.is_some()) << cell)
@@ -954,6 +968,28 @@ mod tests {
         assert_eq!(committed.backpack[27], Some(item("cobblestone", 9)));
         assert_eq!(committed.backpack[28], Some(item("cobblestone", 2)));
         assert_eq!(committed.backpack[35], Some(item("furnace", 1)));
+    }
+
+    #[test]
+    fn only_a_pristine_workbench_can_rebase_an_authoritative_pickup() {
+        let mut original = [None; BACKPACK];
+        original[27] = Some(item("cobblestone", 9));
+        let mut next = original;
+        next[28] = Some(item("stone", 1));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), original);
+        assert!(bench.refresh_unreserved_backpack(next));
+        assert_eq!(bench.contents().0[38], next[28]);
+        assert!(bench.pickup(37, 0));
+        assert!(!bench.refresh_unreserved_backpack(original));
+        assert!(bench.pickup(1, 1));
+        assert!(bench.pickup(37, 0));
+        assert!(!bench.refresh_unreserved_backpack(original));
+        assert!(bench.shift_return_grid(1));
+        bench.legacy_rejection = Some(12);
+        assert!(!bench.refresh_unreserved_backpack(original));
+        bench.legacy_rejection = None;
+        assert!(bench.refresh_unreserved_backpack(original));
+        assert_eq!(bench.contents().0[38], None);
     }
 
     #[test]

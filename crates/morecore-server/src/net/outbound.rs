@@ -163,9 +163,8 @@ pub struct ConnState {
     closed: AtomicBool,
     reader_wake: Notify,
     writer_wake: Notify,
-    /// Id of the unanswered keep-alive, or `NO_KEEPALIVE`.
+    /// Send timestamp (also wire ID) of the unanswered round, or `NO_KEEPALIVE`.
     keepalive_id: AtomicI64,
-    keepalive_sent_ms: AtomicI64,
     /// Smoothed round-trip time in milliseconds.
     latency_ms: AtomicU32,
 }
@@ -185,7 +184,6 @@ impl ConnState {
             reader_wake: Notify::new(),
             writer_wake: Notify::new(),
             keepalive_id: AtomicI64::new(NO_KEEPALIVE),
-            keepalive_sent_ms: AtomicI64::new(0),
             latency_ms: AtomicU32::new(0),
         }
     }
@@ -255,31 +253,37 @@ impl ConnState {
             return None;
         }
         let now = self.now_ms();
-        self.keepalive_sent_ms.store(now, Ordering::Relaxed);
         self.keepalive_id.store(now, Ordering::Release);
         Some(now)
     }
 
     /// How long the current keep-alive has been unanswered.
     pub(crate) fn keepalive_pending_ms(&self) -> Option<i64> {
-        (self.keepalive_id.load(Ordering::Acquire) != NO_KEEPALIVE)
-            .then(|| self.now_ms() - self.keepalive_sent_ms.load(Ordering::Relaxed))
+        let sent = self.keepalive_id.load(Ordering::Acquire);
+        (sent != NO_KEEPALIVE).then(|| self.now_ms() - sent)
     }
 
     /// A keep-alive answer arrived; unknown ids are ignored (the timeout handles dead clients).
     pub(crate) fn answer_keepalive(&self, id: i64) {
-        if self
-            .keepalive_id
-            .compare_exchange(id, NO_KEEPALIVE, Ordering::AcqRel, Ordering::Relaxed)
-            .is_ok()
+        self.answer_keepalive_at(id, self.now_ms());
+    }
+
+    fn answer_keepalive_at(&self, id: i64, received: i64) {
+        if id == NO_KEEPALIVE
+            || self
+                .keepalive_id
+                .compare_exchange(id, NO_KEEPALIVE, Ordering::AcqRel, Ordering::Relaxed)
+                .is_err()
         {
-            let rtt =
-                (self.now_ms() - self.keepalive_sent_ms.load(Ordering::Relaxed)).clamp(0, 60_000) as u32;
-            let old = self.latency_ms.load(Ordering::Relaxed);
-            // Same smoothing as vanilla: three parts old, one part new.
-            let new = if old == 0 { rtt } else { (old * 3 + rtt) / 4 };
-            self.latency_ms.store(new, Ordering::Relaxed);
+            return;
         }
+        // A writer may start the next round as soon as the comparison clears this one.
+        // Measure the acknowledged timestamp rather than reading shared state again.
+        let rtt = (received - id).clamp(0, 60_000) as u32;
+        let old = self.latency_ms.load(Ordering::Relaxed);
+        // Same smoothing as vanilla: three parts old, one part new.
+        let new = if old == 0 { rtt } else { (old * 3 + rtt) / 4 };
+        self.latency_ms.store(new, Ordering::Relaxed);
     }
 }
 
@@ -519,6 +523,27 @@ mod tests {
             assert!(right.is_closed());
             assert_eq!(right.queued(), 0, "send failure rolls back the byte charge");
         }
+    }
+
+    #[test]
+    fn keepalive_acknowledgment_samples_the_matching_round_timestamp() {
+        let state = ConnState::new();
+        // Install two ordinary rounds with virtual timestamps; no sleep or real socket.
+        state.keepalive_id.store(1_000, Ordering::Release);
+        state.answer_keepalive_at(999, 1_080);
+        assert_eq!(state.keepalive_id.load(Ordering::Acquire), 1_000);
+        assert_eq!(state.latency_ms(), 0);
+        state.answer_keepalive_at(1_000, 1_080);
+        assert_eq!(state.latency_ms(), 80);
+        assert!(state.keepalive_pending_ms().is_none());
+
+        state.keepalive_id.store(16_000, Ordering::Release);
+        state.answer_keepalive_at(1_000, 16_120);
+        assert_eq!(state.latency_ms(), 80);
+        state.answer_keepalive_at(16_000, 16_120);
+        assert_eq!(state.latency_ms(), 90);
+        state.answer_keepalive_at(NO_KEEPALIVE, 16_240);
+        assert_eq!(state.latency_ms(), 90);
     }
 
     #[test]

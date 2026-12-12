@@ -73,6 +73,16 @@ pub struct SlotChanges {
     pub slots: Vec<(i16, Option<ItemStack>)>,
 }
 
+impl SlotChanges {
+    pub(super) fn only_backpack(&self) -> bool {
+        !self.slots.is_empty()
+            && self
+                .slots
+                .iter()
+                .all(|&(slot, _)| (MAIN_START as i16..OFFHAND as i16).contains(&slot))
+    }
+}
+
 /// A preview of the selected known-plain drop, not authorization to spawn an item
 /// until committed. Identity and held counts are private and cannot be changed by callers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

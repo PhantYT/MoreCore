@@ -148,6 +148,7 @@ pub struct ServerConfig {
     pub experimental_direct_wet_iron_trapdoors: bool,
     pub experimental_direct_iron_doors: bool,
     pub experimental_direct_fence_gates: bool,
+    pub experimental_direct_hopper_lock: bool,
     pub experimental_direct_wooden_doors: bool,
     pub experimental_door_floor_loss: bool,
     pub experimental_direct_wooden_trapdoors: bool,
@@ -651,6 +652,9 @@ impl ServerConfig {
             experimental_nether_vine_tip_reform: core.world.experimental_nether_vine_tip_reform
                 && !core.world.persistent,
             experimental_nether_vine_short_chain: core.world.experimental_nether_vine_short_chain
+                && !core.world.persistent,
+            experimental_direct_hopper_lock: core.world.experimental_direct_hopper_lock
+                && core.world.experimental_direct_redstone
                 && !core.world.persistent,
             experimental_direct_fence_gates: core.world.experimental_direct_fence_gates
                 && core.world.experimental_direct_redstone

@@ -92,6 +92,7 @@ const wetIronTrapdoorFixture = process.env.MC_PLAIN_WET_IRON_TRAPDOOR_POWER === 
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
 const woodTrapdoorFixture = process.env.MC_PLAIN_WOOD_TRAPDOOR_POWER === '1'
 const gatePowerFixture = process.env.MC_PLAIN_FENCE_GATE_POWER === '1'
+const hopperLockFixture = process.env.MC_PLAIN_HOPPER_DIRECT_LOCK === '1'
 const poweredLeverSupportFixture = process.env.MC_PLAIN_POWERED_LEVER_SUPPORT === '1'
 const poweredButtonSlabFixture = process.env.MC_PLAIN_POWERED_BUTTON_SLAB_SUPPORT === '1'
 const poweredButtonSupportFixture = poweredButtonSlabFixture || process.env.MC_PLAIN_POWERED_BUTTON_SUPPORT === '1'
@@ -148,7 +149,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -221,8 +222,9 @@ async function launch (label, experimental) {
       (concreteFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       (concreteFixture && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
       (experimental || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
-      (wetIronTrapdoorFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
+      (hopperLockFixture || wetIronTrapdoorFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
+      (hopperLockFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
       (poweredLeverSupportFixture && experimental ? 'experimental-powered-lever-support = true\n' : '') +
       (poweredButtonSupportFixture && experimental ? 'experimental-powered-button-support = true\n' : '') +
       (woodTrapdoorFixture && experimental ? 'experimental-direct-wooden-trapdoors = true\n' : '') +
@@ -3200,6 +3202,44 @@ async function check (server, actor, viewer, enabled) {
       assert.ok(fixtures.slice(i + 1).every(intact), 'floor loss removed an independent door')
     }
     console.log(`PASS ${actor.version}: only the exact broken stone floor affects both door halves (opt-in ${enabled}).`)
+    return
+  }
+  if (hopperLockFixture) {
+    const hopper = at(0, 3)
+    const back = hopper.offset(-1, 0, 0)
+    const source = hopper.offset(1, 0, 0)
+    const other = hopper.offset(0, 0, 1)
+    const diagonal = source.offset(0, 0, 1)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const exact = active => have(hopper, 'hopper') && both(state =>
+      property(state, hopper, 'facing') === 'west' && property(state, hopper, 'enabled') === String(active))
+    const mine = async pos => {
+      select(4)
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'the selected source was not broken')
+    }
+    await place('stone', 0, back)
+    actor.bot._client.write('set_creative_slot', {
+      slot: 37, item: Item.toNotch(new Item(actor.bot.registry.itemsByName.hopper.id, 1))
+    })
+    select(1)
+    use(back, 5, [1, 0.5, 0.5])
+    await wait(() => exact(true), 'actual west-facing hopper did not replicate')
+    await place('redstone_block', 0, diagonal)
+    await sendFence()
+    assert.ok(exact(true), 'diagonal source locked the hopper')
+    await place('redstone_block', 0, source)
+    console.log(`CONTROL ${actor.version}: direct redstone source adjacent to actual west-facing hopper committed.`)
+    await sendFence()
+    await wait(() => exact(!enabled), 'known direct redstone did not lock the actual hopper')
+    await place('redstone_block', 0, other)
+    await mine(source)
+    await sendFence()
+    assert.ok(exact(!enabled), 'removing one of two sources changed hopper direction or lock')
+    await mine(other)
+    await wait(() => exact(true), 'losing the final direct input did not unlock the hopper')
+    assert.ok(have(diagonal, 'redstone_block'), 'fixture removed the independent diagonal source')
+    console.log(`PASS ${actor.version}: exact hopper direction, redundant lock inputs and final release (opt-in ${enabled}).`)
     return
   }
   if (gatePowerFixture) {

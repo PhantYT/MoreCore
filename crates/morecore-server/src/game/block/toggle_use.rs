@@ -392,6 +392,31 @@ pub(in crate::game) fn direct_note_power(
     Some((state.with("powered", if new { "true" } else { "false" })?, new))
 }
 
+/// A hopper stores an inverted lock bit. Only a complete known neighborhood
+/// and exact direct redstone blocks are read; this doesn't transfer items.
+pub(in crate::game) fn direct_hopper_lock(
+    state: BlockState,
+    neighbors: [Option<BlockState>; 6],
+) -> Option<BlockState> {
+    if !state.is_valid()
+        || state.block().name != "hopper"
+        || !neighbors
+            .iter()
+            .all(|neighbor| neighbor.is_some_and(BlockState::is_valid))
+    {
+        return None;
+    }
+    let enabled = if adjacent_redstone_block(neighbors)? {
+        "false"
+    } else {
+        "true"
+    };
+    if state.get("enabled")? == enabled {
+        return None;
+    }
+    state.with("enabled", enabled)
+}
+
 /// Manual opening/closing is independent while input is unchanged.
 pub(in crate::game) fn direct_fence_gate_power(
     state: BlockState,
@@ -611,6 +636,29 @@ pub(in crate::game) fn bite_plain_cake(state: BlockState) -> Option<BlockState> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hopper_lock_inverts_known_power_without_reorienting() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let ready = parse("hopper[facing=west,enabled=true]");
+        let locked = parse("hopper[facing=west,enabled=false]");
+        let air = [Some(BlockState::AIR); 6];
+        let redstone = Some(parse("redstone_block"));
+        let mut inputs = air;
+        inputs[Direction::North.id() as usize] = redstone;
+        inputs[Direction::Down.id() as usize] = redstone;
+        assert_eq!(direct_hopper_lock(ready, inputs), Some(locked));
+        assert_eq!(direct_hopper_lock(locked, inputs), None);
+        inputs[Direction::North.id() as usize] = Some(BlockState::AIR);
+        assert_eq!(direct_hopper_lock(locked, inputs), None);
+        assert_eq!(direct_hopper_lock(locked, air), Some(ready));
+        assert_eq!(direct_hopper_lock(ready, air), None);
+        inputs[Direction::Down.id() as usize] = None;
+        assert_eq!(direct_hopper_lock(locked, inputs), None);
+        inputs[Direction::Down.id() as usize] = Some(parse("lever[powered=true]"));
+        assert_eq!(direct_hopper_lock(ready, inputs), None);
+        assert_eq!(direct_hopper_lock(parse("dropper"), inputs), None);
+    }
 
     #[test]
     fn waxing_and_scraping_preserve_geometry_and_change_only_one_stage() {

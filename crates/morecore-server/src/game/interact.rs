@@ -2497,6 +2497,18 @@ impl Region {
                 }
                 continue;
             }
+            if ctx.config.experimental_direct_hopper_lock && state.block().name == "hopper" {
+                let neighbors = Direction::ALL.map(|side| {
+                    let neighbor = pos.relative(side);
+                    (neighbor.chunk() == pos.chunk())
+                        .then(|| read(neighbor))
+                        .flatten()
+                });
+                if let Some(replacement) = block::toggle_use::direct_hopper_lock(state, neighbors) {
+                    self.change_blocks_raw(ctx, &[(pos, replacement)], None);
+                }
+                continue;
+            }
             if ctx.config.experimental_direct_fence_gates
                 && morecore_data::block_has_tag(state.block_id(), "fence_gates")
             {
@@ -7963,6 +7975,14 @@ impl Region {
                     .send(&morecore_protocol::packets::play::BlockChangedAck { sequence });
             }
             if let Some(changes) = p.inventory.take_changes() {
+                if changes.only_backpack()
+                    && let Some(view) = &mut p.open_workbench
+                    && let Some(backpack) = p.inventory.workbench_backpack()
+                    && view.refresh_unreserved_backpack(backpack)
+                {
+                    Self::send_workbench_snapshot(p);
+                    continue;
+                }
                 if p.close_projected_menu(true) {
                     Self::send_plain_inventory_snapshot(p);
                     continue;
