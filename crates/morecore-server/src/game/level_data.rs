@@ -204,6 +204,12 @@ impl LevelData {
         Ok(())
     }
 
+    /// Compare retained NBT exactly, including floating-point bit patterns and compound order.
+    /// This ignores gzip envelope details, not any value carried by the saved document.
+    pub(super) fn same_nbt(&self, other: &Self) -> bool {
+        self.name == other.name && same_compound(&self.root, &other.root)
+    }
+
     pub fn root_name(&self) -> &str {
         &self.name
     }
@@ -378,6 +384,38 @@ impl LevelSpawn {
     }
 }
 
+fn same_compound(left: &Compound, right: &Compound) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right.iter())
+            .all(|((key, value), (other_key, other_value))| key == other_key && same_tag(value, other_value))
+}
+
+fn same_tag(left: &Tag, right: &Tag) -> bool {
+    match (left, right) {
+        (Tag::Float(a), Tag::Float(b)) => a.to_bits() == b.to_bits(),
+        (Tag::Double(a), Tag::Double(b)) => a.to_bits() == b.to_bits(),
+        (Tag::List(a), Tag::List(b)) => same_list(a, b),
+        (Tag::Compound(a), Tag::Compound(b)) => same_compound(a, b),
+        _ => left == right,
+    }
+}
+
+fn same_elements<T>(left: &[T], right: &[T], equal: impl Fn(&T, &T) -> bool) -> bool {
+    left.len() == right.len() && left.iter().zip(right).all(|(a, b)| equal(a, b))
+}
+
+fn same_list(left: &List, right: &List) -> bool {
+    match (left, right) {
+        (List::Float(a), List::Float(b)) => same_elements(a, b, |a, b| a.to_bits() == b.to_bits()),
+        (List::Double(a), List::Double(b)) => same_elements(a, b, |a, b| a.to_bits() == b.to_bits()),
+        (List::List(a), List::List(b)) => same_elements(a, b, same_list),
+        (List::Compound(a), List::Compound(b)) => same_elements(a, b, same_compound),
+        _ => left == right,
+    }
+}
+
 fn integer(data: &Compound, name: &str) -> Option<i64> {
     Some(match data.get(name)? {
         Tag::Byte(n) => i64::from(*n),
@@ -510,6 +548,29 @@ mod tests {
             LevelData::decode_gzip(&bytes[..size]),
             Err(LevelDataError::TrailingNbt)
         ));
+    }
+
+    #[test]
+    fn exact_level_nbt_compares_nested_float_bits_after_roundtrip() {
+        let fixture = |float, double| {
+            let entries = List::Compound(vec![
+                Compound::new()
+                    .with("float", float)
+                    .with("nested", List::List(vec![List::Double(vec![double])])),
+            ]);
+            LevelData::from_root(
+                "owned".into(),
+                Compound::new().with("Data", Compound::new().with("Fixture", entries)),
+            )
+            .unwrap()
+        };
+        let nan = f32::from_bits(0x7fc0_0001);
+        let original = fixture(nan, 0.0);
+        let decoded = LevelData::decode_gzip(&original.encode_gzip().unwrap()).unwrap();
+        assert!(original.same_nbt(&decoded));
+        assert!(!original.same_nbt(&fixture(nan, -0.0)));
+        assert!(!original.same_nbt(&fixture(f32::from_bits(0x7fc0_0002), 0.0)));
+        assert!(!fixture(0.0, 0.0).same_nbt(&fixture(-0.0, 0.0)));
     }
 
     #[test]

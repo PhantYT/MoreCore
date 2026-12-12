@@ -5,7 +5,7 @@
 use morecore_data::{ITEMS, item_by_name};
 use morecore_protocol::packets::play::{Hand, ItemStack};
 
-use super::inventory::PlainDropPlan;
+use super::inventory::{Inventory, PlainDropPlan};
 
 const DEFAULT_EAT_TICKS: u64 = 32;
 
@@ -80,6 +80,18 @@ pub(super) fn food(stack: ItemStack) -> Option<Food> {
             _ => None,
         },
     })
+}
+
+/// The bounded cake branch accepts empty hands or an attested ordinary
+/// main-hand food with an empty offhand. Special consumables and placeable
+/// non-food items keep their original interaction routing.
+pub(super) fn cake_hands_admitted(inventory: &Inventory) -> bool {
+    inventory.off_hand().is_none()
+        && (inventory.main_hand().is_none()
+            || inventory
+                .plan_plain_food(Hand::Main)
+                .and_then(|plan| food(plan.stack()))
+                .is_some_and(|food| !food.always_edible))
 }
 
 struct Attempt {
@@ -159,7 +171,6 @@ impl EatState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::inventory::Inventory;
     use morecore_data::item_by_name;
 
     fn stack(name: &str, count: i32) -> ItemStack {
@@ -414,6 +425,24 @@ mod tests {
         assert_eq!(eat.observe(Some(token), 133), None);
         assert!(inventory.commit_plain_drop(due));
         assert_eq!(inventory.main_hand(), Some(stack("apple", 2)));
+    }
+
+    #[test]
+    fn cake_accepts_attested_ordinary_food_but_not_opaque_or_special_hands() {
+        let mut inventory = Inventory::default();
+        assert!(cake_hands_admitted(&inventory));
+        inventory.set(36, Some(stack("apple", 2)));
+        assert!(!cake_hands_admitted(&inventory));
+        inventory.set(36, None);
+        assert_eq!(inventory.insert_plain(stack("apple", 2)), None);
+        assert!(cake_hands_admitted(&inventory));
+        inventory.swap_hands();
+        assert!(!cake_hands_admitted(&inventory));
+        for name in ["honey_bottle", "chorus_fruit", "stone"] {
+            let mut other = Inventory::default();
+            assert_eq!(other.insert_plain(stack(name, 1)), None);
+            assert!(!cake_hands_admitted(&other));
+        }
     }
 
     #[test]

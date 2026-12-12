@@ -1621,6 +1621,27 @@ impl Region {
                 }
             }
         }
+        if ctx.config.experimental_door_floor_loss
+            && changes[0].1.is_air()
+            && state.block().name == "stone"
+            && self.may_use(pos.chunk())
+        {
+            let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
+            if let Some(y) = pos.y.checked_add(2).filter(|y| (min_y..=max_y).contains(y)) {
+                let lower = BlockPos::new(pos.x, y - 1, pos.z);
+                let upper = BlockPos::new(pos.x, y, pos.z);
+                if block::door_use::door_loses_stone_floor(
+                    state,
+                    self.chunks.loaded_terrain_block(lower),
+                    self.chunks.loaded_terrain_block(upper),
+                ) && [lower, upper].into_iter().all(|target| {
+                    self.may_build_at(ctx, i, target)
+                        && !changes.iter().any(|&(located, _)| located == target)
+                }) {
+                    changes.extend([(lower, BlockState::AIR), (upper, BlockState::AIR)]);
+                }
+            }
+        }
         if ctx.config.experimental_tall_flower_soil && changes[0].1.is_air() && self.may_use(pos.chunk()) {
             let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
             if let Some(top_y) = pos.y.checked_add(2).filter(|y| (min_y..=max_y).contains(y)) {
@@ -5923,8 +5944,7 @@ impl Region {
         let legacy = p.version == ProtocolVersion::V1_16_5;
         if p.game_mode != GameMode::Survival
             || !p.vitals.can_eat()
-            || p.inventory.main_hand().is_some()
-            || p.inventory.off_hand().is_some()
+            || !super::food::cake_hands_admitted(&p.inventory)
             || (!legacy && (sequence < 0 || p.last_cake_bite_sequence.is_some_and(|last| sequence <= last)))
             || !self.vetted_terrain_item_target(ctx, player, pos)
         {
@@ -5956,6 +5976,7 @@ impl Region {
         if !legacy {
             p.last_cake_bite_sequence = Some(sequence);
         }
+        p.cancel_eating();
         p.vitals = after;
         p.send_vitals();
         true

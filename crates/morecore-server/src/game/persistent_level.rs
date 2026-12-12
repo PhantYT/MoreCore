@@ -374,7 +374,7 @@ impl PersistentLevel {
         owned_marker(&self.level, &read_owner(&owner)?)?;
         let path = self.root.join(LEVEL_FILE);
         require_file(&path)?;
-        if LevelData::read(&path)? != self.level {
+        if !LevelData::read(&path)?.same_nbt(&self.level) {
             return Err(PersistentLevelError::StaleLevel);
         }
         // A duplicate manual/autosave/shutdown checkpoint is still conflict-checked,
@@ -1163,7 +1163,10 @@ pub fn import_pregen_group(
             report.push_str(&import_selected(&source, &child, true, dim, spawn, false)?);
             members.push((dim, child));
         }
-        if LevelData::read(&source_level).map_err(|e| fmt(&e))? != before {
+        if !LevelData::read(&source_level)
+            .map_err(|e| fmt(&e))?
+            .same_nbt(&before)
+        {
             return Err("source level.dat changed; stop vanilla before importing".into());
         }
         let group = destination.join(MULTIWORLD_DIRECTORY);
@@ -1439,7 +1442,10 @@ fn import_selected(
         if chunks == 0 {
             return Err("source had no fully generated terrain chunks".into());
         }
-        if LevelData::read(&level_path).map_err(|e| fmt(&e))? != original {
+        if !LevelData::read(&level_path)
+            .map_err(|e| fmt(&e))?
+            .same_nbt(&original)
+        {
             return Err("source level.dat changed; stop vanilla before importing".into());
         }
         sync_dir(&region_dir);
@@ -2722,6 +2728,42 @@ mod tests {
         );
         assert_eq!(fs::read(path).unwrap(), bytes);
         assert_eq!(f.open().unwrap().metadata(), changed);
+    }
+
+    #[test]
+    fn checkpoint_accepts_retained_nan_but_preserves_an_external_signed_zero_edit() {
+        let f = Fixture::new();
+        let initial = f.open().unwrap();
+        let path = initial.world_root().join(LEVEL_FILE);
+        drop(initial);
+        let initial = LevelData::read(&path).unwrap();
+        let with_fixture = |source: &LevelData, zero: f64| {
+            let mut root = source.root().clone();
+            root.insert(
+                "Fixture",
+                Compound::new()
+                    .with("nan", f32::from_bits(0x7fc0_0123))
+                    .with("zero", zero),
+            );
+            LevelData::from_root(source.root_name().to_owned(), root).unwrap()
+        };
+        with_fixture(&initial, 0.0).write_atomic(&path).unwrap();
+        let mut world = f.open().unwrap();
+        let mut next = world.metadata();
+        next.day_time += 1;
+        world.save(next).unwrap();
+        let saved = LevelData::read(&path).unwrap();
+        assert_eq!(saved.day_time(), Some(next.day_time));
+        let retained = saved.root().get_compound("Fixture").unwrap();
+        let Some(Tag::Float(nan)) = retained.get("nan") else {
+            panic!("missing fixture float")
+        };
+        assert_eq!(nan.to_bits(), 0x7fc0_0123);
+
+        with_fixture(&saved, -0.0).write_atomic(&path).unwrap();
+        let external = fs::read(&path).unwrap();
+        assert!(matches!(world.save(next), Err(PersistentLevelError::StaleLevel)));
+        assert_eq!(fs::read(path).unwrap(), external);
     }
 
     #[test]

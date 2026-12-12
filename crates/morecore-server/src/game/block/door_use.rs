@@ -53,6 +53,26 @@ pub(in crate::game) fn toggle_door(
     Some(if lower { [a, b] } else { [b, a] })
 }
 
+/// Only an initially known stone floor and an exact wooden or iron door
+/// pair are in scope. Never infer the missing half from the visible half.
+pub(in crate::game) fn door_loses_stone_floor(
+    floor: BlockState,
+    lower: Option<BlockState>,
+    upper: Option<BlockState>,
+) -> bool {
+    if !floor.is_valid() || floor.block().name != "stone" {
+        return false;
+    }
+    let Some(lower) = lower.filter(|state| state.is_valid()) else {
+        return false;
+    };
+    (lower.block().name == "iron_door" || block_has_tag(lower.block_id(), "wooden_doors"))
+        && lower.get("half") == Some("lower")
+        && lower
+            .with("half", "upper")
+            .is_some_and(|expected| upper == Some(expected))
+}
+
 /// An exact iron pair responds to a direct redstone block next to either
 /// half. Both one-hop neighborhoods must be known, so a supported
 /// opening can also be closed. Never reads a different chunk.
@@ -136,6 +156,36 @@ mod tests {
             "{name}[half=lower,facing=west,hinge=right,powered=true,open=true]"
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn exact_wooden_and_iron_pairs_lose_only_a_known_stone_floor() {
+        let stone = BlockState::default_of("stone").unwrap();
+        for name in ["oak_door", "spruce_door", "iron_door"] {
+            let lower = door(name);
+            let upper = lower.with("half", "upper");
+            assert!(door_loses_stone_floor(stone, Some(lower), upper));
+            assert!(!door_loses_stone_floor(BlockState::AIR, Some(lower), upper));
+            assert!(!door_loses_stone_floor(stone, None, upper));
+            assert!(!door_loses_stone_floor(stone, Some(lower), None));
+            assert!(!door_loses_stone_floor(stone, upper, Some(lower)));
+            assert!(!door_loses_stone_floor(
+                stone,
+                Some(lower),
+                upper.unwrap().with("open", "false")
+            ));
+            assert!(!door_loses_stone_floor(
+                stone,
+                Some(lower),
+                upper.unwrap().with("hinge", "left")
+            ));
+        }
+        let copper = door("copper_door");
+        assert!(!door_loses_stone_floor(
+            stone,
+            Some(copper),
+            copper.with("half", "upper")
+        ));
     }
 
     #[test]

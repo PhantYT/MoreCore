@@ -60,6 +60,7 @@ const campfireWetFixture = process.env.MC_PLAIN_WET_CAMPFIRE_PLACEMENT === '1'
 const campfireFlowing = process.env.MC_PLAIN_CAMPFIRE_FLOWING === '1'
 const ironDoorPowerFixture = process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
 const woodenDoorPowerFixture = process.env.MC_PLAIN_WOOD_DOOR_POWER === '1'
+const doorFloorFixture = process.env.MC_PLAIN_DOOR_FLOOR_LOSS === '1'
 const vineSupportFixture = process.env.MC_PLAIN_VINE_SUPPORT_LOSS === '1'
 const netherVineExtendFixture = process.env.MC_PLAIN_NETHER_VINE_EXTENSION === '1'
 const netherVineReformFixture = process.env.MC_PLAIN_NETHER_VINE_TIP_REFORM === '1'
@@ -104,7 +105,8 @@ const carveFixture = process.env.MC_PLAIN_CARVE_PUMPKIN === '1'
 const stripFixture = process.env.MC_PLAIN_STRIP_PILLARS === '1'
 const copperFixture = process.env.MC_PLAIN_COPPER_USE === '1'
 const woodFixture = process.env.MC_PLAIN_WOOD_USE === '1'
-const cakeFixture = process.env.MC_PLAIN_CAKE_USE === '1'
+const cakeHeldFixture = process.env.MC_PLAIN_CAKE_HELD_FOOD === '1'
+const cakeFixture = cakeHeldFixture || process.env.MC_PLAIN_CAKE_USE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-block-use-'))
 const binary = process.env.MC_PLAIN_BLOCK_USE_BINARY
   ? resolve(process.env.MC_PLAIN_BLOCK_USE_BINARY)
@@ -150,6 +152,7 @@ async function launch (label, experimental) {
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
       (wallBellFixture && experimental ? 'experimental-wall-bell-ring = true\n' : '') +
+      (doorFloorFixture && experimental ? 'experimental-door-floor-loss = true\n' : '') +
       (dragonEggFixture && experimental ? 'experimental-dragon-egg-teleport = true\n' : '') +
       ((soulFireFixture || soulFireSideFixture) && experimental ? 'experimental-soul-fire-ignition = true\n' : '') +
       (setblockTorchFixture && experimental ? 'experimental-setblock-wall-torch-loss = true\n' : '') +
@@ -227,6 +230,7 @@ async function launch (label, experimental) {
       ((emptyPistonFixture && experimental) || pistonPushFixture || verticalPistonFixture ? 'experimental-empty-pistons = true\n' : '') +
       (verticalPistonFixture && experimental ? 'experimental-vertical-empty-pistons = true\n' : '') +
       (pistonPushFixture && experimental ? 'experimental-piston-single-push = true\n' : '') +
+      (cakeHeldFixture ? 'experimental-ground-items = true\n' : '') +
       (cakeFixture ? 'experimental-vitals = true\nexperimental-food = true\n' : ''))
   }
   const proc = spawn(binary, [], {
@@ -3112,6 +3116,44 @@ async function check (server, actor, viewer, enabled) {
     console.log(`PASS ${actor.version}: ${enabled ? 'actual mount break removes pressed button and leaves the replacement after original deadline' : 'active button support patch remains disabled'}.`)
     return
   }
+  if (doorFloorFixture) {
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const fixtures = [
+      { name: 'oak_door', support: at(0, 2) },
+      { name: 'iron_door', support: at(2, 0) }
+    ].map(({ name, support }) => ({
+      name, support, lower: support.offset(0, 1, 0), upper: support.offset(0, 2, 0)
+    }))
+    const intact = ({ name, lower, upper }) => have(lower, name) && have(upper, name) &&
+      both(state => property(state, lower, 'half') === 'lower' && property(state, upper, 'half') === 'upper')
+    const mine = async pos => {
+      select(4)
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'expected real support edit did not commit')
+    }
+    for (const { name, support, lower, upper } of fixtures) {
+      await place('stone', 0, support)
+      await place(name, 1, lower, upper)
+    }
+    const flank = fixtures[0].support.offset(-1, 0, 0)
+    await place('stone', 0, flank)
+    await mine(flank)
+    assert.ok(fixtures.every(intact), 'unrelated side block removed a door')
+    for (const [i, fixture] of fixtures.entries()) {
+      await mine(fixture.support)
+      console.log(`CONTROL ${actor.version}: direct stone floor below an exact ${fixture.name} broke.`)
+      await sendFence()
+      if (enabled) {
+        await wait(() => have(fixture.lower, 'air') && have(fixture.upper, 'air'),
+          `exact floor loss left part of ${fixture.name}`)
+      } else {
+        assert.ok(intact(fixture), 'door lost its floor without opt-in')
+      }
+      assert.ok(fixtures.slice(i + 1).every(intact), 'floor loss removed an independent door')
+    }
+    console.log(`PASS ${actor.version}: only the exact broken stone floor affects both door halves (opt-in ${enabled}).`)
+    return
+  }
   if (gatePowerFixture) {
     const gate = at(0, 1)
     const first = at(0, 2)
@@ -3594,6 +3636,46 @@ async function check (server, actor, viewer, enabled) {
     bite(1, 1)
     await sendFence()
     assert.ok(hasBites(0) && vitals.length === first, 'unreachable face or offhand should not eat cake')
+    if (cakeHeldFixture) {
+      const dropped = []
+      const removed = new Set()
+      let completed = 0
+      actor.bot._client.on('spawn_entity', packet => {
+        if (packet.type === actor.bot.registry.entitiesByName.item.id) dropped.push(packet)
+      })
+      actor.bot._client.on('entity_destroy', packet => {
+        for (const id of packet.entityIds) removed.add(id)
+      })
+      actor.bot._client.on('entity_status', packet => {
+        if (packet.entityId === actor.bot.entity.id && (packet.entityStatus ?? packet.event) === 9) completed++
+      })
+      actor.bot.chat('/morecore test-item apple 2')
+      const exact = () => dropped.find(p => p.x === x + 2 && p.y === floorY + 0.125 && p.z === 5.5)
+      await wait(exact, 'trusted local apple fixture did not spawn')
+      positionPacket(actor, [x + 2, floorY, 5.5], true)
+      const slot = () => actor.bot.inventory.slots.findIndex((stack, index) =>
+        index >= 36 && index < 45 && stack?.name === 'apple' && stack.count === 2)
+      await wait(() => slot() >= 0 && removed.has(exact().entityId), 'did not collect two trusted apples')
+      await teleport(actor, anchor)
+      select(slot() - 36)
+      await sendFence()
+      const before = vitals.length
+      if (enabled) actor.bot._client.write('use_item', {
+        hand: 0, sequence: ++actor.sequence, rotation: { x: 0, y: 0 }
+      })
+      bite()
+      if (enabled) {
+        await wait(() => hasBites(1) && observed(8, 0.4), 'cake did not take priority over a held ordinary food')
+      }
+      await sleep(1750)
+      await sendFence()
+      assert.equal(vitals.length, before + Number(enabled), 'held food also changed hunger')
+      assert.equal(completed, 0, 'cake sent a second timed-use completion')
+      assert.ok(hasBites(enabled ? 1 : 0), 'cake bite count disagrees with opt-in')
+      assert.ok(slot() >= 0, 'held apples were not preserved')
+      console.log(`PASS ${actor.version}: cake with ordinary held food ${enabled ? 'takes one slice and cancels pending food without debit' : 'remains disabled'}.`)
+      return
+    }
     if (!enabled) {
       bite()
       await sendFence()
