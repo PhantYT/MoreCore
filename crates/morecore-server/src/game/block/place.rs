@@ -1027,6 +1027,19 @@ fn multiface_state(
     None
 }
 
+/// A wall hanging sign can carry the next hanging sign on either end of
+/// its plank, but its front/back faces are reserved for reading or editing.
+pub(in crate::game) fn wall_hanging_sign_end(sign: BlockState, side: Direction) -> bool {
+    side.is_horizontal()
+        && sign.is_valid()
+        && sign.block().name.ends_with("_wall_hanging_sign")
+        && match sign.get("facing") {
+            Some("north" | "south") => side.axis() == "x",
+            Some("east" | "west") => side.axis() == "z",
+            _ => false,
+        }
+}
+
 /// Wall variant on a side face, standing variant on a floor; under a ceiling, the wall variant
 /// against the block in front of the player if there is one. Hanging signs hang under ceilings.
 fn standing_or_wall(
@@ -1053,7 +1066,13 @@ fn standing_or_wall(
                 } else {
                     South
                 };
-                if !sturdy_at(world, target.relative(side.opposite())) {
+                let backing = world.block(target.relative(side.opposite()));
+                let attached = if backing.is_valid() && backing.block().name.ends_with("_wall_hanging_sign") {
+                    wall_hanging_sign_end(backing, side)
+                } else {
+                    full_horizontal_support(backing, side)
+                };
+                if !attached {
                     return None;
                 }
                 block_state(world, wall, ctx, target, existing, Some(across), false)
@@ -1606,6 +1625,47 @@ mod soil_tests {
         }
         assert!(!cake_uses_stone_floor(block("candle"), stone, Up));
         assert!(!cake_uses_stone_floor(BlockState(u16::MAX), stone, Up));
+    }
+
+    #[test]
+    fn wall_hanging_signs_extend_only_from_matching_plank_ends_or_full_wall_faces() {
+        let clicked = BlockPos::new(8, 8, 8);
+        let mut world = rustc_hash::FxHashMap::default();
+        let item = super::super::item_block(item_by_name("spruce_hanging_sign").unwrap()).unwrap();
+        for (face, base, expected) in [
+            (East, "stone", Some("north")),
+            (East, "oak_slab[type=double]", Some("north")),
+            (East, "oak_slab[type=bottom]", None),
+            (East, "oak_wall_hanging_sign[facing=north]", Some("north")),
+            (West, "oak_wall_hanging_sign[facing=south]", Some("north")),
+            (North, "oak_wall_hanging_sign[facing=north]", None),
+            (East, "oak_wall_hanging_sign[facing=east]", None),
+            (East, "oak_wall_sign[facing=east]", None),
+        ] {
+            let ctx = PlaceContext {
+                clicked,
+                face,
+                cursor: [0.5; 3],
+                yaw: 0.0,
+                pitch: 0.0,
+                sneaking: false,
+                min_y: 0,
+                max_y: 255,
+            };
+            world.insert(clicked, BlockState::parse(base).unwrap());
+            let placed = place(&mut world, item, &ctx).map(|p| p.parts[0]);
+            assert_eq!(placed.is_some(), expected.is_some(), "{face:?} on {base}");
+            if let Some((pos, sign)) = placed {
+                assert_eq!(pos, clicked.relative(face));
+                assert_eq!(sign.block().name, "spruce_wall_hanging_sign");
+                assert_eq!(sign.get("facing"), expected);
+            }
+        }
+        let sign = BlockState::parse("oak_wall_hanging_sign[facing=north]").unwrap();
+        assert!(!wall_hanging_sign_end(sign, Down));
+        assert!(!wall_hanging_sign_end(sign, Up));
+        assert!(!wall_hanging_sign_end(sign, North));
+        assert!(wall_hanging_sign_end(sign, East));
     }
 
     #[test]

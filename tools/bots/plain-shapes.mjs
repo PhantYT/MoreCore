@@ -869,6 +869,29 @@ async function check (server, actor, viewer, enabled) {
     'isolated rail floor support opt-in/default mismatch')
   console.log(`PASS ${actor.version}: direct stone floor for isolated dry straight rail (neighbor flag ${enabled}).`)
 
+  if (!actor.legacy) {
+    const signWall = at(2, 0)
+    const firstHangingSign = signWall.offset(1, 0, 0)
+    const nextHangingSign = firstHangingSign.offset(1, 0, 0)
+    const editableSideTarget = firstHangingSign.offset(0, 0, -1)
+    await place('stone', 0, signWall)
+    ladder(signWall, 5, 'oak_hanging_sign')
+    await wait(() => states.every(client => block(client, firstHangingSign)?.name === 'oak_wall_hanging_sign'),
+      'wall hanging sign fixture did not attach to stone')
+    await checkProps(firstHangingSign, { facing: 'north', waterlogged: false }, 'first hanging sign points wrong way')
+    await wait(() => states.every(client => block(client, editableSideTarget)?.name === 'air'),
+      'wall hanging sign editable side test position is occupied')
+    ladder(firstHangingSign, 2, 'spruce_hanging_sign')
+    await sendFence()
+    assert.ok(states.every(client => block(client, editableSideTarget)?.name === 'air'),
+      'editable side of wall hanging sign incorrectly extended')
+    ladder(firstHangingSign, 5, 'spruce_hanging_sign')
+    await wait(() => states.every(client => block(client, nextHangingSign)?.name === 'spruce_wall_hanging_sign'),
+      'hanging sign did not chain from the end without sneaking')
+    await checkProps(nextHangingSign, { facing: 'north', waterlogged: false }, 'chained hanging sign points wrong way')
+    console.log(`PASS ${actor.version}: wall hanging sign extends from plank end, not the editable face.`)
+  }
+
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {
     east: arms, west: arms, north: 'none', south: 'none', up, waterlogged: false

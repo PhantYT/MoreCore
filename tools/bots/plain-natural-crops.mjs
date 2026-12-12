@@ -18,7 +18,8 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-natural-crops-'))
 const binary = process.env.MC_PLAIN_NATURAL_CROPS_BINARY
   ? resolve(process.env.MC_PLAIN_NATURAL_CROPS_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
-const stemFruit = process.env.MC_PLAIN_STEM_FRUIT === '1'
+const attachedHarvest = process.env.MC_PLAIN_ATTACHED_STEM_HARVEST === '1'
+const stemFruit = attachedHarvest || process.env.MC_PLAIN_STEM_FRUIT === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -57,11 +58,13 @@ async function launch (label, experimental, dimension, night) {
   }))))
   await writeFile(join(cwd, 'morecore.toml'), `[world]\ndimension = "${dimension}"\nnatural-crop-growth-chance-denominator = 1\n` +
     (experimental ? 'experimental-natural-crop-growth = true\n' : '') +
-    (label === 'stem-fruit-on' ? 'experimental-stem-fruit = true\n' : ''))
+    (label === 'stem-fruit-on' || attachedHarvest ? 'experimental-stem-fruit = true\n' : '') +
+    (attachedHarvest ? 'experimental-ground-items = true\n' : '') +
+    (label === 'attached-harvest-on' ? 'experimental-stem-harvest = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
-  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined, fruitEnabled: label === 'stem-fruit-on' }
+  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined, fruitEnabled: label === 'stem-fruit-on' || attachedHarvest, harvestEnabled: label === 'attached-harvest-on' }
   servers.push(server)
   server.closed = new Promise(resolve => {
     proc.once('close', (code, signal) => {
@@ -257,6 +260,65 @@ async function check (server, actor, viewer, enabled, dimension, night) {
     }
     await wait(() => has(fruitAt(mel), 'melon') && has(fruitAt(pum), 'pumpkin')
       && attached(mel, 'melon') && attached(pum, 'pumpkin'), 'both fruits and their exact attachments did not appear')
+    if (attachedHarvest) {
+      const byClient = clients.map(state => {
+        const drops = []
+        const metadata = []
+        state.bot._client.on('spawn_entity', packet => {
+          if (packet.type === state.bot.registry.entitiesByName.item.id) drops.push(packet)
+        })
+        state.bot._client.on('entity_metadata', packet => metadata.push(packet))
+        return { state, drops, metadata }
+      })
+      const lootAt = ({ state, drops, metadata }, pos) => {
+        const ids = new Set(drops.filter(p => Math.abs(p.x - (pos.x + 0.375)) <= 0.125
+          && Math.abs(p.z - (pos.z + 0.5)) <= 0.125 && Math.abs(p.y - pos.y) <= 0.75).map(p => p.entityId))
+        return [...ids].map(id => {
+          const key = state.legacy ? 7 : 8
+          const stack = metadata.find(packet => packet.entityId === id &&
+            packet.metadata.some(entry => entry.key === key && entry.value?.itemCount))
+            ?.metadata.find(entry => entry.key === key)?.value
+          return stack && [state.bot.registry.items[stack.itemId]?.name, stack.itemCount]
+        })
+      }
+      for (const pos of [mel, pum]) await write(pos.offset(0, 0, 1), 'air')
+      provision('stick', 2)
+      actor.bot.chat('/gamemode survival')
+      await wait(() => actor.bot.game.gameMode === 'survival', 'could not test attached stem in Survival')
+      const dig = (pos, sequence = ++actor.sequence) => actor.bot._client.write('block_dig', {
+        status: 0, location: pos, face: 3, sequence
+      })
+      for (const [pos, fruit] of [[mel, 'melon'], [pum, 'pumpkin']]) {
+        positionPacket(actor, [pos.x + 0.5, surface, pos.z + 2.5], true)
+        select(2)
+        await sendFence()
+        dig(pos)
+        await sendFence()
+        assert.ok(attached(pos, fruit), 'held item entered bare-hand harvesting')
+        select(7)
+        await sendFence()
+        const sequence = ++actor.sequence
+        dig(pos, sequence)
+        if (server.harvestEnabled) {
+          await wait(() => has(pos, 'air'), 'bare hand could not remove attached stem')
+          dig(pos, sequence)
+          await sendFence()
+        } else {
+          await sendFence()
+          assert.ok(attached(pos, fruit), 'harvesting was enabled without its own flag')
+        }
+        const seed = fruit + '_seeds'
+        const [own, remote] = byClient.map(observer => lootAt(observer, pos))
+        assert.deepEqual(own, remote, 'actor and observer differ on loot')
+        assert.ok(own.length <= 1 && own.every(stack => stack && stack[0] === seed && stack[1] >= 1 && stack[1] <= 3),
+          'attached stem drop is not a single 0–3 species-matching seed stack')
+        if (!server.harvestEnabled) assert.deepEqual(own, [])
+        assert.ok(has(fruitAt(pos), fruit) && has(pos.offset(0, -1, 0), 'farmland'),
+          'harvesting changed the fruit or soil')
+      }
+      console.log(`PASS ${actor.version}: attached stem harvest ${server.harvestEnabled ? 'drops 0–3 matching seeds with empty hand and leaves its fruit' : 'is separately off by default'}.`)
+      return
+    }
     await write(opposite(mel), 'air')
     assert.ok(attached(mel, 'melon'), 'wrong-side edit detached a healthy crop')
     // Pause only fruit probes while observing the detached state.
@@ -408,7 +470,10 @@ async function check (server, actor, viewer, enabled, dimension, night) {
 }
 
 try {
-  for (const [label, enabled, dimension, night] of (stemFruit ? [
+  for (const [label, enabled, dimension, night] of (attachedHarvest ? [
+    ['attached-harvest-off', true, 'overworld', false],
+    ['attached-harvest-on', true, 'overworld', false]
+  ] : stemFruit ? [
     ['stem-fruit-off', true, 'overworld', false],
     ['stem-fruit-on', true, 'overworld', false]
   ] : [

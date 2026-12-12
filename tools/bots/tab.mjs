@@ -137,6 +137,7 @@ try {
     for (const c of [admin, guest]) {
       c.client.on('declare_commands', data => { c.tree = data })
       c.client.once('login', data => { c.entityId = data.entityId })
+      c.client.on('position', data => { c.y = data.y })
       c.title = []
       c.client.on('packet', (data, meta) => {
         if (['title', 'set_title_text', 'set_title_subtitle', 'set_title_time', 'clear_titles'].includes(meta.name)) {
@@ -876,6 +877,46 @@ try {
     guest.client.off('player_rotation', onLocalAngle)
     guest.client.off('position', onLocalPosition)
     admin.client.off('entity_head_rotation', onHeadAngle)
+    const facingOrigins = [admin, guest].map(c => [c.x, c.y, c.z])
+    const facingPrefix = `/rotate ${guest.username} `
+    await complete(admin, facingPrefix + 'f', facingPrefix.length, 1, ['facing'])
+    if (version === '1.16.5') {
+      await expectCommand(admin, facingPrefix + 'facing 0 64 4', /Camera-only rotation requires a modern target/)
+    } else {
+      await expectCommand(admin, '/tp 0.5 64 0.5', /commands.teleport.success.location.single/)
+      await until(() => admin.x === 0.5 && admin.z === 0.5, 'Facing issuer not at the precise origin')
+      await expectCommand(admin, `/tp ${guest.username} 4.5 64 0.5`, /commands.teleport.success.location.single/)
+      await until(() => guest.x === 4.5 && guest.z === 0.5, 'Facing target not at the precise origin')
+      const facingPackets = []
+      const facingTeleports = []
+      const onFacingAngle = packet => facingPackets.push(packet)
+      const onFacingPosition = packet => facingTeleports.push(packet)
+      guest.client.on('player_rotation', onFacingAngle)
+      guest.client.on('position', onFacingPosition)
+      await expectCommand(guest, `/rotate ${admin.username} facing 0 64 4`, /command.unknown.command/)
+      await expectCommand(admin, facingPrefix + 'facing ^ ^ ^1', /Invalid facing coordinates/)
+      await expectCommand(admin, facingPrefix + 'facing 30000000 64 4', /Coordinates outside the world/)
+      await expectCommand(admin, facingPrefix + 'facing 4 64 4', /commands.rotate.success/)
+      await until(() => facingPackets.some(p => p.yaw === 0 && p.pitch === 0),
+        'Integer X/Z were not centered or target feet did not set pitch')
+      await expectCommand(admin, facingPrefix + 'facing ~ ~4 ~', /commands.rotate.success/)
+      await until(() => facingPackets.some(p => p.yaw === 90 && p.pitch === -45),
+        'Relative facing used the wrong origin or aim anchor')
+      assert.equal(facingPackets.length, 2)
+      assert.deepEqual([guest.x, guest.z], [4.5, 0.5])
+      assert.equal(facingTeleports.length, 0, 'Facing rotation synchronized position')
+      guest.client.off('player_rotation', onFacingAngle)
+      guest.client.off('position', onFacingPosition)
+    }
+
+    if (version !== '1.16.5') {
+      // Later cases require every version's clients to remain in range of a single particle/sound.
+      for (const [j, client] of [admin, guest].entries()) {
+        const [x, y, z] = facingOrigins[j]
+        await expectCommand(admin, `/tp ${client.username} ${x} ${y} ${z}`, /commands.teleport.success.location.single/)
+        await until(() => client.x === x && client.y === y && client.z === z, 'Facing fixture did not restore position')
+      }
+    }
 
     const sessionName = `TagSession${i}`
     const enterTagSession = async () => {

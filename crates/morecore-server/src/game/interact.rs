@@ -3292,10 +3292,6 @@ impl Region {
         }
         let inv = &p.inventory;
         let has_items = inv.main_hand().is_some() || inv.off_hand().is_some();
-        if hand == Hand::Main && !(p.sneaking && has_items) && block::takes_click(clicked) {
-            // The block's own action (opening, flipping…) comes with block interactions (M4).
-            return false;
-        }
         if p.game_mode == GameMode::Adventure {
             return false;
         }
@@ -3306,6 +3302,16 @@ impl Region {
             return false;
         };
         let item_name = info.name;
+        let extend_hanging_sign =
+            item_name.ends_with("_hanging_sign") && block::wall_hanging_sign_end(clicked, face);
+        if hand == Hand::Main
+            && !(p.sneaking && has_items)
+            && block::takes_click(clicked)
+            && !extend_hanging_sign
+        {
+            // Editable sign faces and other blocks still consume the click.
+            return false;
+        }
         if item_name == "ender_eye" {
             let creative = p.game_mode == GameMode::Creative;
             let slot = inv.hand_slot(hand);

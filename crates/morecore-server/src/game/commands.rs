@@ -91,7 +91,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["rotate"],
         level: 2,
-        usage: "/rotate <online player|@s> <yaw> <pitch>",
+        usage: "/rotate <online player|@s> <yaw pitch|facing x y z>",
     },
     Command {
         names: &["say"],
@@ -699,6 +699,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let root = t.literal(0, name, false);
                     let target = t.server_argument(root, "target", word, false);
                     t.argument(target, "rotation", Parser::Rotation, true);
+                    let facing = t.literal(target, "facing", false);
+                    t.argument(facing, "location", Parser::Vec3, true);
                 }
                 "worldborder" => {
                     let root = t.literal(0, name, false);
@@ -1167,6 +1169,7 @@ fn options<'a>(
                 .map(str::to_owned)
                 .collect();
         }
+        ("rotate", [_]) => &["facing"],
         ("title" | "tellraw" | "stopsound", []) => {
             return player_names()
                 .into_iter()
@@ -5116,12 +5119,42 @@ fn teleport_rotation(raw: [&str; 2], yaw: f32, pitch: f32) -> Option<(f32, f32)>
     Some((yaw as f32, pitch as f32))
 }
 
+fn rotate_facing_coordinates(raw: [&str; 3], origin: [f64; 3]) -> Result<[f64; 3], &'static str> {
+    // Brigadier accepts decimal coordinates; this bounded form omits local ^ coordinates.
+    if raw.iter().any(|axis| {
+        let spelled = axis.strip_prefix('~').unwrap_or(axis);
+        !spelled
+            .bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'-'))
+    }) {
+        return Err("Invalid facing coordinates; use decimal or ~ relative positions.");
+    }
+    let mut pos = teleport_coordinates(raw, origin)?;
+    // Mojang's Vec3 argument centers whole absolute X/Z, but never Y or relative coordinates.
+    for i in [0, 2] {
+        if !raw[i].starts_with('~') && !raw[i].contains('.') {
+            pos[i] += 0.5;
+        }
+    }
+    Ok(pos)
+}
+
+fn rotate_facing_angles(feet: [f64; 3], destination: [f64; 3]) -> (f32, f32) {
+    let dx = destination[0] - feet[0];
+    let dy = destination[1] - feet[1];
+    let dz = destination[2] - feet[2];
+    let yaw = dz.atan2(dx).to_degrees() - 90.0;
+    let yaw = (yaw + 180.0).rem_euclid(360.0) - 180.0;
+    let pitch = -dy.atan2(dx.hypot(dz)).to_degrees();
+    (yaw as f32, pitch as f32)
+}
+
 fn rotate_command(g: &mut Game, src: Source, args: &[&str]) {
-    let [target, yaw, pitch] = args else {
+    let [target, rest @ ..] = args else {
         error(
             g,
             src,
-            Text::literal("Expected /rotate <online player|@s> <yaw> <pitch>."),
+            Text::literal("Expected /rotate <online player|@s> <yaw pitch|facing x y z>."),
         );
         return;
     };
@@ -5129,13 +5162,45 @@ fn rotate_command(g: &mut Game, src: Source, args: &[&str]) {
         error(g, src, Text::literal("Expected one online player or @s."));
         return;
     };
-    let (source_yaw, source_pitch) = match src {
-        Source::Player(source) => (g.player(source).yaw, g.player(source).pitch),
-        Source::Console => (0.0, 0.0),
-    };
-    let Some((yaw, pitch)) = teleport_rotation([yaw, pitch], source_yaw, source_pitch) else {
-        error(g, src, Text::literal("Invalid yaw or pitch."));
-        return;
+    let (yaw, pitch) = match rest {
+        [yaw, pitch] => {
+            let (source_yaw, source_pitch) = match src {
+                Source::Player(source) => (g.player(source).yaw, g.player(source).pitch),
+                Source::Console => (0.0, 0.0),
+            };
+            let Some(rotation) = teleport_rotation([yaw, pitch], source_yaw, source_pitch) else {
+                error(g, src, Text::literal("Invalid yaw or pitch."));
+                return;
+            };
+            rotation
+        }
+        ["facing", x, y, z] => {
+            let (dimension, pos) = command_source_position(g, src);
+            if dimension != g.dimension_of(id) {
+                error(
+                    g,
+                    src,
+                    Text::literal("Facing coordinates must be in the target's dimension."),
+                );
+                return;
+            }
+            let destination = match rotate_facing_coordinates([x, y, z], pos) {
+                Ok(destination) => destination,
+                Err(reason) => {
+                    error(g, src, Text::literal(reason));
+                    return;
+                }
+            };
+            rotate_facing_angles(g.player(id).pos, destination)
+        }
+        _ => {
+            error(
+                g,
+                src,
+                Text::literal("Expected /rotate <online player|@s> <yaw pitch|facing x y z>."),
+            );
+            return;
+        }
     };
     let player = g.player_mut(id);
     if !player.version.has_configuration_state() {
@@ -6351,6 +6416,27 @@ mod tests {
             teleport_destination_rotation(Some(["NaN", "0"]), source, target),
             Err("Invalid yaw or pitch.")
         );
+    }
+
+    #[test]
+    fn facing_points_use_source_coordinates_and_target_feet() {
+        let source = [0.5, 64.0, 0.5];
+        let feet = [4.5, 64.0, 0.5];
+        assert_eq!(
+            rotate_facing_coordinates(["4", "64", "4"], source),
+            Ok([4.5, 64.0, 4.5])
+        );
+        assert_eq!(
+            rotate_facing_coordinates(["4.0", "64", "4.0"], source),
+            Ok([4.0, 64.0, 4.0])
+        );
+        assert_eq!(rotate_facing_angles(feet, [4.5, 64.0, 4.5]), (0.0, -0.0));
+        assert_eq!(rotate_facing_angles(feet, [4.5, 68.0, 0.5]), (-90.0, -90.0));
+        let relative = rotate_facing_coordinates(["~", "~4", "~"], source).unwrap();
+        assert_eq!(rotate_facing_angles(feet, relative), (90.0, -45.0));
+        for raw in ["^", "NaN", "1e2", "+2", "30000000"] {
+            assert!(rotate_facing_coordinates([raw, "64", "0"], source).is_err());
+        }
     }
 
     #[test]
