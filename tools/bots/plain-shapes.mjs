@@ -23,7 +23,8 @@ const flowerHarvest = process.env.MC_PLAIN_FLOWER_HARVEST === '1'
 const fungusHarvest = process.env.MC_PLAIN_FUNGUS_HARVEST === '1'
 const rootsHarvest = process.env.MC_PLAIN_NETHER_ROOTS_HARVEST === '1'
 const pickleHarvest = process.env.MC_PLAIN_SEA_PICKLE_HARVEST === '1'
-const selectedHarvests = [torchHarvest, flowerHarvest, fungusHarvest, rootsHarvest, pickleHarvest].filter(Boolean).length
+const tallFlowerHarvest = process.env.MC_PLAIN_TALL_FLOWER_HARVEST === '1'
+const selectedHarvests = [torchHarvest, flowerHarvest, fungusHarvest, rootsHarvest, pickleHarvest, tallFlowerHarvest].filter(Boolean).length
 if (selectedHarvests > 1) throw new Error('select one harvest fixture at a time')
 const servers = []
 const clients = new Set()
@@ -61,7 +62,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || torchHarvest || pickleHarvest) await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+  if (experimental || torchHarvest || pickleHarvest || tallFlowerHarvest) await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
     (experimental ? 'experimental-neighbor-connections = true\nexperimental-crop-soil = true\n' : '') +
     (selectedHarvests ? 'experimental-ground-items = true\n' : '') +
     (torchHarvest && experimental ? 'experimental-torch-harvest = true\n' : '') +
@@ -69,7 +70,8 @@ async function launch (label, experimental) {
     (fungusHarvest && experimental ? 'experimental-fungus-harvest = true\n' : '') +
     (rootsHarvest && experimental ? 'experimental-nether-roots-harvest = true\n' : '') +
     (pickleHarvest ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water"\n' : '') +
-    (pickleHarvest && experimental ? 'experimental-sea-pickle-harvest = true\n' : ''))
+    (pickleHarvest && experimental ? 'experimental-sea-pickle-harvest = true\n' : '') +
+    (tallFlowerHarvest && experimental ? 'experimental-tall-flower-harvest = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -317,7 +319,8 @@ async function check (server, actor, viewer, enabled) {
     const ordinaryPlants = rootsHarvest ? [['crimson_roots', 'crimson_nylium'],
       ['warped_roots', 'warped_nylium']] : fungusHarvest ? [['brown_mushroom', 'mycelium'], ['red_mushroom', 'podzol'],
       ['crimson_fungus', 'crimson_nylium'], ['warped_fungus', 'warped_nylium']] :
-      ['dandelion', 'poppy', 'red_tulip', 'wither_rose'].map(item => [item, 'dirt'])
+      (tallFlowerHarvest ? ['sunflower', 'lilac', 'rose_bush', 'peony'] :
+        ['dandelion', 'poppy', 'red_tulip', 'wither_rose']).map(item => [item, 'dirt'])
     const fixtures = torchHarvest ? [
       { item: 'torch', name: 'torch', support: at(-3, 2), face: 1 },
       { item: 'soul_torch', name: 'soul_torch', support: at(-2, 2), face: 1 },
@@ -329,7 +332,13 @@ async function check (server, actor, viewer, enabled) {
     for (const f of fixtures) {
       f.target = f.face === 1 ? f.support.offset(0, 1, 0) : f.support.offset(0, 0, -1)
       await place(f.substrate ?? 'stone', 0, f.support)
-      if (f.face === 1) await place(f.item, 3, f.target)
+      if (f.face === 1) {
+        await place(f.item, 3, f.target)
+        if (tallFlowerHarvest) {
+          await checkProps(f.target, { half: 'lower' }, 'flower lower setup')
+          await checkProps(f.target.offset(0, 1, 0), { half: 'upper' }, 'flower upper setup')
+        }
+      }
       else {
         ladder(f.support, f.face, f.item)
         await wait(() => states.every(client => block(client, f.target)?.name === f.name),
@@ -371,20 +380,41 @@ async function check (server, actor, viewer, enabled) {
       assert.ok(states.every(client => block(client, target)?.name === name), 'held item entered bare-hand harvest path')
       select(8)
       await sendFence()
+      const upper = target.offset(0, 1, 0)
+      if (tallFlowerHarvest) {
+        harvest(upper)
+        await sendFence()
+        assert.ok(states.every(state => block(state, target)?.name === name &&
+          block(state, upper)?.name === name && dropsAt(state, target).length === 0),
+        'upper-half breaks must not enter this lower-half-only subset')
+      }
       harvest(target)
       if (enabled) {
         await wait(() => states.every(state => block(state, target)?.name === 'air' &&
+          (!tallFlowerHarvest || block(state, upper)?.name === 'air') &&
           dropsAt(state, target).length === 1 && dropsAt(state, target)[0]),
-        'bare-hand harvest did not remove the block and spawn exactly one drop')
+        'bare-hand harvest did not remove its blocks and spawn exactly one drop')
         for (const state of states) assert.deepEqual(dropsAt(state, target), [[item, 1]])
+        if (tallFlowerHarvest) {
+          harvest(target)
+          harvest(upper)
+          await sendFence()
+          assert.ok(states.every(state => dropsAt(state, target).length === 1 && dropsAt(state, upper).length === 0),
+            'repeat break minted a second tall-flower drop')
+          positionPacket(actor, [target.x + 0.5, target.y, target.z + 0.5], true)
+          await wait(() => actor.bot.inventory.items().some(stack =>
+            stack.name === item && stack.count === 1 && stack.slot !== 39),
+          'authoritative tall-flower drop was not collectible')
+        }
       } else {
         await sendFence()
         assert.ok(states.every(client => block(client, target)?.name === name &&
+          (!tallFlowerHarvest || block(client, upper)?.name === name) &&
           dropsAt(client, target).length === 0), 'bare-hand harvest enabled by default')
       }
       assert.ok(states.every(client => block(client, support)?.name === substrate), 'harvest disturbed support')
     }
-    console.log(`PASS ${actor.version}: ${fixtures.length} ${torchHarvest ? 'plain torch' : rootsHarvest ? 'Nether root' : fungusHarvest ? 'small fungus' : 'small flower'} types, exact species/drop and intact supports (harvest flag ${enabled}).`)
+    console.log(`PASS ${actor.version}: ${fixtures.length} ${torchHarvest ? 'plain torch' : rootsHarvest ? 'Nether root' : fungusHarvest ? 'small fungus' : tallFlowerHarvest ? 'complete tall flower' : 'small flower'} types, exact species/drop and intact supports (harvest flag ${enabled}).`)
     return
   }
   ladder(steps, 2)
@@ -1233,7 +1263,14 @@ async function check (server, actor, viewer, enabled) {
     await wait(() => states.every(client => block(client, nextHangingSign)?.name === 'spruce_wall_hanging_sign'),
       'hanging sign did not chain from the end without sneaking')
     await checkProps(nextHangingSign, { facing: 'north', waterlogged: false }, 'chained hanging sign points wrong way')
-    console.log(`PASS ${actor.version}: wall hanging sign extends from plank end, not the editable face.`)
+    await dig(signWall)
+    await checkProps(firstHangingSign, { facing: 'north', waterlogged: false }, 'other sign should still support the plank')
+    await dig(nextHangingSign)
+    await sendFence()
+    assert.ok(states.every(client =>
+      block(client, firstHangingSign)?.name === (enabled ? 'air' : 'oak_wall_hanging_sign')),
+    'remaining unsupported dry wall hanging sign did not follow neighbor opt-in')
+    console.log(`PASS ${actor.version}: wall hanging signs use either plank end and detach only on loss of the last known support (neighbor flag ${enabled}).`)
   }
 
   const placeEastTrapdoor = (support, cursorY) => {

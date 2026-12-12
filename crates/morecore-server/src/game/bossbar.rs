@@ -257,6 +257,10 @@ impl BossBars {
         })
     }
 
+    pub(super) fn viewer_ids(&self, id: &Identifier) -> Option<impl Iterator<Item = PlayerId> + '_> {
+        Some(self.bars.get(id)?.viewers.iter().copied())
+    }
+
     pub(super) fn remove(&mut self, id: &Identifier) -> Result<Changes, Error> {
         let bar = self.bars.remove(id).ok_or(Error::NotFound)?;
         Ok(Changes {
@@ -387,6 +391,7 @@ mod tests {
         let invisible = bars.assign(&k, [30, 20]).unwrap();
         assert!(invisible.add.is_empty() && invisible.remove.is_empty() && invisible.title.is_none());
         bars.forget_viewer(20);
+        assert_eq!(bars.viewer_ids(&k).unwrap().collect::<Vec<_>>(), [30]);
         assert_eq!(
             bars.summary(&k).unwrap(),
             Summary {

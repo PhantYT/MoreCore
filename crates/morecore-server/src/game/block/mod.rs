@@ -45,11 +45,12 @@ pub(super) use place::{
     double_wall_bell_after_support_loss, dry_amethyst_uses_face, dry_ladder_uses_face,
     dry_lantern_uses_support, dry_multiface_after_support_loss, dry_sea_pickle_uses_support,
     dry_standing_sign_uses_support, dry_wall_sign_uses_face, hanging_root_support, inactive_switch_uses_face,
-    isolated_rail_uses_floor, isolated_tripwire_hook_uses_face, known_full_attachment_face,
-    moss_carpet_uses_support, pale_moss_column_below_break, pale_moss_tip_after_break, place_with_crop_soil,
-    simple_pressure_plate_uses_support, single_wall_bell_after_support_gain, single_wall_bell_uses_support,
-    spore_blossom_uses_ceiling, standing_torch_uses_support, vertical_bell_uses_support,
-    wall_hanging_sign_end, wall_torch_uses_face, wool_carpet_uses_support,
+    isolated_rail_uses_floor, isolated_tripwire_hook_uses_face, isolated_wall_hanging_sign_loses_support,
+    known_full_attachment_face, moss_carpet_uses_support, pale_moss_column_below_break,
+    pale_moss_tip_after_break, place_with_crop_soil, simple_pressure_plate_uses_support,
+    single_wall_bell_after_support_gain, single_wall_bell_uses_support, spore_blossom_uses_ceiling,
+    standing_torch_uses_support, vertical_bell_uses_support, wall_hanging_sign_end, wall_torch_uses_face,
+    wool_carpet_uses_support,
 };
 
 use std::sync::LazyLock;

@@ -145,6 +145,27 @@ mod cocoa_harvest_tests {
     }
 
     #[test]
+    fn tall_flower_harvest_requires_exact_known_lower_and_upper_species() {
+        for name in ["sunflower", "lilac", "rose_bush", "peony"] {
+            let lower = BlockState::parse(&format!("{name}[half=lower]")).unwrap();
+            let upper = BlockState::parse(&format!("{name}[half=upper]")).unwrap();
+            let grass = BlockState::parse("tall_grass[half=upper]").unwrap();
+            let drop = ItemStack::new(morecore_data::item_by_name(name).unwrap(), 1);
+            assert!(matching_tall_flower_upper(lower, upper));
+            assert!(!matching_tall_flower_upper(lower, lower));
+            assert!(!matching_tall_flower_upper(lower, grass));
+            assert!(!matching_tall_flower_upper(lower, BlockState::AIR));
+            assert!(!matching_tall_flower_upper(upper, lower));
+            assert_eq!(ManualHarvest::TallFlower.required_ground_ids(lower), 1);
+            assert_eq!(
+                ManualHarvest::TallFlower.drops(lower, [0; 3], 99),
+                Some([Some(drop), None])
+            );
+            assert_eq!(ManualHarvest::TallFlower.drops(upper, [0; 3], 99), None);
+        }
+    }
+
+    #[test]
     fn cocoa_manual_harvest_has_one_exact_stack_and_one_reserved_entity() {
         let crop = ManualHarvest::Cocoa;
         let bean = morecore_data::item_by_name("cocoa_beans").unwrap();
@@ -175,6 +196,7 @@ pub(super) enum ManualHarvest {
     Fungus,
     NetherRoots,
     SeaPickle,
+    TallFlower,
 }
 
 impl ManualHarvest {
@@ -192,6 +214,7 @@ impl ManualHarvest {
             || config.experimental_fungus_harvest
             || config.experimental_nether_roots_harvest
             || config.experimental_sea_pickle_harvest
+            || config.experimental_tall_flower_harvest
     }
 
     pub(super) fn enabled(config: &crate::config::ServerConfig, state: BlockState) -> Option<Self> {
@@ -221,6 +244,8 @@ impl ManualHarvest {
             Some(Self::NetherRoots)
         } else if config.experimental_sea_pickle_harvest && is_sea_pickle(state) {
             Some(Self::SeaPickle)
+        } else if config.experimental_tall_flower_harvest && tall_flower_drop(state).is_some() {
+            Some(Self::TallFlower)
         } else {
             None
         }
@@ -236,7 +261,8 @@ impl ManualHarvest {
             | Self::SmallFlower
             | Self::Fungus
             | Self::NetherRoots
-            | Self::SeaPickle => {
+            | Self::SeaPickle
+            | Self::TallFlower => {
                 return false;
             }
             Self::Stem => "7",
@@ -257,7 +283,8 @@ impl ManualHarvest {
             | Self::SmallFlower
             | Self::Fungus
             | Self::NetherRoots
-            | Self::SeaPickle => 1,
+            | Self::SeaPickle
+            | Self::TallFlower => 1,
         }
     }
 
@@ -279,6 +306,7 @@ impl ManualHarvest {
             Self::Fungus => Some([Some(block::fungus_harvest::drop(state)?), None]),
             Self::NetherRoots => Some([Some(block::nether_roots_harvest::drop(state)?), None]),
             Self::SeaPickle => Some([Some(sea_pickle_drops(state)?), None]),
+            Self::TallFlower => Some([Some(tall_flower_drop(state)?), None]),
         }
     }
 }
@@ -297,6 +325,24 @@ fn sea_pickle_drops(state: BlockState) -> Option<ItemStack> {
         .ok()
         .filter(|n| (1..=4).contains(n))?;
     Some(ItemStack::new(morecore_data::item_by_name("sea_pickle")?, count))
+}
+
+fn tall_flower_drop(lower: BlockState) -> Option<ItemStack> {
+    if !lower.is_valid() || lower.get("half") != Some("lower") {
+        return None;
+    }
+    let flower = lower.block().name;
+    if !matches!(flower, "sunflower" | "lilac" | "rose_bush" | "peony") {
+        return None;
+    }
+    Some(ItemStack::new(morecore_data::item_by_name(flower)?, 1))
+}
+
+fn matching_tall_flower_upper(lower: BlockState, upper: BlockState) -> bool {
+    tall_flower_drop(lower).is_some()
+        && upper.is_valid()
+        && upper.block_id() == lower.block_id()
+        && upper.get("half") == Some("upper")
 }
 
 fn is_cocoa(state: BlockState) -> bool {
@@ -755,6 +801,21 @@ impl Region {
         if cane_column {
             return self.try_harvest_cane_column(ctx, player, pos, sequence);
         }
+        let tall_partner = if matches!(crop, ManualHarvest::TallFlower) {
+            let upper = pos.relative(Direction::Up);
+            if !self.may_build_at(ctx, player, upper) {
+                return false;
+            }
+            let Some(other) = self.chunks.loaded_terrain_block(upper) else {
+                return false;
+            };
+            if !matching_tall_flower_upper(state, other) {
+                return false;
+            }
+            Some((upper, block::remains_of(other)))
+        } else {
+            None
+        };
         let Some(ids) = ctx.ground_drop_id else {
             return false;
         };
@@ -813,14 +874,21 @@ impl Region {
         } else {
             BlockState::AIR
         };
-        let change = [(pos, replacement)];
-        if !self.can_change_blocks_raw(ctx, &change) {
+        let changes = [(pos, replacement), tall_partner.unwrap_or((pos, replacement))];
+        let changes = &changes[..1 + usize::from(tall_partner.is_some())];
+        // Complete same-species tall pairs are admitted before either cell is edited.
+        if !self.can_change_blocks_raw(ctx, changes) {
             return false;
         }
-        let Some(old) = self.set_block(pos, replacement, ctx) else {
-            return false;
-        };
-        debug_assert_eq!(old, state);
+        let mut previous = [BlockState::AIR; 2];
+        for (index, &(cell, replacement)) in changes.iter().enumerate() {
+            let Some(old) = self.set_block(cell, replacement, ctx) else {
+                debug_assert_eq!(index, 0, "prevalidated loaded flower partner disappeared");
+                return false;
+            };
+            previous[index] = old;
+        }
+        debug_assert_eq!(previous[0], state);
         // The region is exclusively owned throughout: no observer or next packet
         // can see the removal until all prevalidated drops have been committed.
         for item in staged.into_iter().flatten() {
@@ -829,8 +897,10 @@ impl Region {
         if !legacy {
             self.players[player].last_crop_harvest_sequence = Some(sequence);
         }
-        self.publish_block_change(ctx, pos, old, replacement, Some(actor));
-        self.notify_block_changes(ctx, &change);
+        for (&(cell, replacement), old) in changes.iter().zip(previous) {
+            self.publish_block_change(ctx, cell, old, replacement, Some(actor));
+        }
+        self.notify_block_changes(ctx, changes);
         true
     }
 
@@ -1345,7 +1415,8 @@ impl Region {
                 Direction::East,
                 Direction::West,
             ] {
-                if !block::known_full_attachment_face(before, face) {
+                let full_backing = block::known_full_attachment_face(before, face);
+                if !full_backing && !block::wall_hanging_sign_end(before, face) {
                     continue;
                 }
                 let [dx, _, dz] = face.normal();
@@ -1359,7 +1430,26 @@ impl Region {
                 let Some(attachment) = self.chunks.loaded_terrain_block(pos) else {
                     continue;
                 };
-                let replacement = if block::wall_torch_uses_face(attachment, face)
+                let replacement = if block::wall_hanging_sign_end(attachment, face) {
+                    let other = x.checked_add(dx).zip(z.checked_add(dz)).and_then(|(x, z)| {
+                        let backing = BlockPos::new(x, pos.y, z);
+                        if !self.may_use(backing.chunk()) {
+                            return None;
+                        }
+                        changes[..original_len]
+                            .iter()
+                            .find(|&&(changed, _)| changed == backing)
+                            .map(|&(_, state)| state)
+                            .or_else(|| self.chunks.loaded_terrain_block(backing))
+                    });
+                    other
+                        .filter(|&state| {
+                            block::isolated_wall_hanging_sign_loses_support(attachment, before, state, face)
+                        })
+                        .map(|_| BlockState::AIR)
+                } else if !full_backing {
+                    None
+                } else if block::wall_torch_uses_face(attachment, face)
                     || block::dry_ladder_uses_face(attachment, face)
                     || block::banner_uses_stone_support(attachment, before, face)
                     || block::dry_wall_sign_uses_face(attachment, face)

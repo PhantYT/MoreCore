@@ -1323,6 +1323,21 @@ pub(in crate::game) fn wall_hanging_sign_end(sign: BlockState, side: Direction) 
         }
 }
 
+/// A dry wall hanging sign can use either plank end. Only a known
+/// empty opposite side proves the remaining attachment is lost here.
+pub(in crate::game) fn isolated_wall_hanging_sign_loses_support(
+    sign: BlockState,
+    broken: BlockState,
+    other: BlockState,
+    face: Direction,
+) -> bool {
+    wall_hanging_sign_end(sign, face)
+        && sign.get("waterlogged") == Some("false")
+        && (known_full_attachment_face(broken, face) || wall_hanging_sign_end(broken, face))
+        && other.is_valid()
+        && other.is_air()
+}
+
 /// Wall variant on a side face, standing variant on a floor; under a ceiling, the wall variant
 /// against the block in front of the player if there is one. Hanging signs hang under ceilings.
 fn standing_or_wall(
@@ -2442,6 +2457,58 @@ mod soil_tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn wall_hanging_sign_detaches_only_at_the_last_known_plank_end() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let sign = block("oak_wall_hanging_sign[facing=north,waterlogged=false]");
+        let wet = block("oak_wall_hanging_sign[facing=north,waterlogged=true]");
+        let matching = block("spruce_wall_hanging_sign[facing=south]");
+        let misaligned = block("spruce_wall_hanging_sign[facing=east]");
+        let stone = block("stone");
+        for end in [East, West] {
+            for broken in [stone, matching] {
+                assert!(isolated_wall_hanging_sign_loses_support(
+                    sign,
+                    broken,
+                    BlockState::AIR,
+                    end
+                ));
+                assert!(!isolated_wall_hanging_sign_loses_support(
+                    sign, broken, matching, end
+                ));
+                assert!(!isolated_wall_hanging_sign_loses_support(
+                    sign, broken, stone, end
+                ));
+                assert!(!isolated_wall_hanging_sign_loses_support(
+                    sign,
+                    broken,
+                    BlockState(u16::MAX),
+                    end
+                ));
+                assert!(!isolated_wall_hanging_sign_loses_support(
+                    wet,
+                    broken,
+                    BlockState::AIR,
+                    end
+                ));
+            }
+            assert!(!isolated_wall_hanging_sign_loses_support(
+                sign,
+                misaligned,
+                BlockState::AIR,
+                end
+            ));
+        }
+        for wrong_face in [North, South, Up, Down] {
+            assert!(!isolated_wall_hanging_sign_loses_support(
+                sign,
+                stone,
+                BlockState::AIR,
+                wrong_face
+            ));
+        }
     }
 
     #[test]

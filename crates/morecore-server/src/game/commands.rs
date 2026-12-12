@@ -703,7 +703,15 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let set = t.literal(root, "set", false);
                     let identifier = t.argument(set, "id", Parser::ResourceLocation, false);
                     let players = t.literal(identifier, "players", true);
-                    t.server_argument(players, "targets", word, true);
+                    t.server_argument(
+                        players,
+                        "targets",
+                        Parser::Entity {
+                            single: false,
+                            players_only: true,
+                        },
+                        true,
+                    );
                     let title = t.literal(identifier, "name", false);
                     t.argument(title, "text", greedy, true);
                     for (field, min) in [("value", 0), ("max", 1)] {
@@ -1251,7 +1259,7 @@ fn options<'a>(
         ("bossbar", ["set", _, "players"]) => {
             return player_names()
                 .into_iter()
-                .chain(["@a", "@s"])
+                .chain(["@a", "@a[tag=", "@s", "@s[tag="])
                 .map(str::to_owned)
                 .collect();
         }
@@ -2126,6 +2134,17 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
     }
 }
 
+fn format_boss_audience(mut names: Vec<&str>) -> String {
+    names.sort_unstable();
+    let mut message = format!("Boss bar assigned players: {}", names.len());
+    if !names.is_empty() {
+        message.push_str(" (");
+        message.push_str(&names.join(", "));
+        message.push(')');
+    }
+    message
+}
+
 fn bossbar_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
     use super::bossbar::{COLORS, Error as BarError, STYLES, Update};
     use morecore_protocol::packets::boss::{BossEvent, BossFlags, BossOperation};
@@ -2258,7 +2277,19 @@ fn bossbar_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
                 "value" => format!("Boss bar value: {}", summary.value),
                 "max" => format!("Boss bar max: {}", summary.maximum),
                 "visible" => format!("Boss bar visible: {}", summary.visible),
-                "players" => format!("Boss bar assigned players: {}", summary.assigned),
+                "players" => {
+                    let mut names = Vec::with_capacity(summary.assigned);
+                    if let Some(viewers) = g.boss_bars.viewer_ids(&id) {
+                        names.extend(
+                            viewers
+                                .filter(|viewer| g.index.contains_key(viewer))
+                                .map(|viewer| g.player(viewer))
+                                .filter(|player| !player.removed)
+                                .map(super::player::Player::name),
+                        );
+                    }
+                    format_boss_audience(names)
+                }
                 _ => {
                     fail(g, "Expected value, max, visible, or players.");
                     return;
@@ -2321,27 +2352,41 @@ fn bossbar_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
                 fail(g, "Expected a namespaced boss bar ID up to 64 bytes.");
                 return;
             };
-            let viewers: Vec<PlayerId> = match targets {
-                [] => Vec::new(),
-                ["@a"] => g
+            let viewers: Vec<PlayerId> = match targets.first().map(|target| parse_entity_probe(target)) {
+                None => Vec::new(),
+                Some(Some(EntityProbe::Selector { all: true, tag })) => g
                     .players()
-                    .filter(|p| !p.removed)
+                    .filter(|p| !p.removed && session_tag_matches(p.tags.values(), tag))
                     .take(super::bossbar::MAX_RECIPIENTS + 1)
                     .map(|p| p.id)
                     .collect(),
-                ["@s"] if matches!(src, Source::Player(_)) => match src {
-                    Source::Player(id) => vec![id],
-                    Source::Console => unreachable!("self selector requires player"),
-                },
-                [name] if !name.starts_with('@') => match g.find_player(name) {
-                    Some(id) => vec![id],
-                    None => {
-                        fail(g, "No such online boss bar viewer.");
+                Some(Some(EntityProbe::Selector { all: false, tag })) => match src {
+                    Source::Player(id) => {
+                        let p = g.player(id);
+                        (!p.removed && session_tag_matches(p.tags.values(), tag))
+                            .then_some(id)
+                            .into_iter()
+                            .collect()
+                    }
+                    Source::Console => {
+                        fail(g, "Expected an online player, @a, or player-only @s.");
                         return;
                     }
                 },
-                _ => {
-                    fail(g, "Expected an online player, @a, or player-only @s.");
+                Some(Some(EntityProbe::Exact(name))) => {
+                    match g.find_player(name).filter(|&id| !g.player(id).removed) {
+                        Some(id) => vec![id],
+                        None => {
+                            fail(g, "No such online boss bar viewer.");
+                            return;
+                        }
+                    }
+                }
+                Some(None) => {
+                    fail(
+                        g,
+                        "Expected an online player, @a, or player-only @s, with optional [tag=name].",
+                    );
                     return;
                 }
             };
@@ -3594,6 +3639,10 @@ fn parse_entity_probe(raw: &str) -> Option<EntityProbe<'_>> {
     Some(EntityProbe::Selector { all, tag })
 }
 
+fn session_tag_matches(tags: &[String], tag: Option<(&str, bool)>) -> bool {
+    tag.is_none_or(|(name, present)| tags.binary_search_by(|tag| tag.as_str().cmp(name)).is_ok() == present)
+}
+
 /// Probe exact names, @s or @a and their optional single session tag. Unsupported selectors are
 /// errors, not an empty match, so malformed expressions cannot satisfy `unless`.
 fn execute_online_player(g: &mut Game, src: Source, args: &[&str]) {
@@ -3614,14 +3663,7 @@ fn execute_online_player(g: &mut Game, src: Source, args: &[&str]) {
         return;
     };
     let test = |p: &super::player::Player, tag: Option<(&str, bool)>| {
-        !p.removed
-            && tag.is_none_or(|(name, present)| {
-                p.tags
-                    .values()
-                    .binary_search_by(|tag| tag.as_str().cmp(name))
-                    .is_ok()
-                    == present
-            })
+        !p.removed && session_tag_matches(p.tags.values(), tag)
     };
     let count = match probe {
         EntityProbe::Exact(name) => {
@@ -6713,6 +6755,21 @@ mod tests {
         for path in ["", "X", "Items", "Items[0]", "x.foo", "x[0]", "id", "{}"] {
             assert_eq!(block_data_axis(path), None, "{path}");
         }
+    }
+
+    #[test]
+    fn boss_viewer_names_are_sorted_and_tag_matching_is_exact() {
+        assert_eq!(format_boss_audience(Vec::new()), "Boss bar assigned players: 0");
+        assert_eq!(
+            format_boss_audience(vec!["ViewerZ", "ViewerA"]),
+            "Boss bar assigned players: 2 (ViewerA, ViewerZ)"
+        );
+        let tags = ["a".to_owned(), "group".to_owned()];
+        assert!(session_tag_matches(&tags, None));
+        assert!(session_tag_matches(&tags, Some(("group", true))));
+        assert!(!session_tag_matches(&tags, Some(("group", false))));
+        assert!(!session_tag_matches(&tags, Some(("Group", true))));
+        assert!(session_tag_matches(&tags, Some(("Group", false))));
     }
 
     #[test]

@@ -98,6 +98,7 @@ pub struct ServerConfig {
     pub experimental_fungus_harvest: bool,
     pub experimental_nether_roots_harvest: bool,
     pub experimental_sea_pickle_harvest: bool,
+    pub experimental_tall_flower_harvest: bool,
     pub experimental_survival_wheat_planting: bool,
     pub experimental_survival_carrot_planting: bool,
     pub experimental_survival_beetroot_planting: bool,
@@ -400,6 +401,9 @@ impl ServerConfig {
                 && core.world.experimental_ground_items
                 && !core.world.persistent,
             experimental_sea_pickle_harvest: core.world.experimental_sea_pickle_harvest
+                && core.world.experimental_ground_items
+                && !core.world.persistent,
+            experimental_tall_flower_harvest: core.world.experimental_tall_flower_harvest
                 && core.world.experimental_ground_items
                 && !core.world.persistent,
             experimental_survival_wheat_planting: core.world.experimental_survival_wheat_planting
@@ -1214,6 +1218,7 @@ mod tests {
             core.world.experimental_fungus_harvest = flags & 1 != 0;
             core.world.experimental_nether_roots_harvest = flags & 1 != 0;
             core.world.experimental_sea_pickle_harvest = flags & 1 != 0;
+            core.world.experimental_tall_flower_harvest = flags & 1 != 0;
             core.world.experimental_ground_items = flags & 2 != 0;
             core.world.persistent = flags & 4 != 0;
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
@@ -1224,6 +1229,7 @@ mod tests {
             assert_eq!(config.experimental_fungus_harvest, flags == 3);
             assert_eq!(config.experimental_nether_roots_harvest, flags == 3);
             assert_eq!(config.experimental_sea_pickle_harvest, flags == 3);
+            assert_eq!(config.experimental_tall_flower_harvest, flags == 3);
         }
     }
 
