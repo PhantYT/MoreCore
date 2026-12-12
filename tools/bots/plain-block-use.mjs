@@ -21,6 +21,7 @@ const lavaCobble = process.env.MC_PLAIN_LAVA_COBBLE === '1'
 const lavaFlowing = lavaCobble || process.env.MC_PLAIN_LAVA_FLOWING === '1'
 const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1'
 const farmlandWaterFixture = process.env.MC_PLAIN_FARMLAND_WATER_EDITS === '1'
+const bambooFixture = process.env.MC_PLAIN_BAMBOO_SAPLING === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -76,6 +77,7 @@ async function launch (label, experimental) {
   }))))
   if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+      (bambooFixture && experimental ? 'experimental-bamboo-sapling-support = true\n' : '') +
       (farmlandWaterFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\nexperimental-farmland-tilling = true\n' : '') +
       (farmlandWaterFixture && experimental ? 'experimental-farmland-water-edits = true\n' : '') +
       (seagrassFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
@@ -222,6 +224,42 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (bambooFixture) {
+    const grass = at(0, 2).offset(0, -1, 0)
+    const sand = at(2, 0)
+    const stone = at(0, -2)
+    const grassTop = grass.offset(0, 1, 0)
+    const sandTop = sand.offset(0, 1, 0)
+    const stoneTop = stone.offset(0, 1, 0)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    await place('sand', 0, sand)
+    await place('stone', 1, stone)
+    const held = new Item(actor.bot.registry.itemsByName.bamboo.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 38, item: Item.toNotch(held) })
+    select(2)
+    for (const [soil, target] of [[grass, grassTop], [sand, sandTop]]) {
+      use(soil, 1, [0.5, 1, 0.5])
+      await wait(() => have(target, 'bamboo_sapling'), 'tagged grass/sand did not yield bamboo sapling')
+    }
+    use(stone, 1, [0.5, 1, 0.5])
+    if (enabled) {
+      await sendFence()
+      assert.ok(have(stoneTop, 'air'), 'opted-in bamboo incorrectly accepted stone')
+    } else {
+      await wait(() => have(stoneTop, 'bamboo_sapling'), 'default legacy bamboo placement changed')
+    }
+    actor.bot._client.write('block_dig', { status: 0, location: grass, face: 1, sequence: ++actor.sequence })
+    await wait(() => have(grass, 'air'), 'fixture grass support did not break')
+    if (enabled) {
+      await wait(() => have(grassTop, 'air'), 'isolated bamboo sapling did not leave with its direct floor')
+    } else {
+      await sendFence()
+      assert.ok(have(grassTop, 'bamboo_sapling'), 'default legacy bamboo detachment unexpectedly ran')
+    }
+    assert.ok(have(sand, 'sand') && have(sandTop, 'bamboo_sapling'), 'neighboring supported bamboo changed')
+    console.log(`PASS ${actor.version}: ${enabled ? 'bamboo sapling uses tagged grass and sand, rejects stone and detaches only on direct loss' : 'legacy bamboo behavior preserved by default'}.`)
+    return
   }
   if (farmlandWaterFixture) {
     const wet = at(0, 2).offset(0, -1, 0)

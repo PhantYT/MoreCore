@@ -1316,6 +1316,29 @@ impl Region {
                 }
             }
         }
+        if ctx.config.experimental_bamboo_sapling_support && self.may_use(pos.chunk()) {
+            let limits = self.build_limits(ctx, &self.players[i]);
+            if let Some(y) = pos.y.checked_add(1).filter(|y| (limits.0..=limits.1).contains(y)) {
+                let upper = BlockPos::new(pos.x, y, pos.z);
+                let top = upper.relative(Direction::Up);
+                let crown = if top.y > ctx.world.max_y() {
+                    Some(BlockState::AIR)
+                } else {
+                    self.chunks.loaded_terrain_block(top)
+                };
+                if self.may_build_at(ctx, i, upper)
+                    && !changes.iter().any(|&(p, _)| p == upper)
+                    && block::crop_soil::bamboo_sapling_loses_floor(
+                        self.chunks.loaded_terrain_block(upper),
+                        crown,
+                        self.chunks.loaded_terrain_block(pos),
+                        changes[0].1,
+                    )
+                {
+                    changes.push((upper, BlockState::AIR));
+                }
+            }
+        }
         self.append_creative_attachment_updates(ctx, i, &mut changes);
         self.append_creative_crop_removals(ctx, i, &mut changes);
         let actor = self.players[i].id;
@@ -5347,6 +5370,25 @@ impl Region {
                     self.chunks.loaded_terrain_block(pos),
                     self.chunks.loaded_terrain_block(below),
                 )
+            {
+                return false;
+            }
+        }
+        if creative
+            && ctx.config.experimental_bamboo_sapling_support
+            && placement.parts[0].1.block().name == "bamboo_sapling"
+        {
+            let (pos, _) = placement.parts[0];
+            let below = pos.relative(Direction::Down);
+            if !self.may_use(pos.chunk())
+                || !self
+                    .chunks
+                    .loaded_terrain_block(pos)
+                    .is_some_and(BlockState::is_air)
+                || !self
+                    .chunks
+                    .loaded_terrain_block(below)
+                    .is_some_and(block::crop_soil::bamboo_sapling_floor)
             {
                 return false;
             }

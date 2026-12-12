@@ -173,6 +173,9 @@ impl Furnace {
     }
 
     pub(super) fn click(&mut self, slot: i16, mode: i32, button: i8) -> bool {
+        if mode == 2 {
+            return self.stage_hotbar(slot, button);
+        }
         if !matches!(button, 0 | 1) {
             return false;
         }
@@ -261,6 +264,35 @@ impl Furnace {
                 }
             }
             _ => return false,
+        }
+        self.timing = None;
+        true
+    }
+
+    /// Number keys may stage from exactly one authoritative hotbar slot (0–8).
+    /// No arbitrary swap, offhand swap, occupied destination, or busy cursor.
+    fn stage_hotbar(&mut self, slot: i16, button: i8) -> bool {
+        let (Ok(target), Ok(key)) = (usize::try_from(slot), usize::try_from(button)) else {
+            return false;
+        };
+        if target >= self.sources.len()
+            || key >= 9
+            || self.sources[target].is_some()
+            || self.cursor.is_some()
+            || self.output.is_some()
+        {
+            return false;
+        }
+        let source = 27 + key;
+        let Some(stack) = self.source_visible(source) else {
+            return false;
+        };
+        if !ingredient_for(target, stack.item) {
+            return false;
+        }
+        self.sources[target] = Some(source);
+        if target == 0 {
+            self.input_count = stack.count;
         }
         self.timing = None;
         true
@@ -634,6 +666,44 @@ mod tests {
         assert_eq!(reopened.contents().0[2], None);
         assert_eq!(reopened.contents().0[30], Some(item("beef", 1)));
         assert_eq!(reopened.contents().0[38], Some(item("cooked_beef", 2)));
+    }
+
+    #[test]
+    fn number_keys_stage_exact_hotbar_sources_without_swapping_or_forging_items() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("beef", 2));
+        backpack[28] = Some(item("coal", 2));
+        backpack[29] = Some(item("dirt", 1));
+        backpack[35] = Some(item("beef", 3));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(f.click(30, 0, 0));
+        assert!(!f.click(1, 2, 1));
+        assert!(f.click(30, 0, 0));
+        assert!(!f.click(0, 2, 40));
+        assert!(!f.click(0, 2, 9));
+        assert!(!f.click(0, 2, 1));
+        assert!(!f.click(1, 2, 2));
+        assert!(!f.click(2, 2, 0));
+        assert!(f.click(0, 2, 8));
+        assert_eq!(f.contents().0[0], Some(item("beef", 3)));
+        assert!(f.click(0, 1, 0));
+        assert_eq!(f.contents().0[38], Some(item("beef", 3)));
+        assert!(f.click(0, 2, 0));
+        assert!(f.click(1, 2, 1));
+        assert!(!f.click(0, 2, 8));
+        for tick in 0..200 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(200).unwrap();
+        f.adopt(done);
+        assert_eq!(f.contents().0[0], Some(item("beef", 1)));
+        assert_eq!(f.contents().0[2], Some(item("cooked_beef", 1)));
+        assert!(!f.click(2, 2, 0));
+        assert_eq!(f.backpack[27], Some(item("beef", 1)));
+        assert_eq!(f.backpack[28], Some(item("coal", 1)));
+        assert_eq!(f.backpack[29], Some(item("dirt", 1)));
+        assert_eq!(f.backpack[34], Some(item("cooked_beef", 1)));
+        assert_eq!(f.backpack[35], Some(item("beef", 3)));
     }
 
     #[test]

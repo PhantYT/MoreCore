@@ -29,6 +29,7 @@ const testFurnaceOutput = process.env.MC_PLAIN_FURNACE_OUTPUT_CURSOR === '1'
 const testFurnaceGlass = process.env.MC_PLAIN_FURNACE_GLASS === '1'
 const testFurnaceStone = process.env.MC_PLAIN_FURNACE_STONE === '1'
 const testFurnaceShiftStage = process.env.MC_PLAIN_FURNACE_SHIFT_STAGE === '1'
+const testFurnaceHotbar = process.env.MC_PLAIN_FURNACE_HOTBAR === '1'
 const testFurnaceRetainHeat = process.env.MC_PLAIN_FURNACE_RETAIN_HEAT === '1'
 const testFurnaceCharcoalRecipe = testFurnaceRetainHeat || process.env.MC_PLAIN_FURNACE_CHARCOAL_RECIPE === '1'
 const testFurnacePotato = process.env.MC_PLAIN_FURNACE_POTATO === '1'
@@ -36,7 +37,7 @@ const testFurnaceStack = testFurnacePotato || process.env.MC_PLAIN_FURNACE_STACK
 const testFurnaceOakPlanks = process.env.MC_PLAIN_FURNACE_OAK_PLANKS === '1'
 const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnace = testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass ||
-  testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceOakPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || process.env.MC_PLAIN_FURNACE === '1'
+  testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceOakPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbench = testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
   testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || process.env.MC_PLAIN_WORKBENCH === '1'
@@ -394,6 +395,46 @@ async function check (server, state, index, enabled, stems) {
       }
       const progressSeen = (view, atLeast) => state.packets.some(p => p.name === 'craft_progress_bar' &&
         p.windowId === view.windowId && p.property === 2 && p.value >= atLeast)
+      if (testFurnaceHotbar) {
+        state.bot.chat('/give @s minecraft:dirt 1')
+        await wait(() => itemName(state.slots[38]) === 'dirt:1', 'wrong-fuel fixture missing')
+        let live = await open()
+        live = await action(live, 0, 2, 1, false)
+        live = await action(live, 1, 2, 2, false)
+        live = await action(live, 0, 2, 40, false)
+        live = await action(live, 30, 0, 0)
+        await verifyCursor(live, 'beef:2')
+        live = await action(live, 1, 2, 1, false)
+        await verifyCursor(live, 'beef:2')
+        live = await action(live, 30, 0, 0)
+        live = await action(live, 0, 2, 0)
+        live = await action(live, 0, 2, 0, false)
+        assert.equal(itemName(live.items[0]), 'beef:2')
+        assert.equal(itemName(live.items[30]), null)
+        assert.equal(itemName(live.items[32]), 'dirt:1')
+        const id = live.windowId
+        const first = state.packets.length
+        const started = performance.now()
+        live = await action(live, 1, 2, 1)
+        assert.equal(itemName(live.items[1]), 'coal:1')
+        assert.equal(itemName(live.items[31]), 'coal:1')
+        await verifyCursor(live, null)
+        const done = () => state.packets.slice(first).find(p => p.name === 'window_items' &&
+          p.windowId === id && itemName(p.items[2]) === 'cooked_beef:1')
+        await wait(done, 'hotbar-staged furnace did not cook')
+        assert.ok(performance.now() - started > 9000, 'hotbar-staged cook completed early')
+        live = await action(done(), 2, 2, 1, false)
+        assert.equal(itemName(live.items[0]), 'beef:1')
+        assert.equal(itemName(live.items[2]), 'cooked_beef:1')
+        await close(live)
+        assert.equal(itemName(state.slots[36]), 'beef:1')
+        assert.equal(itemName(state.slots[37]), 'coal:1')
+        assert.equal(itemName(state.slots[38]), 'dirt:1')
+        assert.equal(itemName(state.slots[44]), 'cooked_beef:1')
+        assertFurnaceGround()
+        console.log(`PASS ${state.version}: exact hotbar keys stage matching items, unsafe swaps refuse, and one cook preserves remaining inventory.`)
+        return
+      }
       if (testFurnaceCharcoalRecipe) {
         await receiveFurnaceMaterial('beef', 2, 38, true)
         const waitOutput = async (window, first, item) => {

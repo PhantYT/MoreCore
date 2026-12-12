@@ -150,9 +150,134 @@ impl RangeChoice {
     }
 }
 
+/// Dimensions of a bounded density cell, in blocks.
+#[derive(Clone, Copy, Debug)]
+pub struct DensityCellSize {
+    horizontal: i32,
+    vertical: i32,
+}
+
+impl DensityCellSize {
+    pub fn new(horizontal: i32, vertical: i32) -> Option<Self> {
+        if !matches!(horizontal, 4 | 8 | 12 | 16) || !matches!(vertical, 4 | 8 | 12 | 16) {
+            return None;
+        }
+        Some(Self { horizontal, vertical })
+    }
+
+    /// The cell containing the block, including negative grid boundaries.
+    pub fn cell_of(self, [x, y, z]: [i32; 3]) -> [i32; 3] {
+        [
+            x.div_euclid(self.horizontal),
+            y.div_euclid(self.vertical),
+            z.div_euclid(self.horizontal),
+        ]
+    }
+
+    pub fn fractions(self, [x, y, z]: [i32; 3]) -> [f64; 3] {
+        let fraction = |value: i32, width: i32| f64::from(value.rem_euclid(width)) / f64::from(width);
+        [
+            fraction(x, self.horizontal),
+            fraction(y, self.vertical),
+            fraction(z, self.horizontal),
+        ]
+    }
+}
+
+/// Cell corners in physical XYZ bit notation: 000,010,100,110,001,011,101,111.
+#[derive(Clone, Copy, Debug)]
+pub struct DensityCell {
+    corners: [f64; 8],
+}
+
+impl DensityCell {
+    pub fn new(corners: [f64; 8]) -> Option<Self> {
+        corners
+            .iter()
+            .all(|v| (-1_000_000.0..=1_000_000.0).contains(v))
+            .then_some(Self { corners })
+    }
+
+    pub fn sample(&self, fractions: [f64; 3]) -> Option<f64> {
+        fractions
+            .iter()
+            .all(|f| (0.0..=1.0).contains(f))
+            .then(|| self.interpolate(fractions))
+    }
+
+    /// The caller supplies the corners of the cell containing this block.
+    pub fn sample_block(&self, size: DensityCellSize, block: [i32; 3]) -> f64 {
+        self.interpolate(size.fractions(block))
+    }
+
+    fn interpolate(&self, [x, y, z]: [f64; 3]) -> f64 {
+        let [a, b, c, d, e, f, g, h] = self.corners;
+        let lerp = |t: f64, lo: f64, hi: f64| lo + t * (hi - lo);
+        lerp(
+            z,
+            lerp(x, lerp(y, a, b), lerp(y, c, d)),
+            lerp(x, lerp(y, e, f), lerp(y, g, h)),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_1_21_11_density_cell_interpolation() {
+        let vectors = include_str!("../../../tools/datagen/worldgen-density-cell-1.21.11.txt");
+        assert_eq!(vectors.lines().count(), 4);
+        let corners = [
+            [1.0e-10, -9.0, 4.0, 0.75, -0.3, 1.0e-6, -40.0, 0.125],
+            [-0.0, 0.7, -1.25, 8.5, 23.0, -7.2, -3.0, 99.0],
+        ];
+        for row in vectors.lines() {
+            let mut cells = row.split_ascii_whitespace();
+            let index: usize = cells.next().unwrap().parse().unwrap();
+            let width = cells.next().unwrap().parse().unwrap();
+            let height = cells.next().unwrap().parse().unwrap();
+            let size = DensityCellSize::new(width, height).unwrap();
+            let cell = DensityCell::new(corners[index]).unwrap();
+            for point in [
+                [-1, -1, -1],
+                [-5, -9, -3],
+                [-4, -8, -4],
+                [0, 0, 0],
+                [1, 2, 3],
+                [7, 15, 0],
+                [-9, 127, -17],
+                [i32::MIN, i32::MIN + 1, i32::MAX],
+                [i32::MAX, i32::MAX, i32::MIN],
+                [-16, -9, -8],
+            ] {
+                assert_eq!(
+                    cell.sample_block(size, point).to_bits(),
+                    u64::from_str_radix(cells.next().unwrap(), 16).unwrap(),
+                    "{row}",
+                );
+            }
+            assert!(cells.next().is_none());
+        }
+    }
+
+    #[test]
+    fn density_cells_reject_invalid_bounds_and_use_floor_coordinates() {
+        assert!(DensityCellSize::new(0, 8).is_none());
+        assert!(DensityCellSize::new(4, 5).is_none());
+        assert!(DensityCell::new([f64::NAN; 8]).is_none());
+        let cell = DensityCell::new([0.0; 8]).unwrap();
+        assert_eq!(cell.sample([0.0, 0.0, 1.0001]), None);
+        let size = DensityCellSize::new(4, 8).unwrap();
+        assert_eq!(size.cell_of([-5, -9, -3]), [-2, -2, -1]);
+        assert_eq!(size.fractions([-1, -1, -1]), [0.75, 0.875, 0.75]);
+        let size = DensityCellSize::new(12, 16).unwrap();
+        assert_eq!(
+            size.cell_of([i32::MIN, i32::MIN + 1, i32::MAX]),
+            [-178_956_971, -134_217_728, 178_956_970]
+        );
+    }
 
     #[test]
     fn java_1_21_11_density_range_choice_graph() {

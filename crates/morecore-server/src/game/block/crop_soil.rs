@@ -84,6 +84,27 @@ fn ordinary_bush_soil(below: BlockState) -> bool {
     below.block().name == "farmland" || morecore_data::block_has_tag(below.block_id(), "dirt")
 }
 
+/// Plant a new, dry sapling only on the canonical substrate set. The
+/// bamboo entries in that set are stalk extension, not initial planting.
+pub(in crate::game) fn bamboo_sapling_floor(floor: BlockState) -> bool {
+    floor.is_valid()
+        && !matches!(floor.block().name, "bamboo" | "bamboo_sapling")
+        && morecore_data::block_has_tag(floor.block_id(), "bamboo_plantable_on")
+}
+
+pub(in crate::game) fn bamboo_sapling_loses_floor(
+    plant: Option<BlockState>,
+    above_plant: Option<BlockState>,
+    old_floor: Option<BlockState>,
+    new_floor: BlockState,
+) -> bool {
+    let dry_air = |s: BlockState| s.is_valid() && s.is_air();
+    plant.is_some_and(|s| s.is_valid() && s.block().name == "bamboo_sapling")
+        && above_plant.is_some_and(dry_air)
+        && old_floor.is_some_and(bamboo_sapling_floor)
+        && dry_air(new_floor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,5 +275,42 @@ mod tests {
             assert_eq!(supports(plant, block("farmland")), None);
         }
         assert_eq!(supports(BlockState(u16::MAX), block("dirt")), None);
+    }
+    #[test]
+    fn new_bamboo_sapling_keeps_canonical_sand_and_soil_but_not_stone_or_stalk() {
+        let sapling = Some(block("bamboo_sapling"));
+        let air = Some(BlockState::AIR);
+        for name in ["grass_block", "dirt", "sand", "red_sand", "gravel"] {
+            let floor = block(name);
+            assert!(bamboo_sapling_floor(floor));
+            assert!(bamboo_sapling_loses_floor(
+                sapling,
+                air,
+                Some(floor),
+                BlockState::AIR
+            ));
+        }
+        for name in ["stone", "water", "farmland", "bamboo", "bamboo_sapling"] {
+            assert!(!bamboo_sapling_floor(block(name)));
+        }
+        assert!(!bamboo_sapling_loses_floor(
+            sapling,
+            None,
+            Some(block("dirt")),
+            BlockState::AIR
+        ));
+        assert!(!bamboo_sapling_loses_floor(
+            sapling,
+            Some(block("bamboo")),
+            Some(block("dirt")),
+            BlockState::AIR
+        ));
+        assert!(!bamboo_sapling_loses_floor(sapling, air, None, BlockState::AIR));
+        assert!(!bamboo_sapling_loses_floor(
+            sapling,
+            air,
+            Some(block("dirt")),
+            block("sand")
+        ));
     }
 }
