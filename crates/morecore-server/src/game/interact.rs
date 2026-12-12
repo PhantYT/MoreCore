@@ -5676,10 +5676,11 @@ impl Region {
         face: Direction,
     ) -> bool {
         let p = &self.players[player];
-        if p.game_mode != GameMode::Creative
-            || p.inventory.main_hand().is_some()
-            || p.inventory.off_hand().is_some()
-            || !self.vetted_terrain_item_target(ctx, player, pos)
+        if !block::redstone_ore_touch::can_touch(
+            p.game_mode,
+            p.vitals.is_alive(),
+            p.inventory.main_hand().is_none() && p.inventory.off_hand().is_none(),
+        ) || !self.vetted_terrain_item_target(ctx, player, pos)
         {
             return false;
         }

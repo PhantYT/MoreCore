@@ -1237,6 +1237,16 @@ impl Inventory {
         true
     }
 
+    /// Death dismisses the personal inventory alongside external menus. Try
+    /// exact restitution without dropping any kept items. A failed close
+    /// preserves opaque or over-capacity inputs for the existing respawn path.
+    pub(super) fn settle_personal_crafting_on_death(&mut self) -> bool {
+        if self.plain_cursor.is_none() && self.slots[CRAFT_START..CRAFT_END].iter().all(Option::is_none) {
+            return false;
+        }
+        self.close_plain_crafting()
+    }
+
     /// Session-only, authoritative window 0 left click: take all, or place as many as
     /// fit in an empty/matching ordinary slot, or exchange it with another attested stack
     /// provided an empty ordinary slot remains reserved for cursor restitution.
@@ -3457,6 +3467,30 @@ mod tests {
         assert_eq!(inv.get(CRAFT_START), None);
         assert_eq!(inv.get(CRAFT_RESULT), None);
         assert_eq!(inv.cursor(), None);
+    }
+
+    #[test]
+    fn death_personal_craft_restitution_is_once_only_and_preserves_no_room_state() {
+        let mut inventory = Inventory::default();
+        assert!(!inventory.settle_personal_crafting_on_death());
+        inventory.set_plain(HOTBAR_START, named("stone", 3));
+        assert!(inventory.click_plain_left(HOTBAR_START as i16));
+        assert!(inventory.click_plain_crafting(CRAFT_START as i16, false));
+        assert_eq!(inventory.cursor(), Some(named("stone", 2)));
+        assert_eq!(inventory.get(CRAFT_START), Some(named("stone", 1)));
+        assert!(inventory.settle_personal_crafting_on_death());
+        assert_eq!(inventory.main_hand(), Some(named("stone", 3)));
+        assert_eq!(inventory.get(CRAFT_START), None);
+        assert!(inventory.cursor().is_none());
+        assert!(!inventory.settle_personal_crafting_on_death());
+
+        for slot in search_order() {
+            inventory.set_plain(slot, named("dirt", 64));
+        }
+        inventory.set_plain(CRAFT_START, named("stone", 1));
+        assert!(!inventory.settle_personal_crafting_on_death());
+        assert_eq!(inventory.get(CRAFT_START), Some(named("stone", 1)));
+        assert!(search_order().all(|slot| inventory.get(slot) == Some(named("dirt", 64))));
     }
 
     #[test]

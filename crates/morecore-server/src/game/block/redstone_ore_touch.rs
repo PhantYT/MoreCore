@@ -1,7 +1,11 @@
 //! The authoritative lit state for an empty-hand touch on ordinary redstone ore.
 
 use morecore_data::BlockState;
-use morecore_types::BlockPos;
+use morecore_types::{BlockPos, GameMode};
+
+pub fn can_touch(mode: GameMode, alive: bool, hands_empty: bool) -> bool {
+    matches!(mode, GameMode::Creative | GameMode::Survival) && alive && hands_empty
+}
 
 pub fn lit(state: BlockState) -> Option<BlockState> {
     if !state.is_valid() || !matches!(state.block().name, "redstone_ore" | "deepslate_redstone_ore") {
@@ -31,6 +35,25 @@ pub fn standing_cell(at: [f64; 3]) -> Option<BlockPos> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_living_empty_handed_creative_or_survival_players_can_touch_ore() {
+        for mode in [
+            GameMode::Creative,
+            GameMode::Survival,
+            GameMode::Adventure,
+            GameMode::Spectator,
+        ] {
+            for alive in [false, true] {
+                for empty in [false, true] {
+                    assert_eq!(
+                        can_touch(mode, alive, empty),
+                        (mode == GameMode::Creative || mode == GameMode::Survival) && alive && empty
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn step_selects_only_full_height_centred_footprint() {

@@ -248,7 +248,9 @@ impl Player {
             // canonical inventory (including already paid output) stays intact.
             let had_chest = self.open_chest.is_some();
             self.close_chest(true);
-            if self.close_projected_menu(true) || had_chest {
+            let projected_closed = self.close_projected_menu(true);
+            let personal_settled = self.inventory.settle_personal_crafting_on_death();
+            if had_chest || projected_closed || personal_settled {
                 super::region::Region::send_plain_inventory_snapshot(self);
             }
             self.cancel_mining();

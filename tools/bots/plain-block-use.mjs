@@ -91,7 +91,8 @@ const soulFireChargeFixture = process.env.MC_PLAIN_SOUL_FIRE_CHARGE === '1'
 const soulFireFixture = soulFireChargeFixture || process.env.MC_PLAIN_SOUL_FIRE_IGNITION === '1'
 const soulFireSideFixture = process.env.MC_PLAIN_SOUL_FIRE_SIDE === '1'
 const setblockTorchFixture = process.env.MC_PLAIN_SETBLOCK_WALL_TORCH === '1'
-const redstoneOreTouchFixture = process.env.MC_PLAIN_REDSTONE_ORE_TOUCH === '1'
+const redstoneOreSurvivalTouchFixture = process.env.MC_PLAIN_SURVIVAL_ORE_TOUCH === '1'
+const redstoneOreTouchFixture = redstoneOreSurvivalTouchFixture || process.env.MC_PLAIN_REDSTONE_ORE_TOUCH === '1'
 const redstoneOreStepFixture = process.env.MC_PLAIN_REDSTONE_ORE_STEP === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const verticalPistonFixture = process.env.MC_PLAIN_VERTICAL_EMPTY_PISTON === '1'
@@ -539,12 +540,24 @@ async function check (server, actor, viewer, enabled) {
       click()
       await sendFence()
       assert.ok(lit(false), 'occupied hand mutated the restricted touch fixture')
+      if (redstoneOreSurvivalTouchFixture) {
+        actor.bot.chat('/gamemode survival')
+        await wait(() => actor.bot.game.gameMode === 'survival', 'ore touch actor did not enter Survival')
+        click()
+        await sendFence()
+        assert.ok(lit(false), 'occupied Survival hand lit the ore')
+        console.log(`CONTROL ${actor.version}: actual dark ${name} with clear reach and empty-hand Survival click next.`)
+      }
       select(4)
       click()
       if (enabled) await wait(() => lit(true), `visible empty-hand touch did not light ${name}`)
       click()
       await sendFence()
       assert.ok(lit(enabled), 'repeated touch was not idempotent or ignored default off')
+      if (redstoneOreSurvivalTouchFixture) {
+        actor.bot.chat('/gamemode creative')
+        await wait(() => actor.bot.game.gameMode === 'creative', 'ore touch actor did not return to Creative')
+      }
     }
     console.log(`PASS ${actor.version}: ${enabled ? 'visible empty hand lights exact ore family; blocked and occupied-hand controls stay unlit' : 'ore touch remains disabled'}.`)
     return

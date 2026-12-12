@@ -49,7 +49,7 @@ impl LevelIo {
         })
     }
 
-    /// False until the worker's result for every offered snapshot has been consumed.
+    /// True while a snapshot is coalesced, in flight, or waiting for its acknowledgment.
     pub(super) fn has_pending_write(&self) -> bool {
         self.busy || self.pending.is_some()
     }
@@ -201,6 +201,49 @@ mod tests {
         unblock.send(()).unwrap();
         writer.finish(snapshot(5)).unwrap();
         assert_eq!(seen.into_iter().collect::<Vec<_>>(), vec![5]);
+    }
+
+    #[test]
+    fn failed_checkpoint_still_submits_the_latest_coalesced_metadata() {
+        let (began, seen) = mpsc::channel();
+        let (unblock, wait) = mpsc::channel();
+        let mut writer = LevelIo::spawn(move |metadata| {
+            began.send(metadata.age).unwrap();
+            wait.recv_timeout(Duration::from_secs(3)).unwrap();
+            if metadata.age == 1 {
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, "fixture"))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+
+        writer.offer(snapshot(1)).unwrap();
+        assert_eq!(seen.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+        writer.offer(snapshot(2)).unwrap();
+        writer.offer(snapshot(3)).unwrap();
+        unblock.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let failure = loop {
+            if let Err(failure) = writer.poll() {
+                break failure;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            thread::yield_now();
+        };
+        assert_eq!(failure.kind(), io::ErrorKind::PermissionDenied);
+        assert!(writer.has_pending_write());
+        assert_eq!(seen.recv_timeout(Duration::from_secs(2)).unwrap(), 3);
+        unblock.send(()).unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while writer.has_pending_write() {
+            writer.poll().unwrap();
+            assert!(std::time::Instant::now() < deadline);
+            thread::yield_now();
+        }
+        writer.join().unwrap();
+        assert!(seen.try_recv().is_err());
     }
 
     #[test]

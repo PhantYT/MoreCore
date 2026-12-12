@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-crafting-'))
 const binary = process.env.MC_PLAIN_CRAFTING_BINARY
   ? resolve(process.env.MC_PLAIN_CRAFTING_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const testDeathGrid = process.env.MC_PLAIN_CRAFTING_DEATH_GRID === '1'
 const testOutputThrow = process.env.MC_PLAIN_CRAFTING_OUTPUT_THROW === '1'
 const testWorkbenchMulti = process.env.MC_PLAIN_WORKBENCH_MULTI === '1'
 const testWorkbenchOutput = process.env.MC_PLAIN_WORKBENCH_OUTPUT_CURSOR === '1'
@@ -118,6 +119,7 @@ async function launch (label, experimental, stems) {
   await writeFile(join(cwd, 'morecore.toml'),
     '[world]\nexperimental-ground-items = true\nexperimental-plain-inventory = true\n' +
     (experimental ? 'experimental-plain-crafting = true\n' : '') +
+    (testDeathGrid && experimental ? 'experimental-vitals = true\nexperimental-death = true\n' : '') +
     ((testWorkbench || testFurnaceCoalBlock) && experimental ? 'experimental-workbench = true\n' : '') +
     (testCauldronWater && experimental ? 'experimental-block-use = true\nexperimental-survival-cauldron-water = true\n' : '') +
     (testCauldronRefill && experimental ? 'experimental-survival-cauldron-refill = true\n' : '') +
@@ -178,7 +180,7 @@ function enter (server, profile) {
   const state = { name, version, legacy: version === '1.16.5', positions: 0, drops: [], removals: [], packets: [], action: 0 }
   const bot = state.bot = mineflayer.createBot({
     host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
-    logErrors: false, hideErrors: true, physicsEnabled: false
+    logErrors: false, hideErrors: true, physicsEnabled: false, respawn: !testDeathGrid
   })
   clients.add(bot)
   bot.once('end', reason => {
@@ -224,6 +226,12 @@ function enter (server, profile) {
     }
     if (name === 'transaction') state.observeTransaction = observe
     bot._client.on(name, observe)
+  }
+  if (testDeathGrid) {
+    bot._client.on(state.legacy ? 'combat_event' : 'death_combat_event', p => {
+      if (!state.legacy || p.event === 2) state.packets.push({ name: 'fixture_death' })
+    })
+    bot._client.on('update_health', p => state.packets.push({ name: 'fixture_health', hp: p.health }))
   }
   return state
 }
@@ -311,6 +319,37 @@ async function check (server, state, index, enabled, stems) {
     await wait(() => JSON.stringify(liveState()) === JSON.stringify(expected),
       `${message}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(liveState())}`)
     assert.deepEqual(liveState(), expected, message)
+  }
+
+  if (testDeathGrid) {
+    await receive('stone', 3)
+    await perform(36, {}, true, { cursor: 'stone:3' }, 'lift exact backed stones into personal cursor')
+    if (!enabled) {
+      await perform(1, { mouseButton: 1 }, false, { cursor: 'stone:3' }, 'disabled crafting rejects personal grid')
+      await perform(36, {}, true, { 36: 'stone:3' }, 'return unchanged default cursor')
+      console.log(`PASS ${state.version}: no staged personal craft without opting in.`)
+      return
+    }
+    await perform(1, { mouseButton: 1 }, true,
+      { 0: 'stone_button:1', 1: 'stone:1', cursor: 'stone:2' }, 'stage one stone, leaving two on the cursor')
+    const mark = state.packets.length
+    state.bot.chat('/morecore test-vitals damage 20')
+    await wait(() => state.packets.slice(mark).some(p => p.name === 'fixture_death'), 'no real death packet')
+    const death = state.packets.findIndex((p, index) => index >= mark && p.name === 'fixture_death')
+    assert.ok(state.packets.slice(mark, death).some(p => p.name === 'window_items' && p.windowId === 0 &&
+      itemName(p.items[36]) === 'stone:3' && count(p.items[0]) === 0 && count(p.items[1]) === 0),
+    'death did not return the exact personal grid and cursor into the canonical inventory before its combat packet')
+    assert.deepEqual(liveState(), { 36: 'stone:3' })
+
+    const positionBefore = state.positions
+    const before = state.packets.length
+    state.bot._client.write('client_command', { actionId: 'perform_respawn' })
+    await wait(() => state.positions > positionBefore && state.packets.slice(before).some(p =>
+      p.name === 'fixture_health' && p.hp === 20), 'living respawn did not arrive')
+    assert.deepEqual(liveState(), { 36: 'stone:3' })
+    assert.equal(state.drops.length, 1, 'personal restitution spawned or duplicated an item')
+    console.log(`PASS ${state.version}: death returns one grid stone and two cursor stones exactly once before respawn.`)
+    return
   }
 
   if (testWorkbench || testFurnace) {
