@@ -31,6 +31,10 @@ pub(super) fn sword(stack: ItemStack) -> Option<Sword> {
 
 pub(super) fn armor(stack: ItemStack) -> Option<Armor> {
     let (slot, points, toughness, max_damage) = match ITEMS.get(usize::from(stack.item))?.name {
+        "leather_helmet" => (EquipmentSlot::Head, 1, 0, 55),
+        "leather_chestplate" => (EquipmentSlot::Chest, 3, 0, 80),
+        "leather_leggings" => (EquipmentSlot::Legs, 2, 0, 75),
+        "leather_boots" => (EquipmentSlot::Feet, 1, 0, 65),
         "iron_helmet" => (EquipmentSlot::Head, 2, 0, 165),
         "iron_chestplate" => (EquipmentSlot::Chest, 6, 0, 240),
         "iron_leggings" => (EquipmentSlot::Legs, 5, 0, 225),
@@ -123,6 +127,34 @@ mod tests {
         assert_eq!(armor(item("netherite_helmet", 1, 0)), None);
         assert_eq!(armor(item("iron_sword", 1, 0)), None);
         assert_eq!(armor(ItemStack::new(u16::MAX, 1)), None);
+    }
+
+    #[test]
+    fn exact_leather_armor_has_seven_points_no_toughness_and_independent_wear_caps() {
+        use EquipmentSlot::*;
+        let mut points = 0;
+        for (name, slot, expected_points, max_damage) in [
+            ("leather_helmet", Head, 1, 55),
+            ("leather_chestplate", Chest, 3, 80),
+            ("leather_leggings", Legs, 2, 75),
+            ("leather_boots", Feet, 1, 65),
+        ] {
+            let last = armor(item(name, 1, max_damage - 1)).unwrap();
+            assert_eq!(
+                last,
+                Armor {
+                    slot,
+                    points: expected_points,
+                    toughness: 0,
+                    max_damage
+                }
+            );
+            assert_eq!(armor(item(name, 1, max_damage)), None);
+            assert_eq!(armor(item(name, 2, 0)), None);
+            points += last.points;
+        }
+        assert_eq!(points, 7);
+        assert!((reduce_damage(6.0, points, 0).unwrap() - 5.04).abs() < 0.00001);
     }
 
     #[test]

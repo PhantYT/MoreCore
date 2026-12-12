@@ -1,4 +1,4 @@
-//! A bounded farmland tick: plain water and known waterlogged states supply moisture.
+//! A bounded farmland tick: plain water and known source-containing states supply moisture.
 //! Dry farmland loses one point; no rain, trampling, or dirt conversion.
 
 use morecore_data::BlockState;
@@ -34,7 +34,7 @@ pub(in crate::game) fn moisture_state(state: BlockState, water: Option<bool>) ->
 }
 
 /// Search the bounded 9×9 square at the farmland's Y and one Y above.
-/// A known water or waterlogged block wins immediately; a negative result requires every
+/// Known water, including contained source water, wins immediately; a negative result requires every
 /// cell to be observed. Unknown or invalid cells are never assumed dry.
 /// The reader owns chunk/load policy; this method performs at most 162 reads.
 pub(in crate::game) fn nearby_water(
@@ -53,9 +53,7 @@ pub(in crate::game) fn nearby_water(
                     .and_then(|((x, y), z)| read(BlockPos::new(x, y, z)))
                     .filter(|state| state.is_valid());
                 match observed {
-                    Some(state)
-                        if state.block().name == "water" || state.get("waterlogged") == Some("true") =>
-                    {
+                    Some(state) if state.block().name == "water" || super::holds_water(state) => {
                         return Some(true);
                     }
                     Some(_) => (),
@@ -204,7 +202,10 @@ mod tests {
             nearby_water(pos, |_| Some(block("oak_slab[waterlogged=false]"))),
             Some(false)
         );
-        assert_eq!(nearby_water(pos, |_| Some(block("bubble_column"))), Some(false));
+        for fluid_host in ["seagrass", "tall_seagrass", "kelp", "kelp_plant", "bubble_column"] {
+            assert_eq!(nearby_water(pos, |_| Some(block(fluid_host))), Some(true));
+        }
+        assert_eq!(nearby_water(pos, |_| Some(block("water[level=6]"))), Some(true));
         assert_eq!(nearby_water(pos, |_| Some(BlockState(u16::MAX))), None);
         assert_eq!(nearby_water(pos, |_| None), None);
         assert_eq!(

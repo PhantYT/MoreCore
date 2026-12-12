@@ -15,6 +15,8 @@ import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
 const containedWaterFixture = process.env.MC_PLAIN_FARMLAND_CONTAINED_WATER === '1'
+const aquaticWaterFixture = process.env.MC_PLAIN_FARMLAND_AQUATIC_WATER === '1'
+const remainsWaterFixture = containedWaterFixture || aquaticWaterFixture
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-farmland-moisture-'))
 const binary = process.env.MC_PLAIN_FARMLAND_MOISTURE_BINARY
   ? resolve(process.env.MC_PLAIN_FARMLAND_MOISTURE_BINARY)
@@ -230,6 +232,13 @@ async function check (server, actor, viewer, enabled) {
     }), 'sole source was not contained in an actual placed bottom stone slab')
     await sendFence()
   }
+  if (aquaticWaterFixture) {
+    provision('seagrass', 2)
+    placeAbove(water)
+    await wait(() => has(water, 'seagrass'), 'sole source was not replaced by actual underwater seagrass')
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: actual seagrass replaced sole source at radius four across the chunk seam.`)
+  }
   provision('farmland', 1)
   placeAbove(wet)
   placeAbove(dry)
@@ -243,13 +252,13 @@ async function check (server, actor, viewer, enabled) {
     return
   }
 
-  await wait(() => bothMoisture(wet, 7), containedWaterFixture ? 'radius-four contained water did not hydrate farmland across seam' :
+  await wait(() => bothMoisture(wet, 7), remainsWaterFixture ? 'radius-four contained water did not hydrate farmland across seam' :
     'radius-four water did not hydrate farmland across seam')
   assert.ok(bothMoisture(dry, 0), 'distance-five farmland was incorrectly hydrated')
-  if (containedWaterFixture) {
+  if (remainsWaterFixture) {
     dig(water)
     await wait(() => has(water, 'water') && observers.every(state =>
-      Number(state.bot.blockAt(water)?.getProperties()?.level) === 0), 'slab break did not release its source')
+      Number(state.bot.blockAt(water)?.getProperties()?.level) === 0), 'contained-water block break did not release its source')
     await sendFence()
     assert.ok(bothMoisture(wet, 7), 'conversion from contained to free source dried the soil')
   }

@@ -444,7 +444,7 @@ impl Inventory {
     }
 
     /// Unknown head equipment could include Respiration or an air-related item.
-    /// Only the server-issued ordinary iron/diamond helmet, or no helmet, is
+    /// Only the server-issued ordinary leather/iron/diamond helmet, or no helmet, is
     /// eligible for the bounded no-Respiration water model.
     pub(super) fn has_known_unprotected_air_supply(&self) -> bool {
         self.get(HEAD).is_none_or(|stack| {

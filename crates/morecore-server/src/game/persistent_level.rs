@@ -1136,12 +1136,12 @@ fn publish_pregen_identity(
 /// The destination is exclusively created; a failed write leaves a quarantined partial copy
 /// without an enabled server config. It is never reused on a subsequent invocation.
 pub fn import_flat_overworld(source: &Path, destination: &Path) -> Result<String, String> {
-    import_selected(source, destination, false, Dimension::Overworld, None, true)
+    import_selected(source, destination, false, Dimension::Overworld, None, None)
 }
 
 /// Import canonical vanilla noise terrain into an isolated Overworld with no generator.
 pub fn import_pregen_overworld(source: &Path, destination: &Path) -> Result<String, String> {
-    import_selected(source, destination, true, Dimension::Overworld, None, true)
+    import_selected(source, destination, true, Dimension::Overworld, None, None)
 }
 
 /// Import only the finished terrain of an alternate vanilla dimension. The explicit spawn is
@@ -1162,7 +1162,7 @@ pub fn import_pregen_dimension(
         true,
         dimension,
         Some(BlockPos::new(spawn[0], spawn[1], spawn[2])),
-        true,
+        None,
     )
 }
 
@@ -1188,6 +1188,7 @@ pub fn import_pregen_group(
         }
         let coords = |[x, y, z]: [i32; 3]| Some(BlockPos::new(x, y, z));
         let mut members = Vec::new();
+        let mut source_terrain = Vec::new();
         let mut report = String::new();
         for (dim, spawn) in [
             (Dimension::Overworld, None),
@@ -1195,14 +1196,15 @@ pub fn import_pregen_group(
             (Dimension::End, coords(end_spawn)),
         ] {
             let child = staging.join(managed_directory(dim));
-            report.push_str(&import_selected(&source, &child, true, dim, spawn, false)?);
+            report.push_str(&import_selected(
+                &source,
+                &child,
+                true,
+                dim,
+                spawn,
+                Some(&mut source_terrain),
+            )?);
             members.push((dim, child));
-        }
-        if !LevelData::read(&source_level)
-            .map_err(|e| fmt(&e))?
-            .same_nbt(&before)
-        {
-            return Err("source level.dat changed; stop vanilla before importing".into());
         }
         let group = destination.join(MULTIWORLD_DIRECTORY);
         if !create_root(&group).map_err(|e| fmt(&e))? {
@@ -1222,6 +1224,13 @@ pub fn import_pregen_group(
         let manifest = pregen_group_manifest(&group).map_err(|e| fmt(&e))?;
         create_owned_file(&group.join(PREGEN_GROUP_MARKER), manifest.as_bytes()).map_err(|e| fmt(&e))?;
         sync_import_directory(&group).map_err(|e| fmt(&e))?;
+        verify_group_import_sources(&source_terrain).map_err(|e| fmt(&e))?;
+        if !LevelData::read(&source_level)
+            .map_err(|e| fmt(&e))?
+            .same_nbt(&before)
+        {
+            return Err("source level.dat changed; stop vanilla before importing".into());
+        }
         publish_import_config(&destination.join("morecore.toml"),
             b"[world]\ndimension = \"overworld\"\nmultiworld = true\npersistent = true\ngenerator = \"pregen-only\"\n",
         ).map_err(|e| fmt(&e))?;
@@ -1296,6 +1305,25 @@ fn verify_import_region_set<'a>(
     Ok(())
 }
 
+struct ImportedSourceTerrain {
+    dir: PathBuf,
+    regions: Vec<(PathBuf, ImportRegionRevision)>,
+}
+
+fn verify_group_import_sources(terrains: &[ImportedSourceTerrain]) -> io::Result<()> {
+    for terrain in terrains {
+        verify_import_region_set(
+            &terrain.dir,
+            terrain
+                .regions
+                .iter()
+                .map(|(path, revision)| (path.as_path(), revision)),
+        )
+        .map_err(|error| io::Error::other(format!("{}: {error}", terrain.dir.display())))?;
+    }
+    Ok(())
+}
+
 fn checked_import_paths(source: &Path, destination: &Path) -> Result<(PathBuf, PathBuf), String> {
     let fmt = |e: &dyn std::fmt::Display| e.to_string();
     // Normalize trailing slashes before inspecting each path component for symlinks.
@@ -1325,7 +1353,7 @@ fn import_selected(
     pregen_only: bool,
     dimension: Dimension,
     requested_spawn: Option<BlockPos>,
-    publish_config: bool,
+    group_source: Option<&mut Vec<ImportedSourceTerrain>>,
 ) -> Result<String, String> {
     use morecore_types::ChunkPos;
     use morecore_world::{
@@ -1589,17 +1617,22 @@ fn import_selected(
         {
             return Err("source level.dat changed; stop vanilla before importing".into());
         }
-        if publish_config {
-            publish_import_config(&destination.join("morecore.toml"), config.as_bytes())
-                .map_err(|e| fmt(&e))?;
-        }
-        sync_dir(&destination);
-        if !publish_config {
+        if let Some(group) = group_source {
+            group.push(ImportedSourceTerrain {
+                dir: source_region_dir,
+                regions: regions
+                    .into_iter()
+                    .map(|(_, path, revision)| (path, revision))
+                    .collect(),
+            });
+            sync_dir(&destination);
             return Ok(format!(
                 "{}: {chunks} finished chunks, {protochunks} known incomplete protochunks omitted.\n",
                 dimension.key()
             ));
         }
+        publish_import_config(&destination.join("morecore.toml"), config.as_bytes()).map_err(|e| fmt(&e))?;
+        sync_dir(&destination);
         Ok(format!(
             "Imported {chunks} {} terrain chunks into {}; omitted {protochunks} known incomplete protochunks; normalized {normalized} legacy flat records from the official upgrader. Start MoreCore from that directory after manually accepting the EULA. Players, entities/POI and other dimensions were not imported.\n",
             if dimension == Dimension::Overworld {
@@ -2053,6 +2086,33 @@ mod tests {
         );
         fs::remove_file(&first).unwrap();
         assert!(verify().unwrap_err().to_string().contains("region set changed"));
+    }
+
+    #[test]
+    fn grouped_import_rechecks_earlier_dimension_after_later_members_are_copied() {
+        let fixture = Fixture::new();
+        let capture = |label: &str| {
+            let dir = fixture.0.join(label);
+            fs::create_dir(&dir).unwrap();
+            let path = dir.join("r.0.0.mca");
+            fs::write(&path, label.as_bytes()).unwrap();
+            ImportedSourceTerrain {
+                dir,
+                regions: vec![(
+                    path.clone(),
+                    ImportRegionRevision::of(path.symlink_metadata().unwrap()).unwrap(),
+                )],
+            }
+        };
+        let group = [capture("overworld"), capture("nether"), capture("end")];
+        verify_group_import_sources(&group).unwrap();
+        fs::write(group[0].dir.join("r.1.0.mca"), b"new overworld region").unwrap();
+        let error = verify_group_import_sources(&group).unwrap_err().to_string();
+        assert!(error.contains("overworld") && error.contains("region set changed"));
+        fs::remove_file(group[0].dir.join("r.1.0.mca")).unwrap();
+        fs::write(&group[0].regions[0].0, b"first dimension was written again").unwrap();
+        let error = verify_group_import_sources(&group).unwrap_err().to_string();
+        assert!(error.contains("overworld") && error.contains("source region changed"));
     }
 
     #[test]
