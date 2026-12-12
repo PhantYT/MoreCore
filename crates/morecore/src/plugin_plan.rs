@@ -1,4 +1,4 @@
-//! Offline command adapter for the strict descriptor inspector's versioned seven/eight-line text export.
+//! Offline command adapter for the strict descriptor inspector's versioned seven-line text export and optional trailing metadata.
 //! Files contain only metadata, grant no permissions and are never interpreted as plugin code.
 
 use std::collections::BTreeSet;
@@ -7,7 +7,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-use morecore_server::plugin_preflight::{PluginMetadata, plan_plugins};
+use morecore_server::plugin_preflight::{PluginMetadata, PluginPhase, plan_plugins};
 
 const MAX_EXPORT: u64 = 16384;
 const MAX_INPUTS: usize = 256;
@@ -28,6 +28,7 @@ struct Export<'a> {
     soft: Vec<&'a str>,
     before: Vec<&'a str>,
     aliases: Vec<&'a str>,
+    phase: PluginPhase,
 }
 
 impl<'a> Export<'a> {
@@ -38,6 +39,7 @@ impl<'a> Export<'a> {
             softdepend: &self.soft,
             loadbefore: &self.before,
             provides: &self.aliases,
+            phase: self.phase,
             ..PluginMetadata::default()
         }
     }
@@ -117,9 +119,18 @@ fn parse(text: &str) -> Result<Export<'_>, &'static str> {
         }
         *out = value;
     }
-    let aliases = match lines.next() {
+    let mut next = lines.next();
+    let aliases = match next.and_then(|line| line.strip_prefix("provides=")) {
+        Some(value) => {
+            next = lines.next();
+            dependencies(value)?
+        }
         None => Vec::new(),
-        Some(line) => dependencies(line.strip_prefix("provides=").ok_or("unexpected trailing data")?)?,
+    };
+    let phase = match next {
+        None | Some("load=POSTWORLD") => PluginPhase::PostWorld,
+        Some("load=STARTUP") => PluginPhase::Startup,
+        _ => return Err("unsupported load phase or trailing field"),
     };
     if lines.next().is_some() {
         return Err("unexpected trailing data");
@@ -134,6 +145,7 @@ fn parse(text: &str) -> Result<Export<'_>, &'static str> {
         soft: dependencies(soft)?,
         before: dependencies(before)?,
         aliases,
+        phase,
     })
 }
 
@@ -174,7 +186,13 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let metadata: Vec<_> = parsed.iter().map(Export::metadata).collect();
     let plan = plan_plugins(&metadata).map_err(|e| format!("Dependency plan refused: {e:?}"))?;
     let mut out = String::from("Offline order (metadata only; no plugins loaded):\n");
-    for name in plan.order {
+    if plan.startup_count > 0 {
+        out.push_str("STARTUP:\n");
+    }
+    for (i, name) in plan.order.into_iter().enumerate() {
+        if i == plan.startup_count && i != 0 {
+            out.push_str("POSTWORLD:\n");
+        }
         out.push_str(&format!("{name}\n"));
     }
     for (name, optional) in plan.absent_soft {
@@ -198,6 +216,19 @@ mod tests {
         assert_eq!(data.soft, vec!["Reports"]);
         assert_eq!(data.before, vec!["After"]);
         assert!(data.aliases.is_empty());
+        assert_eq!(data.phase, PluginPhase::PostWorld);
+        assert_eq!(
+            parse(&format!("{VALID}load=STARTUP\n")).unwrap().phase,
+            PluginPhase::Startup
+        );
+        assert_eq!(
+            parse(&format!("{VALID}provides=Alias\nload=POSTWORLD\n"))
+                .unwrap()
+                .phase,
+            PluginPhase::PostWorld
+        );
+        assert!(parse(&format!("{VALID}load=startup\n")).is_err());
+        assert!(parse(&format!("{VALID}load=STARTUP\nprovides=Alias\n")).is_err());
         assert_eq!(
             parse(&format!("{VALID}provides=Alias,Second\n")).unwrap().aliases,
             ["Alias", "Second"]

@@ -84,6 +84,7 @@ pub struct ServerConfig {
     pub(crate) falling_powder_water_contact: bool,
     pub experimental_survival_mining: bool,
     pub experimental_ripe_fruit_harvest: bool,
+    pub experimental_sea_lantern_harvest: bool,
     pub experimental_ground_items: bool,
     pub experimental_static_item_merging: bool,
     pub experimental_wheat_harvest: bool,
@@ -147,6 +148,7 @@ pub struct ServerConfig {
     pub experimental_crop_soil: bool,
     pub experimental_bamboo_sapling_support: bool,
     pub experimental_mushroom_special_floor: bool,
+    pub experimental_dead_bush_soil: bool,
     pub experimental_tall_flower_soil: bool,
     pub experimental_chorus_flower_support: bool,
     pub experimental_crop_fertilization: bool,
@@ -415,6 +417,10 @@ impl ServerConfig {
                 && core.world.experimental_survival_mining
                 && core.world.experimental_ground_items
                 && !core.world.persistent,
+            experimental_sea_lantern_harvest: core.world.experimental_sea_lantern_harvest
+                && core.world.experimental_survival_mining
+                && core.world.experimental_ground_items
+                && !core.world.persistent,
             experimental_wheat_harvest: core.world.experimental_wheat_harvest
                 && core.world.experimental_ground_items
                 && !core.world.persistent,
@@ -580,6 +586,7 @@ impl ServerConfig {
             experimental_ceiling_bell_ring: core.world.experimental_ceiling_bell_ring
                 && !core.world.persistent,
             experimental_wall_bell_ring: core.world.experimental_wall_bell_ring && !core.world.persistent,
+            experimental_dead_bush_soil: core.world.experimental_dead_bush_soil && !core.world.persistent,
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces
                 && core.world.experimental_neighbor_connections
                 && !core.world.persistent,

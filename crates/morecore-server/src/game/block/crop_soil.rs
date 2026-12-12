@@ -50,6 +50,55 @@ mod mushroom_floor_tests {
     }
 }
 
+/// Stable subset of the recorded dead-bush substrates. This deliberately
+/// avoids treating all solid blocks as equivalent and does not infer a list
+/// for blocks absent from the legacy registry data.
+pub(in crate::game) fn dead_bush_known_soil(soil: BlockState) -> Option<bool> {
+    if !soil.is_valid() {
+        return None;
+    }
+    let name = soil.block().name;
+    if matches!(name, "sand" | "red_sand" | "terracotta" | "dirt" | "coarse_dirt")
+        || morecore_data::block_has_tag(soil.block_id(), "terracotta")
+    {
+        Some(true)
+    } else if name == "stone" {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod dead_bush_soil_tests {
+    use super::*;
+    #[test]
+    fn known_substrate_subset_accepts_sands_terracotta_and_legacy_dirt_but_not_stone() {
+        for name in [
+            "sand",
+            "red_sand",
+            "terracotta",
+            "orange_terracotta",
+            "dirt",
+            "coarse_dirt",
+        ] {
+            assert_eq!(
+                dead_bush_known_soil(BlockState::default_of(name).unwrap()),
+                Some(true)
+            );
+        }
+        assert_eq!(
+            dead_bush_known_soil(BlockState::default_of("stone").unwrap()),
+            Some(false)
+        );
+        assert_eq!(
+            dead_bush_known_soil(BlockState::default_of("glass").unwrap()),
+            None
+        );
+        assert_eq!(dead_bush_known_soil(BlockState(u16::MAX)), None);
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Plant {
     Crop,

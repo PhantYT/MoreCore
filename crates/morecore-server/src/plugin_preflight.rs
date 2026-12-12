@@ -10,6 +10,14 @@ const MAX_PLUGINS: usize = 256;
 const MAX_REFERENCES: usize = 128;
 const MAX_NAME: usize = 64;
 
+/// The optional legacy descriptor load stage, for offline planning only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PluginPhase {
+    Startup,
+    #[default]
+    PostWorld,
+}
+
 /// Facts already extracted by a caller from a single descriptor.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PluginMetadata<'a> {
@@ -20,12 +28,14 @@ pub struct PluginMetadata<'a> {
     pub paper_descriptor: bool,
     pub external_libraries: bool,
     pub provides: &'a [&'a str],
+    pub phase: PluginPhase,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginPreflight<'a> {
     /// An offline order, not a loaded or loadable plugin list.
     pub order: Vec<&'a str>,
+    pub startup_count: usize,
     pub absent_soft: Vec<(&'a str, &'a str)>,
 }
 
@@ -40,6 +50,7 @@ pub enum PluginPreflightError<'a> {
     UnsupportedAliasOrdering { plugin: &'a str, alias: &'a str },
     MissingRequired { plugin: &'a str, dependency: &'a str },
     SelfReference(&'a str),
+    ReversePhaseEdge { before: &'a str, after: &'a str },
     RequiredCycle,
     OrderingCycle,
 }
@@ -55,23 +66,23 @@ fn valid_name(name: &str) -> bool {
 
 type Edges<'a> = BTreeMap<&'a str, BTreeSet<&'a str>>;
 
-fn topological_order<'a>(edges: &Edges<'a>) -> Option<Vec<&'a str>> {
+fn topological_order<'a>(edges: &Edges<'a>, phases: &BTreeMap<&'a str, PluginPhase>) -> Option<Vec<&'a str>> {
     let mut incoming: BTreeMap<_, usize> = edges.keys().map(|&name| (name, 0)).collect();
     for target in edges.values().flatten() {
         *incoming.get_mut(target)? += 1;
     }
     let mut ready: BTreeSet<_> = incoming
         .iter()
-        .filter_map(|(&name, &n)| (n == 0).then_some(name))
+        .filter_map(|(&name, &n)| (n == 0).then_some((phases[name], name)))
         .collect();
     let mut ordered = Vec::with_capacity(edges.len());
-    while let Some(name) = ready.pop_first() {
+    while let Some((_, name)) = ready.pop_first() {
         ordered.push(name);
         for &target in edges.get(name)? {
             let count = incoming.get_mut(target)?;
             *count -= 1;
             if *count == 0 {
-                ready.insert(target);
+                ready.insert((phases[target], target));
             }
         }
     }
@@ -90,6 +101,7 @@ pub fn plan_plugins<'a>(
     }
     let mut folded = BTreeSet::new();
     let mut graph = Edges::new();
+    let mut phases = BTreeMap::new();
     for p in metadata {
         if !valid_name(p.name) {
             return Err(InvalidName(p.name));
@@ -108,6 +120,7 @@ pub fn plan_plugins<'a>(
             return Err(TooManyReferences(p.name));
         }
         graph.insert(p.name, BTreeSet::new());
+        phases.insert(p.name, p.phase);
     }
     let mut aliases = BTreeMap::new();
     for p in metadata {
@@ -157,29 +170,39 @@ pub fn plan_plugins<'a>(
                     if !reversed {
                         absent.insert((p.name, target));
                     }
-                } else if required {
-                    graph.get_mut(dependency).expect("checked node").insert(p.name);
                 } else {
-                    extra.insert(if reversed {
+                    let (before, after) = if reversed {
                         (p.name, dependency)
                     } else {
                         (dependency, p.name)
-                    });
+                    };
+                    if phases[before] > phases[after] {
+                        return Err(ReversePhaseEdge { before, after });
+                    }
+                    if required {
+                        graph.get_mut(before).expect("checked node").insert(after);
+                    } else {
+                        extra.insert((before, after));
+                    }
                 }
             }
         }
     }
-    let hard_order = topological_order(&graph).ok_or(RequiredCycle)?;
+    let hard_order = topological_order(&graph, &phases).ok_or(RequiredCycle)?;
     let order = if extra.is_empty() {
         hard_order
     } else {
         for (source, target) in extra {
             graph.get_mut(source).expect("checked node").insert(target);
         }
-        topological_order(&graph).ok_or(OrderingCycle)?
+        topological_order(&graph, &phases).ok_or(OrderingCycle)?
     };
     Ok(PluginPreflight {
         order,
+        startup_count: phases
+            .values()
+            .filter(|&&phase| phase == PluginPhase::Startup)
+            .count(),
         absent_soft: absent.into_iter().collect(),
     })
 }
@@ -205,6 +228,7 @@ mod tests {
         };
         let expected = PluginPreflight {
             order: vec!["Reports", "Vocabulary", "LogicNet", "After"],
+            startup_count: 0,
             absent_soft: vec![("LogicNet", "AbsentSoft")],
         };
         assert_eq!(
@@ -335,6 +359,63 @@ mod tests {
             Err(UnsupportedAliasOrdering {
                 plugin: "Hard",
                 alias: "Compat"
+            })
+        );
+    }
+
+    #[test]
+    fn phases_order_startup_before_late_names_and_refuse_reverse_edges() {
+        use PluginPreflightError::*;
+        let early = PluginMetadata {
+            phase: PluginPhase::Startup,
+            provides: &["BootAlias"],
+            ..plugin("ZEarly")
+        };
+        let late = PluginMetadata {
+            depend: &["BootAlias"],
+            ..plugin("BLate")
+        };
+        let plan = plan_plugins(&[late, plugin("AIndependent"), early]).unwrap();
+        assert_eq!(plan.order, ["ZEarly", "AIndependent", "BLate"]);
+        assert_eq!(plan.startup_count, 1);
+        let early_reversed = PluginMetadata {
+            softdepend: &["BLate"],
+            ..early
+        };
+        let late_plain = plugin("BLate");
+        assert_eq!(
+            plan_plugins(&[early_reversed, late_plain]),
+            Err(ReversePhaseEdge {
+                before: "BLate",
+                after: "ZEarly"
+            })
+        );
+        let late_reversed = PluginMetadata {
+            loadbefore: &["ZEarly"],
+            ..late
+        };
+        assert_eq!(
+            plan_plugins(&[late_reversed, early]),
+            Err(ReversePhaseEdge {
+                before: "BLate",
+                after: "ZEarly"
+            })
+        );
+        let late_provider = PluginMetadata {
+            provides: &["LateAlias"],
+            ..late_plain
+        };
+        assert_eq!(
+            plan_plugins(&[
+                PluginMetadata {
+                    depend: &["LateAlias"],
+                    ..early
+                },
+                late_provider
+            ]),
+            Err(ReversePhaseEdge {
+                before: "BLate",
+                after: "ZEarly"
             })
         );
     }

@@ -41,7 +41,7 @@ public final class PluginDescriptorInspect {
     private static final Pattern VERSION = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}");
     private static final Pattern API = Pattern.compile("[0-9]{1,3}(\\.[0-9]{1,3}){1,2}");
     private static final Set<String> FIELDS = Set.of(
-        "name", "main", "version", "api-version", "depend", "softdepend", "loadbefore", "provides"
+        "name", "main", "version", "api-version", "depend", "softdepend", "loadbefore", "provides", "load"
     );
 
     private static class Refused extends Exception {
@@ -49,7 +49,7 @@ public final class PluginDescriptorInspect {
     }
 
     private record Metadata(String name, String main, String version, String api,
-                            List<String> depend, List<String> softdepend, List<String> loadbefore, List<String> provides) { }
+                            List<String> depend, List<String> softdepend, List<String> loadbefore, List<String> provides, String load) { }
 
     private static void require(boolean valid, String reason) throws Refused {
         if (!valid) throw new Refused(reason);
@@ -117,6 +117,13 @@ public final class PluginDescriptorInspect {
         return List.copyOf(output);
     }
 
+    private static String loadPhase(Node node) throws Refused {
+        if (node == null) return "";
+        String phase = scalar(node, NAME, 16, false);
+        require(phase.equals("STARTUP") || phase.equals("POSTWORLD"), "unsupported-load-phase");
+        return phase;
+    }
+
     private static Metadata parse(String text) throws Refused {
         var limits = new LoaderOptions();
         limits.setAllowDuplicateKeys(false);
@@ -145,7 +152,7 @@ public final class PluginDescriptorInspect {
             scalar(values.get("version"), VERSION, 64, true),
             scalar(values.get("api-version"), API, 16, true),
             dependencies(values.get("depend")), dependencies(values.get("softdepend")),
-            dependencies(values.get("loadbefore")), dependencies(values.get("provides"))
+            dependencies(values.get("loadbefore")), dependencies(values.get("provides")), loadPhase(values.get("load"))
         );
     }
 
@@ -160,6 +167,7 @@ public final class PluginDescriptorInspect {
                 m.name(), m.main(), m.version(), m.api(), String.join(",", m.depend()),
                 String.join(",", m.softdepend()), String.join(",", m.loadbefore()));
             if (!m.provides().isEmpty()) System.out.printf("provides=%s%n", String.join(",", m.provides()));
+            if (!m.load().isEmpty()) System.out.printf("load=%s%n", m.load());
         } catch (Refused e) {
             System.err.println("Plugin descriptor refused: " + e.getMessage());
             System.exit(1);

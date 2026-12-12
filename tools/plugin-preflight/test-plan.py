@@ -82,6 +82,15 @@ def run(binary, yaml, jdk):
         assert "SelfReference" in execute([self_alias]).stderr
         before_alias = export("BeforeAlias", b"loadbefore: [Compat]\n")
         assert "UnsupportedAliasOrdering" in execute([provider, before_alias]).stderr
+        early = export("ZEarly", b"provides: [BootAlias]\nload: STARTUP\n")
+        late = export("BLate", b"depend: [BootAlias]\nload: POSTWORLD\n")
+        distinct = export("AIndependent")
+        execute([distinct, late, early], [EXPECTED[0], "STARTUP:", "ZEarly", "POSTWORLD:", "AIndependent", "BLate"])
+        opposite = export("EarlyBad", b"softdepend: [BLate]\nload: STARTUP\n")
+        assert "ReversePhaseEdge" in execute([early, late, opposite]).stderr
+        opposite = export("WrongBefore", b"loadbefore: [ZEarly]\n")
+        assert "ReversePhaseEdge" in execute([early, opposite]).stderr
+        print("Offline plugin plan: phase partition and reverse-edge rejection passed")
         print("Offline plugin plan: exact alias resolution and rejection controls passed")
         print("Offline plugin plan: Java exports, two newline formats and rejection controls passed")
 

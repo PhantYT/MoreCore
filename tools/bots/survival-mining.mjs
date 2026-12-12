@@ -18,6 +18,8 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-survival-mining-'))
 const binary = process.env.MC_SURVIVAL_MINING_BINARY
   ? resolve(process.env.MC_SURVIVAL_MINING_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const testLantern = process.env.MC_SURVIVAL_MINING_SEA_LANTERN === '1'
+const initialBlock = testLantern ? 'sea_lantern' : 'stone'
 const servers = []
 const clients = new Set()
 // Stone requires 150 authoritative ticks (nominally 7.5 s). Give loopback fixtures margin.
@@ -57,8 +59,10 @@ async function launch (label, experimental) {
     name, uuid: uuid(name), level: 3, bypassesPlayerLimit: false
   }))))
   // No key at all in the default fixture: this verifies the actual default.
-  if (experimental) {
-    await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-survival-mining = true\n')
+  if (experimental || testLantern) {
+    await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-survival-mining = true\n' +
+      (testLantern ? 'experimental-ground-items = true\n' : '') +
+      (experimental && testLantern ? 'experimental-sea-lantern-harvest = true\n' : ''))
   }
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -106,7 +110,7 @@ function problem (server, state) {
 
 function enter (server, profile) {
   const { name, version } = profile
-  const state = { name, version, legacy: version === '1.16.5', sequence: 0, changed: [], acks: [], drops: [] }
+  const state = { name, version, legacy: version === '1.16.5', sequence: 0, changed: [], acks: [], drops: [], stacks: [] }
   const bot = state.bot = mineflayer.createBot({
     host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
     logErrors: false, hideErrors: true, physicsEnabled: false
@@ -129,6 +133,15 @@ function enter (server, profile) {
   bot._client.on('block_change', p => {
     state.changed.push(p)
     if (state.changed.length > 100) state.changed.shift()
+  })
+  if (testLantern) {
+    state.itemSpawns = []
+    bot._client.on('spawn_entity', packet => {
+      if (packet.type === bot.registry.entitiesByName.item.id) state.itemSpawns.push(packet)
+    })
+  }
+  bot._client.on('entity_metadata', packet => {
+    if (testLantern) state.stacks.push(packet)
   })
   bot.on('entitySpawn', entity => {
     if (entity.name === 'item') state.drops.push(entity.id)
@@ -167,7 +180,7 @@ async function setup (server, profile) {
     label + ': location not loaded', fail)
   positionPacket(state, anchor)
   const Item = prismarineItem(bot.registry)
-  await bot.creative.setInventorySlot(36, new Item(bot.registry.itemsByName.stone.id, 16))
+  await bot.creative.setInventorySlot(36, new Item(bot.registry.itemsByName[initialBlock].id, 16))
   await bot.creative.setInventorySlot(37, new Item(bot.registry.itemsByName.apple.id, 1))
   await bot.creative.setInventorySlot(39, new Item(bot.registry.itemsByName.dirt.id, 1))
   const place = async (target, item) => {
@@ -179,7 +192,7 @@ async function setup (server, profile) {
     await until(() => bot.blockAt(target)?.name === item, label + ': did not place ' + item, fail)
   }
   bot.setQuickBarSlot(0)
-  for (const pos of [state.first, state.second, state.creative]) await place(pos, 'stone')
+  for (const pos of [state.first, state.second, state.creative]) await place(pos, initialBlock)
   bot.setQuickBarSlot(3)
   await place(state.unsupported, 'dirt')
   bot.setQuickBarSlot(2)
@@ -271,10 +284,53 @@ async function checkOptIn (server, state) {
   console.log(`PASS ${state.version}: opt-in early/wrong-target/held-slot cancellation; one timed no-drop stone break; original creative behavior.`)
 }
 
+async function checkSeaLantern (server, state, enabled) {
+  const { bot, first } = state
+  const fail = () => problem(server, state)
+  const wait = (ready, message) => until(ready, state.version + ': ' + message, fail)
+  // Mineflayer can emit entitySpawn multiple times, and other fixtures can
+  // be visible. Count actual distinct wire entities originating at this block.
+  const sourceIds = () => new Set(state.itemSpawns
+    .filter(p => Math.abs(p.x - (first.x + 0.5)) < 1 &&
+      Math.abs(p.y - (first.y + 0.5)) < 1 && Math.abs(p.z - (first.z + 0.5)) < 1)
+    .map(p => p.entityId))
+  await dig(server, state, first, 0)
+  await dig(server, state, first, 2, 'sea_lantern')
+  assert.equal(sourceIds().size, 0, 'early finish spawned a local wire item')
+  await dig(server, state, first, 0)
+  await sleep(650)
+  await dig(server, state, first, 2, enabled ? 'air' : 'sea_lantern')
+  if (!enabled) {
+    assert.equal(sourceIds().size, 0)
+    console.log(`PASS ${state.version}: existing mining and ground items do not enable sea lantern harvest by default.`)
+    return
+  }
+  const itemId = bot.registry.itemsByName.prismarine_crystals.id
+  const stack = () => state.stacks.flatMap(packet => packet.metadata
+    .filter(entry => sourceIds().has(packet.entityId) && entry.key === (state.legacy ? 7 : 8) &&
+      entry.value?.itemId === itemId).map(entry => entry.value))
+  await wait(() => stack().length > 0, 'exact crystal entity metadata not received')
+  const count = stack()[0].itemCount
+  assert.ok([2, 3].includes(count), 'unenchanted crystal count must be 2–3')
+  assert.equal(sourceIds().size, 1, 'expected exactly one local wire item')
+  await dig(server, state, first, 2)
+  positionPacket(state, [first.x + 0.5, first.y, first.z + 0.5])
+  const inventory = () => bot.inventory.items().filter(item => item.name === 'prismarine_crystals')
+    .reduce((n, item) => n + item.count, 0)
+  await wait(() => inventory() === count, 'exact harvested crystal stack did not reach inventory')
+  await sleep(300)
+  assert.equal(inventory(), count, 'a repeated stop added crystals')
+  assert.equal(sourceIds().size, 1, 'expected exactly one local wire item')
+  assert.equal(bot.blockAt(state.second)?.name, 'sea_lantern', 'neighbor lantern was changed')
+  assert.equal(bot.inventory.items().filter(item => item.name === 'sea_lantern')
+    .reduce((n, item) => n + item.count, 0), 16, 'received an additional sea lantern instead of crystals')
+  console.log(`PASS ${state.version}: timed empty-hand sea lantern removal, exact one ${count}-crystal drop and replay-safe pickup.`)
+}
+
 async function check (label, enabled) {
   const server = await launch(label, enabled)
   const states = await Promise.all(profiles.map(profile => setup(server, profile)))
-  await Promise.all(states.map(state => enabled ? checkOptIn(server, state) : checkDefault(server, state)))
+  await Promise.all(states.map(state => testLantern ? checkSeaLantern(server, state, enabled) : enabled ? checkOptIn(server, state) : checkDefault(server, state)))
   await stop(server, true)
 }
 

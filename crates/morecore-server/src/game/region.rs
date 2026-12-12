@@ -1465,11 +1465,10 @@ impl Region {
                 ..
             }) => usize::from(
                 (config.experimental_pickaxe_mining && p.pickaxe_mining.target().is_some())
-                    || (config.experimental_ripe_fruit_harvest
-                        && p.mining.target() == Some(*pos)
+                    || (p.mining.target() == Some(*pos)
                         && chunks
                             .loaded_terrain_block(*pos)
-                            .is_some_and(super::mining::ripe_fruit)),
+                            .is_some_and(|state| super::mining::plain_harvest_drops(config, state))),
             ),
             Some(PlayPacket::ContainerClick(click))
                 if config.experimental_ground_drops

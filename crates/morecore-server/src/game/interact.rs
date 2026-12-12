@@ -1116,6 +1116,9 @@ impl Region {
                 p.pickaxe_mining.start(ctx.tick, tool_sample)
             } else if ctx.config.experimental_ripe_fruit_harvest && super::mining::ripe_fruit(sample.state) {
                 p.mining.start_ripe_fruit(ctx.tick, sample)
+            } else if ctx.config.experimental_sea_lantern_harvest && super::mining::sea_lantern(sample.state)
+            {
+                p.mining.start_sea_lantern(ctx.tick, sample)
             } else {
                 p.mining.start(ctx.tick, sample)
             };
@@ -1185,9 +1188,8 @@ impl Region {
         if !finished {
             return false;
         }
-        let fruit = ctx.config.experimental_ripe_fruit_harvest && super::mining::ripe_fruit(sample.state);
-        let loot = if fruit {
-            let Some(entity) = self.ripe_fruit_entity(ctx, pos, sample.state) else {
+        let loot = if super::mining::plain_harvest_drops(ctx.config, sample.state) {
+            let Some(entity) = self.plain_harvest_entity(ctx, pos, sample.state) else {
                 return false;
             };
             Some(entity)
@@ -1203,7 +1205,7 @@ impl Region {
         true
     }
 
-    fn ripe_fruit_entity(
+    fn plain_harvest_entity(
         &self,
         ctx: &Shared<'_>,
         pos: BlockPos,
@@ -1224,7 +1226,12 @@ impl Region {
         {
             return None;
         }
-        let drop = super::mining::ripe_fruit_drop(state, rand::thread_rng().gen_range(3..=7))?;
+        let mut rng = rand::thread_rng();
+        let drop = if super::mining::sea_lantern(state) {
+            super::mining::sea_lantern_drop(state, rng.gen_range(2..=3))
+        } else {
+            super::mining::ripe_fruit_drop(state, rng.gen_range(3..=7))
+        }?;
         super::ground_item::GroundItem::new(
             id,
             rand::random::<u128>().max(1),
@@ -1424,6 +1431,25 @@ impl Region {
                     )
                 {
                     changes.push((tip, BlockState::AIR));
+                }
+            }
+        }
+        if ctx.config.experimental_dead_bush_soil
+            && changes[0].1.is_air()
+            && block::crop_soil::dead_bush_known_soil(state) == Some(true)
+            && self.may_use(pos.chunk())
+        {
+            let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
+            if let Some(y) = pos.y.checked_add(1).filter(|y| (min_y..=max_y).contains(y)) {
+                let above = BlockPos::new(pos.x, y, pos.z);
+                if self.may_build_at(ctx, i, above)
+                    && !changes.iter().any(|&(p, _)| p == above)
+                    && self
+                        .chunks
+                        .loaded_terrain_block(above)
+                        .is_some_and(|p| p.block().name == "dead_bush")
+                {
+                    changes.push((above, BlockState::AIR));
                 }
             }
         }
@@ -6486,6 +6512,21 @@ impl Region {
                     .chunks
                     .loaded_terrain_block(below)
                     .is_some_and(block::crop_soil::bamboo_sapling_floor)
+            {
+                return false;
+            }
+        }
+        if creative
+            && ctx.config.experimental_dead_bush_soil
+            && placement.parts[0].1.block().name == "dead_bush"
+        {
+            let bottom = placement.parts[0].0.relative(Direction::Down);
+            if self.may_use(bottom.chunk())
+                && self
+                    .chunks
+                    .loaded_terrain_block(bottom)
+                    .and_then(block::crop_soil::dead_bush_known_soil)
+                    == Some(false)
             {
                 return false;
             }

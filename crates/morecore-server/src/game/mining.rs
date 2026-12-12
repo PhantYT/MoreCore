@@ -88,6 +88,24 @@ pub(super) fn ripe_fruit_drop(state: BlockState, melon_count: i32) -> Option<Ite
     Some(ItemStack::new(item_by_name(name)?, count))
 }
 
+pub(super) fn sea_lantern(state: BlockState) -> bool {
+    state.is_valid() && state.block().name == "sea_lantern"
+}
+
+/// Unenchanted vanilla loot without explosion decay. An unsupported count
+/// cannot manufacture a different stack or drop the lantern itself.
+pub(super) fn sea_lantern_drop(state: BlockState, count: i32) -> Option<ItemStack> {
+    if !sea_lantern(state) || !(2..=3).contains(&count) {
+        return None;
+    }
+    Some(ItemStack::new(item_by_name("prismarine_crystals")?, count))
+}
+
+pub(super) fn plain_harvest_drops(config: &crate::config::ServerConfig, state: BlockState) -> bool {
+    (config.experimental_ripe_fruit_harvest && ripe_fruit(state))
+        || (config.experimental_sea_lantern_harvest && sea_lantern(state))
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Attempt<S> {
     anchor: S,
@@ -120,6 +138,12 @@ impl MiningState {
         // Dry grounded hand speed = 1; no correct-tool requirement means
         // progress 1/(30 * hardness). Require all 30 authoritatively elapsed ticks.
         self.start_with_budget(tick, sample, ripe_fruit(sample.state).then_some(30))
+    }
+
+    pub(super) fn start_sea_lantern(&mut self, tick: u64, sample: MiningSample) -> bool {
+        // Java's ordinary 0.3 hardness and no correct-tool requirement give
+        // nine dry grounded empty-hand ticks at 1/(30 * hardness).
+        self.start_with_budget(tick, sample, sea_lantern(sample.state).then_some(9))
     }
 
     fn start_with_budget(&mut self, tick: u64, sample: MiningSample, budget: Option<u64>) -> bool {
@@ -306,6 +330,32 @@ impl PickaxeMiningState {
 mod tests {
     use super::*;
     use morecore_data::item_by_name;
+
+    #[test]
+    fn timed_sea_lantern_uses_only_two_or_three_prismarine_crystals() {
+        let lamp = BlockState::default_of("sea_lantern").unwrap();
+        let crystal = item_by_name("prismarine_crystals").unwrap();
+        for count in [2, 3] {
+            assert_eq!(
+                sea_lantern_drop(lamp, count),
+                Some(ItemStack::new(crystal, count))
+            );
+        }
+        assert_eq!(sea_lantern_drop(lamp, 1), None);
+        assert_eq!(sea_lantern_drop(lamp, 4), None);
+        assert_eq!(sea_lantern_drop(BlockState::AIR, 2), None);
+        let sample = MiningSample {
+            state: lamp,
+            ..sample()
+        };
+        let mut mining = MiningState::default();
+        assert!(!mining.start(100, sample));
+        assert!(mining.start_sea_lantern(100, sample));
+        assert!(!mining.finish(108, sample));
+        assert!(mining.start_sea_lantern(200, sample));
+        assert!(mining.finish(209, sample));
+        assert!(!mining.finish(210, sample));
+    }
 
     #[test]
     fn timed_ripe_fruit_uses_exact_loot_without_a_tool() {

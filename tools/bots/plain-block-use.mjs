@@ -23,6 +23,7 @@ const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1'
 const farmlandWaterFixture = process.env.MC_PLAIN_FARMLAND_WATER_EDITS === '1'
 const bambooFixture = process.env.MC_PLAIN_BAMBOO_SAPLING === '1'
 const mushroomFloorFixture = process.env.MC_PLAIN_MUSHROOM_SPECIAL_FLOOR === '1'
+const deadBushSoilFixture = process.env.MC_PLAIN_DEAD_BUSH_SOIL === '1'
 const extractPotFixture = process.env.MC_PLAIN_SURVIVAL_FLOWER_POT_EXTRACT === '1'
 const survivalPotFixture = process.env.MC_PLAIN_SURVIVAL_FLOWER_POT === '1'
 const flowerPotFixture = process.env.MC_PLAIN_FLOWER_POTS === '1'
@@ -148,6 +149,7 @@ async function launch (label, experimental) {
       (extractPotFixture && experimental ? 'experimental-survival-flower-pot-extract = true\n' : '') +
       (bambooFixture && experimental ? 'experimental-bamboo-sapling-support = true\n' : '') +
       (mushroomFloorFixture && experimental ? 'experimental-mushroom-special-floor = true\n' : '') +
+      (deadBushSoilFixture && experimental ? 'experimental-dead-bush-soil = true\n' : '') +
       (farmlandWaterFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\nexperimental-farmland-tilling = true\n' : '') +
       (farmlandWaterFixture && experimental ? 'experimental-farmland-water-edits = true\n' : '') +
       (seagrassFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
@@ -1475,6 +1477,37 @@ async function check (server, actor, viewer, enabled) {
     clicks(second)
     await wait(() => have(second, 'potted_red_mushroom'), 'clear pot did not accept matching mushroom')
     console.log(`PASS ${actor.version}: filled and emptied exact flower pot once; occupied and obstructed controls unchanged.`)
+    return
+  }
+  if (deadBushSoilFixture) {
+    const sand = at(0, 2)
+    const clay = at(0, -2)
+    const stone = at(2, 0)
+    const above = p => p.offset(0, 1, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const bush = new Item(actor.bot.registry.itemsByName.dead_bush.id, 1)
+    const plant = floor => {
+      actor.bot._client.write('set_creative_slot', { slot: 37, item: Item.toNotch(bush) })
+      select(1)
+      use(floor, 1, [0.5, 1, 0.5])
+    }
+    await place('red_sand', 0, sand)
+    await place('orange_terracotta', 0, clay)
+    await place('stone', 0, stone)
+    for (const p of [sand, clay]) {
+      plant(p)
+      await wait(() => have(above(p), 'dead_bush'), 'dead bush was not accepted on known substrate')
+    }
+    plant(stone)
+    await sendFence()
+    await wait(() => have(above(stone), enabled ? 'air' : 'dead_bush'), 'known stone did not exercise the scoped placement rule')
+    for (const [index, floor] of [sand, clay].entries()) {
+      actor.bot._client.write('block_dig', { status: 0, location: floor, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(floor, 'air'), 'known dead-bush floor did not break')
+      await wait(() => have(above(floor), enabled ? 'air' : 'dead_bush'), 'dead bush did not follow its exact known floor')
+      if (index === 0) assert.ok(have(above(clay), 'dead_bush'), 'unrelated terracotta bush was removed')
+    }
+    console.log(`PASS ${actor.version}: ${enabled ? 'red sand and terracotta accept and release dead bush; stone refuses' : 'dead-bush soil updates remain disabled'}.`)
     return
   }
   if (mushroomFloorFixture) {

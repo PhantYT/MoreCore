@@ -16,7 +16,7 @@ java -cp /trusted/snakeyaml-2.6.jar \
 ```
 
 Выводятся `name`, `main`, `version`, `api-version` и списки `depend`,
-`softdepend`, `loadbefore`. Непустой `provides` выводится восьмой строкой. Успешная проверка не означает, что плагин
+`softdepend`, `loadbefore`. После основных полей могут идти `provides` и затем `load`. Успешная проверка не означает, что плагин
 загрузится. Первый вариант намеренно отклоняет расширенные поля,
 `paper-plugin.yml`, дубли, якоря и противоречивые типы YAML. Проверяйте
 копию в стабильном локальном каталоге: это не наблюдатель за директориями
@@ -43,7 +43,7 @@ morecore plugin-plan fixture.txt other-fixture.txt
 ```
 
 Команда принимает только явно переданные обычные файлы. Каждый экспорт
-должен содержать семь полей из вывода инспектора и необязательное последнее поле `provides`
+должен содержать семь полей из вывода инспектора и необязательные последние поля `provides` и `load` в указанном порядке
 и заканчиваться переводом строки. Принимаются LF и CRLF, только ASCII; в
 старой версии Windows PowerShell для экспорта используйте
 `| Set-Content -Encoding ascii fixture.txt`. Если один файл неверен,
@@ -58,3 +58,9 @@ morecore plugin-plan fixture.txt other-fixture.txt
 разнице регистра) отклоняет весь план. `loadbefore` с псевдонимом пока
 отклоняется явно, поскольку автономный план не копирует порядок загрузки Paper.
 [Описание provides для Paper 1.21.11](https://jd.papermc.io/paper/1.21.11/org/bukkit/plugin/PluginDescriptionFile.html#getProvides())
+
+План выделяет стадии `STARTUP` и `POSTWORLD` (вторая используется по
+умолчанию). Действующее ребро зависимости или порядка, которое требовало
+бы выполнить `POSTWORLD` перед `STARTUP`, отклоняется. Это консервативная
+проверка метаданных, не запуск жизненного цикла Bukkit.
+[Фазы в Paper 1.21.11](https://jd.papermc.io/paper/1.21.11/org/bukkit/plugin/PluginDescriptionFile.html#getLoad())
