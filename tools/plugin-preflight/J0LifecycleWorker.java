@@ -90,7 +90,11 @@ public final class J0LifecycleWorker {
                 yield hooks.trace();
             }
             case "STOP" -> {
-                if (state != State.DISABLED && state != State.READY && state != State.FAILED_LOAD) yield "ERR STATE";
+                // A successfully loaded fixture may be shut down before enable,
+                // e.g. if the caller cancels its staged bootstrap. It was never
+                // active, so there is no disable callback to run.
+                if (state != State.DISABLED && state != State.READY && state != State.LOADED
+                    && state != State.FAILED_LOAD) yield "ERR STATE";
                 state = State.STOPPED;
                 yield "OK STOP";
             }

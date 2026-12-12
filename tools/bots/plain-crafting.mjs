@@ -50,6 +50,7 @@ const testWorkbenchShiftRemainder = process.env.MC_PLAIN_WORKBENCH_SHIFT_REMAIND
 const testFurnaceReuse = process.env.MC_PLAIN_FURNACE_REUSE === '1'
 const testFurnaceOutput = process.env.MC_PLAIN_FURNACE_OUTPUT_CURSOR === '1'
 const testFurnaceClay = process.env.MC_PLAIN_FURNACE_CLAY_BRICK === '1'
+const testClayRepack = process.env.MC_PLAIN_CLAY_REPACK === '1'
 const testFurnaceRedSand = process.env.MC_PLAIN_FURNACE_RED_SAND === '1'
 const testFurnaceGlass = testFurnaceRedSand || process.env.MC_PLAIN_FURNACE_GLASS === '1'
 const testFurnaceStone = process.env.MC_PLAIN_FURNACE_STONE === '1'
@@ -133,6 +134,7 @@ async function launch (label, experimental, stems) {
     (testWorkbench ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:crafting_table"\n' : '') +
     (testFurnace ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:furnace"\n' : '') +
     (testFurnace && experimental ? 'experimental-furnace = true\nexperimental-vitals = true\nexperimental-food = true\n' : '') +
+    (testClayRepack && experimental ? 'experimental-survival-mining = true\nexperimental-clay-harvest = true\n' : '') +
     (testFurnaceClay && experimental ? 'experimental-survival-mining = true\nexperimental-clay-harvest = true\n' : '') +
     (testFurnaceShiftWhole && label === 'opt-in' ? 'experimental-furnace-shift-stack = true\n' : '') +
     (testFurnaceRetainHeat && experimental ? 'experimental-furnace-retain-heat = true\n' : '') +
@@ -2737,6 +2739,52 @@ async function check (server, state, index, enabled, stems) {
     }
     assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, 6, 'only trusted ingredient sources may spawn drops')
     console.log(`PASS ${state.version}: 2×2 lever, redstone torch and sticky piston take one item from each vertical slot; horizontal patterns do not craft.`)
+    return
+  }
+
+  if (testClayRepack) {
+    const { bot } = state
+    const mode = async mode => {
+      bot.chat('/gamemode ' + mode)
+      await wait(() => bot.game.gameMode === mode, 'clay fixture mode missing: ' + mode)
+    }
+    const clay = new Vec3(Math.floor(x), 4, 6)
+    const Item = prismarineItem(bot.registry)
+    await mode('creative')
+    bot._client.write('set_creative_slot', { slot: 42, item: Item.toNotch(new Item(bot.registry.itemsByName.clay.id, 1)) })
+    bot._client.write('held_item_slot', { slotId: 6 })
+    bot._client.write('block_place', {
+      hand: 0, location: clay.offset(0, -1, 0), direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+      insideBlock: false, worldBorderHit: false, sequence: ++state.action
+    })
+    await wait(() => bot.blockAt(clay)?.name === 'clay', 'native clay fixture placement missing')
+    bot._client.write('set_creative_slot', { slot: 42, item: Item.toNotch(null) })
+    await mode('survival')
+    await wait(() => itemName(state.slots[42]) === null, 'empty hand not restored')
+    await teleport(server, state, [x, 4, 5.5])
+    const dig = status => bot._client.write('block_dig', { location: clay, face: 2, status, sequence: ++state.action })
+    const dropsBefore = state.drops.length
+    dig(0)
+    await sleep(1150)
+    dig(2)
+    const drop = () => state.drops.slice(dropsBefore).find(d =>
+      d.x === clay.x + 0.5 && d.y === clay.y + 0.125 && d.z === clay.z + 0.5)
+    await wait(() => bot.blockAt(clay)?.name === 'air' && drop(), 'real mined clay drop missing')
+    positionPacket(state, [clay.x + 0.5, 4, clay.z + 0.5])
+    await wait(() => state.removals.includes(drop().entityId) && itemName(state.slots[36]) === 'clay_ball:4',
+      'the four mined balls must arrive by pickup')
+    await act(36, { 36: null, cursor: 'clay_ball:4' }, 'lift exactly the harvested clay')
+    for (let slot = 1; slot <= 4; slot++) {
+      const remaining = 4 - slot
+      await act(slot, { [slot]: 'clay_ball:1', 0: remaining ? null : 'clay:1',
+        cursor: remaining ? `clay_ball:${remaining}` : null }, 'build exact clay square', { mouseButton: 1 })
+    }
+    await act(0, { 0: null, 1: null, 2: null, 3: null, 4: null, 44: 'clay:1' },
+      'one 2×2 recipe settles exactly four mined clay balls', { mode: 1, forged: true })
+    await act(0, {}, 'the completed clay recipe may not be replayed', { mode: 1, forged: true }, false)
+    assert.deepEqual(liveState(), { 44: 'clay:1' })
+    assert.deepEqual(state.drops.slice(dropsBefore).map(p => p.entityId), [drop().entityId])
+    console.log(`PASS ${state.version}: mined clay balls picked up and rebuilt into exactly one clay block without duplication.`)
     return
   }
 

@@ -155,6 +155,14 @@ fn main() {
         "OK READY\nERR CALLBACK\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nOK TRACE 1 0 0 0 0\nOK STOP\n",
     );
     println!("J0 owned load failure: never enabled, never disabled, no commands or scheduled work");
+    transcript(
+        &java,
+        &classes,
+        b"HELLO J0-1\nLOAD\nCOMMAND ping\nSCHEDULE 2\nDISABLE\nTRACE\nSTOP\n",
+        true,
+        "OK READY\nOK LOAD\nERR STATE\nERR STATE\nERR STATE\nOK TRACE 1 0 0 0 0\nOK STOP\n",
+    );
+    println!("J0 owned staged shutdown: loaded fixture stopped cleanly without enabling or disabling");
     transcript(&java, &classes, b"HELLO J0-1\n\xff\n", false, "OK READY\n");
     let mut oversized = b"HELLO J0-1\n".to_vec();
     oversized.extend_from_slice(&[b'X'; 65]);

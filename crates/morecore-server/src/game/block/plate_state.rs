@@ -31,10 +31,15 @@ pub(in crate::game) fn powered(state: BlockState) -> Option<bool> {
     }
 }
 
-/// The conservative contact path accepts only known full dry supports.
+/// The conservative contact path accepts dry full blocks and exact stone
+/// slabs whose upper face covers the same ground height as a full block.
 pub(in crate::game) fn supports_contact(state: BlockState) -> bool {
     if !state.is_valid() {
         return false;
+    }
+    if state.block().name == "stone_slab" {
+        return state.get("waterlogged") == Some("false")
+            && matches!(state.get("type"), Some("top" | "double"));
     }
     let info = morecore_world::state::StateInfo::of(state.0);
     info.blocks_motion() && info.light_filter() == 15 && !info.has_fluid()
@@ -196,6 +201,22 @@ mod tests {
             assert!(!is_plate(state));
             assert_eq!(powered(state), None);
             assert_eq!(set_pressed(state, true), None);
+        }
+    }
+
+    #[test]
+    fn exact_dry_stone_slab_supports_plate_contact_on_its_full_upper_plane_only() {
+        let p = BlockPos::new(4, 5, 6);
+        for half in ["top", "bottom", "double"] {
+            for wet in [false, true] {
+                let state = BlockState::parse(&format!("stone_slab[type={half},waterlogged={wet}]")).unwrap();
+                let supported = !wet && half != "bottom";
+                assert_eq!(supports_contact(state), supported);
+                assert_eq!(
+                    contact_above_support(p, state, 6),
+                    supported.then_some(p.relative(Direction::Up))
+                );
+            }
         }
     }
 

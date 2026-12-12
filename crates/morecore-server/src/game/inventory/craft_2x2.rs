@@ -111,6 +111,7 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         0b1111 if materials == [Some("sand"); 4] => ("sandstone", 1),
         0b1111 if materials == [Some("red_sand"); 4] => ("red_sandstone", 1),
         0b1111 if materials == [Some("brick"); 4] => ("bricks", 1),
+        0b1111 if materials == [Some("clay_ball"); 4] => ("clay", 1),
         0b1111 if materials == [Some("nether_brick"); 4] => ("nether_bricks", 1),
         0b1111
             if matches!(
@@ -418,6 +419,18 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn exact_clay_square_reconstitutes_one_block_and_never_uses_a_partial_mix() {
+        let ball = Some(item("clay_ball", 1));
+        let extra = Some(item("clay_ball", 2));
+        let clay = Some(item("clay", 1));
+        assert_eq!(plan([ball, ball, ball, None]), None);
+        assert_eq!(plan([ball, ball, ball, clay]), None);
+        let done = plan([ball, ball, ball, extra]).unwrap();
+        assert_eq!(done.output, item("clay", 1));
+        assert_eq!(done.remaining, [None, None, None, ball]);
     }
 
     #[test]

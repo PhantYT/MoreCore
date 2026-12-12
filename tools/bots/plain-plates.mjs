@@ -16,6 +16,7 @@ import { versions } from './local-client.mjs'
 
 const weightedFixture = process.env.MC_PLAIN_WEIGHTED_PLATES === '1'
 const supportFixture = process.env.MC_PLAIN_PLATE_SUPPORT_RESTORE === '1'
+const slabContactFixture = process.env.MC_PLAIN_PLATE_STONE_SLAB === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-plates-'))
 const binary = process.env.MC_PLAIN_PLATES_BINARY
   ? resolve(process.env.MC_PLAIN_PLATES_BINARY)
@@ -184,7 +185,7 @@ async function check (server, actor, viewer, enabled) {
     await sendFence(state)
   }
 
-  const plate = new Vec3(Math.floor(x), 4, 7)
+  const plate = new Vec3(Math.floor(x), slabContactFixture ? 5 : 4, 7)
   const lamp = plate.offset(1, 0, 0)
   const foot = [plate.x + 0.5, plate.y + 0.0625, plate.z + 0.5]
   const plateOn = expected => prop(plate, 'powered', expected)
@@ -277,6 +278,20 @@ async function check (server, actor, viewer, enabled) {
     console.log(`PASS ${actor.version}: direct support restoration presses stationary occupant plate, then releases normally (flag ${enabled}).`)
     return
   }
+  if (slabContactFixture) {
+    const floor = plate.offset(0, -1, 0)
+    const side = floor.offset(1, 0, 0)
+    await place('stone', 0, side)
+    const slab = new Item(actor.bot.registry.itemsByName.stone_slab.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 38, item: Item.toNotch(slab) })
+    select(2)
+    actor.bot._client.write('block_place', {
+      hand: 0, location: side, direction: 4, cursorX: 0, cursorY: 0.875, cursorZ: 0.5,
+      insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
+    })
+    await wait(() => both(state => block(state, floor)?.name === 'stone_slab') &&
+      prop(floor, 'type', 'top') && prop(floor, 'waterlogged', false), 'actual dry top stone slab did not appear')
+  }
   await place('stone_pressure_plate', 0, plate)
   await place('redstone_lamp', 1, lamp)
   assert.ok(plateOn(false) && lampOn(false), 'empty floor fixture was unexpectedly powered')
@@ -300,7 +315,11 @@ async function check (server, actor, viewer, enabled) {
   positionPacket(actor, anchor, true)
   await Promise.all([mode(actor, 'survival'), mode(viewer, 'survival')])
   positionPacket(actor, foot, true)
-  await wait(() => plateOn(true) && lampOn(true), 'supported Survival feet did not press and power lamp', 700)
+  if (slabContactFixture) {
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: actual grounded Survival step onto a real plate above the exact dry top slab; spectator was inert.`)
+  }
+  await wait(() => plateOn(true) && lampOn(true), 'supported Survival feet did not press and power lamp', slabContactFixture ? 2500 : 700)
   await sleep(1150)
   assert.ok(plateOn(true) && lampOn(true), 'plate released while first occupant remained beyond a recheck')
 
