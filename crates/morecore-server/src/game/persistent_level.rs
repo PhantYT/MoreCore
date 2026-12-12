@@ -391,14 +391,7 @@ impl PersistentLevel {
         // A duplicate checkpoint needs no replacement. A previous rename whose
         // directory sync failed must still be confirmed before acknowledging it.
         if metadata != self.metadata {
-            let mut next = self.level.clone();
-            let mut spawn = next
-                .spawn()
-                .ok_or(PersistentLevelError::Metadata("world spawn"))?;
-            spawn.position = metadata.spawn;
-            next.set_spawn(spawn)?;
-            next.set_time(metadata.age, metadata.day_time);
-            next.set_game_mode(metadata.game_mode);
+            let next = updated_metadata(&self.level, self.metadata, metadata)?;
             next.replace_synced_file(&path)?;
             self.level = next;
             self.metadata = metadata;
@@ -410,6 +403,30 @@ impl PersistentLevel {
         }
         Ok(())
     }
+}
+
+fn updated_metadata(
+    level: &LevelData,
+    previous: WorldMetadata,
+    metadata: WorldMetadata,
+) -> Result<LevelData, PersistentLevelError> {
+    let mut next = level.clone();
+    if metadata.spawn != previous.spawn {
+        let mut spawn = next
+            .spawn()
+            .ok_or(PersistentLevelError::Metadata("world spawn"))?;
+        spawn.position = metadata.spawn;
+        next.set_spawn(spawn)?;
+    }
+    // Keep these as a pair: an omitted DayTime may have used Time as its
+    // fallback, so changing only age can still require making DayTime explicit.
+    if (metadata.age, metadata.day_time) != (previous.age, previous.day_time) {
+        next.set_time(metadata.age, metadata.day_time);
+    }
+    if metadata.game_mode != previous.game_mode {
+        next.set_game_mode(metadata.game_mode);
+    }
+    Ok(next)
 }
 
 fn managed_directory(dimension: Dimension) -> &'static str {
@@ -2817,6 +2834,43 @@ mod tests {
             multiworld_root(&f.0),
             Err(PersistentLevelError::Unowned(_))
         ));
+    }
+
+    #[test]
+    fn clock_checkpoint_preserves_exact_unmodified_spawn_and_mode_tags() {
+        let spawn = Compound::new()
+            .with("dimension", "minecraft:overworld")
+            .with("pos", Tag::List(List::Int(vec![0, 4, 0])))
+            .with("yaw", 45.0f64)
+            .with("pitch", -0.0f32)
+            .with("CustomSpawn", 91i32);
+        let data = Compound::new()
+            .with("DataVersion", DATA_VERSION_1_21_11)
+            .with("spawn", spawn.clone())
+            .with("GameType", 1i16)
+            .with("Time", 6_000i64);
+        let level = LevelData::from_root("Owned".into(), Compound::new().with("Data", data)).unwrap();
+        let previous = WorldMetadata {
+            spawn: BlockPos::new(0, 4, 0),
+            age: 6_000,
+            day_time: 6_000,
+            game_mode: GameMode::Creative,
+        };
+        let next = updated_metadata(
+            &level,
+            previous,
+            WorldMetadata {
+                age: 6_001,
+                ..previous
+            },
+        )
+        .unwrap();
+        let reopened = LevelData::decode_gzip(&next.encode_gzip().unwrap()).unwrap();
+        assert_eq!(reopened.time(), Some(6_001));
+        assert_eq!(reopened.day_time(), Some(6_000));
+        assert_eq!(reopened.data().get_compound("spawn"), Some(&spawn));
+        assert_eq!(reopened.spawn().unwrap().pitch.to_bits(), (-0.0f32).to_bits());
+        assert_eq!(reopened.data().get("GameType"), Some(&Tag::Short(1)));
     }
 
     #[test]

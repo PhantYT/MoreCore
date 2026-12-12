@@ -14,9 +14,12 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const stoneSwordFixture = process.env.MC_PLAIN_STONE_SWORD === '1'
+const swordName = stoneSwordFixture ? 'stone_sword' : 'iron_sword'
 const leatherFixture = process.env.MC_PLAIN_LEATHER_ARMOR === '1'
 const diamondFixture = process.env.MC_PLAIN_DIAMOND_ARMOR === '1'
-assert.ok(!diamondFixture || !leatherFixture, 'select one armor fixture')
+assert.ok([diamondFixture, leatherFixture, stoneSwordFixture].filter(Boolean).length <= 1,
+  'select only one specialized combat fixture')
 const chestName = leatherFixture ? 'leather_chestplate' : diamondFixture ? 'diamond_chestplate' : 'iron_chestplate'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-combat-gear-'))
 const binary = process.env.MC_PLAIN_COMBAT_GEAR_BINARY
@@ -223,7 +226,7 @@ async function check (server, attacker, target, enabled) {
   }
 
   if (!enabled) {
-    await gear(attacker, 'iron_sword', 36, false)
+    await gear(attacker, swordName, 36, false)
     await gear(target, chestName, 6, false)
     await hit(19)
     console.log(`PASS ${attacker.version}: gear is opt-in; enabling only melee still allows the one-point fist hit.`)
@@ -233,7 +236,7 @@ async function check (server, attacker, target, enabled) {
   await mode('creative')
   const Item = prismarineItem(attacker.bot.registry)
   await attacker.bot.creative.setInventorySlot(36,
-    new Item(attacker.bot.registry.itemsByName.iron_sword.id, 1))
+    new Item(attacker.bot.registry.itemsByName[swordName].id, 1))
   await mode('survival')
   forward()
   const beforeSpoof = baseline()
@@ -243,9 +246,9 @@ async function check (server, attacker, target, enabled) {
   attacker.bot._client.write('held_item_slot', { slotId: 1 })
   await sendFence()
 
-  const sword = await gear(attacker, 'iron_sword', 37, true)
+  const sword = await gear(attacker, swordName, 37, true)
   const swordStart = attacker.slotEvents.length
-  await hit(14, true)
+  await hit(stoneSwordFixture ? 15 : 14, true)
   await wait(() => damage(attacker, attacker.slots[37]) === 1,
     'first hit did not add exactly one durability damage to sword')
   const chest = await gear(target, chestName, 6, true)
@@ -260,7 +263,8 @@ async function check (server, attacker, target, enabled) {
   await sleep(550)
   // 6 raw damage, 10 armor and 2 toughness: 6 × (1 − (10 − 6/2.5)/25) = 4.176.
   // Seven leather armor points and zero toughness: damage 5.04, leaving 8.96.
-  await hit(leatherFixture ? 8.96 : diamondFixture ? 9.824 : 8.72, leatherFixture)
+  await hit(stoneSwordFixture ? 10.7 : leatherFixture ? 8.96 : diamondFixture ? 9.824 : 8.72,
+    leatherFixture || stoneSwordFixture)
   await wait(() => damage(attacker, attacker.slots[37]) === 2 && damage(target, target.slots[6]) === 1,
     'armored hit did not apply exact weapon and chestplate wear')
   const deltas = (state, mark, slot, id) => state.slotEvents.slice(mark)
@@ -276,7 +280,7 @@ async function check (server, attacker, target, enabled) {
     await wait(() => damage(target, target.slots[5]) === 1, 'mixed armor helmet wear missing')
     assert.deepEqual(deltas(target, chestStart, 5, helmet), [1], 'unexpected helmet slot updates')
   }
-  console.log(`PASS ${attacker.version}: trusted sword and ${leatherFixture ? 'complete leather armor' : diamondFixture ? 'mixed diamond and iron armor' : 'iron chestplate'}, correct mitigation/wear, Creative spoof and cooldown fail closed.`)
+  console.log(`PASS ${attacker.version}: trusted ${swordName} and ${leatherFixture ? 'complete leather armor' : diamondFixture ? 'mixed diamond and iron armor' : 'iron chestplate'}, correct mitigation/wear, Creative spoof and cooldown fail closed.`)
 }
 
 try {

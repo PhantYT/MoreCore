@@ -1936,7 +1936,7 @@ impl Region {
                     .map(|j| changes[j].1)
                     .or_else(|| self.chunks.loaded_terrain_block(pos));
                 if let Some(next) =
-                    attachment.and_then(|state| block::dry_multiface_after_support_loss(state, before, face))
+                    attachment.and_then(|state| block::multiface_after_support_loss(state, before, face))
                 {
                     if let Some(j) = pending {
                         changes[j].1 = next;

@@ -1143,8 +1143,9 @@ pub(in crate::game) fn dry_capped_vine_after_side_loss(
         .flatten()
 }
 
-/// A dry MultifaceBlock loses only the face toward the removed backing.
-pub(in crate::game) fn dry_multiface_after_support_loss(
+/// A known multiface block loses only the face toward the removed backing.
+/// A wet lichen or vein leaves its contained source when the final face disappears.
+pub(in crate::game) fn multiface_after_support_loss(
     attachment: BlockState,
     support: BlockState,
     face: Direction,
@@ -1154,7 +1155,7 @@ pub(in crate::game) fn dry_multiface_after_support_loss(
             attachment.block().name,
             "glow_lichen" | "sculk_vein" | "resin_clump"
         )
-        || attachment.get("waterlogged") == Some("true")
+        || (attachment.get("waterlogged") == Some("true") && attachment.block().name == "resin_clump")
         || !known_full_attachment_face(support, face)
     {
         return None;
@@ -1167,6 +1168,8 @@ pub(in crate::game) fn dry_multiface_after_support_loss(
     Some(
         if Direction::ALL.iter().any(|d| next.get(d.name()) == Some("true")) {
             next
+        } else if attachment.get("waterlogged") == Some("true") {
+            BlockState::parse("water[level=0]")?
         } else {
             BlockState::AIR
         },
@@ -2850,36 +2853,45 @@ mod soil_tests {
     }
 
     #[test]
-    fn dry_multiface_support_loss_preserves_other_faces_and_excludes_wet_blocks() {
+    fn multiface_support_loss_preserves_other_faces_and_contained_source() {
         let block = |name| BlockState::parse(name).unwrap();
         let stone = block("stone");
         let two = block("glow_lichen[down=true,up=true]");
         let without_floor = block("glow_lichen[down=false,up=true]");
+        assert_eq!(multiface_after_support_loss(two, stone, Up), Some(without_floor));
         assert_eq!(
-            dry_multiface_after_support_loss(two, stone, Up),
-            Some(without_floor)
-        );
-        assert_eq!(
-            dry_multiface_after_support_loss(without_floor, stone, Down),
+            multiface_after_support_loss(without_floor, stone, Down),
             Some(BlockState::AIR)
         );
-        assert_eq!(dry_multiface_after_support_loss(two, stone, North), None);
+        assert_eq!(multiface_after_support_loss(two, stone, North), None);
         assert_eq!(
-            dry_multiface_after_support_loss(two, block("oak_slab[type=bottom]"), Up),
+            multiface_after_support_loss(two, block("oak_slab[type=bottom]"), Up),
             None
         );
+        for name in ["glow_lichen", "sculk_vein"] {
+            let wet = block(name)
+                .with("down", "true")
+                .unwrap()
+                .with("up", "true")
+                .unwrap()
+                .with("waterlogged", "true")
+                .unwrap();
+            let remaining = wet.with("down", "false").unwrap();
+            assert_eq!(multiface_after_support_loss(wet, stone, Up), Some(remaining));
+            assert_eq!(
+                multiface_after_support_loss(remaining, stone, Down),
+                Some(block("water[level=0]"))
+            );
+            assert_eq!(multiface_after_support_loss(remaining, stone, Up), None);
+        }
         assert_eq!(
-            dry_multiface_after_support_loss(block("glow_lichen[down=true,waterlogged=true]"), stone, Up),
-            None
-        );
-        assert_eq!(
-            dry_multiface_after_support_loss(block("vine[north=true]"), stone, South),
+            multiface_after_support_loss(block("vine[north=true]"), stone, South),
             None
         );
         for name in ["sculk_vein", "resin_clump"] {
             let state = block(name).with("west", "true").unwrap();
             assert_eq!(
-                dry_multiface_after_support_loss(state, stone, East),
+                multiface_after_support_loss(state, stone, East),
                 Some(BlockState::AIR)
             );
         }

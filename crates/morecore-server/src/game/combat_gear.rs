@@ -21,8 +21,9 @@ pub(super) struct Armor {
 
 pub(super) fn sword(stack: ItemStack) -> Option<Sword> {
     let (damage, max_damage) = match ITEMS.get(usize::from(stack.item))?.name {
-        // The sword adds 3 or 5 points to the player’s base 1 point.
+        // These swords add 3, 4 or 5 points to the player’s base 1 point.
         "wooden_sword" => (4.0, 59),
+        "stone_sword" => (5.0, 131),
         "iron_sword" => (6.0, 250),
         _ => return None,
     };
@@ -97,6 +98,23 @@ mod tests {
         }
         assert_eq!(sword(item("diamond_sword", 1, 0)), None);
         assert_eq!(sword(ItemStack::new(u16::MAX, 1)), None);
+    }
+
+    #[test]
+    fn exact_stone_sword_plain_damage_durability_and_iron_chest_mitigation() {
+        let worn = item("stone_sword", 1, 130);
+        assert_eq!(
+            sword(worn),
+            Some(Sword {
+                damage: 5.0,
+                max_damage: 131
+            })
+        );
+        assert_eq!(sword(item("stone_sword", 1, 131)), None);
+        assert_eq!(sword(item("stone_sword", 2, 0)), None);
+        assert_eq!(wooden_sword_critical(worn), None);
+        let chest = armor(item("iron_chestplate", 1, 0)).unwrap();
+        assert!((reduce_damage(5.0, chest.points, chest.toughness).unwrap() - 4.3).abs() < 0.00001);
     }
 
     #[test]
