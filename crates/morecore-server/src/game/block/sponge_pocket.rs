@@ -11,7 +11,7 @@ use super::concrete_contact::free_source;
 const MAX_SOURCES: usize = 8;
 const MAX_DEPTH: u8 = 6;
 
-/// Traverse only connected free still water and contained water in stone slabs.
+/// Traverse only connected free still water, short seagrass and contained water in stone slabs.
 /// In an open/oversized pocket or at unknown terrain, change nothing.
 pub fn absorb(
     center: BlockPos,
@@ -30,7 +30,7 @@ pub fn absorb(
                 continue;
             }
             let state = loaded(neighbor).filter(|s| s.is_valid())?;
-            let replacement = if free_source(state) {
+            let replacement = if free_source(state) || state.block().name == "seagrass" {
                 BlockState::AIR
             } else if state.block().name == "stone_slab"
                 && state.get("waterlogged") == Some("true")
@@ -61,6 +61,34 @@ pub fn dry_after_placement(state: BlockState, dimension: Dimension) -> Option<Bl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_seagrass_counts_as_one_water_cell_but_tall_plants_are_not_admitted() {
+        let start = BlockPos::new(8, 40, 8);
+        let plant = start.relative(Direction::East);
+        let water = plant.relative(Direction::East);
+        let short = BlockState::default_of("seagrass").unwrap();
+        let tall = BlockState::parse("tall_seagrass[half=lower]").unwrap();
+        let source = BlockState::parse("water[level=0]").unwrap();
+        let wet = |placed| {
+            move |pos| {
+                Some(if pos == plant {
+                    placed
+                } else if pos == water {
+                    source
+                } else {
+                    BlockState::AIR
+                })
+            }
+        };
+        assert_eq!(
+            absorb(start, wet(short)),
+            Some(vec![(plant, BlockState::AIR), (water, BlockState::AIR)])
+        );
+        assert_eq!(absorb(start, wet(tall)), None);
+        let unknown = |pos| (pos != water).then_some(if pos == plant { short } else { BlockState::AIR });
+        assert_eq!(absorb(start, unknown), None);
+    }
 
     #[test]
     fn exact_stone_slab_keeps_its_half_and_admits_connected_water_only_inside_bounds() {

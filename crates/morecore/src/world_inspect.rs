@@ -459,7 +459,7 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
             )
             .unwrap();
         }
-        writeln!(&mut report, "Limits: at most {MAX_DEEP_RECORDS} records, 64 MiB input and 256 MiB decoded per dimension, 16 MiB decoded per payload. Validates inline gzip/zlib/raw/Java LZ4 NBT and chunk coordinates, not terrain palettes, entities, POI, player data, datapacks or external chunk files.").unwrap();
+        writeln!(&mut report, "Limits: at most {MAX_DEEP_RECORDS} records, 64 MiB input and 256 MiB decoded per dimension, 16 MiB decoded per payload. Validates inline and bounded external gzip/zlib/raw/Java LZ4 NBT and chunk coordinates, not terrain palettes, entities, POI, player data or datapacks.").unwrap();
     } else {
         writeln!(&mut report, "Limits: counts are header records only; no chunk payloads, external chunk files, entities, POI, player data or datapacks were validated.").unwrap();
     }
@@ -544,12 +544,12 @@ fn write_edit_estimate(report: &mut String, name: &str, region: &RegionStats, de
     let unsampled = region.records - deep.examined;
     writeln!(
         report,
-        "{name} terrain edit estimate: {read_only} restricted inline FULL {:?}; {} inline FULL without detected blocker; {} unknown ({} unassessed payloads, {} unsupported codecs); {} external (read-only if loadable; import rejects); {} known proto not applicable; {} not sampled{}.",
+        "{name} terrain edit estimate: {read_only} restricted inline FULL {:?}; {} inline FULL without detected blocker; {} unknown ({} unassessed payloads, {} unsupported codecs); {} external (read-only; eligible FULL records require pregen-only import); {} known proto not applicable; {} not sampled{}.",
         deep.read_only,
         deep.without_edit_blocker,
-        deep.edit_unknown + deep.skipped - deep.external,
+        deep.edit_unknown + deep.skipped - (deep.external - deep.sidecars_decoded),
         deep.edit_unknown,
-        deep.skipped - deep.external,
+        deep.skipped - (deep.external - deep.sidecars_decoded),
         deep.external,
         deep.proto,
         unsampled,
@@ -619,6 +619,7 @@ struct DeepStats {
     edit_unknown: usize,
     external: usize,
     sidecars_present: usize,
+    sidecars_decoded: usize,
     sidecars_missing: usize,
     sidecars_invalid: usize,
 }
@@ -648,8 +649,11 @@ impl fmt::Display for RegionStats {
             if deep.external != 0 {
                 write!(
                     out,
-                    "; external sidecars (metadata only): {} present, {} missing, {} invalid/unreadable",
-                    deep.sidecars_present, deep.sidecars_missing, deep.sidecars_invalid,
+                    "; external sidecars: {} present, {} decoded, {} missing, {} invalid/unreadable",
+                    deep.sidecars_present,
+                    deep.sidecars_decoded,
+                    deep.sidecars_missing,
+                    deep.sidecars_invalid,
                 )?;
             }
             if self.empty_placeholders != 0 {
@@ -721,17 +725,14 @@ enum SidecarState {
     Invalid,
 }
 
-fn external_sidecar_state(region_path: &Path, (rx, rz): (i32, i32), slot: usize) -> SidecarState {
+fn external_sidecar_path(region_path: &Path, (rx, rz): (i32, i32), slot: usize) -> Option<PathBuf> {
     let coordinate = |region, relative| i32::try_from(i64::from(region) * 32 + relative).ok();
-    let (Some(x), Some(z)) = (
-        coordinate(rx, (slot % 32) as i64),
-        coordinate(rz, (slot / 32) as i64),
-    ) else {
-        return SidecarState::Invalid;
-    };
-    let path = region_path.with_file_name(format!("c.{x}.{z}.mcc"));
-    // Only metadata is read. A regular, bounded file can still contain invalid
-    // data; never treat it as a valid payload or as eligible for import.
+    let x = coordinate(rx, (slot % 32) as i64)?;
+    let z = coordinate(rz, (slot / 32) as i64)?;
+    Some(region_path.with_file_name(format!("c.{x}.{z}.mcc")))
+}
+
+fn external_sidecar_state(path: &Path) -> SidecarState {
     match fs::symlink_metadata(path) {
         Ok(meta)
             if !link_like(&meta)
@@ -800,7 +801,7 @@ fn count_records(
             }
             let remaining = (MAX_DEEP_BYTES - deep.bytes, MAX_DEEP_INPUT - deep.input_bytes);
             match reader
-                .read(&mut file, start, end, slot, coords, remaining)
+                .read(path, &mut file, (start, end, slot), coords, remaining)
                 .map_err(|error| invalid(format!("chunk slot {slot}: {error}")))?
             {
                 Payload::Valid {
@@ -810,6 +811,7 @@ fn count_records(
                     status,
                     alternate_geometry,
                     edit,
+                    external,
                 } => {
                     deep.examined += 1;
                     deep.bytes += bytes;
@@ -821,19 +823,25 @@ fn count_records(
                         ChunkStatus::Noncanonical => deep.noncanonical += 1,
                     }
                     deep.alternate_geometry += usize::from(alternate_geometry);
-                    match edit {
-                        EditEstimate::AllowedByMetadata => deep.without_edit_blocker += 1,
-                        EditEstimate::ReadOnly(reason) => *deep.read_only.entry(reason).or_insert(0) += 1,
-                        EditEstimate::Unknown => deep.edit_unknown += 1,
-                        EditEstimate::NotApplicable => {}
-                    }
-                }
-                Payload::Skipped { external } => {
-                    deep.examined += 1;
-                    deep.skipped += 1;
                     if external {
                         deep.external += 1;
-                        match external_sidecar_state(path, coords, slot) {
+                        deep.sidecars_present += 1;
+                        deep.sidecars_decoded += 1;
+                    } else {
+                        match edit {
+                            EditEstimate::AllowedByMetadata => deep.without_edit_blocker += 1,
+                            EditEstimate::ReadOnly(reason) => *deep.read_only.entry(reason).or_insert(0) += 1,
+                            EditEstimate::Unknown => deep.edit_unknown += 1,
+                            EditEstimate::NotApplicable => {}
+                        }
+                    }
+                }
+                Payload::Skipped { sidecar } => {
+                    deep.examined += 1;
+                    deep.skipped += 1;
+                    if let Some(state) = sidecar {
+                        deep.external += 1;
+                        match state {
                             SidecarState::Present => deep.sidecars_present += 1,
                             SidecarState::Missing => deep.sidecars_missing += 1,
                             SidecarState::Invalid => deep.sidecars_invalid += 1,
@@ -858,9 +866,10 @@ enum Payload {
         status: ChunkStatus,
         alternate_geometry: bool,
         edit: EditEstimate,
+        external: bool,
     },
     Skipped {
-        external: bool,
+        sidecar: Option<SidecarState>,
     },
     Budget,
 }
@@ -898,10 +907,9 @@ impl DeepReader {
 
     fn read(
         &mut self,
+        region_path: &Path,
         file: &mut File,
-        start: u64,
-        end: u64,
-        slot: usize,
+        (start, end, slot): (u64, u64, usize),
         (rx, rz): (i32, i32),
         (remaining, input_remaining): (usize, usize),
     ) -> io::Result<Payload> {
@@ -917,24 +925,49 @@ impl DeepReader {
         if !matches!(compression, 1..=4 | 127) {
             return Err(invalid(format!("unknown Anvil compression marker {compression}")));
         }
-        if marker & 0x80 != 0 {
+        let external = marker & 0x80 != 0;
+        let (payload_len, sidecar) = if external {
             if length != 1 {
                 return Err(invalid("Anvil external record contains inline payload"));
             }
-            return Ok(Payload::Skipped { external: true });
-        }
-        let payload_len = length as usize - 1;
-        if payload_len == 0 {
-            return Err(invalid("empty Anvil chunk payload"));
-        }
-        if compression == 127 {
-            return Ok(Payload::Skipped { external: false }); // Custom codecs are not supported here.
-        }
+            let skipped = |state| Ok(Payload::Skipped { sidecar: Some(state) });
+            let Some(path) = external_sidecar_path(region_path, (rx, rz), slot) else {
+                return skipped(SidecarState::Invalid);
+            };
+            let state = external_sidecar_state(&path);
+            if compression == 127 || !matches!(state, SidecarState::Present) {
+                return skipped(state);
+            }
+            let Ok(source) = open_file(&path) else {
+                return skipped(SidecarState::Invalid);
+            };
+            let size = source.metadata()?.len();
+            if !(1..=MAX_SIDECAR_BYTES as u64).contains(&size) {
+                return skipped(SidecarState::Invalid);
+            }
+            (size as usize, Some(source))
+        } else {
+            let payload_len = length as usize - 1;
+            if payload_len == 0 {
+                return Err(invalid("empty Anvil chunk payload"));
+            }
+            if compression == 127 {
+                return Ok(Payload::Skipped { sidecar: None });
+            }
+            (payload_len, None)
+        };
         if payload_len > input_remaining || (compression == 3 && payload_len > remaining) {
             return Ok(Payload::Budget);
         }
         self.compressed.resize(payload_len, 0);
-        file.read_exact(&mut self.compressed)?;
+        if let Some(mut sidecar) = sidecar {
+            sidecar.read_exact(&mut self.compressed)?;
+            if sidecar.read(&mut [0])? != 0 {
+                return Err(invalid("Anvil sidecar grew while being inspected"));
+            }
+        } else {
+            file.read_exact(&mut self.compressed)?;
+        }
 
         let lz4_plain;
         let nbt = match compression {
@@ -1040,17 +1073,21 @@ impl DeepReader {
             }
         };
         let alternate_geometry = chunk.get("yPos") == Some(&Tag::Int(0));
-        let edit = match status {
-            ChunkStatus::Full if duplicate_keys => EditEstimate::ReadOnly("duplicate NBT key"),
-            ChunkStatus::Full if chunk.get("yPos") == Some(&Tag::Int(self.expected_y_pos)) => {
-                match morecore_server::game::world_disk::terrain_edit_blocker(chunk) {
-                    Ok(Some(reason)) => EditEstimate::ReadOnly(reason),
-                    Ok(None) => EditEstimate::AllowedByMetadata,
-                    Err(_) => EditEstimate::Unknown,
+        let edit = if external {
+            EditEstimate::NotApplicable
+        } else {
+            match status {
+                ChunkStatus::Full if duplicate_keys => EditEstimate::ReadOnly("duplicate NBT key"),
+                ChunkStatus::Full if chunk.get("yPos") == Some(&Tag::Int(self.expected_y_pos)) => {
+                    match morecore_server::game::world_disk::terrain_edit_blocker(chunk) {
+                        Ok(Some(reason)) => EditEstimate::ReadOnly(reason),
+                        Ok(None) => EditEstimate::AllowedByMetadata,
+                        Err(_) => EditEstimate::Unknown,
+                    }
                 }
+                ChunkStatus::Proto => EditEstimate::NotApplicable,
+                ChunkStatus::Noncanonical | ChunkStatus::Full => EditEstimate::Unknown,
             }
-            ChunkStatus::Proto => EditEstimate::NotApplicable,
-            ChunkStatus::Noncanonical | ChunkStatus::Full => EditEstimate::Unknown,
         };
         Ok(Payload::Valid {
             version: *version,
@@ -1059,6 +1096,7 @@ impl DeepReader {
             status,
             alternate_geometry,
             edit,
+            external,
         })
     }
 }
@@ -1510,18 +1548,18 @@ mod tests {
         let region = root.0.join("r.-1.0.mca");
         let sidecar = root.0.join("c.-1.1.mcc"); // Region (-1, 0), slot x=31, z=1.
         assert!(matches!(
-            external_sidecar_state(&region, (-1, 0), 63),
+            external_sidecar_state(&external_sidecar_path(&region, (-1, 0), 63).unwrap()),
             SidecarState::Missing
         ));
         symlink(other, &sidecar).unwrap();
         assert!(matches!(
-            external_sidecar_state(&region, (-1, 0), 63),
+            external_sidecar_state(&external_sidecar_path(&region, (-1, 0), 63).unwrap()),
             SidecarState::Invalid
         ));
         fs::remove_file(&sidecar).unwrap();
         fs::write(&sidecar, b"metadata only").unwrap();
         assert!(matches!(
-            external_sidecar_state(&region, (-1, 0), 63),
+            external_sidecar_state(&external_sidecar_path(&region, (-1, 0), 63).unwrap()),
             SidecarState::Present
         ));
         fs::OpenOptions::new()
@@ -1531,7 +1569,7 @@ mod tests {
             .set_len(MAX_SIDECAR_BYTES as u64 + 1)
             .unwrap();
         assert!(matches!(
-            external_sidecar_state(&region, (-1, 0), 63),
+            external_sidecar_state(&external_sidecar_path(&region, (-1, 0), 63).unwrap()),
             SidecarState::Invalid
         ));
     }
@@ -1562,6 +1600,43 @@ mod tests {
         assert!(report.contains("1 skipped (external"));
         assert_eq!(fs::read(path).unwrap(), region);
         assert_eq!(fs::read(root.0.join("level.dat")).unwrap(), original_level);
+    }
+
+    #[test]
+    fn deep_inspection_decodes_external_chunk_but_does_not_mark_it_editable() {
+        let root = Temp::new();
+        level(&root.0, DATA_VERSION_1_21_11);
+        let terrain = root.0.join("region");
+        fs::create_dir(&terrain).unwrap();
+        let region_path = terrain.join("r.-1.0.mca");
+        let sidecar_path = terrain.join("c.-32.0.mcc");
+        let mut region = vec![0; 3 * SECTOR as usize];
+        set_record(&mut region, 0, 2, 0x83, &[]);
+        fs::write(&region_path, &region).unwrap();
+        let mut payload = Vec::new();
+        let full = Compound::new()
+            .with("DataVersion", DATA_VERSION_1_21_11)
+            .with("xPos", -32i32)
+            .with("zPos", 0i32)
+            .with("yPos", -4i32)
+            .with("Status", "minecraft:full")
+            .with("sections", morecore_nbt::List::End);
+        morecore_nbt::write_named(&mut payload, "", &full).unwrap();
+        fs::write(&sidecar_path, &payload).unwrap();
+
+        let report = inspect_deep(&root.0).unwrap();
+        assert!(report.contains("1 valid payloads, 0 skipped"));
+        assert!(report.contains("external sidecars: 1 present, 1 decoded, 0 missing"));
+        assert!(report.contains("0 inline FULL without detected blocker"));
+        assert!(report.contains("1 external (read-only"));
+        assert_eq!(fs::read(region_path).unwrap(), region);
+        assert_eq!(fs::read(&sidecar_path).unwrap(), payload);
+        fs::write(&sidecar_path, chunk_nbt(DATA_VERSION_1_21_11, -31, 0)).unwrap();
+        assert!(
+            inspect_deep(&root.0)
+                .unwrap_err()
+                .contains("do not match Anvil slot")
+        );
     }
 
     #[test]
@@ -1775,7 +1850,7 @@ mod tests {
         );
         assert!(report.contains("1 inline FULL without detected blocker"));
         assert!(report.contains("4 unknown (3 unassessed payloads, 1 unsupported codecs)"));
-        assert!(report.contains("1 external (read-only if loadable; import rejects)"));
+        assert!(report.contains("1 external (read-only; eligible FULL records require pregen-only import)"));
         assert!(report.contains("1 known proto not applicable"));
         assert!(!inspect(&root.0).unwrap().contains("terrain edit estimate"));
         assert_eq!(fs::read(path).unwrap(), region);

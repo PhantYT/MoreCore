@@ -300,22 +300,22 @@ async function boundaryStorage (mode = 'inline') {
   if (mode === 'external-inspect') {
     const world = join(cwd, worldDir)
     const savedLevel = await readFile(join(world, 'level.dat'))
-    async function inspectMetadata (expected) {
+    async function inspectExternal (decoded, expected) {
       const { stdout } = await promisify(execFile)(binary, ['world-inspect', '--deep', world], { timeout: 15_000 })
-      assert.match(stdout, /3 valid payloads, 1 skipped/)
-      assert.ok(stdout.includes(`external sidecars (metadata only): ${expected}`), stdout)
+      assert.ok(stdout.includes(`${3 + decoded} valid payloads, ${1 - decoded} skipped`), stdout)
+      assert.ok(stdout.includes(`external sidecars: ${expected}`), stdout)
       assert.deepEqual(await readFile(join(world, 'level.dat')), savedLevel)
       for (const [file, bytes] of baseline) assert.deepEqual(await readFile(join(regions, file)), bytes)
     }
-    await inspectMetadata('1 present, 0 missing, 0 invalid/unreadable')
+    await inspectExternal(1, '1 present, 1 decoded, 0 missing, 0 invalid/unreadable')
     assert.deepEqual(await readFile(sidecar.path), sidecar.payload)
     await rm(sidecar.path)
-    await inspectMetadata('0 present, 1 missing, 0 invalid/unreadable')
+    await inspectExternal(0, '0 present, 0 decoded, 1 missing, 0 invalid/unreadable')
     await assert.rejects(stat(sidecar.path), { code: 'ENOENT' })
     await writeFile(sidecar.path, Buffer.alloc(0), { flag: 'wx' })
-    await inspectMetadata('0 present, 0 missing, 1 invalid/unreadable')
+    await inspectExternal(0, '0 present, 0 decoded, 0 missing, 1 invalid/unreadable')
     assert.equal((await stat(sidecar.path)).size, 0)
-    console.log('PASS deep inspect: referenced external sidecar reported as present, missing or invalid by metadata only; no inspected files modified.')
+    console.log('PASS deep inspect: referenced external sidecar decoded, missing or invalid as appropriate; no inspected files modified.')
     return
   }
 
