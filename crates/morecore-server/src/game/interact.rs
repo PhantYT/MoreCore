@@ -1518,7 +1518,7 @@ impl Region {
                 }
             }
         }
-        if ctx.config.experimental_powered_button_support
+        if (ctx.config.experimental_powered_button_support || ctx.config.experimental_powered_lever_support)
             && changes[0].1.is_air()
             && state.block().name == "stone"
             && self.may_use(pos.chunk())
@@ -1530,10 +1530,12 @@ impl Region {
                     && (min_y..=max_y).contains(&mount.y)
                     && self.may_build_at(ctx, i, mount)
                     && !changes.iter().any(|&(p, _)| p == mount)
-                    && self
-                        .chunks
-                        .loaded_terrain_block(mount)
-                        .is_some_and(|button| block::powered_button_uses_stone_face(button, state, face))
+                    && self.chunks.loaded_terrain_block(mount).is_some_and(|switch| {
+                        (ctx.config.experimental_powered_button_support
+                            && block::powered_button_uses_stone_face(switch, state, face))
+                            || (ctx.config.experimental_powered_lever_support
+                                && block::powered_lever_uses_stone_face(switch, state, face))
+                    })
                 {
                     changes.push((mount, BlockState::AIR));
                 }

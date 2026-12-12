@@ -161,6 +161,7 @@ pub struct ServerConfig {
     pub experimental_scaffolding_stone_cantilever: bool,
     pub experimental_scaffolding_grounding: bool,
     pub experimental_powered_button_support: bool,
+    pub experimental_powered_lever_support: bool,
     pub experimental_water_bucket_slab: bool,
     pub experimental_empty_bucket_slab: bool,
     pub experimental_dry_coral_decay: bool,
@@ -652,6 +653,8 @@ impl ServerConfig {
             experimental_scaffolding_grounding: core.world.experimental_scaffolding_grounding
                 && !core.world.persistent,
             experimental_powered_button_support: core.world.experimental_powered_button_support
+                && !core.world.persistent,
+            experimental_powered_lever_support: core.world.experimental_powered_lever_support
                 && !core.world.persistent,
             experimental_water_bucket_slab: core.world.experimental_water_bucket_slab
                 && !core.world.persistent,

@@ -880,6 +880,22 @@ pub(in crate::game) fn powered_button_uses_stone_face(
             .is_some_and(|dry| inactive_switch_uses_face(dry, face))
 }
 
+/// A powered lever requires the same exact face as an inactive lever.
+pub(in crate::game) fn powered_lever_uses_stone_face(
+    state: BlockState,
+    support: BlockState,
+    face: Direction,
+) -> bool {
+    state.is_valid()
+        && support.is_valid()
+        && support.block().name == "stone"
+        && state.block().name == "lever"
+        && state.get("powered") == Some("true")
+        && state
+            .with("powered", "false")
+            .is_some_and(|off| inactive_switch_uses_face(off, face))
+}
+
 pub(in crate::game) fn wall_torch_uses_face(torch: BlockState, face: Direction) -> bool {
     torch.is_valid()
         && face.is_horizontal()
@@ -1717,6 +1733,26 @@ fn second_part(
 mod soil_tests {
     use super::*;
     use morecore_data::item_by_name;
+
+    #[test]
+    fn powered_lever_support_requires_its_exact_stone_mount() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let stone = parse("stone");
+        for (face, outward) in [("floor", Up), ("ceiling", Down), ("wall", East)] {
+            let on = parse(&format!("lever[face={face},facing=east,powered=true]"));
+            let off = on.with("powered", "false").unwrap();
+            for candidate in Direction::ALL {
+                assert_eq!(
+                    powered_lever_uses_stone_face(on, stone, candidate),
+                    candidate == outward
+                );
+            }
+            assert!(!powered_lever_uses_stone_face(off, stone, outward));
+            assert!(!powered_lever_uses_stone_face(on, BlockState::AIR, outward));
+        }
+        let button = parse("oak_button[face=wall,facing=east,powered=true]");
+        assert!(!powered_lever_uses_stone_face(button, stone, East));
+    }
 
     #[test]
     fn powered_button_support_matches_own_mount_but_never_a_lever_or_unknown_floor() {

@@ -426,18 +426,20 @@ fn update_visibility(g: &mut Region, full: bool) {
     if changes.is_empty() {
         return;
     }
-    // A player nobody sees has no movement sent; start new viewers from where it is now.
-    for p in &mut g.players {
-        if p.viewers.is_empty() {
-            p.sent = sent_now(p);
-            p.equipment_sent = p.equipment();
-        }
-    }
+    // Only actual first-viewer additions need a baseline for unseen players.
+    // A target that loses its last old viewer during this same ordered pass
+    // must keep its old baseline for any later addition and ordinary deltas.
+    let mut vacated = FxHashSet::default();
     for (v, t, show) in changes {
         let viewer_id: PlayerId = g.players[v].id;
         if show {
             let version = g.players[v].version;
-            let Some((spawn, meta, head)) = spawn_packets(&g.players[t], version) else {
+            let target = &mut g.players[t];
+            if target.viewers.is_empty() && !vacated.contains(&t) {
+                target.sent = sent_now(target);
+                target.equipment_sent = target.equipment();
+            }
+            let Some((spawn, meta, head)) = spawn_packets(target, version) else {
                 continue;
             };
             let equipment = full_equipment(&g.players[t]);
@@ -453,6 +455,9 @@ fn update_visibility(g: &mut Region, full: bool) {
             let id = g.players[t].entity_id;
             g.players[v].conn.send(&RemoveEntities { ids: vec![id] });
             g.players[t].viewers.remove(&viewer_id);
+            if g.players[t].viewers.is_empty() {
+                vacated.insert(t);
+            }
         }
     }
 }
@@ -830,6 +835,52 @@ mod tests {
             inbox: VecDeque::new(),
             removed: false,
         }
+    }
+
+    #[test]
+    fn refresh_seeds_only_actual_first_view_and_preserves_a_same_pass_viewer_swap() {
+        let mut r = Region::default();
+        let apple = ItemStack::new(morecore_data::item_by_name("apple").unwrap(), 1);
+        let old = player(17, [0.5, 65.0, 0.5], 2);
+        let mut next = player(23, [2.5, 65.0, 0.5], 2);
+        let mut target = player(31, [3.5, 65.0, 0.5], 2);
+        target.viewers.insert(old.id);
+        target.sent.pos = quantize([1.5, 65.0, 0.5]);
+        target.equipment_sent[EquipmentSlot::OffHand as usize] = Some(apple);
+        assert!(target.inventory.insert_plain(apple).is_none());
+        next.view.sent.insert(target.chunk());
+        let target_pos = target.sent.pos;
+        let target_equip = target.equipment_sent;
+        let mut isolated = player(41, [256.5, 65.0, 0.5], 2);
+        isolated.sent.pos = quantize([240.5, 65.0, 0.5]);
+        let isolated_pos = isolated.sent.pos;
+        assert!(isolated.inventory.insert_plain(apple).is_none());
+        r.add_player(old);
+        r.add_player(next);
+        r.add_player(target);
+        r.add_player(isolated);
+
+        let ordered = dense_visibility_changes(&r);
+        let leave = ordered.iter().position(|&entry| entry == (0, 2, false)).unwrap();
+        let enter = ordered.iter().position(|&entry| entry == (1, 2, true)).unwrap();
+        assert!(leave < enter);
+        update_visibility(&mut r, true);
+        assert_eq!(r.players[2].viewers.len(), 1);
+        assert!(r.players[2].viewers.contains(&23));
+        assert_eq!(r.players[2].sent.pos, target_pos);
+        assert_eq!(r.players[2].equipment_sent, target_equip);
+        assert!(r.players[3].viewers.is_empty());
+        assert_eq!(r.players[3].sent.pos, isolated_pos);
+        assert_eq!(r.players[3].equipment_sent, [None; 6]);
+
+        r.players[3].pos = [4.5, 65.0, 0.5];
+        update_visibility(&mut r, true);
+        assert!(r.players[3].viewers.contains(&23));
+        assert_eq!(r.players[3].sent.pos, sent_now(&r.players[3]).pos);
+        assert_eq!(
+            full_equipment(&r.players[3]).unwrap().items,
+            [(EquipmentSlot::MainHand, Some(apple))]
+        );
     }
 
     #[test]

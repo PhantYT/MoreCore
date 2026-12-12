@@ -45,6 +45,8 @@ enum Ingredient {
     Stone,
     Glass,
     Sandstone,
+    Coal,
+    CoalBlock,
     Chest,
     TripwireHook,
 }
@@ -61,6 +63,8 @@ impl Ingredient {
             "stone" => Some(Self::Stone),
             "glass" => Some(Self::Glass),
             "sandstone" => Some(Self::Sandstone),
+            "coal" => Some(Self::Coal),
+            "coal_block" => Some(Self::CoalBlock),
             "chest" => Some(Self::Chest),
             "tripwire_hook" => Some(Self::TripwireHook),
             // These canonical plank blocks share names with the matching vanilla
@@ -189,6 +193,8 @@ impl Workbench {
                 ("trapped_chest", 1)
             }
             CELLS if materials == PISTON.map(Some) => ("piston", 1),
+            CELLS if uniform(Ingredient::Coal) => ("coal_block", 1),
+            m if m.count_ones() == 1 && uniform(Ingredient::CoalBlock) => ("coal", 9),
             _ => return None,
         };
         Some(ItemStack::new(item_by_name(output)?, count))
@@ -1006,6 +1012,35 @@ mod tests {
         assert_eq!(bench.backpack[29], Some(item("redstone", 1)));
         assert_eq!(bench.backpack[31], Some(item("note_block", 1)));
         assert!(bench.result().is_none());
+    }
+
+    #[test]
+    fn coal_compacts_exact_nine_and_unpacks_an_exact_single_block() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("coal", 10));
+        backpack[28] = Some(item("coal_block", 2));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        for cell in 1..=8 {
+            assert!(bench.pickup(cell, 1));
+        }
+        assert!(bench.pickup(37, 0));
+        assert!(bench.result().is_none());
+        assert!(bench.pickup(37, 0));
+        assert!(bench.pickup(9, 1));
+        assert!(bench.pickup(37, 0));
+        assert_eq!(bench.result(), Some(item("coal_block", 1)));
+        let plan = bench.craft_plan(false).unwrap();
+        assert_eq!(plan.backpack[27], Some(item("coal", 1)));
+        assert_eq!(plan.backpack[28], Some(item("coal_block", 3)));
+        bench.adopt(plan);
+        assert!(bench.pickup(38, 0));
+        assert!(bench.pickup(5, 1));
+        assert!(bench.pickup(38, 0));
+        assert_eq!(bench.result(), Some(item("coal", 9)));
+        let plan = bench.craft_plan(false).unwrap();
+        assert_eq!(plan.backpack[27], Some(item("coal", 10)));
+        assert_eq!(plan.backpack[28], Some(item("coal_block", 2)));
     }
 
     #[test]
