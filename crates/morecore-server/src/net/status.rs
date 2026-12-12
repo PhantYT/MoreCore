@@ -130,22 +130,41 @@ pub(super) fn legacy_route(first: &[u8], enable_status: bool) -> LegacyRoute {
     }
 }
 
+fn truncate_utf16(text: &str, mut room: usize) -> &str {
+    for (at, ch) in text.char_indices() {
+        let units = ch.len_utf16();
+        if units > room {
+            return &text[..at];
+        }
+        room -= units;
+    }
+    text
+}
+
 /// Kick packet (`0xFF`, UTF-16BE string) answering a legacy ping.
 pub fn legacy_response(kind: LegacyPing, st: &StatusStatic, info: &StatusInfo) -> Vec<u8> {
     let motd = morecore_text::legacy::to_legacy(&st.motd, false);
-    let text = match kind {
-        LegacyPing::Beta => {
-            let motd = morecore_text::legacy::strip(&motd).replace('§', "");
-            format!("{motd}§{}§{}", info.online, st.max_players)
-        }
-        LegacyPing::V1_4 => format!(
-            "§1\0127\0{}\0{motd}\0{}\0{}",
-            ProtocolVersion::LATEST.name(),
-            info.online,
-            st.max_players
+    let (prefix, motd, suffix) = match kind {
+        LegacyPing::Beta => (
+            String::new(),
+            morecore_text::legacy::strip(&motd).replace('§', ""),
+            format!("§{}§{}", info.online, st.max_players),
+        ),
+        LegacyPing::V1_4 => (
+            format!("§1\u{0}127\0{}\0", ProtocolVersion::LATEST.name()),
+            motd.replace('\0', " "),
+            format!("\0{}\0{}", info.online, st.max_players),
         ),
     };
-    let units: Vec<u16> = text.encode_utf16().collect();
+    // Reserve room for the fields following the MOTD. Do not truncate a
+    // supplementary Unicode character or leave a standalone format prefix.
+    let budget = usize::from(u16::MAX) - prefix.encode_utf16().count() - suffix.encode_utf16().count();
+    let motd = truncate_utf16(&motd, budget).trim_end_matches('§');
+    let units: Vec<u16> = prefix
+        .encode_utf16()
+        .chain(motd.encode_utf16())
+        .chain(suffix.encode_utf16())
+        .collect();
     let mut out = Vec::with_capacity(3 + units.len() * 2);
     out.push(0xFF);
     out.extend_from_slice(&(units.len() as u16).to_be_bytes());
@@ -355,6 +374,37 @@ mod tests {
         let text = String::from_utf16(&units).unwrap();
         assert_eq!(text, "§1\u{0}127\u{0}1.21.11\u{0}§aHello\u{0}3\u{0}20");
         assert_eq!(usize::from(u16::from_be_bytes([r[1], r[2]])), units.len());
+    }
+
+    #[test]
+    fn legacy_status_truncates_motd_without_splitting_unicode_or_losing_player_counts() {
+        let mut server = st();
+        server.motd = Text::literal("🎄".repeat(34_000));
+        let info = StatusInfo {
+            online: 9,
+            sample: Vec::new(),
+        };
+        for kind in [LegacyPing::Beta, LegacyPing::V1_4] {
+            let frame = legacy_response(kind, &server, &info);
+            let declared = usize::from(u16::from_be_bytes([frame[1], frame[2]]));
+            assert_eq!(frame[0], 0xFF);
+            assert_eq!(declared * 2, frame.len() - 3);
+            assert!(declared >= usize::from(u16::MAX) - 1);
+            let units: Vec<_> = frame[3..]
+                .chunks_exact(2)
+                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                .collect();
+            let text = String::from_utf16(&units).unwrap();
+            let motd = match kind {
+                LegacyPing::Beta => text.strip_suffix("§9§20").unwrap(),
+                LegacyPing::V1_4 => text
+                    .strip_prefix("§1\u{0}127\u{0}1.21.11\u{0}")
+                    .unwrap()
+                    .strip_suffix("\u{0}9\u{0}20")
+                    .unwrap(),
+            };
+            assert!(motd.chars().all(|ch| ch == '🎄'));
+        }
     }
 
     #[test]

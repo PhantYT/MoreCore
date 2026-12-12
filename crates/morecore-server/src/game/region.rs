@@ -2143,6 +2143,14 @@ impl Region {
             match floor {
                 Some(floor) if floor.block().name == "hay_block" => FallSurface::HayBale,
                 Some(_) => FallSurface::Landed,
+                None if (y - y.round()).abs() < 0.001
+                    && self
+                        .chunks
+                        .loaded_terrain_block(feet.relative(Direction::Down))
+                        .is_some_and(|floor| floor.block().name == "slime_block") =>
+                {
+                    super::fall::slime_landing_surface(p.sneaking)
+                }
                 None => FallSurface::Unknown,
             }
         };

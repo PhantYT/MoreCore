@@ -9,15 +9,7 @@ pub(in super::super) fn toggle_single(state: BlockState) -> Option<BlockState> {
         return None;
     }
     let property = match state.block().name {
-        _ if block_has_tag(state.block_id(), "wooden_trapdoors") => "open",
-        "copper_trapdoor"
-        | "exposed_copper_trapdoor"
-        | "weathered_copper_trapdoor"
-        | "oxidized_copper_trapdoor"
-        | "waxed_copper_trapdoor"
-        | "waxed_exposed_copper_trapdoor"
-        | "waxed_weathered_copper_trapdoor"
-        | "waxed_oxidized_copper_trapdoor" => "open",
+        _ if hand_openable_trapdoor(state) => "open",
         "lever" => "powered",
         _ => return None,
     };
@@ -27,6 +19,23 @@ pub(in super::super) fn toggle_single(state: BlockState) -> Option<BlockState> {
         _ => return None,
     };
     state.with(property, next)
+}
+
+/// Ordinary trapdoors that admit manual use and preserve that choice without a power edge.
+pub(in crate::game) fn hand_openable_trapdoor(state: BlockState) -> bool {
+    state.is_valid()
+        && (block_has_tag(state.block_id(), "wooden_trapdoors")
+            || matches!(
+                state.block().name,
+                "copper_trapdoor"
+                    | "exposed_copper_trapdoor"
+                    | "weathered_copper_trapdoor"
+                    | "oxidized_copper_trapdoor"
+                    | "waxed_copper_trapdoor"
+                    | "waxed_exposed_copper_trapdoor"
+                    | "waxed_weathered_copper_trapdoor"
+                    | "waxed_oxidized_copper_trapdoor"
+            ))
 }
 
 /// Toggle one wooden gate. Opening from the opposite side turns the gate
@@ -487,14 +496,13 @@ pub(in crate::game) fn direct_fence_gate_power(
     state.with("powered", input)?.with("open", input)
 }
 
-/// Wooden trapdoors change open only on a real power edge. Manual choices
+/// Hand-openable trapdoors change open only on a real power edge. Manual choices
 /// survive while the input is unchanged, as do mounting and contained water.
-pub(in crate::game) fn direct_wooden_trapdoor_power(
+pub(in crate::game) fn direct_hand_openable_trapdoor_power(
     state: BlockState,
     neighbors: [Option<BlockState>; 6],
 ) -> Option<BlockState> {
-    if !state.is_valid()
-        || !block_has_tag(state.block_id(), "wooden_trapdoors")
+    if !hand_openable_trapdoor(state)
         || !matches!(state.get("waterlogged"), Some("true" | "false"))
         || !neighbors.iter().all(|n| n.is_some_and(BlockState::is_valid))
     {
@@ -1131,17 +1139,54 @@ mod tests {
             let closed = open.with("open", "false").unwrap();
             let raised = open.with("powered", "true").unwrap();
             let manual_closed = raised.with("open", "false").unwrap();
-            assert_eq!(direct_wooden_trapdoor_power(open, air), None);
-            assert_eq!(direct_wooden_trapdoor_power(closed, power), Some(raised));
-            assert_eq!(direct_wooden_trapdoor_power(manual_closed, power), None);
-            assert_eq!(direct_wooden_trapdoor_power(raised, air), Some(closed));
-            assert_eq!(direct_wooden_trapdoor_power(manual_closed, air), Some(closed));
+            assert_eq!(direct_hand_openable_trapdoor_power(open, air), None);
+            assert_eq!(direct_hand_openable_trapdoor_power(closed, power), Some(raised));
+            assert_eq!(direct_hand_openable_trapdoor_power(manual_closed, power), None);
+            assert_eq!(direct_hand_openable_trapdoor_power(raised, air), Some(closed));
+            assert_eq!(
+                direct_hand_openable_trapdoor_power(manual_closed, air),
+                Some(closed)
+            );
             let mut unknown = power;
             unknown[0] = None;
-            assert_eq!(direct_wooden_trapdoor_power(closed, unknown), None);
+            assert_eq!(direct_hand_openable_trapdoor_power(closed, unknown), None);
             unknown[3] = Some(BlockState::AIR);
-            assert_eq!(direct_wooden_trapdoor_power(raised, unknown), None);
+            assert_eq!(direct_hand_openable_trapdoor_power(raised, unknown), None);
         }
+    }
+
+    #[test]
+    fn copper_trapdoor_direct_power_retains_finish_mount_and_water() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let air = [Some(BlockState::AIR); 6];
+        let mut source = air;
+        source[0] = Some(parse("redstone_block"));
+        for name in [
+            "copper_trapdoor",
+            "exposed_copper_trapdoor",
+            "weathered_copper_trapdoor",
+            "oxidized_copper_trapdoor",
+            "waxed_copper_trapdoor",
+            "waxed_exposed_copper_trapdoor",
+            "waxed_weathered_copper_trapdoor",
+            "waxed_oxidized_copper_trapdoor",
+        ] {
+            for wet in [false, true] {
+                let off = parse(&format!(
+                    "{name}[facing=north,half=top,open=false,powered=false,waterlogged={wet}]"
+                ));
+                let on = off.with("open", "true").unwrap().with("powered", "true").unwrap();
+                let manual_closed = toggle_single(on).unwrap();
+                assert_eq!(direct_hand_openable_trapdoor_power(off, source), Some(on));
+                assert_eq!(direct_hand_openable_trapdoor_power(manual_closed, source), None);
+                assert_eq!(direct_hand_openable_trapdoor_power(on, air), Some(off));
+                assert_eq!(direct_hand_openable_trapdoor_power(on, [None; 6]), None);
+            }
+        }
+        assert_eq!(
+            direct_hand_openable_trapdoor_power(parse("iron_trapdoor"), source),
+            None
+        );
     }
 
     #[test]

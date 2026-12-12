@@ -41,7 +41,18 @@ pub(super) enum FallSurface {
     Air,
     Landed,
     HayBale,
+    Cushioned,
     Unknown,
+}
+
+/// On an exact slime-block landing, sneaking suppresses the damage exemption.
+/// This reducer models the damage decision, not a velocity bounce.
+pub(super) fn slime_landing_surface(sneaking: bool) -> FallSurface {
+    if sneaking {
+        FallSurface::Landed
+    } else {
+        FallSurface::Cushioned
+    }
 }
 
 struct Trace {
@@ -128,7 +139,7 @@ impl FallTracker {
                 };
                 (next_y <= prev_y && damage > 0.0).then_some(damage as f32)
             }
-            FallSurface::Unknown => None,
+            FallSurface::Cushioned | FallSurface::Unknown => None,
         }
     }
 }
@@ -198,6 +209,20 @@ mod tests {
         }
         let mut fall = FallTracker::default();
         assert_eq!(fall.observe(65.0, 60.0, Landed, 1), None);
+    }
+
+    #[test]
+    fn exact_slime_landing_cushions_only_without_sneaking_and_consumes_one_trace() {
+        for (sneaking, expected) in [(false, None), (true, Some(5.0))] {
+            let mut fall = FallTracker::default();
+            assert_eq!(fall.observe(13.0, 10.0, Air, 10), None);
+            assert_eq!(fall.observe(10.0, 7.0, Air, 11), None);
+            assert_eq!(
+                fall.observe(7.0, 5.0, slime_landing_surface(sneaking), 12),
+                expected
+            );
+            assert_eq!(fall.observe(5.0, 5.0, Landed, 13), None);
+        }
     }
 
     #[test]

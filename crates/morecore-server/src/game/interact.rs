@@ -2524,7 +2524,7 @@ impl Region {
                 continue;
             }
             if ctx.config.experimental_direct_wooden_trapdoors
-                && morecore_data::block_has_tag(state.block_id(), "wooden_trapdoors")
+                && block::toggle_use::hand_openable_trapdoor(state)
             {
                 let neighbors = Direction::ALL.map(|side| {
                     let neighbor = pos.relative(side);
@@ -2532,7 +2532,9 @@ impl Region {
                         .then(|| read(neighbor))
                         .flatten()
                 });
-                if let Some(replacement) = block::toggle_use::direct_wooden_trapdoor_power(state, neighbors) {
+                if let Some(replacement) =
+                    block::toggle_use::direct_hand_openable_trapdoor_power(state, neighbors)
+                {
                     self.change_blocks_raw(ctx, &[(pos, replacement)], None);
                 }
                 continue;

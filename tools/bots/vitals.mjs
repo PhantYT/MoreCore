@@ -23,6 +23,7 @@ const testPeaceful = process.env.MC_VITALS_PEACEFUL === '1'
 const testStarvation = process.env.MC_VITALS_STARVATION === '1'
 const testEnvironmentalHurt = process.env.MC_VITALS_ENVIRONMENT_HURT === '1'
 const testHayFall = process.env.MC_VITALS_HAY_FALL === '1'
+const testSlimeFall = process.env.MC_VITALS_SLIME_FALL === '1'
 const testCardinalFall = process.env.MC_VITALS_CARDINAL_FALL === '1'
 const testJumpCost = process.env.MC_VITALS_JUMP_COST === '1'
 const testHotFloorExhaustion = process.env.MC_VITALS_HOT_FLOOR_EXHAUSTION === '1'
@@ -694,6 +695,49 @@ async function check (server, state, index, enabled) {
     await sendFence()
     expectUnchanged(after, 'repeated landing cannot charge a second fall')
     console.log(`PASS ${state.version}: known dry cardinal crossing ${enabled ? 'keeps one exact fall trace, not diagonal' : 'keeps fall damage disabled'}.`)
+    return
+  }
+
+  if (testSlimeFall) {
+    await mode('creative')
+    await tele(6)
+    const Item = prismarineItem(state.bot.registry)
+    const slime = new Item(state.bot.registry.itemsByName.slime_block.id, 1)
+    state.bot._client.write('set_creative_slot', { slot: 36, item: Item.toNotch(slime) })
+    state.bot._client.write('held_item_slot', { slotId: 0 })
+    const ground = new Vec3(Math.floor(x), 3, Math.floor(z))
+    state.bot._client.write('block_place', {
+      hand: 0, location: ground, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+      insideBlock: false, worldBorderHit: false, sequence: 1
+    })
+    await wait(() => state.bot.blockAt(ground.offset(0, 1, 0))?.name === 'slime_block', 'fixture slime not placed')
+    await mode('survival')
+    const sneak = value => {
+      if (state.legacy) {
+        state.bot._client.write('entity_action', {
+          entityId: state.bot.entity.id, actionId: value ? 'start_sneaking' : 'stop_sneaking', jumpBoost: 0
+        })
+      } else {
+        state.bot._client.write('player_input', { inputs: { shift: value } })
+      }
+    }
+    const land = async crouched => {
+      await tele(12)
+      sneak(crouched)
+      await sendFence()
+      // Record the peak as actual airborne movement, not as the teleport destination.
+      await trip([[13, false], [12, false], [10, false], [8, false], [6, false], [5, true]])
+    }
+    const before = state.health.length
+    await land(false)
+    expectUnchanged(before, 'ordinary slime landing should absorb fall damage')
+    await land(true)
+    if (enabled) await expectLast([15, 20, 5], 'crouching on slime must suppress its fall damage exemption', before)
+    else expectUnchanged(before, 'slime fall damage remains opt-in')
+    const after = state.health.length
+    await trip([[5, true], [5, true]])
+    expectUnchanged(after, 'slime landing may not repeat damage')
+    console.log(`PASS ${state.version}: slime landing ${enabled ? 'cushions only without crouch' : 'keeps damage disabled'}; no bounce tested.`)
     return
   }
 

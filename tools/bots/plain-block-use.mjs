@@ -90,7 +90,8 @@ const verticalPistonFixture = process.env.MC_PLAIN_VERTICAL_EMPTY_PISTON === '1'
 const emptyPistonFixture = verticalPistonFixture || process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const wetIronTrapdoorFixture = process.env.MC_PLAIN_WET_IRON_TRAPDOOR_POWER === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
-const woodTrapdoorFixture = process.env.MC_PLAIN_WOOD_TRAPDOOR_POWER === '1'
+const copperTrapdoorFixture = process.env.MC_PLAIN_COPPER_TRAPDOOR_POWER === '1'
+const woodTrapdoorFixture = copperTrapdoorFixture || process.env.MC_PLAIN_WOOD_TRAPDOOR_POWER === '1'
 const gateRepeaterFixture = process.env.MC_PLAIN_GATE_REPEATER === '1'
 const diodeFloorFixture = process.env.MC_PLAIN_DIODE_STONE_FLOOR === '1'
 const gatePowerFixture = gateRepeaterFixture || process.env.MC_PLAIN_FENCE_GATE_POWER === '1'
@@ -3445,6 +3446,9 @@ async function check (server, actor, viewer, enabled) {
     return
   }
   if (woodTrapdoorFixture) {
+    const copper = copperTrapdoorFixture && actor.version !== '1.16.5'
+    const dryBlock = copper ? 'copper_trapdoor' : 'oak_trapdoor'
+    const wetBlock = copper ? 'waxed_oxidized_copper_trapdoor' : 'oak_trapdoor'
     const dry = at(0, 1)
     const wet = at(0, -2).offset(0, -1, 0)
     const first = at(0, 2)
@@ -3455,7 +3459,7 @@ async function check (server, actor, viewer, enabled) {
     const below = p => p.offset(0, -1, 0)
     const have = (pos, b) => both(state => block(state, pos)?.name === b)
     const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
-    const exact = (p, open, powered, waterlogged) => have(p, 'oak_trapdoor') &&
+    const exact = (p, open, powered, waterlogged) => have(p, p === dry ? dryBlock : wetBlock) &&
       prop(p, 'open', open) && prop(p, 'powered', powered) && prop(p, 'waterlogged', waterlogged)
     const remove = async pos => {
       actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
@@ -3471,8 +3475,8 @@ async function check (server, actor, viewer, enabled) {
       use(wet, 1, [0.5, 1, 0.5])
     }
     await place('stone', 0, below(dry))
-    await place('oak_trapdoor', 1, dry)
-    await place('oak_trapdoor', 1, wet)
+    await place(dryBlock, 1, dry)
+    await place(wetBlock, 1, wet)
     assert.ok(exact(dry, false, false, false) && exact(wet, false, false, true), 'real dry/wet trapdoors were not established')
     toggle()
     await wait(() => exact(dry, true, false, false), 'manual open failed in unpowered trapdoor control')
@@ -3486,10 +3490,10 @@ async function check (server, actor, viewer, enabled) {
     const geometry = [property(actor, dry, 'facing'), property(actor, dry, 'half')]
     const wetGeometry = [property(actor, wet, 'facing'), property(actor, wet, 'half')]
     await place('redstone_block', 1, wetInput)
-    console.log(`CONTROL ${actor.version}: direct source committed beside an actual waterlogged oak trapdoor.`)
+    console.log(`CONTROL ${actor.version}: direct source committed beside an actual waterlogged ${wetBlock}.`)
     await sendFence()
     await wait(() => exact(wet, enabled, enabled, true),
-      'known direct source did not set both wet wooden trapdoor flags')
+      `known direct source did not set both wet ${wetBlock} flags`)
     toggleWet()
     await wait(() => exact(wet, !enabled, enabled, true), 'waterlogged trapdoor manual use failed')
     await place('redstone_block', 1, wetRedundant)
@@ -3506,7 +3510,7 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(exact(dry, false, false, false) && exact(wet, false, false, true),
       'nonadjacent redstone input incorrectly changed trapdoor')
     await place('redstone_block', 1, first)
-    await wait(() => exact(dry, enabled, enabled, false), 'direct redstone did not change both dry wooden trapdoor flags')
+    await wait(() => exact(dry, enabled, enabled, false), 'direct redstone did not change both dry trapdoor flags')
     await place('redstone_block', 1, redundant)
     await remove(first)
     assert.ok(exact(dry, enabled, enabled, false), 'one redundant source break changed dry trapdoor')
@@ -3517,7 +3521,7 @@ async function check (server, actor, viewer, enabled) {
     select(4)
     actor.bot._client.write('block_dig', { status: 0, location: wet, face: 1, sequence: ++actor.sequence })
     await wait(() => have(wet, 'water') && prop(wet, 'level', 0), 'breaking the wet trapdoor did not release its source')
-    console.log(`PASS ${actor.version}: ${enabled ? 'dry and wet wooden trapdoors follow actual power edges, preserving manual state and contained water' : 'direct wooden trapdoor power remains disabled'}.`)
+    console.log(`PASS ${actor.version}: ${dryBlock} and ${wetBlock}; ${enabled ? 'actual power edges preserve manual state between edges and contained water' : 'direct power remains disabled'}.`)
     return
   }
   if (wetIronTrapdoorFixture) {
