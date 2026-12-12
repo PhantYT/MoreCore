@@ -4431,6 +4431,7 @@ impl Region {
                 }
                 (1, 0 | 1) => p.inventory.click_plain_shift(click.slot),
                 (2, 0..=8) => p.inventory.click_plain_hotbar_swap(click.slot, click.button),
+                (2, 40) => p.inventory.click_plain_offhand_swap(click.slot),
                 (6, 0 | 1) => p.inventory.click_plain_collect(click.slot, click.button),
                 _ => false,
             };

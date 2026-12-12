@@ -20,6 +20,7 @@ const binary = process.env.MC_PLAIN_INVENTORY_BINARY
 const testHotbarSwap = process.env.MC_PLAIN_HOTBAR_SWAP === '1'
 const testCursorSwap = process.env.MC_PLAIN_CURSOR_SWAP === '1'
 const testCollect = process.env.MC_PLAIN_DOUBLE_CLICK === '1'
+const testOffhand = process.env.MC_PLAIN_OFFHAND_SWAP === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainInv${index}`, level: 3 }))
@@ -237,7 +238,8 @@ async function check (server, state, index, enabled) {
   }
 
   if (!enabled) {
-    if (testCollect) click(state, 9, { mode: 6, forged: true })
+    if (testOffhand) click(state, 36, { mode: 2, mouseButton: 40, forged: true })
+    else if (testCollect) click(state, 9, { mode: 6, forged: true })
     else if (testHotbarSwap) click(state, 9, { mode: 2, mouseButton: 0, forged: true })
     else click(state, 36, { forged: true })
     // A following command on the same connection proves the ignored click has
@@ -245,6 +247,39 @@ async function check (server, state, index, enabled) {
     await teleport(server, state, [x, 4, 7.5])
     inventory(5, 0, 0, 'feature off')
     console.log(`PASS ${state.version}: no inventory movement without opt-in.`)
+    return
+  }
+
+  if (testOffhand) {
+    const stone = state.bot.registry.itemsByName.stone.id
+    const cobble = state.bot.registry.itemsByName.cobblestone.id
+    const entry = stack => count(stack) ? [stack.itemId, count(stack)] : null
+    const swap = async (target, options, accepted, expected) => {
+      const first = state.packets.length
+      const action = click(state, target, { mode: 2, mouseButton: 40, forged: true, ...options })
+      await wait(() => state.packets.slice(first).some(packet => packet.name === 'window_items'),
+        'no authoritative inventory after offhand swap')
+      if (state.legacy) {
+        const ack = state.packets.slice(first).find(packet => packet.name === 'transaction' && packet.action === action)
+        assert.equal(ack?.accepted, accepted, 'legacy exact offhand acknowledgement')
+        if (!accepted) state.bot._client.write('transaction', { windowId: 0, action, accepted: true })
+      }
+      assert.deepEqual([9, 36, 45].map(slot => entry(state.slots[slot])), expected)
+      assert.equal(count(state.cursor), 0)
+    }
+    await swap(5, {}, false, [null, [stone, 5], null])
+    if (!state.legacy) await swap(36, { stateId: (state.stateId + 1) & 32767 }, false, [null, [stone, 5], null])
+    await swap(36, {}, true, [null, null, [stone, 5]])
+    await teleport(server, state, [x, 4, 5.5])
+    state.bot.chat('/morecore test-item cobblestone 3')
+    await wait(() => new Set(state.drops.map(drop => drop.entityId)).size === 2, 'second stack did not spawn')
+    positionPacket(state, [x + 2, 4, 5.5])
+    await wait(() => state.slots[36]?.itemId === cobble && count(state.slots[36]) === 3, 'second trusted stack not collected')
+    await swap(36, {}, true, [null, [stone, 5], [cobble, 3]])
+    await swap(9, {}, true, [[cobble, 3], [stone, 5], null])
+    assert.equal(state.slots.reduce((sum, item) => sum + count(item), count(state.cursor)), 8)
+    assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, 2, 'offhand swap spawned extra entities')
+    console.log(`PASS ${state.version}: F swaps attested stacks between ordinary slots and offhand; special/stale attempts refused.`)
     return
   }
 
@@ -356,7 +391,7 @@ async function check (server, state, index, enabled) {
       assert.notEqual(state.stateId, before, 'swap did not advance window state')
       await checkSwap(9, 0, false, [[cobble, 3], [stone, 5], null], before)
     }
-    await checkSwap(9, 40, false, [[cobble, 3], [stone, 5], null])
+    await checkSwap(9, 41, false, [[cobble, 3], [stone, 5], null])
     await checkSwap(5, 0, false, [[cobble, 3], [stone, 5], null])
     await checkSwap(36, 8, true, [[cobble, 3], null, [stone, 5]])
     await checkSwap(44, 8, true, [[cobble, 3], null, [stone, 5]])

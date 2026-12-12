@@ -11,7 +11,7 @@ use super::{
     chest_fenced_job::{FencedChestOutcome, FencedChestRequest, LiveChestOutcome, LiveChestWork},
     pregen::Pregen,
     region::Region,
-    regions::{Regionizer, SectionPos},
+    regions::{RegionId, Regionizer, SectionPos},
     storage_io::{Completion, DiskReply, DiskWork, Rejected, StorageIo, SubmitFailure, Ticket},
     world::{ChunkSaveToken, WorldInfo},
 };
@@ -82,6 +82,12 @@ where
     Ok(())
 }
 
+fn save_scan_start(last: Option<RegionId>, len: usize) -> usize {
+    last.and_then(|id| (id as usize).checked_add(1))
+        .filter(|&start| start < len)
+        .unwrap_or(0)
+}
+
 pub(super) struct PersistentChunks {
     io: StorageIo,
     pregen_only: bool,
@@ -92,6 +98,7 @@ pub(super) struct PersistentChunks {
     chest_recovery_required: bool,
     loading: FxHashSet<ChunkPos>,
     read_cursor: Option<PlayerId>,
+    save_cursor: Option<RegionId>,
     portal_reads: usize,
     failed_portal_loads: VecDeque<ChunkPos>,
     pub(super) pregen: Pregen,
@@ -109,6 +116,7 @@ impl PersistentChunks {
             chest_recovery_required: false,
             loading: FxHashSet::default(),
             read_cursor: None,
+            save_cursor: None,
             portal_reads: 0,
             failed_portal_loads: VecDeque::new(),
             pregen: Pregen::default(),
@@ -398,10 +406,21 @@ impl PersistentChunks {
     }
 
     fn queue_saves(&mut self, regions: &mut Regionizer<Region>, mut budget: usize) -> io::Result<()> {
-        for (_, region) in regions.iter_mut() {
+        // Dirty regions can keep refilling the six-slot tick budget, so restart after the
+        // last writer instead of always draining the lowest numbered slot first. A cursor
+        // may outlive a merged/split region; it is only a slot boundary, not an owner reference.
+        if budget == 0 {
+            return Ok(());
+        }
+        let slots = regions.slots_mut();
+        let start = save_scan_start(self.save_cursor, slots.len());
+        let (head, tail) = slots.split_at_mut(start);
+        let order = tail.iter_mut().zip(start..).chain(head.iter_mut().zip(0..start));
+        for (slot, index) in order {
             if budget == 0 {
                 break;
             }
+            let Some(region) = slot else { continue };
             let saves = region.chunks.prepare_saves(budget);
             let mut queue_error = None;
             for save in saves {
@@ -412,6 +431,7 @@ impl PersistentChunks {
                 match self.io.submit(DiskWork::SaveChunk(Box::new(save.stored))) {
                     Ok(ticket) => {
                         self.pending.insert(ticket, Pending::Save(save.token));
+                        self.save_cursor = Some(index as RegionId);
                         budget -= 1;
                     }
                     Err(e) => {
@@ -615,6 +635,44 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn dirty_region_cannot_consume_the_next_regions_save_budget() {
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let mut disk = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let busy = regions.create();
+        let later = regions.create();
+        let distant = ChunkPos::new(64, 0);
+        let stone = morecore_data::BlockState::default_of("stone").unwrap();
+        for (id, x) in [(busy, 0), (busy, 1), (later, distant.x)] {
+            let pos = ChunkPos::new(x, 0);
+            let r = regions.get_mut(id).unwrap();
+            assert!(r.chunks.load(pos, 0, &world));
+            assert_eq!(
+                r.chunks.set_block(BlockPos::new(x * 16, 8, 0), stone),
+                Some(morecore_data::BlockState::AIR)
+            );
+        }
+
+        // Without rotation the second call spends the whole budget on the busy region again.
+        disk.queue_saves(&mut regions, 1).unwrap();
+        assert_eq!(disk.save_cursor, Some(busy));
+        disk.queue_saves(&mut regions, 1).unwrap();
+        assert_eq!(disk.save_cursor, Some(later));
+        let queued = |pos| {
+            disk.pending
+                .values()
+                .any(|work| matches!(work, Pending::Save(token) if token.pos == pos))
+        };
+        assert!(queued(distant));
+        assert_eq!(disk.pending.len(), 2);
+
+        disk.queue_saves(&mut regions, 1).unwrap();
+        assert_eq!(disk.save_cursor, Some(busy));
+        assert_eq!(disk.pending.len(), 3);
     }
 
     fn missing_chest_request() -> Box<FencedChestRequest> {

@@ -1076,9 +1076,6 @@ impl Inventory {
     /// Two occupied endpoints are validated before mutating either, and the
     /// authoritative write invalidates any selected-stack transaction token.
     pub(super) fn click_plain_hotbar_swap(&mut self, slot: i16, key: i8) -> bool {
-        if self.plain_cursor.is_some() {
-            return false;
-        }
         let Some(slot) = Self::window_click_slot(slot) else {
             return false;
         };
@@ -1088,7 +1085,18 @@ impl Inventory {
         if key >= OFFHAND - HOTBAR_START {
             return false;
         }
-        let hotbar = HOTBAR_START + key;
+        self.swap_plain_window_slots(slot, HOTBAR_START + key)
+    }
+
+    /// F over an ordinary slot, while the player inventory is open (SWAP button 40).
+    pub(super) fn click_plain_offhand_swap(&mut self, slot: i16) -> bool {
+        Self::window_click_slot(slot).is_some_and(|slot| self.swap_plain_window_slots(slot, OFFHAND))
+    }
+
+    fn swap_plain_window_slots(&mut self, slot: usize, other: usize) -> bool {
+        if self.plain_cursor.is_some() {
+            return false;
+        }
         let endpoint = |slot: usize| {
             let item = self.get(slot);
             if item.is_none() {
@@ -1097,14 +1105,14 @@ impl Inventory {
                 self.known_window_stack(slot).map(|(stack, _)| Some(stack))
             }
         };
-        let (Some(left), Some(right)) = (endpoint(slot), endpoint(hotbar)) else {
+        let (Some(left), Some(right)) = (endpoint(slot), endpoint(other)) else {
             return false;
         };
         // Same endpoint or byte-identical ordinary content needs no new state id.
-        if slot == hotbar || left == right {
+        if slot == other || left == right {
             return true;
         }
-        for (destination, item) in [(slot, right), (hotbar, left)] {
+        for (destination, item) in [(slot, right), (other, left)] {
             if let Some(stack) = item {
                 self.set_plain(destination, stack);
             } else {
@@ -1388,6 +1396,40 @@ mod tests {
 
     fn named(name: &str, count: i32) -> ItemStack {
         ItemStack::new(morecore_data::item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn offhand_window_swap_moves_trusted_stacks_and_invalidates_selected_token() {
+        let mut inv = Inventory::default();
+        inv.set_plain(HOTBAR_START, named("stone", 5));
+        inv.set_plain(OFFHAND, named("cobblestone", 3));
+        let before = inv.plan_plain_drop(false).unwrap();
+        assert!(inv.click_plain_offhand_swap(HOTBAR_START as i16));
+        assert_eq!(inv.get(HOTBAR_START), Some(named("cobblestone", 3)));
+        assert_eq!(inv.get(OFFHAND), Some(named("stone", 5)));
+        assert!(!inv.commit_plain_drop(before), "stale selected token");
+        assert!(inv.click_plain_offhand_swap(MAIN_START as i16));
+        assert_eq!(inv.get(MAIN_START), Some(named("stone", 5)));
+        assert_eq!(inv.get(OFFHAND), None);
+    }
+
+    #[test]
+    fn offhand_window_swap_refuses_opaque_endpoints_special_target_and_nonempty_cursor() {
+        let mut inv = Inventory::default();
+        inv.set_plain(HOTBAR_START, named("stone", 5));
+        inv.set(OFFHAND, Some(named("cobblestone", 3)));
+        assert!(!inv.click_plain_offhand_swap(HOTBAR_START as i16));
+        inv.set_plain(OFFHAND, named("cobblestone", 3));
+        inv.set(MAIN_START, Some(named("stone", 2)));
+        assert!(!inv.click_plain_offhand_swap(MAIN_START as i16));
+        for slot in [-1, 0, 1, 5, 8, 45, 46] {
+            assert!(!inv.click_plain_offhand_swap(slot));
+        }
+        assert!(inv.click_plain_left(HOTBAR_START as i16));
+        assert!(!inv.click_plain_offhand_swap(HOTBAR_START as i16));
+        assert!(inv.close_plain_cursor());
+        assert_eq!(inv.get(HOTBAR_START), Some(named("stone", 5)));
+        assert_eq!(inv.get(OFFHAND), Some(named("cobblestone", 3)));
     }
 
     #[test]

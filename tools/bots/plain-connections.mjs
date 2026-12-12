@@ -191,6 +191,9 @@ async function check (server, actor, viewer, enabled) {
   }
   const connect = (position, east, west, label) => wait(() => chain(position, east, west), label)
 
+  const ground = actor.legacy ? { onGround: true } :
+    { flags: { onGround: true, hasHorizontalCollision: false } }
+  actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
   await place('oak_fence', 0, westFence)
   await connect(westFence, false, false, 'isolated fence has unexpected arms')
   await place('oak_fence', 0, eastFence)
@@ -198,6 +201,26 @@ async function check (server, actor, viewer, enabled) {
   await connect(eastFence, false, enabled, 'east fence west arm mismatch')
   await dig(eastFence)
   await connect(westFence, false, false, 'west fence remains connected after removal')
+  await place('crimson_fence', 0, eastFence)
+  await connect(westFence, enabled, false, 'oak fence must join crimson fence across seam')
+  await connect(eastFence, false, enabled, 'crimson fence must join oak fence in reverse')
+  await dig(eastFence)
+  await place('nether_brick_fence', 0, eastFence)
+  await connect(westFence, false, false, 'wooden fence must not join Nether brick')
+  await connect(eastFence, false, false, 'Nether brick must not join wooden fence')
+  await dig(eastFence)
+  await place('crimson_fence_gate', 0, eastFence)
+  await wait(() => both(state => property(state, eastFence, 'facing') === 'south'), 'expected the gate hinge axis to be X')
+  await connect(westFence, enabled, false, 'perpendicular crimson gate must connect to wood')
+  await dig(eastFence)
+  await place('oak_slab', 0, eastFence)
+  await wait(() => both(state => property(state, eastFence, 'type') === 'bottom'), 'expected partial slab fixture')
+  await connect(westFence, false, false, 'partial slab must not provide a full fence face')
+  await place('oak_slab', 0, eastFence)
+  await wait(() => both(state => property(state, eastFence, 'type') === 'double'), 'expected double-slab fixture')
+  await connect(westFence, enabled, false, 'double slab must provide a full fence face')
+  await dig(eastFence)
+  await connect(westFence, false, false, 'removing full slab clears the fence arm')
 
   await place('glass_pane', 1, glass)
   await place('red_stained_glass_pane', 2, colored)

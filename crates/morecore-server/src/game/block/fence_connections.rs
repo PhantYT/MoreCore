@@ -1,7 +1,9 @@
 //! Conservative fence connections using loaded, canonical block states only.
 
-use morecore_data::BlockState;
+use morecore_data::{BlockState, block_has_tag};
 use morecore_types::Direction;
+
+use super::place::known_full_attachment_face;
 
 const SIDES: [Direction; 4] = [
     Direction::North,
@@ -10,68 +12,71 @@ const SIDES: [Direction; 4] = [
     Direction::West,
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Fence {
-    Wood,
-    NetherBrick,
+fn wooden_fence(state: BlockState) -> Option<bool> {
+    (state.is_valid() && block_has_tag(state.block_id(), "fences"))
+        .then(|| block_has_tag(state.block_id(), "wooden_fences"))
 }
 
-fn fence(name: &str) -> Option<Fence> {
-    match name {
-        "oak_fence" | "spruce_fence" | "birch_fence" | "jungle_fence" | "acacia_fence" | "dark_oak_fence" => {
-            Some(Fence::Wood)
-        }
-        "nether_brick_fence" => Some(Fence::NetherBrick),
-        _ => None,
-    }
-}
-
-fn connects(kind: Fence, side: Direction, neighbor: BlockState) -> bool {
+fn connects(wooden: bool, side: Direction, neighbor: BlockState) -> Option<bool> {
     let name = neighbor.block().name;
-    if let Some(other) = fence(name) {
-        return kind == other;
+    if let Some(other_wooden) = wooden_fence(neighbor) {
+        return Some(wooden == other_wooden);
     }
-    match name {
-        "oak_fence_gate"
-        | "spruce_fence_gate"
-        | "birch_fence_gate"
-        | "jungle_fence_gate"
-        | "acacia_fence_gate"
-        | "dark_oak_fence_gate" => neighbor.get("facing").is_some_and(|facing| {
-            SIDES
-                .iter()
-                .any(|d| d.name() == facing && d.axis() != side.axis())
-        }),
-        // Explicit full cubes only, until the shape-aware connection rules are available.
-        "stone" | "cobblestone" | "granite" | "diorite" | "andesite" | "grass_block" | "dirt" | "bedrock"
-        | "oak_planks" | "spruce_planks" | "birch_planks" | "jungle_planks" | "acacia_planks"
-        | "dark_oak_planks" => true,
-        _ => false,
+    if name.ends_with("_fence_gate") {
+        let facing = neighbor.get("facing")?;
+        let direction = SIDES.iter().find(|d| d.name() == facing)?;
+        return Some(direction.axis() != side.axis());
     }
+    if name.ends_with("_slab") || name.ends_with("_stairs") {
+        return Some(known_full_attachment_face(neighbor, side.opposite()));
+    }
+    if neighbor.is_air()
+        || block_has_tag(neighbor.block_id(), "walls")
+        || super::pane_connections::is_pane_or_iron_bars(name)
+        || matches!(name, "water" | "lava")
+    {
+        return Some(false);
+    }
+    // Only the known ordinary full cubes, not a generic collision test.
+    matches!(
+        name,
+        "stone"
+            | "cobblestone"
+            | "granite"
+            | "diorite"
+            | "andesite"
+            | "grass_block"
+            | "dirt"
+            | "bedrock"
+            | "oak_planks"
+            | "spruce_planks"
+            | "birch_planks"
+            | "jungle_planks"
+            | "acacia_planks"
+            | "dark_oak_planks"
+    )
+    .then_some(true)
 }
 
-/// Compute North, East, South and West connections in that order. Unavailable or invalid
-/// neighbors leave their side unchanged; valid neighbors use the explicit supported rules.
+/// Compute North, East, South and West connections in that order. An
+/// unavailable neighbor or an unknown support shape leaves its side unchanged.
 /// Returns None only for an invalid/unsupported source or missing canonical side property.
 pub(in crate::game) fn connected_fence(
     state: BlockState,
     neighbors: [Option<BlockState>; 4],
 ) -> Option<BlockState> {
-    if !state.is_valid() {
-        return None;
-    }
-    let kind = fence(state.block().name)?;
+    let wooden = wooden_fence(state)?;
     let mut result = state;
     for (side, neighbor) in SIDES.into_iter().zip(neighbors) {
-        if let Some(neighbor) = neighbor.filter(|state| state.is_valid()) {
-            let value = if connects(kind, side, neighbor) {
-                "true"
-            } else {
-                "false"
-            };
-            if result.get(side.name()) != Some(value) {
-                result = result.with(side.name(), value)?;
-            }
+        let Some(connect) = neighbor
+            .filter(|s| s.is_valid())
+            .and_then(|s| connects(wooden, side, s))
+        else {
+            continue;
+        };
+        let value = if connect { "true" } else { "false" };
+        if result.get(side.name()) != Some(value) {
+            result = result.with(side.name(), value)?;
         }
     }
     Some(result)
@@ -116,7 +121,7 @@ mod tests {
     }
 
     #[test]
-    fn whitelist_connects_full_cubes_but_excludes_unproved_shapes_and_fences() {
+    fn known_faces_connect_and_unproved_shapes_preserve_the_existing_arm() {
         for name in [
             "stone",
             "cobblestone",
@@ -141,17 +146,22 @@ mod tests {
             oak,
             [
                 Some(state("oak_slab[type=double]")),
-                Some(state("oak_stairs")),
+                Some(state("oak_slab[type=top]")),
                 Some(state("crimson_fence")),
                 Some(state("glass")),
             ],
         )
         .unwrap();
-        assert_eq!(result, state("oak_fence"));
+        assert_eq!(result, state("oak_fence[north=true,south=true,west=true]"));
+        let stair = Some(state("oak_stairs[facing=west,shape=straight]"));
+        assert_eq!(
+            connected_fence(state("oak_fence"), [stair; 4]),
+            Some(state("oak_fence[east=true]"))
+        );
     }
 
     #[test]
-    fn classic_gate_connects_perpendicular_to_facing_even_when_open() {
+    fn all_canonical_gate_families_join_perpendicular_to_facing_even_when_open() {
         let east = Some(state("spruce_fence_gate[facing=east,open=true]"));
         let south = Some(state("oak_fence_gate[facing=south,powered=true]"));
         let oak = state("oak_fence");
@@ -162,7 +172,7 @@ mod tests {
         assert_eq!(connected_fence(oak, [south, east, south, east]), Some(oak));
         assert_eq!(
             connected_fence(oak, [Some(state("cherry_fence_gate[facing=east]")); 4]),
-            Some(oak)
+            Some(state("oak_fence[north=true,south=true]"))
         );
     }
 
@@ -173,7 +183,7 @@ mod tests {
             connected_fence(fence, [None, None, None, Some(BlockState(u16::MAX))]),
             Some(fence)
         );
-        for unsupported in [state("crimson_fence"), state("air"), BlockState(u16::MAX)] {
+        for unsupported in [state("stone"), state("air"), BlockState(u16::MAX)] {
             assert_eq!(connected_fence(unsupported, [None; 4]), None);
         }
     }
