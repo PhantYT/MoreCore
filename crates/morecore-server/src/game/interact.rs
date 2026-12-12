@@ -7960,6 +7960,9 @@ impl Region {
         }) {
             if p.eating.start(plan, ctx.tick) {
                 p.cancel_mining();
+                if ctx.config.experimental_vitals {
+                    p.clear_disallowed_sprint();
+                }
             }
         }
         p.metadata_dirty |= previous != p.eating.hand();

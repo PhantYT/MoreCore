@@ -21,6 +21,7 @@ const binary = process.env.MC_END_GATEWAY_BINARY
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const profile = { version: '1.21.11', name: 'GatewayTraveler' }
 const upperBody = process.env.MC_END_GATEWAY_UPPER === '1'
+const edgeContact = process.env.MC_END_GATEWAY_EDGE === '1'
 const clients = new Set()
 
 function uuid (name) {
@@ -124,12 +125,13 @@ function enter (server, profile) {
   })
   bot._client.on('map_chunk', p => {
     if (p.x === 0 && p.z === 0) state.loads++
+    if (p.x === -1 && p.z === 0) state.edgeNeighborLoaded = true
   })
   return state
 }
 
 const end = 'minecraft:the_end'
-const source = [4, upperBody ? 66 : 64, 4]
+const source = [edgeContact ? 0 : 4, upperBody ? 66 : 64, 4]
 const nonExact = [6, 64, 4]
 const unsafe = [8, 64, 4]
 const destination = [11, upperBody ? 65 : 64, 11]
@@ -172,6 +174,8 @@ async function seedFromGameplay (server, state) {
   await state.bot.creative.setInventorySlot(36, new Item(state.bot.registry.itemsByName.diamond_block.id, 16))
   state.bot.setQuickBarSlot(0)
   for (const [i, p] of [source, nonExact, unsafe, destination].entries()) {
+    if (edgeContact && i === 0) await teleport(server, state, [1.5, 64, 2.5])
+    if (edgeContact && i === 1) await teleport(server, state, [6.5, 64, 2.5])
     if (i === 3) await teleport(server, state, [10.5, 64, 9.5])
     const support = new Vec3(p[0], p[1] - 1, p[2])
     if (p[1] > 64) {
@@ -279,11 +283,31 @@ try {
       await sleep(350)
       assert.equal(traveler.positions, before, 'Invalid gateway performed a teleport at ' + p)
     }
-    await teleport(server, traveler, coords([4, 64, 3]))
+    if (edgeContact) {
+      // The exact gateway is the first column of chunk (0,0). The player
+      // remains centered in (-1,0) for both edge samples and does not request
+      // a chunk crossing to make the destination trigger available.
+      const [, y, z] = coords(sourceFeet)
+      await teleport(server, traveler, [-0.31, y, z - 1])
+      await until(() => traveler.edgeNeighborLoaded && traveler.loads &&
+        traveler.bot.blockAt(new Vec3(...source))?.name === 'end_gateway' &&
+        traveler.bot.blockAt(new Vec3(-1, 63, 4))?.name === 'end_stone',
+      'Both loaded chunks are required before the gateway edge test', () => problem(server, [traveler]))
+      const outside = traveler.positions
+      move(traveler, [-0.31, y, z])
+      await sleep(450)
+      assert.equal(traveler.positions, outside, 'No-overlap body was teleported')
+    } else {
+      await teleport(server, traveler, coords([source[0], 64, 3]))
+    }
     const before = traveler.positions
-    move(traveler, coords(sourceFeet))
+    const contact = coords(sourceFeet)
+    if (edgeContact) contact[0] = -0.25
+    move(traveler, contact)
     await until(() => traveler.positions > before && coords(destinationLanding).every((n, i) => n === traveler.position[i]),
-      upperBody ? 'Upper-body gateway did not reach the exact head-cell landing' : 'Valid exact gateway did not teleport within the End', () => problem(server, [traveler]), 2500)
+      edgeContact ? 'Loaded cross-chunk body edge did not reach the exact gateway landing'
+        : upperBody ? 'Upper-body gateway did not reach the exact head-cell landing' : 'Valid exact gateway did not teleport within the End',
+      () => problem(server, [traveler]), 2500)
     await sleep(2350)
     assert.equal(traveler.positions, before + 1, 'Gateway bounced while standing on its return link')
     assert.equal(traveler.connections, 1)
@@ -293,6 +317,7 @@ try {
     await teleport(server, traveler, [6.5, 64, 2.5])
     await stop(server, true)
     assert.deepEqual(await readFile(path), expectedAnvil, 'Gateway reads modified the retained terrain document')
+    if (edgeContact) console.log(`PASS ${version}: loaded cross-chunk body edge teleports; nearby non-overlapping body stays put.`)
     console.log(`PASS ${version}: same-End gateway preserves inventory and NBT, rejects non-exact and unsafe links, and avoids bouncing.`)
   }
 } catch (error) {

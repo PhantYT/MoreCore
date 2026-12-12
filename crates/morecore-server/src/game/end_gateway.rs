@@ -8,8 +8,8 @@ use morecore_world::state::StateInfo;
 const BORDER: i32 = 29_999_984;
 const COOLDOWN_TICKS: u64 = 40;
 
-/// Sample only the player's loaded center column, but include every vertical cell
-/// actually intersected by the tracked standing/crouched body.
+/// Sample only loaded cells actually overlapped by the standing/crouched body,
+/// starting at the center column. A body can touch an adjacent chunk.
 fn contact_cells([x, y, z]: [f64; 3], sneaking: bool) -> impl Iterator<Item = BlockPos> {
     let in_bounds = x.is_finite()
         && y.is_finite()
@@ -17,15 +17,23 @@ fn contact_cells([x, y, z]: [f64; 3], sneaking: bool) -> impl Iterator<Item = Bl
         && x.abs() < f64::from(BORDER)
         && z.abs() < f64::from(BORDER)
         && (0.0..256.0).contains(&y);
+    let columns = move |v| {
+        super::portal::touched_columns(v)
+            .into_iter()
+            .flatten()
+            .filter(|&cell| cell.unsigned_abs() < BORDER as u32)
+    };
     let feet = y.floor() as i32;
     let height = if sneaking { 1.5 } else { 1.8 };
     // Top just touching a cell boundary does not overlap that cell.
     let top_exclusive = (y + height).ceil().min(256.0) as i32;
     in_bounds
-        .then_some(feet..top_exclusive)
+        .then_some(x)
         .into_iter()
-        .flatten()
-        .map(move |py| BlockPos::new(x.floor() as i32, py, z.floor() as i32))
+        .flat_map(columns)
+        .flat_map(move |bx| {
+            columns(z).flat_map(move |bz| (feet..top_exclusive).map(move |py| BlockPos::new(bx, py, bz)))
+        })
 }
 
 pub(super) fn contact(
@@ -182,7 +190,7 @@ mod tests {
 
     #[test]
     fn gateway_contact_samples_upper_body_only_when_its_occupied_cells_overlap() {
-        let pos = [-0.25, 64.25, 15.75];
+        let pos = [-0.5, 64.25, 15.5];
         let upper = BlockPos::new(-1, 66, 15);
         let standing: Vec<_> = contact_cells(pos, false).collect();
         let crouched: Vec<_> = contact_cells(pos, true).collect();
@@ -195,11 +203,25 @@ mod tests {
         assert_eq!(contact(pos, false, gateway), Some(upper));
         assert_eq!(contact(pos, true, gateway), None);
 
-        assert!(!contact_cells([-0.25, 64.5, 15.75], true).any(|p| p == upper));
+        assert!(!contact_cells([-0.5, 64.5, 15.5], true).any(|p| p == upper));
         assert_eq!(
-            contact_cells([-0.25, 255.8, 15.75], false).collect::<Vec<_>>(),
+            contact_cells([-0.5, 255.8, 15.5], false).collect::<Vec<_>>(),
             [BlockPos::new(-1, 255, 15)]
         );
+    }
+
+    #[test]
+    fn gateway_contact_samples_a_loaded_body_edge_across_a_chunk_border() {
+        let gateway = BlockPos::new(0, 66, 15);
+        let edge = [-0.25, 64.25, 15.5];
+        assert_ne!(BlockPos::new(-1, 64, 15).chunk(), gateway.chunk());
+        let block = |p| (p == gateway).then(|| state("end_gateway"));
+        assert_eq!(contact(edge, false, block), Some(gateway));
+        assert_eq!(contact(edge, true, block), None);
+        assert_eq!(contact([-0.31, edge[1], edge[2]], false, block), None);
+        assert_eq!(contact(edge, false, |_| None), None);
+        assert_eq!(contact_cells(edge, false).count(), 6);
+        assert_eq!(contact_cells([-0.25, 64.25, 15.75], false).count(), 12);
     }
 
     #[test]
@@ -209,7 +231,7 @@ mod tests {
             contact([2.4, 64.8, 1.1], false, gateway),
             Some(BlockPos::new(2, 65, 1))
         );
-        assert!(contact([1.9, 64.8, 1.1], false, gateway).is_none());
+        assert!(contact([1.65, 64.8, 1.1], false, gateway).is_none());
         assert!(contact([f64::NAN, 64.8, 1.1], false, gateway).is_none());
         let mut passage = Passage::start(10);
         assert!(!passage.allows(true, 50));

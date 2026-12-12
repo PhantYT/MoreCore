@@ -200,8 +200,8 @@ impl Vitals {
         self.is_alive() && self.wire.food > 6
     }
 
-    pub(super) fn sprint_allowed(&self, sneaking: bool) -> bool {
-        !sneaking && self.has_food_to_sprint()
+    pub(super) fn sprint_allowed(&self, sneaking: bool, eating: bool) -> bool {
+        !sneaking && !eating && self.has_food_to_sprint()
     }
 
     pub fn can_eat(&self) -> bool {
@@ -1029,11 +1029,19 @@ mod tests {
     #[test]
     fn crouch_blocks_survival_sprint_independently_of_the_food_threshold() {
         let v = Vitals::default();
-        assert!(v.sprint_allowed(false));
-        assert!(!v.sprint_allowed(true));
+        assert!(v.sprint_allowed(false, false));
+        assert!(!v.sprint_allowed(true, false));
         let hungry = Vitals::from_saved(20.0, 6, 0.0, 0.0).unwrap();
-        assert!(!hungry.sprint_allowed(false));
-        assert!(!hungry.sprint_allowed(true));
+        assert!(!hungry.sprint_allowed(false, false));
+        assert!(!hungry.sprint_allowed(true, false));
+    }
+
+    #[test]
+    fn active_food_use_disallows_sprinting_even_with_ample_hunger_budget() {
+        let vitals = Vitals::default();
+        assert!(vitals.sprint_allowed(false, false));
+        assert!(!vitals.sprint_allowed(false, true));
+        assert!(!vitals.sprint_allowed(true, true));
     }
 
     #[test]

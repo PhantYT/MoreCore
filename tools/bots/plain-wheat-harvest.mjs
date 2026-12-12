@@ -438,21 +438,26 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
     dig(plot.pos, 0, sequence, face)
     await wait(() => has(plot.pos, 'air') && participants.every(state => {
       const stacks = items(state, plot.pos)
-      return stacks.length > 0 && stacks.every(Boolean)
+      return stacks.some(stack => stack?.[0] === name) && stacks.every(Boolean)
     }), `${name} harvest did not publish removal and item metadata to both clients`)
     assert.ok(has(plot.soilAt, plot.soil ?? 'farmland'))
     // A mature potato may randomly emit a separate poisonous stack. The
     // exhaustive rule test covers both outcomes without altering live RNG.
     await sendFence()
-    const loot = items(actor, plot.pos)
-    const [[type, count], bonus] = loot
-    assert.equal(type, name)
+    const compareLoot = (a, b) => a[0].localeCompare(b[0]) || a[1] - b[1]
+    const loot = items(actor, plot.pos).sort(compareLoot)
+    const primary = loot.filter(stack => stack[0] === name)
+    const bonuses = loot.filter(stack => stack[0] !== name)
+    assert.equal(primary.length, 1)
+    const count = primary[0][1]
     assert.ok(count >= min && count <= max, `${name} count out of range: ${count}`)
-    assert.ok(loot.length <= (allowPoison ? 2 : 1))
+    assert.ok(bonuses.length <= (allowPoison ? 1 : 0))
+    const [bonus] = bonuses
     if (bonus) assert.deepEqual(bonus, ['poisonous_potato', 1])
-    assert.deepEqual(items(viewer, plot.pos), loot)
-    const ids = at(actor, plot.pos).map(p => p.entityId)
-    assert.deepEqual(at(viewer, plot.pos).map(p => p.entityId), ids)
+    assert.deepEqual(items(viewer, plot.pos).sort(compareLoot), loot)
+    const sortedIds = state => at(state, plot.pos).map(p => p.entityId).sort((a, b) => a - b)
+    const ids = sortedIds(actor)
+    assert.deepEqual(sortedIds(viewer), ids)
     dig(plot.pos, 0, sequence, face)
     dig(plot.pos, 2, ++actor.sequence, face)
     await sendFence()

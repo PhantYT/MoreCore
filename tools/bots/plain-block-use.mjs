@@ -22,7 +22,8 @@ const lavaWetSlabFixture = process.env.MC_PLAIN_LAVA_WET_SLAB === '1'
 const lavaFixture = process.env.MC_PLAIN_LAVA_WATER === '1'
 const lavaCobble = process.env.MC_PLAIN_LAVA_COBBLE === '1'
 const lavaFlowing = lavaCobble || process.env.MC_PLAIN_LAVA_FLOWING === '1'
-const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1'
+const seagrassSandFixture = process.env.MC_PLAIN_SEAGRASS_SAND_SUPPORT === '1'
+const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1' || seagrassSandFixture
 const seaPickleWetFixture = process.env.MC_PLAIN_WET_SEA_PICKLE_SUPPORT === '1'
 const wetLanternFixture = process.env.MC_PLAIN_WET_LANTERN_SUPPORT === '1'
 const wetWallSignFixture = process.env.MC_PLAIN_WET_WALL_SIGN_SUPPORT === '1'
@@ -241,7 +242,7 @@ async function launch (label, experimental) {
       (deadBushSoilFixture && experimental ? 'experimental-dead-bush-soil = true\n' : '') +
       (farmlandWaterFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\nexperimental-farmland-tilling = true\n' : '') +
       (farmlandWaterFixture && experimental ? 'experimental-farmland-water-edits = true\n' : '') +
-      (seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
+      (seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:${seagrassSandFixture ? 'sand' : 'dirt'},minecraft:water[level=0]"\n` : '') +
       (seagrassFixture && experimental ? 'experimental-seagrass-support = true\n' : '') +
       (seaPickleWetFixture && experimental ? 'experimental-wet-sea-pickle-support = true\n' : '') +
       (wetLanternFixture && experimental ? 'experimental-wet-lantern-support = true\n' : '') +
@@ -3071,7 +3072,16 @@ async function check (server, actor, viewer, enabled) {
     const dig = pos => actor.bot._client.write('block_dig', {
       status: 0, location: pos, face: 1, sequence: ++actor.sequence
     })
-    await place('seagrass', 0, plant)
+    if (seagrassSandFixture) {
+      const floor = plant.offset(0, -1, 0)
+      await wait(() => have(floor, 'sand') && source(plant), 'exact sandy floor and overlying free source did not load')
+      hold('seagrass', 0)
+      use(floor, 1, [0.5, 1, 0.5])
+      console.log(`CONTROL ${actor.version}: actual seagrass item used on sand under a verified free source.`)
+      await wait(() => have(plant, 'seagrass'), 'real seagrass plant did not replace exact free source over sand')
+    } else {
+      await place('seagrass', 0, plant)
+    }
     dig(plant.offset(0, -1, 0))
     await wait(() => have(plant.offset(0, -1, 0), 'air'), 'seagrass floor did not break')
     if (enabled) {

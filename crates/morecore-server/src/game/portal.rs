@@ -27,7 +27,7 @@ impl PortalKind {
     }
 }
 
-fn touched_columns(center: f64) -> [Option<i32>; 2] {
+pub(super) fn touched_columns(center: f64) -> [Option<i32>; 2] {
     let own = center.floor() as i32;
     let low = (center - 0.3).floor() as i32;
     let high = (center + 0.3).ceil() as i32 - 1;

@@ -190,7 +190,9 @@ impl Player {
 
     pub(super) fn sprint_permitted(&self) -> bool {
         !matches!(self.game_mode, GameMode::Survival | GameMode::Adventure)
-            || self.vitals.sprint_allowed(self.sneaking)
+            || self
+                .vitals
+                .sprint_allowed(self.sneaking, self.eating.hand().is_some())
     }
 
     pub(super) fn clear_disallowed_sprint(&mut self) {

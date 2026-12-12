@@ -61,6 +61,8 @@ assert.ok(!testHoneyAtCap || (testHoney && !testHoneyOffhandGlass), 'cap fixture
 const testHandLock = process.env.MC_PLAIN_FOOD_HAND_LOCK === '1'
 assert.ok(!testHandLock || (!offhand && foodKind === 'apple'), 'hand-lock fixture requires ordinary apples')
 const testMetadata = process.env.MC_PLAIN_FOOD_METADATA === '1'
+const testFoodSprint = process.env.MC_PLAIN_FOOD_SPRINT === '1'
+assert.ok(!testFoodSprint || foodKind === 'apple', 'sprint fixture requires ordinary apples')
 const testFoodMenu = process.env.MC_PLAIN_FOOD_MENU === '1'
 const testFoodSound = process.env.MC_PLAIN_FOOD_SOUND === '1'
 const foodSlot = offhand ? 45 : 36
@@ -194,7 +196,7 @@ function enter (server, profile) {
       })
     }
   }
-  if (testMetadata || testFoodSound || testFoodMenu || testHandLock) {
+  if (testMetadata || testFoodSound || testFoodMenu || testHandLock || testFoodSprint) {
     bot._client.on('entity_metadata', packet => {
       const flags = packet.metadata.find(entry => entry.key === (state.legacy ? 7 : 8))
       if (flags && typeof flags.value === 'number') state.livingFlags.push([packet.entityId, flags.value])
@@ -334,7 +336,7 @@ async function check (server, state, index, enabled, chorus) {
   const readFlags = viewer => viewer.livingFlags
     .filter(([id]) => id === state.bot.entity.id)
     .map(([, flags]) => flags)
-  if (testMetadata || testFoodSound || testFoodMenu) {
+  if (testMetadata || testFoodSound || testFoodMenu || testFoodSprint) {
     observer = enter(server, { name: `FoodWatcher${index}`, version: versions[(index + 1) % versions.length] })
     await wait(() => observer.bot.entity && observer.positions > 0, 'watcher login')
     state.bot.chat(`/tp ${observer.name} ${state.name}`)
@@ -387,6 +389,46 @@ async function check (server, state, index, enabled, chorus) {
     assert.equal(state.completions, 0, label + ': unexpected completion event')
     await expectSound(0)
     release()
+  }
+
+  if (testFoodSprint) {
+    const sprintFlags = []
+    observer.bot._client.on('entity_metadata', packet => {
+      if (packet.entityId !== state.bot.entity.id) return
+      const flags = packet.metadata.find(entry => entry.key === 0)
+      if (flags && typeof flags.value === 'number') sprintFlags.push(flags.value)
+    })
+    const sprinting = () => (sprintFlags.at(-1) & 8) === 8
+    const action = () => state.bot._client.write('entity_action', {
+      entityId: state.bot.entity.id, actionId: 'start_sprinting', jumpBoost: 0
+    })
+    action()
+    await wait(sprinting, 'observer did not see sprint before food')
+    use()
+    await sendFence()
+    assert.ok(sprinting(), 'rejected full-hunger use unexpectedly stopped sprint')
+    assert.equal(heldCount(), initialCount)
+    await command('exhaust 20', [20, 20, 0])
+    await command('exhaust 4', [20, 19, 0])
+    const marks = flagMark()
+    use()
+    await waitFlags(marks, [activeFlag], 'real hungry food use did not start')
+    await sendFence()
+    assert.ok(!sprinting(), 'accepted food use left sprint active')
+    const canceled = flagMark()
+    action()
+    await sendFence()
+    assert.ok(!sprinting(), 'sprint request during active food use was accepted')
+    release()
+    await waitFlags(canceled, [0], 'release did not end active food use')
+    await sendFence()
+    assert.ok(!sprinting(), 'release automatically restarted sprint')
+    assert.equal(heldCount(), initialCount, 'interrupted use spent an item')
+    assert.equal(state.completions, 0, 'interrupted use emitted completion')
+    action()
+    await wait(sprinting, 'fresh sprint after release was not accepted')
+    console.log(`PASS ${state.version}: valid food use cancels sprint, rejects a sprint request until release and spends no item on cancel.`)
+    return
   }
 
   if (testChorus) {

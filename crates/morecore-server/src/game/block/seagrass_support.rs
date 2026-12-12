@@ -5,7 +5,11 @@ use morecore_data::BlockState;
 use super::concrete_contact::free_source;
 
 fn known_floor(state: BlockState) -> bool {
-    state.is_valid() && matches!(state.block().name, "dirt" | "grass_block" | "stone")
+    state.is_valid()
+        && matches!(
+            state.block().name,
+            "dirt" | "grass_block" | "stone" | "sand" | "red_sand"
+        )
 }
 
 pub fn can_place(target: Option<BlockState>, floor: Option<BlockState>) -> bool {
@@ -30,6 +34,24 @@ pub fn after_floor_break(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_seagrass_on_exact_sand_floors_retains_source_after_direct_loss() {
+        let water = BlockState::parse("water[level=0]").unwrap();
+        let plant = BlockState::default_of("seagrass").unwrap();
+        for name in ["sand", "red_sand"] {
+            let floor = BlockState::default_of(name).unwrap();
+            assert!(can_place(Some(water), Some(floor)));
+            assert_eq!(
+                after_floor_break(Some(plant), Some(floor), BlockState::AIR),
+                Some(water)
+            );
+            assert_eq!(after_floor_break(Some(plant), Some(floor), floor), None);
+        }
+        let magma = BlockState::default_of("magma_block").unwrap();
+        assert!(!can_place(Some(water), Some(magma)));
+        assert_eq!(after_floor_break(Some(plant), Some(magma), BlockState::AIR), None);
+    }
 
     #[test]
     fn short_seagrass_requires_known_water_and_simple_floor() {
