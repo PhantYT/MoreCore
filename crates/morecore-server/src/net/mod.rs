@@ -197,8 +197,10 @@ async fn legacy_ping(stream: &TcpStream, shared: &NetShared) -> std::io::Result<
         tokio::time::sleep(Duration::from_millis(50)).await;
         n = stream.peek(&mut first).await?;
     }
-    let Some(kind) = status::detect_legacy(&first[..n]) else {
-        return Ok(false);
+    let kind = match status::legacy_route(&first[..n], shared.config.enable_status) {
+        status::LegacyRoute::Modern => return Ok(false),
+        status::LegacyRoute::Ignore => return Ok(true),
+        status::LegacyRoute::Reply(kind) => kind,
     };
     let response = status::legacy_response(kind, &shared.status_static, &shared.status.load());
     // The stream is borrowed; write through a duplicate handle is not possible, so use try_write.

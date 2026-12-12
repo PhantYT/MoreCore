@@ -418,9 +418,11 @@ pub(in crate::game) fn direct_hopper_lock(
 }
 
 /// Manual opening/closing is independent while input is unchanged.
+/// An admitted repeater only supplies a signal to the side its output faces.
 pub(in crate::game) fn direct_fence_gate_power(
     state: BlockState,
     neighbors: [Option<BlockState>; 6],
+    repeaters: bool,
 ) -> Option<BlockState> {
     if !state.is_valid()
         || !block_has_tag(state.block_id(), "fence_gates")
@@ -428,7 +430,11 @@ pub(in crate::game) fn direct_fence_gate_power(
     {
         return None;
     }
-    let input = if adjacent_redstone_block(neighbors)? {
+    let directed = repeaters
+        && Direction::ALL.into_iter().zip(neighbors).any(|(side, source)| {
+            source.is_some_and(|s| super::repeater_state::powers_toward(s, side.opposite()))
+        });
+    let input = if directed || adjacent_redstone_block(neighbors)? {
         "true"
     } else {
         "false"
@@ -636,6 +642,27 @@ pub(in crate::game) fn bite_plain_cake(state: BlockState) -> Option<BlockState> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fence_gate_consumes_only_enabled_facing_repeater_edges() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let gate = parse("oak_fence_gate[facing=east,in_wall=true,open=false,powered=false]");
+        let powered = gate.with("powered", "true").unwrap();
+        let opened = powered.with("open", "true").unwrap();
+        let air = [Some(BlockState::AIR); 6];
+        let mut sources = air;
+        let north = Direction::North.id() as usize;
+        sources[north] = Some(parse("repeater[facing=north,powered=true]"));
+        assert_eq!(direct_fence_gate_power(gate, sources, false), None);
+        assert_eq!(direct_fence_gate_power(gate, sources, true), Some(opened));
+        assert_eq!(direct_fence_gate_power(powered, sources, true), None);
+        sources[north] = Some(parse("repeater[facing=west,powered=true]"));
+        assert_eq!(direct_fence_gate_power(gate, sources, true), None);
+        sources[north] = Some(parse("repeater[facing=north,powered=false]"));
+        assert_eq!(direct_fence_gate_power(opened, sources, true), Some(gate));
+        sources[Direction::West.id() as usize] = None;
+        assert_eq!(direct_fence_gate_power(opened, sources, true), None);
+    }
 
     #[test]
     fn hopper_lock_inverts_known_power_without_reorienting() {
@@ -1387,14 +1414,17 @@ mod tests {
         let air = [Some(BlockState::AIR); 6];
         let mut power = air;
         power[3] = BlockState::default_of("redstone_block");
-        assert_eq!(direct_fence_gate_power(open, air), None);
-        let raised = direct_fence_gate_power(open, power).unwrap();
+        assert_eq!(direct_fence_gate_power(open, air, false), None);
+        let raised = direct_fence_gate_power(open, power, false).unwrap();
         assert_eq!(raised, open.with("powered", "true").unwrap());
         let closed_by_hand = raised.with("open", "false").unwrap();
-        assert_eq!(direct_fence_gate_power(closed_by_hand, power), None);
-        assert_eq!(direct_fence_gate_power(raised, air), open.with("open", "false"));
+        assert_eq!(direct_fence_gate_power(closed_by_hand, power, false), None);
+        assert_eq!(
+            direct_fence_gate_power(raised, air, false),
+            open.with("open", "false")
+        );
         power[0] = None;
-        assert_eq!(direct_fence_gate_power(open, power), None);
+        assert_eq!(direct_fence_gate_power(open, power, false), None);
     }
 
     #[test]

@@ -2549,7 +2549,11 @@ impl Region {
                         .then(|| read(neighbor))
                         .flatten()
                 });
-                if let Some(replacement) = block::toggle_use::direct_fence_gate_power(state, neighbors) {
+                if let Some(replacement) = block::toggle_use::direct_fence_gate_power(
+                    state,
+                    neighbors,
+                    ctx.config.experimental_repeaters,
+                ) {
                     self.change_blocks_raw(ctx, &[(pos, replacement)], None);
                 }
                 continue;
@@ -8006,6 +8010,14 @@ impl Region {
                     && view.refresh_unreserved_backpack(backpack)
                 {
                     Self::send_workbench_snapshot(p);
+                    continue;
+                }
+                if changes.only_backpack()
+                    && let Some(view) = &mut p.open_furnace
+                    && let Some(backpack) = p.inventory.workbench_backpack()
+                    && view.refresh_unreserved_backpack(backpack)
+                {
+                    Self::send_furnace_snapshot(p);
                     continue;
                 }
                 if p.close_projected_menu(true) {

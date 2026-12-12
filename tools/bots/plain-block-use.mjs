@@ -91,7 +91,8 @@ const emptyPistonFixture = verticalPistonFixture || process.env.MC_PLAIN_EMPTY_P
 const wetIronTrapdoorFixture = process.env.MC_PLAIN_WET_IRON_TRAPDOOR_POWER === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
 const woodTrapdoorFixture = process.env.MC_PLAIN_WOOD_TRAPDOOR_POWER === '1'
-const gatePowerFixture = process.env.MC_PLAIN_FENCE_GATE_POWER === '1'
+const gateRepeaterFixture = process.env.MC_PLAIN_GATE_REPEATER === '1'
+const gatePowerFixture = gateRepeaterFixture || process.env.MC_PLAIN_FENCE_GATE_POWER === '1'
 const hopperLockFixture = process.env.MC_PLAIN_HOPPER_DIRECT_LOCK === '1'
 const poweredLeverSupportFixture = process.env.MC_PLAIN_POWERED_LEVER_SUPPORT === '1'
 const poweredButtonSlabFixture = process.env.MC_PLAIN_POWERED_BUTTON_SLAB_SUPPORT === '1'
@@ -228,9 +229,9 @@ async function launch (label, experimental) {
       (poweredLeverSupportFixture && experimental ? 'experimental-powered-lever-support = true\n' : '') +
       (poweredButtonSupportFixture && experimental ? 'experimental-powered-button-support = true\n' : '') +
       (woodTrapdoorFixture && experimental ? 'experimental-direct-wooden-trapdoors = true\n' : '') +
-      (noteTorchFixture || noteRepeaterFixture ? 'experimental-flat-wire = true\n' : '') +
+      (noteTorchFixture || noteRepeaterFixture || gateRepeaterFixture ? 'experimental-flat-wire = true\n' : '') +
       (noteTorchFixture && experimental ? 'experimental-redstone-torches = true\n' : '') +
-      (noteRepeaterFixture && experimental ? 'experimental-repeaters = true\n' : '') +
+      ((noteRepeaterFixture && experimental) || gateRepeaterFixture ? 'experimental-repeaters = true\n' : '') +
       ((emptyPistonFixture && experimental) || pistonPushFixture || verticalPistonFixture ? 'experimental-empty-pistons = true\n' : '') +
       (verticalPistonFixture && experimental ? 'experimental-vertical-empty-pistons = true\n' : '') +
       (pistonPushFixture && experimental ? 'experimental-piston-single-push = true\n' : '') +
@@ -3240,6 +3241,57 @@ async function check (server, actor, viewer, enabled) {
     await wait(() => exact(true), 'losing the final direct input did not unlock the hopper')
     assert.ok(have(diagonal, 'redstone_block'), 'fixture removed the independent diagonal source')
     console.log(`PASS ${actor.version}: exact hopper direction, redundant lock inputs and final release (opt-in ${enabled}).`)
+    return
+  }
+  if (gateRepeaterFixture) {
+    const gate = at(0, 3)
+    const aimed = gate.offset(0, 0, -1)
+    const sideways = gate.offset(1, 0, 0)
+    const source = aimed.offset(0, 0, -1)
+    const sideSource = sideways.offset(0, 0, -1)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, val) => both(state => property(state, pos, key) === String(val))
+    const exact = (open, powered) => have(gate, 'oak_fence_gate') && prop(gate, 'open', open) && prop(gate, 'powered', powered)
+    const mine = async pos => {
+      select(4)
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'repeater input edit did not commit')
+    }
+    const toggle = () => {
+      select(4)
+      use(gate, 2, [0.5, 0.5, 0])
+    }
+    const ground = actor.legacy ? { onGround: true } :
+      { flags: { onGround: true, hasHorizontalCollision: false } }
+    actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
+    await place('oak_fence_gate', 0, gate)
+    const mount = [property(actor, gate, 'facing'), property(actor, gate, 'in_wall')]
+    await place('repeater', 1, aimed)
+    await place('repeater', 1, sideways)
+    assert.ok(prop(aimed, 'facing', 'north') && prop(sideways, 'facing', 'north') && exact(false, false),
+      'known gate and repeaters did not establish the intended orientations')
+    await place('redstone_block', 0, sideSource)
+    await wait(() => prop(sideways, 'powered', true), 'real sideways repeater did not power')
+    await sendFence()
+    assert.ok(exact(false, false), 'sideways output powered the gate')
+    await place('redstone_block', 0, source)
+    await wait(() => prop(aimed, 'powered', true), 'real aimed repeater did not power')
+    console.log(`CONTROL ${actor.version}: actual aimed repeater committed its delayed rising output.`)
+    await wait(() => exact(enabled, enabled), 'aimed repeater output did not open and power the gate')
+    toggle()
+    await wait(() => exact(!enabled, enabled), 'manual toggle did not keep the existing repeater input')
+    await mine(sideSource)
+    await wait(() => prop(sideways, 'powered', false), 'sideways repeater did not finish releasing')
+    await sendFence()
+    assert.ok(exact(!enabled, enabled), 'unchanged aimed output reset manually chosen gate state')
+    toggle()
+    await wait(() => exact(enabled, enabled), 'gate did not reopen manually before the falling edge')
+    await mine(source)
+    await wait(() => prop(aimed, 'powered', false) && exact(false, false),
+      'aimed repeater falling edge did not close the gate')
+    assert.ok(prop(gate, 'facing', mount[0]) && prop(gate, 'in_wall', mount[1]),
+      'repeater signal changed unrelated gate geometry')
+    console.log(`PASS ${actor.version}: exact delayed repeater edges, sideways rejection and manual gate controls (opt-in ${enabled}).`)
     return
   }
   if (gatePowerFixture) {

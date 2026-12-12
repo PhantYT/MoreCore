@@ -142,6 +142,21 @@ impl Furnace {
         }
     }
 
+    /// Rebase only when no item has a window reservation. Previously paid
+    /// idle heat is not tied to any backpack slot and keeps its exact clock.
+    pub(super) fn refresh_unreserved_backpack(&mut self, backpack: Backpack) -> bool {
+        if self.cursor.is_some()
+            || self.output.is_some()
+            || self.sources.iter().any(Option::is_some)
+            || self.timing.is_some()
+            || self.legacy_rejection.is_some()
+        {
+            return false;
+        }
+        self.backpack = backpack;
+        true
+    }
+
     fn source_visible(&self, source: usize) -> Option<ItemStack> {
         let stack = self.backpack[source]?;
         let lifted = self
@@ -532,6 +547,30 @@ mod tests {
         assert!(f.click(31, 0, 0));
         assert!(f.click(1, 0, 1));
         assert!(f.click(31, 0, 0));
+    }
+
+    #[test]
+    fn idle_paid_furnace_rebases_without_refreshing_heat_and_refuses_reserved_slots() {
+        let mut original = [None; 36];
+        original[27] = Some(item("beef", 2));
+        let mut next = original;
+        next[28] = Some(item("stone", 1));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), original);
+        f.paid_heat = 400;
+        assert!(f.tick(10).is_none());
+        assert_eq!(f.properties(10)[0], 399);
+        assert!(f.refresh_unreserved_backpack(next));
+        assert_eq!(f.properties(10)[0], 399);
+        assert_eq!(f.contents().0[31], next[28]);
+        assert!(f.tick(11).is_none());
+        assert_eq!(f.properties(11)[0], 398);
+        assert!(f.click(30, 0, 0));
+        assert!(!f.refresh_unreserved_backpack(original));
+        assert!(f.click(0, 0, 1));
+        assert!(f.click(30, 0, 0));
+        assert!(!f.refresh_unreserved_backpack(original));
+        assert_eq!(f.backpack, next);
+        assert_eq!(f.contents().0[0], Some(item("beef", 1)));
     }
 
     #[test]

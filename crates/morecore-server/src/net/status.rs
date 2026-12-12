@@ -93,6 +93,22 @@ pub fn detect_legacy(first: &[u8]) -> Option<LegacyPing> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LegacyRoute {
+    Modern,
+    Ignore,
+    Reply(LegacyPing),
+}
+
+/// Apply the same status setting without consuming non-legacy handshakes.
+pub(super) fn legacy_route(first: &[u8], enable_status: bool) -> LegacyRoute {
+    match detect_legacy(first) {
+        None => LegacyRoute::Modern,
+        Some(_) if !enable_status => LegacyRoute::Ignore,
+        Some(kind) => LegacyRoute::Reply(kind),
+    }
+}
+
 /// Kick packet (`0xFF`, UTF-16BE string) answering a legacy ping.
 pub fn legacy_response(kind: LegacyPing, st: &StatusStatic, info: &StatusInfo) -> Vec<u8> {
     let motd = morecore_text::legacy::to_legacy(&st.motd, false);
@@ -241,6 +257,21 @@ mod tests {
         hidden.hide_online_players = true;
         let json: serde_json::Value = serde_json::from_str(&status_json(754, &hidden, &info)).unwrap();
         assert!(json["players"].get("sample").is_none());
+    }
+
+    #[test]
+    fn disabled_status_ignores_legacy_requests_without_discarding_modern_handshakes() {
+        for (request, protocol) in [
+            (&[0xFE][..], LegacyPing::Beta),
+            (&[0xFE, 0x01][..], LegacyPing::V1_4),
+            (&[0xFE, 0x01, 0xFA][..], LegacyPing::V1_4),
+        ] {
+            assert_eq!(legacy_route(request, false), LegacyRoute::Ignore);
+            assert_eq!(legacy_route(request, true), LegacyRoute::Reply(protocol));
+        }
+        // A 254-byte modern handshake frame shares the FE 01 length prefix.
+        assert_eq!(legacy_route(&[0xFE, 0x01, 0x00], false), LegacyRoute::Modern);
+        assert_eq!(legacy_route(&[0x12, 0x00], false), LegacyRoute::Modern);
     }
 
     #[test]

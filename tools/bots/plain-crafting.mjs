@@ -59,6 +59,7 @@ const testFurnaceCod = process.env.MC_PLAIN_FURNACE_COD === '1'
 const testFurnaceSalmon = process.env.MC_PLAIN_FURNACE_SALMON === '1'
 const testFurnaceKelp = process.env.MC_PLAIN_FURNACE_KELP === '1'
 const testFurnaceCursorClock = process.env.MC_PLAIN_FURNACE_CURSOR_CLOCK === '1'
+const testFurnacePickupHeat = process.env.MC_PLAIN_FURNACE_PICKUP_HEAT === '1'
 const testFurnaceMeal = testFurnacePork || testFurnaceCod || testFurnaceSalmon || testFurnaceKelp
 const testFurnaceRightSplit = process.env.MC_PLAIN_FURNACE_RIGHT_SPLIT === '1'
 const testFurnaceShiftWhole = process.env.MC_PLAIN_FURNACE_SHIFT_STACK === '1'
@@ -66,7 +67,7 @@ const testFurnaceStack = testFurnaceShiftWhole || testFurnaceMeal || testFurnace
 const testFurnaceOakPlanks = process.env.MC_PLAIN_FURNACE_OAK_PLANKS === '1'
 const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnaceCoalBlock = process.env.MC_PLAIN_FURNACE_COAL_BLOCK === '1'
-const testFurnace = testFurnaceCursorClock || testFurnaceCoalBlock || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceSmoothStone ||
+const testFurnace = testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceCoalBlock || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceSmoothStone ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceOakPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbenchDropper = process.env.MC_PLAIN_WORKBENCH_DROPPER === '1'
@@ -679,6 +680,49 @@ async function check (server, state, index, enabled, stems) {
           console.log(`PASS ${state.version}: oak log produces canonical charcoal; cursor close reconciles it once, and it fuels the next fresh window.`)
         }
         assertFurnaceGround()
+        return
+      }
+      if (testFurnacePickupHeat) {
+        let live = await open()
+        live = await action(live, 30, 1, 0)
+        live = await action(live, 31, 1, 0)
+        const id = live.windowId
+        const waitOutput = async sincePacket => {
+          const result = () => state.packets.slice(sincePacket).find(p => p.name === 'window_items' &&
+            p.windowId === id && itemName(p.items[2]) === 'cooked_beef:1')
+          await wait(result, 'paid heat did not produce the expected native output')
+          return result()
+        }
+        live = await waitOutput(0)
+        live = await action(live, 2, 1, 0)
+        assert.equal(itemName(live.items[0]), null)
+        assert.equal(itemName(live.items[1]), null)
+        assert.equal(itemName(live.items[2]), null)
+        assert.equal(itemName(live.items[30]), 'beef:1')
+        assert.equal(itemName(live.items[31]), 'coal:1')
+        const before = state.packets.length
+        const drops = state.drops.length
+        state.bot.chat('/morecore test-item stone 1')
+        const dropped = () => state.drops.slice(drops).find(p => p.x === x + 4 && p.y === 4.125 && p.z === 5.5)
+        await wait(dropped, 'stone pickup fixture did not spawn at its expected point')
+        const item = dropped()
+        furnaceFixtureIds.add(item.entityId)
+        positionPacket(state, [x + 4, 4, 5.5])
+        await wait(() => state.removals.includes(item.entityId), 'ordinary stone was not collected')
+        const refreshed = () => since(before, 'window_items', id)
+        await wait(() => refreshed() || since(before, 'close_window', id), 'no furnace update after pickup')
+        assert.equal(since(before, 'close_window', id), undefined, 'ordinary pickup closed the idle paid furnace')
+        live = refreshed()
+        assert.equal(itemName(live.items[32]), 'stone:1')
+        const second = state.packets.length
+        live = await action(live, 30, 1, 0)
+        assert.equal(itemName(live.items[1]), null)
+        live = await waitOutput(second)
+        live = await action(live, 2, 1, 0)
+        await close(live)
+        assert.deepEqual(liveState(), { 37: 'coal:1', 38: 'stone:1', 44: 'cooked_beef:2' })
+        assertFurnaceGround()
+        console.log(`PASS ${state.version}: ordinary pickup refreshed the same idle furnace and paid heat cooked a second portion without more fuel.`)
         return
       }
       if (testFurnaceCursorClock) {
