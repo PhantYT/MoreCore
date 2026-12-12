@@ -400,11 +400,19 @@ impl PlayerData {
         root.insert("UUID", Tag::IntArray(uuid));
         root.insert("Pos", List::Double(self.position.to_vec()));
         root.insert("Rotation", List::Float(self.rotation.to_vec()));
-        root.insert("playerGameType", i32::from(self.game_mode.id()));
+        let new_profile = self.original.is_empty();
+        // Missing optional tags already decode to these defaults. Preserve
+        // their absence on unrelated updates instead of altering the image.
+        if new_profile || self.game_mode != GameMode::Survival || root.get("playerGameType").is_some() {
+            root.insert("playerGameType", i32::from(self.game_mode.id()));
+        }
         root.insert("Dimension", self.dimension.as_str());
-        root.insert("SelectedItemSlot", i32::from(self.inventory.selected()));
+        let selected = self.inventory.selected();
+        if new_profile || selected != 0 || root.get("SelectedItemSlot").is_some() {
+            root.insert("SelectedItemSlot", i32::from(selected));
+        }
         let current = slots(&self.inventory);
-        if current != self.slots_on_load || self.original.is_empty() {
+        if current != self.slots_on_load || new_profile {
             if self.opaque_inventory {
                 return Err(Error::UnsupportedInventory);
             }
@@ -989,6 +997,32 @@ mod tests {
     }
 
     #[test]
+    fn omitted_player_defaults_survive_unrelated_checkpoint_until_changed() {
+        let mut root = nbt(&sample());
+        root.remove("SelectedItemSlot");
+        root.remove("playerGameType");
+        let mut raw = Vec::new();
+        write_named(&mut raw, "", &root).unwrap();
+        let mut player = PlayerData::decode(&raw).unwrap();
+        assert_eq!(player.game_mode, GameMode::Survival);
+        assert_eq!(player.inventory.selected(), 0);
+        assert_eq!(player.encode().unwrap(), raw);
+
+        player.position[0] += 1.0;
+        let mut saved = PlayerData::decode_gzip(&player.encode_gzip().unwrap()).unwrap();
+        assert_eq!(saved.position, player.position);
+        let retained = nbt(&saved);
+        assert!(retained.get("SelectedItemSlot").is_none());
+        assert!(retained.get("playerGameType").is_none());
+
+        saved.game_mode = GameMode::Creative;
+        saved.inventory.select(3);
+        let modified = nbt(&saved);
+        assert_eq!(modified.get("SelectedItemSlot"), Some(&Tag::Int(3)));
+        assert_eq!(modified.get("playerGameType"), Some(&Tag::Int(1)));
+    }
+
+    #[test]
     fn prepared_main_inventory_update_preserves_raw_equipment_state_and_untouched_provenance() {
         let mut root = nbt(&sample());
         let hotbar = Compound::new()
@@ -1401,7 +1435,8 @@ mod tests {
         assert_eq!(read_persisted_inventory_image(&dir, uuid).unwrap(), post);
         assert!(replace_persisted_inventory_image(&dir, uuid, digest, &post).is_err());
 
-        // The general writer fills optional defaults; strict image replacement does not.
+        // A post-image from a different envelope cannot introduce an
+        // optional slot tag that was absent from the actual pre-image.
         root.remove("SelectedItemSlot");
         let mut pre = Vec::new();
         write_named(&mut pre, "native-root", &root).unwrap();

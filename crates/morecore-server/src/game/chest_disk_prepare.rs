@@ -443,6 +443,7 @@ mod tests {
         let raw = read_persisted_inventory_image(&dir, UUID).unwrap();
         let (name, mut root) = read_named(&mut raw.as_slice(), ReadLimits::trusted()).unwrap();
         root.remove("playerGameType").unwrap();
+        root.remove("SelectedItemSlot").unwrap();
         let mut raw = Vec::new();
         write_named(&mut raw, &name, &root).unwrap();
         let mut gzip = Compressor::new(CompressionLvl::default());
@@ -451,11 +452,17 @@ mod tests {
         fs::write(&f.player, &bytes[..size]).unwrap();
         assert_eq!(read_persisted_inventory_image(&dir, UUID).unwrap(), raw);
         let before = f.before();
-        assert!(matches!(
-            f.prepare(TransferSource::Player(35)),
-            Err(OfflinePrepareError::UnsupportedImage)
-        ));
-        assert!(read_pending(&f.dir.0).unwrap().is_none());
+        let hash = f.prepare(TransferSource::Player(35)).unwrap();
+        let marker = read_pending(&f.dir.0).unwrap().unwrap();
+        assert_eq!(hash, pending_digest(&marker));
+        let journal = JournalRecord::decode(&marker).unwrap();
+        assert_eq!(journal.player_before, pending_digest(&raw));
+        let (after_name, mut after) = read_named(&mut journal.player_nbt(), ReadLimits::trusted()).unwrap();
+        assert_eq!(after_name, name);
+        assert!(after.get("playerGameType").is_none());
+        assert!(after.get("SelectedItemSlot").is_none());
+        assert_ne!(after.remove("Inventory"), root.remove("Inventory"));
+        assert_eq!(after, root);
         assert_eq!(f.before(), before);
     }
 }

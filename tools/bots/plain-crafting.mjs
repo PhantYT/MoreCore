@@ -73,7 +73,14 @@ const testFurnaceCursorClock = process.env.MC_PLAIN_FURNACE_CURSOR_CLOCK === '1'
 const testFurnaceActivePickup = process.env.MC_PLAIN_FURNACE_ACTIVE_PICKUP_HEAT === '1'
 const testFurnaceFuelClock = process.env.MC_PLAIN_FURNACE_PAID_FUEL_CLOCK === '1'
 const testFurnacePickupHeat = process.env.MC_PLAIN_FURNACE_PICKUP_HEAT === '1'
-const testFurnaceMeal = testFurnacePork || testFurnaceCod || testFurnaceSalmon || testFurnaceKelp
+const rawAnimal = process.env.MC_PLAIN_FURNACE_ANIMAL ?? null
+const animalMeal = rawAnimal === null ? null : {
+  chicken: ['cooked_chicken', 20, 7.2000003],
+  mutton: ['cooked_mutton', 20, 9.6],
+  rabbit: ['cooked_rabbit', 19, 6]
+}[rawAnimal]
+assert.ok(rawAnimal === null || Array.isArray(animalMeal), 'choose chicken, mutton or rabbit')
+const testFurnaceMeal = animalMeal !== null || testFurnacePork || testFurnaceCod || testFurnaceSalmon || testFurnaceKelp
 const testFurnaceRightSplit = process.env.MC_PLAIN_FURNACE_RIGHT_SPLIT === '1'
 const testFurnaceShiftWhole = process.env.MC_PLAIN_FURNACE_SHIFT_STACK === '1'
 const testFurnaceStack = testFurnaceShiftWhole || testFurnaceMeal || testFurnaceRightSplit || testFurnacePotato || process.env.MC_PLAIN_FURNACE_STACK === '1'
@@ -370,7 +377,7 @@ async function check (server, state, index, enabled, stems) {
   if (testWorkbench || testFurnace) {
     const stacked = testWorkbenchCursorRemainder || testWorkbenchOutput || testWorkbenchGridStack || testWorkbenchShiftRemainder || testWorkbenchShiftStack
     const initial = (testFurnaceReuse || testFurnaceOutput || testFurnaceStack) ? 3 : testFurnace ? 2 : testWorkbenchBowl && enabled ? 1 : testWorkbenchCampfire && enabled ? 4 : testWorkbenchPaper ? 7 : testWorkbenchRepeater ? 4 : testWorkbenchTripwire ? 3 : testWorkbenchIronBars ? 13 : testWorkbenchCompass ? 5 : testWorkbenchBucket ? 7 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
-    const input = testFurnace && enabled ? (testFurnaceSmoothStone ? 'cobblestone' : testFurnaceCharcoalRecipe ? 'oak_log' : testFurnacePotato ? 'potato' : testFurnaceKelp ? 'kelp' : testFurnaceSalmon ? 'salmon' : testFurnaceCod ? 'cod' : testFurnacePork ? 'porkchop' : 'beef') : (testWorkbenchBowl || testWorkbenchCampfire) && enabled ? 'oak_log' : testWorkbenchPaper && enabled ? 'sugar_cane' : testWorkbenchRepeater && enabled ? 'stone' : (testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire) && enabled ? 'iron_ingot' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
+    const input = testFurnace && enabled ? (testFurnaceSmoothStone ? 'cobblestone' : testFurnaceCharcoalRecipe ? 'oak_log' : testFurnacePotato ? 'potato' : testFurnaceKelp ? 'kelp' : testFurnaceSalmon ? 'salmon' : testFurnaceCod ? 'cod' : testFurnacePork ? 'porkchop' : (rawAnimal ?? 'beef')) : (testWorkbenchBowl || testWorkbenchCampfire) && enabled ? 'oak_log' : testWorkbenchPaper && enabled ? 'sugar_cane' : testWorkbenchRepeater && enabled ? 'stone' : (testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire) && enabled ? 'iron_ingot' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
     // Other bots' fixtures can be visible at shared login spawn. Entering the
     // isolated plot starts our accounting; a respawn of the same ID is not a
     // duplicate item. Require each known ingredient's metadata AND real pickup.
@@ -877,7 +884,7 @@ async function check (server, state, index, enabled, stems) {
         return
       }
       if (testFurnaceStack) {
-        const cooked = testFurnacePotato ? 'baked_potato' : testFurnaceKelp ? 'dried_kelp' : testFurnaceSalmon ? 'cooked_salmon' : testFurnaceCod ? 'cooked_cod' : testFurnacePork ? 'cooked_porkchop' : 'cooked_beef'
+        const cooked = animalMeal?.[0] ?? (testFurnacePotato ? 'baked_potato' : testFurnaceKelp ? 'dried_kelp' : testFurnaceSalmon ? 'cooked_salmon' : testFurnaceCod ? 'cooked_cod' : testFurnacePork ? 'cooked_porkchop' : 'cooked_beef')
         let live = await open()
         if (testFurnaceRightSplit) {
           live = await action(live, 30, 0, 1)
@@ -966,9 +973,16 @@ async function check (server, state, index, enabled, stems) {
           state.bot.chat('/morecore test-vitals exhaust 20')
           await wait(() => health.some(p => p.health === 20 && p.food === 20 && p.foodSaturation === 0),
             'could not exhaust the initial saturation')
+          if (animalMeal) {
+            state.bot.chat('/morecore test-vitals exhaust 20')
+            await wait(() => health.some(p => p.health === 20 && p.food === 15 && p.foodSaturation === 0),
+              'exact animal meal fixture did not reach 15 hunger')
+          }
           state.bot.chat('/morecore test-vitals exhaust 4')
-          await wait(() => health.some(p => p.health === 20 && p.food === 19 && p.foodSaturation === 0),
+          await wait(() => health.some(p => p.health === 20 && p.food === (animalMeal ? 14 : 19) && p.foodSaturation === 0),
             'could not test genuinely hungry consumption')
+          const expectedFood = animalMeal?.[1] ?? 20
+          const expectedSaturation = animalMeal?.[2] ?? (testFurnaceKelp ? 0.6 : testFurnaceSalmon ? 9.6 : testFurnaceCod ? 6 : 12.8)
           state.bot._client.write('held_item_slot', { slotId: 3 })
           const eatStart = performance.now()
           const firstHealth = health.length
@@ -981,11 +995,11 @@ async function check (server, state, index, enabled, stems) {
             assert.equal(health.length, firstHealth)
           }
           await wait(() => itemName(state.slots[39]) === null &&
-            health.some(p => p.food === 20 && Math.abs(p.foodSaturation - (testFurnaceKelp ? 0.6 : testFurnaceSalmon ? 9.6 : testFurnaceCod ? 6 : 12.8)) < 0.00001),
+            health.some(p => p.food === expectedFood && Math.abs(p.foodSaturation - expectedSaturation) < 0.00001),
           'furnace output was not a trusted edible ' + cooked)
           assert.ok(performance.now() - eatStart > (testFurnaceKelp ? 650 : 1350), 'cooked food resolved too early')
           await sleep(250)
-          assert.deepEqual(health.slice(firstHealth).map(p => [p.health, p.food]), [[20, 20]])
+          assert.deepEqual(health.slice(firstHealth).map(p => [p.health, p.food]), [[20, expectedFood]])
           assert.equal(itemName(state.slots[36]), `${input}:1`)
           assert.equal(itemName(state.slots[37]), 'coal:1')
           assert.equal(itemName(state.slots[39]), null)

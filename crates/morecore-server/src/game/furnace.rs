@@ -25,6 +25,9 @@ const RECIPES: &[(&str, &str)] = &[
     ("potato", "baked_potato"),
     ("oak_log", "charcoal"),
     ("porkchop", "cooked_porkchop"),
+    ("chicken", "cooked_chicken"),
+    ("mutton", "cooked_mutton"),
+    ("rabbit", "cooked_rabbit"),
     ("cod", "cooked_cod"),
     ("salmon", "cooked_salmon"),
     ("kelp", "dried_kelp"),
@@ -718,6 +721,31 @@ mod tests {
             assert!(f.click(0, 1, 0));
             assert_eq!(f.contents().0[30], Some(item("beef", 3)));
             assert_eq!(f.backpack, backpack);
+        }
+    }
+
+    #[test]
+    fn exact_chicken_mutton_and_rabbit_pay_only_one_input_and_fuel_after_full_ticks() {
+        for (raw, cooked) in [
+            ("chicken", "cooked_chicken"),
+            ("mutton", "cooked_mutton"),
+            ("rabbit", "cooked_rabbit"),
+        ] {
+            let mut backpack = [None; 36];
+            backpack[27] = Some(item(raw, 2));
+            backpack[28] = Some(item("coal", 2));
+            let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+            stage(&mut f);
+            for tick in 10..210 {
+                assert!(f.tick(tick).is_none());
+            }
+            let done = f.tick(210).unwrap();
+            f.adopt(done);
+            assert!(f.tick(211).is_none());
+            assert_eq!(f.contents().0[2], Some(item(cooked, 1)));
+            assert_eq!(f.backpack[27], Some(item(raw, 1)));
+            assert_eq!(f.backpack[28], Some(item("coal", 1)));
+            assert_eq!(recipe_output(item(cooked, 1).item), None);
         }
     }
 

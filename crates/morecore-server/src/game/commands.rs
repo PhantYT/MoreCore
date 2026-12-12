@@ -979,6 +979,7 @@ pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &[
     "potato",
     "cooked_porkchop",
     "pumpkin_pie",
+    "chicken",
     "cooked_chicken",
     "cooked_rabbit",
     "cod",

@@ -139,7 +139,8 @@ const poweredButtonSupportFixture = poweredButtonSlabFixture || process.env.MC_P
 const noteRepeaterFixture = process.env.MC_PLAIN_NOTE_REPEATER === '1'
 const noteTorchFixture = process.env.MC_PLAIN_NOTE_TORCH === '1'
 const noteAttackFixture = process.env.MC_PLAIN_NOTE_ATTACK_PREVIEW === '1'
-const notePowerFixture = process.env.MC_PLAIN_NOTE_POWER === '1'
+const noteSwitchFixture = process.env.MC_PLAIN_NOTE_SWITCH_POWER === '1'
+const notePowerFixture = noteSwitchFixture || process.env.MC_PLAIN_NOTE_POWER === '1'
 const familyNoteFixture = process.env.MC_PLAIN_NOTE_BASE_FAMILIES === '1'
 const extendedNoteFixture = process.env.MC_PLAIN_NOTE_EXTENDED_BASES === '1' || familyNoteFixture
 const campfireBucketFixture = process.env.MC_PLAIN_CAMPFIRE_WATER_BUCKET === '1'
@@ -197,7 +198,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || noteSwitchFixture || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -271,8 +272,8 @@ async function launch (label, experimental) {
       (concreteWetSlabFixture ? 'experimental-water-bucket-slab = true\n' : '') +
       (concreteFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       ((concreteFixture || concreteWetSlabFixture) && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
-      (experimental || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
-      (liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
+      (experimental || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
+      (liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || (notePowerFixture && (experimental || !noteSwitchFixture)) || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
       (hopperLockFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
       (railPowerFixture && experimental ? 'experimental-direct-powered-rails = true\n' : '') +
@@ -4442,6 +4443,28 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(number(1), 'falling edge played a note')
     await place('redstone_block', 0, first)
     await wait(() => exact(open, enabled) && number(2), 'fresh rising edge did not play exactly once')
+    if (noteSwitchFixture) {
+      await clear(first)
+      await wait(() => exact(open, false), 'fresh block input did not release before switch test')
+      const pressed = value => both(state => property(state, first, 'powered') === String(value))
+      const click = () => { select(4); use(first, 1, [0.5, 1, 0.5]) }
+      const button = actor.legacy ? 'spruce_button' : 'cherry_button'
+      await place(button, 0, first)
+      click()
+      await wait(() => pressed(true), 'actual attached note-side button never pressed')
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: actual adjacent ${button} pressed against an exposed resting note block.`)
+      await wait(() => exact(open, enabled) && number(3), 'direct button did not play exactly one unchanged note on rising')
+      await wait(() => pressed(false) && exact(open, false), 'expired button did not clear powered note')
+      assert.ok(number(3), 'button falling edge replayed the note')
+      await clear(first)
+      await place('lever', 0, first)
+      click()
+      await wait(() => pressed(true) && exact(open, enabled) && number(4), 'adjacent lever did not play on its rising edge')
+      click()
+      await wait(() => pressed(false) && exact(open, false), 'lever off did not clear powered note')
+      assert.ok(number(4), 'lever falling edge replayed the note')
+    }
     console.log(`PASS ${actor.version}: direct-note gate, rising edges, fixed pitch and cover silence (flag ${enabled}).`)
     return
   }

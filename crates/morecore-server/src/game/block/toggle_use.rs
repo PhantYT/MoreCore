@@ -443,7 +443,12 @@ pub(in crate::game) fn direct_note_power(
                 || (sources.repeaters && super::repeater_state::powers_toward(source, toward))
         })
     });
-    let new = directed_power || adjacent_redstone_block(neighbors)?;
+    let switch = neighbors.iter().flatten().copied().any(|source| {
+        source.is_valid()
+            && ((source.block().name == "lever" && source.get("powered") == Some("true"))
+                || press_button(source) == Some(ButtonPress::AlreadyPowered))
+    });
+    let new = directed_power || switch || adjacent_redstone_block(neighbors)?;
     (old != new).then_some(())?;
     Some((state.with("powered", if new { "true" } else { "false" })?, new))
 }
@@ -1604,6 +1609,38 @@ mod tests {
         assert_eq!(preview_plain_note(state, Some(block("stone"))), None);
         assert_eq!(preview_plain_note(state, None), None);
         assert_eq!(preview_plain_note(BlockState::AIR, Some(BlockState::AIR)), None);
+    }
+
+    #[test]
+    fn direct_note_switch_pulses_use_exact_edges_and_keep_instrument_and_pitch() {
+        let read = |s: &str| BlockState::parse(s).unwrap();
+        let note = read("note_block[instrument=bass,note=12,powered=false]");
+        let on = note.with("powered", "true").unwrap();
+        for name in ["lever", "stone_button", "spruce_button", "cherry_button"] {
+            let switch = read(&format!("{name}[powered=true]"));
+            let released = switch.with("powered", "false");
+            for side in Direction::ALL {
+                let mut adjacent = [Some(BlockState::AIR); 6];
+                let index = side.id() as usize;
+                adjacent[index] = Some(switch);
+                assert_eq!(
+                    direct_note_power(note, adjacent, NotePowerSources::default()),
+                    Some((on, true))
+                );
+                assert_eq!(direct_note_power(on, adjacent, NotePowerSources::default()), None);
+                adjacent[index] = released;
+                assert_eq!(
+                    direct_note_power(on, adjacent, NotePowerSources::default()),
+                    Some((note, false))
+                );
+            }
+        }
+        let mut unrelated = [Some(BlockState::AIR); 6];
+        unrelated[0] = Some(read("tripwire_hook[powered=true]"));
+        assert_eq!(
+            direct_note_power(note, unrelated, NotePowerSources::default()),
+            None
+        );
     }
 
     #[test]
