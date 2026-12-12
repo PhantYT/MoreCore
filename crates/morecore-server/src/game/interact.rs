@@ -1827,20 +1827,44 @@ impl Region {
                 }
                 continue;
             }
-            let Some((replacement, rising)) = block::toggle_use::direct_note_power(
-                state,
-                neighbors,
-                ctx.config.experimental_redstone_torches,
-            ) else {
-                continue;
-            };
-            if self.change_blocks_raw(ctx, &[(pos, replacement)], None) && rising {
-                if let Some((pitch, sound)) = block::toggle_use::plain_note_playback(replacement) {
-                    self.play_plain_note(ctx, pos, pitch, sound);
+            self.refresh_direct_note_at(ctx, pos, state, neighbors);
+        }
+        bulbs
+    }
+
+    fn refresh_direct_note_at(
+        &mut self,
+        ctx: &Shared<'_>,
+        pos: BlockPos,
+        state: BlockState,
+        mut neighbors: [Option<BlockState>; 6],
+    ) {
+        let allow_observers = ctx.config.experimental_observer_pulses
+            && ctx.world.dimension == morecore_types::Dimension::Overworld
+            && block::observer_state::interior_note(pos);
+        if allow_observers {
+            for (side, neighbor) in Direction::ALL.into_iter().zip(&mut neighbors) {
+                if neighbor.is_some_and(|source| {
+                    block::observer_state::output(source).is_some()
+                        && !self.observers.owes_fall(pos.relative(side), source)
+                }) {
+                    *neighbor = Some(BlockState::AIR);
                 }
             }
         }
-        bulbs
+        let Some((replacement, rising)) = block::toggle_use::direct_note_power(
+            state,
+            neighbors,
+            ctx.config.experimental_redstone_torches,
+            allow_observers,
+        ) else {
+            return;
+        };
+        if self.change_blocks_raw(ctx, &[(pos, replacement)], None) && rising {
+            if let Some((pitch, sound)) = block::toggle_use::plain_note_playback(replacement) {
+                self.play_plain_note(ctx, pos, pitch, sound);
+            }
+        }
     }
 
     fn notify_block_changes(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
@@ -2658,6 +2682,7 @@ impl Region {
         use super::block::observer_state::{Pulse, facing};
         let mut observers = std::mem::take(&mut self.observers);
         let mut rises = Vec::new();
+        let mut note_targets = Vec::new();
         for pos in observers.due(ctx.tick) {
             let loaded = self
                 .may_use(pos.chunk())
@@ -2672,6 +2697,14 @@ impl Region {
                 // Do not feed the edge through normal edit discovery: it
                 // would invalidate the source's pending off transition.
                 self.publish_observer_state(ctx, pos, state);
+                if ctx.config.experimental_direct_redstone {
+                    if let Some(direction) = facing(state) {
+                        let rear = pos.relative(direction.opposite());
+                        if block::observer_state::interior_note(rear) {
+                            note_targets.push(rear);
+                        }
+                    }
+                }
                 if state.get("powered") == Some("true") {
                     rises.push((pos, expected, state));
                 }
@@ -2681,6 +2714,32 @@ impl Region {
             }
         }
         self.observers = observers;
+        // The entire note neighborhood is in the observer chunk retained by
+        // its active pulse. Process both committed edges after restoring the
+        // queue, before this region can unload or transfer any chunk.
+        note_targets.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
+        note_targets.dedup();
+        for pos in note_targets {
+            if !self.may_use(pos.chunk()) {
+                continue;
+            }
+            let Some(note) = self
+                .chunks
+                .loaded_terrain_block(pos)
+                .filter(|s| s.is_valid() && s.block().name == "note_block")
+            else {
+                continue;
+            };
+            let neighbors = Direction::ALL.map(|side| {
+                let at = pos.relative(side);
+                if (ctx.world.min_y()..=ctx.world.max_y()).contains(&at.y) {
+                    self.chunks.loaded_terrain_block(at)
+                } else {
+                    Some(BlockState::AIR)
+                }
+            });
+            self.refresh_direct_note_at(ctx, pos, note, neighbors);
+        }
         // Straight, same-facing chains are acyclic. Only the leading edge
         // arms one new pulse, after the current due batch; no generic power
         // propagation or terrain loads. The usual admission cap and pin apply.
@@ -3046,7 +3105,7 @@ impl Region {
             } else {
                 let edit = match (click.mode, click.button, click.slot) {
                     (0 | 1, 0 | 1, 0) => view.craft_plan(click.mode == 0),
-                    (0, 0 | 1, slot) => view.place_output_plan(slot),
+                    (0, 0 | 1, slot) => view.place_output_plan(slot, click.button == 1),
                     _ => None,
                 };
                 edit.is_some_and(|edit| {
@@ -5342,6 +5401,66 @@ mod tests {
             assert_eq!(power(region, upper), 15);
             assert_eq!(power(region, lower), if sloped { 14 } else { 0 });
         }
+    }
+
+    #[test]
+    fn breaking_a_powered_observer_clears_its_note_without_a_stale_edge() {
+        use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
+        use crate::game::{
+            regions::{Regionizer, SectionPos},
+            world::WorldInfo,
+        };
+        use morecore_protocol::frame::FrameEncoder;
+        use morecore_world::FlatSettings;
+        use std::path::Path;
+
+        let mut core = CoreFile::default();
+        core.world.persistent = false;
+        core.world.experimental_block_use = true;
+        core.world.experimental_direct_redstone = true;
+        core.world.experimental_observer_pulses = true;
+        let mut properties = Properties::default();
+        properties.fill_defaults();
+        let config = ServerConfig::from_parts(Path::new("."), &properties, &core).unwrap();
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        let tick = |tick| Shared {
+            config: &config,
+            world: &world,
+            tick,
+            encoder: FrameEncoder::new(None, 4),
+            has_ops: false,
+            ground_drop_id: None,
+        };
+        let source = BlockPos::new(8, 4, 8);
+        let rear = source.relative(Direction::West);
+        let front = source.relative(Direction::East);
+        let observer = BlockState::parse("observer[facing=east,powered=false]").unwrap();
+        let note = BlockState::default_of("note_block").unwrap();
+        let stone = BlockState::default_of("stone").unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let id = regions.create();
+        regions
+            .get_mut(id)
+            .unwrap()
+            .sections
+            .add_ref(SectionPos::of(source.chunk()));
+        regions.resolve(0);
+        let region = regions.get_mut(id).unwrap();
+
+        assert_eq!(
+            region.set_block(source, observer, &tick(0)),
+            Some(BlockState::AIR)
+        );
+        assert_eq!(region.set_block(rear, note, &tick(0)), Some(BlockState::AIR));
+        assert!(region.change_blocks(&tick(0), &[(front, stone)], None));
+        region.tick_observer_pulses(&tick(2));
+        let powered = note.with("powered", "true");
+        assert_eq!(region.chunks.block(rear), powered);
+        assert!(region.change_blocks(&tick(3), &[(source, BlockState::AIR), (source, observer)], None));
+        assert_eq!(region.chunks.block(rear), Some(note));
+        region.tick_observer_pulses(&tick(4));
+        assert_eq!(region.chunks.block(rear), Some(note));
+        assert!(region.observers.is_empty());
     }
 
     #[test]

@@ -1,5 +1,5 @@
-// Exercise opt-in observer state pulses (no power output) with real protocol clients on private loopback fixtures.
-// Run: MC_PLAIN_OBSERVERS_BINARY=/path/to/morecore node tools/bots/plain-observers.mjs
+// Exercise opt-in observer pulses with real protocol clients on private loopback fixtures.
+// Run: MC_PLAIN_OBSERVERS_BINARY=/path/to/morecore node tools/bots/plain-observer-pulses.mjs
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const noteFixture = process.env.MC_PLAIN_OBSERVER_NOTE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-observers-'))
 const binary = process.env.MC_PLAIN_OBSERVERS_BINARY
   ? resolve(process.env.MC_PLAIN_OBSERVERS_BINARY)
@@ -182,6 +183,61 @@ async function check (server, actor, viewer, enabled) {
   const ground = actor.legacy ? { onGround: true } :
     { flags: { onGround: true, hasHorizontalCollision: false } }
   actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
+  if (noteFixture) {
+    await place('note_block', back)
+    await place('note_block', side)
+    await place('observer', observer)
+    assert.ok(prop(observer, 'facing', 'south') && prop(observer, 'powered', false))
+    const events = states.map(() => [])
+    const heard = states.map(() => [])
+    for (const [i, state] of states.entries()) {
+      state.bot.on('blockUpdate', (_old, next) => {
+        if (!next) return
+        const part = next.position.equals(observer) && next.name === 'observer' ? 'observer'
+          : next.position.equals(back) && next.name === 'note_block' ? 'rear'
+          : next.position.equals(side) && next.name === 'note_block' ? 'side' : undefined
+        if (part) events[i].push([part, String(next.getProperties().powered)])
+      })
+      for (const name of ['named_sound_effect', 'sound_effect']) {
+        state.bot._client.on(name, event => {
+          if ((event.soundName ?? event.sound?.data?.soundName) === 'minecraft:block.note_block.harp') {
+            heard[i].push(event)
+          }
+        })
+      }
+    }
+    const expected = [['observer', 'true'], ['rear', 'true'], ['observer', 'false'], ['rear', 'false']]
+    await place('stone', unrelated)
+    await sleep(350)
+    assert.ok(events.every(e => e.length === 0), 'side edit armed observer')
+    await place('stone', front)
+    if (!enabled) {
+      await sleep(400)
+      assert.ok(events.every(e => e.length === 0) && heard.every(sounds => sounds.length === 0),
+        'disabled or persistent observer powered a note')
+      return
+    }
+    await wait(() => events.every(e => e.filter(([part]) => part === 'observer').length >= 2),
+      'observer failed to pulse')
+    await fence()
+    await sleep(120)
+    for (const [i, applied] of events.entries()) {
+      assert.deepEqual(applied, expected, 'only rear note should follow both ordered observer edges')
+      assert.equal(heard[i].length, 1, 'rear note did not play exactly once')
+      assert.equal(heard[i][0].pitch, Math.fround(0.5))
+    }
+    assert.ok(prop(back, 'note', 0) && prop(back, 'powered', false) && prop(side, 'powered', false))
+    // Replacement before the scheduled rise must retire the original event.
+    dig(front)
+    dig(observer)
+    use('observer', observer)
+    await fence()
+    await wait(() => has(front, 'air') && has(observer, 'observer'), 'replacement was not committed')
+    await sleep(350)
+    assert.ok(heard.every(sounds => sounds.length === 1), 'canceled pulse replayed the note')
+    console.log(`PASS ${actor.version}: only in-chunk rear note sees both observer edges, sounds once and ignores canceled pulse.`)
+    return
+  }
   await place('redstone_lamp', back)
   await place('redstone_lamp', side)
   await place('observer', observer)

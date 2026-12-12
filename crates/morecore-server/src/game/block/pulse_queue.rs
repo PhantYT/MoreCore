@@ -38,6 +38,13 @@ impl<P> PulseQueue<P> {
     pub(in crate::game) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+    /// Do not source external effects from an unaudited powered terrain state.
+    pub(in crate::game) fn owes_fall(&self, pos: BlockPos, state: BlockState) -> bool {
+        self.0
+            .get(&pos)
+            .is_some_and(|record| record.pulse.owes_fall(state))
+    }
+
     /// Never calls the pin provider for a duplicate or when the global budget
     /// is exhausted. A failed pin acquisition refunds the provisional ticket.
     pub(in crate::game) fn arm(

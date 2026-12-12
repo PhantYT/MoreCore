@@ -16,10 +16,14 @@ pub(in crate::game) fn facing(state: BlockState) -> Option<Direction> {
 
 /// Direction of signal travel, not the direction argument used by vanilla’s
 /// receiving-cell power query.
-#[cfg(test)]
 pub(in crate::game) fn output(state: BlockState) -> Option<Direction> {
     let toward = facing(state)?;
     (state.get("powered") == Some("true")).then(|| toward.opposite())
+}
+
+/// The note and every input position must share the source's retained chunk.
+pub(in crate::game) fn interior_note(pos: BlockPos) -> bool {
+    (1..=14).contains(&pos.x.rem_euclid(16)) && (1..=14).contains(&pos.z.rem_euclid(16))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +76,10 @@ impl Pulse {
         })
     }
 
+    pub(in crate::game) fn owes_fall(self, state: BlockState) -> bool {
+        self.expected == state && self.phase == Phase::Fall
+    }
+
     pub(in crate::game) fn plan(self, now: u64, loaded: Option<BlockState>) -> Plan {
         let Some(loaded) = loaded.filter(|_| now >= self.due) else {
             return Plan::Wait;
@@ -111,6 +119,21 @@ mod tests {
 
     fn state(name: &str) -> BlockState {
         BlockState::parse(name).unwrap()
+    }
+
+    #[test]
+    fn only_interior_targets_share_the_source_pin_at_chunk_boundaries() {
+        for x in -18..=17 {
+            for z in -18..=17 {
+                let pos = BlockPos::new(x, 64, z);
+                assert_eq!(
+                    interior_note(pos),
+                    Direction::ALL
+                        .into_iter()
+                        .all(|side| pos.relative(side).chunk() == pos.chunk()),
+                );
+            }
+        }
     }
 
     #[test]

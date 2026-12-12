@@ -1,7 +1,7 @@
 //! A bounded 3×3 recipe window in volatile worlds. The cursor and cells are a
-//! projection of attested cobblestone stacks until a whole craft commits.
+//! projection of attested ingredient stacks until a whole craft commits.
 
-use morecore_data::item_by_name;
+use morecore_data::{ITEMS, item_by_name};
 use morecore_protocol::packets::play::ItemStack;
 use morecore_types::BlockPos;
 
@@ -10,12 +10,13 @@ const FIRST_BACKPACK: usize = GRID + 1;
 const BACKPACK: usize = 36;
 const CELLS: u16 = (1 << GRID) - 1;
 const FURNACE_RING: u16 = CELLS ^ (1 << 4);
+const LADDER_H: u16 = CELLS ^ ((1 << 1) | (1 << 7));
 pub(super) const WORKBENCH_SLOTS: usize = FIRST_BACKPACK + BACKPACK;
 pub(super) type Backpack = [Option<ItemStack>; BACKPACK];
 
 pub(super) struct WorkbenchEdit {
     pub backpack: Backpack,
-    output_home: Option<usize>,
+    output_home: Option<(usize, i32)>,
 }
 
 pub(super) struct Workbench {
@@ -28,9 +29,9 @@ pub(super) struct Workbench {
     grid: [Option<usize>; GRID],
     /// Units lifted from one real slot; unused units return only to that slot.
     cursor: Option<(usize, i32)>,
-    /// A crafted cursor item already exists in this authoritative slot. It is
-    /// shown only on the cursor until placed; closing simply reveals its home.
-    output_home: Option<usize>,
+    /// Crafted cursor units already exist in this authoritative slot. They are
+    /// shown only on the cursor until placed; closing simply reveals them.
+    output_home: Option<(usize, i32)>,
 }
 
 impl Workbench {
@@ -51,10 +52,21 @@ impl Workbench {
         let mask = self.grid.iter().enumerate().fold(0, |mask, (cell, source)| {
             mask | (u16::from(source.is_some()) << cell)
         });
-        if mask != FURNACE_RING {
+        let (ingredient, output, count) = match mask {
+            FURNACE_RING => ("cobblestone", "furnace", 1),
+            LADDER_H => ("stick", "ladder", 3),
+            _ => return None,
+        };
+        let ingredient = item_by_name(ingredient)?;
+        if self
+            .grid
+            .iter()
+            .flatten()
+            .any(|&source| self.backpack[source].is_none_or(|stack| stack.item != ingredient))
+        {
             return None;
         }
-        Some(ItemStack::new(item_by_name("furnace")?, 1))
+        Some(ItemStack::new(item_by_name(output)?, count))
     }
 
     fn source_visible(&self, source: usize) -> Option<ItemStack> {
@@ -63,7 +75,9 @@ impl Workbench {
             .cursor
             .map_or(0, |(slot, count)| if slot == source { count } else { 0 });
         let staged = self.grid.iter().filter(|&&slot| slot == Some(source)).count() as i32;
-        let hidden_output = i32::from(self.output_home == Some(source));
+        let hidden_output = self
+            .output_home
+            .map_or(0, |(home, count)| if source == home { count } else { 0 });
         let visible = stack.count - lifted - staged - hidden_output;
         (visible > 0).then_some(ItemStack::new(stack.item, visible))
     }
@@ -82,7 +96,7 @@ impl Workbench {
         }
         let cursor = self
             .cursor
-            .or_else(|| self.output_home.map(|source| (source, 1)))
+            .or(self.output_home)
             .and_then(|(source, count)| self.backpack[source].map(|stack| ItemStack::new(stack.item, count)));
         (slots, cursor)
     }
@@ -122,7 +136,10 @@ impl Workbench {
                     let Some(stack) = self.source_visible(source) else {
                         return false;
                     };
-                    if item_by_name("cobblestone") != Some(stack.item) {
+                    if !["cobblestone", "stick"]
+                        .into_iter()
+                        .any(|name| item_by_name(name) == Some(stack.item))
+                    {
                         return false;
                     }
                     self.cursor = Some((source, stack.count));
@@ -141,15 +158,21 @@ impl Workbench {
         }
         let result = self.result()?;
         let mut next = self.visible_backpack();
+        let limit = i32::from(ITEMS.get(usize::from(result.item))?.max_stack);
+        if !(1..=limit).contains(&result.count) {
+            return None;
+        }
         let home = next
             .iter()
-            .rposition(|slot| slot.is_some_and(|stack| stack.item == result.item && stack.count < 64))
+            .rposition(|slot| {
+                slot.is_some_and(|stack| stack.item == result.item && stack.count <= limit - result.count)
+            })
             .or_else(|| next.iter().rposition(Option::is_none))?;
-        let count = next[home].map_or(0, |stack| stack.count) + 1;
+        let count = next[home].map_or(0, |stack| stack.count) + result.count;
         next[home] = Some(ItemStack::new(result.item, count));
         Some(WorkbenchEdit {
             backpack: next,
-            output_home: to_cursor.then_some(home),
+            output_home: to_cursor.then_some((home, result.count)),
         })
     }
 
@@ -157,25 +180,30 @@ impl Workbench {
         self.output_home.is_some()
     }
 
-    /// Make the projected result visible in its reserved home, an empty ordinary
-    /// slot, or a stack with space for one more matching block.
-    pub(super) fn place_output_plan(&self, slot: i16) -> Option<WorkbenchEdit> {
-        let home = self.output_home?;
+    /// Place all held output, or just one via right click. The remaining
+    /// projected units still have their original authoritative home.
+    pub(super) fn place_output_plan(&self, slot: i16, single: bool) -> Option<WorkbenchEdit> {
+        let (home, held) = self.output_home?;
         let target = usize::try_from(slot).ok()?.checked_sub(FIRST_BACKPACK)?;
         let mut next = self.backpack;
-        let placed = next[home]?;
+        let home_stack = next[home]?;
+        let count = if single { 1 } else { held };
         if target != home {
-            let count = match next.get(target)? {
-                None => 1,
-                Some(stack) if stack.item == placed.item && stack.count < 64 => stack.count + 1,
+            let limit = i32::from(ITEMS.get(usize::from(home_stack.item))?.max_stack);
+            let added = match next.get(target)? {
+                None => count,
+                Some(stack) if stack.item == home_stack.item && stack.count <= limit - count => {
+                    stack.count + count
+                }
                 Some(_) => return None,
             };
-            next[home] = self.source_visible(home);
-            next[target] = Some(ItemStack::new(placed.item, count));
+            let remaining = home_stack.count - count;
+            next[home] = (remaining > 0).then_some(ItemStack::new(home_stack.item, remaining));
+            next[target] = Some(ItemStack::new(home_stack.item, added));
         }
         Some(WorkbenchEdit {
             backpack: next,
-            output_home: None,
+            output_home: (count < held).then_some((home, held - count)),
         })
     }
 
@@ -273,14 +301,52 @@ mod tests {
         assert!(!bench.pickup(37, 0));
         assert!(bench.craft_plan(true).is_none());
         for excluded in [0, 1, 37, 46, -999] {
-            assert!(bench.place_output_plan(excluded).is_none());
+            assert!(bench.place_output_plan(excluded, false).is_none());
         }
-        let edit = bench.place_output_plan(38).unwrap();
+        let edit = bench.place_output_plan(38, false).unwrap();
         bench.adopt(edit);
         assert_eq!(bench.backpack[35], Some(item("furnace", 60)));
         assert_eq!(bench.backpack[28], Some(item("furnace", 1)));
         assert_eq!(bench.contents().1, None);
-        assert!(bench.place_output_plan(38).is_none());
+        assert!(bench.place_output_plan(38, false).is_none());
+    }
+
+    #[test]
+    fn ladder_h_requires_sticks_and_reserves_all_three_even_when_placing_part() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("stick", 7));
+        backpack[28] = Some(item("cobblestone", 1));
+        backpack[29] = Some(item("ladder", 62));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(38, 0));
+        assert!(bench.pickup(5, 1)); // Wrong material in the otherwise correct shape.
+        assert!(bench.pickup(37, 0));
+        for cell in [1, 3, 4, 6, 7, 9] {
+            assert!(bench.pickup(cell, 1));
+        }
+        assert_eq!(bench.contents().0[0], None);
+        assert!(bench.pickup(37, 0));
+        assert!(bench.pickup(5, 0));
+        assert!(bench.pickup(38, 0));
+        assert!(bench.pickup(37, 0));
+        assert!(bench.pickup(5, 1));
+        assert_eq!(bench.contents().0[0], Some(item("ladder", 3)));
+        bench.adopt(bench.craft_plan(true).unwrap());
+        assert_eq!(bench.backpack[35], Some(item("ladder", 3)));
+        assert_eq!(bench.contents().1, Some(item("ladder", 3)));
+        assert!(bench.place_output_plan(39, false).is_none());
+        bench.adopt(bench.place_output_plan(39, true).unwrap());
+        assert_eq!(bench.contents().1, Some(item("ladder", 2)));
+        assert_eq!(bench.backpack[29], Some(item("ladder", 63)));
+        assert_eq!(bench.backpack[35], Some(item("ladder", 2)));
+        // A right click on the reserved home exposes one without moving canonical contents.
+        bench.adopt(bench.place_output_plan(45, true).unwrap());
+        assert_eq!(bench.contents().1, Some(item("ladder", 1)));
+        assert_eq!(bench.contents().0[45], Some(item("ladder", 1)));
+        bench.adopt(bench.place_output_plan(39, false).unwrap());
+        assert_eq!(bench.contents().1, None);
+        assert_eq!(bench.backpack[29], Some(item("ladder", 64)));
+        assert_eq!(bench.backpack[35], Some(item("ladder", 1)));
     }
 
     #[test]

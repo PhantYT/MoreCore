@@ -15,6 +15,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-passive-'))
 const binary = process.env.MC_PASSIVE_BINARY
   ? resolve(process.env.MC_PASSIVE_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const stepping = process.env.MC_PASSIVE_STEP === '1'
 const clients = []
 const lines = []
 let proc, serverError, exit, port
@@ -47,7 +48,12 @@ function enter (version, username) {
   viewer.client.on('packet', (packet, meta) => {
     if (meta.name === kind && packet.type === type) {
       viewer.events.push({ event: 'chicken', id: packet.entityId, uuid: packet.objectUUID ?? packet.entityUUID,
-        pos: [packet.x, packet.y, packet.z] })
+        pos: [packet.x, packet.y, packet.z], yaw: packet.yaw, head: packet.headPitch })
+    } else if (['entity_teleport', 'sync_entity_position'].includes(meta.name)) {
+      viewer.events.push({ event: 'move', id: packet.entityId, pos: [packet.x, packet.y, packet.z],
+        yaw: packet.yaw, pitch: packet.pitch, ground: packet.onGround })
+    } else if (meta.name === 'entity_head_rotation') {
+      viewer.events.push({ event: 'head', id: packet.entityId, yaw: packet.headYaw })
     } else if (meta.name === 'entity_destroy') {
       for (const id of packet.entityIds) viewer.events.push({ event: 'remove', id })
     } else if (meta.name === 'map_chunk') {
@@ -79,7 +85,10 @@ function checkSpawnInChunk (viewer, id) {
 try {
   await writeFile(join(root, 'eula.txt'), 'eula=true\n') // MoreCore's local test fixture only.
   await writeFile(join(root, 'server.properties'), 'online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nview-distance=2\n')
-  await writeFile(join(root, 'morecore.toml'), '[world]\nmultiworld = true\n[threading]\ntick-threads = 2\n')
+  // The plain-block fixture command may edit dirt but deliberately cannot edit grass
+  // blocks with their own state. Keep the same four-layer spawn height.
+  const floor = stepping ? 'flat-layers = "minecraft:bedrock,3*minecraft:dirt"\n' : ''
+  await writeFile(join(root, 'morecore.toml'), `[world]\nmultiworld = true\n${floor}[threading]\ntick-threads = 2\n`)
   await writeFile(join(root, 'ops.json'), JSON.stringify([operator('PassiveOp')]))
   proc = spawn(binary, [], { cwd: root, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' } })
   proc.once('error', error => { serverError = error })
@@ -125,6 +134,37 @@ try {
     'Repeated spawn did not honor the cap', [admin])
   assert.equal(count(admin, 'chicken'), 1)
 
+  let expectedPose = first
+  if (stepping) {
+    const watchers = [admin, ...near]
+    const blocked = 'Spawn needs a safe floor and two clear blocks.'
+    function blockedCount () { return lines.filter(line => line.includes(blocked)).length }
+    consoleCommand('setblock 3 4 0 stone\nmorecore test-chicken step east')
+    await until(() => blockedCount() === 1, 'A solid obstacle did not prevent the chicken step', watchers)
+    assert.ok(watchers.every(c => count(c, 'move', first.id) === 0))
+    consoleCommand('setblock 3 4 0 air\nsetblock 3 3 0 air\nmorecore test-chicken step east')
+    await until(() => blockedCount() === 2 && lines.some(line => line.includes('commands.setblock.success 3 3 0')),
+      'Removal of the destination floor did not prevent the chicken step', watchers)
+    assert.ok(watchers.every(c => count(c, 'move', first.id) === 0))
+    consoleCommand('setblock 3 3 0 dirt\nmorecore test-chicken step east\nmorecore test-chicken step west')
+    await until(() => lines.filter(line => line.includes('commands.setblock.success 3 3 0')).length === 2
+      && lines.some(line => line.includes("Wait for the passive chicken's step cooldown.")),
+    'Floor restoration or consecutive-step cooldown was not confirmed', watchers)
+    await until(() => watchers.every(c => count(c, 'move', first.id) === 1 && count(c, 'head', first.id) === 1),
+      'Not all tracked versions received exactly one step and head rotation', watchers)
+    for (const viewer of watchers) {
+      const moved = viewer.events.findIndex(e => e.event === 'move' && e.id === first.id)
+      const head = viewer.events.findIndex(e => e.event === 'head' && e.id === first.id)
+      assert.ok(moved > 0 && head > moved, `${viewer.version}: angle arrived before the position`)
+      assert.deepEqual(viewer.events[moved], { event: 'move', id: first.id, pos: [3.5, 4, 0.5],
+        yaw: viewer.version === '1.16.5' ? -64 : -90, pitch: 0, ground: true })
+      assert.equal(viewer.events[head].yaw, -64)
+    }
+    assert.equal(count(far, 'move', first.id), 0)
+    assert.equal(count(far, 'head', first.id), 0)
+    expectedPose = { ...first, pos: [3.5, 4, 0.5], yaw: -64, head: -64 }
+  }
+
   const legacy = near[0]
   consoleCommand('tp PassiveNear0 256.5 4 0.5')
   await until(() => count(legacy, 'remove', first.id) === 1, 'Legacy viewer got no removal on exit', [legacy])
@@ -136,6 +176,7 @@ try {
     < returned.findIndex(e => e.event === 'chicken' && e.id === first.id))
   assert.ok(returned.some(e => e.event === 'chunk' && e.x === 0 && e.z === 0))
   assert.equal(count(legacy, 'remove', first.id), 1)
+  assert.deepEqual(returned.find(e => e.event === 'chicken' && e.id === first.id), expectedPose)
 
   const cross = near[1]
   const cut = cross.events.length
@@ -167,7 +208,7 @@ try {
   const fresh = enter('1.21.11', 'PassiveNear2')
   await until(() => count(fresh, 'chicken', first.id) === 1, 'Reconnected player did not get the same entity', [fresh])
   checkSpawnInChunk(fresh, first.id)
-  assert.deepEqual(fresh.events.find(e => e.event === 'chicken'), first)
+  assert.deepEqual(fresh.events.find(e => e.event === 'chicken'), expectedPose)
 
   const active = [admin, legacy, cross, fresh]
   const removals = active.map(c => count(c, 'remove', first.id))
@@ -182,6 +223,7 @@ try {
   proc.stdin.end('stop\n')
   assert.deepEqual(await exit, { code: 0, signal: null })
   console.log('PASS passive chicken: native spawn after chunk (three versions), isolation, cap, matched removal/re-entry/dimension/reconnect, explicit despawn.')
+  if (stepping) console.log('PASS passive step: obstacle and missing floor reject; one valid step and east-facing angle observed across all three versions; re-entry keeps the new pose.')
 } finally {
   for (const viewer of clients) if (!viewer.ended) viewer.client.end('fixture finished')
   if (proc && proc.exitCode === null && proc.signalCode === null) {

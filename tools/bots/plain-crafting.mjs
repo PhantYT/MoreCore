@@ -20,7 +20,9 @@ const binary = process.env.MC_PLAIN_CRAFTING_BINARY
 const testOutputThrow = process.env.MC_PLAIN_CRAFTING_OUTPUT_THROW === '1'
 const testWorkbenchMulti = process.env.MC_PLAIN_WORKBENCH_MULTI === '1'
 const testWorkbenchOutput = process.env.MC_PLAIN_WORKBENCH_OUTPUT_CURSOR === '1'
-const testWorkbench = testWorkbenchMulti || testWorkbenchOutput || process.env.MC_PLAIN_WORKBENCH === '1'
+const testWorkbenchLadder = process.env.MC_PLAIN_WORKBENCH_LADDERS === '1'
+const testWorkbench = testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
+  process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainCraft${index}`, level: 3 }))
@@ -246,8 +248,9 @@ async function check (server, state, index, enabled, stems) {
   }
 
   if (testWorkbench) {
-    const initial = testWorkbenchMulti ? 64 : testWorkbenchOutput ? 17 : 9
-    await receive('cobblestone', initial)
+    const initial = testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : testWorkbenchOutput ? 17 : 9
+    const input = testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
+    await receive(input, initial)
     const table = { x: Math.floor(x + 2), y: 3, z: 5 }
     const interact = () => state.bot._client.write('block_place', {
       hand: 0, location: table, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
@@ -306,6 +309,44 @@ async function check (server, state, index, enabled, stems) {
       state.bot._client.write('close_window', { windowId: window.windowId })
       await wait(() => since(first, 'window_items', 0), 'closing did not reconcile real inventory')
     }
+    if (testWorkbenchLadder) {
+      const stage = async view => {
+        view = await action(view, 37, 0, 0)
+        for (const cell of [1, 3, 4, 5, 6, 7, 9]) view = await action(view, cell, 0, 1)
+        assert.equal(itemName(view.items[0]), 'ladder:3')
+        return view
+      }
+      let live = await stage(await open())
+      live = await action(live, 2, 0, 1)
+      assert.equal(itemName(live.items[0]), null, 'extra ingredient cannot match ladder recipe')
+      live = await action(live, 37, 0, 0)
+      live = await action(live, 2, 0, 0)
+      live = await action(live, 37, 0, 0)
+      assert.equal(itemName(live.items[0]), 'ladder:3')
+      live = await action(live, 0, 0, 1)
+      await verifyCursor(live, 'ladder:3')
+      assert.equal(itemName(live.items[37]), 'stick:8')
+      assert.equal(itemName(live.items[45]), null)
+      live = await action(live, 38, 0, 1)
+      await verifyCursor(live, 'ladder:2')
+      assert.equal(itemName(live.items[38]), 'ladder:1')
+      live = await action(live, 38, 0, 0)
+      await verifyCursor(live, null)
+      assert.equal(itemName(live.items[38]), 'ladder:3')
+      live = await stage(live)
+      live = await action(live, 37, 0, 0)
+      live = await action(live, 0, 1, 0)
+      assert.equal(itemName(live.items[0]), null)
+      await close(live)
+      assert.equal(itemName(state.slots[36]), 'stick:1')
+      assert.equal(itemName(state.slots[37]), 'ladder:6')
+      assert.equal(itemName(state.slots[44]), null)
+      assert.equal(itemName(state.cursor), null)
+      assert.equal(state.drops.length, 1, 'recipe spawned an unexpected ground item')
+      console.log(`PASS ${state.version}: seven sticks in an H yield three ladders; split pickup and Shift both conserve exact counts.`)
+      return
+    }
+
     if (testWorkbenchOutput) {
       const stage = async view => {
         view = await action(view, 37, 0, 0)

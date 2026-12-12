@@ -1324,15 +1324,39 @@ impl Game {
         Ok(id)
     }
 
+    fn step_test_chicken(&mut self, step: passive_fixture::Step) -> Result<BlockPos, &'static str> {
+        let entity = self
+            .passive_chicken
+            .as_ref()
+            .ok_or("No passive chicken exists.")?;
+        let (from, to) = entity.plan_step(step, self.tick)?;
+        let world = self.worlds[Dimension::Overworld as usize]
+            .as_ref()
+            .expect("passive chicken admitted in Overworld");
+        let from_owner = world.regions.owner_of(SectionPos::of(from.chunk()));
+        let to_owner = world.regions.owner_of(SectionPos::of(to.chunk()));
+        if from_owner.is_none() || from_owner != to_owner {
+            return Err("The passive chicken can only step inside one loaded region.");
+        }
+        world.validate_spawn_landing(from)?;
+        world.validate_spawn_landing(to)?;
+
+        let mut entity = self.passive_chicken.take().expect("checked passive chicken");
+        entity.commit_step(to, step, self.tick);
+        self.sync_chicken(&mut entity, true, true);
+        self.passive_chicken = Some(entity);
+        Ok(to)
+    }
+
     pub(super) fn remove_test_chicken(&mut self) -> bool {
         let Some(mut entity) = self.passive_chicken.take() else {
             return false;
         };
-        self.sync_chicken(&mut entity, false);
+        self.sync_chicken(&mut entity, false, false);
         true
     }
 
-    fn sync_chicken(&mut self, entity: &mut passive_fixture::Chicken, active: bool) {
+    fn sync_chicken(&mut self, entity: &mut passive_fixture::Chicken, active: bool, moved: bool) {
         let Some(world) = &mut self.worlds[Dimension::Overworld as usize] else {
             return;
         };
@@ -1341,7 +1365,7 @@ impl Game {
             .iter_mut()
             .flat_map(|(_, region)| region.players.iter_mut())
         {
-            entity.sync(player, active);
+            entity.sync(player, active, moved);
         }
     }
 
@@ -1350,7 +1374,7 @@ impl Game {
             return;
         };
         let active = !entity.expired(self.tick);
-        self.sync_chicken(&mut entity, active);
+        self.sync_chicken(&mut entity, active, false);
         if active {
             self.passive_chicken = Some(entity);
         }

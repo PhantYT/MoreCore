@@ -287,7 +287,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["morecore"],
         level: 3,
-        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-chicken <spawn|remove> | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version | /morecore regions | /morecore threads | /morecore stats [queues]",
+        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-chicken <spawn|remove|step north|south|west|east> | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version | /morecore regions | /morecore threads | /morecore stats [queues]",
     },
     Command {
         names: &["op"],
@@ -871,6 +871,10 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let passive = t.literal(root, "test-chicken", false);
                     t.literal(passive, "spawn", true);
                     t.literal(passive, "remove", true);
+                    let step = t.literal(passive, "step", false);
+                    for &direction in super::passive_fixture::STEP_NAMES {
+                        t.literal(step, direction, true);
+                    }
                     let pickaxe = t.literal(root, "test-pickaxe", false);
                     t.server_argument(pickaxe, "pickaxe", word, true);
                     let hoe = t.literal(root, "test-hoe", false);
@@ -1082,7 +1086,8 @@ fn options<'a>(
             "test-pickaxe",
             "test-hoe",
         ],
-        ("morecore", ["test-chicken"]) => &["spawn", "remove"],
+        ("morecore", ["test-chicken"]) => &["spawn", "remove", "step"],
+        ("morecore", ["test-chicken", "step"]) => super::passive_fixture::STEP_NAMES,
         ("morecore", ["stats"]) => &["queues"],
         ("morecore", ["test-pickaxe"]) => TEST_PICKAXES,
         ("morecore", ["test-hoe"]) => TEST_HOES,
@@ -5751,6 +5756,23 @@ pub(super) fn run_measured(
                     Err(message) => error(g, src, Text::literal(message)),
                 }
             }
+            ["test-chicken", "step", raw] => {
+                let Some(step) = super::passive_fixture::Step::parse(raw) else {
+                    error(g, src, Text::literal("Choose north, south, west or east."));
+                    return;
+                };
+                match g.step_test_chicken(step) {
+                    Ok(pos) => reply(
+                        g,
+                        src,
+                        Text::literal(format!(
+                            "Passive chicken stepped to {} {} {}.",
+                            pos.x, pos.y, pos.z
+                        )),
+                    ),
+                    Err(message) => error(g, src, Text::literal(message)),
+                }
+            }
             ["test-chicken", "remove"] => {
                 if g.remove_test_chicken() {
                     reply(g, src, Text::literal("Removed the passive chicken."));
@@ -5761,7 +5783,7 @@ pub(super) fn run_measured(
             _ => error(
                 g,
                 src,
-                Text::literal("Usage: /morecore test-chicken <spawn|remove>"),
+                Text::literal("Usage: /morecore test-chicken <spawn|remove|step north|south|west|east>"),
             ),
         },
         "morecore" if args.first() == Some(&"test-item") => {
@@ -7557,7 +7579,14 @@ mod tests {
                 assert!(stats_node.executable);
                 assert!(literal(stats, "queues").unwrap().1.executable);
                 assert_eq!(options_at(&["morecore", "stats"]), ["queues"]);
-                assert_eq!(options_at(&["morecore", "test-chicken"]), ["spawn", "remove"]);
+                assert_eq!(
+                    options_at(&["morecore", "test-chicken"]),
+                    ["spawn", "remove", "step"]
+                );
+                assert_eq!(
+                    options_at(&["morecore", "test-chicken", "step"]),
+                    super::super::passive_fixture::STEP_NAMES,
+                );
                 let (passive, node) = literal(root, "test-chicken").unwrap();
                 assert!(!node.executable);
                 assert!(literal(passive, "spawn").unwrap().1.executable);
