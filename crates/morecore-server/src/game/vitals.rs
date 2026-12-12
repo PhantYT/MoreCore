@@ -73,6 +73,12 @@ pub(super) fn wading_columns_adjacent(from: [i32; 2], to: [i32; 2]) -> bool {
     )
 }
 
+/// A partial-floor sprint sample must start at the same established height;
+/// stepping into it from air or an arbitrary height isn't grounded travel.
+pub(super) fn same_grounded_slab_height(previous: f64, current: f64, was_on_ground: bool) -> bool {
+    was_on_ground && (previous - current).abs() < 0.001
+}
+
 /// Dry grounded sprint exhaustion uses Java's rounded horizontal
 /// centimetres. Keep the existing conservative per-tick cost ceiling.
 pub(super) fn sprint_movement_cost(horizontal: f64) -> Option<f32> {
@@ -541,6 +547,14 @@ fn valid_amount(amount: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slab_sprint_rejects_airborne_and_height_changes_before_charging() {
+        assert!(same_grounded_slab_height(4.5, 4.5, true));
+        assert!(!same_grounded_slab_height(4.5, 4.5, false));
+        assert!(!same_grounded_slab_height(4.515, 4.5, true));
+        assert!(!same_grounded_slab_height(f64::NAN, 4.5, true));
+    }
 
     #[test]
     fn dry_sprint_cost_uses_whole_centimetres_and_keeps_the_existing_cap() {

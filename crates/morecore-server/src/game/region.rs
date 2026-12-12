@@ -2328,9 +2328,14 @@ impl Region {
                 changed |= p.vitals.exhaust(cost);
             }
         }
+        // A Landed partial surface is specifically the geometrically
+        // proven dry lower stone slab above. It already requires a single
+        // loaded/sent column with air above both samples.
+        let on_slab = partial_floor == Some(FallSurface::Landed)
+            && super::vitals::same_grounded_slab_height(previous[1], y, was_on_ground);
         if p.sprinting
             && on_ground
-            && floor.is_some()
+            && (floor.is_some() || on_slab)
             && p.last_sprint_cost != Some(ctx.tick)
             && let Some(cost) = super::vitals::sprint_movement_cost(distance)
         {

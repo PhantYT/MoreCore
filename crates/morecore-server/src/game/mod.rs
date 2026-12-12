@@ -1826,8 +1826,8 @@ impl Game {
     }
 
     pub(super) fn set_overworld_spawn(&mut self, pos: BlockPos) -> Result<bool, &'static str> {
-        if self.config.persistent_world || self.config.pregen_only {
-            return Err("Changing the world spawn requires a volatile Overworld.");
+        if self.config.pregen_only {
+            return Err("Changing the world spawn is unavailable in pregen-only mode.");
         }
         let world = self.worlds[Dimension::Overworld as usize]
             .as_mut()
@@ -1838,11 +1838,12 @@ impl Game {
         }
 
         world.info.spawn = pos;
+        let [yaw, pitch] = world.info.spawn_rotation;
         let packet = morecore_protocol::packets::play::SetDefaultSpawnPosition {
             dimension: world.info.name,
             pos,
-            yaw: 0.0,
-            pitch: 0.0,
+            yaw,
+            pitch,
         };
         let mut frames = Frames::new(&packet, self.encoder);
         for player in world

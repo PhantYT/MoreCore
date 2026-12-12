@@ -42,6 +42,7 @@ const testWadingExhaustion = testWadingNeighbor || process.env.MC_VITALS_WADING_
 const testDrowning = testWadingExhaustion || testUnderwaterExhaustion || testAirSurface || testPlainHelmetAir || testAirProtocol || testAirRecovery || process.env.MC_VITALS_DROWNING === '1'
 const testSprintFood = process.env.MC_VITALS_SPRINT_FOOD === '1'
 const testSprintSneak = process.env.MC_VITALS_SPRINT_SNEAK === '1'
+const testSprintSlab = process.env.MC_VITALS_SPRINT_SLAB === '1'
 const testSprintRounded = process.env.MC_VITALS_SPRINT_ROUNDED === '1'
 const servers = []
 const clients = new Set()
@@ -713,6 +714,46 @@ async function check (server, state, index, enabled) {
     if (enabled) await expectLast([20, 20, 4], 'fresh standing sprint did not resume fatigue', before)
     else expectUnchanged(before, 'default-off vitals emitted a sprint update')
     console.log(`PASS ${state.version}: crouch cancels running or new sprint until a fresh standing action, without changing defaults.`)
+    return
+  }
+
+  if (testSprintSlab) {
+    await mode('creative')
+    await tele(6)
+    const bot = state.bot
+    const Item = prismarineItem(bot.registry)
+    bot._client.write('set_creative_slot', { slot: 36,
+      item: Item.toNotch(new Item(bot.registry.itemsByName.stone_slab.id, 1)) })
+    bot._client.write('held_item_slot', { slotId: 0 })
+    const ground = new Vec3(Math.floor(x), 3, Math.floor(z))
+    bot._client.write('block_place', {
+      hand: 0, location: ground, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+      insideBlock: false, worldBorderHit: false, sequence: 1
+    })
+    await wait(() => {
+      const slab = bot.blockAt(ground.offset(0, 1, 0))
+      return slab?.name === 'stone_slab' && slab.getProperties().type === 'bottom' &&
+        slab.getProperties().waterlogged === false
+    }, 'exact dry bottom sprint slab missing')
+    await mode('survival')
+    await tele(4.515)
+    if (enabled) await command('exhaust 3.995', null, 'arming the exact slab sprint threshold')
+    const before = state.health.length
+    const sprint = actionId => bot._client.write('entity_action', { entityId: bot.entity.id, actionId, jumpBoost: 0 })
+    positionPacket(state, [x, 4.515, z], true)
+    await sendFence()
+    sprint('start_sprinting')
+    positionPacket(state, [x + 0.1, 4.515, z], true)
+    await sendFence()
+    expectUnchanged(before, 'grounded client alone cannot charge above the dry slab top')
+    positionPacket(state, [x, 4.5, z], true)
+    await sendFence()
+    expectUnchanged(before, 'falling from the wrong height is not grounded slab travel')
+    positionPacket(state, [x + 0.1, 4.5, z], true)
+    await sendFence()
+    if (enabled) await expectLast([20, 20, 4], 'real level sprint moved on the exact dry slab', before)
+    else expectUnchanged(before, 'sprint fatigue must remain off at defaults')
+    console.log(`PASS ${state.version}: exact dry slab sprint ${enabled ? 'charges at real contact only' : 'keeps fatigue disabled'}.`)
     return
   }
 

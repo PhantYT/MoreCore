@@ -22,7 +22,10 @@ pub fn farmland_replacement(farm: BlockState, cover: Option<BlockState>) -> Opti
 
 // Do not treat generic collision (e.g. fences or slabs) as a full soil cover.
 fn solid_cover(cover: BlockState) -> bool {
-    matches!(cover.block().name, "stone" | "dirt")
+    matches!(
+        cover.block().name,
+        "stone" | "dirt" | "oak_planks" | "spruce_planks"
+    )
 }
 
 #[cfg(test)]
@@ -30,6 +33,25 @@ mod tests {
     use super::*;
     use crate::game::button_queue::{ButtonQueue, ButtonRelease, ReleaseKind};
     use morecore_types::BlockPos;
+
+    #[test]
+    fn exact_oak_and_spruce_full_planks_cover_both_soils_but_partial_wood_does_not() {
+        let path = BlockState::default_of("dirt_path");
+        let dirt = BlockState::default_of("dirt");
+        let farmland = BlockState::parse("farmland[moisture=7]").unwrap();
+        for name in ["oak_planks", "spruce_planks"] {
+            let cover = BlockState::default_of(name);
+            assert!(cover.is_some());
+            assert_eq!(replacement(path, cover), dirt);
+            assert_eq!(farmland_replacement(farmland, cover), dirt);
+        }
+        for name in ["oak_slab", "oak_stairs", "spruce_fence_gate"] {
+            let cover = BlockState::default_of(name);
+            assert!(cover.is_some());
+            assert_eq!(replacement(path, cover), None);
+            assert_eq!(farmland_replacement(farmland, cover), None);
+        }
+    }
 
     #[test]
     fn exact_dirt_above_converts_path_and_farmland_but_non_full_cover_does_not() {

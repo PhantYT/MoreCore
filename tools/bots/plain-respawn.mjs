@@ -3,13 +3,15 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { gunzipSync } from 'node:zlib'
 import mineflayer from 'mineflayer'
+import nbt from 'prismarine-nbt'
 import prismarineItem from 'prismarine-item'
 import { Vec3 } from 'vec3'
 import { versions } from './local-client.mjs'
@@ -22,6 +24,7 @@ const commandKill = process.env.MC_PLAIN_RESPAWN_KILL === '1'
 const testDeathWorkbench = process.env.MC_PLAIN_RESPAWN_WORKBENCH === '1'
 const commandWeather = process.env.MC_PLAIN_RESPAWN_WEATHER === '1'
 const commandSpawn = process.env.MC_PLAIN_RESPAWN_SPAWN === '1'
+const persistentSpawn = process.env.MC_PLAIN_RESPAWN_PERSISTENT_SPAWN === '1'
 const testMagmaSpawnFloor = process.env.MC_PLAIN_RESPAWN_MAGMA_FLOOR === '1'
 const testMissingSpawnFloor = process.env.MC_PLAIN_RESPAWN_MISSING_FLOOR === '1'
 const testObstructedSpawn = process.env.MC_PLAIN_RESPAWN_OBSTRUCTED_SPAWN === '1'
@@ -52,24 +55,27 @@ async function until (ready, message, fail = () => undefined, timeout = 15_000) 
   }
 }
 
-async function launch (label, experimental) {
+async function launch (label, experimental, { persistent = false, restart = false } = {}) {
   const cwd = join(root, label)
-  await mkdir(cwd)
-  await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
-  await writeFile(join(cwd, 'server.properties'), [
-    'online-mode=false', 'server-ip=127.0.0.1', 'server-port=0', 'view-distance=2',
-    'gamemode=survival', 'spawn-protection=0', ''
-  ].join('\n'))
-  await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
-    name, uuid: uuid(name), level, bypassesPlayerLimit: false
-  }))))
-  await writeFile(join(cwd, 'morecore.toml'),
-    '[world]\nexperimental-vitals = true\nexperimental-ground-items = true\nexperimental-ground-drops = true\n' +
-    (experimental ? 'experimental-death = true\n' : '') +
-    (experimental && testDeathWorkbench
-      ? 'experimental-plain-inventory = true\nexperimental-plain-crafting = true\nexperimental-workbench = true\nflat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:crafting_table"\n'
-      : '') +
-    (experimental && commandWeather ? 'experimental-weather = true\n' : ''))
+  if (!restart) {
+    await mkdir(cwd)
+    await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
+    await writeFile(join(cwd, 'server.properties'), [
+      'online-mode=false', 'server-ip=127.0.0.1', 'server-port=0', 'view-distance=2',
+      'gamemode=survival', 'spawn-protection=0', ''
+    ].join('\n'))
+    await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
+      name, uuid: uuid(name), level, bypassesPlayerLimit: false
+    }))))
+    await writeFile(join(cwd, 'morecore.toml'),
+      '[world]\nexperimental-vitals = true\nexperimental-ground-items = true\nexperimental-ground-drops = true\n' +
+      (persistent ? 'persistent = true\n' : '') +
+      (experimental ? 'experimental-death = true\n' : '') +
+      (experimental && testDeathWorkbench
+        ? 'experimental-plain-inventory = true\nexperimental-plain-crafting = true\nexperimental-workbench = true\nflat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:crafting_table"\n'
+        : '') +
+      (experimental && commandWeather ? 'experimental-weather = true\n' : ''))
+  }
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -546,8 +552,45 @@ async function checkWorldSpawn (server) {
   console.log('PASS 1.16.5/1.21.4/1.21.11: guarded world spawn, current clients stay put, new joins and respawns match.')
 }
 
+async function checkPersistentWorldSpawn () {
+  const name = 'persistent-spawn'
+  const server = await launch(name, false, { persistent: true })
+  const states = profiles.map(profile => enter(server, profile))
+  const fail = () => problem(server, states.find(s => s.error))
+  await until(() => states.every(s => s.positions && s.spawnPoints.length === 1), 'Persistent fixture did not join', fail)
+  const feetY = states[0].spawnPoints[0][1]
+  const wanted = [-2, feetY, 2]
+  await until(() => states.every(s => s.bot.blockAt(new Vec3(wanted[0], feetY - 1, wanted[2]))?.name === 'grass_block'),
+    'Persistent spawn destination was not resident', fail)
+  const positions = states.map(s => s.positions)
+  server.proc.stdin.write('setworldspawn ' + wanted.join(' ') + '\n')
+  await until(() => states.every(s => s.spawnPoints.length === 2), 'Persistent spawn update was not broadcast', fail)
+  assert.deepEqual(states.map(s => s.positions), positions, 'Spawn command must not teleport current players')
+  for (const state of states) assert.deepEqual(state.spawnPoints.at(-1), wanted)
+
+  server.proc.stdin.write('save-all\n')
+  await until(() => server.lines.some(line => line.includes('Save checkpoint completed:')), 'Spawn checkpoint was not acknowledged', fail)
+  const levelPath = join(root, name, 'morecore-world', 'level.dat')
+  const persisted = nbt.simplify(nbt.parseUncompressed(gunzipSync(await readFile(levelPath))))
+  assert.deepEqual(persisted.Data.spawn.pos, wanted, 'Acknowledged checkpoint contains wrong spawn')
+  await stop(server, true)
+
+  const reopened = await launch(name, false, { restart: true })
+  const newcomers = profiles.map((profile, i) => enter(reopened, { ...profile, name: `SpawnRestart${i}` }))
+  await until(() => newcomers.every(s => s.positions && s.chunks && s.spawnPoints.length === 1),
+    'Fresh players did not join after reopening', () => problem(reopened, newcomers.find(s => s.error)))
+  for (const state of newcomers) {
+    assert.deepEqual(state.spawnPoints[0], wanted)
+    assert.deepEqual(state.position, [wanted[0] + 0.5, wanted[1], wanted[2] + 0.5])
+  }
+  await stop(reopened, true)
+  console.log('PASS 1.16.5/1.21.4/1.21.11: managed spawn checkpoint persisted and fresh clients reopened at the saved coordinates.')
+}
+
 try {
-  if (commandSpawn || commandPersonal || commandImplicitSpawn || testObstructedSpawn || testMissingSpawnFloor || testMagmaSpawnFloor) {
+  if (persistentSpawn) {
+    await checkPersistentWorldSpawn()
+  } else if (commandSpawn || commandPersonal || commandImplicitSpawn || testObstructedSpawn || testMissingSpawnFloor || testMagmaSpawnFloor) {
     const server = await launch('setworldspawn', true)
     await checkWorldSpawn(server)
     await stop(server, true)
