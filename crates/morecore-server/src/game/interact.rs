@@ -4323,6 +4323,7 @@ impl Region {
                 (0, 1) => p.inventory.click_plain_right(click.slot),
                 (1, 0 | 1) => p.inventory.click_plain_shift(click.slot),
                 (2, 0..=8) => p.inventory.click_plain_hotbar_swap(click.slot, click.button),
+                (6, 0 | 1) => p.inventory.click_plain_collect(click.slot, click.button),
                 _ => false,
             };
         if accepted {

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -221,6 +221,51 @@ async function rejectUnownedGroup () {
   }
 }
 
+const lockPaths = ['morecore-world', 'morecore-world-nether', 'morecore-world-end']
+  .map(dir => join(grouped, dir, '.morecore-session.lock'))
+
+async function rejectSameWorld () {
+  const contender = launch()
+  try {
+    await until(() => contender.done, 'Conflicting grouped world owner did not exit', () => contender.error)
+    const result = await contender.closed
+    assert.ok(result.code > 0 && result.signal === null, 'Expected a controlled refusal')
+    assert.equal(contender.port, undefined, 'Contender listened with a conflicting save')
+    assert.equal(contender.ready, false)
+    assert.ok(contender.lines.some(line => /MoreCore world is locked/.test(line)),
+      `Unexpected error: ${contender.lines.join('\n')}`)
+  } finally {
+    if (!contender.done) await stop(contender, false)
+  }
+}
+
+async function checkLiveOwnership (owner) {
+  const original = await Promise.all(lockPaths.map(path => readFile(path, 'utf8')))
+  for (const token of original) assert.ok(token.startsWith(`${owner.proc.pid} `))
+  await rejectSameWorld()
+  assert.deepEqual(await Promise.all(lockPaths.map(path => readFile(path, 'utf8'))), original)
+  assert.equal(owner.done, false)
+  console.log('PASS grouped lock: a second process cannot bind, alter the live owner locks or stop the owner.')
+}
+
+async function checkPartialAcquire () {
+  for (const path of lockPaths) await assert.rejects(readFile(path), { code: 'ENOENT' })
+  // This is a deliberately inserted lock only in the private fixture, after the owner exited.
+  // End is opened last, so startup must release its earlier Overworld and Nether reservations.
+  const endLock = lockPaths.at(-1)
+  await writeFile(endLock, 'pre-existing fixture lock\n', { flag: 'wx' })
+  const original = await snapshots(grouped)
+  try {
+    await rejectSameWorld()
+    assert.deepEqual(await snapshots(grouped), original,
+      'A refused startup changed the save or leaked one of its earlier locks')
+    for (const path of lockPaths.slice(0, -1)) await assert.rejects(readFile(path), { code: 'ENOENT' })
+  } finally {
+    await unlink(endLock)
+  }
+  console.log('PASS grouped lock: refusal at the End released the earlier locks and left every save file and pre-existing lock unchanged.')
+}
+
 let server
 try {
   await writeFile(join(root, 'eula.txt'), 'eula=true\n')
@@ -267,7 +312,9 @@ try {
     await until(() => pose(world, i).every((n, k) => state.position?.[k] === n),
       `${state.name}: did not receive target position before shutdown`, () => problem(server, states))
   }
+  if (process.env.MC_MULTIWORLD_STORAGE_LOCKS === '1') await checkLiveOwnership(server)
   await stop(server, true)
+  if (process.env.MC_MULTIWORLD_STORAGE_LOCKS === '1') await checkPartialAcquire()
 
   for (const [i, p] of profiles.entries()) {
     const world = destinations[i]

@@ -968,6 +968,63 @@ impl Inventory {
         true
     }
 
+    /// Window 0 double click: fill a held plain stack from attested ordinary
+    /// slots. Scan partial stacks before full stacks, in the requested direction.
+    pub(super) fn click_plain_collect(&mut self, slot: i16, button: i8) -> bool {
+        let Some(slot) = Self::window_click_slot(slot) else {
+            return false;
+        };
+        let Some(cursor) = self.plain_cursor else {
+            return false;
+        };
+        // Refuse special targets and cursors without a completely free ordinary
+        // return slot; close must be able to restore the full collected stack.
+        if self.get(slot).is_some()
+            || !(MAIN_START..OFFHAND).contains(&cursor.source)
+            || self.get(cursor.source).is_some()
+            || !matches!(button, 0 | 1)
+        {
+            return false;
+        }
+        let Some(limit) = Self::window_stack_limit(cursor.stack) else {
+            return false;
+        };
+        let mut held = cursor.stack.count;
+        for include_full in [false, true] {
+            for offset in 0..(OFFHAND - MAIN_START) {
+                if held == limit {
+                    break;
+                }
+                let index = if button == 0 {
+                    MAIN_START + offset
+                } else {
+                    OFFHAND - 1 - offset
+                };
+                let Some((source, _)) = self.known_window_stack(index) else {
+                    continue;
+                };
+                if source.item != cursor.stack.item || (!include_full && source.count == limit) {
+                    continue;
+                }
+                let moved = source.count.min(limit - held);
+                if moved == source.count {
+                    self.set(index, None);
+                } else {
+                    self.set_plain(index, ItemStack::new(source.item, source.count - moved));
+                }
+                held += moved;
+            }
+        }
+        if held == cursor.stack.count {
+            return false;
+        }
+        self.plain_cursor = Some(PlainCursor {
+            stack: ItemStack::new(cursor.stack.item, held),
+            source: cursor.source,
+        });
+        true
+    }
+
     /// Window 0 number-key swap for ordinary attested inventory/hotbar slots.
     /// Two occupied endpoints are validated before mutating either, and the
     /// authoritative write invalidates any selected-stack transaction token.
@@ -1263,6 +1320,49 @@ mod tests {
 
     fn named(name: &str, count: i32) -> ItemStack {
         ItemStack::new(morecore_data::item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn double_click_collects_partial_first_in_click_direction_and_refunds() {
+        for button in [0, 1] {
+            let mut inv = Inventory::default();
+            inv.set_plain(HOTBAR_START, named("stone", 5));
+            inv.set_plain(MAIN_START, named("stone", 64));
+            inv.set_plain(MAIN_START + 1, named("stone", 40));
+            inv.set_plain(MAIN_START + 2, named("stone", 30));
+            inv.set(MAIN_START + 3, Some(named("stone", 7))); // opaque
+            inv.set_plain(OFFHAND, named("stone", 9));
+            assert!(inv.click_plain_left(HOTBAR_START as i16));
+            assert!(!inv.click_plain_collect(MAIN_START as i16, button));
+            assert!(!inv.click_plain_collect(1, button));
+            assert!(!inv.click_plain_collect(HOTBAR_START as i16, 2));
+            assert!(inv.click_plain_collect(HOTBAR_START as i16, button));
+            let (left, right) = if button == 0 {
+                (None, Some(11))
+            } else {
+                (Some(11), None)
+            };
+            assert_eq!(inv.get(MAIN_START), Some(named("stone", 64)));
+            assert_eq!(inv.get(MAIN_START + 1).map(|s| s.count), left);
+            assert_eq!(inv.get(MAIN_START + 2).map(|s| s.count), right);
+            assert_eq!(inv.get(MAIN_START + 3), Some(named("stone", 7)));
+            assert_eq!(inv.get(OFFHAND), Some(named("stone", 9)));
+            assert!(!inv.click_plain_collect(HOTBAR_START as i16, button));
+            assert!(inv.close_plain_cursor());
+            assert_eq!(inv.get(HOTBAR_START), Some(named("stone", 64)));
+        }
+    }
+
+    #[test]
+    fn double_click_does_not_collect_if_split_origin_is_occupied() {
+        let mut inv = Inventory::default();
+        inv.set_plain(MAIN_START, named("stone", 5));
+        inv.set_plain(MAIN_START + 1, named("stone", 64));
+        assert!(inv.click_plain_right(MAIN_START as i16));
+        assert!(!inv.click_plain_collect(HOTBAR_START as i16, 0));
+        assert!(inv.close_plain_cursor());
+        assert_eq!(inv.get(MAIN_START), Some(named("stone", 5)));
+        assert_eq!(inv.get(MAIN_START + 1), Some(named("stone", 64)));
     }
 
     #[test]

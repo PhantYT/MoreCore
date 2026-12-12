@@ -206,8 +206,8 @@ pub(super) struct ComparatorInputs {
 }
 
 /// Three adjacent horizontal neighbors. An unavailable relevant neighbor is
-/// not equivalent to air. Only a rear ordinary chest consults its attested
-/// fullness callback, and only an inward-facing comparator consults its exact
+/// not equivalent to air. Direct cakes and attested chest contents are rear
+/// inputs only, and only an inward-facing comparator consults its exact
 /// analog output. This subset excludes conductor chains and distant override
 /// sources. Direct redstone blocks, aligned repeaters and level dust are read
 /// on rear and side; controls/strong power through their mounts are not modeled.
@@ -225,6 +225,7 @@ pub(super) fn sample_inputs(
         let toward = direction.opposite();
         let value = match source.block().name {
             "chest" if direction == rear => chest_signal(direction, source)?,
+            "cake" if direction == rear => comparator::cake_signal(source)?,
             "redstone_block" => 15,
             "redstone_wire" => source.get("power")?.parse().ok()?,
             "repeater" if repeater::output_direction(source) == Some(toward) => {
@@ -322,6 +323,29 @@ mod tests {
         assert_eq!(out.get(other, n), None);
         assert!(out.set(p, n, 4));
         assert_eq!(out.get(p, n), Some(4));
+    }
+
+    #[test]
+    fn only_a_direct_rear_cake_contributes_analog_strength() {
+        let comparator = block("comparator[facing=north]");
+        let cake = || block("cake[bites=2]");
+        let read = |side| {
+            Some(if side == North || side == East {
+                cake()
+            } else {
+                BlockState::AIR
+            })
+        };
+        assert_eq!(
+            sample_inputs(comparator, read, |_, _| None, |_, _| None),
+            Some(ComparatorInputs {
+                rear: 10,
+                left: 0,
+                right: 0
+            })
+        );
+        let missing = |side| if side == North { None } else { Some(cake()) };
+        assert_eq!(sample_inputs(comparator, missing, |_, _| None, |_, _| None), None);
     }
 
     #[test]

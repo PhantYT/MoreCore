@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const cakeFixture = process.env.MC_PLAIN_COMPARATORS_CAKE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-comparators-'))
 const binary = process.env.MC_PLAIN_COMPARATORS_BINARY
   ? resolve(process.env.MC_PLAIN_COMPARATORS_BINARY)
@@ -56,7 +57,8 @@ async function launch (label, experimental) {
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\n' +
     (experimental ? 'experimental-comparators = true\nexperimental-chests = true\n' +
-      'experimental-chest-transfer = true\nexperimental-ground-items = true\n' : ''))
+      'experimental-chest-transfer = true\nexperimental-ground-items = true\n' : '') +
+    (cakeFixture ? 'experimental-vitals = true\nexperimental-food = true\nexperimental-flat-wire = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -183,12 +185,12 @@ async function check (server, actor, viewer, enabled) {
     select(4)
     use(comparator, 1, [0.5, 1, 0.5])
   }
-  const place = async (name, hotbar, position) => {
+  const place = async (name, hotbar, position, blockName = name) => {
     const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
     actor.bot._client.write('set_creative_slot', { slot: 36 + hotbar, item: Item.toNotch(item) })
     select(hotbar)
     use(position.offset(0, -1, 0), 1, [0.5, 1, 0.5])
-    await wait(() => both(state => block(state, position)?.name === name),
+    await wait(() => both(state => block(state, position)?.name === blockName),
       name + ' placement was not replicated to both clients')
   }
   const dig = async position => {
@@ -201,6 +203,41 @@ async function check (server, actor, viewer, enabled) {
   await place('comparator', 0, comparator)
   assert.ok(prop(comparator, 'facing', 'north') && prop(comparator, 'mode', 'compare') &&
     powered(false), 'unexpected initial comparator geometry or mode')
+  if (cakeFixture) {
+    await place('redstone', 1, output, 'redstone_wire')
+    await place('cake', 2, side)
+    await sendFence()
+    assert.ok(powered(false) && prop(output, 'power', 0), 'side cake should not emit into comparator')
+    await place('cake', 2, input)
+    await wait(() => powered(enabled) && prop(output, 'power', enabled ? 14 : 0),
+      'only the direct rear cake should emit 14 at full size')
+    if (enabled) {
+      clickComparator()
+      await wait(() => prop(comparator, 'mode', 'subtract') && prop(output, 'power', 14),
+        'side cake incorrectly subtracted from the exact rear strength')
+    }
+    select(4)
+    const vitals = []
+    actor.bot._client.on('update_health', packet => vitals.push([packet.food, packet.foodSaturation]))
+    const observed = (food, sat) => vitals.at(-1)?.[0] === food && Math.abs(vitals.at(-1)?.[1] - sat) < 0.00001
+    actor.bot.chat('/gamemode survival')
+    await wait(() => actor.bot.game.gameMode === 'survival', 'cake eater did not enter Survival')
+    for (const [amount, food] of [[20, 20], [20, 15], [20, 10], [16, 6]]) {
+      actor.bot.chat('/morecore test-vitals exhaust ' + amount)
+      await wait(() => observed(food, 0), 'could not prepare hungry cake eater')
+    }
+    for (let bites = 1; bites <= 7; bites++) {
+      use(input, 1)
+      await wait(() => observed(6 + bites * 2, bites * 0.4) &&
+        (bites < 7 ? prop(input, 'bites', bites) : both(state => block(state, input)?.name === 'air')),
+      'cake click did not consume one slice')
+      await wait(() => prop(output, 'power', enabled ? (7 - bites) * 2 : 0) &&
+        powered(enabled && bites < 7), 'comparator strength did not follow remaining cake')
+      assert.ok(prop(side, 'bites', 0))
+    }
+    console.log(`PASS ${actor.version}: direct rear cake strength reads 14…0 step by step (comparator flag ${enabled}), never side cake.`)
+    return
+  }
   await place('redstone_lamp', 1, output)
   await place('redstone_lamp', 1, wrongOutput)
   assert.ok(lit(false) && prop(wrongOutput, 'lit', false), 'both lamps must start dark')

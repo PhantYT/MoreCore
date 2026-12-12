@@ -103,6 +103,15 @@ pub(in crate::game) fn output(mode: ComparatorMode, rear: u8, left: u8, right: u
     }
 }
 
+/// The direct rear comparator signal of a plain placed cake.
+pub(in crate::game) fn cake_signal(state: BlockState) -> Option<u8> {
+    if !state.is_valid() || state.block().name != "cake" {
+        return None;
+    }
+    let bites: u8 = state.get("bites")?.parse().ok()?;
+    (bites <= 6).then(|| (7 - bites) * 2)
+}
+
 /// Signal from a plain, ordinary chest: zero when empty, otherwise one plus
 /// floor(14 × mean fraction filled). Both ordinary single and double sizes are
 /// supported. Canonical item caps are 1, 16 or 64, so each occupied fraction is
@@ -139,6 +148,17 @@ mod tests {
 
     fn item(name: &str, count: i32) -> ItemStack {
         ItemStack::new(morecore_data::item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn plain_cake_signal_is_twice_the_number_of_remaining_slices() {
+        for bites in 0..=6 {
+            let cake = BlockState::from_properties("cake", [("bites", bites.to_string().as_str())]).unwrap();
+            assert_eq!(cake_signal(cake), Some((7 - bites) * 2));
+        }
+        assert_eq!(cake_signal(BlockState::AIR), None);
+        assert_eq!(cake_signal(BlockState(u16::MAX)), None);
+        assert_eq!(cake_signal(BlockState::default_of("candle_cake").unwrap()), None);
     }
 
     #[test]

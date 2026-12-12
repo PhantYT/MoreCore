@@ -19,6 +19,7 @@ const binary = process.env.MC_PLAIN_INVENTORY_BINARY
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const testHotbarSwap = process.env.MC_PLAIN_HOTBAR_SWAP === '1'
 const testCursorSwap = process.env.MC_PLAIN_CURSOR_SWAP === '1'
+const testCollect = process.env.MC_PLAIN_DOUBLE_CLICK === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainInv${index}`, level: 3 }))
@@ -236,13 +237,47 @@ async function check (server, state, index, enabled) {
   }
 
   if (!enabled) {
-    if (testHotbarSwap) click(state, 9, { mode: 2, mouseButton: 0, forged: true })
+    if (testCollect) click(state, 9, { mode: 6, forged: true })
+    else if (testHotbarSwap) click(state, 9, { mode: 2, mouseButton: 0, forged: true })
     else click(state, 36, { forged: true })
     // A following command on the same connection proves the ignored click has
     // had a chance to run; default vanilla compatibility sends no new ACK.
     await teleport(server, state, [x, 4, 7.5])
     inventory(5, 0, 0, 'feature off')
     console.log(`PASS ${state.version}: no inventory movement without opt-in.`)
+    return
+  }
+
+  if (testCollect) {
+    await perform(36, {}, true, [0, 0, 5], 'pick up the trusted starter stack')
+    await teleport(server, state, [x, 4, 5.5])
+    state.bot.chat('/morecore test-item stone 64')
+    await wait(() => new Set(state.drops.map(drop => drop.entityId)).size === 2, 'second stack did not spawn')
+    positionPacket(state, [x + 2, 4, 5.5])
+    await wait(() => count(state.slots[37]) === 64, 'the second stack did not avoid the reserved source')
+    const collect = async (target, options, accepted, expected) => {
+      const first = state.packets.length
+      const action = click(state, target, { mode: 6, forged: true, ...options })
+      await wait(() => state.packets.slice(first).some(packet => packet.name === 'window_items'),
+        'no authoritative inventory after double click')
+      if (state.legacy) {
+        const ack = state.packets.slice(first).find(packet => packet.name === 'transaction' && packet.action === action)
+        assert.equal(ack?.accepted, accepted, 'legacy exact double-click acknowledgement')
+        if (!accepted) state.bot._client.write('transaction', { windowId: 0, action, accepted: true })
+      }
+      assert.deepEqual([count(state.slots[36]), count(state.slots[37]), count(state.cursor)], expected)
+      assert.equal(state.slots.reduce((sum, item) => sum + count(item), count(state.cursor)), 69,
+        'double click must conserve the item count')
+    }
+    await collect(37, {}, false, [0, 64, 5])
+    if (!state.legacy) await collect(36, { stateId: (state.stateId + 1) & 32767 }, false, [0, 64, 5])
+    await collect(36, {}, true, [0, 5, 64])
+    state.bot._client.write('close_window', { windowId: 0 })
+    await wait(() => count(state.slots[36]) === 64 && count(state.cursor) === 0,
+      'close did not refund the collected stack')
+    assert.equal(count(state.slots[37]), 5)
+    assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, 2, 'collection spawned a ghost ground stack')
+    console.log(`PASS ${state.version}: double click caps at 64; leaves the excess, restores the reserved slot on close, and ignores forged slot/cursor data.`)
     return
   }
 
