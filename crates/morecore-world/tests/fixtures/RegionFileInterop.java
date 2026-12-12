@@ -2,6 +2,7 @@
 // Does not launch a server or access a user's world.
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Random;
@@ -25,14 +26,27 @@ class RegionFileInterop {
         return bytes;
     }
 
+    private static byte[] readOwnedChunkFixture(String path) throws Exception {
+        final int max = 16 * 1024 * 1024;
+        try (var input = Files.newInputStream(Path.of(path))) {
+            var bytes = input.readNBytes(max + 1);
+            if (bytes.length == 0 || bytes.length > max) throw new IllegalArgumentException("Invalid fixture size");
+            return bytes;
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
-        var target = new ChunkPos(-1, -32);
+        boolean persistedFixture = args[0].equals("write-lz4") || args[0].equals("verify-nbt");
+        var target = persistedFixture
+            ? new ChunkPos(Integer.parseInt(args[2]), Integer.parseInt(args[3])) : new ChunkPos(-1, -32);
         var unused = new ChunkPos(-32, -1);
         Path path = Path.of(args[1]);
         var info = new RegionStorageInfo("anvil-interop", Level.OVERWORLD, "chunk");
-        try (RegionFile region = new RegionFile(info, path, path.getParent(), RegionFileVersion.VERSION_DEFLATE, true)) {
+        var compression = args[0].equals("write-lz4")
+            ? RegionFileVersion.VERSION_LZ4 : RegionFileVersion.VERSION_DEFLATE;
+        try (RegionFile region = new RegionFile(info, path, path.getParent(), compression, true)) {
             switch (args[0]) {
                 case "write" -> {
                     try (var output = region.getChunkDataOutputStream(target)) {
@@ -78,7 +92,21 @@ class RegionFileInterop {
                         }
                     }
                 }
-                default -> throw new IllegalArgumentException("Expected write, verify, write-external or verify-external");
+                case "write-lz4" -> {
+                    var bytes = readOwnedChunkFixture(args[4]);
+                    try (var output = region.getChunkDataOutputStream(target)) {
+                        output.write(bytes);
+                    }
+                }
+                case "verify-nbt" -> {
+                    var expected = readOwnedChunkFixture(args[4]);
+                    try (var input = region.getChunkDataInputStream(target)) {
+                        if (input == null || !Arrays.equals(input.readNBytes(expected.length + 1), expected)) {
+                            throw new AssertionError("Mojang RegionFile did not decode expected full chunk NBT");
+                        }
+                    }
+                }
+                default -> throw new IllegalArgumentException("Unknown owned RegionFile interop operation");
             }
         }
     }

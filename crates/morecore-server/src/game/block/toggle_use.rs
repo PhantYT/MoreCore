@@ -99,9 +99,9 @@ pub(in super::super) fn strip_pillar(state: BlockState) -> Option<BlockState> {
 }
 
 /// Wax or scrape known single-cell copper without resetting any properties,
-/// including a trapdoor's live position and contained water. Scraping removes wax first.
+/// including live trapdoor position, contained water and copper bulb memory.
 pub(in super::super) fn use_copper(state: BlockState, action: CopperUse) -> Option<BlockState> {
-    const FAMILIES: [[&str; 4]; 7] = [
+    const FAMILIES: [[&str; 4]; 8] = [
         [
             "copper_block",
             "exposed_copper",
@@ -143,6 +143,12 @@ pub(in super::super) fn use_copper(state: BlockState, action: CopperUse) -> Opti
             "exposed_copper_trapdoor",
             "weathered_copper_trapdoor",
             "oxidized_copper_trapdoor",
+        ],
+        [
+            "copper_bulb",
+            "exposed_copper_bulb",
+            "weathered_copper_bulb",
+            "oxidized_copper_bulb",
         ],
     ];
     if !state.is_valid() {
@@ -894,7 +900,6 @@ mod tests {
         assert_eq!(use_copper(block("exposed_copper"), Scrape), Some(fresh));
         for unsupported in [
             block("raw_copper_block"),
-            block("copper_bulb"),
             block("copper_door"),
             BlockState(u16::MAX),
         ] {
@@ -1307,6 +1312,24 @@ mod tests {
         }
         let lamp = BlockState::default_of("redstone_lamp").unwrap();
         assert_eq!(direct_copper_bulb_power(lamp, active, false), None);
+    }
+
+    #[test]
+    fn exact_copper_bulb_wax_and_scrape_preserve_light_memory_and_live_latch() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        for lit in [false, true] {
+            for powered in [false, true] {
+                let properties = format!("[lit={lit},powered={powered}]");
+                let bulb = parse(&format!("oxidized_copper_bulb{properties}"));
+                let waxed = parse(&format!("waxed_oxidized_copper_bulb{properties}"));
+                let weathered = parse(&format!("weathered_copper_bulb{properties}"));
+                assert_eq!(use_copper(bulb, CopperUse::Wax), Some(waxed));
+                assert_eq!(use_copper(waxed, CopperUse::Wax), None);
+                assert_eq!(use_copper(waxed, CopperUse::Scrape), Some(bulb));
+                assert_eq!(use_copper(bulb, CopperUse::Scrape), Some(weathered));
+            }
+        }
+        assert_eq!(use_copper(parse("redstone_lamp[lit=true]"), CopperUse::Wax), None);
     }
 
     #[test]

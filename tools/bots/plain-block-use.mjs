@@ -133,7 +133,8 @@ const pathFixture = process.env.MC_PLAIN_SHOVEL_PATH === '1'
 const carveFixture = process.env.MC_PLAIN_CARVE_PUMPKIN === '1'
 const stripFixture = process.env.MC_PLAIN_STRIP_PILLARS === '1'
 const wetCopperTrapdoorFixture = process.env.MC_PLAIN_COPPER_TRAPDOOR_WAX === '1'
-const copperFixture = wetCopperTrapdoorFixture || process.env.MC_PLAIN_COPPER_USE === '1'
+const liveBulbWaxFixture = process.env.MC_PLAIN_COPPER_BULB_WAX === '1'
+const copperFixture = liveBulbWaxFixture || wetCopperTrapdoorFixture || process.env.MC_PLAIN_COPPER_USE === '1'
 const woodFixture = process.env.MC_PLAIN_WOOD_USE === '1'
 const multipartCollision = process.env.MC_PLAIN_MULTIPART_COLLISION === '1'
 const cakeOffhandFixture = process.env.MC_PLAIN_CAKE_OFFHAND_FOOD === '1'
@@ -180,7 +181,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetSlabFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetSlabFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -254,7 +255,7 @@ async function launch (label, experimental) {
       (concreteFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       ((concreteFixture || concreteWetSlabFixture) && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
       (experimental || hopperLeverFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
-      (railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
+      (liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
       (hopperLockFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
       (railPowerFixture && experimental ? 'experimental-direct-powered-rails = true\n' : '') +
@@ -4492,6 +4493,41 @@ async function check (server, actor, viewer, enabled) {
       await wait(() => exactTrapdoor(enabled ? 'weathered_copper_trapdoor' : initial, false), 'axe did not scrape one exact wet copper stage')
       console.log(`PASS ${actor.version}: wet copper trapdoor finish swaps preserve facing, half, open, powered and water state (flag ${enabled}).`)
     }
+    const testLiveBulb = async () => {
+      if (!liveBulbWaxFixture) return
+      if (actor.legacy) {
+        assert.ok(!actor.bot.registry.itemsByName.oxidized_copper_bulb, 'modern bulb leaked into legacy')
+        return
+      }
+      const bulb = at(0, -2)
+      const source = bulb.offset(-1, 0, 0)
+      const name = 'oxidized_copper_bulb'
+      const waxed = 'waxed_oxidized_copper_bulb'
+      const exactBulb = (kind, lit, latched) => both(state => block(state, bulb)?.name === kind &&
+        property(state, bulb, 'lit') === String(lit) && property(state, bulb, 'powered') === String(latched))
+      const useBulb = slot => { select(slot); use(bulb, 1, [0.5, 1, 0.5]) }
+      await place(name, 0, bulb)
+      await place('redstone_block', 1, source)
+      await wait(() => exactBulb(name, enabled, enabled), 'real adjacent power did not establish exact bulb latch')
+      useBulb(5)
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: actual honeycomb used on native bulb with observed light/latch ${enabled}.`)
+      await wait(() => exactBulb(enabled ? waxed : name, enabled, enabled),
+        'wax did not change bulb finish while preserving its exact light and live power latch')
+      select(4)
+      actor.bot._client.write('block_dig', { status: 0, location: source, face: 1, sequence: ++actor.sequence })
+      await wait(() => both(state => block(state, source)?.name === 'air') && exactBulb(enabled ? waxed : name, enabled, false),
+        'power loss did not leave the waxed bulb light stored')
+      useBulb(6)
+      await wait(() => exactBulb(name, enabled, false), 'axe charged or cleared a bulb while removing wax')
+      useBulb(6)
+      await wait(() => exactBulb(enabled ? 'weathered_copper_bulb' : name, enabled, false),
+        'scraping a bulb failed to preserve stored light and cleared latch')
+      const finalName = enabled ? 'weathered_copper_bulb' : name
+      await place('redstone_block', 1, source)
+      await wait(() => exactBulb(finalName, false, enabled), 'fresh post-scrape power edge did not toggle light exactly once')
+      console.log(`PASS ${actor.version}: wax/scrape preserve stored light and live power through exact bulb finish transitions (flag ${enabled}).`)
+    }
     click(5)
     if (!enabled || actor.legacy) {
       await sendFence()
@@ -4500,6 +4536,7 @@ async function check (server, actor, viewer, enabled) {
       await sendFence()
       assert.ok(exact(before.name), 'scrape must not change unsupported or default-off fixture')
       await testWetTrapdoor()
+      await testLiveBulb()
       console.log(`PASS ${actor.version}: wax/scrape remain inactive on unsupported or default-off fixture.`)
       return
     }
@@ -4515,6 +4552,7 @@ async function check (server, actor, viewer, enabled) {
     click(5)
     await wait(() => exact('waxed_cut_copper_stairs'), 'Creative must retain the original honeycomb')
     await testWetTrapdoor()
+    await testLiveBulb()
     console.log(`PASS ${actor.version}: honeycomb waxes, then axe unwaxes and scrapes one stage at a time; original stair geometry retained.`)
     return
   }

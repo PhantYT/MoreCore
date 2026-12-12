@@ -49,6 +49,7 @@ const testWorkbenchShiftStack = process.env.MC_PLAIN_WORKBENCH_SHIFT_STACK === '
 const testWorkbenchShiftRemainder = process.env.MC_PLAIN_WORKBENCH_SHIFT_REMAINDER === '1'
 const testFurnaceReuse = process.env.MC_PLAIN_FURNACE_REUSE === '1'
 const testFurnaceOutput = process.env.MC_PLAIN_FURNACE_OUTPUT_CURSOR === '1'
+const testFurnaceClay = process.env.MC_PLAIN_FURNACE_CLAY_BRICK === '1'
 const testFurnaceRedSand = process.env.MC_PLAIN_FURNACE_RED_SAND === '1'
 const testFurnaceGlass = testFurnaceRedSand || process.env.MC_PLAIN_FURNACE_GLASS === '1'
 const testFurnaceStone = process.env.MC_PLAIN_FURNACE_STONE === '1'
@@ -75,7 +76,7 @@ const testFurnaceStack = testFurnaceShiftWhole || testFurnaceMeal || testFurnace
 const testFurnaceOakPlanks = process.env.MC_PLAIN_FURNACE_OAK_PLANKS === '1'
 const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnaceCoalBlock = process.env.MC_PLAIN_FURNACE_COAL_BLOCK === '1'
-const testFurnace = testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceCoalBlock || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceSmoothStone ||
+const testFurnace = testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceCoalBlock || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSmoothStone ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceOakPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbenchDropper = process.env.MC_PLAIN_WORKBENCH_DROPPER === '1'
@@ -132,6 +133,7 @@ async function launch (label, experimental, stems) {
     (testWorkbench ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:crafting_table"\n' : '') +
     (testFurnace ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:furnace"\n' : '') +
     (testFurnace && experimental ? 'experimental-furnace = true\nexperimental-vitals = true\nexperimental-food = true\n' : '') +
+    (testFurnaceClay && experimental ? 'experimental-survival-mining = true\nexperimental-clay-harvest = true\n' : '') +
     (testFurnaceShiftWhole && label === 'opt-in' ? 'experimental-furnace-shift-stack = true\n' : '') +
     (testFurnaceRetainHeat && experimental ? 'experimental-furnace-retain-heat = true\n' : '') +
     (testOutputThrow ? 'experimental-ground-drops = true\n' : '') +
@@ -1158,10 +1160,59 @@ async function check (server, state, index, enabled, stems) {
         return
       }
 
-      if (testFurnaceStone || testFurnaceGlass) {
-        const ingredient = testFurnaceRedSand ? 'red_sand' : testFurnaceGlass ? 'sand' : 'cobblestone'
-        const smelted = testFurnaceGlass ? 'glass' : 'stone'
-        await receiveFurnaceMaterial(ingredient, 2, 38, true)
+      if (testFurnaceStone || testFurnaceGlass || testFurnaceClay) {
+        const ingredient = testFurnaceClay ? 'clay_ball' : testFurnaceRedSand ? 'red_sand' : testFurnaceGlass ? 'sand' : 'cobblestone'
+        const smelted = testFurnaceClay ? 'brick' : testFurnaceGlass ? 'glass' : 'stone'
+        const remainder = testFurnaceClay ? 3 : 1
+        if (testFurnaceClay) {
+          const bot = state.bot
+          const mode = async mode => {
+            bot.chat('/gamemode ' + mode)
+            await wait(() => bot.game.gameMode === mode, 'clay fixture mode missing: ' + mode)
+          }
+          await teleport(server, state, [x + 2, 4, 5.5])
+          const clay = new Vec3(table.x + 1, 4, table.z + 1)
+          assert.equal(bot.blockAt(clay)?.name, 'air')
+          const Item = prismarineItem(bot.registry)
+          await mode('creative')
+          bot._client.write('set_creative_slot', { slot: 42, item: Item.toNotch(new Item(bot.registry.itemsByName.clay.id, 1)) })
+          bot._client.write('held_item_slot', { slotId: 6 })
+          const sneak = value => {
+            if (state.legacy) bot._client.write('entity_action', {
+              entityId: bot.entity.id, actionId: value ? 'start_sneaking' : 'stop_sneaking', jumpBoost: 0
+            })
+            else bot._client.write('player_input', { inputs: { shift: value } })
+          }
+          // The flat fixture floor is made of furnaces: bypass its ordinary use.
+          sneak(true)
+          interact(clay.offset(0, -1, 0))
+          await wait(() => bot.blockAt(clay)?.name === 'clay', 'native clay fixture placement missing')
+          sneak(false)
+          bot._client.write('set_creative_slot', { slot: 42, item: Item.toNotch(null) })
+          await mode('survival')
+          await wait(() => itemName(state.slots[42]) === null, 'empty hand not restored')
+          await teleport(server, state, [x + 3, 4, 5.5])
+          const dig = status => bot._client.write('block_dig', {
+            location: clay, face: 2, status, sequence: ++state.action
+          })
+          const beforeClay = state.drops.length
+          dig(0)
+          await sleep(1150)
+          dig(2)
+          const drop = () => state.drops.slice(beforeClay).find(d =>
+            d.x === clay.x + 0.5 && d.y === clay.y + 0.125 && d.z === clay.z + 0.5 &&
+            itemName(state.dropItems.get(d.entityId)) === 'clay_ball:4')
+          await wait(() => bot.blockAt(clay)?.name === 'air' && drop(), 'real mined clay drop missing')
+          const id = drop().entityId
+          assert.ok(!furnaceFixtureIds.has(id), 'clay reused a fixture entity ID')
+          positionPacket(state, [clay.x + 0.5, 4, clay.z + 0.5])
+          await wait(() => state.removals.includes(id) && itemName(state.slots[38]) === 'clay_ball:4',
+            'four mined balls did not enter the authoritative backpack through pickup')
+          furnaceFixtureIds.add(id)
+          await teleport(server, state, [x + 2, 4, 5.5])
+        } else {
+          await receiveFurnaceMaterial(ingredient, 2, 38, true)
+        }
         state.bot.chat('/give @s minecraft:dirt 1')
         await wait(() => itemName(state.slots[39]) === 'dirt:1', 'non-recipe fixture did not reach backpack')
         const waitOutput = async (window, first, item) => {
@@ -1201,7 +1252,7 @@ async function check (server, state, index, enabled, stems) {
         await close(live)
         assert.equal(itemName(state.slots[36]), 'beef:1')
         assert.equal(itemName(state.slots[37]), 'coal:1')
-        assert.equal(itemName(state.slots[38]), `${ingredient}:1`)
+        assert.equal(itemName(state.slots[38]), `${ingredient}:${remainder}`)
         assert.equal(itemName(state.slots[39]), 'dirt:1')
         assert.equal(itemName(state.slots[40]), 'cooked_beef:1')
         assert.equal(itemName(state.slots[44]), `${smelted}:1`)

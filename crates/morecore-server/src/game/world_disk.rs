@@ -1775,6 +1775,73 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the local Mojang-mapped 1.21.11 classpath"]
+    fn vanilla_lz4_chunk_loads_and_reopens_as_modified_zlib() {
+        let f = Fixture::new();
+        let (region, path) = f.region(POS);
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../morecore-world/tests/fixtures/RegionFileInterop.java");
+        let cp = std::env::var_os("MORECORE_VANILLA_CP").expect("set MORECORE_VANILLA_CP");
+        let java = std::env::var_os("MORECORE_JAVA").unwrap_or_else(|| "java".into());
+        let image = f.0.join("expected.nbt");
+        let run = |operation: &str| {
+            let output = std::process::Command::new(&java)
+                .arg("--class-path")
+                .arg(&cp)
+                .arg(&fixture)
+                .arg(operation)
+                .arg(&path)
+                .arg(POS.x.to_string())
+                .arg(POS.z.to_string())
+                .arg(&image)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "vanilla {operation} failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        let mut original = fresh();
+        let target = BlockPos::new(POS.x * 16, -63, POS.z * 16 + 1);
+        original.edit_block(target, stone()).unwrap();
+        fs::write(&image, original.document.encode().unwrap()).unwrap();
+        run("write-lz4");
+        let mut handle = RegionFile::open(&path, region).unwrap();
+        assert_eq!(
+            handle.read_chunk(POS).unwrap().unwrap().compression,
+            Compression::Lz4
+        );
+        drop(handle);
+
+        let mut disk = f.open();
+        let mut chunk = load(&mut disk).unwrap().unwrap();
+        assert_eq!(chunk.chunk().block(0, -63, 1), stone());
+        let before = fs::read(&path).unwrap();
+        disk.save_chunk(&mut chunk).unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            before,
+            "unchanged save replaced Java LZ4"
+        );
+        assert_eq!(chunk.edit_block(target, BlockState::AIR), Some(stone()));
+        disk.save_chunk(&mut chunk).unwrap();
+        let mut handle = RegionFile::open(&path, region).unwrap();
+        assert_eq!(
+            handle.read_chunk(POS).unwrap().unwrap().compression,
+            Compression::Zlib
+        );
+        drop(handle);
+        fs::write(&image, chunk.document.encode().unwrap()).unwrap();
+        run("verify-nbt");
+        assert_eq!(
+            load(&mut disk).unwrap().unwrap().chunk().block(0, -63, 1),
+            BlockState::AIR
+        );
+    }
+
+    #[test]
     fn corrupt_and_unsupported_existing_records_are_not_missing() {
         let f = Fixture::new();
         let (region, path) = f.region(POS);
