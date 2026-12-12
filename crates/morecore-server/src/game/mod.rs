@@ -1344,6 +1344,18 @@ impl Game {
         true
     }
 
+    pub(super) fn set_test_stand_arms(&mut self, player: PlayerId, visible: bool) -> bool {
+        let Some(stand) = self
+            .passive_stand
+            .as_mut()
+            .filter(|s| s.owner == player && !s.expired(self.tick))
+        else {
+            return false;
+        };
+        stand.arms = visible;
+        true
+    }
+
     fn refresh_test_stand(&mut self) {
         let Some(mut stand) = self.passive_stand.take() else {
             return;
@@ -1364,9 +1376,16 @@ impl Game {
         if visible && !stand.visible {
             if let Some(packet) = stand.spawn(owner.version) {
                 owner.conn.send(&packet);
+                if let Some(arms) = stand.arms_update(owner.version, true) {
+                    owner.conn.send(&arms);
+                }
                 stand.visible = true;
             }
-        } else if !visible && stand.visible {
+        } else if visible && stand.visible {
+            if let Some(arms) = stand.arms_update(owner.version, false) {
+                owner.conn.send(&arms);
+            }
+        } else if stand.visible {
             owner.conn.send_remove_entity(stand.id);
             stand.visible = false;
         }

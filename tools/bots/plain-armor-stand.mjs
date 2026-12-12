@@ -11,6 +11,7 @@ import mcData from 'minecraft-data'
 import { openClient, versions } from './local-client.mjs'
 
 const binary = resolve(process.env.MC_ARMOR_STAND_BINARY ?? 'target/debug/morecore')
+const testArms = process.env.MC_ARMOR_STAND_ARMS === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-armor-stand-'))
 const ops = versions.map((_, i) => {
   const name = `StandOp${i}`
@@ -59,6 +60,8 @@ async function run (enabled) {
     const type = mcData(version).entitiesByName.armor_stand.id
     const spawnName = version === '1.16.5' ? 'spawn_entity_living' : 'spawn_entity'
     c.stands = []
+    c.entityMetadata = []
+    c.lifecycle = []
     c.destroyed = []
     c.responses = []
     c.ordered = []
@@ -66,6 +69,10 @@ async function run (enabled) {
       if (meta.name === spawnName && p.type === type) {
         c.stands.push({ id: p.entityId, uuid: p.objectUUID ?? p.entityUUID, x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: p.pitch })
         c.ordered.push('stand')
+        c.lifecycle.push(['spawn', p.entityId])
+      } else if (meta.name === 'entity_metadata') {
+        c.entityMetadata.push(p)
+        c.lifecycle.push(['metadata', p.entityId])
       } else if (meta.name === 'entity_destroy') {
         c.destroyed.push(...p.entityIds)
       } else if (meta.name === 'map_chunk' && p.x === 0 && p.z === 0) {
@@ -103,9 +110,31 @@ async function run (enabled) {
       const refusals = another.responses.filter(s => s.includes('No static armor stand belongs to you.')).length
       say(another, 'remove')
       await until(() => another.responses.filter(s => s.includes('No static armor stand belongs to you.')).length > refusals, 'Non-owner remove was not refused')
+      const armPackets = c => c.entityMetadata.filter(p => p.entityId === first.id)
+      const arms = c => armPackets(c).map(p => {
+        assert.equal(p.metadata.length, 1)
+        const { key, type, value } = p.metadata[0]
+        const legacy = c.version === '1.16.5'
+        assert.equal(key, legacy ? 14 : 15)
+        assert.equal(type, legacy ? 0 : 'byte')
+        return value
+      })
+      if (testArms) {
+        const denied = another.responses.filter(s => s.includes('No static armor stand belongs to you.')).length
+        say(another, 'arms on')
+        await until(() => another.responses.filter(s => s.includes('No static armor stand belongs to you.')).length > denied, 'Non-owner arms command was not refused')
+        assert.deepEqual(arms(owner), [])
+        say(owner, 'arms on')
+        await until(() => arms(owner).length === 1, 'Visible stand did not receive arms')
+        assert.deepEqual(arms(owner), [4])
+        const repeated = owner.responses.filter(s => s.includes('now shows its arms')).length
+        say(owner, 'arms on')
+        await until(() => owner.responses.filter(s => s.includes('now shows its arms')).length > repeated, 'Repeated arms command was not recognized')
+      }
       await sleep(150)
       assert.equal(owner.stands.length, 1)
       assert.equal(owner.destroyed.filter(id => id === first.id).length, 0)
+      if (testArms) assert.deepEqual(arms(owner), [4])
       for (const p of clients) if (p !== owner) assert.ok(p.stands.every(s => s.id !== first.id))
       // Relocation within the same world is a native untrack/retrack; the entity identity survives.
       proc.stdin.write(`tp ${owner.username} 256.5 4 0.5\n`)
@@ -113,6 +142,16 @@ async function run (enabled) {
       proc.stdin.write(`tp ${owner.username} 0.5 4 0.5\n`)
       await until(() => owner.x === 0.5 && owner.stands.length === 2, 'Returning owner did not retrack the stand')
       assert.deepEqual(owner.stands[1], first)
+      if (testArms) {
+        await until(() => arms(owner).length === 2, 'Returning stand did not recover its arms')
+        assert.deepEqual(arms(owner), [4, 4])
+        assert.deepEqual(owner.lifecycle.filter(([, id]) => id === first.id).map(([kind]) => kind),
+          ['spawn', 'metadata', 'spawn', 'metadata'])
+        say(owner, 'arms off')
+        await until(() => arms(owner).length === 3, 'Visible stand did not clear arms')
+        assert.deepEqual(arms(owner), [4, 4, 0])
+        assert.ok(clients.filter(c => c !== owner).every(c => armPackets(c).length === 0))
+      }
       say(owner, 'remove')
       await until(() => response(owner, 'Removed your static armor stand.') &&
         owner.destroyed.filter(id => id === first.id).length === 2, 'Explicit owner removal did not balance the second spawn')
@@ -120,6 +159,7 @@ async function run (enabled) {
       assert.deepEqual(owner.stands, [first, first])
       assert.equal(owner.destroyed.filter(id => id === first.id).length, 2)
       console.log(`PASS ${owner.version}: one owner-only armor stand, exact native pose, balanced untrack/retrack/remove.`)
+      if (testArms) console.log(`PASS ${owner.version}: owner-only arm flags on, no-op repeat, re-track, and off.`)
     }
   } finally {
     for (const c of clients) c.client.end()

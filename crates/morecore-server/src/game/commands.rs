@@ -292,7 +292,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["morecore"],
         level: 3,
-        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-chicken <spawn|remove|step north|south|west|east|wander on|off> | /morecore test-stand <spawn|remove> | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version | /morecore regions | /morecore threads | /morecore stats [queues]",
+        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-chicken <spawn|remove|step north|south|west|east|wander on|off> | /morecore test-stand <spawn|remove|arms on|off> | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version | /morecore regions | /morecore threads | /morecore stats [queues]",
     },
     Command {
         names: &["op"],
@@ -884,6 +884,9 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let stand = t.literal(root, "test-stand", false);
                     t.literal(stand, "spawn", true);
                     t.literal(stand, "remove", true);
+                    let arms = t.literal(stand, "arms", false);
+                    t.literal(arms, "on", true);
+                    t.literal(arms, "off", true);
                     let passive = t.literal(root, "test-chicken", false);
                     t.literal(passive, "spawn", true);
                     t.literal(passive, "remove", true);
@@ -1108,7 +1111,8 @@ fn options<'a>(
             "test-pickaxe",
             "test-hoe",
         ],
-        ("morecore", ["test-stand"]) => &["spawn", "remove"],
+        ("morecore", ["test-stand"]) => &["spawn", "remove", "arms"],
+        ("morecore", ["test-stand", "arms"]) => &["on", "off"],
         ("morecore", ["test-chicken"]) => &["spawn", "remove", "step", "wander"],
         ("morecore", ["test-chicken", "wander"]) => &["on", "off"],
         ("morecore", ["test-chicken", "step"]) => super::passive_fixture::STEP_NAMES,
@@ -5869,6 +5873,22 @@ pub(super) fn run_measured(
                     Ok(id) => reply(g, src, Text::literal(format!("Spawned static armor stand {id}."))),
                     Err(message) => error(g, src, Text::literal(message)),
                 },
+                ["test-stand", "arms", value @ ("on" | "off")] => {
+                    let enabled = *value == "on";
+                    if g.set_test_stand_arms(player, enabled) {
+                        reply(
+                            g,
+                            src,
+                            Text::literal(if enabled {
+                                "Your static armor stand now shows its arms."
+                            } else {
+                                "Your static armor stand now hides its arms."
+                            }),
+                        );
+                    } else {
+                        error(g, src, Text::literal("No static armor stand belongs to you."));
+                    }
+                }
                 ["test-stand", "remove"] if g.remove_test_stand(player) => {
                     reply(g, src, Text::literal("Removed your static armor stand."));
                 }
@@ -5878,7 +5898,7 @@ pub(super) fn run_measured(
                 _ => error(
                     g,
                     src,
-                    Text::literal("Usage: /morecore test-stand <spawn|remove>"),
+                    Text::literal("Usage: /morecore test-stand <spawn|remove|arms on|off>"),
                 ),
             }
         }

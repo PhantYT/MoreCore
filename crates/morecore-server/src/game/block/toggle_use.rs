@@ -308,13 +308,11 @@ pub(in crate::game) fn plain_note_instrument(base: BlockState) -> Option<&'stati
     match base.block().name {
         "dirt" | "grass_block" => Some("harp"),
         "stone" => Some("basedrum"),
-        "oak_planks" => Some("bass"),
         "sand" => Some("snare"),
         "gold_block" => Some("bell"),
         "clay" => Some("flute"),
         "packed_ice" => Some("chime"),
         "bone_block" => Some("xylophone"),
-        "white_wool" => Some("guitar"),
         "glass" => Some("hat"),
         "iron_block" => Some("iron_xylophone"),
         "soul_sand" => Some("cow_bell"),
@@ -322,6 +320,8 @@ pub(in crate::game) fn plain_note_instrument(base: BlockState) -> Option<&'stati
         "emerald_block" => Some("bit"),
         "hay_block" => Some("banjo"),
         "glowstone" => Some("pling"),
+        _ if morecore_data::block_has_tag(base.block_id(), "planks") => Some("bass"),
+        _ if morecore_data::block_has_tag(base.block_id(), "wool") => Some("guitar"),
         _ => None,
     }
 }
@@ -1059,6 +1059,29 @@ mod tests {
             assert_eq!(tuned.get("powered"), Some("true"));
             assert_eq!(sound, format!("minecraft:block.note_block.{instrument}"));
             assert_eq!(pitch, 2.0_f64.powf(1.0 / 12.0) as f32);
+        }
+    }
+
+    #[test]
+    fn exact_note_base_tags_cover_all_planks_and_wool_but_not_partial_variants() {
+        let mut planks = 0;
+        let mut wool = 0;
+        for (index, block) in morecore_data::BLOCKS.iter().enumerate() {
+            let id = u16::try_from(index).unwrap();
+            let state = BlockState(block.default_state);
+            if morecore_data::block_has_tag(id, "planks") {
+                assert_eq!(plain_note_instrument(state), Some("bass"), "{}", block.name);
+                planks += 1;
+            }
+            if morecore_data::block_has_tag(id, "wool") {
+                assert_eq!(plain_note_instrument(state), Some("guitar"), "{}", block.name);
+                wool += 1;
+            }
+        }
+        assert!(planks >= 8);
+        assert_eq!(wool, 16);
+        for name in ["red_carpet", "oak_slab", "red_concrete"] {
+            assert_eq!(plain_note_instrument(BlockState::default_of(name).unwrap()), None);
         }
     }
 

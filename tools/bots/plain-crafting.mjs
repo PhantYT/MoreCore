@@ -45,7 +45,8 @@ const testFurnaceCharcoalRecipe = testFurnaceRetainHeat || process.env.MC_PLAIN_
 const testFurnacePotato = process.env.MC_PLAIN_FURNACE_POTATO === '1'
 const testFurnacePork = process.env.MC_PLAIN_FURNACE_PORK === '1'
 const testFurnaceCod = process.env.MC_PLAIN_FURNACE_COD === '1'
-const testFurnaceMeal = testFurnacePork || testFurnaceCod
+const testFurnaceSalmon = process.env.MC_PLAIN_FURNACE_SALMON === '1'
+const testFurnaceMeal = testFurnacePork || testFurnaceCod || testFurnaceSalmon
 const testFurnaceRightSplit = process.env.MC_PLAIN_FURNACE_RIGHT_SPLIT === '1'
 const testFurnaceShiftWhole = process.env.MC_PLAIN_FURNACE_SHIFT_STACK === '1'
 const testFurnaceStack = testFurnaceShiftWhole || testFurnaceMeal || testFurnaceRightSplit || testFurnacePotato || process.env.MC_PLAIN_FURNACE_STACK === '1'
@@ -293,7 +294,7 @@ async function check (server, state, index, enabled, stems) {
   if (testWorkbench || testFurnace) {
     const stacked = testWorkbenchOutput || testWorkbenchGridStack || testWorkbenchShiftStack
     const initial = (testFurnaceReuse || testFurnaceOutput || testFurnaceStack) ? 3 : testFurnace ? 2 : testWorkbenchTripwire ? 3 : testWorkbenchIronBars ? 13 : testWorkbenchCompass ? 5 : testWorkbenchBucket ? 7 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
-    const input = testFurnace && enabled ? (testFurnaceCharcoalRecipe ? 'oak_log' : testFurnacePotato ? 'potato' : testFurnaceCod ? 'cod' : testFurnacePork ? 'porkchop' : 'beef') : (testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire) && enabled ? 'iron_ingot' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
+    const input = testFurnace && enabled ? (testFurnaceCharcoalRecipe ? 'oak_log' : testFurnacePotato ? 'potato' : testFurnaceSalmon ? 'salmon' : testFurnaceCod ? 'cod' : testFurnacePork ? 'porkchop' : 'beef') : (testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire) && enabled ? 'iron_ingot' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
     // Other bots' fixtures can be visible at shared login spawn. Entering the
     // isolated plot starts our accounting; a respawn of the same ID is not a
     // duplicate item. Require each known ingredient's metadata AND real pickup.
@@ -580,7 +581,7 @@ async function check (server, state, index, enabled, stems) {
         return
       }
       if (testFurnaceStack) {
-        const cooked = testFurnacePotato ? 'baked_potato' : testFurnaceCod ? 'cooked_cod' : testFurnacePork ? 'cooked_porkchop' : 'cooked_beef'
+        const cooked = testFurnacePotato ? 'baked_potato' : testFurnaceSalmon ? 'cooked_salmon' : testFurnaceCod ? 'cooked_cod' : testFurnacePork ? 'cooked_porkchop' : 'cooked_beef'
         let live = await open()
         if (testFurnaceRightSplit) {
           live = await action(live, 30, 0, 1)
@@ -679,7 +680,7 @@ async function check (server, state, index, enabled, stems) {
             hand: 0, sequence: ++state.action, rotation: { x: 0, y: 0 }
           })
           await wait(() => itemName(state.slots[39]) === null &&
-            health.some(p => p.food === 20 && Math.abs(p.foodSaturation - (testFurnaceCod ? 6 : 12.8)) < 0.00001),
+            health.some(p => p.food === 20 && Math.abs(p.foodSaturation - (testFurnaceSalmon ? 9.6 : testFurnaceCod ? 6 : 12.8)) < 0.00001),
           'furnace output was not a trusted edible ' + cooked)
           assert.ok(performance.now() - eatStart > 1350, 'cooked food resolved too early')
           await sleep(250)

@@ -1,6 +1,6 @@
 //! One stationary, owner-visible test stand. No collision, equipment, interaction or persistence.
 
-use morecore_protocol::packets::play::{SpawnEntity, SpawnKind};
+use morecore_protocol::packets::play::{MetaValue, SetEntityData, SpawnEntity, SpawnKind, entity_data};
 use morecore_types::{BlockPos, ProtocolVersion};
 
 use super::PlayerId;
@@ -13,6 +13,8 @@ pub(super) struct Stand {
     pub owner: PlayerId,
     pub feet: BlockPos,
     pub visible: bool,
+    pub arms: bool,
+    sent_arms: bool,
     uuid: u128,
     yaw: f32,
     end_tick: u64,
@@ -26,6 +28,8 @@ impl Stand {
             owner,
             feet,
             visible: false,
+            arms: false,
+            sent_arms: false,
             uuid: rand::random::<u128>().max(1),
             yaw: 90.0,
             end_tick: start.saturating_add(TIME_TO_LIVE),
@@ -54,6 +58,24 @@ impl Stand {
             <= RANGE_SQUARED
     }
 
+    /// On re-tracking the client has a fresh entity with the default flags.
+    pub fn arms_update(&mut self, version: ProtocolVersion, fresh_spawn: bool) -> Option<SetEntityData> {
+        if fresh_spawn {
+            self.sent_arms = false;
+        }
+        if self.sent_arms == self.arms {
+            return None;
+        }
+        self.sent_arms = self.arms;
+        Some(SetEntityData {
+            entity_id: self.id,
+            entries: vec![(
+                entity_data::armor_stand_flags(version),
+                MetaValue::Byte(if self.arms { 0x04 } else { 0 }),
+            )],
+        })
+    }
+
     pub fn spawn(&self, version: ProtocolVersion) -> Option<SpawnEntity> {
         let entity_type = i32::from(morecore_data::remap::entity_type(version, self.entity_type)?);
         Some(SpawnEntity {
@@ -75,6 +97,33 @@ impl Stand {
 mod tests {
     use super::*;
     use morecore_protocol::packets::Clientbound;
+
+    #[test]
+    fn armor_stand_arms_wire_flags_only_on_change_and_retracking() {
+        for (version, packet_id, index) in [
+            (ProtocolVersion::V1_16_5, 0x44, 14),
+            (ProtocolVersion::V1_21_4, 0x5d, 15),
+            (ProtocolVersion::V1_21_11, 0x61, 15),
+        ] {
+            let mut stand = Stand::new(73, 1, BlockPos::new(0, 4, 0), 30, 0);
+            assert!(stand.arms_update(version, true).is_none());
+            stand.arms = true;
+            for fresh in [false, true] {
+                let state = stand.arms_update(version, fresh).unwrap();
+                assert_eq!(state.id(version), Some(packet_id));
+                let mut wire = Vec::new();
+                state.encode_body(&mut wire, version).unwrap();
+                assert_eq!(wire, [73, index, 0, 4, 0xff]);
+                assert!(stand.arms_update(version, false).is_none());
+            }
+            stand.arms = false;
+            let state = stand.arms_update(version, false).unwrap();
+            let mut wire = Vec::new();
+            state.encode_body(&mut wire, version).unwrap();
+            assert_eq!(wire, [73, index, 0, 0, 0xff]);
+            assert!(stand.arms_update(version, true).is_none());
+        }
+    }
 
     #[test]
     fn armor_stand_has_canonical_stationary_spawn_layout_and_fixed_lifetime() {

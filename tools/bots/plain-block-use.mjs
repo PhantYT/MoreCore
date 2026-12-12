@@ -77,7 +77,8 @@ const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
 const noteRepeaterFixture = process.env.MC_PLAIN_NOTE_REPEATER === '1'
 const noteTorchFixture = process.env.MC_PLAIN_NOTE_TORCH === '1'
 const notePowerFixture = process.env.MC_PLAIN_NOTE_POWER === '1'
-const extendedNoteFixture = process.env.MC_PLAIN_NOTE_EXTENDED_BASES === '1'
+const familyNoteFixture = process.env.MC_PLAIN_NOTE_BASE_FAMILIES === '1'
+const extendedNoteFixture = process.env.MC_PLAIN_NOTE_EXTENDED_BASES === '1' || familyNoteFixture
 const campfireFixture = process.env.MC_PLAIN_CAMPFIRE_TOOLS === '1'
 const pathFixture = process.env.MC_PLAIN_SHOVEL_PATH === '1'
 const carveFixture = process.env.MC_PLAIN_CARVE_PUMPKIN === '1'
@@ -1355,7 +1356,10 @@ async function check (server, actor, viewer, enabled) {
         })
       }
     }
-    const pairs = [
+    const pairs = familyNoteFixture ? [
+      ['spruce_planks', 'bass'], ['blue_wool', 'guitar'], ['crimson_planks', 'bass'],
+      ['red_wool', 'guitar'], ['black_wool', 'guitar'], ['dark_oak_planks', 'bass']
+    ] : [
       ['iron_block', 'iron_xylophone'], ['soul_sand', 'cow_bell'], ['pumpkin', 'didgeridoo'],
       ['emerald_block', 'bit'], ['hay_block', 'banjo'], ['glowstone', 'pling']
     ]
@@ -1392,6 +1396,16 @@ async function check (server, actor, viewer, enabled) {
       assert.ok(prop(note, 'note', current + Number(enabled)) &&
         events.every(heard => heard.length === current + Number(enabled)),
         'disabled or duplicate sound or wrong note after direct use')
+    }
+    if (familyNoteFixture) {
+      actor.bot._client.write('block_dig', { status: 0, location: base, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(base, 'air'), 'last known note substrate did not break')
+      await place('red_concrete', 0, base)
+      await sendFence()
+      assert.ok(prop(note, 'instrument', enabled ? 'bass' : 'harp') &&
+        prop(note, 'note', enabled ? pairs.length : 0) &&
+        events.every(heard => heard.length === (enabled ? pairs.length : 0)),
+      'red concrete acted as wool, or caused unexpected sound or pitch reset')
     }
     console.log(`PASS ${actor.version}: ${enabled ? 'six exact known bases rebind silently and play at the preserved pitch' : 'extended note bases remain disabled'}.`)
     return

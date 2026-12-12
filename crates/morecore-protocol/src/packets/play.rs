@@ -2317,6 +2317,14 @@ pub mod entity_data {
         }
     }
 
+    /// Armor-stand-specific flags follow the living entity fields.
+    pub fn armor_stand_flags(v: ProtocolVersion) -> u8 {
+        match v {
+            ProtocolVersion::V1_16_5 => 14,
+            ProtocolVersion::V1_21_4 | ProtocolVersion::V1_21_11 => 15,
+        }
+    }
+
     /// Player skin layers byte (cape, jacket, sleeves, trousers, hat).
     pub fn player_skin_parts(v: ProtocolVersion) -> u8 {
         match v {
