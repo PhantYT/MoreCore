@@ -19,6 +19,7 @@ const RECIPES: &[(&str, &str)] = &[
     ("cobblestone", "stone"),
     ("stone", "smooth_stone"),
     ("sand", "glass"),
+    ("red_sand", "glass"),
     ("potato", "baked_potato"),
     ("oak_log", "charcoal"),
     ("porkchop", "cooked_porkchop"),
@@ -1253,10 +1254,19 @@ mod tests {
 
     #[test]
     fn sand_uses_paid_heat_to_make_one_glass_without_spending_another_fuel() {
+        sand_uses_paid_heat("sand");
+    }
+
+    #[test]
+    fn red_sand_uses_paid_heat_to_make_one_glass_without_spending_another_fuel() {
+        sand_uses_paid_heat("red_sand");
+    }
+
+    fn sand_uses_paid_heat(sand: &str) {
         let mut backpack = [None; 36];
         backpack[27] = Some(item("beef", 2));
         backpack[28] = Some(item("coal", 2));
-        backpack[29] = Some(item("sand", 2));
+        backpack[29] = Some(item(sand, 2));
         backpack[30] = Some(item("dirt", 1));
         let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
         assert!(f.click(30, 1, 0));
@@ -1269,7 +1279,7 @@ mod tests {
         assert!(f.click(2, 1, 0));
         assert!(!f.click(33, 1, 0));
         assert!(f.click(32, 1, 0));
-        assert_eq!(f.contents().0[0], Some(item("sand", 1)));
+        assert_eq!(f.contents().0[0], Some(item(sand, 1)));
         assert_eq!(f.contents().0[1], None);
         for tick in 201..401 {
             assert!(f.tick(tick).is_none());
@@ -1281,7 +1291,7 @@ mod tests {
         assert!(!f.click(2, 1, 0));
         assert_eq!(f.backpack[27], Some(item("beef", 1)));
         assert_eq!(f.backpack[28], Some(item("coal", 1)));
-        assert_eq!(f.backpack[29], Some(item("sand", 1)));
+        assert_eq!(f.backpack[29], Some(item(sand, 1)));
         assert_eq!(f.backpack[30], Some(item("dirt", 1)));
         assert_eq!(f.backpack[34], Some(item("glass", 1)));
         assert_eq!(f.backpack[35], Some(item("cooked_beef", 1)));

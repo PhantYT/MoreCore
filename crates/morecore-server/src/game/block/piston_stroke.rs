@@ -64,7 +64,8 @@ impl Pair {
             match read(self.base.relative(side)).filter(|state| state.is_valid()) {
                 Some(state)
                     if state.block().name == "redstone_block"
-                        || (state.block().name == "lever" && state.get("powered") == Some("true")) =>
+                        || (matches!(state.block().name, "lever" | "stone_button")
+                            && state.get("powered") == Some("true")) =>
                 {
                     return Some(true);
                 }
@@ -428,9 +429,38 @@ mod tests {
         assert_eq!(pair.power(|at| (at == source).then_some(unpowered)), None);
         let power = unpowered.with("powered", "true").unwrap();
         assert_eq!(pair.power(|at| (at == source).then_some(power)), Some(true));
+    }
+
+    #[test]
+    fn exact_pressed_stone_button_powers_non_front_faces_until_release() {
+        let p = BlockPos::new(8, 4, 8);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let pair = Pair::new(p, parse("piston[facing=east,extended=false]"), -64, 319, false).unwrap();
+        for active in [false, true] {
+            let button = parse(&format!("stone_button[face=floor,powered={active}]"));
+            for side in Direction::ALL {
+                assert_eq!(
+                    pair.power(|at| Some(if at == p.relative(side) {
+                        button
+                    } else {
+                        BlockState::AIR
+                    })),
+                    Some(active && side != Direction::East)
+                );
+            }
+        }
         let button = parse("stone_button[powered=true]");
         assert_eq!(
-            pair.power(|at| Some(if at == source { button } else { BlockState::AIR })),
+            pair.power(|at| (at == p.relative(Direction::West)).then_some(button)),
+            Some(true)
+        );
+        let wooden = parse("oak_button[powered=true]");
+        assert_eq!(
+            pair.power(|at| Some(if at == p.relative(Direction::West) {
+                wooden
+            } else {
+                BlockState::AIR
+            })),
             Some(false)
         );
     }

@@ -47,7 +47,8 @@ const testWorkbenchShiftStack = process.env.MC_PLAIN_WORKBENCH_SHIFT_STACK === '
 const testWorkbenchShiftRemainder = process.env.MC_PLAIN_WORKBENCH_SHIFT_REMAINDER === '1'
 const testFurnaceReuse = process.env.MC_PLAIN_FURNACE_REUSE === '1'
 const testFurnaceOutput = process.env.MC_PLAIN_FURNACE_OUTPUT_CURSOR === '1'
-const testFurnaceGlass = process.env.MC_PLAIN_FURNACE_GLASS === '1'
+const testFurnaceRedSand = process.env.MC_PLAIN_FURNACE_RED_SAND === '1'
+const testFurnaceGlass = testFurnaceRedSand || process.env.MC_PLAIN_FURNACE_GLASS === '1'
 const testFurnaceStone = process.env.MC_PLAIN_FURNACE_STONE === '1'
 const testFurnaceSmoothStone = process.env.MC_PLAIN_FURNACE_SMOOTH_STONE === '1'
 const testFurnaceShiftStage = process.env.MC_PLAIN_FURNACE_SHIFT_STAGE === '1'
@@ -1154,7 +1155,7 @@ async function check (server, state, index, enabled, stems) {
       }
 
       if (testFurnaceStone || testFurnaceGlass) {
-        const ingredient = testFurnaceGlass ? 'sand' : 'cobblestone'
+        const ingredient = testFurnaceRedSand ? 'red_sand' : testFurnaceGlass ? 'sand' : 'cobblestone'
         const smelted = testFurnaceGlass ? 'glass' : 'stone'
         await receiveFurnaceMaterial(ingredient, 2, 38, true)
         state.bot.chat('/give @s minecraft:dirt 1')

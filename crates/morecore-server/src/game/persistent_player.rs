@@ -25,6 +25,18 @@ pub enum Error {
     UnsupportedVitals,
 }
 
+// These are serialized as NBT doubles/floats. Equality must preserve the
+// exact saved pose, including the sign bit of coordinates or angles at zero.
+fn same_checkpoint_pose(
+    saved_position: [f64; 3],
+    position: [f64; 3],
+    saved_rotation: [f32; 2],
+    rotation: [f32; 2],
+) -> bool {
+    saved_position.map(f64::to_bits) == position.map(f64::to_bits)
+        && saved_rotation.map(f32::to_bits) == rotation.map(f32::to_bits)
+}
+
 #[derive(Clone, Debug)]
 pub struct PersistentPlayer {
     data: PlayerData,
@@ -120,8 +132,12 @@ impl PersistentPlayer {
         Self::verify(&self.data, player.profile.uuid, dimension)?;
         player_has_no_crafting_items(player)?;
         if !self.checkpoint_dirty
-            && self.data.position == player.pos
-            && self.data.rotation == [player.yaw, player.pitch]
+            && same_checkpoint_pose(
+                self.data.position,
+                player.pos,
+                self.data.rotation,
+                [player.yaw, player.pitch],
+            )
             && self.data.game_mode == player.game_mode
             && self.data.inventory.selected() == player.inventory.selected()
             && (!player.persist_vitals
@@ -471,6 +487,29 @@ mod tests {
             Some(&Tag::List(marker.clone()))
         );
         assert_eq!(compound(&third).get("UnknownUnchanged"), Some(&Tag::List(marker)));
+    }
+
+    #[test]
+    fn checkpoint_pose_retains_signed_zero_bit_changes() {
+        let mut p = player("ZeroPose");
+        p.pos[0] = 0.0;
+        p.yaw = 0.0;
+        let mut state = PersistentPlayer::from_live(&p, OVERWORLD).unwrap();
+        assert!(state.checkpoint(&p, OVERWORLD).unwrap().is_some());
+        assert!(state.checkpoint(&p, OVERWORLD).unwrap().is_none());
+
+        // Position and rotation change independently; neither may rely on the other
+        // or a dirty inventory to capture the changed sign bit.
+        p.pos[0] = -0.0;
+        let changed_position = state.checkpoint(&p, OVERWORLD).unwrap().unwrap();
+        let data = PlayerData::decode_gzip(&changed_position.encode_gzip().unwrap()).unwrap();
+        assert_eq!(data.position[0].to_bits(), (-0.0f64).to_bits());
+        assert!(state.checkpoint(&p, OVERWORLD).unwrap().is_none());
+        p.yaw = -0.0;
+        let changed_rotation = state.checkpoint(&p, OVERWORLD).unwrap().unwrap();
+        let data = PlayerData::decode_gzip(&changed_rotation.encode_gzip().unwrap()).unwrap();
+        assert_eq!(data.rotation[0].to_bits(), (-0.0f32).to_bits());
+        assert!(state.checkpoint(&p, OVERWORLD).unwrap().is_none());
     }
 
     #[test]

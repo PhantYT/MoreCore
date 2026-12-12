@@ -101,7 +101,8 @@ const redstoneOreStepFixture = process.env.MC_PLAIN_REDSTONE_ORE_STEP === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const verticalPistonFixture = process.env.MC_PLAIN_VERTICAL_EMPTY_PISTON === '1'
 const pistonLeverFixture = process.env.MC_PLAIN_PISTON_SIDE_LEVER === '1'
-const emptyPistonFixture = verticalPistonFixture || pistonLeverFixture || process.env.MC_PLAIN_EMPTY_PISTON === '1'
+const pistonButtonFixture = process.env.MC_PLAIN_PISTON_SIDE_BUTTON === '1'
+const emptyPistonFixture = verticalPistonFixture || pistonLeverFixture || pistonButtonFixture || process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const wetIronTrapdoorFixture = process.env.MC_PLAIN_WET_IRON_TRAPDOOR_POWER === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
 const copperTrapdoorFixture = process.env.MC_PLAIN_COPPER_TRAPDOOR_POWER === '1'
@@ -3263,6 +3264,20 @@ async function check (server, actor, viewer, enabled) {
       }
       console.log(`PASS ${actor.version}: direct side lever routes to piston only with stroke opt-in (${enabled}).`)
     }
+    const trySideButton = async () => {
+      await place('stone_button', 1, side)
+      assert.ok(prop(side, 'face', 'floor') && prop(side, 'powered', false) && resting() && have(head, 'air'),
+        'stone button must start released beside a real resting piston')
+      select(4)
+      use(side, 1, [0.5, 1, 0.5])
+      await wait(() => prop(side, 'powered', true), 'actual attached stone button never pressed')
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: actual adjacent stone button pressed, exact empty front and resting setup.`)
+      assert.ok(enabled ? extended() : resting() && have(head, 'air'),
+        'adjacent pressed stone button did not supply the exact opted-in stroke')
+      await wait(() => prop(side, 'powered', false) && resting() && have(head, 'air'),
+        'button pulse expiry did not retract the exact piston head')
+    }
     const ground = actor.legacy ? { onGround: true } :
       { flags: { onGround: true, hasHorizontalCollision: false } }
     actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
@@ -3288,9 +3303,10 @@ async function check (server, actor, viewer, enabled) {
     if (!enabled) {
       await sendFence(viewer)
       assert.ok(resting() && have(head, 'air'), 'default off piston extended')
-      if (pistonLeverFixture) {
+      if (pistonLeverFixture || pistonButtonFixture) {
         await clear(side)
-        await trySideLever()
+        if (pistonLeverFixture) await trySideLever()
+        if (pistonButtonFixture) await trySideButton()
       }
       console.log(`PASS ${actor.version}: empty stroke remains disabled.`)
       return
@@ -3303,6 +3319,7 @@ async function check (server, actor, viewer, enabled) {
     await clear(side)
     await wait(() => resting() && have(head, 'air'), 'piston did not retract the exact head on source loss')
     if (pistonLeverFixture) await trySideLever()
+    if (pistonButtonFixture) await trySideButton()
     console.log(`PASS ${actor.version}: empty piston stroke extends and retracts as a protected pair; blocked front unchanged.`)
     return
   }
