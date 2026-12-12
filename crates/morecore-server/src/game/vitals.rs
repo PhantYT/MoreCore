@@ -65,6 +65,14 @@ pub(super) fn wading_movement_cost(delta: [f64; 3]) -> Option<f32> {
     water_movement_cost(delta, false)
 }
 
+/// Admit only the same water column or one shared cardinal face.
+pub(super) fn wading_columns_adjacent(from: [i32; 2], to: [i32; 2]) -> bool {
+    matches!(
+        (from[0].abs_diff(to[0]), from[1].abs_diff(to[1])),
+        (0, 0) | (1, 0) | (0, 1)
+    )
+}
+
 fn water_movement_cost(delta: [f64; 3], include_vertical: bool) -> Option<f32> {
     let [x, y, z] = delta;
     let horizontal = x * x + z * z;
@@ -519,6 +527,16 @@ fn valid_amount(amount: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wading_sample_admits_exact_cardinal_neighbors_but_not_diagonal_or_skipped_cells() {
+        for to in [[-17, -16], [-16, -16], [-18, -16], [-17, -15], [-17, -17]] {
+            assert!(wading_columns_adjacent([-17, -16], to));
+        }
+        for to in [[-16, -15], [-19, -16], [-17, -13], [i32::MAX, i32::MIN]] {
+            assert!(!wading_columns_adjacent([-17, -16], to));
+        }
+    }
 
     #[test]
     fn wading_exhaustion_only_uses_rounded_horizontal_distance() {

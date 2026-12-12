@@ -1812,6 +1812,38 @@ fn block_destroy_effect_uses_version_state_ids() {
 }
 
 #[test]
+fn bell_ring_uses_version_block_ids_and_the_exact_horizontal_face() {
+    use morecore_types::Direction;
+
+    let pos = BlockPos::new(-3, 70, 12);
+    for (v, packet_id, bell_id) in [(V1_16_5, 10, 677), (V1_21_4, 8, 811), (V1_21_11, 7, 846)] {
+        for (face, direction) in [
+            (Direction::North, 2),
+            (Direction::South, 3),
+            (Direction::West, 4),
+            (Direction::East, 5),
+        ] {
+            let action = BellRingAnimation { pos, face };
+            assert_eq!(action.id(v), Some(packet_id));
+            let bytes = body(&action, v);
+            let mut r = Reader::new(&bytes);
+            assert_eq!(r.position().unwrap(), pos);
+            assert_eq!(r.u8().unwrap(), 1);
+            assert_eq!(r.u8().unwrap(), direction);
+            assert_eq!(r.varint().unwrap(), bell_id);
+            assert!(r.is_empty(), "{v}");
+        }
+        let vertical = BellRingAnimation {
+            pos,
+            face: Direction::Up,
+        };
+        let mut bytes = Vec::new();
+        assert!(vertical.encode_body(&mut bytes, v).is_err());
+        assert!(bytes.is_empty());
+    }
+}
+
+#[test]
 fn decode_pick_item() {
     let pos = BlockPos::new(4, -5, 6);
     let mut b = Vec::new();

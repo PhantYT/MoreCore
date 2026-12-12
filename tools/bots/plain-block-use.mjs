@@ -75,7 +75,8 @@ const bubbleDirection = magmaBubbleFixture ? 'downward' : 'upward'
 const soulBubbleFlowing = process.env.MC_PLAIN_SOUL_BUBBLE_FLOWING === '1'
 const floorBellFixture = process.env.MC_PLAIN_FLOOR_BELL_RING === '1'
 const ceilingBellFixture = process.env.MC_PLAIN_CEILING_BELL_RING === '1'
-const wallBellFixture = process.env.MC_PLAIN_WALL_BELL_RING === '1'
+const bellAnimationFixture = process.env.MC_PLAIN_BELL_ANIMATION === '1'
+const wallBellFixture = bellAnimationFixture || process.env.MC_PLAIN_WALL_BELL_RING === '1'
 const dragonEggFixture = process.env.MC_PLAIN_DRAGON_EGG_TELEPORT === '1'
 const soulFireFixture = process.env.MC_PLAIN_SOUL_FIRE_IGNITION === '1'
 const soulFireSideFixture = process.env.MC_PLAIN_SOUL_FIRE_SIDE === '1'
@@ -671,7 +672,11 @@ async function check (server, actor, viewer, enabled) {
     const have = (pos, b) => both(state => block(state, pos)?.name === b)
     const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
     const events = states.map(() => [])
+    const actions = states.map(() => [])
     for (const [index, state] of states.entries()) {
+      state.bot._client.on('block_action', event => {
+        if ([single, double].some(pos => pos.equals(event.location))) actions[index].push(event)
+      })
       for (const packet of ['named_sound_effect', 'sound_effect']) {
         state.bot._client.on(packet, event => {
           if ((event.soundName ?? event.sound?.data?.soundName) === 'minecraft:block.bell.use') events[index].push(event)
@@ -679,6 +684,7 @@ async function check (server, actor, viewer, enabled) {
       }
     }
     const rings = n => events.every(received => received.length === n)
+    const swings = n => actions.every(received => received.length === n)
     const write = async (pos, blockName) => {
       actor.bot.chat(`/setblock ${pos.x} ${pos.y} ${pos.z} ${blockName}`)
       await wait(() => have(pos, blockName), 'wall bell support edit failed')
@@ -705,7 +711,7 @@ async function check (server, actor, viewer, enabled) {
     await write(east, 'air')
     use(double, 3, [0.5, 0.5, 1])
     await sendFence()
-    assert.ok(rings(0), 'high, axial or missing-support wall bell rang')
+    assert.ok(rings(0) && swings(0), 'high, axial or missing-support wall bell rang')
     await write(east, 'stone')
     for (const [index, pos] of [single, double].entries()) {
       const face = index === 0 ? 2 : 3
@@ -713,6 +719,17 @@ async function check (server, actor, viewer, enabled) {
       use(pos, face, [0.5, 0.5, index === 0 ? 0 : 1])
       if (enabled) {
         await wait(() => rings(index + 1), 'valid non-axial low wall strike did not emit exactly one native sound')
+        if (bellAnimationFixture) {
+          console.log(`CONTROL ${actor.version}: genuine wall bell strike emitted one native sound.`)
+          await wait(() => swings(index + 1), 'successful ring did not emit one native bell swing per client')
+          for (const [listener, received] of actions.entries()) {
+            const event = received[index]
+            assert.ok(pos.equals(event.location), 'bell action location did not match the strike')
+            assert.equal(event.byte1, 1)
+            assert.equal(event.byte2, face)
+            assert.equal(event.blockId, states[listener].bot.registry.blocksByName.bell.id)
+          }
+        }
         for (const heard of events) {
           const e = heard[index]
           assert.equal(e.x, (pos.x + 0.5) * 8)
@@ -725,6 +742,7 @@ async function check (server, actor, viewer, enabled) {
       await sendFence()
       await sleep(150)
       assert.ok(prop(pos, 'powered', false) && rings(enabled ? index + 1 : 0), 'wall strike duplicated sound or changed power')
+      if (bellAnimationFixture) assert.ok(swings(enabled ? index + 1 : 0), 'wall strike duplicated animation')
     }
     console.log(`PASS ${actor.version}: ${enabled ? 'supported single- and double-wall bells ring only on proper low perpendicular use' : 'wall bell interaction remains disabled'}.`)
     return

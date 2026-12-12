@@ -1376,6 +1376,34 @@ impl Clientbound for BlockUpdate {
     }
 }
 
+/// Native bell block action. Its registry value is a block id, not a state id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BellRingAnimation {
+    pub pos: BlockPos,
+    pub face: Direction,
+}
+
+impl Clientbound for BellRingAnimation {
+    const NAME: &'static str = "bell_ring_animation";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::BlockAction.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if !self.face.is_horizontal() {
+            return Err(EncodeError::Unrepresentable("vertical bell strike", v.name()));
+        }
+        let bell = morecore_data::registry::id(v, "block", "bell")
+            .ok_or(EncodeError::Unrepresentable("bell registry entry", v.name()))?;
+        out.write_position(self.pos);
+        out.write_u8(1); // Bell action: ring/swing.
+        out.write_u8(self.face.id() as u8);
+        out.write_varint(bell);
+        Ok(())
+    }
+}
+
 /// Block Changed Ack (1.19+): the client's block predictions up to `sequence` are settled; block
 /// updates the server sent for them before this packet now apply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

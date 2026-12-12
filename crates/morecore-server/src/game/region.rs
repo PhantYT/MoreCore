@@ -2194,33 +2194,36 @@ impl Region {
                 changed |= p.vitals.exhaust(cost);
             }
         }
-        // A bounded dry-eyes surface slice: both wet feet are inside one exact
-        // source cell, all cells above up to either eye are known air. Charge
-        // horizontal distance only, never on a surface crossing or a replay.
+        // Surface wading: within one loaded and sent chunk, both endpoint
+        // columns must have exact source feet and dry air above. A straight
+        // segment between cardinal neighbors crosses no unverified third cell.
+        let prior_feet = BlockPos::new(previous[0].floor() as i32, feet.y, previous[2].floor() as i32);
         if !on_ground
             && !was_on_ground
             && p.last_sprint_cost != Some(ctx.tick)
             && p.vitals.is_alive()
-            && straight
+            && prior_feet.chunk() == chunk
+            && super::vitals::wading_columns_adjacent([prior_feet.x, prior_feet.z], [feet.x, feet.z])
             && previous[1].floor() as i32 == feet.y
             && previous[1].max(y) - f64::from(feet.y) <= 0.8
             && self.sections.owns(SectionPos::of(chunk))
             && p.view.sent.contains(&chunk)
             && let Some(cost) =
                 super::vitals::wading_movement_cost([x - previous[0], y - previous[1], z - previous[2]])
-            && self
-                .chunks
-                .loaded_terrain_block(feet)
-                .is_some_and(|block| block.block().name == "water" && block.get("level") == Some("0"))
         {
             let eye_height = super::interact::eye_height(p);
             let low_eye = previous[1].min(y) + eye_height;
             let high_eye = previous[1].max(y) + eye_height;
             if low_eye.floor() as i32 > feet.y
-                && (feet.y + 1..=high_eye.floor() as i32).all(|cell_y| {
-                    self.chunks
-                        .loaded_terrain_block(BlockPos::new(feet.x, cell_y, feet.z))
-                        .is_some_and(BlockState::is_air)
+                && [prior_feet, feet].into_iter().enumerate().all(|(index, column)| {
+                    (index == 1 && prior_feet == feet)
+                        || (self.chunks.loaded_terrain_block(column).is_some_and(|block| {
+                            block.block().name == "water" && block.get("level") == Some("0")
+                        }) && (feet.y + 1..=high_eye.floor() as i32).all(|cell_y| {
+                            self.chunks
+                                .loaded_terrain_block(BlockPos::new(column.x, cell_y, column.z))
+                                .is_some_and(BlockState::is_air)
+                        }))
                 })
             {
                 p.last_sprint_cost = Some(ctx.tick);

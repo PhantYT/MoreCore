@@ -5536,7 +5536,7 @@ impl Region {
         face: Direction,
         hit_y: f32,
     ) -> bool {
-        use morecore_protocol::packets::play::{CommandSound, SoundCategory};
+        use morecore_protocol::packets::play::{BellRingAnimation, CommandSound, SoundCategory};
 
         let p = &self.players[player];
         if p.game_mode != GameMode::Creative
@@ -5606,6 +5606,8 @@ impl Region {
             seed: pos.pack() ^ ctx.tick.rotate_left(21) as i64,
         };
         let mut frames = Frames::new(&event, ctx.encoder);
+        let swing = BellRingAnimation { pos, face };
+        let mut swing_frames = Frames::new(&swing, ctx.encoder);
         for listener in &mut self.players {
             if listener.removed
                 || !listener.view.sent.contains(&pos.chunk())
@@ -5619,10 +5621,13 @@ impl Region {
                 .zip(center)
                 .map(|(coordinate, target)| (coordinate - target).powi(2))
                 .sum();
-            if distance_squared < 32.0 * 32.0
-                && let Some(frame) = frames.get(listener.version)
-            {
-                listener.conn.send_frame(frame);
+            if distance_squared < 32.0 * 32.0 {
+                if let Some(frame) = frames.get(listener.version) {
+                    listener.conn.send_frame(frame);
+                }
+                if let Some(frame) = swing_frames.get(listener.version) {
+                    listener.conn.send_frame(frame);
+                }
             }
         }
         true

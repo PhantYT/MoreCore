@@ -31,7 +31,8 @@ const testPlainHelmetAir = process.env.MC_VITALS_PLAIN_HELMET_AIR === '1'
 const testAirProtocol = process.env.MC_VITALS_AIR_PROTOCOL === '1'
 const testAirSurface = process.env.MC_VITALS_AIR_SURFACE === '1'
 const testUnderwaterExhaustion = process.env.MC_VITALS_UNDERWATER_EXHAUSTION === '1'
-const testWadingExhaustion = process.env.MC_VITALS_WADING_EXHAUSTION === '1'
+const testWadingNeighbor = process.env.MC_VITALS_WADING_NEIGHBOR === '1'
+const testWadingExhaustion = testWadingNeighbor || process.env.MC_VITALS_WADING_EXHAUSTION === '1'
 const testDrowning = testWadingExhaustion || testUnderwaterExhaustion || testAirSurface || testPlainHelmetAir || testAirProtocol || testAirRecovery || process.env.MC_VITALS_DROWNING === '1'
 const testSprintFood = process.env.MC_VITALS_SPRINT_FOOD === '1'
 const servers = []
@@ -253,13 +254,31 @@ async function checkDrowning (server, state, index, enabled) {
       await wait(() => state.messages.slice(mark).some(m => m.includes(reply)), 'could not seed exact water exhaustion')
     }
     const last = () => state.health.at(-1)
-    if (enabled) await arm(testWadingExhaustion ? 3.9966 : 3.9964, 'No visible vitals change.')
-    const start = testWadingExhaustion ? [x, 6, 5.5] : wet
+    if (enabled) await arm(testWadingNeighbor ? 3.9984 : testWadingExhaustion ? 3.9966 : 3.9964, 'No visible vitals change.')
+    const start = testWadingNeighbor ? [x + 0.42, 6, 5.92] : testWadingExhaustion ? [x, 6, 5.5] : wet
     await sustain(dry, 220)
     positionPacket(state, start, false)
     await fence('entered')
     await sustain(start, 450)
     assert.deepEqual(last(), [20, 20, 5], 'dry approach, entry, or stationary immersion charged exhaustion')
+    if (testWadingNeighbor) {
+      const diagonal = [x + 0.59, 6, 6.09]
+      positionPacket(state, diagonal, false)
+      await fence('diagonal')
+      assert.deepEqual(last(), [20, 20, 5], 'diagonal skipping unverified cells must not charge')
+      positionPacket(state, start, false)
+      await fence('reset')
+      assert.deepEqual(last(), [20, 20, 5], 'reverse diagonal must not charge')
+      const advanced = [x + 0.59, 6, start[2]]
+      positionPacket(state, advanced, false) // 17 horizontal cm across one known cardinal face.
+      await fence('cardinal')
+      if (enabled) await wait(() => last()?.[2] === 4, 'one known wet cardinal border did not charge wading')
+      await sustain(advanced, 650)
+      assert.deepEqual(last(), [20, 20, enabled ? 4 : 5], 'unchanged or disabled wading changed more vitals')
+      assert.ok(state.air.every(air => air === 300), 'dry eyes must not spend any breath')
+      console.log(`PASS ${state.version}: adjacent dry-eyed source crossing ${enabled ? 'costs one horizontal move, excludes diagonal' : 'remains inert by default'}.`)
+      return
+    }
     const moved = [x + 0.33, start[1] + 0.17, 5.5] // 37 cm three-axis, 33 horizontal.
     positionPacket(state, moved, false)
     await fence('moved')

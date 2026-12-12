@@ -564,7 +564,13 @@ impl WorldDisk {
         if stored.revision.is_some_and(|revision| revision.external) {
             return Err(WorldDiskError::ExternalWrite(pos));
         }
-        let encoded = deflate(pos, &stored.document.encode()?)?;
+        let image = stored.document.encode()?;
+        // A new chunk must also pass compression limits before it can create a file.
+        let new_payload = if stored.revision.is_none() {
+            Some(deflate(pos, &image)?)
+        } else {
+            None
+        };
         let existing_region = region_file_exists(&path)?;
         let mut region = if stored.revision.is_some() {
             if !existing_region {
@@ -583,29 +589,29 @@ impl WorldDisk {
             self.region_dir(true)?;
             RegionFile::open_or_create(&path, region_pos)?
         };
-        let (on_disk, identical) = match region.read_chunk(pos)? {
+        match region.read_chunk(pos)? {
             Some(record) => match record.payload {
-                ChunkPayload::Inline(data) => (
-                    Some(RecordRevision::new(
-                        record.compression,
-                        record.timestamp,
-                        &data,
-                        false,
-                    )),
-                    record.compression == Compression::Zlib && data == encoded,
-                ),
+                ChunkPayload::Inline(data) => {
+                    let on_disk = RecordRevision::new(record.compression, record.timestamp, &data, false);
+                    if stored.revision != Some(on_disk) {
+                        return Err(WorldDiskError::StaleChunk(pos));
+                    }
+                    // Compare the entire NBT image after verifying the checkpoint revision.
+                    // An unchanged document must not replace its original compression or
+                    // timestamp, whether the record came from us or a compatible writer.
+                    if inflate(record.compression, data)? == image {
+                        return Ok(());
+                    }
+                }
                 ChunkPayload::External { .. } => return Err(WorldDiskError::ExternalWrite(pos)),
             },
-            None => (None, false),
+            None if stored.revision.is_some() => return Err(WorldDiskError::StaleChunk(pos)),
+            None => {}
+        }
+        let encoded = match new_payload {
+            Some(payload) => payload,
+            None => deflate(pos, &image)?,
         };
-        if stored.revision != on_disk {
-            return Err(WorldDiskError::StaleChunk(pos));
-        }
-        // The exact approved revision is already durable. Avoid two region syncs and
-        // sector churn without weakening revision checks or changing compression markers.
-        if identical {
-            return Ok(());
-        }
         // A region's sync_data cannot persist its directory entry. Fence the
         // parent chain before publishing an absent record, including retried
         // saves after open_or_create left only a durable empty header.
@@ -1909,6 +1915,43 @@ mod tests {
             Err(WorldDiskError::StaleChunk(POS))
         ));
         assert_eq!(fs::read(path).unwrap(), newer);
+    }
+
+    #[test]
+    fn unchanged_inline_gzip_preserves_original_record_and_changed_chunk_still_saves() {
+        let f = Fixture::new();
+        let (region, path) = f.region(POS);
+        let mut disk = f.open();
+        let image = fresh().document.encode().unwrap();
+        let mut compressor = Compressor::new(CompressionLvl::default());
+        let mut gzip = vec![0; compressor.gzip_compress_bound(image.len())];
+        let size = compressor.gzip_compress(&image, &mut gzip).unwrap();
+        gzip.truncate(size);
+        let mut file = RegionFile::open_or_create(&path, region).unwrap();
+        file.write_chunk(POS, Compression::Gzip, 123, &gzip).unwrap();
+        let original_record = file.read_chunk(POS).unwrap().unwrap();
+        drop(file);
+        let original_file = fs::read(&path).unwrap();
+
+        let mut stored = load(&mut disk).unwrap().unwrap();
+        disk.save_chunk(&mut stored).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original_file);
+        let mut file = RegionFile::open(&path, region).unwrap();
+        assert_eq!(file.read_chunk(POS).unwrap(), Some(original_record));
+        drop(file);
+
+        let pos = BlockPos::new(POS.x * 16, -63, POS.z * 16);
+        assert_eq!(stored.edit_block(pos, stone()), Some(BlockState::AIR));
+        disk.save_chunk(&mut stored).unwrap();
+        let mut file = RegionFile::open(&path, region).unwrap();
+        assert_eq!(
+            file.read_chunk(POS).unwrap().unwrap().compression,
+            Compression::Zlib
+        );
+        assert_eq!(
+            load(&mut disk).unwrap().unwrap().chunk().block(0, -63, 0),
+            stone()
+        );
     }
 
     #[test]
