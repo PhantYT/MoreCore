@@ -89,6 +89,15 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         0b1111 if materials == [Some("andesite"); 4] => ("polished_andesite", 4),
         0b1111 if materials == [Some("diorite"); 4] => ("polished_diorite", 4),
         0b1111 if materials == [Some("granite"); 4] => ("polished_granite", 4),
+        0b1111
+            if matches!(
+                materials,
+                [Some("dirt"), Some("gravel"), Some("gravel"), Some("dirt")]
+                    | [Some("gravel"), Some("dirt"), Some("dirt"), Some("gravel")]
+            ) =>
+        {
+            ("coarse_dirt", 4)
+        }
         0b1111 if materials == [Some("snowball"); 4] => ("snow_block", 1),
         0b0011 | 0b1100 if materials.iter().flatten().all(|&item| item == "white_wool") => {
             ("white_carpet", 3)
@@ -205,6 +214,30 @@ mod tests {
             }
         }
         assert_eq!(plan([Some(item("stone", 1)); 4]), None);
+    }
+
+    #[test]
+    fn coarse_dirt_requires_alternating_dirt_and_gravel() {
+        let dirt = Some(item("dirt", 3));
+        let gravel = Some(item("gravel", 2));
+        for grid in [[dirt, gravel, gravel, dirt], [gravel, dirt, dirt, gravel]] {
+            let result = plan(grid).unwrap();
+            assert_eq!(result.output, item("coarse_dirt", 4));
+            assert_eq!(
+                result.remaining,
+                grid.map(|slot| slot.map(|stack| ItemStack::new(stack.item, stack.count - 1)))
+            );
+        }
+        let coarse = Some(item("coarse_dirt", 1));
+        for invalid in [
+            [dirt, dirt, gravel, gravel],
+            [dirt, gravel, dirt, gravel],
+            [dirt, gravel, gravel, None],
+            [coarse, gravel, gravel, dirt],
+            [dirt, Some(item("sand", 1)), gravel, dirt],
+        ] {
+            assert_eq!(plan(invalid), None);
+        }
     }
 
     #[test]

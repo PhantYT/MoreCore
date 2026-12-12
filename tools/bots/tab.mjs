@@ -206,7 +206,7 @@ try {
     const filteredClone = clonePrefix + 'filtered '
     await complete(admin, filteredClone + 'g', filteredClone.length, 1, ['glass', 'granite'])
     const dataTarget = `/data get entity ${guest.username} `
-    await complete(admin, dataTarget + 'P', dataTarget.length, 1, ['Pos'])
+    await complete(admin, dataTarget + 'P', dataTarget.length, 1, ['playerGameType', 'Pos'])
     await complete(guest, dataTarget + 'P', dataTarget.length, 1, [])
     await expectCommand(guest, dataTarget + 'Health', /command.unknown.command/)
     const blockData = '/data get block ~ ~ ~ '
@@ -227,6 +227,22 @@ try {
     assert(vitalsReply.includes(guest.username) && vitalsReply.includes('20.0f'))
     const foodReply = await expectCommand(admin, '/data get entity @s foodSaturationLevel', /commands.data.entity.query/)
     assert(foodReply.includes(admin.username) && foodReply.includes('5.0f'))
+    await complete(admin, dataTarget + 'playerG', dataTarget.length, 7, ['playerGameType'])
+    await complete(guest, dataTarget + 'playerG', dataTarget.length, 7, [])
+    await expectCommand(guest, dataTarget + 'playerGameType', /command.unknown.command/)
+    await expectCommand(admin, dataTarget + 'playerGameType[0]', /Unsupported player data path/)
+    await expectCommand(admin, dataTarget + 'previousPlayerGameType', /Unsupported player data path/)
+    for (const [mode, id] of [['creative', 1], ['adventure', 2], ['spectator', 3], ['survival', 0]]) {
+      await expectCommand(admin, `/gamemode ${mode} ${guest.username}`, /commands.gamemode.success.other/)
+      const modeQuery = await expectCommand(admin, dataTarget + 'playerGameType', /commands.data.entity.query/)
+      assert.ok(modeQuery.includes(guest.username) &&
+        modeQuery.replaceAll('\\', '').includes(JSON.stringify(String(id))), modeQuery)
+      if (mode === 'spectator') {
+        const modeScaled = await expectCommand(admin, dataTarget + 'playerGameType -0.5', /commands.data.entity.get/)
+        const plain = modeScaled.replaceAll('\\', '')
+        assert.ok(plain.includes('"playerGameType"') && plain.includes('"-0.50"') && plain.includes('"-2"'), modeScaled)
+      }
+    }
     assert.match(JSON.stringify(admin.tree), /brigadier:double/, `${version}: missing native scale parser`)
     const scaledReply = await expectCommand(admin, dataTarget + 'Health -0.02', /commands.data.entity.get/)
     for (const part of [guest.username, 'Health', '-0.02', '-1']) assert.ok(scaledReply.includes(part), scaledReply)

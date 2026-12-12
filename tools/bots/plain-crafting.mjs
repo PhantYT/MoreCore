@@ -261,6 +261,37 @@ async function check (server, state, index, enabled, stems) {
     return
   }
 
+  if (process.env.MC_PLAIN_COARSE_DIRT === '1') {
+    const pair = async (item, first, second, result = null) => {
+      const source = await receiveMaterial(item, 2)
+      await act(source, { [source]: null, cursor: `${item}:2` }, `take two ${item}`)
+      await act(first, { [first]: `${item}:1`, cursor: `${item}:1` }, 'place first ingredient', { mouseButton: 1 })
+      await act(second, { [second]: `${item}:1`, 0: result, cursor: null }, 'place second ingredient')
+    }
+    await pair('dirt', 1, 2)
+    await pair('gravel', 3, 4)
+    await act(0, {}, 'horizontal bands have no output', {}, false)
+    await act(2, { 2: null, cursor: 'dirt:1' }, 'lift non-alternating dirt')
+    await act(10, { 10: 'dirt:1', cursor: null }, 'park dirt in an empty inventory slot')
+    await act(4, { 4: null, cursor: 'gravel:1' }, 'lift gravel from the opposite corner')
+    await act(2, { 2: 'gravel:1', cursor: null }, 'move gravel to the empty corner')
+    await act(10, { 10: null, cursor: 'dirt:1' }, 'retrieve dirt')
+    await act(4, { 4: 'dirt:1', 0: 'coarse_dirt:4', cursor: null }, 'alternating square previews four coarse dirt')
+    for (const count of [4, 8]) {
+      if (count === 8) {
+        await pair('gravel', 1, 4)
+        await pair('dirt', 2, 3, 'coarse_dirt:4')
+      }
+      await act(0, { 0: null, 1: null, 2: null, 3: null, 4: null, cursor: 'coarse_dirt:4' },
+        'take exactly four coarse dirt consuming every ingredient')
+      await act(9, { 9: `coarse_dirt:${count}`, cursor: null }, 'store coarse dirt')
+      await act(0, {}, 'cannot repeat without new ingredients', {}, false)
+    }
+    assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, 4, 'only trusted ingredient sources may spawn drops')
+    console.log(`PASS ${state.version}: both checkerboards yield four coarse dirt; horizontal bands and repeated empty output are rejected.`)
+    return
+  }
+
   if (process.env.MC_PLAIN_POLISHED_STONE === '1') {
     for (const [rough, destination] of [['andesite', 9], ['diorite', 10], ['granite', 11]]) {
       const polished = `polished_${rough}`

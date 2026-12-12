@@ -860,6 +860,24 @@ pub(in crate::game) fn isolated_rail_uses_stone_floor(
         })
 }
 
+/// Banners check material solidity, not a fully covered face. Restrict
+/// this one-hop update to plain stone rather than inferring solidity from collision.
+pub(in crate::game) fn banner_uses_stone_support(
+    banner: BlockState,
+    support: BlockState,
+    face: Direction,
+) -> bool {
+    if !banner.is_valid() || !support.is_valid() || support.block().name != "stone" {
+        return false;
+    }
+    let name = banner.block().name;
+    if name.ends_with("_wall_banner") {
+        face.is_horizontal() && banner.get("facing") == Some(face.name())
+    } else {
+        face == Up && name.ends_with("_banner") && banner.get("rotation").is_some()
+    }
+}
+
 /// A cake (even with a candle or missing slices) requires a solid block below.
 pub(in crate::game) fn cake_uses_stone_floor(cake: BlockState, support: BlockState, face: Direction) -> bool {
     face == Up && cake.is_valid() && support.is_valid() && support.block().name == "stone" && {
@@ -1837,6 +1855,32 @@ mod soil_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn banners_detach_from_their_stone_floor_or_wall_only() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let stone = block("stone");
+        let upright = block("white_banner[rotation=7]");
+        let wall = block("red_wall_banner[facing=east]");
+        for face in Direction::ALL {
+            assert_eq!(banner_uses_stone_support(upright, stone, face), face == Up);
+            assert_eq!(banner_uses_stone_support(wall, stone, face), face == East);
+        }
+        let west = block("blue_wall_banner[facing=west]");
+        assert!(banner_uses_stone_support(west, stone, West));
+        assert!(!banner_uses_stone_support(west, stone, East));
+        for other in [block("oak_slab[type=top]"), BlockState::AIR, BlockState(u16::MAX)] {
+            assert!(!banner_uses_stone_support(upright, other, Up));
+            assert!(!banner_uses_stone_support(wall, other, East));
+        }
+        assert!(!banner_uses_stone_support(block("oak_sign"), stone, Up));
+        assert!(!banner_uses_stone_support(
+            block("oak_wall_sign[facing=east]"),
+            stone,
+            East
+        ));
+        assert!(!banner_uses_stone_support(BlockState(u16::MAX), stone, Up));
     }
 
     #[test]

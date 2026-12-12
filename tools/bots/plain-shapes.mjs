@@ -927,6 +927,33 @@ async function check (server, actor, viewer, enabled) {
     'cake floor support opt-in/default mismatch')
   console.log(`PASS ${actor.version}: direct stone floor for cake (neighbor flag ${enabled}).`)
 
+  if (!enabled) await dig(cakePos)
+  await place('stone', 0, cakeFloor)
+  await place('stone', 0, cakeDecoy)
+  const wallBanner = cakeFloor.offset(0, 0, 1)
+  await place('white_banner', 0, cakePos)
+  ladder(cakeFloor, 3, 'red_banner')
+  await wait(() => states.every(client => block(client, wallBanner)?.name === 'red_wall_banner'),
+    'wall banner fixture was not replicated')
+  await checkProps(wallBanner, { facing: 'south' }, 'wall banner fixture has wrong orientation')
+  await dig(cakeDecoy)
+  await sendFence()
+  assert.ok(states.every(client =>
+    block(client, cakePos)?.name === 'white_banner' &&
+    block(client, wallBanner)?.name === 'red_wall_banner'),
+  'unrelated break detached a standing or wall banner')
+  await dig(cakeFloor)
+  await sendFence()
+  assert.ok(states.every(client =>
+    block(client, cakePos)?.name === (enabled ? 'air' : 'white_banner') &&
+    block(client, wallBanner)?.name === (enabled ? 'air' : 'red_wall_banner')),
+  'direct banner support loss did not follow neighbor opt-in')
+  if (!enabled) {
+    await dig(cakePos)
+    await dig(wallBanner)
+  }
+  console.log(`PASS ${actor.version}: stone supports for standing and wall banners (neighbor flag ${enabled}).`)
+
   const railFloor = at(-3, 3)
   const rail = railFloor.offset(0, 1, 0)
   const nearbyFloor = railFloor.offset(1, 0, 0)

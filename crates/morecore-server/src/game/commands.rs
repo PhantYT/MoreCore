@@ -38,6 +38,7 @@ const DATA_GET_FIELDS: &[&str] = &[
     "Pos",
     "Rotation",
     "SelectedItemSlot",
+    "playerGameType",
     "Health",
     "foodLevel",
     "foodSaturationLevel",
@@ -893,6 +894,8 @@ pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &[
 ];
 pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite", "diorite", "andesite"];
 pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
+    "dirt",
+    "gravel",
     "oak_log",
     "coal",
     "charcoal",
@@ -2567,6 +2570,7 @@ enum PlayerDataField {
     Position(Option<usize>),
     Rotation(Option<usize>),
     SelectedSlot,
+    GameType,
     Health,
     Food,
     Saturation,
@@ -2595,6 +2599,7 @@ impl PlayerDataField {
             ("Pos", _) => Some(Self::Position(within(3)?)),
             ("Rotation", _) => Some(Self::Rotation(within(2)?)),
             ("SelectedItemSlot", None) => Some(Self::SelectedSlot),
+            ("playerGameType", None) => Some(Self::GameType),
             ("Health", None) => Some(Self::Health),
             ("foodLevel", None) => Some(Self::Food),
             ("foodSaturationLevel", None) => Some(Self::Saturation),
@@ -2607,6 +2612,7 @@ impl PlayerDataField {
             Self::Position(Some(i)) => player.pos[i],
             Self::Rotation(Some(i)) => f64::from([player.yaw, player.pitch][i]),
             Self::SelectedSlot => f64::from(player.inventory.selected()),
+            Self::GameType => f64::from(player.game_mode.id()),
             Self::Health => f64::from(player.vitals.snapshot().health),
             Self::Food => f64::from(player.vitals.snapshot().food),
             Self::Saturation => f64::from(player.vitals.snapshot().saturation),
@@ -2619,6 +2625,7 @@ impl PlayerDataField {
             Self::Position(index) => print_data_vector(player.pos, index, "d"),
             Self::Rotation(index) => print_data_vector([player.yaw, player.pitch], index, "f"),
             Self::SelectedSlot => player.inventory.selected().to_string(),
+            Self::GameType => player.game_mode.id().to_string(),
             Self::Health => print_data_decimal(player.vitals.snapshot().health, "f"),
             Self::Food => player.vitals.snapshot().food.to_string(),
             Self::Saturation => print_data_decimal(player.vitals.snapshot().saturation, "f"),
@@ -2758,7 +2765,7 @@ fn data_command(g: &mut Game, src: Source, args: &[&str]) {
             g,
             src,
             Text::literal(
-                "Unsupported player data path; choose Pos, Rotation, SelectedItemSlot, Health, foodLevel, or foodSaturationLevel.",
+                "Unsupported player data path; choose Pos, Rotation, SelectedItemSlot, playerGameType, Health, foodLevel, or foodSaturationLevel.",
             ),
         );
         return;
@@ -6198,9 +6205,13 @@ mod tests {
         assert_eq!(PlayerDataField::parse("Rotation[0]"), Some(Rotation(Some(0))));
         assert_eq!(PlayerDataField::parse("Health"), Some(Health));
         assert_eq!(PlayerDataField::parse("SelectedItemSlot"), Some(SelectedSlot));
+        assert_eq!(PlayerDataField::parse("playerGameType"), Some(GameType));
         for invalid in [
             "Inventory",
             "UUID",
+            "PlayerGameType",
+            "previousPlayerGameType",
+            "playerGameType[0]",
             "Pos[]",
             "Pos[3]",
             "Pos[-4]",
