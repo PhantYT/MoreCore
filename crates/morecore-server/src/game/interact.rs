@@ -4973,7 +4973,7 @@ impl Region {
         true
     }
 
-    fn try_ring_floor_bell(
+    fn try_ring_mounted_bell(
         &mut self,
         ctx: &Shared<'_>,
         player: usize,
@@ -4994,12 +4994,25 @@ impl Region {
         let Some(state) = self.chunks.loaded_terrain_block(pos) else {
             return false;
         };
-        if !block::bell_ring::strike(
-            state,
-            self.chunks.loaded_terrain_block(pos.relative(Direction::Down)),
-            face,
-            hit_y,
-        ) {
+        let valid = match state.get("attachment") {
+            Some("floor") if ctx.config.experimental_floor_bell_ring => block::bell_ring::strike(
+                state,
+                self.chunks.loaded_terrain_block(pos.relative(Direction::Down)),
+                face,
+                hit_y,
+            ),
+            Some("ceiling") if ctx.config.experimental_ceiling_bell_ring => block::bell_ring::strike_ceiling(
+                state,
+                pos.y
+                    .checked_add(1)
+                    .filter(|&y| y <= ctx.world.max_y())
+                    .and_then(|y| self.chunks.loaded_terrain_block(BlockPos::new(pos.x, y, pos.z))),
+                face,
+                hit_y,
+            ),
+            _ => false,
+        };
+        if !valid {
             return false;
         }
         if p.last_floor_bell_ring
@@ -5779,9 +5792,9 @@ impl Region {
             return;
         }
         if may_use_block
-            && ctx.config.experimental_floor_bell_ring
+            && (ctx.config.experimental_floor_bell_ring || ctx.config.experimental_ceiling_bell_ring)
             && hand == Hand::Main
-            && self.try_ring_floor_bell(ctx, i, pos, face, cursor[1])
+            && self.try_ring_mounted_bell(ctx, i, pos, face, cursor[1])
         {
             return;
         }

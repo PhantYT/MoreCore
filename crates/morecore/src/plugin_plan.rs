@@ -1,0 +1,213 @@
+//! Offline command adapter for the strict descriptor inspector's seven-line text export.
+//! Files contain only metadata, grant no permissions and are never interpreted as plugin code.
+
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::fs;
+use std::io::Read;
+use std::path::Path;
+
+use morecore_server::plugin_preflight::{PluginMetadata, plan_plugins};
+
+const MAX_EXPORT: u64 = 8192;
+const MAX_INPUTS: usize = 256;
+const KEYS: [&str; 7] = [
+    "name",
+    "main",
+    "version",
+    "api-version",
+    "depend",
+    "softdepend",
+    "loadbefore",
+];
+pub const USAGE: &str = "Usage: morecore plugin-plan <descriptor-export> [<descriptor-export> ...]";
+
+struct Export<'a> {
+    identity: &'a str,
+    hard: Vec<&'a str>,
+    soft: Vec<&'a str>,
+    before: Vec<&'a str>,
+}
+
+impl<'a> Export<'a> {
+    fn metadata(&'a self) -> PluginMetadata<'a> {
+        PluginMetadata {
+            name: self.identity,
+            depend: &self.hard,
+            softdepend: &self.soft,
+            loadbefore: &self.before,
+            ..PluginMetadata::default()
+        }
+    }
+}
+
+fn name_ok(s: &str) -> bool {
+    let Some(first) = s.as_bytes().first() else {
+        return false;
+    };
+    s.len() <= 64
+        && (first.is_ascii_alphanumeric() || *first == b'_')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+fn class_ok(s: &str) -> bool {
+    s.len() <= 256
+        && s.contains('.')
+        && s.split('.').all(|segment| {
+            segment
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'$'))
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+        })
+}
+
+fn versions_ok(version: &str, api: &str) -> bool {
+    version.len() <= 64
+        && version.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'+'))
+        && (2..=3).contains(&api.split('.').count())
+        && api
+            .split('.')
+            .all(|v| (1..=3).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn dependencies(value: &str) -> Result<Vec<&str>, &'static str> {
+    if value.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut seen = BTreeSet::new();
+    let mut names = Vec::new();
+    for n in value.split(',') {
+        if names.len() == 32 || !name_ok(n) || !seen.insert(n.to_ascii_lowercase()) {
+            return Err("invalid or duplicate dependency");
+        }
+        names.push(n);
+    }
+    Ok(names)
+}
+
+fn parse(text: &str) -> Result<Export<'_>, &'static str> {
+    if !text.ends_with('\n') || text.len() as u64 > MAX_EXPORT {
+        return Err("incomplete or oversized export");
+    }
+    let windows = text.ends_with("\r\n");
+    if text
+        .split_inclusive('\n')
+        .any(|line| line.ends_with("\r\n") != windows)
+    {
+        return Err("mixed line endings");
+    }
+    let mut lines = text.lines();
+    let mut values = [""; 7];
+    for (out, expected) in values.iter_mut().zip(KEYS) {
+        let (key, value) = lines
+            .next()
+            .and_then(|l| l.split_once('='))
+            .ok_or("missing field")?;
+        if key != expected {
+            return Err("unexpected field or order");
+        }
+        *out = value;
+    }
+    if lines.next().is_some() {
+        return Err("unexpected trailing data");
+    }
+    let [identity, main, version, api, hard, soft, before] = values;
+    if !name_ok(identity) || !class_ok(main) || !versions_ok(version, api) {
+        return Err("invalid identity, class or version");
+    }
+    Ok(Export {
+        identity,
+        hard: dependencies(hard)?,
+        soft: dependencies(soft)?,
+        before: dependencies(before)?,
+    })
+}
+
+fn read_export(path: &Path) -> Result<String, &'static str> {
+    let meta = fs::symlink_metadata(path).map_err(|_| "cannot inspect the supplied file")?;
+    if !meta.is_file() || meta.len() > MAX_EXPORT {
+        return Err("expected a bounded ordinary file, not a symlink");
+    }
+    let file = fs::File::open(path).map_err(|_| "cannot open the supplied file")?;
+    let actual = file.metadata().map_err(|_| "cannot inspect the opened file")?;
+    if !actual.is_file() || actual.len() > MAX_EXPORT {
+        return Err("expected a bounded ordinary file");
+    }
+    let mut text = String::new();
+    file.take(MAX_EXPORT + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| "unreadable UTF-8 export")?;
+    if text.len() as u64 > MAX_EXPORT {
+        return Err("oversized export");
+    }
+    Ok(text)
+}
+
+pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
+    let paths: Vec<_> = args.take(MAX_INPUTS + 1).collect();
+    if paths.is_empty() || paths.len() > MAX_INPUTS {
+        return Err(USAGE.to_owned());
+    }
+    let mut pages = Vec::with_capacity(paths.len());
+    for (i, path) in paths.iter().enumerate() {
+        pages.push(read_export(Path::new(path)).map_err(|e| format!("Export {}: {e}", i + 1))?);
+    }
+    let parsed = pages
+        .iter()
+        .enumerate()
+        .map(|(i, s)| parse(s).map_err(|e| format!("Export {}: {e}", i + 1)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let metadata: Vec<_> = parsed.iter().map(Export::metadata).collect();
+    let plan = plan_plugins(&metadata).map_err(|e| format!("Dependency plan refused: {e:?}"))?;
+    let mut out = String::from("Offline order (metadata only; no plugins loaded):\n");
+    for name in plan.order {
+        out.push_str(&format!("{name}\n"));
+    }
+    for (name, optional) in plan.absent_soft {
+        out.push_str(&format!("Optional dependency absent: {name} -> {optional}\n"));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const VALID: &str = "name=LogicNet\nmain=net.acme.LogicNet\nversion=1.00\napi-version=1.21\ndepend=Vocabulary\nsoftdepend=Reports\nloadbefore=After\n";
+
+    #[test]
+    fn exact_java_text_and_crlf_have_identical_typed_metadata() {
+        let data = parse(VALID).unwrap();
+        let crlf = VALID.replace('\n', "\r\n");
+        let from_windows = parse(&crlf).unwrap();
+        assert_eq!(data.identity, from_windows.identity);
+        assert_eq!(data.hard, from_windows.hard);
+        assert_eq!(data.soft, vec!["Reports"]);
+        assert_eq!(data.before, vec!["After"]);
+    }
+
+    #[test]
+    fn refuses_ambiguous_malformed_and_truncated_exports() {
+        for input in [
+            VALID.trim_end().to_owned(),
+            format!("{VALID}\n"),
+            VALID.replacen('\n', "\r\n", 1),
+            format!("# note\n{VALID}"),
+            VALID.replace("depend=Vocabulary", "depend=Vocabulary,vocabulary"),
+            VALID.replace("depend=Vocabulary", "depend=Vocabulary,"),
+            VALID.replace("version=1.00", "version=1.00=tail"),
+            VALID.replace("net.acme.LogicNet", "Unqualified"),
+            VALID.replace("api-version=1.21", "api-version=1"),
+            VALID.replace("name=LogicNet", "name=LogicNet\rInjected"),
+            VALID.replace("name=LogicNet", "name=LogicNet\u{200B}"),
+        ] {
+            assert!(parse(&input).is_err(), "{input:?}");
+        }
+    }
+}

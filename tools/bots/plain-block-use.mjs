@@ -51,6 +51,7 @@ const bubbleCounterSupport = magmaBubbleFixture ? 'soul_sand' : 'magma_block'
 const bubbleDirection = magmaBubbleFixture ? 'downward' : 'upward'
 const soulBubbleFlowing = process.env.MC_PLAIN_SOUL_BUBBLE_FLOWING === '1'
 const floorBellFixture = process.env.MC_PLAIN_FLOOR_BELL_RING === '1'
+const ceilingBellFixture = process.env.MC_PLAIN_CEILING_BELL_RING === '1'
 const dragonEggFixture = process.env.MC_PLAIN_DRAGON_EGG_TELEPORT === '1'
 const soulFireFixture = process.env.MC_PLAIN_SOUL_FIRE_IGNITION === '1'
 const setblockTorchFixture = process.env.MC_PLAIN_SETBLOCK_WALL_TORCH === '1'
@@ -112,6 +113,7 @@ async function launch (label, experimental) {
   if (experimental || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
+      (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
       (dragonEggFixture && experimental ? 'experimental-dragon-egg-teleport = true\n' : '') +
       (soulFireFixture && experimental ? 'experimental-soul-fire-ignition = true\n' : '') +
       (setblockTorchFixture && experimental ? 'experimental-setblock-wall-torch-loss = true\n' : '') +
@@ -489,6 +491,70 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(ring.filter(pos => !pos.equals(onlyLanding)).every(pos => have(pos, 'stone')),
       'egg teleport overwrote an occupied candidate')
     console.log(`PASS ${actor.version}: ${enabled ? 'known landing moves one exact egg with no losses or duplicates' : 'egg teleport remains disabled'}.`)
+    return
+  }
+  if (ceilingBellFixture) {
+    const bell = at(0, 2).offset(0, 1, 0)
+    const ceiling = bell.offset(0, 1, 0)
+    const blocker = bell.offset(-1, 0, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const events = states.map(() => [])
+    for (const [index, state] of states.entries()) {
+      for (const packet of ['named_sound_effect', 'sound_effect']) {
+        state.bot._client.on(packet, event => {
+          if ((event.soundName ?? event.sound?.data?.soundName) === 'minecraft:block.bell.use') events[index].push(event)
+        })
+      }
+    }
+    const rings = n => events.every(received => received.length === n)
+    const mine = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'ceiling bell fixture support did not clear')
+    }
+    actor.bot.chat(`/setblock ${ceiling.x} ${ceiling.y} ${ceiling.z} stone`)
+    await wait(() => have(ceiling, 'stone'), 'ceiling bell mounting block was not placed')
+    const ground = actor.legacy ? { onGround: true } :
+      { flags: { onGround: true, hasHorizontalCollision: false } }
+    actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
+    actor.bot._client.write('set_creative_slot', {
+      slot: 37, item: Item.toNotch(new Item(actor.bot.registry.itemsByName.bell.id, 1))
+    })
+    select(1)
+    use(ceiling, 0, [0.5, 0, 0.5])
+    await wait(() => have(bell, 'bell') && prop(bell, 'attachment', 'ceiling') && prop(bell, 'facing', 'south'),
+      'actual ceiling bell placement was not replicated')
+    await place('stone', 0, blocker.offset(0, -1, 0))
+    await place('stone', 0, blocker)
+    positionPacket(actor, [bell.x - 1.5, floorY, bell.z + 0.5], true)
+    select(4)
+    use(bell, 4, [0, 0.5, 0.5])
+    await sendFence()
+    assert.ok(rings(0), 'blocked ceiling bell rang')
+    await mine(blocker)
+    use(bell, 4, [0, 0.95, 0.5])
+    use(bell, 0, [0.5, 0, 0.5])
+    await sendFence()
+    assert.ok(rings(0), 'high or vertical strike rang ceiling bell')
+    use(bell, 4, [0, 0.5, 0.5])
+    use(bell, 4, [0, 0.5, 0.5])
+    if (enabled) await wait(() => rings(1), 'valid off-axis low ceiling strike did not emit exactly one native sound')
+    await sendFence()
+    assert.ok(rings(enabled ? 1 : 0) && prop(bell, 'powered', false), 'ceiling ring changed power or duplicated sound')
+    if (enabled) {
+      for (const [event] of events) {
+        assert.equal(event.x, (bell.x + 0.5) * 8)
+        assert.equal(event.y, (bell.y + 0.5) * 8)
+        assert.equal(event.z, (bell.z + 0.5) * 8)
+        assert.equal(event.volume, 2)
+        assert.equal(event.pitch, 1)
+      }
+    }
+    await mine(ceiling)
+    use(bell, 4, [0, 0.5, 0.5])
+    await sendFence()
+    assert.ok(rings(enabled ? 1 : 0), 'unsupported ceiling bell rang')
+    console.log(`PASS ${actor.version}: ${enabled ? 'visible perpendicular low ceiling bell strike sounds once; invalid and unsupported controls silent' : 'ceiling bell interaction remains disabled'}.`)
     return
   }
   if (floorBellFixture) {

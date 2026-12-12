@@ -1,0 +1,79 @@
+"""Exercise the actual Java inspector -> offline MoreCore plan boundary."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+
+HERE = Path(__file__).resolve().parent
+EXPECTED = [
+    "Offline order (metadata only; no plugins loaded):",
+    "Reports", "Vocabulary", "LogicNet", "After",
+    "Optional dependency absent: LogicNet -> AbsentSoft",
+]
+
+
+def run(binary, yaml, jdk):
+    suffix = ".exe" if os.name == "nt" else ""
+    tools = jdk / "bin" if jdk else None
+    java = str(tools / ("java" + suffix)) if tools else "java"
+    javac = str(tools / ("javac" + suffix)) if tools else "javac"
+    with tempfile.TemporaryDirectory(prefix="morecore-plugin-plan-") as directory:
+        root = Path(directory)
+        classes = root / "classes"
+        classes.mkdir()
+        subprocess.run([javac, "--release", "17", "-cp", str(yaml), "-d", str(classes),
+                        str(HERE / "PluginDescriptorInspect.java")], check=True, timeout=30)
+        cp = os.pathsep.join(map(str, (classes, yaml)))
+
+        def export(name, deps=b""):
+            jar = root / f"{name}.jar"
+            with zipfile.ZipFile(jar, "w", zipfile.ZIP_DEFLATED) as z:
+                z.writestr("plugin.yml", f"name: {name}\nmain: net.acme.Logic$Inner\n"
+                           "version: 1.00\napi-version: 01.021.004\n".encode() + deps)
+            p = subprocess.run([java, "-cp", cp, "PluginDescriptorInspect", str(jar)],
+                               capture_output=True, check=True, timeout=10)
+            file = root / f"{name}.txt"
+            file.write_bytes(p.stdout)
+            return file
+
+        def execute(files, expected=None):
+            p = subprocess.run([str(binary), "plugin-plan", *map(str, files)], cwd=root,
+                               capture_output=True, text=True, timeout=10)
+            if expected is None:
+                assert p.returncode != 0 and not p.stdout and p.stderr, (p.returncode, p.stdout, p.stderr)
+            else:
+                assert p.returncode == 0 and p.stdout.splitlines() == expected and not p.stderr, (
+                    p.returncode, p.stdout, p.stderr)
+            assert not (root / "eula.txt").exists()
+            assert not (root / "server.properties").exists()
+            return p
+
+        logic = export("LogicNet", b"depend: [Vocabulary]\nsoftdepend: [Reports,AbsentSoft]\nloadbefore: [After]\n")
+        vocabulary, reports, after = export("Vocabulary"), export("Reports"), export("After")
+        inputs = [after, vocabulary, logic, reports]
+        execute(inputs, EXPECTED)
+        windows = root / "windows.txt"
+        windows.write_bytes(logic.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+        execute([after, vocabulary, windows, reports], EXPECTED)
+        assert "MissingRequired" in execute([logic, reports, after]).stderr
+        assert "AmbiguousIdentity" in execute(inputs + [logic]).stderr
+        cycle_first, cycle_second = export("First", b"softdepend: [Second]\n"), export("Second", b"softdepend: [First]\n")
+        assert "OrderingCycle" in execute([cycle_first, cycle_second]).stderr
+        for data in [b"\xff", logic.read_bytes().rstrip(), b"X" * 8193, b"\xff\xfeN\x00",
+                     logic.read_bytes().replace(b"loadbefore=After", b"loadbefore=After,")]:
+            broken = root / "broken.txt"
+            broken.write_bytes(data)
+            execute(inputs + [broken])
+        execute(inputs + [root / "absent.txt"])
+        execute(inputs + [root])
+        print("Offline plugin plan: Java exports, two newline formats and rejection controls passed")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) not in (3, 4):
+        raise SystemExit("usage: test-plan.py <morecore> <trusted-snakeyaml-2.6.jar> [JDK-home]")
+    run(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(),
+        Path(sys.argv[3]).resolve() if len(sys.argv) == 4 else None)

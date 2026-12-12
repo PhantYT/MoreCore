@@ -74,49 +74,56 @@ pub fn is_supported_pickaxe(tool: ItemStack) -> bool {
     pickaxe_max_damage(tool).is_some_and(|max| tool.damage < max)
 }
 
+/// The vanilla block tag consists of plain terracotta plus sixteen dyed
+/// variants. Glazed terracotta is outside this deterministic drop contract.
+pub(super) fn terracotta_target(state: BlockState) -> bool {
+    state.is_valid() && block_has_tag(state.block_id(), "terracotta")
+}
+
 /// Only explicitly supported full-block targets with deterministic drops.
 pub fn is_supported_pickaxe_target(state: BlockState) -> bool {
     state.is_valid()
         && state.block().diggable()
-        && matches!(
-            state.block().name,
-            "stone"
-                | "cobblestone"
-                | "granite"
-                | "diorite"
-                | "andesite"
-                | "stone_bricks"
-                | "polished_andesite"
-                | "polished_granite"
-                | "polished_diorite"
-                | "cracked_stone_bricks"
-                | "mossy_stone_bricks"
-                | "chiseled_stone_bricks"
-                | "basalt"
-                | "polished_basalt"
-                | "blackstone"
-                | "nether_bricks"
-                | "red_nether_bricks"
-                | "chiseled_nether_bricks"
-                | "cracked_nether_bricks"
-                | "end_stone"
-                | "end_stone_bricks"
-                | "deepslate"
-                | "cobbled_deepslate"
-                | "polished_deepslate"
-                | "deepslate_bricks"
-                | "deepslate_tiles"
-                | "obsidian"
-                | "crying_obsidian"
-                | "ancient_debris"
-                | "iron_block"
-                | "lapis_block"
-                | "gold_block"
-                | "diamond_block"
-                | "emerald_block"
-                | "redstone_block"
-                | "netherite_block"
-        )
+        && (terracotta_target(state)
+            || matches!(
+                state.block().name,
+                "stone"
+                    | "cobblestone"
+                    | "granite"
+                    | "diorite"
+                    | "andesite"
+                    | "stone_bricks"
+                    | "polished_andesite"
+                    | "polished_granite"
+                    | "polished_diorite"
+                    | "cracked_stone_bricks"
+                    | "mossy_stone_bricks"
+                    | "chiseled_stone_bricks"
+                    | "basalt"
+                    | "polished_basalt"
+                    | "blackstone"
+                    | "nether_bricks"
+                    | "red_nether_bricks"
+                    | "chiseled_nether_bricks"
+                    | "cracked_nether_bricks"
+                    | "end_stone"
+                    | "end_stone_bricks"
+                    | "deepslate"
+                    | "cobbled_deepslate"
+                    | "polished_deepslate"
+                    | "deepslate_bricks"
+                    | "deepslate_tiles"
+                    | "obsidian"
+                    | "crying_obsidian"
+                    | "ancient_debris"
+                    | "iron_block"
+                    | "lapis_block"
+                    | "gold_block"
+                    | "diamond_block"
+                    | "emerald_block"
+                    | "redstone_block"
+                    | "netherite_block"
+            ))
         && block_has_tag(state.block_id(), "mineable/pickaxe")
 }
 
@@ -169,6 +176,23 @@ mod tests {
 
     fn rock(name: &str) -> BlockState {
         BlockState::default_of(name).unwrap()
+    }
+
+    #[test]
+    fn terracotta_accepts_any_trusted_tier_but_not_lookalike_glazed_or_clay() {
+        for block in [
+            "terracotta",
+            "red_terracotta",
+            "light_blue_terracotta",
+            "black_terracotta",
+        ] {
+            assert_eq!(pickaxe_break_ticks(rock(block), item("wooden_pickaxe")), Some(19));
+            assert_eq!(pickaxe_break_ticks(rock(block), item("golden_pickaxe")), Some(4));
+        }
+        for block in ["red_glazed_terracotta", "clay", "red_concrete"] {
+            assert!(!terracotta_target(rock(block)), "{block}");
+            assert_eq!(pickaxe_break_ticks(rock(block), item("golden_pickaxe")), None);
+        }
     }
 
     #[test]

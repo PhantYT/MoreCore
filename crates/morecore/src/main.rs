@@ -13,6 +13,7 @@ use morecore_server::net::{NetShared, listen};
 use tokio::sync::watch;
 
 mod chest_recover;
+mod plugin_plan;
 mod world_import;
 mod world_inspect;
 mod world_player_stage;
@@ -36,6 +37,21 @@ fn main() {
                 std::process::exit(2);
             }
         },
+        Some("plugin-plan") => {
+            let mut args = args.peekable();
+            if args.len() == 1 && args.peek().is_some_and(|arg| arg == "--help") {
+                println!("{}", plugin_plan::USAGE);
+                return;
+            }
+            match plugin_plan::run(args) {
+                Ok(report) => print!("{report}"),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
         Some("world-inspect") => {
             let first = args.next();
             let deep = first.as_deref() == Some(std::ffi::OsStr::new("--deep"));

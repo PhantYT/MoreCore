@@ -3,7 +3,7 @@
 use morecore_data::{BlockState, item_by_name};
 use morecore_protocol::packets::play::ItemStack;
 
-use super::tool::can_harvest;
+use super::tool::{can_harvest, terracotta_target};
 
 /// Resolve exactly one ordinary mined block. The held stack format does not retain
 /// enchantments or custom components: its caller must independently verify a plain vanilla
@@ -56,6 +56,7 @@ pub fn resolve(
         | "emerald_block"
         | "redstone_block"
         | "netherite_block") => name,
+        name if terracotta_target(state) => name,
         _ => return None,
     };
     Some(ItemStack::new(item_by_name(drop)?, 1))
@@ -71,6 +72,34 @@ mod tests {
 
     fn state(name: &str) -> BlockState {
         BlockState::default_of(name).unwrap()
+    }
+
+    #[test]
+    fn every_vanilla_terracotta_color_returns_its_exact_original_item() {
+        let tool = Some(item("wooden_pickaxe", 1));
+        for name in [
+            "terracotta",
+            "white_terracotta",
+            "orange_terracotta",
+            "magenta_terracotta",
+            "light_blue_terracotta",
+            "yellow_terracotta",
+            "lime_terracotta",
+            "pink_terracotta",
+            "gray_terracotta",
+            "light_gray_terracotta",
+            "cyan_terracotta",
+            "purple_terracotta",
+            "blue_terracotta",
+            "brown_terracotta",
+            "green_terracotta",
+            "red_terracotta",
+            "black_terracotta",
+        ] {
+            assert_eq!(resolve(state(name), tool, true), Some(item(name, 1)));
+            assert_eq!(resolve(state(name), tool, false), None);
+        }
+        assert_eq!(resolve(state("red_glazed_terracotta"), tool, true), None);
     }
 
     #[test]

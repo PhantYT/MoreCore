@@ -1,4 +1,4 @@
-//! A supported floor bell accepts a low strike on its swing axis.
+//! Supported floor and ceiling bells accept distinct low horizontal strikes.
 
 use morecore_data::BlockState;
 use morecore_types::Direction;
@@ -15,9 +15,43 @@ pub fn strike(state: BlockState, floor: Option<BlockState>, face: Direction, hei
     })
 }
 
+pub fn strike_ceiling(state: BlockState, ceiling: Option<BlockState>, face: Direction, height: f32) -> bool {
+    face.is_horizontal()
+        && (0.0..=0.8124).contains(&height)
+        && ceiling.is_some_and(|support| {
+            support.is_valid()
+                && support.block().name == "stone"
+                && super::place::vertical_bell_uses_support(state, support, Direction::Down)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn supported_ceiling_bell_rings_low_from_either_horizontal_axis() {
+        let bell = BlockState::parse("bell[attachment=ceiling,facing=north,powered=false]").unwrap();
+        let ceiling = BlockState::default_of("stone");
+        for face in [
+            Direction::North,
+            Direction::South,
+            Direction::East,
+            Direction::West,
+        ] {
+            assert!(strike_ceiling(bell, ceiling, face, 0.5));
+            assert!(!strike_ceiling(bell, ceiling, face, 0.9));
+            assert!(!strike_ceiling(bell, None, face, 0.5));
+        }
+        assert!(!strike_ceiling(bell, ceiling, Direction::Up, 0.5));
+        assert!(!strike_ceiling(bell, ceiling, Direction::Down, 0.5));
+        assert!(!strike_ceiling(
+            bell.with("attachment", "floor").unwrap(),
+            ceiling,
+            Direction::North,
+            0.5
+        ));
+    }
+
     #[test]
     fn supported_floor_bell_rings_only_low_on_swing_axis() {
         let bell = BlockState::parse("bell[attachment=floor,facing=north,powered=false]").unwrap();

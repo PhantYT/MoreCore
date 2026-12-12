@@ -118,6 +118,7 @@ pub struct ServerConfig {
     pub experimental_survival_flower_pot_extract: bool,
     pub experimental_plain_composters: bool,
     pub experimental_floor_bell_ring: bool,
+    pub experimental_ceiling_bell_ring: bool,
     pub experimental_dragon_egg_teleport: bool,
     pub experimental_soul_fire_ignition: bool,
     pub experimental_setblock_wall_torch_loss: bool,
@@ -574,6 +575,8 @@ impl ServerConfig {
                 && core.world.experimental_neighbor_connections
                 && !core.world.persistent,
             experimental_nether_vine_tip_support: core.world.experimental_nether_vine_tip_support
+                && !core.world.persistent,
+            experimental_ceiling_bell_ring: core.world.experimental_ceiling_bell_ring
                 && !core.world.persistent,
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces
                 && core.world.experimental_neighbor_connections

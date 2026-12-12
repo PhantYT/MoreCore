@@ -34,7 +34,20 @@ python3 tools/plugin-preflight/test-inspector.py /trusted/snakeyaml-2.6.jar
 обязательные и доступные необязательные зависимости, а также
 `loadbefore`. Для независимых имён порядок алфавитный. При отсутствии
 обязательной зависимости, конфликте имён или цикле проверка возвращает
-ошибку, не частичный порядок. Инспектор пока не подключён к этому API.
+ошибку, не частичный порядок. Можно передать текстовые экспорты инспектора в автономную команду:
+
+```sh
+java -cp /trusted/snakeyaml-2.6.jar \
+  tools/plugin-preflight/PluginDescriptorInspect.java /path/to/fixture.jar > fixture.txt
+morecore plugin-plan fixture.txt other-fixture.txt
+```
+
+Команда принимает только явно переданные обычные файлы. Каждый экспорт
+должен содержать семь полей из вывода инспектора без дополнительных строк
+и заканчиваться переводом строки. Принимаются LF и CRLF, только ASCII; в
+старой версии Windows PowerShell для экспорта используйте
+`| Set-Content -Encoding ascii fixture.txt`. Если один файл неверен,
+частичного плана нет. Сервер, JVM и классы по данным экспорта не запускаются.
 
 [Описание полей plugin.yml](https://docs.papermc.io/paper/dev/plugin-yml/) ·
 [Отдельный формат Paper-плагинов](https://docs.papermc.io/paper/dev/getting-started/paper-plugins/)
