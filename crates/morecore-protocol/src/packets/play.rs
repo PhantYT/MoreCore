@@ -2594,6 +2594,10 @@ pub enum PlayPacket {
     AttackEntity {
         target: i32,
     },
+    /// Main-hand interaction; the client-supplied hit location is not trusted.
+    InteractEntity {
+        target: i32,
+    },
     ConfirmTeleport {
         id: i32,
     },
@@ -2788,28 +2792,26 @@ impl PlayPacket {
                     return Err(DecodeError::InvalidValue("interaction entity id"));
                 }
                 let mode = r.varint()?;
-                match mode {
-                    0 => {
-                        Hand::read(r)?;
-                    }
-                    1 => {}
-                    2 => {
-                        // Ignore the claimed hit location after checking its float syntax.
-                        for _ in 0..3 {
-                            if !r.f32()?.is_finite() {
-                                return Err(DecodeError::InvalidValue("entity interaction location"));
+                let packet = match mode {
+                    0 | 2 => {
+                        if mode == 2 {
+                            // Ignore the claimed hit location after checking its float syntax.
+                            for _ in 0..3 {
+                                if !r.f32()?.is_finite() {
+                                    return Err(DecodeError::InvalidValue("entity interaction location"));
+                                }
                             }
                         }
-                        Hand::read(r)?;
+                        match Hand::read(r)? {
+                            Hand::Main => Self::InteractEntity { target },
+                            Hand::Off => Self::Other(kind),
+                        }
                     }
+                    1 => Self::AttackEntity { target },
                     _ => return Err(DecodeError::InvalidValue("entity interaction action")),
-                }
+                };
                 r.bool()?; // Client-predicted sneaking does not grant anything.
-                if mode == 1 {
-                    Self::AttackEntity { target }
-                } else {
-                    Self::Other(kind)
-                }
+                packet
             }
             PlayC2S::ClientCommand => match r.varint()? {
                 0 => Self::RequestRespawn,

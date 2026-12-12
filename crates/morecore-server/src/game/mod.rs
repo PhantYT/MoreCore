@@ -1321,6 +1321,7 @@ impl Game {
             morecore_data::entity_type_by_name("chicken").ok_or("Chicken registry unavailable.")?;
         let id = self.allocate_entity_id().ok_or("Entity id space is exhausted.")?;
         self.passive_chicken = Some(passive_fixture::Chicken::new(id, feet, self.tick, canonical));
+        self.net.set_passive_target(Some(id));
         Ok(id)
     }
 
@@ -1332,7 +1333,7 @@ impl Game {
         let to = self.check_chicken_step(entity, step)?;
         let mut entity = self.passive_chicken.take().expect("checked passive chicken");
         entity.commit_step(to, step, self.tick);
-        self.sync_chicken(&mut entity, true, true);
+        self.sync_chicken(&mut entity, true, passive_fixture::ViewUpdate::Step);
         self.passive_chicken = Some(entity);
         Ok(to)
     }
@@ -1368,15 +1369,76 @@ impl Game {
         Ok(to)
     }
 
+    fn touch_test_chicken(&mut self, actor: PlayerId, target: i32) {
+        let Some(&(Dimension::Overworld, owner)) = self.index.get(&actor) else {
+            return;
+        };
+        let Some(entity) = self.passive_chicken.as_mut().filter(|entity| entity.id == target) else {
+            return;
+        };
+        let world = self.worlds[Dimension::Overworld as usize]
+            .as_ref()
+            .expect("indexed world");
+        let target_chunk = entity.feet().chunk();
+        if world.regions.owner_of(SectionPos::of(target_chunk)) != Some(owner) {
+            return;
+        }
+        let Some(region) = world.regions.get(owner) else {
+            return;
+        };
+        let Some(index) = region.player_index(actor) else {
+            return;
+        };
+        let p = &region.players[index];
+        if p.removed
+            || p.conn.is_closed()
+            || !p.vitals.is_alive()
+            || p.game_mode == morecore_types::GameMode::Spectator
+            || p.awaiting_teleport.is_some()
+            || p.dimension_switch_pending
+            || p.inventory.main_hand().is_some()
+            || p.inventory.cursor().is_some()
+            || !p.view.sent.contains(&target_chunk)
+        {
+            return;
+        }
+        let [x, y, z] = p.pos;
+        let eyes = [x, y + interact::eye_height(p), z];
+        if !entity.begin_contact(actor, eyes, self.tick) {
+            return;
+        }
+        if !melee::clear_chicken_contact(eyes, p.yaw, p.pitch, entity.position(), |pos| {
+            p.view.sent.contains(&pos.chunk())
+                && region.may_use(pos.chunk())
+                && region
+                    .chunks
+                    .loaded_terrain_block(pos)
+                    .is_some_and(morecore_data::BlockState::is_air)
+        }) || !entity.face_actor(p.pos, self.tick)
+        {
+            return;
+        }
+        self.player_mut(actor).last_activity = Instant::now();
+        let mut entity = self.passive_chicken.take().expect("validated passive target");
+        self.sync_chicken(&mut entity, true, passive_fixture::ViewUpdate::Look);
+        self.passive_chicken = Some(entity);
+    }
+
     pub(super) fn remove_test_chicken(&mut self) -> bool {
         let Some(mut entity) = self.passive_chicken.take() else {
             return false;
         };
-        self.sync_chicken(&mut entity, false, false);
+        self.net.set_passive_target(None);
+        self.sync_chicken(&mut entity, false, passive_fixture::ViewUpdate::Unchanged);
         true
     }
 
-    fn sync_chicken(&mut self, entity: &mut passive_fixture::Chicken, active: bool, moved: bool) {
+    fn sync_chicken(
+        &mut self,
+        entity: &mut passive_fixture::Chicken,
+        active: bool,
+        update: passive_fixture::ViewUpdate,
+    ) {
         let Some(world) = &mut self.worlds[Dimension::Overworld as usize] else {
             return;
         };
@@ -1385,7 +1447,7 @@ impl Game {
             .iter_mut()
             .flat_map(|(_, region)| region.players.iter_mut())
         {
-            entity.sync(player, active, moved);
+            entity.sync(player, active, update);
         }
     }
 
@@ -1400,9 +1462,16 @@ impl Game {
         if let Some((to, step)) = movement {
             entity.commit_step(to, step, self.tick);
         }
-        self.sync_chicken(&mut entity, active, movement.is_some());
+        let update = if movement.is_some() {
+            passive_fixture::ViewUpdate::Step
+        } else {
+            passive_fixture::ViewUpdate::Unchanged
+        };
+        self.sync_chicken(&mut entity, active, update);
         if active {
             self.passive_chicken = Some(entity);
+        } else {
+            self.net.set_passive_target(None);
         }
     }
 
@@ -1818,7 +1887,13 @@ impl Game {
             self.net.access.has_operators(),
         );
         let difficulty = self.difficulty;
+        let passive_target = self.passive_chicken.as_ref().map(|entity| entity.id);
         let tick_world = |world: &mut WorldRuntime, parallel| {
+            let passive_target = if world.info.dimension == Dimension::Overworld {
+                passive_target
+            } else {
+                None
+            };
             let ctx = Shared {
                 config,
                 world: &world.info,
@@ -1833,10 +1908,10 @@ impl Game {
                     .slots_mut()
                     .par_iter_mut()
                     .flatten()
-                    .for_each(|r| r.tick(&ctx, difficulty));
+                    .for_each(|r| r.tick(&ctx, difficulty, passive_target));
             } else {
                 for (_, r) in world.regions.iter_mut() {
-                    r.tick(&ctx, difficulty);
+                    r.tick(&ctx, difficulty, passive_target);
                 }
             }
         };
@@ -2432,6 +2507,7 @@ impl Game {
                 };
                 let (packet, stamp) = packet.unpack();
                 match packet {
+                    PlayPacket::InteractEntity { target } => self.touch_test_chicken(id, target),
                     PlayPacket::TabComplete { transaction_id, text } => {
                         let suggestions = commands::suggest(self, id, transaction_id, &text);
                         self.player_mut(id).conn.send(&suggestions);

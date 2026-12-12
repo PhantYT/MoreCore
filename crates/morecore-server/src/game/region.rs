@@ -854,7 +854,7 @@ impl Region {
         }
     }
 
-    pub fn tick(&mut self, ctx: &Shared<'_>, difficulty: u8) {
+    pub fn tick(&mut self, ctx: &Shared<'_>, difficulty: u8, passive_target: Option<i32>) {
         let started = Instant::now();
         if ctx.config.experimental_block_use {
             self.release_due_buttons(ctx);
@@ -865,7 +865,7 @@ impl Region {
         if !self.observers.is_empty() || !self.observer_retirements.is_empty() {
             self.tick_observer_pulses(ctx);
         }
-        self.process_inboxes(ctx);
+        self.process_inboxes(ctx, passive_target);
         if !self.observer_lamps.is_empty() || !self.observer_lamp_retirements.is_empty() {
             self.tick_observer_lamps(ctx);
         }
@@ -1272,7 +1272,7 @@ impl Region {
 
     /// Players' packets in the order they came. A command stops a player's packets here: the
     /// global phase runs it and the packets after it (commands may reach other regions).
-    fn process_inboxes(&mut self, ctx: &Shared<'_>) {
+    fn process_inboxes(&mut self, ctx: &Shared<'_>, passive_target: Option<i32>) {
         for i in 0..self.players.len() {
             loop {
                 let p = &mut self.players[i];
@@ -1286,6 +1286,7 @@ impl Region {
                         first,
                         Some(PlayPacket::Command { .. } | PlayPacket::TabComplete { .. })
                     )
+                    || matches!(first, Some(PlayPacket::InteractEntity { target }) if passive_target == Some(*target))
                 {
                     // Commands use global state. Completion alone need not reset AFK.
                     if matches!(first, Some(PlayPacket::Command { .. })) {
@@ -1554,6 +1555,7 @@ impl Region {
             | PlayPacket::Pong(_)
             | PlayPacket::PlayerLoaded
             | PlayPacket::ClientTickEnd
+            | PlayPacket::InteractEntity { .. }
             | PlayPacket::Other(_) => {}
         }
     }

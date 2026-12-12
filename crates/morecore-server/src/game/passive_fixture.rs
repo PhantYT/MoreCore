@@ -2,7 +2,8 @@
 //! explicitly enabled wandering use the same validated, bounded movement; ownership is global
 //! so it cannot be duplicated by region changes. No pathfinding or player interaction.
 
-use morecore_protocol::packets::play::{RotateHead, SpawnEntity, SpawnKind, TeleportEntity};
+use morecore_protocol::codec::angle_byte;
+use morecore_protocol::packets::play::{MoveEntity, RotateHead, SpawnEntity, SpawnKind, TeleportEntity};
 use morecore_types::{BlockPos, ProtocolVersion};
 use rustc_hash::FxHashSet;
 
@@ -69,6 +70,13 @@ struct Wander {
     heading: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ViewUpdate {
+    Unchanged,
+    Step,
+    Look,
+}
+
 pub(super) struct Chicken {
     pub id: i32,
     origin: BlockPos,
@@ -76,6 +84,8 @@ pub(super) struct Chicken {
     pos: [f64; 3],
     yaw: f32,
     next_step: u64,
+    next_contact: u64,
+    last_contact_attempt: Option<u64>,
     wander: Option<Wander>,
     uuid: u128,
     canonical: u16,
@@ -92,6 +102,8 @@ impl Chicken {
             pos: center(feet),
             yaw: 0.0,
             next_step: start,
+            next_contact: start,
+            last_contact_attempt: None,
             wander: None,
             uuid: rand::random::<u128>().max(1),
             canonical,
@@ -154,6 +166,41 @@ impl Chicken {
         self.next_step = now.saturating_add(STEP_COOLDOWN);
     }
 
+    pub fn feet(&self) -> BlockPos {
+        self.feet
+    }
+
+    pub fn position(&self) -> [f64; 3] {
+        self.pos
+    }
+
+    /// Cheap view/proximity checks before allowing at most one terrain ray per tick.
+    pub fn begin_contact(&mut self, actor: PlayerId, eyes: [f64; 3], now: u64) -> bool {
+        if self.expired(now)
+            || now < self.next_contact
+            || self.last_contact_attempt == Some(now)
+            || !self.viewers.contains(&actor)
+            || !eyes.iter().all(|coordinate| coordinate.is_finite())
+            || (0..3).map(|i| (eyes[i] - self.pos[i]).powi(2)).sum::<f64>() > 16.0
+        {
+            return false;
+        }
+        self.last_contact_attempt = Some(now);
+        true
+    }
+
+    pub fn face_actor(&mut self, [x, _, z]: [f64; 3], now: u64) -> bool {
+        self.next_contact = now.saturating_add(10);
+        let (dx, dz) = (x - self.pos[0], z - self.pos[2]);
+        if dx == 0.0 && dz == 0.0 {
+            return false;
+        }
+        let yaw = (-dx).atan2(dz).to_degrees() as f32;
+        let changed = angle_byte(self.yaw) != angle_byte(yaw);
+        self.yaw = yaw;
+        changed
+    }
+
     pub fn forget(&mut self, player: PlayerId) -> bool {
         self.viewers.remove(&player)
     }
@@ -184,7 +231,7 @@ impl Chicken {
     }
 
     /// The caller passes only players currently belonging to the Overworld.
-    pub fn sync(&mut self, player: &mut Player, active: bool, moved: bool) {
+    pub fn sync(&mut self, player: &mut Player, active: bool, update: ViewUpdate) {
         if !active
             || player.removed
             || player.conn.is_closed()
@@ -195,20 +242,27 @@ impl Chicken {
         {
             self.leave(player);
         } else if self.viewers.contains(&player.id) {
-            if moved {
-                player.conn.send(&TeleportEntity {
+            match update {
+                ViewUpdate::Unchanged => return,
+                ViewUpdate::Step => player.conn.send(&TeleportEntity {
                     entity_id: self.id,
                     pos: self.pos,
                     velocity: [0.0; 3],
                     yaw: self.yaw,
                     pitch: 0.0,
                     on_ground: true,
-                });
-                player.conn.send(&RotateHead {
+                }),
+                ViewUpdate::Look => player.conn.send(&MoveEntity {
                     entity_id: self.id,
-                    head_yaw: self.yaw,
-                });
+                    delta: None,
+                    rotation: Some((self.yaw, 0.0)),
+                    on_ground: true,
+                }),
             }
+            player.conn.send(&RotateHead {
+                entity_id: self.id,
+                head_yaw: self.yaw,
+            });
         } else {
             if self.viewers.len() >= VIEWERS {
                 return;

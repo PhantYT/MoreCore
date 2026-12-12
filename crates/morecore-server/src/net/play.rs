@@ -3,6 +3,7 @@
 //! false timeout (MT-18).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use morecore_protocol::Reader;
@@ -84,6 +85,7 @@ pub(super) async fn read_loop(
     tx: &mpsc::UnboundedSender<Outbound>,
     packet_limit: u32,
     command_timing: Option<&Budget>,
+    passive_target: &AtomicI32,
 ) -> ReadEnd {
     let mut limit = RateLimit::new(packet_limit);
     let mut tab_limit = RateLimit::new(20).expect("positive tab refill");
@@ -118,6 +120,8 @@ pub(super) async fn read_loop(
             match decoded {
                 Ok(PlayPacket::KeepAlive(k)) => state.answer_keepalive(k.id),
                 Ok(PlayPacket::Other(_)) => {}
+                Ok(PlayPacket::InteractEntity { target })
+                    if passive_target.load(Ordering::Acquire) != target => {}
                 Ok(PlayPacket::TabComplete { .. }) if !tab_limit.allow() => {}
                 Ok(p) => {
                     let p = if let Some(budget) = command_timing {

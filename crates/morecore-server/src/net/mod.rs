@@ -12,7 +12,7 @@ pub mod status;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -52,6 +52,7 @@ pub struct NetShared {
     pub status: ArcSwap<StatusInfo>,
     pub status_static: StatusStatic,
     config_frames: ConfigFrames,
+    passive_target: AtomicI32,
     next_player: AtomicU64,
     throttle: Mutex<HashMap<IpAddr, Instant>>,
 }
@@ -85,9 +86,15 @@ impl NetShared {
             status: ArcSwap::from_pointee(StatusInfo::default()),
             status_static,
             config_frames: ConfigFrames::default(),
+            passive_target: AtomicI32::new(0),
             next_player: AtomicU64::new(1),
             throttle: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Avoid queueing unsupported entity interactions when the one fixture is absent.
+    pub(crate) fn set_passive_target(&self, id: Option<i32>) {
+        self.passive_target.store(id.unwrap_or(0), Ordering::Release);
     }
 
     pub(crate) fn access_denial(&self, uuid: u128, address: IpAddr, apply_whitelist: bool) -> Option<Text> {
@@ -352,6 +359,7 @@ async fn login_and_play(mut conn: Conn, handshake: Handshake, shared: Arc<NetSha
         &tx,
         shared.config.packet_limit_per_second,
         shared.command_timing.as_ref(),
+        &shared.passive_target,
     )
     .await;
     drop(tx);

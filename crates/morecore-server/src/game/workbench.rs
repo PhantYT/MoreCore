@@ -8,6 +8,7 @@ use morecore_types::BlockPos;
 const GRID: usize = 9;
 const FIRST_BACKPACK: usize = GRID + 1;
 const BACKPACK: usize = 36;
+const MAX_SHIFT_CRAFTS: i32 = 64;
 const CELLS: u16 = (1 << GRID) - 1;
 const FURNACE_RING: u16 = CELLS ^ (1 << 4);
 const LADDER_H: u16 = CELLS ^ ((1 << 1) | (1 << 7));
@@ -190,6 +191,40 @@ impl Workbench {
         true
     }
 
+    /// Pay one unit per known occupied cell, never the entire staged stack.
+    /// The caller works on a disposable projection, not real inventory.
+    fn consume_one(&self, backpack: &mut Backpack) -> Option<()> {
+        for cell in self.grid.iter().flatten() {
+            let item = backpack[cell.source]?;
+            if item.item != self.backpack[cell.source]?.item {
+                return None;
+            }
+            backpack[cell.source] = (item.count > 1).then_some(ItemStack::new(item.item, item.count - 1));
+        }
+        Some(())
+    }
+
+    /// Insert a whole output, merging into eligible stacks before allocating a
+    /// free slot, in reverse InventoryMenu order. Never publish partial edits.
+    fn append_shift_result(backpack: &mut Backpack, result: ItemStack, limit: i32) -> bool {
+        let mut remaining = result.count;
+        for stack in backpack.iter_mut().rev().flatten() {
+            if stack.item == result.item {
+                let added = remaining.min((limit - stack.count).max(0));
+                stack.count += added;
+                remaining -= added;
+                if remaining == 0 {
+                    return true;
+                }
+            }
+        }
+        if let Some(slot) = backpack.iter_mut().rev().find(|slot| slot.is_none()) {
+            *slot = Some(ItemStack::new(result.item, remaining));
+            return true;
+        }
+        false
+    }
+
     /// The caller compares the exact original authoritative backpack before
     /// adopting this plan. No-space and partial recipes never consume anything.
     pub(super) fn craft_plan(&self, to_cursor: bool) -> Option<WorkbenchEdit> {
@@ -197,28 +232,50 @@ impl Workbench {
             return None;
         }
         let result = self.result()?;
-        // A shaped recipe takes one per occupied cell, not the entire staged
-        // stack. Clear the grid on commit and reconcile surplus to its sources.
-        let mut next = self.backpack;
-        for cell in self.grid.iter().flatten() {
-            let item = next[cell.source]?;
-            next[cell.source] = (item.count > 1).then_some(ItemStack::new(item.item, item.count - 1));
-        }
         let limit = i32::from(ITEMS.get(usize::from(result.item))?.max_stack);
         if !(1..=limit).contains(&result.count) {
             return None;
         }
-        let home = next
+        if to_cursor {
+            let mut next = self.backpack;
+            self.consume_one(&mut next)?;
+            let home = next
+                .iter()
+                .rposition(|slot| {
+                    slot.is_some_and(|stack| stack.item == result.item && stack.count <= limit - result.count)
+                })
+                .or_else(|| next.iter().rposition(Option::is_none))?;
+            let count = next[home].map_or(0, |stack| stack.count) + result.count;
+            next[home] = Some(ItemStack::new(result.item, count));
+            return Some(WorkbenchEdit {
+                backpack: next,
+                output_home: Some((home, result.count)),
+            });
+        }
+
+        // Every staged cell must have another ingredient. Take only complete
+        // recipes; keep the last successful projection if the next won't fit.
+        let iterations = self
+            .grid
             .iter()
-            .rposition(|slot| {
-                slot.is_some_and(|stack| stack.item == result.item && stack.count <= limit - result.count)
-            })
-            .or_else(|| next.iter().rposition(Option::is_none))?;
-        let count = next[home].map_or(0, |stack| stack.count) + result.count;
-        next[home] = Some(ItemStack::new(result.item, count));
-        Some(WorkbenchEdit {
+            .flatten()
+            .map(|cell| cell.count)
+            .min()?
+            .min(MAX_SHIFT_CRAFTS);
+        let mut next = self.backpack;
+        let mut crafted = false;
+        for _ in 0..iterations {
+            let mut candidate = next;
+            self.consume_one(&mut candidate)?;
+            if !Self::append_shift_result(&mut candidate, result, limit) {
+                break;
+            }
+            next = candidate;
+            crafted = true;
+        }
+        crafted.then_some(WorkbenchEdit {
             backpack: next,
-            output_home: to_cursor.then_some((home, result.count)),
+            output_home: None,
         })
     }
 
@@ -422,6 +479,45 @@ mod tests {
         assert_eq!(committed.backpack[27], Some(item("cobblestone", 9)));
         assert_eq!(committed.backpack[28], Some(item("cobblestone", 2)));
         assert_eq!(committed.backpack[35], Some(item("furnace", 1)));
+    }
+
+    #[test]
+    fn stacked_shift_stops_at_the_smallest_occupied_cell() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("cobblestone", 17));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        for slot in [1, 2, 3, 4, 6, 7, 8, 9] {
+            assert!(bench.pickup(slot, 1));
+            assert!(bench.pickup(slot, 1));
+        }
+        assert!(bench.pickup(1, 0));
+        assert_eq!(bench.contents().0[1], Some(item("cobblestone", 3)));
+        let next = bench.craft_plan(false).unwrap();
+        assert_eq!(next.backpack[27], Some(item("cobblestone", 1)));
+        assert_eq!(next.backpack[35], Some(item("furnace", 2)));
+        assert_eq!(bench.backpack, backpack);
+    }
+
+    #[test]
+    fn stacked_shift_spends_no_partial_recipe_when_the_remaining_fit_is_too_small() {
+        let mut backpack = [Some(item("stone", 64)); BACKPACK];
+        backpack[27] = Some(item("stick", 15));
+        backpack[34] = Some(item("ladder", 62));
+        backpack[35] = Some(item("ladder", 63));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        for slot in [1, 3, 4, 5, 6, 7, 9] {
+            assert!(bench.pickup(slot, 1));
+            assert!(bench.pickup(slot, 1));
+        }
+        assert!(bench.pickup(37, 0));
+        assert!(bench.craft_plan(true).is_none());
+        let next = bench.craft_plan(false).unwrap();
+        assert_eq!(next.backpack[27], Some(item("stick", 8)));
+        assert_eq!(next.backpack[34], Some(item("ladder", 64)));
+        assert_eq!(next.backpack[35], Some(item("ladder", 64)));
+        assert_eq!(bench.backpack, backpack);
     }
 
     #[test]

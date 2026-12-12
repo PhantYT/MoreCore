@@ -1989,6 +1989,13 @@ fn attack_entity_and_hurt_feedback_match_independent_wire_fixtures() {
             assert_eq!(decode(packet), Ok(PlayPacket::Other(PlayC2S::UseEntity)));
             assert_eq!(decode(&packet[..packet.len() - 1]), Err(DecodeError::Eof));
         }
+        for packet in [
+            b"\xc1\x02\x00\x00\x01".as_slice(),
+            b"\xc1\x02\x02\x3e\x80\x00\x00\x3f\x40\x00\x00\xbf\x00\x00\x00\x00\x01".as_slice(),
+        ] {
+            assert_eq!(decode(packet), Ok(PlayPacket::InteractEntity { target: 321 }));
+            assert_eq!(decode(&packet[..packet.len() - 1]), Err(DecodeError::Eof));
+        }
         assert_eq!(decode(&attack[..3]), Err(DecodeError::Eof));
         assert_eq!(
             decode(b"\x00\x01\x00"),

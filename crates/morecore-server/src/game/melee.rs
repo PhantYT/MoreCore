@@ -23,10 +23,46 @@ pub(super) fn clear_hit(
     pitch: f32,
     target: [f64; 3],
     sneaking: bool,
+    air: impl FnMut(BlockPos) -> bool,
+) -> bool {
+    if !within_bounds(target) {
+        return false;
+    }
+    let [x, y, z] = target;
+    let min = [x - 0.3, y, z - 0.3];
+    let max = [x + 0.3, y + if sneaking { 1.5 } else { 1.8 }, z + 0.3];
+    clear_hit_box(eyes, yaw, pitch, min, max, air)
+}
+
+/// The same conservative ray against the adult chicken's 0.4 × 0.7 body.
+pub(super) fn clear_chicken_contact(
+    eyes: [f64; 3],
+    yaw: f32,
+    pitch: f32,
+    [x, y, z]: [f64; 3],
+    air: impl FnMut(BlockPos) -> bool,
+) -> bool {
+    clear_hit_box(
+        eyes,
+        yaw,
+        pitch,
+        [x - 0.2, y, z - 0.2],
+        [x + 0.2, y + 0.7, z + 0.2],
+        air,
+    )
+}
+
+fn clear_hit_box(
+    eyes: [f64; 3],
+    yaw: f32,
+    pitch: f32,
+    min: [f64; 3],
+    max: [f64; 3],
     mut air: impl FnMut(BlockPos) -> bool,
 ) -> bool {
     if !within_bounds(eyes)
-        || !within_bounds(target)
+        || !within_bounds(min)
+        || !within_bounds(max)
         || !yaw.is_finite()
         || !pitch.is_finite()
         || !(-90.0..=90.0).contains(&pitch)
@@ -37,12 +73,6 @@ pub(super) fn clear_hit(
     let (sin_pitch, cos_pitch) = f64::from(pitch).to_radians().sin_cos();
     let ray = [-sin_yaw * cos_pitch, -sin_pitch, cos_yaw * cos_pitch]
         .map(|component| if component.abs() <= EPS { 0.0 } else { component });
-    let [x, y, z] = target;
-    let min = [x - 0.3, y, z - 0.3];
-    let max = [x + 0.3, y + if sneaking { 1.5 } else { 1.8 }, z + 0.3];
-    if !within_bounds(min) || !within_bounds(max) {
-        return false;
-    }
     let (mut enter, mut exit) = (0.0_f64, f64::INFINITY);
     for i in 0..3 {
         if ray[i] == 0.0 {
@@ -148,6 +178,18 @@ fn check_incident(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chicken_contact_uses_its_small_hitbox_and_complete_air_ray() {
+        let eyes = [0.5, 5.62, 0.5];
+        let chicken = [2.5, 4.0, 0.5];
+        assert!(!clear_chicken_contact(eyes, -90.0, 0.0, chicken, |_| true));
+        assert!(clear_chicken_contact(eyes, -90.0, 32.4, chicken, |_| true));
+        assert!(!clear_chicken_contact(eyes, -90.0, 32.4, chicken, |p| p.x != 1));
+        assert!(!clear_chicken_contact(eyes, -90.0, 32.4, [5.5, 4.0, 0.5], |_| {
+            true
+        }));
+    }
 
     #[test]
     fn reach_is_measured_to_near_side_and_requires_forward_positive_entry() {

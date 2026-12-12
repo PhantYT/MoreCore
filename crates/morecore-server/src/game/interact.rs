@@ -1855,8 +1855,11 @@ impl Region {
         let Some((replacement, rising)) = block::toggle_use::direct_note_power(
             state,
             neighbors,
-            ctx.config.experimental_redstone_torches,
-            allow_observers,
+            block::toggle_use::NotePowerSources {
+                torches: ctx.config.experimental_redstone_torches,
+                observers: allow_observers,
+                repeaters: ctx.config.experimental_repeaters,
+            },
         ) else {
             return;
         };
@@ -5817,14 +5820,14 @@ mod tests {
         assert_eq!(region.buttons.peek(pos).unwrap().due, 6);
         assert!(region.change_blocks(&tick(1), &[(back, BlockState::AIR)], None));
         assert_eq!(region.buttons.peek(pos).unwrap().due, 6);
-        region.tick(&tick(5), 2);
+        region.tick(&tick(5), 2, None);
         assert_eq!(region.chunks.block(pos), Some(off));
-        region.tick(&tick(6), 2);
+        region.tick(&tick(6), 2, None);
         assert_eq!(region.chunks.block(pos), Some(on));
         assert_eq!(region.buttons.peek(pos).unwrap().due, 12);
-        region.tick(&tick(11), 2);
+        region.tick(&tick(11), 2, None);
         assert_eq!(region.chunks.block(pos), Some(on));
-        region.tick(&tick(12), 2);
+        region.tick(&tick(12), 2, None);
         assert_eq!(region.chunks.block(pos), Some(off));
         assert!(region.buttons.peek(pos).is_none());
     }

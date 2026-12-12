@@ -333,11 +333,17 @@ fn adjacent_redstone_block(neighbors: [Option<BlockState>; 6]) -> Option<bool> {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(in crate::game) struct NotePowerSources {
+    pub(in crate::game) torches: bool,
+    pub(in crate::game) observers: bool,
+    pub(in crate::game) repeaters: bool,
+}
+
 pub(in crate::game) fn direct_note_power(
     state: BlockState,
     neighbors: [Option<BlockState>; 6],
-    allow_torches: bool,
-    allow_observers: bool,
+    sources: NotePowerSources,
 ) -> Option<(BlockState, bool)> {
     if !state.is_valid() || state.block().name != "note_block" {
         return None;
@@ -346,8 +352,9 @@ pub(in crate::game) fn direct_note_power(
     let directed_power = Direction::ALL.into_iter().zip(neighbors).any(|(side, neighbor)| {
         let toward = side.opposite();
         neighbor.is_some_and(|source| {
-            (allow_torches && super::torch_state::emits_towards(source, toward))
-                || (allow_observers && super::observer_state::output(source) == Some(toward))
+            (sources.torches && super::torch_state::emits_towards(source, toward))
+                || (sources.observers && super::observer_state::output(source) == Some(toward))
+                || (sources.repeaters && super::repeater_state::powers_toward(source, toward))
         })
     });
     let new = directed_power || adjacent_redstone_block(neighbors)?;
@@ -865,6 +872,10 @@ mod tests {
     fn note_receives_enabled_torch_output_except_through_the_torch_mount() {
         let note = BlockState::default_of("note_block").unwrap();
         let on = note.with("powered", "true").unwrap();
+        let torches = NotePowerSources {
+            torches: true,
+            ..NotePowerSources::default()
+        };
         let torch = BlockState::parse("redstone_wall_torch[facing=east,lit=true]").unwrap();
         for side in Direction::ALL {
             let mut neighbors = [Some(BlockState::AIR); 6];
@@ -872,18 +883,60 @@ mod tests {
             // The input is east of this note only when the torch is mounted on the note.
             let carries_output = side != Direction::East;
             assert_eq!(
-                direct_note_power(note, neighbors, true, false),
+                direct_note_power(note, neighbors, torches),
                 carries_output.then_some((on, true))
             );
-            assert_eq!(direct_note_power(note, neighbors, false, false), None);
+            assert_eq!(
+                direct_note_power(note, neighbors, NotePowerSources::default()),
+                None
+            );
             neighbors[side as usize] = torch.with("lit", "false");
-            assert_eq!(direct_note_power(on, neighbors, true, false), Some((note, false)));
+            assert_eq!(direct_note_power(on, neighbors, torches), Some((note, false)));
         }
         let mut unknown = [None; 6];
         unknown[Direction::West as usize] = Some(torch);
-        assert_eq!(direct_note_power(note, unknown, true, false), Some((on, true)));
+        assert_eq!(direct_note_power(note, unknown, torches), Some((on, true)));
         unknown[Direction::West as usize] = torch.with("lit", "false");
-        assert_eq!(direct_note_power(on, unknown, true, false), None);
+        assert_eq!(direct_note_power(on, unknown, torches), None);
+    }
+
+    #[test]
+    fn only_aimed_scheduled_repeater_power_drives_notes_when_enabled() {
+        let note = BlockState::default_of("note_block").unwrap();
+        let on = note.with("powered", "true").unwrap();
+        let repeater = BlockState::parse("repeater[facing=north,powered=true]").unwrap();
+        let allowed = NotePowerSources {
+            repeaters: true,
+            ..NotePowerSources::default()
+        };
+        for face in Direction::ALL {
+            let mut neighbors = [Some(BlockState::AIR); 6];
+            neighbors[face as usize] = Some(repeater);
+            assert_eq!(
+                direct_note_power(note, neighbors, allowed),
+                (face == Direction::North).then_some((on, true))
+            );
+            assert_eq!(
+                direct_note_power(note, neighbors, NotePowerSources::default()),
+                None
+            );
+        }
+        let mut neighbors = [Some(BlockState::AIR); 6];
+        neighbors[Direction::North as usize] = repeater.with("powered", "false");
+        neighbors[Direction::South as usize] = BlockState::default_of("redstone_block");
+        assert_eq!(
+            direct_note_power(on, neighbors, allowed),
+            None,
+            "direct input keeps the latch"
+        );
+        neighbors[Direction::South as usize] = Some(BlockState::AIR);
+        assert_eq!(direct_note_power(on, neighbors, allowed), Some((note, false)));
+        neighbors[Direction::South as usize] = None;
+        assert_eq!(
+            direct_note_power(on, neighbors, allowed),
+            None,
+            "unknown is not an off event"
+        );
     }
 
     #[test]
@@ -893,7 +946,7 @@ mod tests {
         let air = Some(BlockState::AIR);
         let mut neighbors = [air; 6];
         neighbors[0] = Some(redstone);
-        let (powered, rising) = direct_note_power(note, neighbors, false, false).unwrap();
+        let (powered, rising) = direct_note_power(note, neighbors, NotePowerSources::default()).unwrap();
         assert!(rising);
         assert_eq!(powered, note.with("powered", "true").unwrap());
         assert_eq!(
@@ -901,17 +954,29 @@ mod tests {
             Some((1.0, "minecraft:block.note_block.bass"))
         );
         neighbors[1] = Some(redstone);
-        assert_eq!(direct_note_power(powered, neighbors, false, false), None);
+        assert_eq!(
+            direct_note_power(powered, neighbors, NotePowerSources::default()),
+            None
+        );
         neighbors[0] = None;
-        assert_eq!(direct_note_power(powered, neighbors, false, false), None);
+        assert_eq!(
+            direct_note_power(powered, neighbors, NotePowerSources::default()),
+            None
+        );
         neighbors[1] = air;
-        assert_eq!(direct_note_power(powered, neighbors, false, false), None);
+        assert_eq!(
+            direct_note_power(powered, neighbors, NotePowerSources::default()),
+            None
+        );
         neighbors[0] = air;
         assert_eq!(
-            direct_note_power(powered, neighbors, false, false),
+            direct_note_power(powered, neighbors, NotePowerSources::default()),
             Some((note, false))
         );
-        assert_eq!(direct_note_power(BlockState::AIR, neighbors, false, false), None);
+        assert_eq!(
+            direct_note_power(BlockState::AIR, neighbors, NotePowerSources::default()),
+            None
+        );
     }
 
     #[test]

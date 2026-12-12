@@ -22,8 +22,9 @@ const testWorkbenchMulti = process.env.MC_PLAIN_WORKBENCH_MULTI === '1'
 const testWorkbenchOutput = process.env.MC_PLAIN_WORKBENCH_OUTPUT_CURSOR === '1'
 const testWorkbenchLadder = process.env.MC_PLAIN_WORKBENCH_LADDERS === '1'
 const testWorkbenchGridStack = process.env.MC_PLAIN_WORKBENCH_GRID_STACK === '1'
+const testWorkbenchShiftStack = process.env.MC_PLAIN_WORKBENCH_SHIFT_STACK === '1'
 const testWorkbench = testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
-  testWorkbenchGridStack || process.env.MC_PLAIN_WORKBENCH === '1'
+  testWorkbenchGridStack || testWorkbenchShiftStack || process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainCraft${index}`, level: 3 }))
@@ -249,7 +250,8 @@ async function check (server, state, index, enabled, stems) {
   }
 
   if (testWorkbench) {
-    const initial = testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : (testWorkbenchOutput || testWorkbenchGridStack) ? 17 : 9
+    const stacked = testWorkbenchOutput || testWorkbenchGridStack || testWorkbenchShiftStack
+    const initial = testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
     const input = testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
     await receive(input, initial)
     const table = { x: Math.floor(x + 2), y: 3, z: 5 }
@@ -310,6 +312,52 @@ async function check (server, state, index, enabled, stems) {
       state.bot._client.write('close_window', { windowId: window.windowId })
       await wait(() => since(first, 'window_items', 0), 'closing did not reconcile real inventory')
     }
+    if (testWorkbenchShiftStack) {
+      const stoneStacks = () => state.slots.slice(9, 45).filter(item => itemName(item) === 'stone:64').length
+      for (let count = 1; count <= 35; count++) {
+        state.bot.chat('/give @s minecraft:stone 64')
+        await wait(() => stoneStacks() === count, 'could not seed exact full authoritative backpack')
+      }
+
+      const stage = async () => {
+        let view = await open()
+        view = await action(view, 37, 0, 0)
+        for (const cell of [1, 2, 3, 4, 6, 7, 8, 9]) {
+          view = await action(view, cell, 0, 1)
+          view = await action(view, cell, 0, 1)
+        }
+        assert.equal(itemName(view.items[0]), 'furnace:1')
+        return view
+      }
+      let live = await stage()
+      live = await action(live, 5, 0, 1)
+      assert.equal(itemName(live.items[0]), null, 'extra center cell must invalidate furnace recipe')
+      live = await action(live, 0, 1, 0, false)
+      live = await action(live, 5, 0, 0)
+      live = await action(live, 1, 0, 0)
+      assert.equal(itemName(live.items[1]), 'cobblestone:3')
+      live = await action(live, 0, 1, 0, false)
+      assert.equal(itemName(live.items[0]), 'furnace:1', 'full backpack consumed the staged recipe')
+      assert.equal(itemName(live.items[1]), 'cobblestone:3')
+      await close(live)
+      assert.equal(itemName(state.slots[36]), 'cobblestone:17')
+      assert.equal(stoneStacks(), 35)
+
+      state.bot.chat('/clear @s minecraft:stone 64')
+      await wait(() => stoneStacks() === 34, 'could not free one authoritative output slot')
+      live = await stage()
+      live = await action(live, 1, 0, 0)
+      live = await action(live, 0, 1, 0)
+      assert.ok(live.items.slice(0, 10).every(item => !count(item)), 'committed grid did not clear')
+      await close(live)
+      assert.equal(itemName(state.slots[36]), 'cobblestone:1')
+      assert.equal(state.slots.slice(9, 45).filter(item => itemName(item) === 'furnace:2').length, 1)
+      assert.equal(stoneStacks(), 34)
+      assert.equal(state.drops.length, 1)
+      console.log(`PASS ${state.version}: Shift crafts two from mixed-height stacks, wrong shape and full inventory consume nothing.`)
+      return
+    }
+
     if (testWorkbenchGridStack) {
       const split = async () => {
         let view = await open()

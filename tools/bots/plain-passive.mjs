@@ -17,7 +17,8 @@ const binary = process.env.MC_PASSIVE_BINARY
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const stepping = process.env.MC_PASSIVE_STEP === '1'
 const wandering = process.env.MC_PASSIVE_WANDER === '1'
-assert.ok(!stepping || !wandering, 'Run manual and autonomous movement fixtures separately')
+const touching = process.env.MC_PASSIVE_TOUCH === '1'
+assert.ok(Number(stepping) + Number(wandering) + Number(touching) <= 1, 'Run passive features separately')
 const clients = []
 const lines = []
 let proc, serverError, exit, port
@@ -54,6 +55,9 @@ function enter (version, username) {
     } else if (['entity_teleport', 'sync_entity_position'].includes(meta.name)) {
       viewer.events.push({ event: 'move', id: packet.entityId, pos: [packet.x, packet.y, packet.z],
         yaw: packet.yaw, pitch: packet.pitch, ground: packet.onGround })
+    } else if (meta.name === 'entity_look') {
+      viewer.events.push({ event: 'look', id: packet.entityId, yaw: packet.yaw,
+        pitch: packet.pitch, ground: packet.onGround })
     } else if (meta.name === 'entity_head_rotation') {
       viewer.events.push({ event: 'head', id: packet.entityId, yaw: packet.headYaw })
     } else if (meta.name === 'entity_destroy') {
@@ -194,6 +198,58 @@ try {
     expectedPose = { ...first, pos: [2.5, 4, 1.5], yaw: 0, head: 0 }
   }
 
+  if (touching) {
+    const watchers = [admin, ...near]
+    const actor = near[0]
+    async function fence (viewer) {
+      const after = viewer.responses.length
+      viewer.client.chat('/list')
+      await until(() => viewer.responses.slice(after).some(reply => reply.includes('commands.list.players')),
+        'Passive touch connection fence did not return', [viewer])
+    }
+    const click = (viewer, hand = 0, target = first.id, precise = false) => {
+      viewer.client.write('use_entity', { target, mouse: precise ? 2 : 0, hand, sneaking: false,
+        ...(precise ? { x: 0, y: 0.35, z: 0 } : {}) })
+    }
+    const noTurn = () => assert.ok(watchers.every(c => count(c, 'look', first.id) === 0
+      && count(c, 'head', first.id) === 0), 'A rejected contact changed the pose')
+
+    click(actor) // Default gaze doesn't point east at the small hitbox.
+    await fence(actor)
+    click(far) // Guessed ID is not in this client's view or within reach.
+    await fence(far)
+    actor.client.write('look', { yaw: -90, pitch: 32.4, onGround: true })
+    click(actor, 1)
+    click(actor, 0, first.id + 1000)
+    await fence(actor)
+    noTurn()
+
+    consoleCommand('setblock 1 4 0 stone\nsetblock 1 5 0 stone')
+    await until(() => lines.some(line => line.includes('commands.setblock.success 1 5 0')),
+      'Wall for contact fixture did not appear')
+    click(actor)
+    await fence(actor)
+    noTurn()
+    const edits = lines.filter(line => line.includes('commands.setblock.success 1 5 0')).length
+    consoleCommand('setblock 1 4 0 air\nsetblock 1 5 0 air')
+    await until(() => lines.filter(line => line.includes('commands.setblock.success 1 5 0')).length === edits + 1,
+      'Wall for accepted contact was not removed')
+    click(actor, 0, first.id, true)
+    click(actor)
+    await until(() => watchers.every(c => count(c, 'look', first.id) === 1 && count(c, 'head', first.id) === 1),
+      'A clear native contact did not turn the chicken for all versions', watchers)
+    for (const viewer of watchers) {
+      const look = viewer.events.findIndex(e => e.event === 'look' && e.id === first.id)
+      const head = viewer.events.findIndex(e => e.event === 'head' && e.id === first.id)
+      assert.ok(look > 0 && head > look)
+      assert.deepEqual(viewer.events[look], { event: 'look', id: first.id, yaw: 64, pitch: 0, ground: true })
+      assert.equal(viewer.events[head].yaw, 64)
+      assert.equal(count(viewer, 'move', first.id), 0)
+    }
+    assert.equal(count(far, 'look', first.id), 0)
+    expectedPose = { ...first, yaw: 64, head: 64 }
+  }
+
   const legacy = near[0]
   consoleCommand('tp PassiveNear0 256.5 4 0.5')
   await until(() => count(legacy, 'remove', first.id) === 1, 'Legacy viewer got no removal on exit', [legacy])
@@ -254,6 +310,11 @@ try {
   console.log('PASS passive chicken: native spawn after chunk (three versions), isolation, cap, matched removal/re-entry/dimension/reconnect, explicit despawn.')
   if (stepping) console.log('PASS passive step: obstacle and missing floor reject; one valid step and east-facing angle observed across all three versions; re-entry keeps the new pose.')
   if (wandering) console.log('PASS passive wander: starts disabled, skips blocked east, moves south with wire updates across three versions, stops when disabled, persists pose only in the current session.')
+  if (touching) {
+    assert.equal(count(admin, 'look', first.id), 1)
+    assert.equal(count(admin, 'head', first.id), 1)
+    console.log('PASS passive contact: wrong gaze, wall, offhand and distant/spurious IDs do nothing; one clear main-hand contact rotates all three client versions, no movement.')
+  }
 } finally {
   for (const viewer of clients) if (!viewer.ended) viewer.client.end('fixture finished')
   if (proc && proc.exitCode === null && proc.signalCode === null) {

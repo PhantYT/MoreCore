@@ -15,6 +15,7 @@ import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
+const noteRepeaterFixture = process.env.MC_PLAIN_NOTE_REPEATER === '1'
 const noteTorchFixture = process.env.MC_PLAIN_NOTE_TORCH === '1'
 const notePowerFixture = process.env.MC_PLAIN_NOTE_POWER === '1'
 const campfireFixture = process.env.MC_PLAIN_CAMPFIRE_TOOLS === '1'
@@ -64,12 +65,13 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture) {
+  if (experimental || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
-      (experimental || noteTorchFixture ? 'experimental-block-use = true\n' : '') +
-      (notePowerFixture || trapdoorPowerFixture || noteTorchFixture ? 'experimental-direct-redstone = true\n' : '') +
-      (noteTorchFixture ? 'experimental-flat-wire = true\n' : '') +
+      (experimental || noteTorchFixture || noteRepeaterFixture ? 'experimental-block-use = true\n' : '') +
+      (notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture ? 'experimental-direct-redstone = true\n' : '') +
+      (noteTorchFixture || noteRepeaterFixture ? 'experimental-flat-wire = true\n' : '') +
       (noteTorchFixture && experimental ? 'experimental-redstone-torches = true\n' : '') +
+      (noteRepeaterFixture && experimental ? 'experimental-repeaters = true\n' : '') +
       (cakeFixture ? 'experimental-vitals = true\nexperimental-food = true\n' : ''))
   }
   const proc = spawn(binary, [], {
@@ -200,6 +202,63 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (noteRepeaterFixture) {
+    const note = at(0, 2)
+    const aimed = note.offset(-1, 0, 0)
+    const aimedSource = aimed.offset(-1, 0, 0)
+    const wrong = note.offset(1, 0, 0)
+    const wrongSource = wrong.offset(0, 0, -1)
+    const bypass = note.offset(0, 0, -1)
+    const ground = actor.legacy ? { onGround: true } :
+      { flags: { onGround: true, hasHorizontalCollision: false } }
+    await place('note_block', 0, note)
+    actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
+    await place('repeater', 2, wrong)
+    actor.bot._client.write('look', { yaw: -90, pitch: 0, ...ground })
+    await place('repeater', 2, aimed)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    assert.ok(prop(aimed, 'facing', 'west') && prop(wrong, 'facing', 'north'), 'wrong repeater direction')
+    const heard = states.map(() => [])
+    for (const [index, state] of states.entries()) {
+      for (const packet of ['named_sound_effect', 'sound_effect']) {
+        state.bot._client.on(packet, event => {
+          if ((event.soundName ?? event.sound?.data?.soundName) === 'minecraft:block.note_block.harp') {
+            heard[index].push(event)
+          }
+        })
+      }
+    }
+    const exact = (powered, count) => prop(note, 'powered', powered) && prop(note, 'note', 0) &&
+      heard.every(events => events.length === count)
+    const clear = async pos => {
+      select(4)
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => both(state => block(state, pos)?.name === 'air'), 'source removal missing')
+    }
+    await place('redstone_block', 3, wrongSource)
+    await wait(() => prop(wrong, 'powered', enabled), 'off-axis control is not in expected state')
+    await sendFence()
+    assert.ok(exact(false, 0), 'off-axis repeater played a note')
+    await place('redstone_block', 3, aimedSource)
+    await wait(() => prop(aimed, 'powered', enabled), 'aimed repeater did not power')
+    await sendFence()
+    assert.ok(exact(enabled, enabled ? 1 : 0), 'scheduled aimed repeater did not play exactly one note')
+    await place('redstone_block', 3, bypass)
+    await clear(aimedSource)
+    await wait(() => prop(aimed, 'powered', false), 'aimed repeater did not release')
+    await sendFence()
+    assert.ok(exact(true, 1), 'direct bypass did not hold note latch without duplicate sound')
+    await clear(bypass)
+    await sendFence()
+    assert.ok(exact(false, 1), 'final source loss did not clear the note silently')
+    await place('redstone_block', 3, aimedSource)
+    await wait(() => prop(aimed, 'powered', enabled), 'fresh repeater edge did not power')
+    await sendFence()
+    assert.ok(exact(enabled, enabled ? 2 : 1), 'fresh repeater edge did not retrigger note')
+    assert.ok(heard.every(events => events.every(event => event.pitch === Math.fround(0.5))))
+    console.log(`PASS ${actor.version}: only aimed scheduled repeater edges play note; direct bypass preserves latch (flag ${enabled}).`)
+    return
   }
   if (noteTorchFixture) {
     const support = at(0, 2)
