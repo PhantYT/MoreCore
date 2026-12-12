@@ -132,6 +132,15 @@ pub(in crate::game) fn copper_bulb_signal(state: BlockState) -> Option<u8> {
     }
 }
 
+/// Reading honey needs only the block's exact canonical level, not its bees.
+pub(in crate::game) fn honey_signal(state: BlockState) -> Option<u8> {
+    if !state.is_valid() || !matches!(state.block().name, "bee_nest" | "beehive") {
+        return None;
+    }
+    let level: u8 = state.get("honey_level")?.parse().ok()?;
+    (level <= 5).then_some(level)
+}
+
 /// A composter emits its exact current level, including the mature
 /// level eight. This is a read of ordinary block state, not inventory.
 pub(in crate::game) fn composter_signal(state: BlockState) -> Option<u8> {
@@ -375,6 +384,18 @@ mod tests {
             assert_eq!(chest_signal(&chest), None);
         }
     }
+    #[test]
+    fn exact_honey_level_is_a_small_analog_source() {
+        for name in ["beehive", "bee_nest"] {
+            for level in 0..=5 {
+                let state = BlockState::parse(&format!("{name}[facing=east,honey_level={level}]")).unwrap();
+                assert_eq!(honey_signal(state), Some(level));
+            }
+        }
+        assert_eq!(honey_signal(BlockState::default_of("honey_block").unwrap()), None);
+        assert_eq!(honey_signal(BlockState(u16::MAX)), None);
+    }
+
     #[test]
     fn composter_signal_keeps_each_level_through_maturation() {
         for level in 0..=8 {

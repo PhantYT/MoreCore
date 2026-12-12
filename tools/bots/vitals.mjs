@@ -23,6 +23,7 @@ const testPeaceful = process.env.MC_VITALS_PEACEFUL === '1'
 const testStarvation = process.env.MC_VITALS_STARVATION === '1'
 const testEnvironmentalHurt = process.env.MC_VITALS_ENVIRONMENT_HURT === '1'
 const testHayFall = process.env.MC_VITALS_HAY_FALL === '1'
+const testCardinalFall = process.env.MC_VITALS_CARDINAL_FALL === '1'
 const testJumpCost = process.env.MC_VITALS_JUMP_COST === '1'
 const testHotFloorExhaustion = process.env.MC_VITALS_HOT_FLOOR_EXHAUSTION === '1'
 const testHotFloor = testHotFloorExhaustion || process.env.MC_VITALS_HOT_FLOOR === '1'
@@ -635,6 +636,33 @@ async function check (server, state, index, enabled) {
       await quiet('hot-floor damage disabled without opt-in', () => contact(true))
     }
     console.log(`PASS ${state.version}: known grounded magma contact ${enabled ? 'deals exact spaced damage and stops on exit' : 'is disabled by default'}; Creative, airborne and sneak stay quiet.`)
+    return
+  }
+
+  if (testCardinalFall) {
+    const crossing = async diagonal => {
+      await tele(12)
+      for (const [at, onGround] of [
+        [[x, 12, z], false], [[x, 11, z], false], [[x, 9, z], false], [[x, 7, z], false],
+        [[x + 0.6, 5, z + (diagonal ? 0.6 : 0)], false],
+        [[x + 0.6, 4, z + (diagonal ? 0.6 : 0)], true]
+      ]) {
+        positionPacket(state, at, onGround)
+        await sleep(65)
+      }
+      await sendFence()
+    }
+    const before = state.health.length
+    await crossing(true)
+    expectUnchanged(before, 'unverified diagonal fall crossing must discard the prior trace')
+    await crossing(false)
+    if (enabled) await expectLast([15, 20, 5], 'known cardinal crossing lost the eight-block fall trace', before)
+    else expectUnchanged(before, 'cardinal fall damage remains opt-in')
+    const after = state.health.length
+    positionPacket(state, [x + 0.6, 4, z], true)
+    await sendFence()
+    expectUnchanged(after, 'repeated landing cannot charge a second fall')
+    console.log(`PASS ${state.version}: known dry cardinal crossing ${enabled ? 'keeps one exact fall trace, not diagonal' : 'keeps fall damage disabled'}.`)
     return
   }
 

@@ -2122,11 +2122,19 @@ impl Region {
             .then(|| dry_full_floor(feet))
             .flatten();
         let straight = previous[0].floor() == x.floor() && previous[2].floor() == z.floor();
-        let clear_column = straight && loaded && {
-            let from = previous[1].floor() as i32;
-            let (low, high) = (feet.y.min(from), feet.y.max(from));
-            (low..=high).all(|fy| air(BlockPos::new(feet.x, fy, feet.z)))
-        };
+        let clear_column = loaded
+            && if straight {
+                let from = previous[1].floor() as i32;
+                let (low, high) = (feet.y.min(from), feet.y.max(from));
+                (low..=high).all(|fy| air(BlockPos::new(feet.x, fy, feet.z)))
+            } else {
+                let from = BlockPos::new(
+                    previous[0].floor() as i32,
+                    previous[1].floor() as i32,
+                    previous[2].floor() as i32,
+                );
+                y <= previous[1] && super::fall::clear_cardinal_fall_span(from, feet, air)
+            };
         let surface = if !clear_column {
             FallSurface::Unknown
         } else if !on_ground {
@@ -2153,6 +2161,7 @@ impl Region {
         // Require a verified whole-block takeoff in the same known dry/clear column.
         if was_on_ground
             && !on_ground
+            && straight
             && clear_column
             && (previous[1] - previous[1].round()).abs() < 0.001
             && feet.y == previous[1].floor() as i32

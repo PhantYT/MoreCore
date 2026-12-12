@@ -2,6 +2,8 @@
 //! The caller decides whether a surface is a supported full floor and resets on teleports,
 //! dimension or game mode changes. It owns damage exemptions and health updates.
 
+use morecore_types::BlockPos;
+
 const MAX_SAMPLE_GAP: u64 = 5;
 const MAX_SAMPLE_DELTA: f64 = 10.0;
 const MAX_WORLD_Y: f64 = 20_000_000.0;
@@ -12,6 +14,27 @@ const MIN_JUMP_RISE: f64 = 0.40;
 const MAX_JUMP_RISE: f64 = 0.44;
 const MAX_JUMP_HORIZONTAL: f64 = 0.45;
 const JUMP_MIN_GAP: u64 = 8;
+
+/// Admit one cardinal crossing only within the same already-loaded chunk.
+/// Require the whole swept interval plus conservative headroom to be air
+/// in both columns: unknown, fluid or partial obstruction is a refusal.
+pub(super) fn clear_cardinal_fall_span(
+    from: BlockPos,
+    to: BlockPos,
+    mut air: impl FnMut(BlockPos) -> bool,
+) -> bool {
+    if from.chunk() != to.chunk()
+        || !matches!((from.x.abs_diff(to.x), from.z.abs_diff(to.z)), (1, 0) | (0, 1))
+        || from.y < to.y
+        || from.y.abs_diff(to.y) > MAX_SAMPLE_DELTA as u32
+    {
+        return false;
+    }
+    let Some(top) = from.y.checked_add(2) else {
+        return false;
+    };
+    (to.y..=top).all(|y| air(BlockPos::new(from.x, y, from.z)) && air(BlockPos::new(to.x, y, to.z)))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FallSurface {
@@ -113,6 +136,33 @@ impl FallTracker {
 #[cfg(test)]
 mod tests {
     use super::{FallSurface::*, *};
+
+    #[test]
+    fn cardinal_fall_span_probes_both_columns_and_rejects_diagonal_gaps_and_obstructions() {
+        let start = BlockPos::new(5, 7, 5);
+        let end = BlockPos::new(6, 5, 5);
+        let mut cells = Vec::new();
+        assert!(clear_cardinal_fall_span(start, end, |cell| {
+            cells.push(cell);
+            true
+        }));
+        assert_eq!(cells.len(), 10);
+        assert!(cells.contains(&BlockPos::new(5, 9, 5)));
+        assert!(cells.contains(&BlockPos::new(6, 5, 5)));
+        assert!(!clear_cardinal_fall_span(start, end, |cell| cell != BlockPos::new(5, 6, 5)));
+        assert!(!clear_cardinal_fall_span(start, end, |cell| cell != BlockPos::new(6, 9, 5)));
+        for (from, to) in [
+            (start, BlockPos::new(6, 5, 6)),
+            (start, BlockPos::new(7, 5, 5)),
+            (start, BlockPos::new(6, 8, 5)),
+            (start, BlockPos::new(6, -4, 5)),
+            (BlockPos::new(15, 7, 5), BlockPos::new(16, 5, 5)),
+        ] {
+            assert!(!clear_cardinal_fall_span(from, to, |_| panic!(
+                "ineligible span must not probe terrain"
+            )));
+        }
+    }
 
     #[test]
     fn stock_jump_has_exact_sprint_or_walk_cost_and_bounded_repetition() {

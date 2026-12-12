@@ -18,6 +18,7 @@ const bulbRepeaterFixture = process.env.MC_PLAIN_COPPER_BULB_REPEATER === '1'
 const bulbFixture = process.env.MC_PLAIN_COPPER_BULB === '1'
 const anchorFixture = process.env.MC_PLAIN_COMPARATORS_ANCHOR === '1'
 const composterSignalFixture = process.env.MC_PLAIN_COMPARATORS_COMPOSTER === '1'
+const honeySignalFixture = process.env.MC_PLAIN_COMPARATORS_HONEY === '1'
 const bottleFixture = process.env.MC_PLAIN_CAULDRON_BOTTLE === '1'
 const bucketsFixture = process.env.MC_PLAIN_CAULDRON_BUCKETS === '1'
 const cauldronFixture = bottleFixture || bucketsFixture || process.env.MC_PLAIN_COMPARATORS_CAULDRON === '1'
@@ -63,12 +64,13 @@ async function launch (label, experimental) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\n' +
+    (honeySignalFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block,minecraft:beehive[honey_level=3]"\n' : '') +
     (composterSignalFixture ? 'experimental-plain-composters = true\n' : '') +
     (composterSignalFixture && experimental ? 'experimental-composter-comparator = true\n' : '') +
     (!bulbFixture || experimental ? 'experimental-direct-redstone = true\n' : '') +
     (experimental || composterSignalFixture ? 'experimental-comparators = true\nexperimental-chests = true\n' +
       'experimental-chest-transfer = true\nexperimental-ground-items = true\n' : '') +
-    ((anchorFixture || cauldronFixture || composterSignalFixture || bulbFixture || bulbRepeaterFixture) && !cakeFixture ? 'experimental-flat-wire = true\n' : '') +
+    ((anchorFixture || cauldronFixture || composterSignalFixture || honeySignalFixture || bulbFixture || bulbRepeaterFixture) && !cakeFixture ? 'experimental-flat-wire = true\n' : '') +
     (bulbRepeaterFixture && experimental ? 'experimental-repeaters = true\n' : '') +
     (cakeFixture ? 'experimental-vitals = true\nexperimental-food = true\nexperimental-flat-wire = true\n' : ''))
   const proc = spawn(binary, [], {
@@ -154,7 +156,8 @@ const equal = (a, b) => a?.length === b.length && b.every((value, i) => value ==
 
 async function check (server, actor, viewer, enabled) {
   const x = 5.5 + Number(actor.name.at(-1)) * 160
-  const anchor = [x, 4, 5.5]
+  const floorY = honeySignalFixture ? 5 : 4
+  const anchor = [x, floorY, 5.5]
   const wait = (ready, message, timeout) => until(ready, actor.version + ': ' + message,
     () => problem(server, actor) ?? problem(server, viewer), timeout)
   const sendFence = async (state = actor) => {
@@ -169,12 +172,12 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === 'grass_block',
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (honeySignalFixture ? 'beehive' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
   }
-  await Promise.all([teleport(actor, anchor), teleport(viewer, [x + 3, 4, 10.5])])
+  await Promise.all([teleport(actor, anchor), teleport(viewer, [x + 3, floorY, 10.5])])
   const comparator = new Vec3(Math.floor(x), 4, 7)
   const input = comparator.offset(0, 0, -1)
   const output = comparator.offset(0, 0, 1)
@@ -212,6 +215,29 @@ async function check (server, actor, viewer, enabled) {
   const ground = actor.legacy ? { onGround: true } :
     { flags: { onGround: true, hasHorizontalCollision: false } }
   actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
+  if (honeySignalFixture) {
+    assert.ok(prop(input, 'honey_level', 3) && prop(side, 'honey_level', 3),
+      'known side/rear honey fixtures were not loaded exactly')
+    await dig(comparator)
+    await dig(output)
+    await place('comparator', 0, comparator)
+    assert.ok(prop(comparator, 'facing', 'north') && prop(comparator, 'mode', 'compare'),
+      'wrong placement geometry for honey fixture')
+    await place('redstone', 1, output, 'redstone_wire')
+    console.log(`CONTROL ${actor.version}: real comparator and output dust placed with exact rear honey level 3.`)
+    const strength = level => prop(output, 'power', enabled ? level : 0) && powered(enabled && level !== 0)
+    await wait(() => strength(3), 'known rear hive did not supply exact honey strength 3')
+    select(4)
+    await dig(input)
+    await wait(() => strength(0), 'side hive incorrectly kept a signal after rear removal')
+    assert.ok(prop(side, 'honey_level', 3))
+    await place('bee_nest', 2, input)
+    await sendFence()
+    assert.ok(prop(input, 'honey_level', 0) && strength(0),
+      'empty rear nest incorrectly supplied an analog signal')
+    console.log(`PASS ${actor.version}: exact rear honey level, side rejection and empty nest (opt-in ${enabled}).`)
+    return
+  }
   await place('comparator', 0, comparator)
   assert.ok(prop(comparator, 'facing', 'north') && prop(comparator, 'mode', 'compare') &&
     powered(false), 'unexpected initial comparator geometry or mode')

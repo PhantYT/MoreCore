@@ -206,7 +206,7 @@ pub(super) struct ComparatorInputs {
 }
 
 /// Three adjacent horizontal neighbors. An unavailable relevant neighbor is
-/// not equivalent to air. Direct cake, cauldron, composter and attested chest values are rear
+/// not equivalent to air. Direct cake, cauldron, honey, composter and attested chest values are rear
 /// inputs only, and only an inward-facing comparator consults its exact
 /// analog output. This subset excludes conductor chains and distant override
 /// sources. Direct redstone blocks, aligned repeaters and level dust are read
@@ -248,6 +248,7 @@ pub(super) fn sample_inputs(
                 .or_else(|| comparator::cauldron_signal(source))
                 .or_else(|| comparator::respawn_anchor_signal(source))
                 .or_else(|| comparator::copper_bulb_signal(source))
+                .or_else(|| comparator::honey_signal(source))
                 .unwrap_or(0),
             _ => 0,
         };
@@ -267,6 +268,38 @@ mod tests {
 
     fn block(name: &str) -> BlockState {
         BlockState::parse(name).unwrap()
+    }
+
+    #[test]
+    fn exact_hive_signal_is_rear_only_and_unknown_rear_stays_unknown() {
+        let comparator = block("comparator[facing=north]");
+        let hive = block("beehive[facing=south,honey_level=3]");
+        let nest = block("bee_nest[facing=west,honey_level=5]");
+        let never = |_: Direction, _: BlockState| -> Option<u8> {
+            panic!("honey is not container/linked comparator data")
+        };
+        assert_eq!(
+            sample_inputs(
+                comparator,
+                |side| Some(if side == North { hive } else { nest }),
+                never,
+                never
+            ),
+            Some(ComparatorInputs {
+                rear: 3,
+                left: 0,
+                right: 0
+            })
+        );
+        assert_eq!(
+            sample_inputs(
+                comparator,
+                |side| if side == North { None } else { Some(nest) },
+                never,
+                never
+            ),
+            None
+        );
     }
 
     #[test]

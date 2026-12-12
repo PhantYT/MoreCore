@@ -1224,6 +1224,43 @@ pub fn import_pregen_group(
     })
 }
 
+#[derive(PartialEq, Eq)]
+struct ImportRegionRevision {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    identity_and_change_time: (u64, u64, i64, i64),
+}
+
+impl ImportRegionRevision {
+    fn of(meta: fs::Metadata) -> io::Result<Self> {
+        if !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "source region is not a regular file",
+            ));
+        }
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        Ok(Self {
+            len: meta.len(),
+            modified: meta.modified()?,
+            #[cfg(unix)]
+            identity_and_change_time: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+
+    fn verify(&self, meta: fs::Metadata) -> io::Result<()> {
+        if *self == Self::of(meta)? {
+            Ok(())
+        } else {
+            Err(io::Error::other(
+                "source region changed during import; stop the source server",
+            ))
+        }
+    }
+}
+
 fn checked_import_paths(source: &Path, destination: &Path) -> Result<(PathBuf, PathBuf), String> {
     let fmt = |e: &dyn std::fmt::Display| e.to_string();
     // Normalize trailing slashes before inspecting each path component for symlinks.
@@ -1317,12 +1354,13 @@ fn import_selected(
         }
         let path = entry.path();
         require_file(&path).map_err(|e| fmt(&e))?;
-        let len = entry.metadata().map_err(|e| fmt(&e))?.len();
+        let revision =
+            ImportRegionRevision::of(entry.metadata().map_err(|e| fmt(&e))?).map_err(|e| fmt(&e))?;
         bytes = bytes
-            .checked_add(len)
+            .checked_add(revision.len)
             .filter(|n| *n <= (8u64 << 30))
             .ok_or("terrain import exceeds 8 GiB")?;
-        regions.push((pos, path, len));
+        regions.push((pos, path, revision));
         if regions.len() > 4096 {
             return Err("terrain import exceeds 4,096 regions".into());
         }
@@ -1375,19 +1413,32 @@ fn import_selected(
         let mut protochunks = 0usize;
         let mut normalized = 0usize;
         let mut have_spawn_chunk = false;
-        for (region_pos, from, expected_size) in regions {
+        for (region_pos, from, revision) in regions {
             let path = region_dir.join(region_pos.file_name());
-            require_file(&from).map_err(|e| fmt(&e))?;
-            let mut input = File::open(&from).map_err(|e| fmt(&e))?.take(expected_size + 1);
+            let region_error = |e: io::Error| format!("{}: {e}", from.display());
+            revision
+                .verify(from.symlink_metadata().map_err(region_error)?)
+                .map_err(region_error)?;
+            let mut input = File::open(&from).map_err(region_error)?;
+            revision
+                .verify(input.metadata().map_err(region_error)?)
+                .map_err(region_error)?;
             let mut output = OpenOptions::new()
                 .create_new(true)
                 .write(true)
                 .open(&path)
                 .map_err(|e| fmt(&e))?;
-            let copied = io::copy(&mut input, &mut output).map_err(|e| fmt(&e))?;
-            if copied != expected_size {
+            let copied =
+                io::copy(&mut (&mut input).take(revision.len + 1), &mut output).map_err(|e| fmt(&e))?;
+            if copied != revision.len {
                 return Err(format!("source region changed during import: {}", from.display()));
             }
+            revision
+                .verify(input.metadata().map_err(region_error)?)
+                .map_err(region_error)?;
+            revision
+                .verify(from.symlink_metadata().map_err(region_error)?)
+                .map_err(region_error)?;
             output.sync_all().map_err(|e| fmt(&e))?;
             drop(output);
             if copied == 0 {
@@ -1901,6 +1952,24 @@ mod tests {
         assert!(final_path.symlink_metadata().unwrap().is_symlink());
         assert_eq!(fs::read(unrelated).unwrap(), b"old configuration");
         assert_eq!(fs::read_dir(&f.0).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_source_region_replacement_with_same_size_is_not_the_original() {
+        let f = Fixture::new();
+        let path = f.0.join("r.0.0.mca");
+        let replacement = f.0.join("replacement.mca");
+        fs::write(&path, b"old").unwrap();
+        fs::write(&replacement, b"new").unwrap();
+        let input = File::open(&path).unwrap();
+        let captured = ImportRegionRevision::of(input.metadata().unwrap()).unwrap();
+        captured.verify(path.symlink_metadata().unwrap()).unwrap();
+        assert_eq!(fs::metadata(&replacement).unwrap().len(), captured.len);
+
+        fs::rename(&replacement, &path).unwrap();
+        assert!(captured.verify(path.symlink_metadata().unwrap()).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"new");
     }
 
     #[test]
