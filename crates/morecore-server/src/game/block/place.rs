@@ -1370,6 +1370,24 @@ fn cactus_substrate(state: BlockState) -> bool {
         && (state.block().name == "cactus" || morecore_data::block_has_tag(state.block_id(), "sand"))
 }
 
+/// A newly occupied lateral cell invalidates one exposed cactus on exact
+/// sand, not a capped/stacked column or an unknown floor.
+pub(in crate::game) fn isolated_cactus_loses_stone_clearance(
+    cactus: BlockState,
+    floor: Option<BlockState>,
+    above: Option<BlockState>,
+    beside: BlockState,
+    face: Direction,
+) -> bool {
+    face.is_horizontal()
+        && cactus.is_valid()
+        && cactus.block().name == "cactus"
+        && beside.is_valid()
+        && beside.block().name == "stone"
+        && floor.is_some_and(|floor| floor.is_valid() && matches!(floor.block().name, "sand" | "red_sand"))
+        && above.is_some_and(BlockState::is_air)
+}
+
 /// A known cactus directly above a removed block loses its required substrate.
 /// Java CactusBlock checks sand or another cactus below before it can survive.
 pub(in crate::game) fn cactus_loses_substrate(
@@ -1752,6 +1770,52 @@ fn second_part(
 mod soil_tests {
     use super::*;
     use morecore_data::item_by_name;
+
+    #[test]
+    fn exact_lateral_stone_invalidates_only_exposed_single_cacti() {
+        let block = |s: &str| BlockState::parse(s).unwrap();
+        let cactus = block("cactus[age=12]");
+        let sand = Some(block("red_sand"));
+        let air = Some(BlockState::AIR);
+        let stone = block("stone");
+        for side in Direction::ALL {
+            assert_eq!(
+                isolated_cactus_loses_stone_clearance(cactus, sand, air, stone, side),
+                side.is_horizontal()
+            );
+        }
+        assert!(isolated_cactus_loses_stone_clearance(
+            cactus,
+            Some(block("sand")),
+            air,
+            stone,
+            North
+        ));
+        for cover in [None, Some(cactus), Some(stone)] {
+            assert!(!isolated_cactus_loses_stone_clearance(
+                cactus, sand, cover, stone, North
+            ));
+        }
+        for floor in [None, Some(cactus), Some(stone)] {
+            assert!(!isolated_cactus_loses_stone_clearance(
+                cactus, floor, air, stone, North
+            ));
+        }
+        assert!(!isolated_cactus_loses_stone_clearance(
+            cactus,
+            sand,
+            air,
+            block("stone_slab"),
+            North
+        ));
+        assert!(!isolated_cactus_loses_stone_clearance(
+            BlockState::AIR,
+            sand,
+            air,
+            stone,
+            North
+        ));
+    }
 
     #[test]
     fn powered_lever_support_requires_its_exact_stone_mount() {

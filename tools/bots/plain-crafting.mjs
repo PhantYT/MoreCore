@@ -41,6 +41,7 @@ const testWorkbenchBucket = testWorkbenchHotbarResult || testCauldronWater || pr
 const testWorkbenchLadder = process.env.MC_PLAIN_WORKBENCH_LADDERS === '1'
 const testWorkbenchGridStack = process.env.MC_PLAIN_WORKBENCH_GRID_STACK === '1'
 const testWorkbenchShiftStack = process.env.MC_PLAIN_WORKBENCH_SHIFT_STACK === '1'
+const testWorkbenchShiftRemainder = process.env.MC_PLAIN_WORKBENCH_SHIFT_REMAINDER === '1'
 const testFurnaceReuse = process.env.MC_PLAIN_FURNACE_REUSE === '1'
 const testFurnaceOutput = process.env.MC_PLAIN_FURNACE_OUTPUT_CURSOR === '1'
 const testFurnaceGlass = process.env.MC_PLAIN_FURNACE_GLASS === '1'
@@ -75,7 +76,7 @@ const testWorkbenchBackpackSplit = process.env.MC_PLAIN_WORKBENCH_BACKPACK_SPLIT
 const testWorkbenchShiftReturn = process.env.MC_PLAIN_WORKBENCH_SHIFT_RETURN === '1'
 const testWorkbenchShiftStage = process.env.MC_PLAIN_WORKBENCH_SHIFT_STAGE === '1'
 const testWorkbench = testWorkbenchCoalBlock || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchGlassPane || testWorkbenchShiftStage || testWorkbenchShiftReturn || testWorkbenchBackpackSplit || testWorkbenchNoteBlock || testWorkbenchRepeater || testWorkbenchChest || testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchPickup || testWorkbenchCursorRemainder || testWorkbenchOutput ||
-  testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || testWorkbenchDropper || testWorkbenchHotbarGrid || process.env.MC_PLAIN_WORKBENCH === '1'
+  testWorkbenchGridStack || testWorkbenchShiftRemainder || testWorkbenchShiftStack || testWorkbenchPiston || testWorkbenchDropper || testWorkbenchHotbarGrid || process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainCraft${index}`, level: 3 }))
@@ -309,7 +310,7 @@ async function check (server, state, index, enabled, stems) {
   }
 
   if (testWorkbench || testFurnace) {
-    const stacked = testWorkbenchCursorRemainder || testWorkbenchOutput || testWorkbenchGridStack || testWorkbenchShiftStack
+    const stacked = testWorkbenchCursorRemainder || testWorkbenchOutput || testWorkbenchGridStack || testWorkbenchShiftRemainder || testWorkbenchShiftStack
     const initial = (testFurnaceReuse || testFurnaceOutput || testFurnaceStack) ? 3 : testFurnace ? 2 : testWorkbenchPaper ? 7 : testWorkbenchRepeater ? 4 : testWorkbenchTripwire ? 3 : testWorkbenchIronBars ? 13 : testWorkbenchCompass ? 5 : testWorkbenchBucket ? 7 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
     const input = testFurnace && enabled ? (testFurnaceSmoothStone ? 'cobblestone' : testFurnaceCharcoalRecipe ? 'oak_log' : testFurnacePotato ? 'potato' : testFurnaceKelp ? 'kelp' : testFurnaceSalmon ? 'salmon' : testFurnaceCod ? 'cod' : testFurnacePork ? 'porkchop' : 'beef') : testWorkbenchPaper && enabled ? 'sugar_cane' : testWorkbenchRepeater && enabled ? 'stone' : (testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire) && enabled ? 'iron_ingot' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
     // Other bots' fixtures can be visible at shared login spawn. Entering the
@@ -1906,6 +1907,32 @@ async function check (server, state, index, enabled, stems) {
       return
     }
 
+    if (testWorkbenchShiftRemainder) {
+      const ring = [1, 2, 3, 4, 6, 7, 8, 9]
+      let live = await open()
+      live = await action(live, 37, 0, 0)
+      for (const cell of ring) {
+        for (let n = 0; n < (cell === 1 ? 3 : 2); n++) live = await action(live, cell, 0, 1)
+      }
+      await verifyCursor(live, null)
+      assert.equal(itemName(live.items[0]), 'furnace:1')
+      live = await action(live, 0, 1, 0)
+      assert.equal(itemName(live.items[45]), 'furnace:2')
+      assert.equal(itemName(live.items[0]), null)
+      assert.equal(itemName(live.items[1]), 'cobblestone:1', 'Shift discarded the outstanding grid reservation')
+      assert.ok(live.items.slice(2, 10).every(item => !count(item)))
+      assert.equal(itemName(live.items[37]), null, 'leftover was shown in two places')
+      live = await action(live, 0, 1, 0, false)
+      live = await action(live, 1, 1, 0)
+      assert.equal(itemName(live.items[1]), null)
+      assert.equal(itemName(live.items[37]), 'cobblestone:1')
+      await close(live)
+      assert.deepEqual(liveState(), { 36: 'cobblestone:1', 44: 'furnace:2' })
+      assert.equal(state.drops.length, 1)
+      console.log(`PASS ${state.version}: Shift paid two complete recipes while leaving exactly one backed surplus cell.`)
+      return
+    }
+
     if (testWorkbenchShiftStack) {
       const stoneStacks = () => state.slots.slice(9, 45).filter(item => itemName(item) === 'stone:64').length
       for (let count = 1; count <= 35; count++) {
@@ -1942,7 +1969,9 @@ async function check (server, state, index, enabled, stems) {
       live = await stage()
       live = await action(live, 1, 0, 0)
       live = await action(live, 0, 1, 0)
-      assert.ok(live.items.slice(0, 10).every(item => !count(item)), 'committed grid did not clear')
+      assert.ok(live.items[0] == null || itemName(live.items[0]) === null, 'depleted recipe still previewed')
+      assert.equal(itemName(live.items[1]), 'cobblestone:1')
+      assert.ok(live.items.slice(2, 10).every(item => !count(item)), 'more than the paid surplus was retained')
       await close(live)
       assert.equal(itemName(state.slots[36]), 'cobblestone:1')
       assert.equal(state.slots.slice(9, 45).filter(item => itemName(item) === 'furnace:2').length, 1)
@@ -1975,7 +2004,9 @@ async function check (server, state, index, enabled, stems) {
       assert.equal(itemName(live.items[1]), 'cobblestone:10')
       assert.equal(itemName(live.items[0]), 'furnace:1')
       live = await action(live, 0, 1, 0)
-      assert.ok(live.items.slice(0, 10).every(item => !count(item)), 'committed grid did not clear')
+      assert.ok(live.items[0] == null || itemName(live.items[0]) === null, 'depleted recipe still previewed')
+      assert.equal(itemName(live.items[1]), 'cobblestone:9')
+      assert.ok(live.items.slice(2, 10).every(item => !count(item)), 'more than the paid surplus was retained')
       await close(live)
       assert.equal(itemName(state.slots[36]), 'cobblestone:9', 'whole staged stacks were spent instead of one per cell')
       assert.equal(itemName(state.slots[44]), 'furnace:1')

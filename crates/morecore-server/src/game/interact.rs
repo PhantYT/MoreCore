@@ -2097,6 +2097,31 @@ impl Region {
                     }
                 }
             }
+            if before.is_air() && after.block().name == "stone" && (min_y..=max_y).contains(&support.y) {
+                for outward in [
+                    Direction::North,
+                    Direction::South,
+                    Direction::East,
+                    Direction::West,
+                ] {
+                    let neighbor = support.relative(outward);
+                    if neighbor.chunk() == support.chunk()
+                        && !changes.iter().any(|&(located, _)| located == neighbor)
+                        && self.may_build_at(ctx, player, neighbor)
+                        && let Some(cactus) = self.chunks.loaded_terrain_block(neighbor)
+                        && block::isolated_cactus_loses_stone_clearance(
+                            cactus,
+                            self.chunks
+                                .loaded_terrain_block(neighbor.relative(Direction::Down)),
+                            self.chunks.loaded_terrain_block(neighbor.relative(Direction::Up)),
+                            after,
+                            outward.opposite(),
+                        )
+                    {
+                        changes.push((neighbor, BlockState::AIR));
+                    }
+                }
+            }
             // The bounded exposed-column helper validates the complete edit first.
             // A tall or covered column is left untouched, not partly removed.
             if after.is_air()
@@ -4586,13 +4611,7 @@ impl Region {
                     if p.inventory
                         .apply_workbench_backpack(&view.backpack, &edit.backpack)
                     {
-                        if click.slot == 0 && matches!(click.mode, 0 | 2) {
-                            view.adopt_single_craft(edit);
-                        } else if click.mode == 0 {
-                            view.adopt_cursor_placement(edit);
-                        } else {
-                            view.adopt(edit);
-                        }
+                        view.adopt(edit);
                         let _ = p.inventory.take_changes();
                         true
                     } else {

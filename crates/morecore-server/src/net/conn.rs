@@ -8,8 +8,10 @@ use morecore_protocol::frame::{FrameDecoder, FrameEncoder, StreamCipher};
 use morecore_protocol::packets::{Clientbound, encode_into};
 use morecore_protocol::{DecodeError, EncodeError};
 use morecore_types::ProtocolVersion;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
+
+const PRE_PLAY_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Why a connection ended before reaching the game.
 #[derive(Debug, thiserror::Error)]
@@ -28,6 +30,29 @@ pub enum ConnError {
     Protocol(String),
 }
 
+async fn flush_frames(
+    stream: &mut (impl AsyncWrite + Unpin),
+    out: &mut Vec<u8>,
+    failed: &mut bool,
+    deadline: Duration,
+) -> Result<(), ConnError> {
+    if *failed {
+        out.clear();
+        return Err(ConnError::Closed);
+    }
+    if out.is_empty() {
+        return Ok(());
+    }
+    // A write can already have delivered a frame prefix when it fails. Mark
+    // the stream terminal even if the caller cancels this flush entirely.
+    *failed = true;
+    let written = tokio::time::timeout(deadline, stream.write_all(out)).await;
+    out.clear();
+    written.map_err(|_| ConnError::Timeout)??;
+    *failed = false;
+    Ok(())
+}
+
 pub struct Conn {
     pub stream: TcpStream,
     pub addr: SocketAddr,
@@ -35,6 +60,7 @@ pub struct Conn {
     pub encoder: FrameEncoder,
     pub cipher: Option<StreamCipher>,
     out: Vec<u8>,
+    write_failed: bool,
 }
 
 impl Conn {
@@ -46,6 +72,7 @@ impl Conn {
             encoder: FrameEncoder::new(None, compression_level),
             cipher: None,
             out: Vec::with_capacity(1024),
+            write_failed: false,
         }
     }
 
@@ -96,11 +123,13 @@ impl Conn {
     }
 
     pub async fn flush(&mut self) -> Result<(), ConnError> {
-        if !self.out.is_empty() {
-            self.stream.write_all(&self.out).await?;
-            self.out.clear();
-        }
-        Ok(())
+        flush_frames(
+            &mut self.stream,
+            &mut self.out,
+            &mut self.write_failed,
+            PRE_PLAY_WRITE_TIMEOUT,
+        )
+        .await
     }
 
     pub async fn send<P: Clientbound>(
@@ -132,12 +161,94 @@ impl Conn {
 
     /// Sends a final packet and closes the socket, ignoring errors (the client may be gone).
     pub async fn close_with<P: Clientbound>(mut self, packet: &P, version: ProtocolVersion) {
-        if self.queue(packet, version).is_ok() {
+        // The login caller may try to send a rejection after a failed partial
+        // write. Sending it here would attach it to the incomplete frame.
+        if !self.write_failed && self.queue(packet, version).is_ok() {
             let _ = tokio::time::timeout(Duration::from_secs(2), async {
                 let _ = self.flush().await;
                 let _ = self.stream.shutdown().await;
             })
             .await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn preplay_flush_sends_normal_frames_and_bounds_a_stalled_peer() {
+        let (mut writer, mut reader) = tokio::io::duplex(16);
+        let mut frames = b"normal status".to_vec();
+        let mut received = [0; 13];
+        let mut failed = false;
+        let (flushed, read) = tokio::join!(
+            flush_frames(&mut writer, &mut frames, &mut failed, Duration::from_secs(2)),
+            reader.read_exact(&mut received)
+        );
+        flushed.unwrap();
+        read.unwrap();
+        assert_eq!(&received, b"normal status");
+        assert!(frames.is_empty());
+        assert!(!failed);
+
+        let (mut writer, mut reader) = tokio::io::duplex(1);
+        let mut frames = b"configuration".to_vec();
+        let stalled = flush_frames(&mut writer, &mut frames, &mut failed, Duration::from_millis(20)).await;
+        assert!(matches!(stalled, Err(ConnError::Timeout)));
+        assert!(frames.is_empty(), "a partial frame is not held for another send");
+        let mut prefix = [0; 1];
+        tokio::time::timeout(Duration::from_secs(2), reader.read_exact(&mut prefix))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&prefix, b"c");
+    }
+
+    #[tokio::test]
+    async fn preplay_transport_error_is_terminal_but_healthy_rejection_can_flush() {
+        let (mut writer, mut reader) = tokio::io::duplex(16);
+        let mut frames = b"disconnect".to_vec();
+        let mut failed = false;
+        flush_frames(&mut writer, &mut frames, &mut failed, Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert!(!failed);
+        let mut received = [0; 10];
+        reader.read_exact(&mut received).await.unwrap();
+        assert_eq!(&received, b"disconnect");
+
+        drop(reader);
+        frames.extend_from_slice(b"status");
+        let broken = flush_frames(&mut writer, &mut frames, &mut failed, Duration::from_secs(2)).await;
+        assert!(
+            matches!(broken, Err(ConnError::Io(error)) if error.kind() == std::io::ErrorKind::BrokenPipe)
+        );
+        assert!(failed);
+        assert!(frames.is_empty());
+    }
+
+    #[tokio::test]
+    async fn preplay_failed_write_never_appends_a_followup_disconnect() {
+        let (mut writer, mut reader) = tokio::io::duplex(1);
+        let mut frames = b"configuration".to_vec();
+        let mut failed = false;
+        let result = flush_frames(&mut writer, &mut frames, &mut failed, Duration::from_millis(20)).await;
+        assert!(matches!(result, Err(ConnError::Timeout)));
+        assert!(failed);
+
+        // Reading the prefix releases room for another byte, so this check
+        // proves rejection even when the transport is writable again.
+        let mut prefix = [0; 1];
+        reader.read_exact(&mut prefix).await.unwrap();
+        assert_eq!(&prefix, b"c");
+        frames.extend_from_slice(b"disconnect");
+        let later = flush_frames(&mut writer, &mut frames, &mut failed, Duration::from_secs(2)).await;
+        assert!(matches!(later, Err(ConnError::Closed)));
+        assert!(frames.is_empty());
+
+        drop(writer);
+        assert_eq!(reader.read(&mut prefix).await.unwrap(), 0);
     }
 }

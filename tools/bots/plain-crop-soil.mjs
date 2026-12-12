@@ -26,7 +26,8 @@ const caneSupport = process.env.MC_PLAIN_CANE_SUPPORT_LOSS === '1'
 const cane = caneSupport || caneGrowth || caneHarvest || process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
 const cactusGrowth = process.env.MC_PLAIN_CACTUS_GROWTH === '1'
 const growth = caneGrowth || cactusGrowth
-const cactus = cactusGrowth || process.env.MC_PLAIN_CROP_SOIL_CACTUS === '1'
+const cactusLateral = process.env.MC_PLAIN_CACTUS_LATERAL_STONE === '1'
+const cactus = cactusGrowth || cactusLateral || process.env.MC_PLAIN_CROP_SOIL_CACTUS === '1'
 assert.ok(!(cane && cactus) && !(caneGrowth && caneHarvest), 'choose only one special soil fixture')
 const servers = []
 const clients = new Set()
@@ -227,6 +228,30 @@ async function check (server, actor, viewer, enabled) {
     console.log(`PASS ${actor.version}: cocoa depends on its facing log across a loaded seam (soil flag ${enabled}).`)
   }
 
+  if (cactusLateral) {
+    const base = corner.offset(-2, 0, 0)
+    const independent = base.offset(0, 0, 2)
+    const stoneBase = base.offset(1, 0, 0)
+    const blocker = up(stoneBase)
+    for (const [soil, name] of [[base, 'sand'], [independent, 'red_sand']]) {
+      await prepareSoil(soil, name)
+      place('cactus', 1, soil)
+      await wait(() => has(up(soil), 'cactus'), 'exact single cactus did not place')
+    }
+    await prepareSoil(stoneBase, 'stone')
+    await sendFence()
+    assert.ok(has(up(base), 'cactus') && has(up(independent), 'cactus'),
+      'a lower diagonal stone affected a cactus')
+    place('stone', 0, stoneBase)
+    await wait(() => has(blocker, 'stone'), 'actual lateral stone placement did not replicate')
+    console.log(`CONTROL ${actor.version}: actual same-height stone placed beside a known isolated cactus.`)
+    await sendFence()
+    await wait(() => has(up(base), enabled ? 'air' : 'cactus'), 'exact lateral stone did not remove the isolated cactus')
+    assert.ok(has(base, 'sand') && has(up(independent), 'cactus') && has(independent, 'red_sand'),
+      'lateral placement changed the floor or independent cactus')
+    console.log(`PASS ${actor.version}: lateral stone changes only the exposed cactus (soil opt-in ${enabled}).`)
+    return
+  }
   if (cactusGrowth) {
     const good = corner
     const rootPos = up(good)

@@ -92,6 +92,7 @@ struct IngredientCell {
 pub(super) struct WorkbenchEdit {
     pub backpack: Backpack,
     output_home: Option<(usize, i32)>,
+    crafts_paid: i32,
 }
 
 pub(super) struct Workbench {
@@ -471,6 +472,7 @@ impl Workbench {
             return Some(WorkbenchEdit {
                 backpack: next,
                 output_home: Some((home, result.count)),
+                crafts_paid: 1,
             });
         }
 
@@ -484,7 +486,7 @@ impl Workbench {
             .min()?
             .min(MAX_SHIFT_CRAFTS);
         let mut next = self.backpack;
-        let mut crafted = false;
+        let mut crafted = 0;
         for _ in 0..iterations {
             let mut candidate = next;
             self.consume_one(&mut candidate)?;
@@ -492,11 +494,12 @@ impl Workbench {
                 break;
             }
             next = candidate;
-            crafted = true;
+            crafted += 1;
         }
-        crafted.then_some(WorkbenchEdit {
+        (crafted > 0).then_some(WorkbenchEdit {
             backpack: next,
             output_home: None,
+            crafts_paid: crafted,
         })
     }
 
@@ -521,6 +524,7 @@ impl Workbench {
         Some(WorkbenchEdit {
             backpack: next,
             output_home: None,
+            crafts_paid: 1,
         })
     }
 
@@ -552,35 +556,23 @@ impl Workbench {
         Some(WorkbenchEdit {
             backpack: next,
             output_home: (count < held).then_some((home, held - count)),
+            crafts_paid: 0,
         })
     }
 
-    /// Taking one result on the cursor or hotbar consumes one per cell, leaving
-    /// remaining units staged. Each retained reservation was backed before
-    /// the debit and both real source and reservation shrink together.
-    pub(super) fn adopt_single_craft(&mut self, edit: WorkbenchEdit) {
-        let remaining = self.grid.map(|cell| {
-            cell.and_then(|cell| {
-                (cell.count > 1).then_some(IngredientCell {
-                    source: cell.source,
-                    count: cell.count - 1,
-                })
-            })
-        });
-        self.adopt(edit);
-        self.grid = remaining;
-    }
-
-    /// Relocation of an already-paid cursor output never changes grid claims.
-    pub(super) fn adopt_cursor_placement(&mut self, edit: WorkbenchEdit) {
-        self.backpack = edit.backpack;
-        self.output_home = edit.output_home;
-    }
-
+    /// Reconcile staged counts against the exact number of committed recipes.
+    /// Moving an already-paid cursor result consumes zero and leaves claims alone.
     pub(super) fn adopt(&mut self, edit: WorkbenchEdit) {
         self.backpack = edit.backpack;
         self.output_home = edit.output_home;
-        self.grid = [None; GRID];
+        self.grid = self.grid.map(|cell| {
+            cell.and_then(|cell| {
+                (cell.count > edit.crafts_paid).then_some(IngredientCell {
+                    source: cell.source,
+                    count: cell.count - edit.crafts_paid,
+                })
+            })
+        });
         self.cursor = None;
     }
 }
@@ -776,12 +768,12 @@ mod tests {
         let plan = bench.craft_into_hotbar(3).unwrap();
         assert_eq!(plan.backpack[27], Some(item("iron_ingot", 4)));
         assert_eq!(plan.backpack[30], Some(item("bucket", 1)));
-        bench.adopt_single_craft(plan);
+        bench.adopt(plan);
         assert_eq!(bench.contents().1, None);
         assert_eq!(bench.contents().0[0], Some(item("bucket", 1)));
         assert!(bench.craft_into_hotbar(3).is_none());
         let next = bench.craft_into_hotbar(5).unwrap();
-        bench.adopt_single_craft(next);
+        bench.adopt(next);
         assert_eq!(bench.backpack[27], Some(item("iron_ingot", 1)));
         assert_eq!(bench.backpack[32], Some(item("bucket", 1)));
         assert!(bench.craft_into_hotbar(6).is_none());
@@ -1005,7 +997,7 @@ mod tests {
         }
         assert!(bench.pickup(37, 0));
 
-        bench.adopt_single_craft(bench.craft_plan(true).unwrap());
+        bench.adopt(bench.craft_plan(true).unwrap());
         assert_eq!(bench.contents().1, Some(item("furnace", 1)));
         for cell in ring {
             assert_eq!(bench.contents().0[cell as usize], Some(item("cobblestone", 1)));
@@ -1015,11 +1007,11 @@ mod tests {
         assert!(bench.craft_plan(true).is_none());
         assert!(bench.place_output_plan(37, false).is_none());
 
-        bench.adopt_cursor_placement(bench.place_output_plan(38, false).unwrap());
+        bench.adopt(bench.place_output_plan(38, false).unwrap());
         assert_eq!(bench.contents().1, None);
         assert_eq!(bench.contents().0[38], Some(item("furnace", 1)));
         assert_eq!(bench.result(), Some(item("furnace", 1)));
-        bench.adopt_single_craft(bench.craft_plan(true).unwrap());
+        bench.adopt(bench.craft_plan(true).unwrap());
         assert_eq!(bench.contents().1, Some(item("furnace", 1)));
         assert_eq!(bench.result(), None);
         assert_eq!(bench.backpack[27], Some(item("cobblestone", 1)));
@@ -1028,7 +1020,7 @@ mod tests {
     }
 
     #[test]
-    fn stacked_shift_stops_at_the_smallest_occupied_cell() {
+    fn shift_debits_whole_recipes_and_keeps_only_the_backed_surplus_at_the_smallest_cell_limit() {
         let mut backpack = [None; BACKPACK];
         backpack[27] = Some(item("cobblestone", 17));
         let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
@@ -1043,6 +1035,16 @@ mod tests {
         assert_eq!(next.backpack[27], Some(item("cobblestone", 1)));
         assert_eq!(next.backpack[35], Some(item("furnace", 2)));
         assert_eq!(bench.backpack, backpack);
+        bench.adopt(next);
+        let (slots, cursor) = bench.contents();
+        assert_eq!(cursor, None);
+        assert_eq!(slots[1], Some(item("cobblestone", 1)));
+        assert!(slots[2..10].iter().all(Option::is_none));
+        assert_eq!(slots[37], None);
+        assert_eq!(bench.result(), None);
+        assert!(bench.craft_plan(false).is_none());
+        assert!(bench.shift_return_grid(1));
+        assert_eq!(bench.contents().0[37], Some(item("cobblestone", 1)));
     }
 
     #[test]
@@ -1064,6 +1066,12 @@ mod tests {
         assert_eq!(next.backpack[34], Some(item("ladder", 64)));
         assert_eq!(next.backpack[35], Some(item("ladder", 64)));
         assert_eq!(bench.backpack, backpack);
+        bench.adopt(next);
+        for slot in [1, 3, 4, 5, 6, 7, 9] {
+            assert_eq!(bench.contents().0[slot], Some(item("stick", 1)));
+        }
+        assert_eq!(bench.result(), Some(item("ladder", 3)));
+        assert!(bench.craft_plan(false).is_none());
     }
 
     #[test]
@@ -1091,7 +1099,7 @@ mod tests {
         assert!(bench.pickup(6, 0));
         assert_eq!(bench.result(), Some(item("note_block", 1)));
         let plan = bench.craft_into_hotbar(4).unwrap();
-        bench.adopt_single_craft(plan);
+        bench.adopt(plan);
         assert_eq!(bench.backpack[27], None);
         assert_eq!(bench.backpack[28], None);
         assert_eq!(bench.backpack[29], Some(item("redstone", 1)));
