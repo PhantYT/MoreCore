@@ -4767,6 +4767,42 @@ impl Region {
         }
     }
 
+    fn try_touch_redstone_ore(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        pos: BlockPos,
+        face: Direction,
+    ) -> bool {
+        let p = &self.players[player];
+        if p.game_mode != GameMode::Creative
+            || p.inventory.main_hand().is_some()
+            || p.inventory.off_hand().is_some()
+            || !self.vetted_terrain_item_target(ctx, player, pos)
+        {
+            return false;
+        }
+        let Some(current) = self.chunks.loaded_terrain_block(pos) else {
+            return false;
+        };
+        let Some(lit) = block::redstone_ore_touch::lit(current) else {
+            return false;
+        };
+        let [x, y, z] = p.pos;
+        if lit != current
+            && clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+                self.may_use(sample.chunk())
+                    && self
+                        .chunks
+                        .loaded_terrain_block(sample)
+                        .is_some_and(BlockState::is_air)
+            })
+        {
+            self.change_blocks(ctx, &[(pos, lit)], Some(self.players[player].id));
+        }
+        true
+    }
+
     fn try_ring_floor_bell(
         &mut self,
         ctx: &Shared<'_>,
@@ -5468,6 +5504,13 @@ impl Region {
             && ctx.config.experimental_sweet_berry_harvest
             && hand == Hand::Main
             && self.try_pick_sweet_berries(ctx, i, pos, face, sequence)
+        {
+            return;
+        }
+        if may_use_block
+            && ctx.config.experimental_redstone_ore_touch
+            && hand == Hand::Main
+            && self.try_touch_redstone_ore(ctx, i, pos, face)
         {
             return;
         }

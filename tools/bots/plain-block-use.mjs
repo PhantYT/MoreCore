@@ -45,6 +45,7 @@ const bubbleCounterSupport = magmaBubbleFixture ? 'soul_sand' : 'magma_block'
 const bubbleDirection = magmaBubbleFixture ? 'downward' : 'upward'
 const soulBubbleFlowing = process.env.MC_PLAIN_SOUL_BUBBLE_FLOWING === '1'
 const floorBellFixture = process.env.MC_PLAIN_FLOOR_BELL_RING === '1'
+const redstoneOreTouchFixture = process.env.MC_PLAIN_REDSTONE_ORE_TOUCH === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -101,6 +102,7 @@ async function launch (label, experimental) {
   if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
+      (redstoneOreTouchFixture && experimental ? 'experimental-redstone-ore-touch = true\n' : '') +
       (soulBubbleFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${soulBubbleFlowing ? 3 : 0}]"\n` : '') +
       (soulBubbleFixture && experimental ? `experimental-single-${magmaBubbleFixture ? 'magma' : 'soul'}-bubble = true\n` : '') +
       (vineSupportFixture ? 'experimental-neighbor-connections = true\n' : '') +
@@ -273,6 +275,49 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (redstoneOreTouchFixture) {
+    const floor = at(0, 2)
+    const ore = floor.offset(0, 1, 0)
+    const blockerBase = floor.offset(0, 0, -1)
+    const blocker = blockerBase.offset(0, 1, 0)
+    const oreNames = ['redstone_ore']
+    if (actor.bot.registry.itemsByName.deepslate_redstone_ore) oreNames.push('deepslate_redstone_ore')
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const mine = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'ore fixture block did not break')
+    }
+    const click = () => use(ore, 2, [0.5, 0.5, 0])
+    await place('stone', 0, floor)
+    await place('stone', 1, blockerBase)
+    for (const [index, name] of oreNames.entries()) {
+      if (index > 0) await mine(ore)
+      await place(name, 2, ore)
+      const lit = value => have(ore, name) && both(state => property(state, ore, 'lit') === String(value))
+      assert.ok(lit(false), 'ordinary ore placement should begin unlit')
+      await place('stone', 1, blocker)
+      select(4)
+      click()
+      await sendFence()
+      assert.ok(lit(false), 'obstructed empty-hand touch lit ore')
+      await mine(blocker)
+      actor.bot._client.write('set_creative_slot', {
+        slot: 39, item: Item.toNotch(new Item(actor.bot.registry.itemsByName.stick.id, 1))
+      })
+      select(3)
+      click()
+      await sendFence()
+      assert.ok(lit(false), 'occupied hand mutated the restricted touch fixture')
+      select(4)
+      click()
+      if (enabled) await wait(() => lit(true), `visible empty-hand touch did not light ${name}`)
+      click()
+      await sendFence()
+      assert.ok(lit(enabled), 'repeated touch was not idempotent or ignored default off')
+    }
+    console.log(`PASS ${actor.version}: ${enabled ? 'visible empty hand lights exact ore family; blocked and occupied-hand controls stay unlit' : 'ore touch remains disabled'}.`)
+    return
   }
   if (floorBellFixture) {
     const floor = at(0, 2)

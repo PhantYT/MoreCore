@@ -27,7 +27,8 @@ const testHotFloor = process.env.MC_VITALS_HOT_FLOOR === '1'
 const testAirRecovery = process.env.MC_VITALS_AIR_RECOVERY === '1'
 const testPlainHelmetAir = process.env.MC_VITALS_PLAIN_HELMET_AIR === '1'
 const testAirProtocol = process.env.MC_VITALS_AIR_PROTOCOL === '1'
-const testDrowning = testPlainHelmetAir || testAirProtocol || testAirRecovery || process.env.MC_VITALS_DROWNING === '1'
+const testAirSurface = process.env.MC_VITALS_AIR_SURFACE === '1'
+const testDrowning = testAirSurface || testPlainHelmetAir || testAirProtocol || testAirRecovery || process.env.MC_VITALS_DROWNING === '1'
 const testSprintFood = process.env.MC_VITALS_SPRINT_FOOD === '1'
 const servers = []
 const clients = new Set()
@@ -233,6 +234,27 @@ async function checkDrowning (server, state, index, enabled) {
       if (healthBefore !== null && hp() < healthBefore) return
       await sleep(110)
     }
+  }
+  if (testAirSurface) {
+    // All points use standing eyes (feet + 1.62); the packet samples are
+    // inside the same known column with exact source-water feet/head cells.
+    await sustain([x, 4.34, 5.5], 1050) // eye 5.96, source above the head
+    if (!enabled) {
+      assert.deepEqual(state.air, [])
+      assert.equal(hp(), 20)
+      console.log(`PASS ${state.version}: no air HUD packets at source-fluid boundaries with default vitals.`)
+      return
+    }
+    const covered = state.air.at(-1)
+    assert.ok(covered < 300, 'eyes at 5.96 under a source above must spend breath')
+    await sustain([x, 5.24, 5.5], 950) // eye 6.86, below exposed 6 + 8/9
+    const below = state.air.at(-1)
+    assert.ok(below < covered, 'eyes below the exposed 8/9 surface must keep spending breath')
+    await sustain([x, 5.34, 5.5], 1050) // eye 6.96, above fluid but still inside head block
+    assert.equal(state.air.at(-1), 300, 'eyes above the exposed surface must regain breath')
+    assert.equal(hp(), 20)
+    console.log(`PASS ${state.version}: known full source column and exposed 8/9 fluid height drive the native air HUD.`)
+    return
   }
   if (testAirProtocol) {
     await sustain(wet, 2500)

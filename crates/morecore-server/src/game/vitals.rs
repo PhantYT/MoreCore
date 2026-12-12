@@ -53,6 +53,19 @@ pub(super) enum AirMedium {
     Uncertain,
 }
 
+/// Classify eyes inside an exact source-water block (and above source-water feet).
+/// Java uses a full unit under more water and 8/9 of a block for an exposed source.
+/// An unknown cap preserves only the existing low, conservative submerged region.
+pub(super) fn source_air_medium(fraction: f64, source_above: Option<bool>) -> AirMedium {
+    match source_above {
+        Some(true) => AirMedium::Submerged,
+        Some(false) if fraction < f64::from(8.0_f32 / 9.0) => AirMedium::Submerged,
+        Some(false) => AirMedium::Dry,
+        None if fraction <= 0.8 => AirMedium::Submerged,
+        None => AirMedium::Uncertain,
+    }
+}
+
 /// Result of a lethal-capable damage attempt, computed from wire-visible health.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum VitalDamage {
@@ -457,6 +470,23 @@ fn valid_amount(amount: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_source_water_eye_height_requires_known_cap_for_edge_cases() {
+        let surface = f64::from(8.0_f32 / 9.0);
+        assert!(matches!(
+            source_air_medium(0.95, Some(true)),
+            AirMedium::Submerged
+        ));
+        assert!(matches!(
+            source_air_medium(surface - 0.001, Some(false)),
+            AirMedium::Submerged
+        ));
+        assert!(matches!(source_air_medium(surface, Some(false)), AirMedium::Dry));
+        assert!(matches!(source_air_medium(0.95, Some(false)), AirMedium::Dry));
+        assert!(matches!(source_air_medium(0.95, None), AirMedium::Uncertain));
+        assert!(matches!(source_air_medium(0.7, None), AirMedium::Submerged));
+    }
 
     #[test]
     fn air_display_samples_authoritative_timer_and_resets_immediately() {

@@ -638,6 +638,142 @@ mod tests {
         }
     }
 
+    const NETHER_BIOME_KEYS: [&str; 5] = [
+        "minecraft:nether_wastes",
+        "minecraft:soul_sand_valley",
+        "minecraft:crimson_forest",
+        "minecraft:warped_forest",
+        "minecraft:basalt_deltas",
+    ];
+
+    fn base_chunk_with_unique_nether_biomes(
+        seed: i64,
+        pos: morecore_types::ChunkPos,
+    ) -> Option<(crate::Chunk, u64)> {
+        use crate::worldgen_climate::{LegacyNetherClimate, nether_biome};
+        use morecore_data::{BlockState, biome_by_name};
+
+        let x0 = pos.x.checked_mul(4)?;
+        let z0 = pos.z.checked_mul(4)?;
+        x0.checked_add(3)?;
+        z0.checked_add(3)?;
+        let climate = LegacyNetherClimate::from_seed(seed)?;
+        let mut biomes = [0_u16; 512];
+        let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+        for (i, id) in biomes.iter_mut().enumerate() {
+            let at = [x0 + (i & 3) as i32, (i >> 4) as i32, z0 + ((i >> 2) & 3) as i32];
+            let target = climate.sample(at)?;
+            // Reject every ambiguous climate before allocating or changing a Chunk.
+            *id = biome_by_name(nether_biome(target)?)?;
+            let [temperature, humidity, continentalness, erosion, depth, weirdness] = target.quantized();
+            if [continentalness, erosion, depth, weirdness] != [0; 4] {
+                return None;
+            }
+            for word in [temperature, humidity] {
+                digest = (digest ^ (i64::from(word) as u64)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        let terrain = LegacyNetherDensity::from_seed(seed)?.base_slab(pos)?;
+        let mut chunk = crate::Chunk::new_in_dimension(
+            pos,
+            0,
+            128,
+            biome_by_name(NETHER_BIOME_KEYS[0])?,
+            morecore_types::Dimension::Nether,
+        );
+        for (i, state) in terrain.into_iter().enumerate() {
+            if state != BlockState::AIR {
+                chunk.set_block_deferred_light(
+                    (i & 15) as i32,
+                    (i >> 8) as i32,
+                    ((i >> 4) & 15) as i32,
+                    state,
+                )?;
+            }
+        }
+        for (i, biome) in biomes.into_iter().enumerate() {
+            chunk.set_biome(
+                ((i & 3) * 4) as i32,
+                ((i >> 4) * 4) as i32,
+                (((i >> 2) & 3) * 4) as i32,
+                biome,
+            );
+        }
+        chunk.compact();
+        Some((chunk, digest))
+    }
+
+    #[test]
+    fn java_fresh_seeded_nether_blocks_and_biomes_together() {
+        use morecore_data::{BlockState, biome_by_name};
+        use morecore_types::ChunkPos;
+
+        let biome_ids = NETHER_BIOME_KEYS.map(|key| biome_by_name(key).unwrap());
+        let block_ids = [
+            BlockState::default_of("netherrack").unwrap(),
+            BlockState::parse("lava[level=0]").unwrap(),
+            BlockState::AIR,
+        ];
+        let rows = include_str!("../../../tools/datagen/worldgen-nether-base-biomes-1.21.11.txt");
+        assert_eq!(rows.lines().count(), 3);
+        for row in rows.lines() {
+            let mut cells = row.split_ascii_whitespace();
+            assert_eq!(cells.next(), Some("nether-base-biomes"));
+            let seed = cells.next().unwrap().parse().unwrap();
+            let x = cells.next().unwrap().parse().unwrap();
+            let z = cells.next().unwrap().parse().unwrap();
+            let expected: [u64; 3] =
+                std::array::from_fn(|_| u64::from_str_radix(cells.next().unwrap(), 16).unwrap());
+            let expected_blocks: [usize; 3] = std::array::from_fn(|_| cells.next().unwrap().parse().unwrap());
+            let expected_biomes: [usize; 5] = std::array::from_fn(|_| cells.next().unwrap().parse().unwrap());
+            assert!(cells.next().is_none());
+            let (chunk, climate_hash) =
+                base_chunk_with_unique_nether_biomes(seed, ChunkPos::new(x, z)).unwrap();
+            let mut block_hash = 0xcbf2_9ce4_8422_2325_u64;
+            let mut biome_hash = block_hash;
+            let mut blocks = [0; 3];
+            let mut biomes = [0; 5];
+            for i in 0_usize..32768 {
+                let b = chunk.block((i & 15) as i32, (i >> 8) as i32, ((i >> 4) & 15) as i32);
+                let label = block_ids.iter().position(|&id| id == b).unwrap();
+                blocks[label] += 1;
+                block_hash = (block_hash ^ label as u64).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            for i in 0..512 {
+                let section = &chunk.sections()[i >> 6];
+                let label = biome_ids
+                    .iter()
+                    .position(|&id| id == section.biomes().get(i % 64))
+                    .unwrap();
+                biomes[label] += 1;
+                biome_hash = (biome_hash ^ label as u64).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            assert_eq!([block_hash, climate_hash, biome_hash], expected, "{row}");
+            assert_eq!((blocks, biomes), (expected_blocks, expected_biomes), "{row}");
+        }
+    }
+
+    #[test]
+    fn seeded_nether_biome_ties_never_make_a_partial_chunk() {
+        use crate::worldgen_climate::{LegacyNetherClimate, nether_biome};
+        use morecore_types::ChunkPos;
+
+        for (seed, x, z, qx, qz, expected) in [
+            (0, -12, 4, -46, 18, [-553, -2500]),
+            (-1, -11, -2, -42, -6, [928, -2500]),
+            (-123456789012345, 4, 9, 17, 37, [-2832, 3932]),
+        ] {
+            let climate = LegacyNetherClimate::from_seed(seed).unwrap();
+            for y in [0, 31] {
+                let target = climate.sample([qx, y, qz]).unwrap();
+                assert_eq!(&target.quantized()[..2], &expected);
+                assert_eq!(nether_biome(target), None);
+            }
+            assert!(base_chunk_with_unique_nether_biomes(seed, ChunkPos::new(x, z)).is_none());
+        }
+        assert!(base_chunk_with_unique_nether_biomes(0, ChunkPos::new(i32::MAX, 0)).is_none());
+    }
+
     #[test]
     fn java_basalt_deltas_surface_restarts_at_each_dry_run() {
         use morecore_data::BlockState;

@@ -1959,10 +1959,12 @@ impl Region {
     /// known dry air. Publish the exact reducer's air supply only to its
     /// owner, without loading terrain or simulating fluids.
     fn tick_drowning(&mut self, ctx: &Shared<'_>) {
-        use super::vitals::AirMedium;
+        use super::vitals::{AirMedium, source_air_medium};
+        use morecore_types::Direction;
 
         let source_water =
             |block: BlockState| block.block().name == "water" && block.get("level") == Some("0");
+        let dry_air = |block: BlockState| matches!(block.block().name, "air" | "cave_air" | "void_air");
         let mut hurt = Vec::new();
         for (index, p) in self.players.iter_mut().enumerate() {
             let medium = if !p.removed
@@ -1979,15 +1981,18 @@ impl Region {
                 let chunk = feet.chunk();
                 if self.sections.owns(SectionPos::of(chunk)) && p.view.sent.contains(&chunk) {
                     match self.chunks.loaded_terrain_block(head) {
-                        Some(block) if matches!(block.block().name, "air" | "cave_air" | "void_air") => {
-                            AirMedium::Dry
-                        }
+                        Some(block) if dry_air(block) => AirMedium::Dry,
                         Some(block)
-                            if eye - eye.floor() <= 0.8
-                                && source_water(block)
+                            if source_water(block)
                                 && self.chunks.loaded_terrain_block(feet).is_some_and(source_water) =>
                         {
-                            AirMedium::Submerged
+                            let above = self.chunks.loaded_terrain_block(head.relative(Direction::Up));
+                            let source_above = match above {
+                                Some(block) if source_water(block) => Some(true),
+                                Some(block) if dry_air(block) => Some(false),
+                                _ => None,
+                            };
+                            source_air_medium(eye - eye.floor(), source_above)
                         }
                         _ => AirMedium::Uncertain,
                     }
