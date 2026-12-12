@@ -80,7 +80,8 @@ const campfireWetFixture = campfireDrainFixture || wetCampfireHayFixture || proc
 const campfireFlowing = process.env.MC_PLAIN_CAMPFIRE_FLOWING === '1'
 const ironDoorPowerFixture = process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
 const woodenDoorPowerFixture = process.env.MC_PLAIN_WOOD_DOOR_POWER === '1'
-const doorFloorFixture = process.env.MC_PLAIN_DOOR_FLOOR_LOSS === '1'
+const copperDoorFloorFixture = process.env.MC_PLAIN_COPPER_DOOR_FLOOR_LOSS === '1'
+const doorFloorFixture = copperDoorFloorFixture || process.env.MC_PLAIN_DOOR_FLOOR_LOSS === '1'
 const flatRailFixture = process.env.MC_PLAIN_FLAT_ORDINARY_RAILS === '1'
 const vineSupportFixture = process.env.MC_PLAIN_VINE_SUPPORT_LOSS === '1'
 const netherVineExtendFixture = process.env.MC_PLAIN_NETHER_VINE_EXTENSION === '1'
@@ -3818,7 +3819,7 @@ async function check (server, actor, viewer, enabled) {
   if (doorFloorFixture) {
     const have = (pos, b) => both(state => block(state, pos)?.name === b)
     const fixtures = [
-      { name: 'oak_door', support: at(0, 2) },
+      { name: copperDoorFloorFixture && !actor.legacy ? 'waxed_exposed_copper_door' : 'oak_door', support: at(0, 2) },
       { name: 'iron_door', support: at(2, 0) }
     ].map(({ name, support }) => ({
       name, support, lower: support.offset(0, 1, 0), upper: support.offset(0, 2, 0)

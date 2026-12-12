@@ -314,6 +314,17 @@ impl LevelData {
         data.insert("DayTime", day_time);
     }
 
+    /// Update either managed clock without rewriting an untouched tag. A missing
+    /// day clock can keep inheriting age while the requested values agree.
+    pub(super) fn set_checkpoint_clocks(&mut self, time: i64, day_time: i64) {
+        if self.time() != Some(time) {
+            self.data_mut().insert("Time", time);
+        }
+        if self.day_time() != Some(day_time) {
+            self.data_mut().insert("DayTime", day_time);
+        }
+    }
+
     pub fn set_game_mode(&mut self, mode: GameMode) {
         self.data_mut().insert("GameType", i32::from(mode.id()));
     }
@@ -698,6 +709,41 @@ mod tests {
             assert_eq!(level.day_time(), None);
             assert_eq!(level.data().get("DayTime"), Some(&malformed));
         }
+    }
+
+    #[test]
+    fn managed_clock_updates_preserve_untouched_encodings_and_inheritance() {
+        let fixture = |explicit: bool| {
+            let mut data = Compound::new().with("Time", 6_000i32);
+            if explicit {
+                data.insert("DayTime", 127i16);
+            }
+            LevelData::from_root("Owned".into(), Compound::new().with("Data", data)).unwrap()
+        };
+        let roundtrip = |level: LevelData| LevelData::decode_gzip(&level.encode_gzip().unwrap()).unwrap();
+
+        let mut explicit = fixture(true);
+        explicit.set_checkpoint_clocks(6_001, 127);
+        let explicit = roundtrip(explicit);
+        assert_eq!(explicit.data().get("Time"), Some(&Tag::Long(6_001)));
+        assert_eq!(explicit.data().get("DayTime"), Some(&Tag::Short(127)));
+
+        let mut explicit = fixture(true);
+        explicit.set_checkpoint_clocks(6_000, 128);
+        let explicit = roundtrip(explicit);
+        assert_eq!(explicit.data().get("Time"), Some(&Tag::Int(6_000)));
+        assert_eq!(explicit.data().get("DayTime"), Some(&Tag::Long(128)));
+
+        let mut inherited = fixture(false);
+        inherited.set_checkpoint_clocks(6_001, 6_001);
+        let mut inherited = roundtrip(inherited);
+        assert!(inherited.data().get("DayTime").is_none());
+        assert_eq!(inherited.day_time(), Some(6_001));
+        inherited.set_checkpoint_clocks(6_002, 6_001);
+        assert_eq!(
+            roundtrip(inherited).data().get("DayTime"),
+            Some(&Tag::Long(6_001))
+        );
     }
 
     #[test]

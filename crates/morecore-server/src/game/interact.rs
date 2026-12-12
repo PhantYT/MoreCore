@@ -417,6 +417,7 @@ enum ManualPlant {
     PumpkinStem,
     SweetBerry,
     SugarCane,
+    Cactus,
 }
 
 impl ManualPlant {
@@ -437,6 +438,8 @@ impl ManualPlant {
             Some(Self::SweetBerry)
         } else if config.experimental_survival_cane_planting && Self::SugarCane.matches(stack) {
             Some(Self::SugarCane)
+        } else if config.experimental_survival_cactus_planting && Self::Cactus.matches(stack) {
+            Some(Self::Cactus)
         } else if config.experimental_survival_stem_planting {
             [Self::MelonStem, Self::PumpkinStem]
                 .into_iter()
@@ -458,6 +461,7 @@ impl ManualPlant {
             Self::PumpkinStem => "pumpkin_seeds",
             Self::SweetBerry => "sweet_berries",
             Self::SugarCane => "sugar_cane",
+            Self::Cactus => "cactus",
         }
     }
 
@@ -509,9 +513,10 @@ impl ManualPlant {
             Self::PumpkinStem => "pumpkin_stem[age=0]",
             Self::SweetBerry => "sweet_berry_bush[age=0]",
             Self::SugarCane => "sugar_cane[age=0]",
+            Self::Cactus => "cactus[age=0]",
         })?;
-        if matches!(self, Self::SugarCane) {
-            // Caller verifies the exact loaded lateral water or supporting cane.
+        if matches!(self, Self::SugarCane | Self::Cactus) {
+            // Caller verifies the exact loaded lateral clearance and required substrate.
             return Some(crop);
         }
         if matches!(self, Self::MelonStem | Self::PumpkinStem) {
@@ -7001,8 +7006,10 @@ impl Region {
         let (soil, face, sequence) = hit;
         let p = &self.players[player];
         let cocoa = matches!(plant, ManualPlant::Cocoa);
-        let sequence_guard = matches!(plant, ManualPlant::SweetBerry | ManualPlant::SugarCane)
-            && p.version != ProtocolVersion::V1_16_5;
+        let sequence_guard = matches!(
+            plant,
+            ManualPlant::SweetBerry | ManualPlant::SugarCane | ManualPlant::Cactus
+        ) && p.version != ProtocolVersion::V1_16_5;
         let target = soil.relative(if cocoa { face } else { Direction::Up });
         let (min_y, max_y) = self.build_limits(ctx, p);
         if p.game_mode != GameMode::Survival
@@ -7030,6 +7037,14 @@ impl Region {
             return false;
         };
         if matches!(plant, ManualPlant::SugarCane) && !block::sugar_cane_supported(&self.blocks(ctx), target)
+        {
+            return false;
+        }
+        if matches!(plant, ManualPlant::Cactus)
+            && (!block::cactus_supported(&self.blocks(ctx), target)
+                || self.players.iter().any(|other| {
+                    !other.removed && other.game_mode != GameMode::Spectator && overlaps(other, target)
+                }))
         {
             return false;
         }
@@ -8505,6 +8520,7 @@ mod tests {
             ManualPlant::PumpkinStem,
             ManualPlant::SweetBerry,
             ManualPlant::SugarCane,
+            ManualPlant::Cactus,
         ] {
             let seed = named(plant.item_name());
             let mut inventory = inventory::Inventory::default();
@@ -8522,7 +8538,8 @@ mod tests {
                 | ManualPlant::MelonStem
                 | ManualPlant::PumpkinStem
                 | ManualPlant::SweetBerry
-                | ManualPlant::SugarCane => ManualPlant::Wheat,
+                | ManualPlant::SugarCane
+                | ManualPlant::Cactus => ManualPlant::Wheat,
             };
             assert!(inventory.insert_plain(named(other.item_name())).is_none());
             assert!(plant.consume_plan(&inventory, Hand::Main).is_none());
@@ -8674,6 +8691,31 @@ mod tests {
             assert_eq!(power(region, upper), 15);
             assert_eq!(power(region, lower), if sloped { 14 } else { 0 });
         }
+    }
+
+    #[test]
+    fn exact_cactus_planting_needs_attested_item_upward_face_and_empty_target() {
+        let cactus = morecore_data::item_by_name("cactus").unwrap();
+        let sand = BlockState::default_of("sand").unwrap();
+        let plant = ManualPlant::Cactus;
+        let mut inventory = inventory::Inventory::default();
+        inventory.set(36, Some(ItemStack::new(cactus, 2)));
+        assert!(plant.consume_plan(&inventory, Hand::Main).is_none());
+        inventory.set(36, None);
+        assert!(inventory.insert_plain(ItemStack::new(cactus, 2)).is_none());
+        assert_eq!(
+            plant.consume_plan(&inventory, Hand::Main).unwrap().stack(),
+            ItemStack::new(cactus, 1)
+        );
+        assert_eq!(
+            plant.state(Some(sand), Some(BlockState::AIR), Direction::Up),
+            BlockState::parse("cactus[age=0]")
+        );
+        assert_eq!(plant.state(Some(sand), Some(sand), Direction::Up), None);
+        assert_eq!(
+            plant.state(Some(sand), Some(BlockState::AIR), Direction::North),
+            None
+        );
     }
 
     #[test]

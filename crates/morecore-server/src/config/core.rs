@@ -76,6 +76,7 @@ experimental-clay-harvest = false
 experimental-shroomlight-harvest = false
 # Optional attested Survival sugar-cane planting on real wet substrate.
 experimental-survival-cane-planting = false
+experimental-survival-cactus-planting = false
 # Consume one trusted berry when manually planting a new bush in Survival.
 experimental-survival-berry-planting = false
 # Sugar cane base/center harvest with at most three exposed segments.
@@ -212,6 +213,7 @@ pub struct WorldSection {
     pub experimental_survival_cocoa_planting: bool,
     pub experimental_survival_stem_planting: bool,
     pub experimental_survival_cane_planting: bool,
+    pub experimental_survival_cactus_planting: bool,
     pub experimental_survival_berry_planting: bool,
     pub experimental_block_use: bool,
     pub experimental_survival_cauldron_water: bool,
@@ -387,6 +389,7 @@ impl Default for WorldSection {
             experimental_survival_cocoa_planting: false,
             experimental_survival_stem_planting: false,
             experimental_survival_cane_planting: false,
+            experimental_survival_cactus_planting: false,
             experimental_survival_berry_planting: false,
             experimental_block_use: false,
             experimental_survival_cauldron_water: false,

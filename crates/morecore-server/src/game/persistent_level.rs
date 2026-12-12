@@ -418,10 +418,8 @@ fn updated_metadata(
         spawn.position = metadata.spawn;
         next.set_spawn(spawn)?;
     }
-    // Keep these as a pair: an omitted DayTime may have used Time as its
-    // fallback, so changing only age can still require making DayTime explicit.
     if (metadata.age, metadata.day_time) != (previous.age, previous.day_time) {
-        next.set_time(metadata.age, metadata.day_time);
+        next.set_checkpoint_clocks(metadata.age, metadata.day_time);
     }
     if metadata.game_mode != previous.game_mode {
         next.set_game_mode(metadata.game_mode);

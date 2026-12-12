@@ -5,24 +5,27 @@
 use morecore_data::{BlockState, block_has_tag};
 use morecore_types::{BlockPos, Direction};
 
+fn copper_door(name: &str) -> bool {
+    matches!(
+        name,
+        "copper_door"
+            | "exposed_copper_door"
+            | "weathered_copper_door"
+            | "oxidized_copper_door"
+            | "waxed_copper_door"
+            | "waxed_exposed_copper_door"
+            | "waxed_weathered_copper_door"
+            | "waxed_oxidized_copper_door"
+    )
+}
+
 pub(in crate::game) fn toggle_door(
     clicked: BlockPos,
     state: BlockState,
     mut get: impl FnMut(BlockPos) -> Option<BlockState>,
 ) -> Option<[(BlockPos, BlockState); 2]> {
     if !state.is_valid()
-        || !(block_has_tag(state.block_id(), "wooden_doors")
-            || matches!(
-                state.block().name,
-                "copper_door"
-                    | "exposed_copper_door"
-                    | "weathered_copper_door"
-                    | "oxidized_copper_door"
-                    | "waxed_copper_door"
-                    | "waxed_exposed_copper_door"
-                    | "waxed_weathered_copper_door"
-                    | "waxed_oxidized_copper_door"
-            ))
+        || !(block_has_tag(state.block_id(), "wooden_doors") || copper_door(state.block().name))
     {
         return None;
     }
@@ -53,7 +56,7 @@ pub(in crate::game) fn toggle_door(
     Some(if lower { [a, b] } else { [b, a] })
 }
 
-/// Only an initially known stone floor and an exact wooden or iron door
+/// Only an initially known stone floor and an exact wooden, iron or copper door
 /// pair are in scope. Never infer the missing half from the visible half.
 pub(in crate::game) fn door_loses_stone_floor(
     floor: BlockState,
@@ -66,7 +69,9 @@ pub(in crate::game) fn door_loses_stone_floor(
     let Some(lower) = lower.filter(|state| state.is_valid()) else {
         return false;
     };
-    (lower.block().name == "iron_door" || block_has_tag(lower.block_id(), "wooden_doors"))
+    (lower.block().name == "iron_door"
+        || block_has_tag(lower.block_id(), "wooden_doors")
+        || copper_door(lower.block().name))
         && lower.get("half") == Some("lower")
         && lower
             .with("half", "upper")
@@ -159,9 +164,21 @@ mod tests {
     }
 
     #[test]
-    fn exact_wooden_and_iron_pairs_lose_only_a_known_stone_floor() {
+    fn exact_wooden_iron_and_copper_pairs_lose_only_a_known_stone_floor() {
         let stone = BlockState::default_of("stone").unwrap();
-        for name in ["oak_door", "spruce_door", "iron_door"] {
+        for name in [
+            "oak_door",
+            "spruce_door",
+            "iron_door",
+            "copper_door",
+            "exposed_copper_door",
+            "weathered_copper_door",
+            "oxidized_copper_door",
+            "waxed_copper_door",
+            "waxed_exposed_copper_door",
+            "waxed_weathered_copper_door",
+            "waxed_oxidized_copper_door",
+        ] {
             let lower = door(name);
             let upper = lower.with("half", "upper");
             assert!(door_loses_stone_floor(stone, Some(lower), upper));
@@ -184,7 +201,7 @@ mod tests {
         assert!(!door_loses_stone_floor(
             stone,
             Some(copper),
-            copper.with("half", "upper")
+            door("waxed_copper_door").with("half", "upper")
         ));
     }
 

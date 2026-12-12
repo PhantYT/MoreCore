@@ -1477,7 +1477,7 @@ pub(in crate::game) fn cactus_loses_substrate(
 
 /// Conservative cactus subset: known air overhead and air/water on every
 /// side. Other shapes are deliberately unclassified until exact solidity.
-fn cactus_supported(world: &impl BlockGetter, target: BlockPos) -> bool {
+pub(in crate::game) fn cactus_supported(world: &impl BlockGetter, target: BlockPos) -> bool {
     let air = |s: BlockState| s.is_valid() && matches!(s.block().name, "air" | "cave_air" | "void_air");
     world
         .loaded_block(target.relative(Down))

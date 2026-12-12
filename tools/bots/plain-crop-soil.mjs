@@ -27,10 +27,11 @@ const caneSupport = process.env.MC_PLAIN_CANE_SUPPORT_LOSS === '1'
 const canePlanting = process.env.MC_PLAIN_SURVIVAL_CANE_PLANTING === '1'
 const caneLateral = process.env.MC_PLAIN_CANE_LAST_SOURCE === '1'
 const cane = canePlanting || caneLateral || caneSupport || caneGrowth || caneHarvest || process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
+const cactusPlanting = process.env.MC_PLAIN_SURVIVAL_CACTUS_PLANTING === '1'
 const cactusGrowth = process.env.MC_PLAIN_CACTUS_GROWTH === '1'
 const growth = caneGrowth || cactusGrowth
 const cactusLateral = process.env.MC_PLAIN_CACTUS_LATERAL_STONE === '1'
-const cactus = cactusGrowth || cactusLateral || process.env.MC_PLAIN_CROP_SOIL_CACTUS === '1'
+const cactus = cactusPlanting || cactusGrowth || cactusLateral || process.env.MC_PLAIN_CROP_SOIL_CACTUS === '1'
 assert.ok(!(cane && cactus) && !(caneGrowth && caneHarvest), 'choose only one special soil fixture')
 const servers = []
 const clients = new Set()
@@ -72,9 +73,10 @@ async function launch (label, experimental) {
     (cane ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water"\n' : '') +
     (growth ? 'natural-crop-growth-chance-denominator = 1\n' : '') +
     (experimental ? (growth ? 'experimental-natural-crop-growth = true\n' : 'experimental-crop-soil = true\n') : '') +
-    ((caneHarvest || canePlanting) ? 'experimental-ground-items = true\n' : '') +
-    (canePlanting ? 'experimental-plain-inventory = true\nexperimental-plain-crafting = true\n' : '') +
+    ((caneHarvest || canePlanting || cactusPlanting) ? 'experimental-ground-items = true\n' : '') +
+    (canePlanting || cactusPlanting ? 'experimental-plain-inventory = true\nexperimental-plain-crafting = true\n' : '') +
     (canePlanting && experimental ? 'experimental-survival-cane-planting = true\n' : '') +
+    (cactusPlanting && experimental ? 'experimental-survival-cactus-planting = true\n' : '') +
     ((caneHarvest && experimental) || caneColumn ? 'experimental-sugar-cane-harvest = true\n' : '') +
     (caneColumnExhaustion ? 'experimental-vitals = true\n' : '') +
     (caneColumn && experimental ? 'experimental-sugar-cane-column-harvest = true\n' : ''))
@@ -268,6 +270,66 @@ async function check (server, actor, viewer, enabled) {
       assert.ok(has(pod, 'cocoa'), 'disabled soil rule detached cocoa')
     }
     console.log(`PASS ${actor.version}: cocoa depends on its facing log across a loaded seam (soil flag ${enabled}).`)
+  }
+
+  if (cactusPlanting) {
+    const good = corner
+    const blocked = corner.offset(2, 0, 0)
+    const stoneBase = blocked.offset(1, 0, 0)
+    await prepareSoil(good, 'sand')
+    await prepareSoil(blocked, 'red_sand')
+    await prepareSoil(stoneBase, 'stone')
+    place('stone', 0, stoneBase)
+    await wait(() => has(up(stoneBase), 'stone'), 'actual lateral obstruction missing')
+    const spawned = []
+    const removed = []
+    actor.bot._client.on('spawn_entity', packet => {
+      if (packet.type === actor.bot.registry.entitiesByName.item.id) spawned.push(packet)
+    })
+    actor.bot._client.on('entity_destroy', packet => removed.push(...packet.entityIds))
+    actor.bot.chat('/gamemode survival')
+    await wait(() => actor.bot.game.gameMode === 'survival', 'Survival planting fixture mode missing')
+    actor.bot.chat('/morecore test-item cactus 2')
+    const exact = () => spawned.find(p => p.x === x + 2 && p.y === 4.125 && p.z === 5.5)
+    await wait(exact, 'trusted cactus fixture missing')
+    positionPacket(actor, [x + 2, 4, 5.5], true)
+    const slot = () => actor.bot.inventory.slots.findIndex((item, index) =>
+      index >= 36 && index < 45 && item?.name === 'cactus' && item.count === 2)
+    await wait(() => slot() >= 0 && removed.includes(exact().entityId), 'did not physically pick up two cacti')
+    const held = slot()
+    actor.bot.setQuickBarSlot(held - 36)
+    positionPacket(actor, anchor, true)
+    await sendFence()
+    const use = (location, sequence = ++actor.sequence) => actor.bot._client.write('block_place', {
+      direction: 1, hand: 0, location, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+      insideBlock: false, worldBorderHit: false, sequence
+    })
+    use(blocked)
+    await sendFence()
+    if (!enabled) {
+      assert.ok(has(up(blocked), 'cactus'), 'disabled option altered the permissive legacy placement')
+      console.log(`PASS ${actor.version}: guarded cactus planting remains opt-in.`)
+      return
+    }
+    assert.ok(has(up(blocked), 'air'), 'Survival cactus accepted a blocked lateral face')
+    assert.equal(actor.bot.inventory.slots[held]?.count, 2, 'blocked placement spent cactus')
+    positionPacket(viewer, [good.x + 0.5, good.y + 1, good.z + 0.5], true)
+    await sendFence(viewer)
+    use(good)
+    await sendFence()
+    assert.ok(has(up(good), 'air'), 'cactus was placed inside the observing player')
+    assert.equal(actor.bot.inventory.slots[held]?.count, 2, 'overlap spent cactus')
+    positionPacket(viewer, [x + 5, 4, 9.5], true)
+    await sendFence(viewer)
+    use(good)
+    await wait(() => has(up(good), 'cactus') && actor.bot.inventory.slots[held]?.count === 1,
+      'exact sand planting did not debit one cactus')
+    use(good, actor.sequence)
+    await sendFence()
+    assert.equal(actor.bot.inventory.slots[held]?.count, 1, 'replay spent a second cactus')
+    assert.ok(has(up(up(good)), 'air'), 'replay placed an unrequested cactus')
+    console.log(`PASS ${actor.version}: real planting uses exactly one cactus, refuses a lateral block/occupant and replay.`)
+    return
   }
 
   if (cactusLateral) {

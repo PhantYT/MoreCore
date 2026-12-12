@@ -38,7 +38,7 @@ pub(super) mod nether_wart_harvest;
 pub(super) mod pane_connections;
 pub(super) mod piston_stroke;
 mod place;
-pub(in crate::game) use place::sugar_cane_supported;
+pub(in crate::game) use place::{cactus_supported, sugar_cane_supported};
 pub(super) mod place_sound;
 pub(super) mod plain_rails;
 pub(super) mod plate_state;

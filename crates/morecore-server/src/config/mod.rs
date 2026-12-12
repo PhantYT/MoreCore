@@ -114,6 +114,7 @@ pub struct ServerConfig {
     pub experimental_survival_cocoa_planting: bool,
     pub experimental_survival_stem_planting: bool,
     pub experimental_survival_cane_planting: bool,
+    pub experimental_survival_cactus_planting: bool,
     pub experimental_survival_berry_planting: bool,
     pub experimental_block_use: bool,
     pub experimental_survival_cauldron_water: bool,
@@ -532,6 +533,8 @@ impl ServerConfig {
             experimental_survival_stem_planting: core.world.experimental_survival_stem_planting
                 && !core.world.persistent,
             experimental_survival_cane_planting: core.world.experimental_survival_cane_planting
+                && !core.world.persistent,
+            experimental_survival_cactus_planting: core.world.experimental_survival_cactus_planting
                 && !core.world.persistent,
             experimental_survival_berry_planting: core.world.experimental_survival_berry_planting
                 && !core.world.persistent,
