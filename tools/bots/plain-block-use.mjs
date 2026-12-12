@@ -23,6 +23,7 @@ const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1'
 const farmlandWaterFixture = process.env.MC_PLAIN_FARMLAND_WATER_EDITS === '1'
 const bambooFixture = process.env.MC_PLAIN_BAMBOO_SAPLING === '1'
 const mushroomFloorFixture = process.env.MC_PLAIN_MUSHROOM_SPECIAL_FLOOR === '1'
+const survivalPotFixture = process.env.MC_PLAIN_SURVIVAL_FLOWER_POT === '1'
 const flowerPotFixture = process.env.MC_PLAIN_FLOWER_POTS === '1'
 const composterFixture = process.env.MC_PLAIN_COMPOSTERS === '1'
 const spongeFixture = process.env.MC_PLAIN_SPONGE_POCKETS === '1'
@@ -39,7 +40,8 @@ const campfireWetFixture = process.env.MC_PLAIN_WET_CAMPFIRE_PLACEMENT === '1'
 const campfireFlowing = process.env.MC_PLAIN_CAMPFIRE_FLOWING === '1'
 const ironDoorPowerFixture = process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
 const vineSupportFixture = process.env.MC_PLAIN_VINE_SUPPORT_LOSS === '1'
-const vineCeilingFixture = process.env.MC_PLAIN_VINE_CEILING_LOSS === '1'
+const vineCappedSideFixture = process.env.MC_PLAIN_VINE_CAPPED_SIDE === '1'
+const vineCeilingFixture = process.env.MC_PLAIN_VINE_CEILING_LOSS === '1' || vineCappedSideFixture
 const magmaBubbleFixture = process.env.MC_PLAIN_MAGMA_BUBBLE === '1'
 const soulBubbleFixture = process.env.MC_PLAIN_SOUL_BUBBLE === '1' || magmaBubbleFixture
 const bubbleSupport = magmaBubbleFixture ? 'magma_block' : 'soul_sand'
@@ -105,7 +107,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (dragonEggFixture && experimental ? 'experimental-dragon-egg-teleport = true\n' : '') +
@@ -133,7 +135,9 @@ async function launch (label, experimental) {
       (spongeFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
       (spongeFixture && experimental ? 'experimental-sponge-source-pockets = true\n' : '') +
       (composterFixture && experimental ? 'experimental-plain-composters = true\nexperimental-ground-items = true\n' : '') +
-      (flowerPotFixture && experimental ? 'experimental-plain-flower-pots = true\n' : '') +
+      ((flowerPotFixture && experimental) || survivalPotFixture ? 'experimental-plain-flower-pots = true\n' : '') +
+      (survivalPotFixture ? 'experimental-crop-soil = true\nexperimental-small-flower-harvest = true\nexperimental-ground-items = true\n' : '') +
+      (survivalPotFixture && experimental ? 'experimental-survival-flower-pot-insert = true\n' : '') +
       (bambooFixture && experimental ? 'experimental-bamboo-sapling-support = true\n' : '') +
       (mushroomFloorFixture && experimental ? 'experimental-mushroom-special-floor = true\n' : '') +
       (farmlandWaterFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\nexperimental-farmland-tilling = true\n' : '') +
@@ -619,6 +623,16 @@ async function check (server, actor, viewer, enabled) {
     await mine(temporaryFloor)
     await sendFence()
     assert.ok(prop(hanging, 'up', true), 'an unrelated side cleared the top face')
+    if (vineCappedSideFixture) {
+      await mine(lateral)
+      await wait(() => have(mixed, 'vine') && prop(mixed, 'up', true) && prop(mixed, 'west', !enabled),
+        'side removal did not preserve the known ceiling as the only vine attachment')
+      assert.ok(prop(hanging, 'up', true), 'the separate ceiling vine was incorrectly changed')
+      await mine(mixedCeiling)
+      await wait(() => have(mixed, enabled ? 'air' : 'vine'), 'only remaining ceiling support did not detach the vine')
+      console.log(`PASS ${actor.version}: ${enabled ? 'capped vine peels only the broken side, then vanishes when its ceiling goes' : 'capped vine edits remain disabled'}.`)
+      return
+    }
     await mine(hangingCeiling)
     await wait(() => have(hanging, enabled ? 'air' : 'vine'), 'sole ceiling face did not detach')
     assert.ok(prop(mixed, 'up', true) && prop(mixed, 'west', true), 'unrelated two-face vine changed')
@@ -1114,6 +1128,70 @@ async function check (server, actor, viewer, enabled) {
     await sleep(1100)
     assert.ok(level(stale, 0), 'stale maturation changed a replacement composter')
     console.log(`PASS ${actor.version}: guaranteed composter inputs mature after a delay, award one bone meal, and cancel stale work.`)
+    return
+  }
+  if (survivalPotFixture) {
+    const pot = at(0, 2)
+    const second = at(2, 0)
+    const source = at(0, -2)
+    const another = at(0, -3)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const useTop = pos => use(pos, 1, [0.5, 1, 0.5])
+    const set = (slot, item) => actor.bot._client.write('set_creative_slot', {
+      slot: 36 + slot, item: Item.toNotch(item ? new Item(actor.bot.registry.itemsByName[item].id, 1) : null)
+    })
+    await place('flower_pot', 0, pot)
+    await place('flower_pot', 0, second)
+    await place('dandelion', 0, source)
+    await place('dandelion', 0, another)
+    set(0, null)
+    set(8, 'poppy')
+    select(8)
+    actor.bot.chat('/gamemode survival')
+    await wait(() => actor.bot.game.gameMode === 'survival', 'could not enter Survival')
+    const count = () => actor.bot.inventory.items().filter(item => item.name === 'dandelion')
+      .reduce((sum, item) => sum + item.count, 0)
+    for (const [i, plant] of [source, another].entries()) {
+      // After the first pickup select a different empty hotbar slot for the
+      // second harvest, then stack both genuine drops in the same inventory.
+      select(1)
+      actor.bot._client.write('block_dig', { status: 0, location: plant, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(plant, 'air'), 'live Survival flower harvest never committed')
+      positionPacket(actor, [plant.x + 0.5, plant.y, plant.z + 0.5], true)
+      await wait(() => count() === i + 1, 'did not pick up a genuinely harvested flower')
+      positionPacket(actor, anchor, true)
+      await sendFence()
+    }
+    const flowers = actor.bot.inventory.items().find(item => item.name === 'dandelion')
+    assert.ok(flowers && flowers.slot >= 36 && flowers.slot < 45 && flowers.count === 2)
+    select(flowers.slot - 36)
+    useTop(pot)
+    if (!enabled) {
+      await sendFence()
+      assert.ok(have(pot, 'flower_pot'), 'creative-only flag enabled Survival potting')
+      console.log(`PASS ${actor.version}: Survival planting stays off without its own flag.`)
+      return
+    }
+    await wait(() => have(pot, 'potted_dandelion') && count() === 1,
+      'server-attested dandelion did not enter the pot at a cost of exactly one')
+    useTop(pot)
+    await sendFence()
+    assert.equal(count(), 1, 'occupied pot replay consumed another flower')
+    assert.ok(have(pot, 'potted_dandelion') && have(pot.offset(0, 1, 0), 'air'))
+    select(8)
+    useTop(second)
+    await sendFence()
+    assert.ok(have(second, 'flower_pot') && have(second.offset(0, 1, 0), 'air'),
+      'untrusted flower changed pot or placed above it')
+    assert.equal(actor.bot.inventory.slots[44]?.name, 'poppy')
+    select(flowers.slot - 36)
+    useTop(second)
+    await wait(() => have(second, 'potted_dandelion') && count() === 0,
+      'second independent pot did not spend the remaining exact flower')
+    useTop(second)
+    await sendFence()
+    assert.ok(have(second, 'potted_dandelion'), 'empty hand extracted an out-of-scope Survival flower')
+    console.log(`PASS ${actor.version}: trusted Survival flowers fill exact empty pots, spend once, and refuse occupied/untrusted inputs.`)
     return
   }
   if (flowerPotFixture) {

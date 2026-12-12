@@ -114,6 +114,7 @@ pub struct ServerConfig {
     pub experimental_survival_cauldron_water: bool,
     pub experimental_survival_cauldron_refill: bool,
     pub experimental_plain_flower_pots: bool,
+    pub experimental_survival_flower_pot_insert: bool,
     pub experimental_plain_composters: bool,
     pub experimental_floor_bell_ring: bool,
     pub experimental_dragon_egg_teleport: bool,
@@ -487,6 +488,9 @@ impl ServerConfig {
                 && !core.world.persistent,
             experimental_block_use: core.world.experimental_block_use && !core.world.persistent,
             experimental_plain_flower_pots: core.world.experimental_plain_flower_pots
+                && !core.world.persistent,
+            experimental_survival_flower_pot_insert: core.world.experimental_survival_flower_pot_insert
+                && core.world.experimental_plain_flower_pots
                 && !core.world.persistent,
             experimental_redstone_ore_step: core.world.experimental_redstone_ore_step
                 && !core.world.persistent,

@@ -1,0 +1,277 @@
+//! J0 metadata-only dependency preflight. There is no JAR scan, YAML parser, JVM or plugin launch.
+//!
+//! The three legacy edge directions follow Paper's documented plugin.yml fields. Stable
+//! alphabetical tie breaking and the choice to reject an unresolved optional ordering cycle
+//! are MoreCore preflight policy, not claims about Paper's runtime ordering.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_PLUGINS: usize = 256;
+const MAX_REFERENCES: usize = 128;
+const MAX_NAME: usize = 64;
+
+/// Facts already extracted by a caller from a single descriptor.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PluginMetadata<'a> {
+    pub name: &'a str,
+    pub depend: &'a [&'a str],
+    pub softdepend: &'a [&'a str],
+    pub loadbefore: &'a [&'a str],
+    pub paper_descriptor: bool,
+    pub external_libraries: bool,
+    pub provides_aliases: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginPreflight<'a> {
+    /// An offline order, not a loaded or loadable plugin list.
+    pub order: Vec<&'a str>,
+    pub absent_soft: Vec<(&'a str, &'a str)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PluginPreflightError<'a> {
+    TooManyPlugins,
+    TooManyReferences(&'a str),
+    InvalidName(&'a str),
+    AmbiguousIdentity(&'a str),
+    UnsupportedDescriptor(&'a str),
+    MissingRequired { plugin: &'a str, dependency: &'a str },
+    SelfReference(&'a str),
+    RequiredCycle,
+    OrderingCycle,
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_NAME
+        && matches!(name.as_bytes()[0], b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_')
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+}
+
+type Edges<'a> = BTreeMap<&'a str, BTreeSet<&'a str>>;
+
+fn topological_order<'a>(edges: &Edges<'a>) -> Option<Vec<&'a str>> {
+    let mut incoming: BTreeMap<_, usize> = edges.keys().map(|&name| (name, 0)).collect();
+    for target in edges.values().flatten() {
+        *incoming.get_mut(target)? += 1;
+    }
+    let mut ready: BTreeSet<_> = incoming
+        .iter()
+        .filter_map(|(&name, &n)| (n == 0).then_some(name))
+        .collect();
+    let mut ordered = Vec::with_capacity(edges.len());
+    while let Some(name) = ready.pop_first() {
+        ordered.push(name);
+        for &target in edges.get(name)? {
+            let count = incoming.get_mut(target)?;
+            *count -= 1;
+            if *count == 0 {
+                ready.insert(target);
+            }
+        }
+    }
+    (ordered.len() == edges.len()).then_some(ordered)
+}
+
+/// Validate and order exact identities without executing anything. Phase-specific Paper
+/// descriptors, alias resolution and library downloads are outside this first contract.
+pub fn plan_plugins<'a>(
+    metadata: &[PluginMetadata<'a>],
+) -> Result<PluginPreflight<'a>, PluginPreflightError<'a>> {
+    use PluginPreflightError::*;
+
+    if metadata.len() > MAX_PLUGINS {
+        return Err(TooManyPlugins);
+    }
+    let mut folded = BTreeSet::new();
+    let mut graph = Edges::new();
+    for p in metadata {
+        if !valid_name(p.name) {
+            return Err(InvalidName(p.name));
+        }
+        if !folded.insert(p.name.to_ascii_lowercase()) {
+            return Err(AmbiguousIdentity(p.name));
+        }
+        if p.paper_descriptor || p.external_libraries || p.provides_aliases {
+            return Err(UnsupportedDescriptor(p.name));
+        }
+        if [p.depend, p.softdepend, p.loadbefore]
+            .iter()
+            .any(|r| r.len() > MAX_REFERENCES)
+            || p.depend.len() + p.softdepend.len() + p.loadbefore.len() > MAX_REFERENCES
+        {
+            return Err(TooManyReferences(p.name));
+        }
+        graph.insert(p.name, BTreeSet::new());
+    }
+    let mut extra = BTreeSet::new();
+    let mut absent = BTreeSet::new();
+    for p in metadata {
+        for (refs, required, reversed) in [
+            (p.depend, true, false),
+            (p.softdepend, false, false),
+            (p.loadbefore, false, true),
+        ] {
+            for &target in refs {
+                if !valid_name(target) {
+                    return Err(InvalidName(target));
+                }
+                if target.eq_ignore_ascii_case(p.name) {
+                    return Err(SelfReference(p.name));
+                }
+                if !graph.contains_key(target) {
+                    if required {
+                        return Err(MissingRequired {
+                            plugin: p.name,
+                            dependency: target,
+                        });
+                    }
+                    if !reversed {
+                        absent.insert((p.name, target));
+                    }
+                } else if required {
+                    graph.get_mut(target).expect("checked node").insert(p.name);
+                } else {
+                    extra.insert(if reversed {
+                        (p.name, target)
+                    } else {
+                        (target, p.name)
+                    });
+                }
+            }
+        }
+    }
+    let hard_order = topological_order(&graph).ok_or(RequiredCycle)?;
+    let order = if extra.is_empty() {
+        hard_order
+    } else {
+        for (source, target) in extra {
+            graph.get_mut(source).expect("checked node").insert(target);
+        }
+        topological_order(&graph).ok_or(OrderingCycle)?
+    };
+    Ok(PluginPreflight {
+        order,
+        absent_soft: absent.into_iter().collect(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plugin(name: &str) -> PluginMetadata<'_> {
+        PluginMetadata {
+            name,
+            ..PluginMetadata::default()
+        }
+    }
+
+    #[test]
+    fn resolves_required_soft_and_before_edges_with_stable_disconnected_ties() {
+        let p = PluginMetadata {
+            depend: &["Vocabulary", "Vocabulary"],
+            softdepend: &["Reports", "AbsentSoft", "Vocabulary"],
+            loadbefore: &["After", "AbsentBefore"],
+            ..plugin("LogicNet")
+        };
+        let expected = PluginPreflight {
+            order: vec!["Reports", "Vocabulary", "LogicNet", "After"],
+            absent_soft: vec![("LogicNet", "AbsentSoft")],
+        };
+        assert_eq!(
+            plan_plugins(&[plugin("Vocabulary"), p, plugin("After"), plugin("Reports")]),
+            Ok(expected.clone())
+        );
+        assert_eq!(
+            plan_plugins(&[plugin("After"), plugin("Reports"), p, plugin("Vocabulary")]),
+            Ok(expected)
+        );
+        assert!(plan_plugins(&[]).unwrap().order.is_empty());
+    }
+
+    #[test]
+    fn treats_ambiguous_names_and_unavailable_required_nodes_as_errors() {
+        use PluginPreflightError::*;
+        assert_eq!(
+            plan_plugins(&[plugin("Alpha"), plugin("aLPHA")]),
+            Err(AmbiguousIdentity("aLPHA"))
+        );
+        assert_eq!(plan_plugins(&[plugin("../Alpha")]), Err(InvalidName("../Alpha")));
+        let bad = PluginMetadata {
+            depend: &["Absent"],
+            ..plugin("Alpha")
+        };
+        assert_eq!(
+            plan_plugins(&[bad]),
+            Err(MissingRequired {
+                plugin: "Alpha",
+                dependency: "Absent"
+            })
+        );
+        let with_self = PluginMetadata {
+            loadbefore: &["ALPHA"],
+            ..plugin("Alpha")
+        };
+        assert_eq!(plan_plugins(&[with_self]), Err(SelfReference("Alpha")));
+    }
+
+    #[test]
+    fn distinguishes_required_and_optional_ordering_cycles() {
+        use PluginPreflightError::*;
+        let a = PluginMetadata {
+            depend: &["B"],
+            ..plugin("A")
+        };
+        let b = PluginMetadata {
+            depend: &["A"],
+            ..plugin("B")
+        };
+        assert_eq!(plan_plugins(&[a, b]), Err(RequiredCycle));
+        let b = PluginMetadata {
+            softdepend: &["A"],
+            ..plugin("B")
+        };
+        assert_eq!(plan_plugins(&[a, b]), Err(OrderingCycle));
+        let lp = PluginMetadata {
+            loadbefore: &["B"],
+            ..plugin("A")
+        };
+        let lb = PluginMetadata {
+            loadbefore: &["A"],
+            ..plugin("B")
+        };
+        assert_eq!(plan_plugins(&[lp, lb]), Err(OrderingCycle));
+    }
+
+    #[test]
+    fn keeps_unsupported_descriptors_and_large_inputs_out_of_the_plan() {
+        use PluginPreflightError::*;
+        for descriptor in [
+            PluginMetadata {
+                paper_descriptor: true,
+                ..plugin("A")
+            },
+            PluginMetadata {
+                external_libraries: true,
+                ..plugin("A")
+            },
+            PluginMetadata {
+                provides_aliases: true,
+                ..plugin("A")
+            },
+        ] {
+            assert_eq!(plan_plugins(&[descriptor]), Err(UnsupportedDescriptor("A")));
+        }
+        let too_many = ["Dependency"; MAX_REFERENCES + 1];
+        let p = PluginMetadata {
+            depend: &too_many,
+            ..plugin("A")
+        };
+        assert_eq!(plan_plugins(&[p]), Err(TooManyReferences("A")));
+        assert_eq!(plan_plugins(&[plugin("A"); MAX_PLUGINS + 1]), Err(TooManyPlugins));
+    }
+}

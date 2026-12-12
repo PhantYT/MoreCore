@@ -1706,16 +1706,30 @@ impl Region {
                     || block::inactive_switch_uses_face(attachment, face)
                 {
                     Some(BlockState::AIR)
-                } else if ctx.config.experimental_vine_support_loss
+                } else if (ctx.config.experimental_vine_support_loss
+                    || ctx.config.experimental_vine_ceiling_loss)
                     && attachment.block().name == "vine"
                     && pos.chunk() == support.chunk()
                 {
-                    block::dry_vine_after_support_loss(
-                        attachment,
-                        before,
-                        self.chunks.loaded_terrain_block(pos.relative(Direction::Up)),
-                        face,
-                    )
+                    if ctx.config.experimental_vine_ceiling_loss
+                        && original_len == 1
+                        && attachment.get("up") == Some("true")
+                    {
+                        let ceiling =
+                            pos.y.checked_add(1).filter(|&y| y <= max_y).and_then(|y| {
+                                self.chunks.loaded_terrain_block(BlockPos::new(pos.x, y, pos.z))
+                            });
+                        block::dry_capped_vine_after_side_loss(attachment, before, ceiling, face)
+                    } else if ctx.config.experimental_vine_support_loss {
+                        block::dry_vine_after_support_loss(
+                            attachment,
+                            before,
+                            self.chunks.loaded_terrain_block(pos.relative(Direction::Up)),
+                            face,
+                        )
+                    } else {
+                        None
+                    }
                 } else if attachment.block().name == "bell"
                     && attachment.get("attachment") == Some("double_wall")
                 {
@@ -5145,7 +5159,10 @@ impl Region {
         use block::flower_pot::PotUse;
 
         let p = &self.players[player];
-        if p.game_mode != GameMode::Creative
+        let survival =
+            p.game_mode == GameMode::Survival && ctx.config.experimental_survival_flower_pot_insert;
+        if (!survival && p.game_mode != GameMode::Creative)
+            || (survival && !p.vitals.is_alive())
             || !self.vetted_terrain_item_target(ctx, player, pos)
             || p.inventory.off_hand().is_some()
         {
@@ -5174,6 +5191,21 @@ impl Region {
         };
         let [x, y, z] = p.pos;
         let slot = p.inventory.hand_slot(Hand::Main);
+        // Only insertion has an attested one-item payment. Extraction and
+        // unsupported pots remain outside this Survival experiment.
+        let payment = if survival {
+            if reward.is_some() {
+                return false;
+            }
+            let Some(payment) = p.inventory.plan_plain_drop(false) else {
+                self.players[player].inventory.sync_slot(slot);
+                self.resend_block(ctx, player, pos);
+                return true;
+            };
+            Some(payment)
+        } else {
+            None
+        };
         let change = [(pos, replacement)];
         if !clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
             self.may_use(sample.chunk())
@@ -5186,6 +5218,11 @@ impl Region {
         {
             self.resend_block(ctx, player, pos);
             return true;
+        }
+        if let Some(payment) = payment {
+            // The same regional owner just validated the exact selected stack.
+            let committed = self.players[player].inventory.commit_plain_drop(payment);
+            debug_assert!(committed, "preflighted flower remains selected through pot edit");
         }
         // The extracted item goes only to the same validated empty hand.
         // A live cursor (the sole slot reservation) was refused above.

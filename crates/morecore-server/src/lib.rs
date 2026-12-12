@@ -5,4 +5,5 @@ pub mod auth;
 pub mod config;
 pub mod game;
 pub mod net;
+pub mod plugin_preflight;
 pub mod profile;

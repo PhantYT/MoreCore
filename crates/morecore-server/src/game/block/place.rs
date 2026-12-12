@@ -997,6 +997,30 @@ pub(in crate::game) fn dry_vine_after_ceiling_loss(
     }
 }
 
+/// A proved stone ceiling supplies the up attachment but cannot relay a
+/// horizontal vine face. A direct loss of one matching side peels that side.
+pub(in crate::game) fn dry_capped_vine_after_side_loss(
+    vine: BlockState,
+    backing: BlockState,
+    above: Option<BlockState>,
+    out: Direction,
+) -> Option<BlockState> {
+    if !vine.is_valid()
+        || vine.block().name != "vine"
+        || vine.get("up") != Some("true")
+        || !out.is_horizontal()
+        || !backing.is_valid()
+        || backing.block().name != "stone"
+        || !above.is_some_and(|s| s.is_valid() && s.block().name == "stone")
+    {
+        return None;
+    }
+    let lost = out.opposite().name();
+    (vine.get(lost) == Some("true"))
+        .then(|| vine.with(lost, "false"))
+        .flatten()
+}
+
 /// A dry MultifaceBlock loses only the face toward the removed backing.
 pub(in crate::game) fn dry_multiface_after_support_loss(
     attachment: BlockState,
@@ -1626,6 +1650,25 @@ fn second_part(
 mod soil_tests {
     use super::*;
     use morecore_data::item_by_name;
+
+    #[test]
+    fn capped_vine_side_loss_never_clears_its_known_ceiling() {
+        let stone = BlockState::default_of("stone").unwrap();
+        let top = BlockState::parse("vine[east=false,north=false,south=false,up=true,west=true]").unwrap();
+        let expected = top.with("west", "false");
+        assert_eq!(
+            dry_capped_vine_after_side_loss(top, stone, Some(stone), East),
+            expected
+        );
+        for ceiling in [None, Some(top), Some(BlockState::AIR)] {
+            assert_eq!(dry_capped_vine_after_side_loss(top, stone, ceiling, East), None);
+        }
+        assert_eq!(
+            dry_capped_vine_after_side_loss(top, stone, Some(stone), West),
+            None
+        );
+        assert_eq!(dry_capped_vine_after_side_loss(top, stone, Some(stone), Up), None);
+    }
 
     #[test]
     fn vine_ceiling_loss_preserves_only_proven_lateral_branches() {
