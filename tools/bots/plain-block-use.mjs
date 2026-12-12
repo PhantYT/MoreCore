@@ -76,6 +76,7 @@ const redstoneOreStepFixture = process.env.MC_PLAIN_REDSTONE_ORE_STEP === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
+const gatePowerFixture = process.env.MC_PLAIN_FENCE_GATE_POWER === '1'
 const noteRepeaterFixture = process.env.MC_PLAIN_NOTE_REPEATER === '1'
 const noteTorchFixture = process.env.MC_PLAIN_NOTE_TORCH === '1'
 const notePowerFixture = process.env.MC_PLAIN_NOTE_POWER === '1'
@@ -128,7 +129,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || gatePowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -188,8 +189,9 @@ async function launch (label, experimental) {
       (lavaFixture && experimental && lavaCobble ? 'experimental-flowing-lava-water-contact = true\n' : '') +
       (concreteFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       (concreteFixture && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
-      (experimental || pathCoverFixture || ironDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
-      (notePowerFixture || trapdoorPowerFixture || ironDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
+      (experimental || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
+      (notePowerFixture || trapdoorPowerFixture || gatePowerFixture || ironDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
+      (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
       (noteTorchFixture || noteRepeaterFixture ? 'experimental-flat-wire = true\n' : '') +
       (noteTorchFixture && experimental ? 'experimental-redstone-torches = true\n' : '') +
       (noteRepeaterFixture && experimental ? 'experimental-repeaters = true\n' : '') +
@@ -2529,6 +2531,49 @@ async function check (server, actor, viewer, enabled) {
       if (enabled) assert.ok(events.every(event => event.pitch === Math.fround(0.5)))
     }
     console.log(`PASS ${actor.version}: mounted torch drives two scheduled note rises and no falling sounds (flag ${enabled}).`)
+    return
+  }
+  if (gatePowerFixture) {
+    const gate = at(0, 1)
+    const first = at(0, 2)
+    const redundant = at(-1, 1)
+    const remote = at(0, 3)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const exact = (open, powered) => have(gate, 'oak_fence_gate') && prop(gate, 'open', open) && prop(gate, 'powered', powered)
+    const remove = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'native gate source fixture block did not break')
+      await sendFence()
+    }
+    const toggle = () => {
+      select(4)
+      use(gate, 2, [0.5, 0.5, 0])
+    }
+    await place('oak_fence_gate', 0, gate)
+    toggle()
+    await wait(() => exact(true, false), 'manual open failed in unpowered gate control')
+    await place('stone', 1, first)
+    await sendFence()
+    assert.ok(exact(true, false), 'unchanged zero power reset manual opening')
+    await remove(first)
+    toggle()
+    await wait(() => exact(false, false), 'manual close failed before rising edge')
+    const facing = property(actor, gate, 'facing')
+    const inWall = property(actor, gate, 'in_wall')
+    await place('redstone_block', 1, remote)
+    await sendFence()
+    assert.ok(exact(false, false), 'nonadjacent redstone incorrectly opened the gate')
+    await place('redstone_block', 1, first)
+    await wait(() => exact(enabled, enabled), 'adjacent redstone did not change both gate flags')
+    await place('redstone_block', 1, redundant)
+    await remove(first)
+    assert.ok(exact(enabled, enabled), 'one redundant source break changed the gate state')
+    await remove(redundant)
+    await wait(() => exact(false, false), 'last direct source loss did not close the gate')
+    assert.ok(prop(gate, 'facing', facing) && prop(gate, 'in_wall', inWall),
+      'input edge incorrectly changed gate orientation/wall geometry')
+    console.log(`PASS ${actor.version}: ${enabled ? 'direct rising/falling gate edges preserve manual no-edge and redundant-source behavior' : 'direct gate power remains disabled'}.`)
     return
   }
   if (trapdoorPowerFixture) {

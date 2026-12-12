@@ -392,6 +392,28 @@ pub(in crate::game) fn direct_note_power(
     Some((state.with("powered", if new { "true" } else { "false" })?, new))
 }
 
+/// Manual opening/closing is independent while input is unchanged.
+pub(in crate::game) fn direct_fence_gate_power(
+    state: BlockState,
+    neighbors: [Option<BlockState>; 6],
+) -> Option<BlockState> {
+    if !state.is_valid()
+        || !block_has_tag(state.block_id(), "fence_gates")
+        || !neighbors.iter().all(|n| n.is_some_and(BlockState::is_valid))
+    {
+        return None;
+    }
+    let input = if adjacent_redstone_block(neighbors)? {
+        "true"
+    } else {
+        "false"
+    };
+    if state.get("powered")? == input {
+        return None;
+    }
+    state.with("powered", input)?.with("open", input)
+}
+
 /// A dry iron trapdoor follows direct power; this does not change hinge geometry,
 /// perform fluid updates, or open any other trapdoor family.
 pub(in crate::game) fn direct_iron_trapdoor_power(
@@ -1211,6 +1233,23 @@ mod tests {
                 assert_eq!(toggle_single(on), Some(off));
             }
         }
+    }
+
+    #[test]
+    fn direct_fence_gate_transitions_preserve_mount_and_manual_state_without_a_power_edge() {
+        let open =
+            BlockState::parse("oak_fence_gate[facing=east,in_wall=true,open=true,powered=false]").unwrap();
+        let air = [Some(BlockState::AIR); 6];
+        let mut power = air;
+        power[3] = BlockState::default_of("redstone_block");
+        assert_eq!(direct_fence_gate_power(open, air), None);
+        let raised = direct_fence_gate_power(open, power).unwrap();
+        assert_eq!(raised, open.with("powered", "true").unwrap());
+        let closed_by_hand = raised.with("open", "false").unwrap();
+        assert_eq!(direct_fence_gate_power(closed_by_hand, power), None);
+        assert_eq!(direct_fence_gate_power(raised, air), open.with("open", "false"));
+        power[0] = None;
+        assert_eq!(direct_fence_gate_power(open, power), None);
     }
 
     #[test]

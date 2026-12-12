@@ -131,6 +131,14 @@ impl Workbench {
         let (output, count) = match mask {
             HOLLOW_RING if uniform(Cobble) => ("furnace", 1),
             HOLLOW_RING if uniform(Plank) => ("chest", 1),
+            CELLS
+                if materials[4] == Some(Redstone)
+                    && [0, 1, 2, 3, 5, 6, 7, 8]
+                        .iter()
+                        .all(|&index| materials[index] == Some(Plank)) =>
+            {
+                ("note_block", 1)
+            }
             HOLLOW_RING
                 if materials[7] == Some(Redstone)
                     && [0, 1, 2, 3, 5, 6, 8]
@@ -903,6 +911,39 @@ mod tests {
         assert_eq!(next.backpack[34], Some(item("ladder", 64)));
         assert_eq!(next.backpack[35], Some(item("ladder", 64)));
         assert_eq!(bench.backpack, backpack);
+    }
+
+    #[test]
+    fn note_block_accepts_mixed_planks_but_demands_redstone_in_the_center() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("oak_planks", 5));
+        backpack[28] = Some(item("spruce_planks", 3));
+        backpack[29] = Some(item("redstone", 2));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        for (slot, cells) in [(37, &[1, 2, 3, 4, 5][..]), (38, &[7, 8, 9][..]), (39, &[6][..])] {
+            assert!(bench.pickup(slot, 0));
+            for &cell in cells {
+                assert!(bench.pickup(cell, 1));
+            }
+            if slot == 39 {
+                assert!(bench.pickup(slot, 0));
+            }
+        }
+        assert!(bench.result().is_none());
+        assert!(bench.pickup(5, 0));
+        assert!(bench.pickup(37, 0));
+        assert!(bench.pickup(6, 0));
+        assert!(bench.pickup(5, 0));
+        assert!(bench.pickup(37, 0));
+        assert!(bench.pickup(6, 0));
+        assert_eq!(bench.result(), Some(item("note_block", 1)));
+        let plan = bench.craft_into_hotbar(4).unwrap();
+        bench.adopt_hotbar_craft(plan);
+        assert_eq!(bench.backpack[27], None);
+        assert_eq!(bench.backpack[28], None);
+        assert_eq!(bench.backpack[29], Some(item("redstone", 1)));
+        assert_eq!(bench.backpack[31], Some(item("note_block", 1)));
+        assert!(bench.result().is_none());
     }
 
     #[test]

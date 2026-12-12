@@ -51,6 +51,9 @@ pub(crate) const MAX_PLAYER_TOTAL_NBT: usize = 128 * 1024 * 1024;
 #[derive(Default)]
 struct PlayerStats {
     candidates: usize,
+    ambiguous_identities: usize,
+    ambiguous_files: usize,
+    noncanonical_names: usize,
     ignored: usize,
     not_sampled: usize,
     directory_truncated: bool,
@@ -120,9 +123,21 @@ pub(crate) fn player_filename_uuid(path: &Path) -> Option<u128> {
     if path.extension()?.to_str()? != "dat" {
         return None;
     }
+    inspected_player_name(path).map(|(uuid, _)| uuid)
+}
+
+fn inspected_player_name(path: &Path) -> Option<(u128, bool)> {
+    let extension = path.extension()?.to_str()?;
+    if !extension.eq_ignore_ascii_case("dat") {
+        return None;
+    }
     let stem = path.file_stem()?.to_str()?;
     let uuid = parse_uuid(stem)?;
-    (uuid != 0 && uuid_string(uuid).eq_ignore_ascii_case(stem)).then_some(uuid)
+    let canonical = uuid_string(uuid);
+    if uuid == 0 || !canonical.eq_ignore_ascii_case(stem) {
+        return None;
+    }
+    Some((uuid, extension == "dat" && canonical == stem))
 }
 
 /// Standalone report: no world names, filenames, UUIDs, positions or NBT values.
@@ -138,6 +153,8 @@ pub fn inspect_players(root: &Path) -> Result<String, String> {
     }
     let mut stats = PlayerStats::default();
     let mut files = Vec::new();
+    let mut identities = BTreeMap::<u128, usize>::new();
+    let mut incomplete_names = false;
     for (index, entry) in fs::read_dir(&dir)
         .map_err(|error| format!("playerdata directory: {error}"))?
         .enumerate()
@@ -148,22 +165,42 @@ pub fn inspect_players(root: &Path) -> Result<String, String> {
         }
         let Ok(entry) = entry else {
             stats.unreadable += 1;
+            incomplete_names = true;
             continue;
         };
         let path = entry.path();
-        if let Some(uuid) = player_filename_uuid(&path) {
-            files.push((path, uuid));
+        if let Some((uuid, canonical)) = inspected_player_name(&path) {
+            *identities.entry(uuid).or_default() += 1;
+            files.push((path, uuid, canonical));
         } else {
             stats.ignored += 1;
         }
     }
-    files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     stats.candidates = files.len();
+    stats.ambiguous_identities = identities.values().filter(|&&count| count > 1).count();
+    files.retain(|(_, uuid, canonical)| {
+        if identities[uuid] > 1 {
+            stats.ambiguous_files += 1;
+            false
+        } else if !canonical {
+            stats.noncanonical_names += 1;
+            false
+        } else {
+            true
+        }
+    });
+    if stats.directory_truncated || incomplete_names {
+        // Unseen names may alias an apparently unique UUID.
+        stats.not_sampled += files.len();
+        files.clear();
+    }
+    files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let scannable = files.len();
     let mut remaining_input = MAX_PLAYER_TOTAL_INPUT;
     let mut remaining_nbt = MAX_PLAYER_TOTAL_NBT;
-    for (index, (file, uuid)) in files.into_iter().enumerate() {
+    for (index, (file, uuid, _)) in files.into_iter().enumerate() {
         if index >= MAX_PLAYER_RECORDS {
-            stats.not_sampled += stats.candidates - index;
+            stats.not_sampled += scannable - index;
             break;
         }
         let Ok(file) = open_file(&file) else {
@@ -223,6 +260,12 @@ pub fn inspect_players(root: &Path) -> Result<String, String> {
         report,
         "Candidate UUID.dat files: {}; ignored other names: {}; not sampled: {}; directory capped: {}.",
         stats.candidates, stats.ignored, stats.not_sampled, stats.directory_truncated
+    )
+    .unwrap();
+    writeln!(
+        report,
+        "Filename identity exclusions: {} ambiguous UUID groups ({} files); {} lone noncanonical names.",
+        stats.ambiguous_identities, stats.ambiguous_files, stats.noncanonical_names
     )
     .unwrap();
     writeln!(
@@ -1224,6 +1267,62 @@ mod tests {
         ] {
             assert!(!report.contains(private), "{report}");
         }
+    }
+
+    #[test]
+    fn inspected_player_aliases_are_grouped_without_changing_staging_filename_parser() {
+        let lower = uuid_string(0xdead_beef);
+        let canonical = format!("{lower}.dat");
+        let alias = format!("{}.DAT", lower.to_ascii_uppercase());
+        assert_eq!(
+            inspected_player_name(Path::new(&canonical)),
+            Some((0xdead_beef, true))
+        );
+        assert_eq!(
+            inspected_player_name(Path::new(&alias)),
+            Some((0xdead_beef, false))
+        );
+        assert_eq!(player_filename_uuid(Path::new(&alias)), None);
+        assert!(inspected_player_name(Path::new("other.DAT")).is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn player_report_excludes_every_ambiguous_path_before_decoding() {
+        let world = Temp::new();
+        let players = world.0.join("playerdata");
+        fs::create_dir(&players).unwrap();
+        let uuid = 0xdead_beef;
+        let name = uuid_string(uuid);
+        let canonical = players.join(format!("{name}.dat"));
+        let alias = players.join(format!("{}.DAT", name.to_ascii_uppercase()));
+        let plain = |id| gzip_player(&player_fixture(id, DATA_VERSION_1_21_11, "minecraft:overworld"));
+        let duplicate = plain(uuid);
+        fs::write(&canonical, &duplicate).unwrap();
+        let mut alias_file = match OpenOptions::new().write(true).create_new(true).open(&alias) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return,
+            Err(error) => panic!("alias fixture: {error}"),
+        };
+        use std::io::Write as _;
+        alias_file.write_all(b"do not decode alias").unwrap();
+        drop(alias_file);
+        let noncanonical_uuid = 0xcafe_aefe;
+        let noncanonical = players.join(format!("{}.DAT", uuid_string(noncanonical_uuid)));
+        let single = plain(noncanonical_uuid);
+        fs::write(&noncanonical, &single).unwrap();
+        let control = players.join(format!("{}.dat", uuid_string(5000)));
+        let unique = plain(5000);
+        fs::write(&control, &unique).unwrap();
+        let report = inspect_players(&world.0).unwrap();
+        assert!(report.contains("1 ambiguous UUID groups (2 files); 1 lone noncanonical names."));
+        assert!(report.contains("matching filename UUID: 1; plain subset candidates: 1"));
+        assert!(report.contains("invalid/corrupt 0"));
+        assert!(!report.contains(&name) && !report.contains(&name.to_ascii_uppercase()));
+        assert_eq!(fs::read(canonical).unwrap(), duplicate);
+        assert_eq!(fs::read(alias).unwrap(), b"do not decode alias");
+        assert_eq!(fs::read(noncanonical).unwrap(), single);
+        assert_eq!(fs::read(control).unwrap(), unique);
     }
 
     #[test]
