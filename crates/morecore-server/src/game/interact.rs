@@ -1365,6 +1365,23 @@ impl Region {
         if ctx.config.experimental_chorus_flower_support && changes[0].1.is_air() {
             self.append_chorus_flower_support_loss(ctx, i, pos, &mut changes);
         }
+        if ctx.config.experimental_single_soul_bubble && changes[0].1.is_air() && self.may_use(pos.chunk()) {
+            let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
+            if let Some(top_y) = pos.y.checked_add(2).filter(|y| (min_y..=max_y).contains(y)) {
+                let bubble = BlockPos::new(pos.x, top_y - 1, pos.z);
+                let top = BlockPos::new(pos.x, top_y, pos.z);
+                if self.may_build_at(ctx, i, bubble)
+                    && !changes.iter().any(|&(p, _)| p == bubble)
+                    && let Some(source) = block::soul_bubble::restore_source(
+                        self.chunks.loaded_terrain_block(pos),
+                        self.chunks.loaded_terrain_block(bubble),
+                        self.chunks.loaded_terrain_block(top),
+                    )
+                {
+                    changes.push((bubble, source));
+                }
+            }
+        }
         self.append_creative_attachment_updates(ctx, i, &mut changes);
         self.append_creative_crop_removals(ctx, i, &mut changes);
         let actor = self.players[i].id;
@@ -2187,6 +2204,9 @@ impl Region {
         }
         if ctx.config.experimental_campfire_hay_signal {
             self.refresh_campfire_hay_signal(ctx, changes);
+        }
+        if ctx.config.experimental_single_soul_bubble {
+            self.refresh_single_soul_bubble(ctx, changes);
         }
         if ctx.config.experimental_dirt_path_cover {
             self.refresh_dirt_path_cover(ctx, changes);
@@ -3157,6 +3177,48 @@ impl Region {
         edits.dedup();
         if !edits.is_empty() {
             self.change_blocks_raw(ctx, &edits, None);
+        }
+    }
+
+    fn refresh_single_soul_bubble(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
+        use super::button_queue::{ButtonRelease, ReleaseKind};
+        use block::soul_bubble::{SOUL_DELAY_TICKS, create};
+
+        if changed.len() > 32 {
+            return;
+        }
+        let Some(due) = ctx.tick.checked_add(SOUL_DELAY_TICKS) else {
+            return;
+        };
+        let mut candidates = Vec::new();
+        for &(pos, current) in changed {
+            if self.may_use(pos.chunk()) && self.chunks.loaded_terrain_block(pos) == Some(current) {
+                candidates.extend([pos, pos.relative(Direction::Up), pos.relative(Direction::Down)]);
+            }
+        }
+        candidates.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
+        candidates.dedup();
+        for pos in candidates {
+            if !(ctx.world.min_y() + 1..ctx.world.max_y()).contains(&pos.y) {
+                continue;
+            }
+            let source = self.chunks.loaded_terrain_block(pos);
+            let support = self.chunks.loaded_terrain_block(pos.relative(Direction::Down));
+            let top = self.chunks.loaded_terrain_block(pos.relative(Direction::Up));
+            let pending = self.buttons.peek(pos);
+            if let Some((expected, released)) = source.zip(create(support, source, top)) {
+                if pending.is_none() {
+                    self.schedule_button(ButtonRelease {
+                        pos,
+                        expected,
+                        released,
+                        due,
+                        kind: ReleaseKind::SoulBubble,
+                    });
+                }
+            } else if pending.is_some_and(|entry| entry.kind == ReleaseKind::SoulBubble) {
+                self.cancel_button(pos);
+            }
         }
     }
 
@@ -4979,14 +5041,16 @@ impl Region {
         true
     }
 
-    /// One exact ordinary empty bucket may draw a full water cauldron.
-    fn try_draw_cauldron_water(
+    /// Exact singleton bucket exchange with a water cauldron; no item or fluid spawn.
+    fn try_exchange_cauldron_water(
         &mut self,
         ctx: &Shared<'_>,
         player: usize,
         pos: BlockPos,
         face: Direction,
+        sequence: i32,
     ) -> bool {
+        use super::inventory::CauldronBucketUse;
         let p = &self.players[player];
         if p.game_mode != GameMode::Survival
             || !p.vitals.is_alive()
@@ -4999,13 +5063,28 @@ impl Region {
         let Some(state) = self.chunks.loaded_terrain_block(pos) else {
             return false;
         };
-        if !matches!(state.block().name, "cauldron" | "water_cauldron")
-            || p.inventory
-                .main_hand()
-                .is_none_or(|item| morecore_data::item_by_name("bucket") != Some(item.item))
-        {
+        if !matches!(state.block().name, "cauldron" | "water_cauldron") {
             return false;
         }
+        let Some(held) = p.inventory.main_hand() else {
+            return false;
+        };
+        let Some(info) = morecore_data::ITEMS.get(usize::from(held.item)) else {
+            return false;
+        };
+        let action = match info.name {
+            "bucket" => CauldronBucketUse::Draw,
+            "water_bucket" if ctx.config.experimental_survival_cauldron_refill => CauldronBucketUse::Refill,
+            _ => return false,
+        };
+        // Modern interaction IDs must strictly ascend. Legacy has no sequence:
+        // leave eight ticks between successful exchanges to suppress a queued double-use.
+        let fresh = if p.version == ProtocolVersion::V1_16_5 {
+            p.last_cauldron_use
+                .is_none_or(|(last, _)| ctx.tick.saturating_sub(last) >= 8)
+        } else {
+            sequence >= 0 && p.last_cauldron_use.is_none_or(|(_, last)| sequence > last)
+        };
         let [x, y, z] = p.pos;
         let reachable = clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
             self.may_use(sample.chunk())
@@ -5014,13 +5093,21 @@ impl Region {
                     .loaded_terrain_block(sample)
                     .is_some_and(BlockState::is_air)
         });
-        let plan = p.inventory.plan_cauldron_bucket();
-        let after = block::toggle_use::bucket_cauldron(state, false)
-            .filter(|&after| reachable && self.can_change_blocks_raw(ctx, &[(pos, after)]));
+        let plan = p.inventory.plan_cauldron_bucket(action);
+        let after = match action {
+            CauldronBucketUse::Draw => block::toggle_use::bucket_cauldron(state, false),
+            CauldronBucketUse::Refill if state.block().name == "cauldron" => {
+                block::toggle_use::fill_water_cauldron(state)
+            }
+            CauldronBucketUse::Refill => None,
+        }
+        .filter(|&after| fresh && reachable && self.can_change_blocks_raw(ctx, &[(pos, after)]));
         if let Some((plan, after)) = plan.zip(after) {
             if let Some(old) = self.set_block(pos, after, ctx) {
                 // Both preflights are unchanged on this region owner until this point.
-                let committed = self.players[player].inventory.fill_cauldron_bucket(plan);
+                let p = &mut self.players[player];
+                let committed = p.inventory.exchange_cauldron_bucket(plan, action);
+                p.last_cauldron_use = Some((ctx.tick, sequence));
                 debug_assert!(
                     committed,
                     "preflighted singleton bucket stays selected during block edit"
@@ -5307,7 +5394,7 @@ impl Region {
         if may_use_block
             && ctx.config.experimental_survival_cauldron_water
             && hand == Hand::Main
-            && self.try_draw_cauldron_water(ctx, i, pos, face)
+            && self.try_exchange_cauldron_water(ctx, i, pos, face, sequence)
         {
             return;
         }

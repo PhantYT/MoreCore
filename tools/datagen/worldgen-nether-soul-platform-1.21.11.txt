@@ -1,0 +1,6 @@
+soul-platform 0 valley 5632 1415 632 09736d80fe71ae03
+soul-platform 0 wastes 7679 0 0 472f5ab1b9665920
+soul-platform -1 valley 5254 398 2027 f45a37054360939e
+soul-platform -1 wastes 7679 0 0 472f5ab1b9665920
+soul-platform -123456789012345 valley 5380 328 1971 0601d0fc63c0b76a
+soul-platform -123456789012345 wastes 7679 0 0 472f5ab1b9665920

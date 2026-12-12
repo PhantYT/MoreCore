@@ -765,6 +765,7 @@ mod tests {
             block_ack: None,
             last_crop_harvest_sequence: None,
             last_cake_bite_sequence: None,
+            last_cauldron_use: None,
             last_beetroot_fertilize_sequence: None,
             joined_tick: 0,
             last_activity: Instant::now(),

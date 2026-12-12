@@ -529,9 +529,105 @@ impl LegacyNetherBedrock {
     }
 }
 
+/// Verified legacy-named Nether surface signals; no full surface or biome pipeline.
+pub struct LegacyNetherSurfaceSignals {
+    factory: crate::worldgen_random::LegacyPositional,
+    surface: crate::worldgen_octaves::NormalNoise,
+    selector: crate::worldgen_octaves::NormalNoise,
+}
+
+impl LegacyNetherSurfaceSignals {
+    pub fn from_seed(seed: i64) -> Option<Self> {
+        use crate::worldgen_octaves::NormalNoise;
+        use crate::worldgen_random::{LegacyPositional, LegacyRandom};
+
+        let factory = LegacyPositional::fork(&mut LegacyRandom::from_seed(seed));
+        Some(Self {
+            factory,
+            surface: NormalNoise::legacy_surface_noise(&mut factory.named("minecraft:surface"), -6, 3)?,
+            selector: NormalNoise::legacy_surface_noise(
+                &mut factory.named("minecraft:nether_state_selector"),
+                -4,
+                1,
+            )?,
+        })
+    }
+
+    /// The official integer surface depth and raw Nether state-selector at this column.
+    pub fn sample(&self, x: i32, z: i32) -> Option<(i32, f64)> {
+        let surface = self.surface.sample(f64::from(x), 0.0, f64::from(z))?;
+        let selector = self.selector.sample(f64::from(x), 0.0, f64::from(z))?;
+        let random = self.factory.at(x, 0, z).next_f64();
+        Some(((surface * 2.75 + 3.0 + random * 0.25) as i32, selector))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_nether_surface_signals_and_controlled_soul_valley_platform() {
+        let signals = include_str!("../../../tools/datagen/worldgen-nether-surface-signals-1.21.11.txt");
+        assert_eq!(signals.lines().count(), 6);
+        for row in signals.lines() {
+            let mut cells = row.split_ascii_whitespace();
+            assert_eq!(cells.next(), Some("nether-surface-signal"));
+            let seed = cells.next().unwrap().parse().unwrap();
+            let x = cells.next().unwrap().parse().unwrap();
+            let z = cells.next().unwrap().parse().unwrap();
+            let depth = cells.next().unwrap().parse::<i32>().unwrap();
+            let bits = u64::from_str_radix(cells.next().unwrap(), 16).unwrap();
+            assert!(cells.next().is_none());
+            let (found, selector) = LegacyNetherSurfaceSignals::from_seed(seed)
+                .unwrap()
+                .sample(x, z)
+                .unwrap();
+            assert_eq!((found, selector.to_bits()), (depth, bits), "{row}");
+        }
+        let fixtures = include_str!("../../../tools/datagen/worldgen-nether-soul-platform-1.21.11.txt");
+        assert_eq!(fixtures.lines().count(), 6);
+        for row in fixtures.lines() {
+            let mut cells = row.split_ascii_whitespace();
+            assert_eq!(cells.next(), Some("soul-platform"));
+            let seed = cells.next().unwrap().parse().unwrap();
+            let valley = match cells.next().unwrap() {
+                "valley" => true,
+                "wastes" => false,
+                _ => panic!("{row}"),
+            };
+            let totals: [usize; 3] = std::array::from_fn(|_| cells.next().unwrap().parse().unwrap());
+            let expected = u64::from_str_radix(cells.next().unwrap(), 16).unwrap();
+            assert!(cells.next().is_none());
+            let signals = LegacyNetherSurfaceSignals::from_seed(seed).unwrap();
+            let mut columns = [(0, 0.0); 256];
+            for (i, column) in columns.iter_mut().enumerate() {
+                *column = signals
+                    .sample(-48 + (i % 16) as i32, 48 + (i / 16) as i32)
+                    .unwrap();
+            }
+            let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+            let mut counts = [0; 3];
+            for y in 49..=80 {
+                for (i, &(depth, selector)) in columns.iter().enumerate() {
+                    let kind = if y == 49 || y == 80 {
+                        0
+                    } else if y == 50 && i == 0 {
+                        4
+                    } else if valley && (y - 49).min(80 - y) <= depth + 1 {
+                        if selector >= 0.0 { 2 } else { 3 }
+                    } else {
+                        1
+                    };
+                    if (1..=3).contains(&kind) {
+                        counts[kind - 1] += 1;
+                    }
+                    digest = (digest ^ kind as u64).wrapping_mul(0x0000_0100_0000_01b3);
+                }
+            }
+            assert_eq!((counts, digest), (totals, expected), "{row}");
+        }
+    }
 
     #[test]
     fn java_nether_bedrock_mask_and_legacy_named_randomness() {

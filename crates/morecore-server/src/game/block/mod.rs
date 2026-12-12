@@ -40,6 +40,7 @@ pub(super) mod repeater_state;
 pub(super) mod seagrass_support;
 pub(super) mod small_flower_harvest;
 pub(super) mod snowy_ground;
+pub(super) mod soul_bubble;
 pub(super) mod sponge_pocket;
 pub(super) mod stair_connections;
 pub(super) mod stem_harvest;

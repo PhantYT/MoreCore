@@ -1,0 +1,6 @@
+nether-surface-signal 0 -48 48 3 3fa198b016f6cbd9
+nether-surface-signal 0 -41 57 3 3fdd1cb809c44301
+nether-surface-signal 0 -33 63 3 bfbfd2f411d5c2c2
+nether-surface-signal -1 -48 48 4 bfbfc2afa676845a
+nether-surface-signal -1 -41 57 4 bfd8be4306eb5563
+nether-surface-signal -123456789012345 -37 58 3 bfc9bb2f6e0851dc

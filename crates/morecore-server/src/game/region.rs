@@ -885,6 +885,23 @@ impl Region {
                 }
                 continue;
             }
+            if entry.kind == ReleaseKind::SoulBubble {
+                let current = self.chunks.loaded_terrain_block(entry.pos);
+                let support = self
+                    .chunks
+                    .loaded_terrain_block(entry.pos.relative(morecore_types::Direction::Down));
+                let top = self
+                    .chunks
+                    .loaded_terrain_block(entry.pos.relative(morecore_types::Direction::Up));
+                if ctx.config.experimental_single_soul_bubble
+                    && self.may_use(entry.pos.chunk())
+                    && current == Some(entry.expected)
+                    && super::block::soul_bubble::create(support, current, top) == Some(entry.released)
+                {
+                    self.change_blocks(ctx, &[(entry.pos, entry.released)], None);
+                }
+                continue;
+            }
             // The release belongs only to the exact original powered state, never a new block.
             if self.chunks.block(entry.pos) != Some(entry.expected) {
                 continue;

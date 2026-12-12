@@ -112,6 +112,7 @@ pub struct ServerConfig {
     pub experimental_survival_berry_planting: bool,
     pub experimental_block_use: bool,
     pub experimental_survival_cauldron_water: bool,
+    pub experimental_survival_cauldron_refill: bool,
     pub experimental_plain_flower_pots: bool,
     pub experimental_plain_composters: bool,
     pub experimental_placement_sound: bool,
@@ -161,6 +162,7 @@ pub struct ServerConfig {
     pub experimental_campfire_hay_signal: bool,
     pub experimental_wet_campfire_placement: bool,
     pub experimental_dirt_path_cover: bool,
+    pub experimental_single_soul_bubble: bool,
     pub experimental_ground_drops: bool,
     pub experimental_plain_inventory: bool,
     pub experimental_plain_crafting: bool,
@@ -469,6 +471,10 @@ impl ServerConfig {
             experimental_survival_cauldron_water: core.world.experimental_survival_cauldron_water
                 && core.world.experimental_block_use
                 && !core.world.persistent,
+            experimental_survival_cauldron_refill: core.world.experimental_survival_cauldron_refill
+                && core.world.experimental_survival_cauldron_water
+                && core.world.experimental_block_use
+                && !core.world.persistent,
             experimental_block_use: core.world.experimental_block_use && !core.world.persistent,
             experimental_plain_flower_pots: core.world.experimental_plain_flower_pots
                 && !core.world.persistent,
@@ -525,6 +531,9 @@ impl ServerConfig {
                 && !core.world.persistent,
             experimental_vine_support_loss: core.world.experimental_vine_support_loss
                 && core.world.experimental_neighbor_connections
+                && !core.world.persistent,
+            experimental_single_soul_bubble: core.world.experimental_single_soul_bubble
+                && core.world.experimental_block_use
                 && !core.world.persistent,
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces
                 && core.world.experimental_neighbor_connections

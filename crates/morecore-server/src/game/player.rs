@@ -99,6 +99,7 @@ pub struct Player {
     pub(super) last_crop_harvest_sequence: Option<i32>,
     /// Last accepted modern cake bite, not persisted across sessions.
     pub(super) last_cake_bite_sequence: Option<i32>,
+    pub(super) last_cauldron_use: Option<(u64, i32)>,
     pub(super) last_beetroot_fertilize_sequence: Option<i32>,
     pub joined_tick: u64,
     pub(super) last_activity: Instant,

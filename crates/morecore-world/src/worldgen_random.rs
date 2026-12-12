@@ -182,6 +182,27 @@ impl LegacyRandom {
     }
 }
 
+/// Java LegacyRandomSource positional fork: one signed nextLong seed.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LegacyPositional(i64);
+
+impl LegacyPositional {
+    pub(crate) fn fork(random: &mut LegacyRandom) -> Self {
+        Self(random.next_u64() as i64)
+    }
+
+    pub(crate) fn named(self, key: &str) -> LegacyRandom {
+        let hash = key
+            .encode_utf16()
+            .fold(0_i32, |h, c| h.wrapping_mul(31).wrapping_add(i32::from(c)));
+        LegacyRandom::from_seed(self.0 ^ i64::from(hash))
+    }
+
+    pub(crate) fn at(self, x: i32, y: i32, z: i32) -> LegacyRandom {
+        LegacyRandom::from_seed(self.0 ^ positional_seed(x, y, z))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

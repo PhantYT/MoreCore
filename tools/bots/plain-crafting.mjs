@@ -22,7 +22,8 @@ const testOutputThrow = process.env.MC_PLAIN_CRAFTING_OUTPUT_THROW === '1'
 const testWorkbenchMulti = process.env.MC_PLAIN_WORKBENCH_MULTI === '1'
 const testWorkbenchOutput = process.env.MC_PLAIN_WORKBENCH_OUTPUT_CURSOR === '1'
 const testWorkbenchCompass = process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
-const testCauldronWater = process.env.MC_PLAIN_SURVIVAL_CAULDRON_WATER === '1'
+const testCauldronRefill = process.env.MC_PLAIN_SURVIVAL_CAULDRON_REFILL === '1'
+const testCauldronWater = testCauldronRefill || process.env.MC_PLAIN_SURVIVAL_CAULDRON_WATER === '1'
 const testWorkbenchBucket = testCauldronWater || process.env.MC_PLAIN_WORKBENCH_BUCKET === '1'
 const testWorkbenchLadder = process.env.MC_PLAIN_WORKBENCH_LADDERS === '1'
 const testWorkbenchGridStack = process.env.MC_PLAIN_WORKBENCH_GRID_STACK === '1'
@@ -86,6 +87,7 @@ async function launch (label, experimental, stems) {
     (experimental ? 'experimental-plain-crafting = true\n' : '') +
     (testWorkbench && experimental ? 'experimental-workbench = true\n' : '') +
     (testCauldronWater && experimental ? 'experimental-block-use = true\nexperimental-survival-cauldron-water = true\n' : '') +
+    (testCauldronRefill && experimental ? 'experimental-survival-cauldron-refill = true\n' : '') +
     (testWorkbench ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:crafting_table"\n' : '') +
     (testFurnace ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:furnace"\n' : '') +
     (testFurnace && experimental ? 'experimental-furnace = true\nexperimental-vitals = true\nexperimental-food = true\n' : '') +
@@ -1052,9 +1054,9 @@ async function check (server, state, index, enabled, stems) {
           state.bot._client.write('set_creative_slot', { slot: 42, item: Item.toNotch(item) })
           state.bot._client.write('held_item_slot', { slotId: 6 })
         }
-        const use = location => state.bot._client.write('block_place', {
+        const use = (location, sequence = ++state.action) => state.bot._client.write('block_place', {
           direction: 1, hand: 0, location, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
-          insideBlock: false, worldBorderHit: false, sequence: ++state.action
+          insideBlock: false, worldBorderHit: false, sequence
         })
         await mode('creative')
         assert.equal(itemName(state.slots[42]), null)
@@ -1090,12 +1092,24 @@ async function check (server, state, index, enabled, stems) {
         use(target)
         await wait(() => block()?.name === 'cauldron' && Number(block().getProperties()?.level ?? 0) === 0 &&
           itemName(state.slots[41]) === 'water_bucket:1', 'trusted survival bucket did not draw exact water')
-        use(target)
+        use(target, state.action)
         await packetFence()
         assert.equal(block()?.name, 'cauldron')
         assert.equal(Number(block().getProperties()?.level ?? 0), 0)
         assert.deepEqual(liveState(), { 36: 'iron_ingot:1', 41: 'water_bucket:1', 44: 'bucket:1' })
-        console.log(`PASS ${state.version}: real crafted singleton bucket draws full cauldron once, stacked bucket refuses.`)
+        if (testCauldronRefill) {
+          await sleep(550)
+          use(target)
+          await wait(() => Number(block()?.getProperties()?.level) === 3 &&
+            itemName(state.slots[41]) === 'bucket:1', 'trusted water bucket did not refill the cauldron')
+          use(target, state.action)
+          await packetFence()
+          assert.equal(Number(block()?.getProperties()?.level), 3, 'duplicate use reversed the refill')
+          assert.deepEqual(liveState(), { 36: 'iron_ingot:1', 41: 'bucket:1', 44: 'bucket:1' })
+          console.log(`PASS ${state.version}: one Survival draw/refill cycle conserved a single water volume; duplicate inputs did not reverse either action.`)
+        } else {
+          console.log(`PASS ${state.version}: real crafted singleton bucket draws full cauldron once, stacked bucket refuses.`)
+        }
       }
       assertFurnaceGround()
       console.log(`PASS ${state.version}: lower V crafts two real stackable buckets; a flat row and repeated result are refused with exact iron accounting.`)

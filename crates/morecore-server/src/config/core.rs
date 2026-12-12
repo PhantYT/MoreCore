@@ -57,6 +57,7 @@ experimental-furnace = false
 experimental-furnace-retain-heat = false
 # Optional singleton bucket draw from a full water cauldron.
 experimental-survival-cauldron-water = false
+experimental-survival-cauldron-refill = false
 # Optional starvation damage; requires volatile vitals, not experimental food.
 experimental-starvation = false
 # Faster vanilla-shaped regeneration only at full food with positive saturation.
@@ -202,6 +203,7 @@ pub struct WorldSection {
     pub experimental_survival_berry_planting: bool,
     pub experimental_block_use: bool,
     pub experimental_survival_cauldron_water: bool,
+    pub experimental_survival_cauldron_refill: bool,
     pub experimental_plain_flower_pots: bool,
     pub experimental_plain_composters: bool,
     pub experimental_placement_sound: bool,
@@ -251,6 +253,7 @@ pub struct WorldSection {
     pub experimental_campfire_hay_signal: bool,
     pub experimental_wet_campfire_placement: bool,
     pub experimental_dirt_path_cover: bool,
+    pub experimental_single_soul_bubble: bool,
     pub experimental_ground_drops: bool,
     pub experimental_plain_inventory: bool,
     pub experimental_plain_crafting: bool,
@@ -316,6 +319,7 @@ impl Default for WorldSection {
             experimental_survival_berry_planting: false,
             experimental_block_use: false,
             experimental_survival_cauldron_water: false,
+            experimental_survival_cauldron_refill: false,
             experimental_plain_flower_pots: false,
             experimental_plain_composters: false,
             experimental_placement_sound: false,
@@ -365,6 +369,7 @@ impl Default for WorldSection {
             experimental_campfire_hay_signal: false,
             experimental_wet_campfire_placement: false,
             experimental_dirt_path_cover: false,
+            experimental_single_soul_bubble: false,
             experimental_ground_drops: false,
             experimental_plain_inventory: false,
             experimental_plain_crafting: false,

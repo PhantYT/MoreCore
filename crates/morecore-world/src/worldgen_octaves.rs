@@ -50,6 +50,26 @@ impl PerlinOctaves {
         })
     }
 
+    /// Legacy source with the named octave layout used by ordinary Nether surface noises.
+    fn from_named_legacy(random: &mut LegacyRandom, first: i32, len: usize) -> Option<Self> {
+        if !matches!((first, len), (-4, 1) | (-6, 3)) {
+            return None;
+        }
+        let fork = crate::worldgen_random::LegacyPositional::fork(random);
+        let octaves = (0..len)
+            .map(|i| {
+                let key = format!("octave_{}", first + i as i32);
+                Some((1.0, ImprovedNoise::from_legacy(&mut fork.named(&key))))
+            })
+            .collect();
+        let n = 2.0_f64.powi(len as i32);
+        Some(Self {
+            octaves,
+            input_factor: 2.0_f64.powi(first),
+            value_factor: (n * 0.5) / (n - 1.0),
+        })
+    }
+
     /// Builds the legacy sequential stream for strictly increasing active indices in -31..=0.
     /// The zero anchor consumes a sampler even when absent; invalid layouts consume nothing.
     pub fn from_legacy(random: &mut LegacyRandom, active: &[i32]) -> Option<Self> {
@@ -144,6 +164,17 @@ impl NormalNoise {
         let expected_deviation = 0.1 * (1.0 + 1.0 / 2.0);
         Some(Self {
             first,
+            second,
+            value_factor: (1.0 / 6.0) / expected_deviation,
+        })
+    }
+
+    pub(crate) fn legacy_surface_noise(random: &mut LegacyRandom, first: i32, len: usize) -> Option<Self> {
+        let first_stack = PerlinOctaves::from_named_legacy(random, first, len)?;
+        let second = PerlinOctaves::from_named_legacy(random, first, len)?;
+        let expected_deviation = 0.1 * (1.0 + 1.0 / len as f64);
+        Some(Self {
+            first: first_stack,
             second,
             value_factor: (1.0 / 6.0) / expected_deviation,
         })

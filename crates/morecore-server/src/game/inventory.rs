@@ -97,6 +97,21 @@ impl PlainDropPlan {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum CauldronBucketUse {
+    Draw,
+    Refill,
+}
+
+impl CauldronBucketUse {
+    pub(super) fn item_names(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Draw => ("bucket", "water_bucket"),
+            Self::Refill => ("water_bucket", "bucket"),
+        }
+    }
+}
+
 /// Exact one-use token for a server-issued ordinary singleton hoe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct HoeWearPlan {
@@ -762,21 +777,26 @@ impl Inventory {
         true
     }
 
-    pub(super) fn plan_cauldron_bucket(&self) -> Option<PlainDropPlan> {
+    pub(super) fn plan_cauldron_bucket(&self, action: CauldronBucketUse) -> Option<PlainDropPlan> {
         let plan = self.plan_plain_hand(Hand::Main, false)?;
-        let bucket = morecore_data::item_by_name("bucket")?;
-        morecore_data::item_by_name("water_bucket")?;
+        let (input, output) = action.item_names();
+        let bucket = morecore_data::item_by_name(input)?;
+        morecore_data::item_by_name(output)?;
         (plan.held == ItemStack::new(bucket, 1)).then_some(plan)
     }
 
-    pub(super) fn fill_cauldron_bucket(&mut self, plan: PlainDropPlan) -> bool {
-        if self.plan_cauldron_bucket() != Some(plan) {
+    pub(super) fn exchange_cauldron_bucket(
+        &mut self,
+        plan: PlainDropPlan,
+        action: CauldronBucketUse,
+    ) -> bool {
+        if self.plan_cauldron_bucket(action) != Some(plan) {
             return false;
         }
-        let Some(water_bucket) = morecore_data::item_by_name("water_bucket") else {
+        let Some(replacement) = morecore_data::item_by_name(action.item_names().1) else {
             return false;
         };
-        self.set_plain(plan.slot, ItemStack::new(water_bucket, 1));
+        self.set_plain(plan.slot, ItemStack::new(replacement, 1));
         true
     }
 
@@ -1712,18 +1732,23 @@ mod tests {
         let bucket = ItemStack::new(morecore_data::item_by_name("bucket").unwrap(), 1);
         let water_bucket = ItemStack::new(morecore_data::item_by_name("water_bucket").unwrap(), 1);
         inventory.set(HOTBAR_START, Some(bucket));
-        assert!(inventory.plan_cauldron_bucket().is_none());
+        assert!(inventory.plan_cauldron_bucket(CauldronBucketUse::Draw).is_none());
         inventory.set_plain(HOTBAR_START, ItemStack { count: 2, ..bucket });
-        assert!(inventory.plan_cauldron_bucket().is_none());
+        assert!(inventory.plan_cauldron_bucket(CauldronBucketUse::Draw).is_none());
         inventory.set_plain(HOTBAR_START, bucket);
-        let first = inventory.plan_cauldron_bucket().unwrap();
+        let first = inventory.plan_cauldron_bucket(CauldronBucketUse::Draw).unwrap();
         inventory.select(1);
         inventory.select(0);
-        assert!(!inventory.fill_cauldron_bucket(first));
-        let current = inventory.plan_cauldron_bucket().unwrap();
-        assert!(inventory.fill_cauldron_bucket(current));
+        assert!(!inventory.exchange_cauldron_bucket(first, CauldronBucketUse::Draw));
+        let current = inventory.plan_cauldron_bucket(CauldronBucketUse::Draw).unwrap();
+        assert!(inventory.exchange_cauldron_bucket(current, CauldronBucketUse::Draw));
         assert_eq!(inventory.get(HOTBAR_START), Some(water_bucket));
-        assert!(!inventory.fill_cauldron_bucket(current));
+        assert!(!inventory.exchange_cauldron_bucket(current, CauldronBucketUse::Draw));
+        let refill = inventory.plan_cauldron_bucket(CauldronBucketUse::Refill).unwrap();
+        assert!(!inventory.exchange_cauldron_bucket(refill, CauldronBucketUse::Draw));
+        assert!(inventory.exchange_cauldron_bucket(refill, CauldronBucketUse::Refill));
+        assert_eq!(inventory.get(HOTBAR_START), Some(bucket));
+        assert!(!inventory.exchange_cauldron_bucket(refill, CauldronBucketUse::Refill));
     }
 
     #[test]
