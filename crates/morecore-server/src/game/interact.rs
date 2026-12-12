@@ -1438,6 +1438,38 @@ impl Region {
                 }
             }
         }
+        if ctx.config.experimental_nether_vine_short_chain
+            && changes[0].1.is_air()
+            && matches!(
+                state.block().name,
+                "netherrack" | "crimson_nylium" | "warped_nylium"
+            )
+            && self.may_use(pos.chunk())
+        {
+            let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
+            for out in [Direction::Up, Direction::Down] {
+                let [_, dy, _] = out.normal();
+                let Some(end) = pos.y.checked_add(3 * dy).filter(|y| (min_y..=max_y).contains(y)) else {
+                    continue;
+                };
+                let body = BlockPos::new(pos.x, end - 2 * dy, pos.z);
+                let tip = BlockPos::new(pos.x, end - dy, pos.z);
+                let beyond = BlockPos::new(pos.x, end, pos.z);
+                if [body, tip]
+                    .into_iter()
+                    .all(|cell| self.may_build_at(ctx, i, cell) && !changes.iter().any(|&(p, _)| p == cell))
+                    && block::nether_vine_tip::short_chain_falls(
+                        state,
+                        self.chunks.loaded_terrain_block(body),
+                        self.chunks.loaded_terrain_block(tip),
+                        self.chunks.loaded_terrain_block(beyond),
+                        out,
+                    )
+                {
+                    changes.extend([(body, BlockState::AIR), (tip, BlockState::AIR)]);
+                }
+            }
+        }
         if ctx.config.experimental_nether_vine_tip_support
             && changes[0].1.is_air()
             && matches!(

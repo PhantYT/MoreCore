@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { openClient, versions } from './local-client.mjs'
-import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves, summarizeSpreadWaves, parseSelfTeleportTiming, createDriverDelay, createDriverStalls } from './load-report.mjs'
+import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves, summarizeSpreadWaves, parseSelfTeleportTiming, createDriverDelay, createDriverStalls, classifyHoldWindow } from './load-report.mjs'
 
 const count = Number(process.env.MC_BENCH_PLAYERS ?? 500)
 const hold = Number(process.env.MC_BENCH_HOLD_SECONDS ?? 65)
@@ -114,6 +114,8 @@ try {
         const percentiles = line.match(/p50: ([\d.]+) ms, p95: ([\d.]+) ms, p99: ([\d.]+) ms/)
         status = { tps: +tps[1], meanMspt: +tps[2], maxMspt: +tps[3], players: +tps[4], chunks: +tps[5], regions: +tps[6], workers: +tps[7] }
         if (percentiles) Object.assign(status, { p50: +percentiles[1], p95: +percentiles[2], p99: +percentiles[3] })
+        const window = line.match(/completed ticks: (\d+), MSPT samples: (\d+)/)
+        if (window) Object.assign(status, { completedTicks: +window[1], msptSamples: +window[2] })
       }
     })
   }
@@ -220,13 +222,14 @@ try {
     await sleep(Math.min(5000, Math.max(100, start + hold * 1000 - performance.now())))
     if (clients.some(c => c.ended)) throw new Error('A client disconnected during the hold')
     result = await samplePhase('hold', (performance.now() - start) / 1000)
+    result.holdWindow = classifyHoldWindow(redistribution ?? arrivals, result)
   } while (performance.now() - start < hold * 1000)
   const expectedRegions = topology === 'spread' && mode === 'regions' ? Math.min(count, 8) : 1
   const expectedWorkers = mode === 'regions' ? tickWorkers : 1
   if (result.regions !== expectedRegions || result.workers !== expectedWorkers) {
     throw new Error(`Expected ${expectedRegions} regions / ${expectedWorkers} workers, got ${result.regions} / ${result.workers}`)
   }
-  console.log(JSON.stringify({ result, arrivals, redistribution, topology, mode, count, hold, tickWorkers, spreadWaveSize: waveSize, targetMeanUnder5: result.meanMspt < 5, ...(slowTiming ? { slowTicks } : {}) }))
+  console.log(JSON.stringify({ result, arrivals, redistribution, topology, mode, count, hold, tickWorkers, spreadWaveSize: waveSize, rollingMeanUnder5: result.meanMspt < 5, targetMeanUnder5: result.holdWindow.kind === 'post-boundary' ? result.meanMspt < 5 : null, ...(slowTiming ? { slowTicks } : {}) }))
 } finally {
   for (const { client } of clients) client.end()
   if (server && !done) {

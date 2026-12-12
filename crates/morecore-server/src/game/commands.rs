@@ -5207,11 +5207,12 @@ pub(super) fn run_measured(
         ),
         "tps" => {
             let (avg, max) = g.stats.mspt();
+            let (completed, samples) = g.stats.window_coverage();
             let (chunks, bytes) = g.chunk_stats();
             let [p50, p95, p99] = g.stats.mspt_percentiles();
             let (regions, workers, longest) = g.region_stats();
             let text = format!(
-                "TPS: {:.1}, MSPT: {avg:.2} ms average, {max:.2} ms max (last minute); players: {}, chunks: {} ({} KiB); regions: {regions}, tick workers: {workers}, slowest region: {longest:.2} ms; p50: {p50:.2} ms, p95: {p95:.2} ms, p99: {p99:.2} ms",
+                "TPS: {:.1}, MSPT: {avg:.2} ms average, {max:.2} ms max (rolling ticks); players: {}, chunks: {} ({} KiB); regions: {regions}, tick workers: {workers}, slowest region: {longest:.2} ms; p50: {p50:.2} ms, p95: {p95:.2} ms, p99: {p99:.2} ms; completed ticks: {completed}, MSPT samples: {samples}",
                 g.stats.tps(),
                 g.players().count(),
                 chunks,

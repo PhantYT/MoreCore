@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves, summarizePair, summarizeSpreadWaves, createDriverDelay, createDriverStalls } from './load-report.mjs'
+import { destinationGroupCounts, dispatchSpreadWaves, spreadWaveSize, spreadWaves, summarizePair, summarizeSpreadWaves, createDriverDelay, createDriverStalls, classifyHoldWindow } from './load-report.mjs'
 
 test('waves are bounded and preserve exact order, groups and the final remainder', () => {
   assert.equal(spreadWaveSize(), 0)
@@ -245,4 +245,30 @@ test('paired window reports require matching instrumentation and nonoverlapping 
   single.redistribution.driverStalls.windows[1].startOffsetMs = 100
   single.redistribution.driverStalls.truncated = 2
   assert.throws(() => summarizePair(regions, single), /paired workload/)
+})
+
+
+test('rolling hold samples must exclude the command boundary tick', () => {
+  const boundary = { completedTicks: 600 }
+  const sample = (completedTicks, msptSamples) => ({ completedTicks, msptSamples })
+  assert.deepEqual(classifyHoldWindow(boundary, sample(700, 700)), {
+    kind: 'mixed', boundaryCompletedTicks: 600, firstSampleTick: 1, lastSampleTick: 700, retainedSamples: 700
+  })
+  assert.equal(classifyHoldWindow(boundary, sample(1800, 1200)).kind, 'mixed')
+  assert.deepEqual(classifyHoldWindow(boundary, sample(1801, 1200)), {
+    kind: 'post-boundary', boundaryCompletedTicks: 600, firstSampleTick: 602, lastSampleTick: 1801, retainedSamples: 1200
+  })
+  assert.deepEqual(classifyHoldWindow({}, {}), { kind: 'unknown' })
+  for (const bad of [sample(590, 500), sample(1301, 1201), sample(1801, 0), sample(1801, 1802), sample(1801.5, 1200), sample(1801)]) {
+    assert.deepEqual(classifyHoldWindow(boundary, bad), { kind: 'invalid' })
+  }
+  const regions = leg('regions')
+  const single = leg('single')
+  Object.assign(regions.redistribution, boundary)
+  Object.assign(single.redistribution, boundary)
+  Object.assign(regions.result, sample(1801, 1200))
+  Object.assign(single.result, sample(1800, 1200))
+  assert.equal(summarizePair(regions, single).holdWindows.bothPostBoundary, false)
+  single.result.completedTicks++
+  assert.equal(summarizePair(regions, single).holdWindows.bothPostBoundary, true)
 })

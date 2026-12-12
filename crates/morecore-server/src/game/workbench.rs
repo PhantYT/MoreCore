@@ -19,6 +19,14 @@ const TRIPWIRE_MIDDLE: u16 = TRIPWIRE_COLUMN << 1;
 const TRIPWIRE_RIGHT: u16 = TRIPWIRE_COLUMN << 2;
 const IRON_BARS_UPPER: u16 = (1 << 6) - 1;
 const IRON_BARS_LOWER: u16 = IRON_BARS_UPPER << 3;
+const REPEATER: [Ingredient; 6] = [
+    Ingredient::RedstoneTorch,
+    Ingredient::Redstone,
+    Ingredient::RedstoneTorch,
+    Ingredient::Stone,
+    Ingredient::Stone,
+    Ingredient::Stone,
+];
 const COMPASS_CROSS: u16 = (1 << 1) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 7);
 pub(super) const WORKBENCH_SLOTS: usize = FIRST_BACKPACK + BACKPACK;
 pub(super) type Backpack = [Option<ItemStack>; BACKPACK];
@@ -30,6 +38,8 @@ enum Ingredient {
     Plank,
     Iron,
     Redstone,
+    RedstoneTorch,
+    Stone,
     Chest,
     TripwireHook,
 }
@@ -42,6 +52,8 @@ impl Ingredient {
             "stick" => Some(Self::Stick),
             "iron_ingot" => Some(Self::Iron),
             "redstone" => Some(Self::Redstone),
+            "redstone_torch" => Some(Self::RedstoneTorch),
+            "stone" => Some(Self::Stone),
             "chest" => Some(Self::Chest),
             "tripwire_hook" => Some(Self::TripwireHook),
             // These canonical plank blocks share names with the matching vanilla
@@ -129,6 +141,14 @@ impl Workbench {
             }
             LADDER_H if uniform(Stick) => ("ladder", 3),
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Iron) => ("iron_bars", 16),
+            IRON_BARS_UPPER | IRON_BARS_LOWER
+                if {
+                    let top = mask.trailing_zeros() as usize;
+                    materials[top..top + REPEATER.len()] == REPEATER.map(Some)
+                } =>
+            {
+                ("repeater", 1)
+            }
             BUCKET_UPPER | BUCKET_LOWER if uniform(Iron) => ("bucket", 1),
             COMPASS_CROSS
                 if [1, 3, 5, 7].iter().all(|index| materials[*index] == Some(Iron))
@@ -886,11 +906,45 @@ mod tests {
     }
 
     #[test]
+    fn repeater_requires_proper_ingredients_and_accepts_both_row_offsets() {
+        for offset in [0_i16, 3] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("stone", 4));
+            backpack[28] = Some(item("redstone", 2));
+            backpack[29] = Some(item("redstone_torch", 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (slot, cells) in [(37, &[4, 5, 6][..]), (38, &[1][..]), (39, &[2, 3][..])] {
+                assert!(bench.pickup(slot, 0));
+                for &cell in cells {
+                    assert!(bench.pickup(cell + offset, 1));
+                }
+                if slot != 39 {
+                    assert!(bench.pickup(slot, 0));
+                }
+            }
+            assert!(bench.result().is_none());
+            assert!(bench.pickup(1 + offset, 0));
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(2 + offset, 0));
+            assert!(bench.pickup(1 + offset, 0));
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(2 + offset, 1));
+            assert!(bench.pickup(38, 0));
+            assert_eq!(bench.result(), Some(item("repeater", 1)));
+            let plan = bench.craft_plan(false).unwrap();
+            assert_eq!(plan.backpack[27], Some(item("stone", 1)));
+            assert_eq!(plan.backpack[28], Some(item("redstone", 1)));
+            assert_eq!(plan.backpack[29], None);
+            assert_eq!(plan.backpack[35], Some(item("repeater", 1)));
+        }
+    }
+
+    #[test]
     fn numbered_grid_moves_reserve_exact_home_and_keep_canonical_stacks() {
         let mut backpack = [None; BACKPACK];
         backpack[27] = Some(item("cobblestone", 9));
         backpack[28] = Some(item("redstone", 2));
-        backpack[29] = Some(item("stone", 1));
+        backpack[29] = Some(item("granite", 1));
         let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
         assert!(bench.hotbar_grid(1, 0));
         assert_eq!(bench.contents().0[1], Some(item("cobblestone", 9)));

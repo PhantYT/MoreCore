@@ -170,6 +170,25 @@ function validDriverStalls (report) {
   })
 }
 
+// A /tps response includes only ticks completed before the in-progress command tick.
+// Exclude that entire boundary tick even if the driver receives the reply promptly.
+export function classifyHoldWindow (boundary, sample) {
+  const b = boundary?.completedTicks
+  const t = sample?.completedTicks
+  const n = sample?.msptSamples
+  if (b === undefined && t === undefined && n === undefined) return { kind: 'unknown' }
+  if (![b, t, n].every(Number.isSafeInteger) || b < 0 || t < b || n < 1 || n > Math.min(t, 1200)) {
+    return { kind: 'invalid' }
+  }
+  return {
+    kind: t - b > n ? 'post-boundary' : 'mixed',
+    boundaryCompletedTicks: b,
+    firstSampleTick: t - n + 1,
+    lastSampleTick: t,
+    retainedSamples: n
+  }
+}
+
 export function summarizePair (regions, single) {
   const legs = { regions, single }
   const count = regions.count
@@ -203,7 +222,11 @@ export function summarizePair (regions, single) {
     }
   }
   const workload = { players: count, holdSeconds: regions.hold, configuredTickWorkers: regions.tickWorkers, movedClients, destinationGroupCounts: groups, waveSizes: expectedWaves }
-  if (!expectedTelemetry) return { workload }
+  const holdWindows = Object.fromEntries(Object.entries(legs).map(([mode, leg]) => [
+    mode, classifyHoldWindow(leg.redistribution, leg.result)
+  ]))
+  holdWindows.bothPostBoundary = ['regions', 'single'].every(mode => holdWindows[mode].kind === 'post-boundary')
+  if (!expectedTelemetry) return { workload, holdWindows }
   const observed = Object.fromEntries(Object.entries(legs).map(([mode, leg]) => [mode, observedRedistribution(leg.slowTicks)]))
   const regionalBatches = observed.regions.globalTasksPerObservedTick
   const singleBatches = observed.single.globalTasksPerObservedTick
@@ -211,6 +234,7 @@ export function summarizePair (regions, single) {
     ? JSON.stringify(regionalBatches) === JSON.stringify(singleBatches) : null
   return {
     workload,
+    holdWindows,
     slowTickSamples: {
       minimumTickUs: 50_000,
       capPerRun: 16,

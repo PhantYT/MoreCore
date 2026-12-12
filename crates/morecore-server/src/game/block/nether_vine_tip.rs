@@ -56,6 +56,27 @@ pub fn reform_tip(
     }
 }
 
+/// Admit only a closed two-cell stem and head on the lost root. An
+/// unknown or non-air cell after the tip refuses the whole expansion.
+pub fn short_chain_falls(
+    root: BlockState,
+    body: Option<BlockState>,
+    tip: Option<BlockState>,
+    beyond: Option<BlockState>,
+    out: Direction,
+) -> bool {
+    if !falls(root, tip, beyond, out) {
+        return false;
+    }
+    body.is_some_and(|s| {
+        s.is_valid()
+            && matches!(
+                (s.block().name, out),
+                ("weeping_vines_plant", Direction::Down) | ("twisting_vines_plant", Direction::Up)
+            )
+    })
+}
+
 pub fn falls(
     support: BlockState,
     tip: Option<BlockState>,
@@ -112,6 +133,26 @@ mod tests {
             assert_eq!(reform_tip(tip, Some(tip), support, dir, 0), None);
             assert_eq!(reform_tip(tip, body, support, dir, 25), None);
         }
+    }
+
+    #[test]
+    fn short_chain_requires_matching_body_tip_and_known_clear_end() {
+        let root = BlockState::default_of("netherrack").unwrap();
+        let body = BlockState::default_of("weeping_vines_plant");
+        let tip = BlockState::default_of("weeping_vines");
+        let air = Some(BlockState::AIR);
+        assert!(short_chain_falls(root, body, tip, air, Direction::Down));
+        assert!(!short_chain_falls(root, body, tip, tip, Direction::Down));
+        assert!(!short_chain_falls(root, body, tip, None, Direction::Down));
+        assert!(!short_chain_falls(root, body, tip, air, Direction::Up));
+        assert!(!short_chain_falls(
+            root,
+            BlockState::default_of("twisting_vines_plant"),
+            tip,
+            air,
+            Direction::Down
+        ));
+        assert!(!short_chain_falls(root, body, None, air, Direction::Down));
     }
 
     #[test]

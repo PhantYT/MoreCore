@@ -184,6 +184,7 @@ pub struct ServerConfig {
     pub experimental_nether_vine_tip_support: bool,
     pub experimental_nether_vine_extension: bool,
     pub experimental_nether_vine_tip_reform: bool,
+    pub experimental_nether_vine_short_chain: bool,
     pub experimental_pane_slab_faces: bool,
     pub experimental_snowy_ground: bool,
     pub experimental_campfire_hay_signal: bool,
@@ -625,6 +626,8 @@ impl ServerConfig {
             experimental_nether_vine_extension: core.world.experimental_nether_vine_extension
                 && !core.world.persistent,
             experimental_nether_vine_tip_reform: core.world.experimental_nether_vine_tip_reform
+                && !core.world.persistent,
+            experimental_nether_vine_short_chain: core.world.experimental_nether_vine_short_chain
                 && !core.world.persistent,
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces
                 && core.world.experimental_neighbor_connections

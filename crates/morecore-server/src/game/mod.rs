@@ -269,7 +269,7 @@ const TICK_STATS_CAPACITY: usize = 1200;
 
 /// Tick time statistics for `/tps`.
 pub struct TickStats {
-    /// Durations of the last 1200 ticks (one minute) in microseconds.
+    /// Durations of the most recent 1200 completed ticks in microseconds.
     mspt: Vec<u32>,
     next: usize,
     started: Instant,
@@ -297,7 +297,7 @@ impl TickStats {
         self.ticks += 1;
     }
 
-    /// (average, maximum) milliseconds per tick over the last minute.
+    /// (average, maximum) milliseconds per tick in the current rolling window.
     pub fn mspt(&self) -> (f64, f64) {
         if self.mspt.is_empty() {
             return (0.0, 0.0);
@@ -321,6 +321,11 @@ impl TickStats {
             let i = (p * samples.len()).div_ceil(100) - 1;
             f64::from(samples[i]) / 1000.0
         })
+    }
+
+    /// Completed ticks since start and samples retained in the current rolling window.
+    fn window_coverage(&self) -> (u64, usize) {
+        (self.ticks, self.mspt.len())
     }
 
     /// Samples currently retained and ticks at or beyond the 50-ms budget;

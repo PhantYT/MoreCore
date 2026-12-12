@@ -54,6 +54,7 @@ const ironDoorPowerFixture = process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
 const vineSupportFixture = process.env.MC_PLAIN_VINE_SUPPORT_LOSS === '1'
 const netherVineExtendFixture = process.env.MC_PLAIN_NETHER_VINE_EXTENSION === '1'
 const netherVineReformFixture = process.env.MC_PLAIN_NETHER_VINE_TIP_REFORM === '1'
+const netherVineChainFixture = process.env.MC_PLAIN_NETHER_VINE_SHORT_CHAIN === '1'
 const netherVineTipFixture = process.env.MC_PLAIN_NETHER_VINE_TIP_SUPPORT === '1' || netherVineExtendFixture
 const vineCappedSideFixture = process.env.MC_PLAIN_VINE_CAPPED_SIDE === '1'
 const vineCeilingFixture = process.env.MC_PLAIN_VINE_CEILING_LOSS === '1' || vineCappedSideFixture
@@ -127,7 +128,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || netherVineReformFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -142,8 +143,9 @@ async function launch (label, experimental) {
       (vineSupportFixture || vineCeilingFixture ? 'experimental-neighbor-connections = true\n' : '') +
       (vineSupportFixture && experimental ? 'experimental-vine-support-loss = true\n' : '') +
       (netherVineTipFixture && experimental ? `experimental-nether-vine-${netherVineExtendFixture ? 'extension' : 'tip-support'} = true\n` : '') +
-      (netherVineReformFixture ? 'flat-layers = "minecraft:bedrock,minecraft:netherrack,minecraft:twisting_vines_plant,minecraft:twisting_vines,minecraft:air,minecraft:weeping_vines,minecraft:weeping_vines_plant,minecraft:netherrack"\n' : '') +
+      (netherVineReformFixture || netherVineChainFixture ? 'flat-layers = "minecraft:bedrock,minecraft:netherrack,minecraft:twisting_vines_plant,minecraft:twisting_vines,minecraft:air,minecraft:weeping_vines,minecraft:weeping_vines_plant,minecraft:netherrack"\n' : '') +
       (netherVineReformFixture && experimental ? 'experimental-nether-vine-tip-reform = true\n' : '') +
+      (netherVineChainFixture && experimental ? 'experimental-nether-vine-short-chain = true\n' : '') +
       (vineCeilingFixture && experimental ? 'experimental-vine-ceiling-loss = true\n' : '') +
       (ironDoorPowerFixture && experimental ? 'experimental-direct-iron-doors = true\n' : '') +
       (campfireWetFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${campfireFlowing ? 3 : 0}]"\n` : '') +
@@ -293,7 +295,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : netherVineReformFixture ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -860,6 +862,39 @@ async function check (server, actor, viewer, enabled) {
         'disabled or flowing source entered the single-cell bubble path')
     }
     console.log(`PASS ${actor.version}: ${enabled && !soulBubbleFlowing ? `known one-cell ${bubbleDirection} bubble after delay; direct support loss restores source` : 'bubble guard leaves water unchanged'}.`)
+    return
+  }
+  if (netherVineChainFixture) {
+    const twist = at(0, 2).offset(0, -1, 0)
+    const weep = at(0, -2).offset(0, 1, 0)
+    const beyondBlocked = at(2, 0)
+    const controlTip = beyondBlocked.offset(0, -1, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const mine = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'seeded native vine root did not break')
+    }
+    actor.bot.chat(`/setblock ${beyondBlocked.x} ${beyondBlocked.y} ${beyondBlocked.z} stone`)
+    await wait(() => have(beyondBlocked, 'stone'), 'beyond-tip control block was not placed')
+    await mine(controlTip.offset(0, -2, 0))
+    await sendFence()
+    assert.ok(have(controlTip.offset(0, -1, 0), 'twisting_vines_plant') && have(controlTip, 'twisting_vines'),
+      'explicitly unproven bounded neighborhood partially detached')
+    const cases = [
+      { tip: twist, name: 'twisting_vines', dy: -1 },
+      { tip: weep, name: 'weeping_vines', dy: 1 }
+    ]
+    for (const [index, { tip, name, dy }] of cases.entries()) {
+      const body = tip.offset(0, dy, 0)
+      const root = tip.offset(0, 2 * dy, 0)
+      assert.ok(have(tip, name) && have(body, `${name}_plant`) && have(root, 'netherrack'),
+        'canonical two-cell vine states were not replicated')
+      await mine(root)
+      await wait(() => have(tip, enabled ? 'air' : name) &&
+        have(body, enabled ? 'air' : `${name}_plant`), 'direct native root break did not remove the whole exact two-cell vine')
+      if (index === 0) assert.ok(have(weep, 'weeping_vines'), 'other vertical vine was affected')
+    }
+    console.log(`PASS ${actor.version}: ${enabled ? 'both complete two-cell vertical chains fall with root; covered guard stays untouched' : 'short-chain vine updates remain disabled'}.`)
     return
   }
   if (netherVineReformFixture) {
