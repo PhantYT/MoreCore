@@ -522,6 +522,48 @@ pub(super) fn broadcast_environmental_hurt(
     }
 }
 
+/// The local actor already receives the finish-use entity event. This sound
+/// reaches only nearby observers who track the actor, after the commit.
+pub(super) fn broadcast_food_completion(
+    region: &mut Region,
+    ctx: &Shared<'_>,
+    actor: usize,
+    drank_honey: bool,
+) {
+    use morecore_protocol::packets::play::{CommandSound, SoundCategory};
+
+    let p = &region.players[actor];
+    let pos = p.pos;
+    let chunk = p.chunk();
+    let sound = morecore_types::Identifier::parse(if drank_honey {
+        "minecraft:item.honey_bottle.drink"
+    } else {
+        "minecraft:entity.generic.eat"
+    })
+    .expect("static food sound identifier");
+    let event = CommandSound {
+        category: SoundCategory::Player,
+        sound: &sound,
+        pos,
+        volume: 1.0,
+        pitch: 1.0,
+        seed: (ctx.tick.rotate_left(21) ^ p.id.rotate_left(9)) as i64,
+    };
+    let mut frames = Frames::new(&event, ctx.encoder);
+    for viewer in viewer_indices(region, actor) {
+        let p = &mut region.players[viewer];
+        if viewer == actor || p.removed || p.conn.is_closed() || !p.view.sent.contains(&chunk) {
+            continue;
+        }
+        let distance_squared: f64 = p.pos.into_iter().zip(pos).map(|(a, b)| (a - b).powi(2)).sum();
+        if distance_squared < 16.0 * 16.0 {
+            if let Some(frame) = frames.get(p.version) {
+                p.conn.send_frame(frame);
+            }
+        }
+    }
+}
+
 fn send_to_viewers<P: morecore_protocol::packets::Clientbound>(
     g: &mut Region,
     ctx: &Shared<'_>,
@@ -765,6 +807,7 @@ mod tests {
             block_ack: None,
             last_crop_harvest_sequence: None,
             last_cake_bite_sequence: None,
+            last_floor_bell_ring: None,
             last_cauldron_use: None,
             last_beetroot_fertilize_sequence: None,
             joined_tick: 0,

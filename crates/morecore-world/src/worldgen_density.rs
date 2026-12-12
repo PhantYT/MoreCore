@@ -534,6 +534,7 @@ pub struct LegacyNetherSurfaceSignals {
     factory: crate::worldgen_random::LegacyPositional,
     surface: crate::worldgen_octaves::NormalNoise,
     selector: crate::worldgen_octaves::NormalNoise,
+    patch: crate::worldgen_octaves::NormalNoise,
 }
 
 impl LegacyNetherSurfaceSignals {
@@ -544,11 +545,20 @@ impl LegacyNetherSurfaceSignals {
         let factory = LegacyPositional::fork(&mut LegacyRandom::from_seed(seed));
         Some(Self {
             factory,
-            surface: NormalNoise::legacy_surface_noise(&mut factory.named("minecraft:surface"), -6, 3)?,
+            surface: NormalNoise::legacy_surface_noise(
+                &mut factory.named("minecraft:surface"),
+                -6,
+                &[1.0; 3],
+            )?,
             selector: NormalNoise::legacy_surface_noise(
                 &mut factory.named("minecraft:nether_state_selector"),
                 -4,
-                1,
+                &[1.0],
+            )?,
+            patch: NormalNoise::legacy_surface_noise(
+                &mut factory.named("minecraft:patch"),
+                -5,
+                &[1.0, 0.0, 0.0, 0.0, 0.0, 0.013333333333333334],
             )?,
         })
     }
@@ -560,11 +570,103 @@ impl LegacyNetherSurfaceSignals {
         let random = self.factory.at(x, 0, z).next_f64();
         Some(((surface * 2.75 + 3.0 + random * 0.25) as i32, selector))
     }
+
+    /// Raw named PATCH sampled by the Nether surface rules; not a biome or floor decision.
+    pub fn patch(&self, x: i32, z: i32) -> Option<f64> {
+        self.patch.sample(f64::from(x), 0.0, f64::from(z))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Geometry is intentionally limited to the fixture's single solid run and fixed biome.
+    fn soul_gravel_fixture_kind(y: i32, column_top: i32, depth: i32, selector: f64, patch: f64) -> u8 {
+        if y < 12 || y > column_top {
+            return 0;
+        }
+        let ceiling = y - 11 <= depth + 1;
+        let floor = column_top + 1 - y <= depth + 1;
+        if !ceiling && floor && (30..35).contains(&(column_top + 1)) && patch >= -0.012 {
+            5
+        } else if ceiling || floor {
+            if selector >= 0.0 { 2 } else { 3 }
+        } else {
+            1
+        }
+    }
+
+    #[test]
+    fn java_soul_valley_gravel_band_respects_floor_depth_and_patch_threshold() {
+        let cases = include_str!("../../../tools/datagen/worldgen-nether-soul-gravel-points-1.21.11.txt");
+        assert_eq!(cases.lines().count(), 6);
+        let signals = LegacyNetherSurfaceSignals::from_seed(-1).unwrap();
+        for row in cases.lines() {
+            let mut cells = row.split_ascii_whitespace();
+            assert_eq!(cells.next(), Some("gravel-point"));
+            let x = cells.next().unwrap().parse().unwrap();
+            let top = cells.next().unwrap().parse().unwrap();
+            let z = cells.next().unwrap().parse().unwrap();
+            let expected = u64::from_str_radix(cells.next().unwrap(), 16).unwrap();
+            let material = cells.next().unwrap().parse::<u8>().unwrap();
+            assert!(cells.next().is_none());
+            let (depth, selector) = signals.sample(x, z).unwrap();
+            let patch = signals.patch(x, z).unwrap();
+            assert_eq!(depth, 4);
+            assert_eq!(patch.to_bits(), expected, "{row}");
+            assert_eq!(
+                soul_gravel_fixture_kind(top, top, depth, selector, patch),
+                material,
+                "{row}"
+            );
+            assert_eq!(soul_gravel_fixture_kind(top - 5, top, depth, selector, patch), 1);
+            assert_ne!(soul_gravel_fixture_kind(12, top, depth, selector, patch), 5);
+        }
+
+        let rows = include_str!("../../../tools/datagen/worldgen-nether-soul-gravel-platform-1.21.11.txt");
+        assert_eq!(rows.lines().count(), 3);
+        for row in rows.lines() {
+            let mut cells = row.split_ascii_whitespace();
+            assert_eq!(cells.next(), Some("gravel-platform"));
+            let seed = cells.next().unwrap().parse().unwrap();
+            let totals: [usize; 4] = std::array::from_fn(|_| cells.next().unwrap().parse().unwrap());
+            let expected = u64::from_str_radix(cells.next().unwrap(), 16).unwrap();
+            let by_top: [usize; 8] = std::array::from_fn(|_| cells.next().unwrap().parse().unwrap());
+            assert!(cells.next().is_none());
+            let surface = LegacyNetherSurfaceSignals::from_seed(seed).unwrap();
+            let mut columns = [(0, 0.0, 0.0); 256];
+            for (i, column) in columns.iter_mut().enumerate() {
+                let x = -48 + (i % 16) as i32;
+                let z = 48 + (i / 16) as i32;
+                let (d, s) = surface.sample(x, z).unwrap();
+                *column = (d, s, surface.patch(x, z).unwrap());
+            }
+            let mut counts = [0; 4];
+            let mut gravel = [0; 8];
+            let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+            for y in 11..=36 {
+                for (i, &(d, s, p)) in columns.iter().enumerate() {
+                    let top = 28 + (i % 8) as i32;
+                    let kind = if y == 29 && i == 1 {
+                        4
+                    } else {
+                        soul_gravel_fixture_kind(y, top, d, s, p)
+                    };
+                    match kind {
+                        1..=3 => counts[usize::from(kind) - 1] += 1,
+                        5 => {
+                            counts[3] += 1;
+                            gravel[i % 8] += 1;
+                        }
+                        _ => {}
+                    }
+                    hash = (hash ^ u64::from(kind)).wrapping_mul(0x0000_0100_0000_01b3);
+                }
+            }
+            assert_eq!((counts, gravel, hash), (totals, by_top, expected), "{row}");
+        }
+    }
 
     #[test]
     fn java_nether_surface_signals_and_controlled_soul_valley_platform() {

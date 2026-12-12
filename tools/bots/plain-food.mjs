@@ -53,6 +53,7 @@ const testHoney = foodKind === 'honey_bottle'
 const initialCount = remainder && !testHoney ? 1 : 2
 const offhand = process.env.MC_PLAIN_FOOD_OFFHAND === '1'
 const testMetadata = process.env.MC_PLAIN_FOOD_METADATA === '1'
+const testFoodSound = process.env.MC_PLAIN_FOOD_SOUND === '1'
 const foodSlot = offhand ? 45 : 36
 const servers = []
 const clients = new Set()
@@ -137,7 +138,7 @@ function problem (server, state) {
 
 function enter (server, profile) {
   const { name, version } = profile
-  const state = { name, version, legacy: version === '1.16.5', positions: 0, health: [], completions: 0, livingFlags: [], messages: [], drops: [], removals: [], slots: Array(46).fill(null), fence: 0, sequence: 0 }
+  const state = { name, version, legacy: version === '1.16.5', positions: 0, health: [], completions: 0, livingFlags: [], sounds: [], messages: [], drops: [], removals: [], slots: Array(46).fill(null), fence: 0, sequence: 0 }
   const bot = state.bot = mineflayer.createBot({
     host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
     logErrors: false, hideErrors: true, physicsEnabled: false
@@ -166,7 +167,17 @@ function enter (server, profile) {
   bot._client.on('entity_status', p => {
     if (p.entityId === bot.entity?.id && p.entityStatus === 9) state.completions++
   })
-  if (testMetadata) {
+  if (testFoodSound) {
+    for (const packet of ['named_sound_effect', 'sound_effect']) {
+      bot._client.on(packet, event => {
+        const name = event.soundName ?? event.sound?.data?.soundName
+        if (name === 'minecraft:entity.generic.eat' || name === 'minecraft:item.honey_bottle.drink') {
+          state.sounds.push({ name, category: event.soundCategory ?? event.category })
+        }
+      })
+    }
+  }
+  if (testMetadata || testFoodSound) {
     bot._client.on('entity_metadata', packet => {
       const flags = packet.metadata.find(entry => entry.key === (state.legacy ? 7 : 8))
       if (flags && typeof flags.value === 'number') state.livingFlags.push([packet.entityId, flags.value])
@@ -259,6 +270,7 @@ async function check (server, state, index, enabled) {
     state.bot.chat('/morecore test-item ' + foodKind + ' ' + initialCount)
     await sendFence()
     assert.equal(state.drops.length, 0, 'food fixture must not spawn before opt-in')
+    assert.deepEqual(state.sounds, [], 'disabled food emitted a completion sound')
     await command('damage 5', [15, 20, 5])
     const baseline = state.health.length
     await sleep(4500)
@@ -292,11 +304,28 @@ async function check (server, state, index, enabled) {
   const readFlags = viewer => viewer.livingFlags
     .filter(([id]) => id === state.bot.entity.id)
     .map(([, flags]) => flags)
-  if (testMetadata) {
+  if (testMetadata || testFoodSound) {
     observer = enter(server, { name: `FoodWatcher${index}`, version: versions[(index + 1) % versions.length] })
     await wait(() => observer.bot.entity && observer.positions > 0, 'watcher login')
     state.bot.chat(`/tp ${observer.name} ${state.name}`)
     await wait(() => readFlags(observer).includes(0), 'watcher did not receive the initial inactive entity flags')
+  }
+  let farObserver
+  if (testFoodSound) {
+    farObserver = enter(server, { name: `FoodFar${index}`, version: versions[(index + 2) % versions.length] })
+    await wait(() => farObserver.bot.entity && farObserver.positions, 'far watcher login')
+    const destination = [x + 35, 4, z]
+    state.bot.chat('/tp ' + farObserver.name + ' ' + destination.join(' '))
+    await wait(() => same(farObserver.position, destination), 'far watcher did not reach its arena')
+  }
+  const expectSound = async expected => {
+    if (!testFoodSound) return
+    if (expected) await wait(() => observer.sounds.length >= expected, 'near tracked observer missed completion sound')
+    const name = testHoney ? 'minecraft:item.honey_bottle.drink' : 'minecraft:entity.generic.eat'
+    assert.equal(observer.sounds.length, expected, 'sound did not match committed consumption count')
+    assert.ok(observer.sounds.every(event => event.name === name && event.category === (observer.legacy ? 7 : 'player')))
+    assert.deepEqual(state.sounds, [], 'server duplicated the local consumer sound')
+    assert.deepEqual(farObserver.sounds, [], 'server leaked the sound to a far observer')
   }
   const sources = observer ? [state, observer] : []
   const activeFlag = offhand ? 3 : 1
@@ -326,6 +355,7 @@ async function check (server, state, index, enabled) {
     assert.equal(heldCount(), initialCount, label + ': food count changed')
     assert.deepEqual(state.health.slice(before), [], label + ': unexpected health update')
     assert.equal(state.completions, 0, label + ': unexpected completion event')
+    await expectSound(0)
     release()
   }
 
@@ -346,6 +376,7 @@ async function check (server, state, index, enabled) {
       await wait(() => bottles() === drink && heldCount() === 2 - drink &&
         state.completions === drink, 'wrong count of consumed honey or empty glass bottles')
       release()
+      await expectSound(drink)
       if (drink === 1) assert.notEqual(state.slots[foodSlot]?.itemId, glass,
         'stacked remainder replaced the still-present honey')
     }
@@ -400,6 +431,7 @@ async function check (server, state, index, enabled) {
   await expect(before, [20, 20, saturation], 'one food restores expected hunger and saturation')
   assert.ok(performance.now() - started >= useTicks * 50 - 150, `use finished earlier than ${useTicks} ticks allows`)
   await wait(finalItem, 'server did not consume exactly one ' + foodKind + ' or return its remainder')
+  await expectSound(1)
   await waitFlags(completedMarks, [activeFlag, 0], 'watchers never saw completed use clear')
   if (testMetadata) console.log(
     `PASS ${state.version}: eater and ${observer.version} watcher saw flags ${activeFlag} → 0 on completion and cancellation.`)

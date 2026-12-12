@@ -40,6 +40,7 @@ const ironDoorPowerFixture = process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
 const vineSupportFixture = process.env.MC_PLAIN_VINE_SUPPORT_LOSS === '1'
 const soulBubbleFixture = process.env.MC_PLAIN_SOUL_BUBBLE === '1'
 const soulBubbleFlowing = process.env.MC_PLAIN_SOUL_BUBBLE_FLOWING === '1'
+const floorBellFixture = process.env.MC_PLAIN_FLOOR_BELL_RING === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -95,6 +96,7 @@ async function launch (label, experimental) {
   }))))
   if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+      (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (soulBubbleFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${soulBubbleFlowing ? 3 : 0}]"\n` : '') +
       (soulBubbleFixture && experimental ? 'experimental-single-soul-bubble = true\n' : '') +
       (vineSupportFixture ? 'experimental-neighbor-connections = true\n' : '') +
@@ -267,6 +269,66 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (floorBellFixture) {
+    const floor = at(0, 2)
+    const bell = floor.offset(0, 1, 0)
+    const nearFloor = floor.offset(0, 0, -1)
+    const blocker = nearFloor.offset(0, 1, 0)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const heard = states.map(() => [])
+    for (const [index, state] of states.entries()) {
+      for (const packet of ['named_sound_effect', 'sound_effect']) {
+        state.bot._client.on(packet, event => {
+          if ((event.soundName ?? event.sound?.data?.soundName) === 'minecraft:block.bell.use') heard[index].push(event)
+        })
+      }
+    }
+    const rings = n => heard.every(events => events.length === n)
+    const clear = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'fixture cover did not break')
+    }
+    const ground = actor.legacy ? { onGround: true } :
+      { flags: { onGround: true, hasHorizontalCollision: false } }
+    actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
+    await place('stone', 0, floor)
+    await place('bell', 1, bell)
+    await place('stone', 2, nearFloor)
+    await place('stone', 2, blocker)
+    assert.ok(prop(bell, 'attachment', 'floor') && prop(bell, 'facing', 'south'))
+    select(4)
+    use(bell, 2, [0.5, 0.5, 0])
+    await sendFence()
+    assert.ok(rings(0), 'blocked low bell strike leaked a sound')
+    await clear(blocker)
+    use(bell, 2, [0.5, 0.9, 0])
+    use(bell, 4, [0, 0.5, 0.5])
+    use(bell, 1, [0.5, 1, 0.5])
+    await sendFence()
+    assert.ok(rings(0), 'high, off-axis or vertical strike rang a floor bell')
+    use(bell, 2, [0.5, 0.5, 0])
+    use(bell, 2, [0.5, 0.5, 0])
+    if (enabled) {
+      await wait(() => rings(1), 'valid low swing-axis strike did not emit exactly one native bell sound')
+      for (const [event] of heard) {
+        assert.equal(event.x, (bell.x + 0.5) * 8)
+        assert.equal(event.y, (bell.y + 0.5) * 8)
+        assert.equal(event.z, (bell.z + 0.5) * 8)
+        assert.equal(event.volume, 2)
+        assert.equal(event.pitch, 1)
+      }
+    }
+    await sendFence()
+    assert.ok(rings(enabled ? 1 : 0) && have(bell, 'bell') && prop(bell, 'powered', false),
+      'ring changed block state or sent duplicate/default sound')
+    await clear(floor)
+    use(bell, 2, [0.5, 0.5, 0])
+    await sendFence()
+    assert.ok(rings(enabled ? 1 : 0), 'unsupported floor bell rang')
+    console.log(`PASS ${actor.version}: ${enabled ? 'low visible floor bell strike sounds once; invalid and blocked strikes are silent' : 'floor bell interaction remains disabled'}.`)
+    return
   }
   if (soulBubbleFixture) {
     const source = at(0, 2).offset(0, -1, 0)

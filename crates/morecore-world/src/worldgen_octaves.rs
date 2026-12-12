@@ -51,18 +51,29 @@ impl PerlinOctaves {
     }
 
     /// Legacy source with the named octave layout used by ordinary Nether surface noises.
-    fn from_named_legacy(random: &mut LegacyRandom, first: i32, len: usize) -> Option<Self> {
-        if !matches!((first, len), (-4, 1) | (-6, 3)) {
+    fn from_named_legacy(random: &mut LegacyRandom, first: i32, weights: &[f64]) -> Option<Self> {
+        if weights.is_empty()
+            || weights.len() > MAX_OCTAVES
+            || !(-32..=16).contains(&first)
+            || first + weights.len() as i32 - 1 > 16
+            || weights
+                .iter()
+                .any(|a| !(-MAX_AMPLITUDE..=MAX_AMPLITUDE).contains(a))
+        {
             return None;
         }
         let fork = crate::worldgen_random::LegacyPositional::fork(random);
-        let octaves = (0..len)
-            .map(|i| {
-                let key = format!("octave_{}", first + i as i32);
-                Some((1.0, ImprovedNoise::from_legacy(&mut fork.named(&key))))
+        let octaves = weights
+            .iter()
+            .enumerate()
+            .map(|(i, &weight)| {
+                (weight != 0.0).then(|| {
+                    let key = format!("octave_{}", first + i as i32);
+                    (weight, ImprovedNoise::from_legacy(&mut fork.named(&key)))
+                })
             })
             .collect();
-        let n = 2.0_f64.powi(len as i32);
+        let n = 2.0_f64.powi(weights.len() as i32);
         Some(Self {
             octaves,
             input_factor: 2.0_f64.powi(first),
@@ -169,10 +180,19 @@ impl NormalNoise {
         })
     }
 
-    pub(crate) fn legacy_surface_noise(random: &mut LegacyRandom, first: i32, len: usize) -> Option<Self> {
-        let first_stack = PerlinOctaves::from_named_legacy(random, first, len)?;
-        let second = PerlinOctaves::from_named_legacy(random, first, len)?;
-        let expected_deviation = 0.1 * (1.0 + 1.0 / len as f64);
+    pub(crate) fn legacy_surface_noise(
+        random: &mut LegacyRandom,
+        first: i32,
+        weights: &[f64],
+    ) -> Option<Self> {
+        if weights.len() > MAX_OCTAVES {
+            return None;
+        }
+        let start = weights.iter().position(|&w| w != 0.0)?;
+        let end = weights.iter().rposition(|&w| w != 0.0)?;
+        let first_stack = PerlinOctaves::from_named_legacy(random, first, weights)?;
+        let second = PerlinOctaves::from_named_legacy(random, first, weights)?;
+        let expected_deviation = 0.1 * (1.0 + 1.0 / (end - start + 1) as f64);
         Some(Self {
             first: first_stack,
             second,

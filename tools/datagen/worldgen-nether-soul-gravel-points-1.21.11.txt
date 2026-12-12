@@ -1,0 +1,6 @@
+gravel-point -40 28 48 3fb9e04ea8313e59 2
+gravel-point -39 29 48 3fbc51d4b33b4d04 5
+gravel-point -43 33 48 3fac20e93bc0629e 5
+gravel-point -42 34 48 3fb2bbe551d84f12 2
+gravel-point -45 31 49 bf891a9586b76b6a 3
+gravel-point -44 32 50 bf744fe14057aafb 5

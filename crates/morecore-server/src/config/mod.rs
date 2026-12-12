@@ -115,6 +115,7 @@ pub struct ServerConfig {
     pub experimental_survival_cauldron_refill: bool,
     pub experimental_plain_flower_pots: bool,
     pub experimental_plain_composters: bool,
+    pub experimental_floor_bell_ring: bool,
     pub experimental_placement_sound: bool,
     pub experimental_chests: bool,
     pub experimental_retained_chest_view: bool,
@@ -482,6 +483,7 @@ impl ServerConfig {
                 && core.world.experimental_block_use
                 && core.world.experimental_ground_items
                 && !core.world.persistent,
+            experimental_floor_bell_ring: core.world.experimental_floor_bell_ring && !core.world.persistent,
             experimental_retained_chest_view: core.world.experimental_retained_chest_view
                 && core.world.persistent,
             experimental_placement_sound: core.world.experimental_placement_sound,

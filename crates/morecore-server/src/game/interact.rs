@@ -4752,6 +4752,85 @@ impl Region {
         }
     }
 
+    fn try_ring_floor_bell(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        pos: BlockPos,
+        face: Direction,
+        hit_y: f32,
+    ) -> bool {
+        use morecore_protocol::packets::play::{CommandSound, SoundCategory};
+
+        let p = &self.players[player];
+        if p.game_mode != GameMode::Creative
+            || p.inventory.main_hand().is_some()
+            || p.inventory.off_hand().is_some()
+            || !self.vetted_terrain_item_target(ctx, player, pos)
+        {
+            return false;
+        }
+        let Some(state) = self.chunks.loaded_terrain_block(pos) else {
+            return false;
+        };
+        if !block::bell_ring::strike(
+            state,
+            self.chunks.loaded_terrain_block(pos.relative(Direction::Down)),
+            face,
+            hit_y,
+        ) {
+            return false;
+        }
+        if p.last_floor_bell_ring
+            .is_some_and(|last| ctx.tick.saturating_sub(last) < 4)
+        {
+            return true;
+        }
+        let [x, y, z] = p.pos;
+        if !clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+            self.may_use(sample.chunk())
+                && self
+                    .chunks
+                    .loaded_terrain_block(sample)
+                    .is_some_and(BlockState::is_air)
+        }) {
+            return true;
+        }
+        self.players[player].last_floor_bell_ring = Some(ctx.tick);
+        let name =
+            morecore_types::Identifier::parse("minecraft:block.bell.use").expect("static sound identifier");
+        let center = [pos.x, pos.y, pos.z].map(|coordinate| f64::from(coordinate) + 0.5);
+        let event = CommandSound {
+            category: SoundCategory::Block,
+            sound: &name,
+            pos: center,
+            volume: 2.0,
+            pitch: 1.0,
+            seed: pos.pack() ^ ctx.tick.rotate_left(21) as i64,
+        };
+        let mut frames = Frames::new(&event, ctx.encoder);
+        for listener in &mut self.players {
+            if listener.removed
+                || !listener.view.sent.contains(&pos.chunk())
+                || (listener.version == ProtocolVersion::V1_16_5 && !(0..256).contains(&pos.y))
+            {
+                continue;
+            }
+            let distance_squared: f64 = listener
+                .pos
+                .into_iter()
+                .zip(center)
+                .map(|(coordinate, target)| (coordinate - target).powi(2))
+                .sum();
+            if distance_squared < 32.0 * 32.0
+                && let Some(frame) = frames.get(listener.version)
+            {
+                listener.conn.send_frame(frame);
+            }
+        }
+        true
+    }
+
     fn try_use_plain_composter(
         &mut self,
         ctx: &Shared<'_>,
@@ -5374,6 +5453,13 @@ impl Region {
             && ctx.config.experimental_sweet_berry_harvest
             && hand == Hand::Main
             && self.try_pick_sweet_berries(ctx, i, pos, face, sequence)
+        {
+            return;
+        }
+        if may_use_block
+            && ctx.config.experimental_floor_bell_ring
+            && hand == Hand::Main
+            && self.try_ring_floor_bell(ctx, i, pos, face, cursor[1])
         {
             return;
         }
@@ -6403,9 +6489,10 @@ impl Region {
         p.metadata_dirty |= previous != p.eating.hand();
     }
 
-    pub(super) fn tick_food(&mut self, tick: u64, difficulty: u8, saturated_regen: bool) {
+    pub(super) fn tick_food(&mut self, ctx: &Shared<'_>, difficulty: u8) {
         use morecore_protocol::packets::play::EntityEvent;
-        for p in &mut self.players {
+        let mut completed = Vec::new();
+        for (index, p) in self.players.iter_mut().enumerate() {
             if p.removed
                 || p.awaiting_teleport.is_some()
                 || p.dimension_switch_pending
@@ -6424,7 +6511,7 @@ impl Region {
                         .is_some_and(|food| food.always_edible || p.vitals.can_eat())
                 });
             let mut changed = false;
-            if let Some((plan, food)) = p.eating.observe(candidate, tick) {
+            if let Some((plan, food)) = p.eating.observe(candidate, ctx.tick) {
                 // Compute stats first; neither hunger nor item count changes if the
                 // authoritative inventory token is invalid at commit.
                 let mut after = p.vitals;
@@ -6439,18 +6526,23 @@ impl Region {
                         entity_id: p.entity_id,
                         event: 9,
                     });
+                    completed.push((index, food.always_edible));
                     changed = true;
                 }
             }
             p.metadata_dirty |= previous != p.eating.hand();
             changed |= if difficulty == 0 {
-                p.regen.tick_peaceful(tick, &mut p.vitals)
+                p.regen.tick_peaceful(ctx.tick, &mut p.vitals)
             } else {
-                p.regen.tick(tick, &mut p.vitals, saturated_regen)
+                p.regen
+                    .tick(ctx.tick, &mut p.vitals, ctx.config.experimental_saturated_regen)
             };
             if changed {
                 p.send_vitals();
             }
+        }
+        for (index, drank_honey) in completed {
+            super::tracker::broadcast_food_completion(self, ctx, index, drank_honey);
         }
     }
 
