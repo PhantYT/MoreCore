@@ -36,7 +36,8 @@ const testAirRecovery = process.env.MC_VITALS_AIR_RECOVERY === '1'
 const testPlainHelmetAir = process.env.MC_VITALS_PLAIN_HELMET_AIR === '1'
 const testAirProtocol = process.env.MC_VITALS_AIR_PROTOCOL === '1'
 const testAirSurface = process.env.MC_VITALS_AIR_SURFACE === '1'
-const testUnderwaterExhaustion = process.env.MC_VITALS_UNDERWATER_EXHAUSTION === '1'
+const testUnderwaterNeighbor = process.env.MC_VITALS_UNDERWATER_NEIGHBOR === '1'
+const testUnderwaterExhaustion = testUnderwaterNeighbor || process.env.MC_VITALS_UNDERWATER_EXHAUSTION === '1'
 const testWadingNeighbor = process.env.MC_VITALS_WADING_NEIGHBOR === '1'
 const testWadingExhaustion = testWadingNeighbor || process.env.MC_VITALS_WADING_EXHAUSTION === '1'
 const testDrowning = testWadingExhaustion || testUnderwaterExhaustion || testAirSurface || testPlainHelmetAir || testAirProtocol || testAirRecovery || process.env.MC_VITALS_DROWNING === '1'
@@ -263,13 +264,37 @@ async function checkDrowning (server, state, index, enabled) {
       await wait(() => state.messages.slice(mark).some(m => m.includes(reply)), 'could not seed exact water exhaustion')
     }
     const last = () => state.health.at(-1)
-    if (enabled) await arm(testWadingNeighbor ? 3.9984 : testWadingExhaustion ? 3.9966 : 3.9964, 'No visible vitals change.')
-    const start = testWadingNeighbor ? [x + 0.42, 6, 5.92] : testWadingExhaustion ? [x, 6, 5.5] : wet
+    if (enabled) await arm(testUnderwaterNeighbor ? 3.9978 : testWadingNeighbor ? 3.9984 : testWadingExhaustion ? 3.9966 : 3.9964, 'No visible vitals change.')
+    const start = testUnderwaterNeighbor ? [x + 0.42, 4, 5.92] : testWadingNeighbor ? [x + 0.42, 6, 5.92] : testWadingExhaustion ? [x, 6, 5.5] : wet
     await sustain(dry, 220)
     positionPacket(state, start, false)
     await fence('entered')
     await sustain(start, 450)
     assert.deepEqual(last(), [20, 20, 5], 'dry approach, entry, or stationary immersion charged exhaustion')
+    if (testUnderwaterNeighbor) {
+      // Both occupied columns and the diagonal control are real water blocks.
+      for (const [cx, cz] of [[Math.floor(x), 5], [Math.floor(x) + 1, 5], [Math.floor(x) + 1, 6]]) {
+        await wait(() => [4, 5, 6].every(y => {
+          const block = state.bot.blockAt(new Vec3(cx, y, cz))
+          return block?.name === 'water' && Number(block.getProperties().level) === 0
+        }), 'fixture is not exact loaded source water')
+      }
+      positionPacket(state, [x + 0.59, 4.17, 6.09], false)
+      await fence('submerged-diagonal')
+      assert.deepEqual(last(), [20, 20, 5], 'diagonal skipping source columns must not charge')
+      positionPacket(state, start, false)
+      await fence('submerged-reset')
+      assert.deepEqual(last(), [20, 20, 5], 'reverse diagonal must not charge')
+      const advanced = [x + 0.59, 4.17, start[2]]
+      positionPacket(state, advanced, false) // 24 cm XYZ; horizontal 17 cm alone cannot cross.
+      await fence('submerged-cardinal')
+      if (enabled) await wait(() => last()?.[2] === 4, 'one known immersed cardinal border did not charge XYZ distance')
+      await sustain(advanced, 650)
+      assert.deepEqual(last(), [20, 20, enabled ? 4 : 5], 'stationary or disabled cardinal crossing changed more vitals')
+      if (enabled) assert.ok(state.air.some(air => air < 300), 'the eyes did not become immersed')
+      console.log(`PASS ${state.version}: adjacent immersed source crossing ${enabled ? 'charges XYZ distance and excludes diagonals' : 'remains disabled'}.`)
+      return
+    }
     if (testWadingNeighbor) {
       const diagonal = [x + 0.59, 6, 6.09]
       positionPacket(state, diagonal, false)

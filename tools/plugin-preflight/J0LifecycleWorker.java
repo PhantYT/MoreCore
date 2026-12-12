@@ -24,7 +24,10 @@ public final class J0LifecycleWorker {
         String onCommand() { ++commands; return "pong"; }
         void onFailedCommand() { throw new FixtureCallbackFailure(); }
         void onScheduledCallback() { ++scheduled; }
-        void onDisable() { ++disabled; }
+        void onDisable(boolean fail) {
+            ++disabled;
+            if (fail) throw new FixtureCallbackFailure();
+        }
         String trace() {
             return "OK TRACE " + loaded + " " + enabled + " " + commands + " " + scheduled + " " + disabled;
         }
@@ -80,9 +83,9 @@ public final class J0LifecycleWorker {
                 }
                 yield "OK TICK idle";
             }
-            case "DISABLE" -> {
+            case "DISABLE", "DISABLE fail" -> {
                 if (state != State.ENABLED) yield "ERR STATE";
-                disable();
+                disable(command.equals("DISABLE fail"));
                 yield "OK DISABLE";
             }
             case "TRACE" -> {
@@ -107,10 +110,12 @@ public final class J0LifecycleWorker {
         period = 0;
     }
 
-    private void disable() {
+    private void disable(boolean fail) {
         clearSchedule();
-        hooks.onDisable();
+        // Revoke callback admission before teardown; even a failing teardown
+        // does not reactivate this fixture or cause a second disable attempt.
         state = State.DISABLED;
+        hooks.onDisable(fail);
     }
 
     private static String request() throws IOException {
@@ -133,9 +138,10 @@ public final class J0LifecycleWorker {
                     output = dispatch(command);
                 } catch (FixtureCallbackFailure ignored) {
                     // These are fixed fixture failures, not arbitrary plugin handling.
-                    // A load failure never reaches enable; it must not invoke disable.
-                    if (state == State.ENABLED) disable();
-                    else state = State.FAILED_LOAD;
+                    // A load failure never reached enable. A failing disable
+                    // already revoked its admission and must not run again.
+                    if (state == State.ENABLED) disable(false);
+                    else if (state == State.READY) state = State.FAILED_LOAD;
                     output = "ERR CALLBACK";
                 }
                 System.out.println(output);
@@ -145,7 +151,7 @@ public final class J0LifecycleWorker {
         } catch (IOException ignored) {
             // Fixed error status only; never echo input bytes.
         } finally {
-            if (state == State.ENABLED) disable();
+            if (state == State.ENABLED) disable(false);
         }
         return 2;
     }

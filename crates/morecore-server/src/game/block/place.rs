@@ -850,7 +850,8 @@ pub(in crate::game) fn known_full_attachment_face(support: BlockState, face: Dir
 /// devices and their scheduled updates are deliberately out of scope.
 pub(in crate::game) fn inactive_switch_uses_face(state: BlockState, face: Direction) -> bool {
     if !state.is_valid()
-        || !matches!(state.block().name, "lever" | "stone_button" | "oak_button")
+        || !(matches!(state.block().name, "lever" | "stone_button")
+            || morecore_data::block_has_tag(state.block_id(), "wooden_buttons"))
         || state.get("powered") != Some("false")
     {
         return false;
@@ -3708,7 +3709,13 @@ mod soil_tests {
     #[test]
     fn inactive_switch_uses_only_its_attachment_face() {
         let block = |name: &str| BlockState::parse(name).unwrap();
-        for name in ["lever", "stone_button", "oak_button"] {
+        for name in [
+            "lever",
+            "stone_button",
+            "oak_button",
+            "spruce_button",
+            "cherry_button",
+        ] {
             for (mount, expected) in [("floor", Up), ("ceiling", Down), ("wall", West)] {
                 let inactive = block(&format!("{name}[face={mount},facing=west,powered=false]"));
                 let active = inactive.with("powered", "true").unwrap();

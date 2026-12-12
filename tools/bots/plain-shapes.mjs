@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-shapes-'))
 const binary = process.env.MC_PLAIN_SHAPES_BINARY
   ? resolve(process.env.MC_PLAIN_SHAPES_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const woodenButtonSupport = process.env.MC_PLAIN_WOODEN_BUTTON_SUPPORT === '1'
 const snowSupport = process.env.MC_PLAIN_SNOW_SUPPORT === '1'
 const candleSupport = process.env.MC_PLAIN_CANDLE_SUPPORT === '1'
 const torchHarvest = process.env.MC_PLAIN_TORCH_HARVEST === '1'
@@ -27,7 +28,7 @@ const rootsHarvest = process.env.MC_PLAIN_NETHER_ROOTS_HARVEST === '1'
 const pickleHarvest = process.env.MC_PLAIN_SEA_PICKLE_HARVEST === '1'
 const tallFlowerHarvest = process.env.MC_PLAIN_TALL_FLOWER_HARVEST === '1'
 const selectedHarvests = [torchHarvest, flowerHarvest, fungusHarvest, rootsHarvest, pickleHarvest, tallFlowerHarvest].filter(Boolean).length
-if (selectedHarvests + Number(candleSupport) + Number(snowSupport) > 1) throw new Error('select one special fixture at a time')
+if (selectedHarvests + Number(candleSupport) + Number(snowSupport) + Number(woodenButtonSupport) > 1) throw new Error('select one special fixture at a time')
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -272,6 +273,29 @@ async function check (server, actor, viewer, enabled) {
   if (candleSupport) {
     await place('stone', 0, at(-3, 1))
     await checkCandles(at(-3, 0), at(-3, 1).offset(0, 1, 0))
+    return
+  }
+
+  if (woodenButtonSupport) {
+    const floor = at(-1, 2)
+    const decoy = at(0, 2)
+    const button = floor.offset(0, 1, 0)
+    const name = actor.legacy ? 'spruce_button' : 'cherry_button'
+    const have = (pos, type) => states.every(client => block(client, pos)?.name === type)
+    await place('stone', 0, floor)
+    await place('stone', 1, decoy)
+    ladder(floor, 1, name)
+    await wait(() => have(button, name), 'real wooden button did not attach above stone')
+    await checkProps(button, { face: 'floor', powered: false }, 'wooden button was not inactive')
+    await dig(decoy)
+    await sendFence()
+    assert.ok(have(button, name), 'lateral stone removal detached a floor button')
+    await dig(floor)
+    await sendFence()
+    assert.ok(have(floor, 'air'), 'actual button support did not break')
+    console.log(`CONTROL ${actor.version}: direct stone support removed from inactive ${name} (flag ${enabled}).`)
+    assert.ok(have(button, enabled ? 'air' : name), 'wooden button did not follow direct support opt-in')
+    console.log(`PASS ${actor.version}: inactive ${name} only detaches on confirmed backing loss (flag ${enabled}).`)
     return
   }
 

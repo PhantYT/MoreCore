@@ -2262,15 +2262,16 @@ impl Region {
                 .is_some_and(|cost| p.vitals.exhaust(cost));
         }
         // A small verified underwater slice: both eyes lie well inside source
-        // water, in the same loaded column; every cell from the lower feet to
-        // the higher eyes is known source water. No inferred swimming pose,
-        // boundary-crossing path, flow or waterlogged block is charged.
+        // water in one loaded chunk; the swept same or cardinal columns
+        // must be known source water through both eyes. Excludes diagonals,
+        // chunk boundaries, flow, waterlogging and inferred swimming pose.
+        let prior_feet = BlockPos::new(previous[0].floor() as i32, feet.y, previous[2].floor() as i32);
         if !on_ground
             && !was_on_ground
             && p.last_sprint_cost != Some(ctx.tick)
             && p.vitals.is_alive()
-            && feet.x == previous[0].floor() as i32
-            && feet.z == previous[2].floor() as i32
+            && prior_feet.chunk() == chunk
+            && super::vitals::water_columns_adjacent([prior_feet.x, prior_feet.z], [feet.x, feet.z])
             && self.sections.owns(SectionPos::of(chunk))
             && p.view.sent.contains(&chunk)
             && let Some(cost) =
@@ -2282,11 +2283,19 @@ impl Region {
             if [low_eye, high_eye]
                 .into_iter()
                 .all(|eye| eye - eye.floor() <= 0.8)
-                && (previous[1].min(y).floor() as i32..=high_eye.floor() as i32).all(|cell_y| {
-                    self.chunks
-                        .loaded_terrain_block(BlockPos::new(feet.x, cell_y, feet.z))
-                        .is_some_and(|block| block.block().name == "water" && block.get("level") == Some("0"))
-                })
+                && super::vitals::source_water_span(
+                    [prior_feet.x, prior_feet.z],
+                    [feet.x, feet.z],
+                    previous[1].min(y).floor() as i32,
+                    high_eye.floor() as i32,
+                    |x, y, z| {
+                        self.chunks
+                            .loaded_terrain_block(BlockPos::new(x, y, z))
+                            .is_some_and(|block| {
+                                block.block().name == "water" && block.get("level") == Some("0")
+                            })
+                    },
+                )
             {
                 p.last_sprint_cost = Some(ctx.tick);
                 changed |= p.vitals.exhaust(cost);
@@ -2295,13 +2304,12 @@ impl Region {
         // Surface wading: within one loaded and sent chunk, both endpoint
         // columns must have exact source feet and dry air above. A straight
         // segment between cardinal neighbors crosses no unverified third cell.
-        let prior_feet = BlockPos::new(previous[0].floor() as i32, feet.y, previous[2].floor() as i32);
         if !on_ground
             && !was_on_ground
             && p.last_sprint_cost != Some(ctx.tick)
             && p.vitals.is_alive()
             && prior_feet.chunk() == chunk
-            && super::vitals::wading_columns_adjacent([prior_feet.x, prior_feet.z], [feet.x, feet.z])
+            && super::vitals::water_columns_adjacent([prior_feet.x, prior_feet.z], [feet.x, feet.z])
             && previous[1].floor() as i32 == feet.y
             && previous[1].max(y) - f64::from(feet.y) <= 0.8
             && self.sections.owns(SectionPos::of(chunk))

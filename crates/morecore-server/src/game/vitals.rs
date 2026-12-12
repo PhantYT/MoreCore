@@ -66,7 +66,7 @@ pub(super) fn wading_movement_cost(delta: [f64; 3]) -> Option<f32> {
 }
 
 /// Admit only the same water column or one shared cardinal face.
-pub(super) fn wading_columns_adjacent(from: [i32; 2], to: [i32; 2]) -> bool {
+pub(super) fn water_columns_adjacent(from: [i32; 2], to: [i32; 2]) -> bool {
     matches!(
         (from[0].abs_diff(to[0]), from[1].abs_diff(to[1])),
         (0, 0) | (1, 0) | (0, 1)
@@ -77,6 +77,21 @@ pub(super) fn wading_columns_adjacent(from: [i32; 2], to: [i32; 2]) -> bool {
 /// stepping into it from air or an arbitrary height isn't grounded travel.
 pub(super) fn same_grounded_slab_height(previous: f64, current: f64, was_on_ground: bool) -> bool {
     was_on_ground && (previous - current).abs() < 0.001
+}
+
+/// Check both ends of a same-cell or cardinal underwater segment. The
+/// region owner bounds the vertical interval and already owns/sent the chunk.
+pub(super) fn source_water_span(
+    from: [i32; 2],
+    to: [i32; 2],
+    low_y: i32,
+    high_y: i32,
+    mut source: impl FnMut(i32, i32, i32) -> bool,
+) -> bool {
+    low_y <= high_y
+        && high_y.abs_diff(low_y) <= 4
+        && water_columns_adjacent(from, to)
+        && (low_y..=high_y).all(|y| source(from[0], y, from[1]) && (from == to || source(to[0], y, to[1])))
 }
 
 /// Dry grounded sprint exhaustion uses Java's rounded horizontal
@@ -572,10 +587,10 @@ mod tests {
     #[test]
     fn wading_sample_admits_exact_cardinal_neighbors_but_not_diagonal_or_skipped_cells() {
         for to in [[-17, -16], [-16, -16], [-18, -16], [-17, -15], [-17, -17]] {
-            assert!(wading_columns_adjacent([-17, -16], to));
+            assert!(water_columns_adjacent([-17, -16], to));
         }
         for to in [[-16, -15], [-19, -16], [-17, -13], [i32::MAX, i32::MIN]] {
-            assert!(!wading_columns_adjacent([-17, -16], to));
+            assert!(!water_columns_adjacent([-17, -16], to));
         }
     }
 
@@ -588,6 +603,27 @@ mod tests {
         assert_eq!(wading_movement_cost([0.0, 0.17, 0.0]), None);
         assert_eq!(wading_movement_cost([0.33, 2.0, 0.0]), None);
         assert_eq!(wading_movement_cost([0.33, f64::NAN, 0.0]), None);
+    }
+
+    #[test]
+    fn submerged_cardinal_span_needs_source_water_in_both_columns() {
+        let start = [-3, 5];
+        let end = [-2, 5];
+        let mut checked = Vec::new();
+        assert!(source_water_span(start, end, 4, 6, |x, y, z| {
+            checked.push((x, y, z));
+            true
+        }));
+        assert_eq!(checked.len(), 6);
+        for obstacle in checked {
+            assert!(!source_water_span(start, end, 4, 6, |x, y, z| (x, y, z) != obstacle));
+        }
+        assert!(!source_water_span(start, [-2, 6], 4, 6, |_, _, _| panic!(
+            "diagonal"
+        )));
+        assert!(!source_water_span(start, end, 4, 9, |_, _, _| panic!(
+            "oversized span"
+        )));
     }
 
     #[test]
