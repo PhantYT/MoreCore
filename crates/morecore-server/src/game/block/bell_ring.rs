@@ -18,11 +18,8 @@ pub fn strike(state: BlockState, floor: Option<BlockState>, face: Direction, hei
 pub fn strike_ceiling(state: BlockState, ceiling: Option<BlockState>, face: Direction, height: f32) -> bool {
     face.is_horizontal()
         && (0.0..=0.8124).contains(&height)
-        && ceiling.is_some_and(|support| {
-            support.is_valid()
-                && matches!(support.block().name, "stone" | "chain" | "iron_chain")
-                && super::place::vertical_bell_uses_support(state, support, Direction::Down)
-        })
+        && ceiling
+            .is_some_and(|support| super::place::vertical_bell_uses_support(state, support, Direction::Down))
 }
 
 /// Wall-mounted bells swing across their attachment axis. A double
@@ -60,6 +57,29 @@ pub fn strike_wall(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ceiling_strike_uses_the_same_exact_slab_underside_as_mounting() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let bell = parse("bell[attachment=ceiling,facing=south,powered=false]");
+        for half in ["bottom", "double", "top"] {
+            let mount = Some(parse(&format!("stone_slab[type={half}]")));
+            for face in Direction::ALL {
+                assert_eq!(
+                    strike_ceiling(bell, mount, face, 0.5),
+                    half != "top" && face.is_horizontal()
+                );
+            }
+        }
+        let mount = Some(parse("stone_slab[type=bottom]"));
+        assert!(!strike_ceiling(bell, mount, Direction::North, 0.95));
+        assert!(!strike_ceiling(
+            parse("bell[attachment=floor]"),
+            mount,
+            Direction::North,
+            0.5
+        ));
+    }
+
     #[test]
     fn known_wall_supports_ring_only_perpendicular_to_backing_axis() {
         let single = BlockState::parse("bell[attachment=single_wall,facing=west,powered=false]").unwrap();
@@ -120,7 +140,7 @@ mod tests {
         }
         assert!(!strike_ceiling(
             bell,
-            Some(block("stone_slab[type=double]")),
+            Some(block("stone_slab[type=top]")),
             Direction::West,
             0.5
         ));

@@ -617,9 +617,9 @@ impl WorldRuntime {
         }))
     }
 
-    /// Look for a known obstruction only. Missing terrain does not justify
-    /// generation, movement of the configured spawn, or an inferred collision.
-    fn known_obstructed_spawn(&self, pos: BlockPos) -> bool {
+    /// Look for a known obstruction or a completely removed floor. Missing
+    /// terrain does not justify generation or moving the configured spawn.
+    fn known_bad_spawn_landing(&self, pos: BlockPos) -> bool {
         let Some(region) = self
             .regions
             .owner_of(SectionPos::of(pos.chunk()))
@@ -627,12 +627,12 @@ impl WorldRuntime {
         else {
             return false;
         };
-        let [Some(feet), Some(head)] =
-            [pos, pos.offset(0, 1, 0)].map(|cell| region.chunks.loaded_terrain_block(cell))
-        else {
-            return false;
-        };
-        !feet.is_air() || !head.is_air()
+        respawn::known_bad_landing(pos, |cell| {
+            region
+                .chunks
+                .loaded_terrain_block(cell)
+                .map(morecore_data::BlockState::is_air)
+        })
     }
 
     fn validate_spawn_landing(&self, pos: BlockPos) -> Result<(), &'static str> {
@@ -3286,7 +3286,7 @@ impl Game {
                 .filter(|&pos| world.validate_spawn_landing(pos).is_ok())
                 .unwrap_or_else(|| {
                     let configured = world.info.spawn;
-                    if world.known_obstructed_spawn(configured) {
+                    if world.known_bad_spawn_landing(configured) {
                         respawn::adjacent_landing(configured, |pos| world.validate_spawn_landing(pos).is_ok())
                             .unwrap_or(configured)
                     } else {

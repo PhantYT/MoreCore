@@ -2,6 +2,15 @@
 
 use morecore_types::BlockPos;
 
+/// A loaded blocker in the body, or loaded air in the support cell, proves
+/// that the configured landing needs a fallback. Unknown is not air.
+pub(super) fn known_bad_landing(pos: BlockPos, mut air: impl FnMut(BlockPos) -> Option<bool>) -> bool {
+    let [Some(feet), Some(head)] = [pos, pos.offset(0, 1, 0)].map(&mut air) else {
+        return false;
+    };
+    !feet || !head || air(pos.offset(0, -1, 0)) == Some(true)
+}
+
 /// At most eight same-height candidates, cardinals before diagonals. The
 /// caller accepts only an already-loaded, independently validated landing.
 pub(super) fn adjacent_landing(center: BlockPos, mut safe: impl FnMut(BlockPos) -> bool) -> Option<BlockPos> {
@@ -23,6 +32,25 @@ pub(super) fn adjacent_landing(center: BlockPos, mut safe: impl FnMut(BlockPos) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loaded_missing_floor_requests_fallback_but_unknown_is_not_air() {
+        let pos = BlockPos::new(-16, 5, 2);
+        let sample = |support, feet, head| {
+            known_bad_landing(pos, |at| match at.y - pos.y {
+                -1 => support,
+                0 => feet,
+                1 => head,
+                _ => panic!("read outside the three-cell landing"),
+            })
+        };
+        assert!(!sample(Some(false), Some(true), Some(true)));
+        assert!(sample(Some(true), Some(true), Some(true)));
+        assert!(!sample(None, Some(true), Some(true)));
+        assert!(sample(None, Some(false), Some(true)));
+        assert!(sample(Some(false), Some(true), Some(false)));
+        assert!(!sample(Some(true), Some(true), None));
+    }
 
     #[test]
     fn fallback_tests_only_eight_same_height_neighbors_and_stops_at_first_proven_landing() {

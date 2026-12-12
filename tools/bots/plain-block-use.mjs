@@ -85,7 +85,8 @@ const bubbleDirection = magmaBubbleFixture ? 'downward' : 'upward'
 const soulBubbleFlowing = process.env.MC_PLAIN_SOUL_BUBBLE_FLOWING === '1'
 const floorBellFixture = process.env.MC_PLAIN_FLOOR_BELL_RING === '1'
 const ceilingChainBellFixture = process.env.MC_PLAIN_CEILING_CHAIN_BELL_RING === '1'
-const ceilingBellFixture = ceilingChainBellFixture || process.env.MC_PLAIN_CEILING_BELL_RING === '1'
+const ceilingSlabBellFixture = process.env.MC_PLAIN_CEILING_SLAB_BELL_RING === '1'
+const ceilingBellFixture = ceilingSlabBellFixture || ceilingChainBellFixture || process.env.MC_PLAIN_CEILING_BELL_RING === '1'
 const bellAnimationFixture = process.env.MC_PLAIN_BELL_ANIMATION === '1'
 const wallBellFixture = bellAnimationFixture || process.env.MC_PLAIN_WALL_BELL_RING === '1'
 const dragonEggFixture = process.env.MC_PLAIN_DRAGON_EGG_TELEPORT === '1'
@@ -838,10 +839,22 @@ async function check (server, actor, viewer, enabled) {
       use(anchor, direction, [direction === 5 ? 1 : 0.5, direction === 0 ? 0 : 0.5, 0.5])
       await wait(() => have(ceiling, chain) && prop(ceiling, 'axis', axis), `actual chain (${axis}) was not placed`)
     }
+    const slabBracket = ceiling.offset(1, 0, 0)
+    const attachSlab = async half => {
+      const item = new Item(actor.bot.registry.itemsByName.stone_slab.id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 38, item: Item.toNotch(item) })
+      select(2)
+      use(slabBracket, 4, [0, half === 'bottom' ? 0.125 : 0.875, 0.5])
+      await wait(() => have(ceiling, 'stone_slab') && prop(ceiling, 'type', half),
+        `actual mounting slab (${half}) was not placed`)
+    }
     if (ceilingChainBellFixture) {
       const bracket = ceiling.offset(0, 1, 0)
       await installStone(bracket)
       await attachChain(0, bracket, 'y')
+    } else if (ceilingSlabBellFixture) {
+      await installStone(slabBracket)
+      await attachSlab('bottom')
     } else await installStone(ceiling)
     const ground = actor.legacy ? { onGround: true } :
       { flags: { onGround: true, hasHorizontalCollision: false } }
@@ -871,6 +884,10 @@ async function check (server, actor, viewer, enabled) {
       await sendFence()
       console.log(`CONTROL ${actor.version}: actual ceiling bell beneath vertical ${chain}; low hit sent after blocked/high/vertical negatives.`)
     }
+    if (ceilingSlabBellFixture) {
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: actual ceiling bell beneath bottom slab; actual low hit after occluded/high/vertical negatives.`)
+    }
     if (enabled) await wait(() => rings(1), 'valid off-axis low ceiling strike did not emit exactly one native sound')
     await sendFence()
     assert.ok(rings(enabled ? 1 : 0) && prop(bell, 'powered', false), 'ceiling ring changed power or duplicated sound')
@@ -895,6 +912,13 @@ async function check (server, actor, viewer, enabled) {
       use(bell, 4, [0, 0.5, 0.5])
       await sendFence()
       assert.ok(rings(enabled ? 1 : 0), 'horizontal chain made an invalid mounted ceiling bell ring')
+    }
+    if (ceilingSlabBellFixture) {
+      await attachSlab('top')
+      select(4)
+      use(bell, 4, [0, 0.5, 0.5])
+      await sendFence()
+      assert.ok(rings(enabled ? 1 : 0), 'wrong slab half let an unsupported ceiling bell ring')
     }
     console.log(`PASS ${actor.version}: ${enabled ? 'visible perpendicular low ceiling bell strike sounds once; invalid and unsupported controls silent' : 'ceiling bell interaction remains disabled'}.`)
     return

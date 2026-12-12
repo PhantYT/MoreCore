@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { openClient, versions } from './local-client.mjs'
 
+const expectDisabled = process.env.MC_IDLE_EXPECT_DISABLED === '1'
 const dir = await mkdtemp(join(tmpdir(), 'mc-local-idle-'))
 const clients = []
 let server, port, failure
@@ -24,7 +25,9 @@ async function until (ready, ms, message) {
 
 try {
   await writeFile(join(dir, 'eula.txt'), 'eula=true\n')
-  await writeFile(join(dir, 'server.properties'), 'online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nview-distance=2\nplayer-idle-timeout=1\n')
+  await writeFile(join(dir, 'server.properties'),
+    'online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nview-distance=2\n' +
+    (expectDisabled ? '' : 'player-idle-timeout=1\n'))
   server = spawn(resolve(process.env.MC_IDLE_BINARY ?? '../../target/debug/morecore'), [], {
     cwd: dir, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -56,11 +59,21 @@ try {
   }
   const moving = heartbeat().catch(e => { if (!quit.signal.aborted) failure = e })
   try {
-    await until(() => idle.every(c => c.ended), 72_000, 'Idle clients stayed connected')
-    assert.ok(performance.now() - started > 54_000, 'Timeout fired too early')
-    for (const c of idle) assert.match(c.error, /multiplayer\.disconnect\.idling/, `Wrong disconnect reason: ${c.version}`)
-    for (const c of active) assert.equal(c.ended, false, `Active client disconnected: ${c.version} (${c.error})`)
-    console.log('Idle timeout: identical look packets do not reset it; turning clients stayed connected on all 3 versions.')
+    if (expectDisabled) {
+      await until(() => {
+        for (const c of clients) {
+          assert.equal(c.ended, false, `Default timeout disconnected ${c.version} ${c.username} (${c.error})`)
+        }
+        return performance.now() - started >= 65_000
+      }, 72_000, 'Default-timeout fixture did not finish its observation')
+      console.log('Default idle timeout: all 6 clients stayed connected for 65s under identical/turning look traffic on all 3 versions.')
+    } else {
+      await until(() => idle.every(c => c.ended), 72_000, 'Idle clients stayed connected')
+      assert.ok(performance.now() - started > 54_000, 'Timeout fired too early')
+      for (const c of idle) assert.match(c.error, /multiplayer\.disconnect\.idling/, `Wrong disconnect reason: ${c.version}`)
+      for (const c of active) assert.equal(c.ended, false, `Active client disconnected: ${c.version} (${c.error})`)
+      console.log('Idle timeout: identical look packets do not reset it; turning clients stayed connected on all 3 versions.')
+    }
   } finally {
     quit.abort()
     await moving

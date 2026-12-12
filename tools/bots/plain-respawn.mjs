@@ -21,6 +21,7 @@ const commandKill = process.env.MC_PLAIN_RESPAWN_KILL === '1'
 const testDeathWorkbench = process.env.MC_PLAIN_RESPAWN_WORKBENCH === '1'
 const commandWeather = process.env.MC_PLAIN_RESPAWN_WEATHER === '1'
 const commandSpawn = process.env.MC_PLAIN_RESPAWN_SPAWN === '1'
+const testMissingSpawnFloor = process.env.MC_PLAIN_RESPAWN_MISSING_FLOOR === '1'
 const testObstructedSpawn = process.env.MC_PLAIN_RESPAWN_OBSTRUCTED_SPAWN === '1'
 const commandPersonal = process.env.MC_PLAIN_RESPAWN_PERSONAL === '1'
 const commandImplicitSpawn = process.env.MC_PLAIN_RESPAWN_IMPLICIT_SPAWN === '1'
@@ -439,15 +440,33 @@ async function checkWorldSpawn (server) {
   }
   await consoleReply('setworldspawn ' + selected.join(' '), 'World spawn unchanged')
   assert.ok(states.every(s => s.spawnPoints.length === 2), 'Unchanged spawn was resent')
-  if (testObstructedSpawn) {
+  if (testObstructedSpawn || testMissingSpawnFloor) {
     const [x, y, z] = selected
-    await consoleReply(`setblock ${x} ${y + 1} ${z} stone`, 'commands.setblock.success')
+    const disturbedY = y + (testMissingSpawnFloor ? -1 : 1)
+    const disturbedBlock = testMissingSpawnFloor ? 'air' : 'stone'
+    if (testMissingSpawnFloor) {
+      // The exact setblock command refuses replacing grass. Use a genuine
+      // Creative break and verify all observers see the missing support.
+      const operator = states[0]
+      operator.bot.chat('/gamemode creative')
+      await wait(() => operator.bot.game.gameMode === 'creative', 'support-break fixture needs Creative')
+      operator.bot._client.write('block_dig', {
+        status: 0, location: { x, y: disturbedY, z }, face: 1, sequence: ++operator.sequence
+      })
+      await wait(() => states.every(s => s.bot.blockAt(new Vec3(x, disturbedY, z))?.name === 'air'),
+        'real Creative break did not remove the spawn support')
+      operator.bot.chat('/gamemode survival')
+      await wait(() => operator.bot.game.gameMode === 'survival', 'could not restore the operator to Survival')
+    } else {
+      await consoleReply(`setblock ${x} ${disturbedY} ${z} ${disturbedBlock}`, 'commands.setblock.success')
+    }
     await consoleReply(`setblock ${x - 1} ${y} ${z} stone`, 'commands.setblock.success')
     await wait(() => states.every(s =>
-      s.bot.blockAt(new Vec3(x, y + 1, z))?.name === 'stone' &&
+      s.bot.blockAt(new Vec3(x, disturbedY, z))?.name === disturbedBlock &&
+      s.bot.blockAt(new Vec3(x, y, z))?.name === 'air' &&
       s.bot.blockAt(new Vec3(x - 1, y, z))?.name === 'stone' &&
       s.bot.blockAt(new Vec3(x + 1, y - 1, z))?.name === 'grass_block'),
-    'configured spawn and first neighbor were not genuinely obstructed')
+    'configured spawn and first neighbor did not have the required hazards')
     for (const state of states) state.bot.chat('/morecore test-vitals damage 20')
     await wait(() => states.every(s => s.deaths.length === 1), 'Could not start obstructed-spawn death')
     for (const state of states) state.bot._client.write('client_command', { actionId: 'perform_respawn' })
@@ -459,7 +478,7 @@ async function checkWorldSpawn (server) {
         state.version + ': respawn ignored the first proven safe adjacent feet position')
       assert.deepEqual(state.spawnPoints.at(-1), selected, 'fallback unexpectedly changed configured spawn')
     }
-    console.log('PASS 1.16.5/1.21.4/1.21.11: obstructed world spawn uses first known clear adjacent landing without moving public spawn.')
+    console.log(`PASS 1.16.5/1.21.4/1.21.11: ${testMissingSpawnFloor ? 'unsupported' : 'obstructed'} world spawn uses first known safe adjacent landing without changing public spawn.`)
     return
   }
   const centered = [selected[0] + 0.5, selected[1], selected[2] + 0.5]
@@ -512,7 +531,7 @@ async function checkWorldSpawn (server) {
 }
 
 try {
-  if (commandSpawn || commandPersonal || commandImplicitSpawn || testObstructedSpawn) {
+  if (commandSpawn || commandPersonal || commandImplicitSpawn || testObstructedSpawn || testMissingSpawnFloor) {
     const server = await launch('setworldspawn', true)
     await checkWorldSpawn(server)
     await stop(server, true)

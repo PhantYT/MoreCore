@@ -31,6 +31,15 @@ use super::world::Chunks;
 use super::{PlayerId, Shared, tracker};
 use crate::net::outbound::{ChunkFrames, UnframedFanout};
 
+// The idle timeout is configured at startup. When disabled, ordinary player
+// input does not need a clock read or an update to the last-activity field.
+#[inline]
+fn record_idle_activity(last: &mut Instant, timeout_minutes: u32, clock: impl FnOnce() -> Instant) {
+    if timeout_minutes != 0 {
+        *last = clock();
+    }
+}
+
 /// 1.16.5 clients get chunks only while their outbound queue is below this.
 const LEGACY_QUEUE_LIMIT: usize = 512 * 1024;
 /// A teleport the client has not confirmed is sent again after this many ticks.
@@ -1566,7 +1575,11 @@ impl Region {
                 {
                     // Commands use global state. Completion alone need not reset AFK.
                     if matches!(first, Some(PlayPacket::Command { .. })) {
-                        p.last_activity = Instant::now();
+                        record_idle_activity(
+                            &mut p.last_activity,
+                            ctx.config.player_idle_timeout_minutes,
+                            Instant::now,
+                        );
                     }
                     self.tasks.push(GlobalTask::Deferred(p.id));
                     break;
@@ -1625,7 +1638,11 @@ impl Region {
                 | PlayPacket::ContainerClick(_)
                 | PlayPacket::ContainerClose { .. }
         ) {
-            self.players[i].last_activity = Instant::now();
+            record_idle_activity(
+                &mut self.players[i].last_activity,
+                ctx.config.player_idle_timeout_minutes,
+                Instant::now,
+            );
         }
         // A late world-action packet from before Respawn must never edit the new dimension.
         // TCP orders that old input before the teleport confirmation from the new dimension.
@@ -1650,7 +1667,11 @@ impl Region {
             PlayPacket::RequestRespawn => {
                 let p = &mut self.players[i];
                 if ctx.config.experimental_death && !p.vitals.is_alive() {
-                    p.last_activity = Instant::now();
+                    record_idle_activity(
+                        &mut p.last_activity,
+                        ctx.config.player_idle_timeout_minutes,
+                        Instant::now,
+                    );
                     self.tasks.push(GlobalTask::Respawn(p.id));
                 }
             }
@@ -1724,7 +1745,11 @@ impl Region {
                 }
                 if (sneak, sprint) != (p.sneaking, p.sprinting) {
                     p.metadata_dirty = true;
-                    p.last_activity = Instant::now();
+                    record_idle_activity(
+                        &mut p.last_activity,
+                        ctx.config.player_idle_timeout_minutes,
+                        Instant::now,
+                    );
                 }
             }
             PlayPacket::PlayerInput { flags } => {
@@ -1736,7 +1761,11 @@ impl Region {
                         p.clear_disallowed_sprint();
                     }
                     p.metadata_dirty = true;
-                    p.last_activity = Instant::now();
+                    record_idle_activity(
+                        &mut p.last_activity,
+                        ctx.config.player_idle_timeout_minutes,
+                        Instant::now,
+                    );
                 }
             }
             PlayPacket::ContainerClick(click) => {
@@ -1886,7 +1915,11 @@ impl Region {
             let yaw = yaw.rem_euclid(360.0);
             let pitch = pitch.clamp(-90.0, 90.0);
             if (yaw, pitch) != (p.yaw, p.pitch) {
-                p.last_activity = Instant::now();
+                record_idle_activity(
+                    &mut p.last_activity,
+                    ctx.config.player_idle_timeout_minutes,
+                    Instant::now,
+                );
             }
             p.yaw = yaw;
             p.pitch = pitch;
@@ -1926,7 +1959,11 @@ impl Region {
         }
         let old_chunk = p.chunk();
         if new != p.pos {
-            p.last_activity = Instant::now();
+            record_idle_activity(
+                &mut p.last_activity,
+                ctx.config.player_idle_timeout_minutes,
+                Instant::now,
+            );
             p.cancel_mining();
         }
         let previous = p.pos;
@@ -2521,6 +2558,20 @@ impl super::block::BlockGetter for Blocks<'_> {
 mod tests {
     use super::*;
     use morecore_protocol::packets::play::ItemStack;
+
+    #[test]
+    fn disabled_idle_timeout_skips_activity_clock_but_enabled_timeout_records_input() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(30);
+        let mut last = start;
+        record_idle_activity(&mut last, 0, || {
+            panic!("disabled timeout must not read the clock")
+        });
+        assert_eq!(last, start);
+        record_idle_activity(&mut last, 1, || later);
+        assert_eq!(last, later);
+        assert!(later.saturating_duration_since(last) < Duration::from_secs(60));
+    }
 
     #[test]
     fn player_split_preserves_old_partition_order_for_every_small_mask() {
