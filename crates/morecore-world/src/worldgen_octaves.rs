@@ -111,7 +111,7 @@ fn wrap(value: f64) -> f64 {
     value - (value / WRAP_PERIOD + 0.5).floor() * WRAP_PERIOD
 }
 
-/// Two independently seeded nonlegacy octave stacks, normalized as Java 1.21.11.
+/// Two octave stacks, normalized as Java 1.21.11.
 #[derive(Clone, Debug)]
 pub struct NormalNoise {
     first: PerlinOctaves,
@@ -130,6 +130,18 @@ impl NormalNoise {
         let first = PerlinOctaves::new(random, first_octave, amplitudes)?;
         let second = PerlinOctaves::new(random, first_octave, amplitudes)?;
         let expected_deviation = 0.1 * (1.0 + 1.0 / (end - start + 1) as f64);
+        Some(Self {
+            first,
+            second,
+            value_factor: (1.0 / 6.0) / expected_deviation,
+        })
+    }
+
+    /// Legacy Java Nether biome climate noise: two consecutive octave stacks at -7 and -6.
+    pub(crate) fn legacy_nether_biome(random: &mut LegacyRandom) -> Option<Self> {
+        let first = PerlinOctaves::from_legacy(random, &[-7, -6])?;
+        let second = PerlinOctaves::from_legacy(random, &[-7, -6])?;
+        let expected_deviation = 0.1 * (1.0 + 1.0 / 2.0);
         Some(Self {
             first,
             second,

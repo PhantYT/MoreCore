@@ -729,10 +729,22 @@ impl Inventory {
             self.consume_planned_stack(plan);
             return true;
         };
-        if plan.held.count != 1
-            || ITEMS.get(usize::from(plan.held.item)).map(|item| item.max_stack) != Some(1)
-            || remainder.count != 1
-            || Self::window_stack_limit(remainder).is_none()
+        if remainder.count != 1 || Self::window_stack_limit(remainder).is_none() {
+            return false;
+        }
+        let plain_honey_bottle = ITEMS[usize::from(plan.held.item)].name == "honey_bottle"
+            && ITEMS[usize::from(remainder.item)].name == "glass_bottle";
+        if plain_honey_bottle && plan.held.count > 1 {
+            // Reserve the entire bottle first; refusal must leave both the selected
+            // stack and every unrelated slot untouched. The held stack cannot
+            // receive its differently typed glass remainder.
+            if !self.insert_plain_exact(remainder) {
+                return false;
+            }
+            self.consume_planned_stack(plan);
+            return true;
+        }
+        if plan.held.count != 1 || (ITEMS[usize::from(plan.held.item)].max_stack != 1 && !plain_honey_bottle)
         {
             return false;
         }
@@ -1635,6 +1647,35 @@ mod tests {
 
     fn named(name: &str, count: i32) -> ItemStack {
         ItemStack::new(morecore_data::item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn stacked_honey_requires_room_for_the_entire_glass_remainder() {
+        let mut inventory = Inventory::default();
+        let honey = ItemStack::new(morecore_data::item_by_name("honey_bottle").unwrap(), 2);
+        let glass = ItemStack::new(morecore_data::item_by_name("glass_bottle").unwrap(), 1);
+        let dirt = ItemStack::new(morecore_data::item_by_name("dirt").unwrap(), 64);
+        for slot in search_order() {
+            inventory.set_plain(slot, if slot == HOTBAR_START { honey } else { dirt });
+        }
+        let plan = inventory.plan_plain_food(Hand::Main).unwrap();
+        assert!(!inventory.commit_plain_consumption(plan, Some(glass)));
+        assert_eq!(inventory.main_hand(), Some(honey));
+        assert!(
+            search_order()
+                .filter(|&slot| slot != HOTBAR_START)
+                .all(|slot| inventory.get(slot) == Some(dirt))
+        );
+        inventory.set(9, None);
+        let plan = inventory.plan_plain_food(Hand::Main).unwrap();
+        assert!(inventory.commit_plain_consumption(plan, Some(glass)));
+        assert_eq!(inventory.main_hand(), Some(ItemStack { count: 1, ..honey }));
+        assert_eq!(inventory.get(9), Some(glass));
+        assert!(!inventory.commit_plain_consumption(plan, Some(glass)));
+        let last = inventory.plan_plain_food(Hand::Main).unwrap();
+        assert!(inventory.commit_plain_consumption(last, Some(glass)));
+        assert_eq!(inventory.main_hand(), Some(glass));
+        assert_eq!(inventory.get(9), Some(glass));
     }
 
     #[test]

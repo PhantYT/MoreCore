@@ -1361,6 +1361,9 @@ impl Region {
                 }
             }
         }
+        if ctx.config.experimental_chorus_flower_support && changes[0].1.is_air() {
+            self.append_chorus_flower_support_loss(ctx, i, pos, &mut changes);
+        }
         self.append_creative_attachment_updates(ctx, i, &mut changes);
         self.append_creative_crop_removals(ctx, i, &mut changes);
         let actor = self.players[i].id;
@@ -1371,6 +1374,47 @@ impl Region {
             return false;
         }
         true
+    }
+
+    fn append_chorus_flower_support_loss(
+        &self,
+        ctx: &Shared<'_>,
+        player: usize,
+        edited: BlockPos,
+        changes: &mut Vec<(BlockPos, BlockState)>,
+    ) {
+        use block::chorus_flower::{SIDES, flower, known_support, supported};
+
+        if !self.may_use(edited.chunk())
+            || !self
+                .chunks
+                .loaded_terrain_block(edited)
+                .is_some_and(known_support)
+        {
+            return;
+        }
+        let loaded = |p: BlockPos| {
+            (p.chunk() == edited.chunk() && (ctx.world.min_y()..=ctx.world.max_y()).contains(&p.y))
+                .then(|| self.chunks.loaded_terrain_block(p))
+                .flatten()
+        };
+        for face in std::iter::once(Direction::Up).chain(SIDES) {
+            let at = edited.relative(face);
+            if loaded(at).is_some_and(flower)
+                && self.may_build_at(ctx, player, at)
+                && !changes.iter().any(|&(p, _)| p == at)
+                && supported(at, loaded) == Some(true)
+                && supported(at, |p| {
+                    if p == edited {
+                        Some(BlockState::AIR)
+                    } else {
+                        loaded(p)
+                    }
+                }) == Some(false)
+            {
+                changes.push((at, BlockState::AIR));
+            }
+        }
     }
 
     /// One-hop adjustment of known attachments on direct support breaks in Creative.
@@ -5806,6 +5850,24 @@ impl Region {
                 return false;
             }
         }
+        if creative
+            && ctx.config.experimental_chorus_flower_support
+            && block::chorus_flower::flower(placement.parts[0].1)
+        {
+            let (at, _) = placement.parts[0];
+            let loaded = |p: BlockPos| {
+                (p.chunk() == at.chunk()
+                    && self.may_use(p.chunk())
+                    && (ctx.world.min_y()..=ctx.world.max_y()).contains(&p.y))
+                .then(|| self.chunks.loaded_terrain_block(p))
+                .flatten()
+            };
+            if !loaded(at).is_some_and(BlockState::is_air)
+                || block::chorus_flower::supported(at, loaded) != Some(true)
+            {
+                return false;
+            }
+        }
         let (main_pos, main_state) = placement.parts[0];
         if block::is_admin_block(main_state) && !admin {
             return false;
@@ -6073,12 +6135,14 @@ impl Region {
             || p.dimension_switch_pending
             || !matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
             || p.inventory.cursor().is_some()
-            || !p.vitals.can_eat()
+            || !p.vitals.is_alive()
         {
             return;
         }
         let previous = p.eating.hand();
-        if let Some(plan) = p.inventory.plan_plain_food(hand) {
+        if let Some(plan) = p.inventory.plan_plain_food(hand).filter(|plan| {
+            p.vitals.can_eat() || super::food::food(plan.stack()).is_some_and(|food| food.always_edible)
+        }) {
             if p.eating.start(plan, tick) {
                 p.cancel_mining();
             }
@@ -6100,16 +6164,23 @@ impl Region {
             }
             let previous = p.eating.hand();
             let candidate = previous
-                .filter(|_| p.inventory.cursor().is_none() && p.vitals.can_eat())
-                .and_then(|hand| p.inventory.plan_plain_food(hand));
+                .filter(|_| p.inventory.cursor().is_none() && p.vitals.is_alive())
+                .and_then(|hand| p.inventory.plan_plain_food(hand))
+                .filter(|plan| {
+                    super::food::food(plan.stack())
+                        .is_some_and(|food| food.always_edible || p.vitals.can_eat())
+                });
             let mut changed = false;
             if let Some((plan, food)) = p.eating.observe(candidate, tick) {
                 // Compute stats first; neither hunger nor item count changes if the
                 // authoritative inventory token is invalid at commit.
                 let mut after = p.vitals;
-                if after.feed(i32::from(food.nutrition), food.saturation)
-                    && p.inventory.commit_plain_consumption(plan, food.remainder)
-                {
+                let accepted = if food.always_edible {
+                    after.drink_honey(i32::from(food.nutrition), food.saturation)
+                } else {
+                    after.feed(i32::from(food.nutrition), food.saturation)
+                };
+                if accepted && p.inventory.commit_plain_consumption(plan, food.remainder) {
                     p.vitals = after;
                     p.conn.send(&EntityEvent {
                         entity_id: p.entity_id,

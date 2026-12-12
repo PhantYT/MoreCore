@@ -9,6 +9,7 @@
 pub(super) mod beetroot_harvest;
 pub(super) mod carrot_harvest;
 pub(super) mod chest_pair;
+pub(super) mod chorus_flower;
 pub(super) mod comparator_state;
 pub(super) mod composter;
 pub(super) mod concrete_contact;

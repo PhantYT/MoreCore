@@ -134,6 +134,7 @@ pub struct ServerConfig {
     pub experimental_crop_soil: bool,
     pub experimental_bamboo_sapling_support: bool,
     pub experimental_tall_flower_soil: bool,
+    pub experimental_chorus_flower_support: bool,
     pub experimental_crop_fertilization: bool,
     pub experimental_natural_crop_growth: bool,
     pub experimental_stem_fruit: bool,
@@ -521,6 +522,8 @@ impl ServerConfig {
                 && !core.world.persistent,
             experimental_crop_soil: core.world.experimental_crop_soil && !core.world.persistent,
             experimental_tall_flower_soil: core.world.experimental_tall_flower_soil && !core.world.persistent,
+            experimental_chorus_flower_support: core.world.experimental_chorus_flower_support
+                && !core.world.persistent,
             experimental_bamboo_sapling_support: core.world.experimental_bamboo_sapling_support
                 && !core.world.persistent,
             experimental_crop_fertilization: core.world.experimental_crop_fertilization

@@ -135,6 +135,20 @@ impl Vitals {
         if !self.can_eat() || nutrition <= 0 || !valid_amount(saturation) {
             return false;
         }
+        self.apply_nutrition(nutrition, saturation)
+    }
+
+    /// Honey is allowed at full food, including when saturation is already at cap.
+    /// The caller still consumes the exact source even if the visible stats do not change.
+    pub(super) fn drink_honey(&mut self, nutrition: i32, saturation: f32) -> bool {
+        if !self.is_alive() || nutrition <= 0 || !valid_amount(saturation) {
+            return false;
+        }
+        self.apply_nutrition(nutrition, saturation);
+        true
+    }
+
+    fn apply_nutrition(&mut self, nutrition: i32, saturation: f32) -> bool {
         let previous = self.wire;
         self.wire.food = (self.wire.food + nutrition.min(MAX_FOOD)).min(MAX_FOOD);
         self.reset_starvation();
@@ -433,6 +447,21 @@ fn valid_amount(amount: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn honey_can_increase_full_food_saturation_and_never_resurrect() {
+        let mut v = Vitals::default();
+        assert!(!v.can_eat());
+        assert!(!v.feed(6, 1.2));
+        assert!(v.drink_honey(6, 1.2));
+        assert_eq!(v.wire.food, 20);
+        assert_eq!(v.wire.saturation, 6.2);
+        v.wire.saturation = 20.0;
+        assert!(v.drink_honey(6, 1.2));
+        assert_eq!(v.wire.saturation, 20.0);
+        v.wire.health = 0.0;
+        assert!(!v.drink_honey(6, 1.2));
+    }
 
     #[test]
     fn drowning_waits_full_air_budget_and_never_charges_twice_per_tick() {

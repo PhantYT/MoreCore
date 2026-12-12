@@ -15,6 +15,7 @@ pub(super) struct Food {
     /// Absolute saturation added, not the pre-1.21 modifier.
     pub saturation: f32,
     pub remainder: Option<ItemStack>,
+    pub always_edible: bool,
     use_ticks: u64,
 }
 
@@ -47,20 +48,24 @@ pub(super) fn food(stack: ItemStack) -> Option<Food> {
         "mushroom_stew" | "beetroot_soup" if item.max_stack == 1 => (6, 7.200_000_3),
         "rabbit_stew" if item.max_stack == 1 => (10, 12.0),
         "golden_carrot" => (6, 14.400_001),
+        "honey_bottle" => (6, 1.2),
         _ => return None,
     };
     Some(Food {
         nutrition,
         saturation,
-        use_ticks: if item.name == "dried_kelp" {
-            16
-        } else {
-            DEFAULT_EAT_TICKS
+        always_edible: item.name == "honey_bottle",
+        use_ticks: match item.name {
+            "dried_kelp" => 16,
+            "honey_bottle" => 40,
+            _ => DEFAULT_EAT_TICKS,
         },
-        remainder: if matches!(item.name, "mushroom_stew" | "rabbit_stew" | "beetroot_soup") {
-            Some(ItemStack::new(item_by_name("bowl")?, 1))
-        } else {
-            None
+        remainder: match item.name {
+            "mushroom_stew" | "rabbit_stew" | "beetroot_soup" => {
+                Some(ItemStack::new(item_by_name("bowl")?, 1))
+            }
+            "honey_bottle" => Some(ItemStack::new(item_by_name("glass_bottle")?, 1)),
+            _ => None,
         },
     })
 }
@@ -150,6 +155,25 @@ mod tests {
     }
 
     #[test]
+    fn honey_bottle_uses_forty_ticks_and_returns_glass() {
+        let bottle = stack("honey_bottle", 1);
+        let mut inventory = Inventory::default();
+        assert_eq!(inventory.insert_plain(bottle), None);
+        let plan = inventory.plan_plain_food(Hand::Main).unwrap();
+        let mut state = EatState::default();
+        assert!(state.start(plan, 100));
+        assert!(state.observe(Some(plan), 139).is_none());
+        let (ready, food) = state.observe(Some(plan), 140).unwrap();
+        assert!(food.always_edible);
+        assert_eq!(food.nutrition, 6);
+        assert_eq!(food.saturation, 1.2);
+        assert_eq!(food.remainder, Some(stack("glass_bottle", 1)));
+        assert!(inventory.commit_plain_consumption(ready, food.remainder));
+        assert!(!inventory.commit_plain_consumption(ready, food.remainder));
+        assert_eq!(inventory.main_hand(), food.remainder);
+    }
+
+    #[test]
     fn supported_vanilla_values_only() {
         for (name, nutrition, saturation) in [
             ("apple", 4, 2.4),
@@ -176,6 +200,7 @@ mod tests {
                     nutrition,
                     saturation,
                     use_ticks: DEFAULT_EAT_TICKS,
+                    always_edible: false,
                     remainder: None,
                 })
             );
@@ -211,6 +236,7 @@ mod tests {
                     nutrition,
                     saturation,
                     use_ticks: DEFAULT_EAT_TICKS,
+                    always_edible: false,
                     remainder: Some(bowl),
                 })
             );
@@ -246,6 +272,7 @@ mod tests {
                 nutrition: 2,
                 saturation: 0.4,
                 use_ticks: DEFAULT_EAT_TICKS,
+                always_edible: false,
                 remainder: None
             }
         );

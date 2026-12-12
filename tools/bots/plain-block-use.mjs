@@ -30,6 +30,7 @@ const lilyFlowing = process.env.MC_PLAIN_LILY_FLOWING === '1'
 const tallFlowerSoilFixture = process.env.MC_PLAIN_TALL_FLOWER_SOIL === '1'
 const spongeDryingFixture = process.env.MC_PLAIN_NETHER_SPONGE_DRYING === '1'
 const spongeDryingOverworld = process.env.MC_PLAIN_SPONGE_OVERWORLD === '1'
+const chorusFlowerFixture = process.env.MC_PLAIN_CHORUS_FLOWER === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -85,6 +86,7 @@ async function launch (label, experimental) {
   }))))
   if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+      (chorusFlowerFixture && experimental ? 'experimental-chorus-flower-support = true\n' : '') +
       (spongeDryingFixture ? `dimension = "${spongeDryingOverworld ? 'overworld' : 'nether'}"\nflat-base-y = 0\nflat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block"\n` : '') +
       (spongeDryingFixture && experimental ? 'experimental-nether-sponge-drying = true\n' : '') +
       (tallFlowerSoilFixture && experimental ? 'experimental-tall-flower-soil = true\n' : '') +
@@ -246,6 +248,55 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (chorusFlowerFixture) {
+    const soil = at(0, 2)
+    const stone = at(0, -2)
+    const side = at(2, 0)
+    const east = side.offset(1, 0, 0)
+    const west = side.offset(-1, 0, 0)
+    const floor = side.offset(0, -1, 0)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const dig = pos => actor.bot._client.write('block_dig', {
+      status: 0, location: pos, face: 1, sequence: ++actor.sequence
+    })
+    await place('end_stone', 0, soil)
+    await place('stone', 1, stone)
+    await place('chorus_flower', 2, soil.offset(0, 1, 0))
+    use(stone, 1, [0.5, 1, 0.5])
+    if (enabled) {
+      await sendFence()
+      assert.ok(have(stone.offset(0, 1, 0), 'air'), 'ordinary stone accepted chorus flower')
+    } else {
+      await wait(() => have(stone.offset(0, 1, 0), 'chorus_flower'), 'default legacy chorus floor changed')
+    }
+    await place('chorus_plant', 1, east)
+    await place('chorus_plant', 1, west)
+    dig(floor)
+    await wait(() => have(floor, 'air'), 'side chorus fixture floor did not open')
+    select(2)
+    if (enabled) {
+      use(east, 4, [0, 0.5, 0.5])
+      await sendFence()
+      assert.ok(have(side, 'air'), 'two side stems incorrectly supported a floating flower')
+    }
+    dig(west)
+    await wait(() => have(west, 'air'), 'second stem did not break')
+    use(east, 4, [0, 0.5, 0.5])
+    await wait(() => have(side, 'chorus_flower'), 'single adjoining stem over air did not support known flower')
+    assert.ok(both(state => property(state, side, 'age') === '0'))
+    dig(east)
+    await wait(() => have(east, 'air'), 'remaining stem did not break')
+    if (enabled) {
+      await wait(() => have(side, 'air'), 'breaking sole stem did not clear its exact flower')
+    } else {
+      await sendFence()
+      assert.ok(have(side, 'chorus_flower'), 'default off unexpectedly ran chorus support cleanup')
+    }
+    assert.ok(have(soil, 'end_stone') && have(soil.offset(0, 1, 0), 'chorus_flower'),
+      'unrelated End-stone flower changed')
+    console.log(`PASS ${actor.version}: ${enabled ? 'chorus flower needs known End stone or one lone side stem' : 'legacy chorus behavior unchanged'}.`)
+    return
   }
   if (spongeDryingFixture) {
     const expectedDimension = spongeDryingOverworld ? 'minecraft:overworld' : 'minecraft:the_nether'

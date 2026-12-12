@@ -162,6 +162,44 @@ pub fn nether_biome(target: ClimateTarget) -> Option<&'static str> {
     unique_nearest(target, &NETHER_PROFILES).map(|i| NETHER_BIOMES[i])
 }
 
+/// The actual seeded Java 1.21.11 Nether climate router, independent of terrain and biome ties.
+pub struct LegacyNetherClimate {
+    temperature: crate::worldgen_octaves::NormalNoise,
+    humidity: crate::worldgen_octaves::NormalNoise,
+}
+
+impl LegacyNetherClimate {
+    pub fn from_seed(seed: i64) -> Option<Self> {
+        use crate::worldgen_octaves::NormalNoise;
+        use crate::worldgen_random::LegacyRandom;
+
+        let mut temperature = LegacyRandom::from_seed(seed);
+        let mut humidity = LegacyRandom::from_seed(seed.wrapping_add(1));
+        Some(Self {
+            temperature: NormalNoise::legacy_nether_biome(&mut temperature)?,
+            humidity: NormalNoise::legacy_nether_biome(&mut humidity)?,
+        })
+    }
+
+    /// The registry XZ scale is .25 on block coordinates. Legacy wiring has zero offsets
+    /// and a fixed Y input of zero, so the two queries use the exact original quart X and Z.
+    pub fn raw_fields(&self, [x, y, z]: [i32; 3]) -> Option<[f64; 2]> {
+        x.checked_mul(4)?;
+        y.checked_mul(4)?;
+        z.checked_mul(4)?;
+        let (x, z) = (f64::from(x), f64::from(z));
+        Some([
+            self.temperature.sample(x, 0.0, z)?,
+            self.humidity.sample(x, 0.0, z)?,
+        ])
+    }
+
+    pub fn sample(&self, quart: [i32; 3]) -> Option<ClimateTarget> {
+        let [temperature, humidity] = self.raw_fields(quart)?;
+        ClimateTarget::new([temperature as f32, humidity as f32, 0.0, 0.0, 0.0, 0.0])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,6 +207,33 @@ mod tests {
     use crate::{Chunk, HeightmapKind};
     use morecore_data::{BlockState, biome_by_name};
     use morecore_types::{ChunkPos, Dimension};
+
+    #[test]
+    fn seeded_nether_climate_matches_the_actual_java_router() {
+        let rows = include_str!("../../../tools/datagen/worldgen-nether-seeded-climate-1.21.11.txt");
+        assert_eq!(rows.lines().count(), 10);
+        for row in rows.lines() {
+            let mut cells = row.split_ascii_whitespace();
+            assert_eq!(cells.next(), Some("seeded-climate"));
+            let seed = cells.next().unwrap().parse().unwrap();
+            let quart = std::array::from_fn(|_| cells.next().unwrap().parse().unwrap());
+            let fixed: [i32; 2] = std::array::from_fn(|_| cells.next().unwrap().parse().unwrap());
+            let bits: [u64; 2] =
+                std::array::from_fn(|_| u64::from_str_radix(cells.next().unwrap(), 16).unwrap());
+            assert!(cells.next().is_none());
+            let router = LegacyNetherClimate::from_seed(seed).unwrap();
+            assert_eq!(router.raw_fields(quart).unwrap().map(f64::to_bits), bits, "{row}");
+            assert_eq!(
+                router.sample(quart).unwrap().quantized(),
+                [fixed[0], fixed[1], 0, 0, 0, 0],
+                "{row}"
+            );
+        }
+        let router = LegacyNetherClimate::from_seed(1).unwrap();
+        assert!(router.sample([i32::MAX, 0, 0]).is_none());
+        assert!(router.sample([0, i32::MIN, 0]).is_none());
+        assert!(router.sample([0, 0, i32::MAX]).is_none());
+    }
 
     fn resolve_nether_ids() -> Option<[u16; 5]> {
         let mut ids = [0; 5];

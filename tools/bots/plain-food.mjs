@@ -39,6 +39,7 @@ const variants = new Map([
   ['beetroot_soup', [6, 7.2000003, 'bowl']],
   ['golden_carrot', [6, 14.400001]],
   ['dried_kelp', [1, 0.6, null, 16]],
+  ['honey_bottle', [6, 1.2, 'glass_bottle', 40]],
   ['beef', [3, 1.8000001]],
   ['porkchop', [3, 1.8000001]],
   ['mutton', [2, 1.2]],
@@ -48,7 +49,8 @@ const testSaturatedRegen = process.env.MC_PLAIN_SATURATED_REGEN === '1'
 const foodKind = process.env.MC_PLAIN_FOOD_ITEM ?? 'apple'
 assert.ok(variants.has(foodKind), 'unknown food fixture item')
 const [nutrition, saturation, remainder, useTicks = 32] = variants.get(foodKind)
-const initialCount = remainder ? 1 : 2
+const testHoney = foodKind === 'honey_bottle'
+const initialCount = remainder && !testHoney ? 1 : 2
 const offhand = process.env.MC_PLAIN_FOOD_OFFHAND === '1'
 const testMetadata = process.env.MC_PLAIN_FOOD_METADATA === '1'
 const foodSlot = offhand ? 45 : 36
@@ -325,6 +327,34 @@ async function check (server, state, index, enabled) {
     assert.deepEqual(state.health.slice(before), [], label + ': unexpected health update')
     assert.equal(state.completions, 0, label + ': unexpected completion event')
     release()
+  }
+
+  if (testHoney) {
+    const glass = state.bot.registry.itemsByName.glass_bottle.id
+    const bottles = () => state.slots.reduce((count, item) =>
+      count + (item?.itemId === glass ? item.itemCount : 0), 0)
+    await silent('releasing interrupted honey', release)
+    assert.equal(bottles(), 0)
+    for (const [drink, sat] of [[1, 6.2], [2, 7.4]]) {
+      const before = state.health.length
+      const started = performance.now()
+      use()
+      await sleep(900)
+      assert.equal(heldCount(), 3 - drink, 'honey disappeared before forty ticks')
+      await expect(before, [20, 20, sat], 'honey raises saturation even at full food')
+      assert.ok(performance.now() - started >= 1850, 'honey finished early')
+      await wait(() => bottles() === drink && heldCount() === 2 - drink &&
+        state.completions === drink, 'wrong count of consumed honey or empty glass bottles')
+      release()
+      if (drink === 1) assert.notEqual(state.slots[foodSlot]?.itemId, glass,
+        'stacked remainder replaced the still-present honey')
+    }
+    assert.equal(state.slots[foodSlot]?.itemId, glass, 'final bottle stays in the exact held slot')
+    await sendFence()
+    assert.equal(state.completions, 2)
+    assert.equal(bottles(), 2)
+    console.log(`PASS ${state.version}: forty-tick honey use at full food preserves two exact glass remainders and handles release.`)
+    return
   }
 
   const fullMarks = flagMark()
