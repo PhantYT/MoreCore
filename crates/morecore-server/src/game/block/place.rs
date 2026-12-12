@@ -899,6 +899,20 @@ pub(in crate::game) fn dry_standing_sign_uses_support(
         && known_full_attachment_face(support, face)
 }
 
+/// An ordinary moss carpet has a flat CarpetBlock footprint, not pale moss's
+/// multi-face shape. Its floor can be any non-air block, even a non-solid one.
+fn moss_carpet_floor(support: BlockState) -> bool {
+    support.is_valid() && !support.is_air()
+}
+
+pub(in crate::game) fn moss_carpet_uses_support(
+    carpet: BlockState,
+    support: BlockState,
+    face: Direction,
+) -> bool {
+    face == Up && carpet.is_valid() && carpet.block().name == "moss_carpet" && moss_carpet_floor(support)
+}
+
 /// Wool carpets survive on any known non-air block directly beneath them.
 /// Other carpet-like blocks have different neighbor rules.
 pub(in crate::game) fn wool_carpet_uses_support(
@@ -1023,6 +1037,9 @@ fn supported(world: &mut impl BlockGetter, block: u16, target: BlockPos) -> bool
             return hanging_root_support(above);
         }
         return sturdy(above) || same_plant(above);
+    }
+    if name == "moss_carpet" {
+        return moss_carpet_floor(world.block(target.relative(Down)));
     }
     if name.ends_with("_pressure_plate") {
         let below = world.block(target.relative(Down));
@@ -2103,6 +2120,39 @@ mod soil_tests {
             block("stone"),
             Down
         ));
+    }
+
+    #[test]
+    fn ordinary_moss_carpet_requires_non_air_directly_underneath() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let moss = block("moss_carpet");
+        let target = BlockPos::new(8, 8, 8);
+        let mut world = rustc_hash::FxHashMap::default();
+        world.insert(target.relative(West), block("stone"));
+        assert!(!supported(&mut world, moss.block_id(), target));
+
+        for name in [
+            "stone",
+            "torch",
+            "oak_slab[type=bottom]",
+            "air",
+            "cave_air",
+            "void_air",
+        ] {
+            let below = block(name);
+            world.insert(target.relative(Down), below);
+            let expected = !below.is_air();
+            assert_eq!(supported(&mut world, moss.block_id(), target), expected, "{name}");
+            assert_eq!(moss_carpet_uses_support(moss, below, Up), expected, "{name}");
+            for face in [Down, North, South, East, West] {
+                assert!(!moss_carpet_uses_support(moss, below, face));
+            }
+        }
+        let stone = block("stone");
+        for name in ["pale_moss_carpet", "white_carpet", "moss_block", "air"] {
+            assert!(!moss_carpet_uses_support(block(name), stone, Up));
+        }
+        assert!(!moss_carpet_uses_support(moss, BlockState(u16::MAX), Up));
     }
 
     #[test]

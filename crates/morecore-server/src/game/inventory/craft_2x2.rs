@@ -86,6 +86,9 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         0b1111 if materials == [Some("sand"); 4] => ("sandstone", 1),
         0b1111 if materials == [Some("red_sand"); 4] => ("red_sandstone", 1),
         0b1111 if materials == [Some("brick"); 4] => ("bricks", 1),
+        0b1111 if materials == [Some("andesite"); 4] => ("polished_andesite", 4),
+        0b1111 if materials == [Some("diorite"); 4] => ("polished_diorite", 4),
+        0b1111 if materials == [Some("granite"); 4] => ("polished_granite", 4),
         0b1111 if materials == [Some("snowball"); 4] => ("snow_block", 1),
         0b0011 | 0b1100 if materials.iter().flatten().all(|&item| item == "white_wool") => {
             ("white_carpet", 3)
@@ -170,6 +173,38 @@ mod tests {
             assert_eq!(crafted.remaining, grid);
             assert_eq!(crafted.output, item("stick", 4));
         }
+    }
+
+    #[test]
+    fn four_matching_rough_stones_make_four_polished_stones() {
+        for (rough, polished, foreign) in [
+            ("andesite", "polished_andesite", "diorite"),
+            ("diorite", "polished_diorite", "granite"),
+            ("granite", "polished_granite", "andesite"),
+        ] {
+            let square = [
+                Some(item(rough, 2)),
+                Some(item(rough, 1)),
+                Some(item(rough, 64)),
+                Some(item(rough, 1)),
+            ];
+            let result = plan(square).unwrap();
+            assert_eq!(result.output, item(polished, 4));
+            assert_eq!(
+                result.remaining,
+                [Some(item(rough, 1)), None, Some(item(rough, 63)), None]
+            );
+            for slot in 0..4 {
+                let mut invalid = square;
+                invalid[slot] = None;
+                assert_eq!(plan(invalid), None);
+                invalid[slot] = Some(item(foreign, 1));
+                assert_eq!(plan(invalid), None);
+                invalid[slot] = Some(item(polished, 1));
+                assert_eq!(plan(invalid), None);
+            }
+        }
+        assert_eq!(plan([Some(item("stone", 1)); 4]), None);
     }
 
     #[test]

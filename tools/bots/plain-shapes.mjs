@@ -700,6 +700,25 @@ async function check (server, actor, viewer, enabled) {
     await dig(uprightLantern)
     await dig(otherPlate)
   }
+  if (actor.bot.registry.itemsByName.moss_carpet) {
+    await place('torch', 0, uprightChain)
+    await place('stone', 0, decoyWall)
+    ladder(uprightChain, 1, 'moss_carpet')
+    await wait(() => states.every(client => block(client, uprightLantern)?.name === 'moss_carpet'),
+      'ordinary moss carpet rejected known non-solid torch floor')
+    await dig(decoyWall)
+    await sendFence()
+    assert.ok(states.every(client => block(client, uprightLantern)?.name === 'moss_carpet'),
+      'nearby break detached ordinary moss carpet')
+    await dig(uprightChain)
+    await sendFence()
+    assert.ok(states.every(client => block(client, uprightLantern)?.name === (enabled ? 'air' : 'moss_carpet')),
+      'ordinary moss carpet floor break did not follow neighbor opt-in')
+    if (!enabled) await dig(uprightLantern)
+    console.log(`PASS ${actor.version}: ordinary moss carpet rests on non-solid support (neighbor flag ${enabled}).`)
+  } else {
+    assert.equal(actor.version, '1.16.5', 'expected ordinary moss carpet in both modern clients')
+  }
   await place('stone', 0, uprightChain)
   await place('stone', 0, decoyWall)
   await place('stone', 0, otherPlate)

@@ -264,6 +264,29 @@ async function check (server, actor, viewer, enabled) {
     }
   }
   const chestCoords = [chest.x, chest.y, chest.z].join(' ')
+  const blockQuery = '/minecraft:data get block ' + chestCoords + ' '
+  const actorData = []
+  function catchBroadcast (body, meta) {
+    if (['chat', 'system_chat'].includes(meta.name) &&
+        /commands\.data\.block\.(query|get)/.test(JSON.stringify(body))) actorData.push(body)
+  }
+  actor.bot._client.on('packet', catchBroadcast)
+  try {
+    const query = (await itemCondition(blockQuery + 'x', /commands\.data\.block\.query/)).replaceAll('\\', '')
+    for (const value of [chest.x, chest.y, chest.z]) assert.ok(query.includes(JSON.stringify(String(value))), query)
+    const scaled = (await itemCondition('/data get block ~-3 ~ ~ z -0.4', /commands\.data\.block\.get/)).replaceAll('\\', '')
+    assert.ok(scaled.includes('"-0.40"') && scaled.includes('"-3"'), scaled)
+    await itemCondition(blockQuery + 'Items[0]', /Unsupported block data path/)
+    await itemCondition(blockQuery + 'x NaN', /Expected finite decimal scale/)
+    await itemCondition(blockQuery + 'x 2147483647', /signed 32-bit result/)
+    await itemCondition('/data get block 123456 4 123456 x', /requires a loaded ordinary single chest/)
+    await itemCondition('/data get block ' + [chest.x, chest.y - 1, chest.z].join(' ') + ' x',
+      /requires a loaded ordinary single chest/)
+    await sendFence(viewer)
+    assert.deepEqual(actorData, [], 'block data result leaked to another connected player')
+  } finally {
+    actor.bot._client.off('packet', catchBroadcast)
+  }
   const items = (condition, slot = 'container.0', item = 'stone', coords = chestCoords) =>
     `/minecraft:execute ${condition} items block ${coords} ${slot} ${item}`
   if (enabled) {

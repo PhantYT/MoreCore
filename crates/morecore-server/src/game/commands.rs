@@ -42,6 +42,7 @@ const DATA_GET_FIELDS: &[&str] = &[
     "foodLevel",
     "foodSaturationLevel",
 ];
+const BLOCK_DATA_GET_FIELDS: &[&str] = &["x", "y", "z"];
 const PREGEN_MIN_RADIUS: u32 = 1;
 const PREGEN_MAX_RADIUS: u32 = 64;
 
@@ -129,7 +130,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["data"],
         level: 2,
-        usage: "/data get entity <online player|@s> <Pos|Rotation|SelectedItemSlot|Health|foodLevel|foodSaturationLevel> [scale]",
+        usage: "/data get <entity <online player|@s> <supported path>|block x y z <x|y|z>> [scale]",
     },
     Command {
         names: &["execute"],
@@ -397,6 +398,10 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let entity = t.literal(get, "entity", false);
                     let target = t.server_argument(entity, "target", word, false);
                     let path = t.server_argument(target, "path", word, true);
+                    t.argument(path, "scale", Parser::Double, true);
+                    let block = t.literal(get, "block", false);
+                    let pos = t.argument(block, "pos", Parser::BlockPos, false);
+                    let path = t.server_argument(pos, "path", word, true);
                     t.argument(path, "scale", Parser::Double, true);
                 }
                 "execute" => {
@@ -1028,7 +1033,8 @@ fn options<'a>(
             &["false", "true"]
         }
         ("data", []) => &["get"],
-        ("data", ["get"]) => &["entity"],
+        ("data", ["get"]) => &["block", "entity"],
+        ("data", ["get", "block", _, _, _]) => BLOCK_DATA_GET_FIELDS,
         ("data", ["get", "entity"]) => {
             return player_names()
                 .into_iter()
@@ -2663,12 +2669,87 @@ fn data_scale(value: f64, scale: &str) -> Option<(f64, i32)> {
         .then_some((scale, result as i32))
 }
 
+fn block_data_axis(path: &str) -> Option<usize> {
+    BLOCK_DATA_GET_FIELDS.iter().position(|&axis| axis == path)
+}
+
+fn loaded_single_chest(g: &Game, dimension: Dimension, pos: BlockPos) -> Option<&super::region::Region> {
+    use super::regions::SectionPos;
+    let world = g.worlds[dimension as usize].as_ref()?;
+    let owner = world.regions.owner_of(SectionPos::of(pos.chunk()))?;
+    let region = world.regions.get(owner)?;
+    let state = region.chunks.loaded_terrain_block(pos)?;
+    (state.block().name == "chest" && state.get("type") == Some("single")).then_some(region)
+}
+
+fn data_block_query(g: &mut Game, src: Source, args: &[&str]) {
+    let [x, y, z, path, tail @ ..] = args else {
+        error(
+            g,
+            src,
+            Text::literal("Expected /data get block <x y z> <x|y|z> [scale]."),
+        );
+        return;
+    };
+    let Some(axis) = block_data_axis(path) else {
+        error(
+            g,
+            src,
+            Text::literal("Unsupported block data path; choose x, y, or z."),
+        );
+        return;
+    };
+    let (dimension, origin) = command_source_position(g, src);
+    let Some(pos) = command_block_position([x, y, z], origin).filter(|&p| command_block_in_border(p)) else {
+        error(g, src, Text::literal("Invalid block data coordinates."));
+        return;
+    };
+    if loaded_single_chest(g, dimension, pos).is_none() {
+        error(
+            g,
+            src,
+            Text::literal("Block data query requires a loaded ordinary single chest."),
+        );
+        return;
+    }
+    // These are the authoritative location fields, never NBT or container storage.
+    let coords = [pos.x, pos.y, pos.z];
+    let coordinate_text = coords.map(|value| Text::literal(value.to_string()));
+    match tail {
+        [] => {
+            let mut parts = coordinate_text.to_vec();
+            parts.push(Text::literal(coords[axis].to_string()));
+            reply(g, src, tr("commands.data.block.query", parts));
+        }
+        [scale] => {
+            let Some((scale, result)) = data_scale(f64::from(coords[axis]), scale) else {
+                error(
+                    g,
+                    src,
+                    Text::literal("Expected finite decimal scale with a signed 32-bit result."),
+                );
+                return;
+            };
+            let mut parts = vec![Text::literal((*path).to_owned())];
+            parts.extend(coordinate_text);
+            parts.push(Text::literal(format!("{scale:.2}")));
+            parts.push(Text::literal(result.to_string()));
+            reply(g, src, tr("commands.data.block.get", parts));
+        }
+        _ => error(g, src, Text::literal("Expected at most one scale.")),
+    }
+}
+
 fn data_command(g: &mut Game, src: Source, args: &[&str]) {
+    if let ["get", "block", rest @ ..] = args {
+        data_block_query(g, src, rest);
+        return;
+    }
     let ["get", "entity", target, path, tail @ ..] = args else {
         error(
             g,
             src,
-            Text::literal("Only /data get entity <online player|@s> <supported path> [scale] is available."),
+            Text::literal("Only /data get entity and /data get block queries are available."),
         );
         return;
     };
@@ -3359,7 +3440,6 @@ fn item_condition_container_slot(name: &str) -> Option<usize> {
 }
 
 fn execute_items_block(g: &mut Game, src: Source, args: &[&str]) {
-    use super::regions::SectionPos;
     let [
         condition @ ("if" | "unless"),
         "items",
@@ -3412,19 +3492,7 @@ fn execute_items_block(g: &mut Game, src: Source, args: &[&str]) {
         error(g, src, Text::literal("Invalid block item test coordinates."));
         return;
     };
-    let Some(count) = g.worlds[dimension as usize].as_ref().and_then(|world| {
-        let owner = world.regions.owner_of(SectionPos::of(pos.chunk()))?;
-        let region = world.regions.get(owner)?;
-        let state = region.chunks.loaded_terrain_block(pos)?;
-        if state.block().name != "chest" || state.get("type") != Some("single") {
-            return None;
-        }
-        // An empty experimental chest deliberately has no entry in the storage map.
-        Some(item_condition_count(
-            region.chests.get(&pos).and_then(|chest| chest.get(slot)),
-            item,
-        ))
-    }) else {
+    let Some(region) = loaded_single_chest(g, dimension, pos) else {
         error(
             g,
             src,
@@ -3432,6 +3500,8 @@ fn execute_items_block(g: &mut Game, src: Source, args: &[&str]) {
         );
         return;
     };
+    // An empty experimental chest deliberately has no entry in the storage map.
+    let count = item_condition_count(region.chests.get(&pos).and_then(|chest| chest.get(slot)), item);
     reply_item_condition(g, src, condition, count);
 }
 
@@ -6096,6 +6166,16 @@ mod tests {
             options(2, &["give", "Someone"], Vec::new, |_| Vec::new()),
             SAFE_COMMAND_ITEMS
         );
+    }
+
+    #[test]
+    fn block_data_axis_accepts_only_exact_coordinates() {
+        for (i, path) in ["x", "y", "z"].into_iter().enumerate() {
+            assert_eq!(block_data_axis(path), Some(i));
+        }
+        for path in ["", "X", "Items", "Items[0]", "x.foo", "x[0]", "id", "{}"] {
+            assert_eq!(block_data_axis(path), None, "{path}");
+        }
     }
 
     #[test]

@@ -261,6 +261,28 @@ async function check (server, state, index, enabled, stems) {
     return
   }
 
+  if (process.env.MC_PLAIN_POLISHED_STONE === '1') {
+    for (const [rough, destination] of [['andesite', 9], ['diorite', 10], ['granite', 11]]) {
+      const polished = `polished_${rough}`
+      const source = await receiveMaterial(rough, 5)
+      await act(source, { [source]: null, cursor: `${rough}:5` }, `take five ${rough}`)
+      await act(1, { 1: `${rough}:1`, cursor: `${rough}:4` }, 'place first ingredient', { mouseButton: 1 })
+      await act(1, { 1: `${rough}:2`, cursor: `${rough}:3` }, 'stack extra ingredient', { mouseButton: 1 })
+      await act(2, { 2: `${rough}:1`, cursor: `${rough}:2` }, 'place upper right ingredient', { mouseButton: 1 })
+      await act(3, { 3: `${rough}:1`, cursor: `${rough}:1` }, 'three rough stones do not preview', { mouseButton: 1 })
+      await act(4, { 4: `${rough}:1`, 0: `${polished}:4`, cursor: null }, 'preview four polished blocks')
+      await act(0, { 0: null, 1: `${rough}:1`, 2: null, 3: null, 4: null, cursor: `${polished}:4` },
+        'take four polished blocks, consuming one of each occupied slot')
+      await act(destination, { [destination]: `${polished}:4`, cursor: null }, 'store polished output')
+      await act(0, {}, 'no second craft from the leftover stone', {}, false)
+      await act(1, { 1: null, cursor: `${rough}:1` }, 'return leftover rough block')
+      await act(destination + 3, { [destination + 3]: `${rough}:1`, cursor: null }, 'store leftover rough block')
+    }
+    assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, 3, 'only trusted ingredient sources may spawn drops')
+    console.log(`PASS ${state.version}: all three matching stone squares craft exactly four polished blocks and leave exactly one rough block from five.`)
+    return
+  }
+
   await receive('oak_log', 2)
   await perform(36, { mouseButton: 1 }, true, { 36: 'oak_log:1', cursor: 'oak_log:1' }, 'take single log')
   const oldState = state.stateId

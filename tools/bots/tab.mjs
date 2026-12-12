@@ -209,6 +209,10 @@ try {
     await complete(admin, dataTarget + 'P', dataTarget.length, 1, ['Pos'])
     await complete(guest, dataTarget + 'P', dataTarget.length, 1, [])
     await expectCommand(guest, dataTarget + 'Health', /command.unknown.command/)
+    const blockData = '/data get block ~ ~ ~ '
+    await complete(admin, blockData + 'x', blockData.length, 1, ['x'])
+    await complete(guest, blockData + 'x', blockData.length, 1, [])
+    await expectCommand(guest, blockData + 'x', /command.unknown.command/)
     await expectCommand(admin, '/data get entity @a Health', /Expected one online player or @s/)
     await expectCommand(admin, dataTarget + 'Inventory', /Unsupported player data path/)
     await expectCommand(admin, `/data merge entity ${guest.username} {"Health":1.0f}`, /Only .*data get entity/)

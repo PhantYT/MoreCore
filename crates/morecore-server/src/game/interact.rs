@@ -1187,6 +1187,7 @@ impl Region {
                         || block::standing_torch_uses_support(attachment, before, face)
                         || block::dry_standing_sign_uses_support(attachment, before, face)
                         || block::wool_carpet_uses_support(attachment, before, face)
+                        || block::moss_carpet_uses_support(attachment, before, face)
                         || block::vertical_bell_uses_support(attachment, before, face)
                         || block::cake_uses_stone_floor(attachment, before, face)
                         || block::isolated_rail_uses_stone_floor(attachment, before, face, |side, dy| {
