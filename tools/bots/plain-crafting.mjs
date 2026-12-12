@@ -261,6 +261,29 @@ async function check (server, state, index, enabled, stems) {
     return
   }
 
+  if (process.env.MC_PLAIN_CRAFTING_CURSOR_CHAIN === '1') {
+    const source = await receiveMaterial('oak_log', 17)
+    await act(source, { [source]: null, cursor: 'oak_log:17' }, 'lift trusted logs')
+    await act(1, { 0: 'oak_planks:4', 1: 'oak_log:17', cursor: null }, 'make repeatable recipe')
+    for (let taken = 1; taken <= 16; taken++) {
+      const previous = state.stateId
+      await act(0, { 1: `oak_log:${17 - taken}`, cursor: `oak_planks:${4 * taken}` },
+        `take only craft ${taken} while retaining reserved return slot`, { forged: true })
+      if (taken === 1 && !state.legacy) {
+        await act(0, {}, 'stale click cannot repeat a result', { stateId: previous, forged: true }, false)
+      }
+    }
+    await act(0, {}, 'full cursor cannot take a partial recipe', { forged: true }, false)
+    state.bot._client.write('close_window', { windowId: 0 })
+    await wait(() => !state.cursor?.itemCount && !state.slots[0]?.itemCount &&
+      !state.slots[1]?.itemCount && Object.values(liveState()).includes('oak_planks:64'),
+    'closing did not refund cursor and unconsumed log')
+    assert.deepEqual(Object.values(liveState()).sort(), ['oak_log:1', 'oak_planks:64'])
+    assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, 1, 'crafting spawned extra drops')
+    console.log(`PASS ${state.version}: 16 whole left clicks fill matching cursor to 64, refused 17th preserves the log, closing refunds both.`)
+    return
+  }
+
   if (process.env.MC_PLAIN_CRAFTING_SWAP === '1') {
     const log = await receiveMaterial('oak_log', 3)
     const key = log - 36

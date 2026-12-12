@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const cauldronFixture = process.env.MC_PLAIN_COMPARATORS_CAULDRON === '1'
 const cakeFixture = process.env.MC_PLAIN_COMPARATORS_CAKE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-comparators-'))
 const binary = process.env.MC_PLAIN_COMPARATORS_BINARY
@@ -58,6 +59,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\n' +
     (experimental ? 'experimental-comparators = true\nexperimental-chests = true\n' +
       'experimental-chest-transfer = true\nexperimental-ground-items = true\n' : '') +
+    (cauldronFixture && !cakeFixture ? 'experimental-flat-wire = true\n' : '') +
     (cakeFixture ? 'experimental-vitals = true\nexperimental-food = true\nexperimental-flat-wire = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -203,6 +205,34 @@ async function check (server, actor, viewer, enabled) {
   await place('comparator', 0, comparator)
   assert.ok(prop(comparator, 'facing', 'north') && prop(comparator, 'mode', 'compare') &&
     powered(false), 'unexpected initial comparator geometry or mode')
+  if (cauldronFixture) {
+    await place('redstone', 1, output, 'redstone_wire')
+    const waterName = actor.legacy ? 'cauldron' : 'water_cauldron'
+    const full = pos => both(state => block(state, pos)?.name === waterName) && prop(pos, 'level', 3)
+    const empty = pos => both(state => block(state, pos)?.name === 'cauldron') &&
+      (!actor.legacy || prop(pos, 'level', 0))
+    await place('cauldron', 2, side)
+    await place('cauldron', 2, input)
+    assert.ok(empty(side) && empty(input))
+    const bucket = new Item(actor.bot.registry.itemsByName.water_bucket.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 41, item: Item.toNotch(bucket) })
+    select(5)
+    use(side, 1, [0.5, 1, 0.5])
+    await wait(() => full(side), 'contained water bucket fill did not replicate')
+    await sendFence()
+    assert.ok(powered(false) && prop(output, 'power', 0), 'side full cauldron must not power comparator')
+    use(input, 1, [0.5, 1, 0.5])
+    await wait(() => full(input) && powered(enabled) && prop(output, 'power', enabled ? 3 : 0),
+      'second fill with the same Creative bucket must raise only direct rear output to 3')
+    use(input, 1, [0.5, 1, 0.5])
+    await sendFence()
+    assert.ok(full(input) && prop(output, 'power', enabled ? 3 : 0), 'repeated full fill must be idempotent')
+    await dig(input)
+    await wait(() => powered(false) && prop(output, 'power', 0), 'removal did not clear the rear output')
+    assert.ok(full(side), 'must not change side cauldron')
+    console.log(`PASS ${actor.version}: contained Creative cauldron fill preserves the bucket, rear emits 3 (comparator flag ${enabled}), side emits 0, and removal clears power.`)
+    return
+  }
   if (cakeFixture) {
     await place('redstone', 1, output, 'redstone_wire')
     await place('cake', 2, side)

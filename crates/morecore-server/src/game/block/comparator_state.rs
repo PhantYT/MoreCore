@@ -120,6 +120,22 @@ pub(in crate::game) fn cake_signal(state: BlockState) -> Option<u8> {
     }
 }
 
+/// Direct analog strength of a contained cauldron, never a free fluid block.
+pub(in crate::game) fn cauldron_signal(state: BlockState) -> Option<u8> {
+    if !state.is_valid() {
+        return None;
+    }
+    match state.block().name {
+        "cauldron" => Some(0),
+        "lava_cauldron" => Some(3),
+        "water_cauldron" | "powder_snow_cauldron" => {
+            let level = state.get("level")?.parse().ok()?;
+            (1..=3).contains(&level).then_some(level)
+        }
+        _ => None,
+    }
+}
+
 /// Signal from a plain, ordinary chest: zero when empty, otherwise one plus
 /// floor(14 × mean fraction filled). Both ordinary single and double sizes are
 /// supported. Canonical item caps are 1, 16 or 64, so each occupied fraction is
@@ -156,6 +172,24 @@ mod tests {
 
     fn item(name: &str, count: i32) -> ItemStack {
         ItemStack::new(morecore_data::item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn cauldron_analog_outputs_contained_levels_only() {
+        for (name, expected) in [
+            ("cauldron", Some(0)),
+            ("lava_cauldron", Some(3)),
+            ("water", None),
+            ("water_cauldron[level=1]", Some(1)),
+            ("water_cauldron[level=2]", Some(2)),
+            ("water_cauldron[level=3]", Some(3)),
+            ("powder_snow_cauldron[level=1]", Some(1)),
+            ("powder_snow_cauldron[level=2]", Some(2)),
+            ("powder_snow_cauldron[level=3]", Some(3)),
+        ] {
+            assert_eq!(cauldron_signal(BlockState::parse(name).unwrap()), expected);
+        }
+        assert_eq!(cauldron_signal(BlockState(u16::MAX)), None);
     }
 
     #[test]

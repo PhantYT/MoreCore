@@ -49,6 +49,14 @@ pub(in super::super) fn toggle_gate(state: BlockState, player: Direction) -> Opt
     }
 }
 
+/// Add water to an empty or already-water cauldron; never replace other fluids.
+pub(in super::super) fn fill_water_cauldron(state: BlockState) -> Option<BlockState> {
+    if !state.is_valid() || !matches!(state.block().name, "cauldron" | "water_cauldron") {
+        return None;
+    }
+    BlockState::parse("water_cauldron[level=3]")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum ButtonPress {
     /// The click is handled without resetting or stacking its release timer.
@@ -196,6 +204,28 @@ pub(in crate::game) fn bite_plain_cake(state: BlockState) -> Option<BlockState> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contained_water_refill_accepts_only_empty_or_water_cauldrons() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let full = block("water_cauldron[level=3]");
+        for name in [
+            "cauldron",
+            "water_cauldron[level=1]",
+            "water_cauldron[level=2]",
+            "water_cauldron[level=3]",
+        ] {
+            assert_eq!(fill_water_cauldron(block(name)), Some(full));
+        }
+        for state in [
+            block("lava_cauldron"),
+            block("powder_snow_cauldron"),
+            BlockState::AIR,
+            BlockState(u16::MAX),
+        ] {
+            assert_eq!(fill_water_cauldron(state), None);
+        }
+    }
 
     #[test]
     fn candle_fire_writes_only_lit_and_refuses_water_and_low_cake_hits() {

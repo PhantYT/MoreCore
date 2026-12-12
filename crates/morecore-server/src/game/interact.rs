@@ -3384,6 +3384,53 @@ impl Region {
         true
     }
 
+    fn try_fill_creative_water_cauldron(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        pos: BlockPos,
+        face: Direction,
+    ) -> bool {
+        let p = &self.players[player];
+        if p.game_mode != GameMode::Creative || !self.vetted_terrain_item_target(ctx, player, pos) {
+            return false;
+        }
+        let Some(held) = p
+            .inventory
+            .main_hand()
+            .filter(|item| item.count == 1 && item.damage == 0)
+        else {
+            return false;
+        };
+        if !morecore_data::ITEMS
+            .get(usize::from(held.item))
+            .is_some_and(|item| item.name == "water_bucket")
+        {
+            return false;
+        }
+        let Some(before) = self.chunks.loaded_terrain_block(pos) else {
+            return false;
+        };
+        let Some(after) = block::toggle_use::fill_water_cauldron(before) else {
+            return false;
+        };
+        if before == after {
+            return true;
+        }
+        let [x, y, z] = p.pos;
+        let visible = clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+            self.may_use(sample.chunk())
+                && self
+                    .chunks
+                    .loaded_terrain_block(sample)
+                    .is_some_and(BlockState::is_air)
+        });
+        if !visible || !self.change_blocks(ctx, &[(pos, after)], None) {
+            self.resend_block(ctx, player, pos);
+        }
+        true
+    }
+
     fn try_toggle_block(&mut self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
         let p = &self.players[i];
         let (min, max) = self.build_limits(ctx, p);
@@ -3514,6 +3561,13 @@ impl Region {
             && ctx.config.experimental_food
             && hand == Hand::Main
             && self.try_bite_plain_cake(ctx, i, pos, face, sequence)
+        {
+            return;
+        }
+        if may_use_block
+            && ctx.config.experimental_block_use
+            && hand == Hand::Main
+            && self.try_fill_creative_water_cauldron(ctx, i, pos, face)
         {
             return;
         }

@@ -854,8 +854,8 @@ impl Inventory {
     }
 
     /// Session-only window 0 click. Slots 1–4 use the normal plain cursor rules. The
-    /// output is derived, never a stored item, and only an empty-cursor left click
-    /// can commit one recipe.
+    /// output is derived, never a stored item. A left click can take one whole recipe
+    /// on an empty or matching cursor with reserved space to return it.
     pub(super) fn click_plain_crafting(&mut self, slot: i16, whole_stack: bool) -> bool {
         let Ok(slot) = usize::try_from(slot) else {
             return false;
@@ -870,20 +870,40 @@ impl Inventory {
     }
 
     fn take_crafting_result(&mut self) -> bool {
-        if self.plain_cursor.is_some() {
-            return false;
-        }
         let Some(plan) = self.craft_plan() else {
             return false;
         };
-        // Guarantee somewhere to return the unmatched result before consuming any inputs.
-        let Some(source) = search_order().find(|&slot| self.get(slot).is_none()) else {
+        let Some(limit) = Self::window_stack_limit(plan.output) else {
             return false;
+        };
+        let (source, count) = if let Some(cursor) = self.plain_cursor {
+            // Craft the whole output onto an existing matching cursor only if it can
+            // still be put back into the reserved ordinary slot, including its remainder.
+            if cursor.stack.item != plan.output.item
+                || Self::window_stack_limit(cursor.stack) != Some(limit)
+                || !(MAIN_START..OFFHAND).contains(&cursor.source)
+            {
+                return false;
+            }
+            let Some(remainder) = self.same_window_count(cursor.source, plan.output.item) else {
+                return false;
+            };
+            let count = cursor.stack.count + plan.output.count;
+            if count > limit - remainder {
+                return false;
+            }
+            (cursor.source, count)
+        } else {
+            // Guarantee somewhere to return the unmatched result before consuming any inputs.
+            let Some(source) = search_order().find(|&slot| self.get(slot).is_none()) else {
+                return false;
+            };
+            (source, plan.output.count)
         };
 
         self.apply_crafting_grid(plan.remaining);
         self.plain_cursor = Some(PlainCursor {
-            stack: plan.output,
+            stack: ItemStack::new(plan.output.item, count),
             source,
         });
         true
@@ -1457,6 +1477,38 @@ mod tests {
 
     fn named(name: &str, count: i32) -> ItemStack {
         ItemStack::new(morecore_data::item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn matching_craft_cursor_takes_only_whole_results_with_reserved_capacity() {
+        let mut inv = Inventory::default();
+        inv.set_plain(HOTBAR_START, named("oak_planks", 60));
+        inv.set_plain(CRAFT_START, named("oak_log", 2));
+        assert!(inv.click_plain_right(HOTBAR_START as i16));
+        assert_eq!(inv.cursor(), Some(named("oak_planks", 30)));
+        assert!(inv.click_plain_crafting(CRAFT_RESULT as i16, true));
+        assert_eq!(inv.cursor(), Some(named("oak_planks", 34)));
+        assert_eq!(inv.get(CRAFT_START), Some(named("oak_log", 1)));
+        assert!(!inv.click_plain_crafting(CRAFT_RESULT as i16, true));
+        assert_eq!(inv.cursor(), Some(named("oak_planks", 34)));
+        assert_eq!(inv.get(CRAFT_START), Some(named("oak_log", 1)));
+        assert_eq!(inv.get(CRAFT_RESULT), Some(named("oak_planks", 4)));
+        assert!(inv.close_plain_crafting());
+        assert_eq!(inv.get(HOTBAR_START), Some(named("oak_planks", 64)));
+        assert_eq!(inv.get(HOTBAR_START + 1), Some(named("oak_log", 1)));
+    }
+
+    #[test]
+    fn matching_craft_cursor_can_chain_one_click_at_a_time_until_preview_is_empty() {
+        let mut inv = Inventory::default();
+        inv.set_plain(CRAFT_START, named("oak_log", 2));
+        for count in [4, 8] {
+            assert!(inv.click_plain_crafting(CRAFT_RESULT as i16, true));
+            assert_eq!(inv.cursor(), Some(named("oak_planks", count)));
+        }
+        assert!(!inv.click_plain_crafting(CRAFT_RESULT as i16, true));
+        assert!(inv.close_plain_crafting());
+        assert_eq!(inv.main_hand(), Some(named("oak_planks", 8)));
     }
 
     #[test]

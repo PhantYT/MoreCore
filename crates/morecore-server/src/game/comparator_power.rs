@@ -206,7 +206,7 @@ pub(super) struct ComparatorInputs {
 }
 
 /// Three adjacent horizontal neighbors. An unavailable relevant neighbor is
-/// not equivalent to air. Direct cakes and attested chest contents are rear
+/// not equivalent to air. Direct cake, cauldron and attested chest values are rear
 /// inputs only, and only an inward-facing comparator consults its exact
 /// analog output. This subset excludes conductor chains and distant override
 /// sources. Direct redstone blocks, aligned repeaters and level dust are read
@@ -237,7 +237,9 @@ pub(super) fn sample_inputs(
             "comparator" if comparator::output_direction(source) == Some(toward) => {
                 analog(direction, source)?
             }
-            _ if direction == rear => comparator::cake_signal(source).unwrap_or(0),
+            _ if direction == rear => comparator::cake_signal(source)
+                .or_else(|| comparator::cauldron_signal(source))
+                .unwrap_or(0),
             _ => 0,
         };
         (value <= 15).then_some(value)

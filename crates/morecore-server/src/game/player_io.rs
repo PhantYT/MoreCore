@@ -93,8 +93,13 @@ impl PlayerIo {
         let uuid = player.uuid();
         if self.saving.insert(uuid) {
             self.writes.push_back(Box::new(player));
+        } else if let Some(queued) = self.writes.iter_mut().find(|queued| queued.uuid() == uuid) {
+            // Not admitted to the worker yet: preserve this UUID's FIFO position but
+            // write the newest complete snapshot directly, without publishing its predecessor.
+            **queued = player;
         } else {
-            // The UUID remains in saving, preventing a concurrent login from loading old state.
+            // The admitted checkpoint cannot be retracted. Keep the UUID in saving so
+            // no login can read that checkpoint before the final snapshot follows.
             self.final_saves.insert(uuid, Box::new(player));
         }
     }
@@ -285,6 +290,49 @@ mod tests {
         assert!(io.participant_is_drained(uuid));
         io.finish().unwrap();
         let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn final_save_replaces_an_unsent_checkpoint_without_losing_fifo_position() {
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let fixture = Fixture(
+            std::env::temp_dir().join(format!("morecore-player-unsent-{:016x}", rand::random::<u64>())),
+        );
+        let mut io = PlayerIo::start(&fixture.0).unwrap();
+        let snapshot = |uuid, x| {
+            PlayerData::new(
+                uuid,
+                [x, 4.0, 0.0],
+                [0.0; 2],
+                GameMode::Creative,
+                "minecraft:overworld",
+            )
+        };
+
+        io.queue_save(snapshot(42, 2.0));
+        io.queue_save(snapshot(43, 3.0));
+        io.queue_save(snapshot(42, 8.0));
+        io.queue_save(snapshot(42, 9.0));
+        assert_eq!(io.writes.len(), 2);
+        assert!(io.final_saves.is_empty());
+        assert!(!io.participant_is_drained(42));
+        io.submit_writes(1).unwrap();
+        assert_eq!(io.writes.front().unwrap().uuid(), 43);
+        let done = io.io.wait().unwrap();
+        io.complete(done, false).unwrap();
+        assert!(io.participant_is_drained(42));
+        assert!(!io.participant_is_drained(43));
+
+        let disk = WorldDisk::open(&fixture.0).unwrap();
+        assert_eq!(disk.load_player(42).unwrap().unwrap().position, [9.0, 4.0, 0.0]);
+        assert!(disk.load_player(43).unwrap().is_none());
+        io.finish().unwrap();
+        assert_eq!(disk.load_player(43).unwrap().unwrap().position, [3.0, 4.0, 0.0]);
     }
 
     #[test]
