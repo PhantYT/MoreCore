@@ -15,7 +15,8 @@ import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
 const anchorFixture = process.env.MC_PLAIN_COMPARATORS_ANCHOR === '1'
-const cauldronFixture = process.env.MC_PLAIN_COMPARATORS_CAULDRON === '1'
+const bottleFixture = process.env.MC_PLAIN_CAULDRON_BOTTLE === '1'
+const cauldronFixture = bottleFixture || process.env.MC_PLAIN_COMPARATORS_CAULDRON === '1'
 const cakeFixture = process.env.MC_PLAIN_COMPARATORS_CAKE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-comparators-'))
 const binary = process.env.MC_PLAIN_COMPARATORS_BINARY
@@ -254,6 +255,24 @@ async function check (server, actor, viewer, enabled) {
     use(input, 1, [0.5, 1, 0.5])
     await sendFence()
     assert.ok(full(input) && prop(output, 'power', enabled ? 3 : 0), 'repeated full fill must be idempotent')
+    if (bottleFixture) {
+      const bottle = new Item(actor.bot.registry.itemsByName.glass_bottle.id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 41, item: Item.toNotch(bottle) })
+      await sendFence()
+      for (const level of [2, 1, 0]) {
+        use(input, 1, [0.5, 1, 0.5])
+        await wait(() => (level === 0 ? empty(input) :
+          both(state => block(state, input)?.name === waterName) && prop(input, 'level', level)) &&
+          powered(enabled && level > 0) && prop(output, 'power', enabled ? level : 0),
+        `bottle did not lower water and rear signal to ${level}`)
+      }
+      use(input, 1, [0.5, 1, 0.5])
+      await sendFence()
+      assert.ok(empty(input) && full(side) && prop(output, 'power', 0), 'empty use altered unrelated state')
+      assert.ok(!actor.bot.inventory.slots.some(item => item?.name === 'potion'), 'Creative action must not mint a potion')
+      console.log(`PASS ${actor.version}: a single Creative glass bottle drains water one layer at a time; direct rear analog reaches 2,1,0 with comparator flag ${enabled}; empty and side stay unchanged.`)
+      return
+    }
     await dig(input)
     await wait(() => powered(false) && prop(output, 'power', 0), 'removal did not clear the rear output')
     assert.ok(full(side), 'must not change side cauldron')

@@ -3451,6 +3451,7 @@ impl Region {
         };
         let after = match item.name {
             "water_bucket" => block::toggle_use::fill_water_cauldron(before),
+            "glass_bottle" => block::toggle_use::bottle_water_cauldron(before),
             "glowstone" => block::toggle_use::charge_respawn_anchor(before),
             "shears" => block::toggle_use::carve_plain_pumpkin(before, face, horizontal_facing(p.yaw)),
             _ => None,

@@ -185,13 +185,19 @@ try {
     name: p.username, uuid: uuid(p.username), level: 4, bypassesPlayerLimit: false
   }))))
 
+  const profileDir = dirname(save(fixture[0]))
   let server = await start()
+  await assert.rejects(stat(profileDir), { code: 'ENOENT' }, 'Starting the world must not create playerdata until a save')
   for (const f of fixture) {
     const before = await joinPlayer(server, f)
     await prepare(server, before, state(f, 1))
     await quit(before)
     await until(async () => (await stat(save(f)).catch(() => undefined))?.size > 0,
       `${f.version}: no playerdata file after disconnect`)
+    if (f === fixture[0] && process.platform !== 'win32') {
+      assert.equal((await stat(profileDir)).mode & 0o077, 0, 'First save should create a private profile directory')
+      assert.equal((await stat(save(f))).mode & 0o077, 0, 'First profile ought to be private')
+    }
     const after = await joinPlayer(server, f)
     await verify(after, state(f, 1))
     console.log(`PASS ${f.version}: reconnect restored position, rotation, game mode, hotbar, inventory and off hand.`)

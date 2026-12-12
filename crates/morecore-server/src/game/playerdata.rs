@@ -452,12 +452,30 @@ impl PlayerData {
     pub fn save(&self, playerdata_dir: &Path) -> Result<(), Error> {
         let bytes = self.encode_gzip()?;
         if !regular_playerdata_path(playerdata_dir, true)? {
-            fs::create_dir_all(playerdata_dir)?;
-            regular_playerdata_path(playerdata_dir, true)?;
+            // The managed world owns the parent; create only its profile directory.
+            let mut directory = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt as _;
+                directory.mode(0o700);
+            }
+            directory.create(playerdata_dir)?;
         }
         let name = uuid_string(self.uuid);
         let path = playerdata_dir.join(format!("{name}.dat"));
-        regular_playerdata_path(&path, false)?;
+        let exists = regular_playerdata_path(&path, false)?;
+        #[cfg(unix)]
+        if !exists {
+            // Flush the parent entry before committing the first profile. Do this for every
+            // new profile rather than only on mkdir, so a failed flush is retried on next save.
+            let world = playerdata_dir
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            File::open(world)?.sync_all()?;
+        }
+        #[cfg(not(unix))]
+        let _ = exists;
         let temp = playerdata_dir.join(format!(".{name}.{:016x}.tmp", rand::random::<u64>()));
         let mut options = OpenOptions::new();
         options.create_new(true).write(true);
@@ -1422,6 +1440,12 @@ mod tests {
         let mut player = sample();
         player.save(&dir).unwrap();
         assert!(path.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o077, 0);
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+        }
         player.position[2] = 999.0;
         player.save(&dir).unwrap();
         let back = PlayerData::load(&dir, PLAYER).unwrap().unwrap();

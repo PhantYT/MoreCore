@@ -109,6 +109,13 @@ pub fn is_supported_pickaxe_target(state: BlockState) -> bool {
                 | "obsidian"
                 | "crying_obsidian"
                 | "ancient_debris"
+                | "iron_block"
+                | "lapis_block"
+                | "gold_block"
+                | "diamond_block"
+                | "emerald_block"
+                | "redstone_block"
+                | "netherite_block"
         )
         && block_has_tag(state.block_id(), "mineable/pickaxe")
 }
@@ -116,15 +123,26 @@ pub fn is_supported_pickaxe_target(state: BlockState) -> bool {
 /// The experimental path does not mutate terrain for a wrong tool. Both timing and
 /// loot consult this same policy; a faster gold pickaxe never harvests these blocks.
 pub(super) fn can_harvest(state: BlockState, tool: ItemStack) -> bool {
-    is_supported_pickaxe(tool)
-        && is_supported_pickaxe_target(state)
-        && (!matches!(
-            state.block().name,
-            "obsidian" | "crying_obsidian" | "ancient_debris"
-        ) || matches!(
-            PickaxeTier::from_stack(tool),
-            Some(PickaxeTier::Diamond | PickaxeTier::Netherite)
-        ))
+    if !is_supported_pickaxe(tool) || !is_supported_pickaxe_target(state) {
+        return false;
+    }
+    let id = state.block_id();
+    let tier = PickaxeTier::from_stack(tool);
+    // Canonical 1.21.11 harvest tags, shared by these storage blocks on all three
+    // supported protocol versions. Check highest first so overlapping tags are
+    // still restrictive. Gold has wood's harvest level despite its speed.
+    if block_has_tag(id, "needs_diamond_tool") {
+        matches!(tier, Some(PickaxeTier::Diamond | PickaxeTier::Netherite))
+    } else if block_has_tag(id, "needs_iron_tool") {
+        matches!(
+            tier,
+            Some(PickaxeTier::Iron | PickaxeTier::Diamond | PickaxeTier::Netherite)
+        )
+    } else if block_has_tag(id, "needs_stone_tool") {
+        !matches!(tier, Some(PickaxeTier::Wood | PickaxeTier::Gold))
+    } else {
+        true
+    }
 }
 
 /// Nominal whole-tick break budget: correct-tool damage per tick is speed/(30 × hardness).
@@ -236,6 +254,27 @@ mod tests {
             }
         }
         assert!(!is_supported_pickaxe_target(rock("purpur_block")));
+    }
+
+    #[test]
+    fn mineral_storage_blocks_apply_their_harvest_level_and_hardness() {
+        for (target, correct, expected, rejected) in [
+            ("iron_block", "stone_pickaxe", 38, "golden_pickaxe"),
+            ("lapis_block", "copper_pickaxe", 18, "wooden_pickaxe"),
+            ("gold_block", "iron_pickaxe", 15, "copper_pickaxe"),
+            ("diamond_block", "iron_pickaxe", 25, "stone_pickaxe"),
+            ("emerald_block", "iron_pickaxe", 25, "golden_pickaxe"),
+            ("redstone_block", "wooden_pickaxe", 75, "iron_shovel"),
+            ("netherite_block", "diamond_pickaxe", 188, "iron_pickaxe"),
+        ] {
+            let state = rock(target);
+            assert_eq!(
+                pickaxe_break_ticks(state, item(correct)),
+                Some(expected),
+                "{target}"
+            );
+            assert_eq!(pickaxe_break_ticks(state, item(rejected)), None, "{target}");
+        }
     }
 
     #[test]

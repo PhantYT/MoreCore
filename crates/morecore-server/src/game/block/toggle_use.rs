@@ -166,6 +166,19 @@ pub(in super::super) fn fill_water_cauldron(state: BlockState) -> Option<BlockSt
     BlockState::parse("water_cauldron[level=3]")
 }
 
+/// Remove one layer of cauldron water without creating an inventory item.
+pub(in super::super) fn bottle_water_cauldron(state: BlockState) -> Option<BlockState> {
+    if !state.is_valid() || state.block().name != "water_cauldron" {
+        return None;
+    }
+    match state.get("level")? {
+        "3" => state.with("level", "2"),
+        "2" => state.with("level", "1"),
+        "1" => BlockState::default_of("cauldron"),
+        _ => None,
+    }
+}
+
 /// Charge an ordinary respawn anchor by one, without invoking respawn or any empty-hand behavior.
 pub(in super::super) fn charge_respawn_anchor(state: BlockState) -> Option<BlockState> {
     if !state.is_valid() || state.block().name != "respawn_anchor" {
@@ -415,6 +428,24 @@ mod tests {
             strip_pillar(BlockState::default_of("quartz_pillar").unwrap()),
             None
         );
+    }
+
+    #[test]
+    fn contained_water_bottling_decrements_one_layer_without_touching_other_fluids() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let mut state = block("water_cauldron[level=3]");
+        for name in ["water_cauldron[level=2]", "water_cauldron[level=1]", "cauldron"] {
+            state = bottle_water_cauldron(state).unwrap();
+            assert_eq!(state, block(name));
+        }
+        for state in [
+            state,
+            block("lava_cauldron"),
+            block("powder_snow_cauldron"),
+            BlockState(u16::MAX),
+        ] {
+            assert_eq!(bottle_water_cauldron(state), None);
+        }
     }
 
     #[test]

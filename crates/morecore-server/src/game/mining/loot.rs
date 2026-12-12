@@ -48,7 +48,14 @@ pub fn resolve(
         | "deepslate_tiles"
         | "obsidian"
         | "crying_obsidian"
-        | "ancient_debris") => name,
+        | "ancient_debris"
+        | "iron_block"
+        | "lapis_block"
+        | "gold_block"
+        | "diamond_block"
+        | "emerald_block"
+        | "redstone_block"
+        | "netherite_block") => name,
         _ => return None,
     };
     Some(ItemStack::new(item_by_name(drop)?, 1))
@@ -135,6 +142,27 @@ mod tests {
                 assert_eq!(resolve(state(name), Some(item(tool, 1)), false), None);
             }
         }
+    }
+
+    #[test]
+    fn accepted_mineral_storage_blocks_drop_one_unchanged_block() {
+        for name in [
+            "iron_block",
+            "lapis_block",
+            "gold_block",
+            "diamond_block",
+            "emerald_block",
+            "redstone_block",
+            "netherite_block",
+        ] {
+            let tool = Some(item("diamond_pickaxe", 1));
+            assert_eq!(resolve(state(name), tool, true), Some(item(name, 1)));
+            assert_eq!(resolve(state(name), tool, false), None);
+        }
+        assert_eq!(
+            resolve(state("diamond_block"), Some(item("stone_pickaxe", 1)), true),
+            None
+        );
     }
 
     #[test]
