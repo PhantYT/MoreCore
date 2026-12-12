@@ -1,0 +1,77 @@
+//! A small exact flower-pot lifecycle, without block entities or drops.
+
+use morecore_data::{BlockState, item_by_name};
+
+const PLANTS: [(&str, &str); 4] = [
+    ("poppy", "potted_poppy"),
+    ("dandelion", "potted_dandelion"),
+    ("red_mushroom", "potted_red_mushroom"),
+    ("brown_mushroom", "potted_brown_mushroom"),
+];
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PotUse {
+    Edit {
+        replacement: BlockState,
+        reward: Option<u16>,
+    },
+    /// A recognized planting item must not overwrite an occupied pot.
+    Occupied,
+}
+
+pub fn plan(state: BlockState, held: Option<&str>) -> Option<PotUse> {
+    if !state.is_valid() {
+        return None;
+    }
+    let old = state.block().name;
+    if let Some(held) = held {
+        let (_, new) = PLANTS.into_iter().find(|&(item, _)| item == held)?;
+        if old == "flower_pot" {
+            return Some(PotUse::Edit {
+                replacement: BlockState::default_of(new)?,
+                reward: None,
+            });
+        }
+        return PLANTS
+            .iter()
+            .any(|&(_, pot)| pot == old)
+            .then_some(PotUse::Occupied);
+    }
+    let (item, _) = PLANTS.into_iter().find(|&(_, pot)| pot == old)?;
+    Some(PotUse::Edit {
+        replacement: BlockState::default_of("flower_pot")?,
+        reward: Some(item_by_name(item)?),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_known_pot_round_trips_one_matching_item_without_replacement() {
+        let empty = BlockState::default_of("flower_pot").unwrap();
+        for (item, variant) in PLANTS {
+            let filled = BlockState::default_of(variant).unwrap();
+            assert_eq!(
+                plan(empty, Some(item)),
+                Some(PotUse::Edit {
+                    replacement: filled,
+                    reward: None
+                })
+            );
+            assert_eq!(
+                plan(filled, None),
+                Some(PotUse::Edit {
+                    replacement: empty,
+                    reward: item_by_name(item)
+                })
+            );
+            assert_eq!(plan(filled, Some("poppy")), Some(PotUse::Occupied));
+            assert_eq!(plan(filled, Some("stone")), None);
+        }
+        assert_eq!(plan(BlockState::AIR, Some("poppy")), None);
+        assert_eq!(plan(BlockState(u16::MAX), Some("poppy")), None);
+        assert_eq!(plan(empty, None), None);
+    }
+}

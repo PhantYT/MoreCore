@@ -29,7 +29,8 @@ const testFurnaceOutput = process.env.MC_PLAIN_FURNACE_OUTPUT_CURSOR === '1'
 const testFurnaceGlass = process.env.MC_PLAIN_FURNACE_GLASS === '1'
 const testFurnaceStone = process.env.MC_PLAIN_FURNACE_STONE === '1'
 const testFurnaceShiftStage = process.env.MC_PLAIN_FURNACE_SHIFT_STAGE === '1'
-const testFurnaceHotbar = process.env.MC_PLAIN_FURNACE_HOTBAR === '1'
+const testFurnaceOutputHotbar = process.env.MC_PLAIN_FURNACE_OUTPUT_HOTBAR === '1'
+const testFurnaceHotbar = testFurnaceOutputHotbar || process.env.MC_PLAIN_FURNACE_HOTBAR === '1'
 const testFurnaceRetainHeat = process.env.MC_PLAIN_FURNACE_RETAIN_HEAT === '1'
 const testFurnaceCharcoalRecipe = testFurnaceRetainHeat || process.env.MC_PLAIN_FURNACE_CHARCOAL_RECIPE === '1'
 const testFurnacePotato = process.env.MC_PLAIN_FURNACE_POTATO === '1'
@@ -426,13 +427,24 @@ async function check (server, state, index, enabled, stems) {
         live = await action(done(), 2, 2, 1, false)
         assert.equal(itemName(live.items[0]), 'beef:1')
         assert.equal(itemName(live.items[2]), 'cooked_beef:1')
+        if (testFurnaceOutputHotbar) {
+          live = await action(live, 2, 2, 40, false)
+          live = await action(live, 2, 2, 3)
+          await verifyCursor(live, null)
+          assert.equal(itemName(live.items[2]), null)
+          assert.equal(itemName(live.items[33]), 'cooked_beef:1')
+          assert.equal(itemName(live.items[38]), null)
+          live = await action(live, 2, 2, 3, false)
+          assert.equal(itemName(live.items[33]), 'cooked_beef:1')
+        }
         await close(live)
         assert.equal(itemName(state.slots[36]), 'beef:1')
         assert.equal(itemName(state.slots[37]), 'coal:1')
         assert.equal(itemName(state.slots[38]), 'dirt:1')
-        assert.equal(itemName(state.slots[44]), 'cooked_beef:1')
+        assert.equal(itemName(state.slots[44]), testFurnaceOutputHotbar ? null : 'cooked_beef:1')
+        assert.equal(itemName(state.slots[39]), testFurnaceOutputHotbar ? 'cooked_beef:1' : null)
         assertFurnaceGround()
-        console.log(`PASS ${state.version}: exact hotbar keys stage matching items, unsafe swaps refuse, and one cook preserves remaining inventory.`)
+        console.log(`PASS ${state.version}: exact hotbar keys stage matching items, unsafe swaps refuse, and one cook preserves remaining inventory; direct output hotbar=${testFurnaceOutputHotbar}.`)
         return
       }
       if (testFurnaceCharcoalRecipe) {

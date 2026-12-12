@@ -253,9 +253,95 @@ impl VerticalSlide {
     }
 }
 
+/// A bounded Java shifted-noise node with a fixed Y input of zero.
+#[derive(Clone, Copy, Debug)]
+pub struct ShiftedNoise2d {
+    xz_scale: f64,
+}
+
+impl ShiftedNoise2d {
+    /// Supports finite scales from 0 to 4 inclusive.
+    pub fn new(xz_scale: f64) -> Option<Self> {
+        (0.0..=4.0).contains(&xz_scale).then_some(Self { xz_scale })
+    }
+
+    /// The caller evaluates both shifts at the original 3D position.
+    pub fn sample(
+        &self,
+        noise: &crate::worldgen_octaves::NormalNoise,
+        [x, z]: [i32; 2],
+        [shift_x, shift_z]: [f64; 2],
+    ) -> Option<f64> {
+        const MAX_SHIFT: f64 = 1_000_000.0;
+        if !(-MAX_SHIFT..=MAX_SHIFT).contains(&shift_x) || !(-MAX_SHIFT..=MAX_SHIFT).contains(&shift_z) {
+            return None;
+        }
+        noise.sample(
+            f64::from(x) * self.xz_scale + shift_x,
+            0.0,
+            f64::from(z) * self.xz_scale + shift_z,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_1_21_11_shifted_noise_router() {
+        use crate::worldgen_octaves::NormalNoise;
+        use crate::worldgen_random::XoroshiroRandom;
+
+        let fixtures = include_str!("../../../tools/datagen/worldgen-shifted-noise-1.21.11.txt");
+        assert_eq!(fixtures.lines().count(), 36);
+        let layouts = [
+            (0.25, [-2.0, 3.75], [0.125, -0.875]),
+            (0.0734375, [0.3, 0.95], [-0.2625, -4.0]),
+        ];
+        for row in fixtures.lines() {
+            let mut cells = row.split_ascii_whitespace();
+            assert_eq!(cells.next(), Some("shift"));
+            let seed = cells.next().unwrap().parse().unwrap();
+            let layout: usize = cells.next().unwrap().parse().unwrap();
+            let x = cells.next().unwrap().parse().unwrap();
+            let y = cells.next().unwrap().parse().unwrap();
+            let z = cells.next().unwrap().parse().unwrap();
+            let bits = u64::from_str_radix(cells.next().unwrap(), 16).unwrap();
+            assert!(cells.next().is_none());
+            let (scale, [x0, x1], [z0, z1]) = layouts[layout];
+            let sx = YClampedGradient::new(-64, 320, x0, x1).unwrap().sample(y);
+            let sz = YClampedGradient::new(-64, 320, z0, z1).unwrap().sample(y);
+            let mut random = XoroshiroRandom::from_seed(seed);
+            let noise = NormalNoise::new(&mut random, -5, &[0.0, 0.75, 0.0, 1.0, 0.0]).unwrap();
+            let route = ShiftedNoise2d::new(scale).unwrap();
+            assert_eq!(
+                route.sample(&noise, [x, z], [sx, sz]).unwrap().to_bits(),
+                bits,
+                "{row}"
+            );
+        }
+    }
+
+    #[test]
+    fn shifted_noise_validates_scale_and_additive_shifts() {
+        use crate::worldgen_octaves::NormalNoise;
+        use crate::worldgen_random::XoroshiroRandom;
+
+        for scale in [-0.001, 4.001, f64::NAN, f64::INFINITY] {
+            assert!(ShiftedNoise2d::new(scale).is_none());
+        }
+        let mut random = XoroshiroRandom::from_seed(72);
+        let noise = NormalNoise::new(&mut random, -5, &[1.0]).unwrap();
+        let zero = ShiftedNoise2d::new(0.0).unwrap();
+        let shift = [-1.25, 2.5];
+        assert_eq!(
+            zero.sample(&noise, [i32::MIN, i32::MAX], shift),
+            noise.sample(shift[0], 0.0, shift[1])
+        );
+        assert_eq!(zero.sample(&noise, [0, 0], [f64::NAN, 1.0]), None);
+        assert_eq!(zero.sample(&noise, [0, 0], [0.0, -1_000_001.0]), None);
+    }
 
     #[test]
     fn java_1_21_11_vertical_density_slides() {

@@ -18,6 +18,7 @@ pub(super) mod end_frame;
 pub(super) mod farmland_moisture;
 pub(super) mod farmland_till;
 pub(super) mod fence_connections;
+pub(super) mod flower_pot;
 pub(super) mod fungus_harvest;
 pub(super) mod lamp_power;
 pub(super) mod lava_contact;

@@ -110,6 +110,7 @@ pub struct ServerConfig {
     pub experimental_survival_stem_planting: bool,
     pub experimental_survival_berry_planting: bool,
     pub experimental_block_use: bool,
+    pub experimental_plain_flower_pots: bool,
     pub experimental_placement_sound: bool,
     pub experimental_chests: bool,
     pub experimental_retained_chest_view: bool,
@@ -449,6 +450,8 @@ impl ServerConfig {
                 && !core.world.persistent,
             experimental_ground_items: core.world.experimental_ground_items,
             experimental_block_use: core.world.experimental_block_use && !core.world.persistent,
+            experimental_plain_flower_pots: core.world.experimental_plain_flower_pots
+                && !core.world.persistent,
             experimental_retained_chest_view: core.world.experimental_retained_chest_view
                 && core.world.persistent,
             experimental_placement_sound: core.world.experimental_placement_sound,

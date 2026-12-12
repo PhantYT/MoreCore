@@ -22,6 +22,7 @@ const lavaFlowing = lavaCobble || process.env.MC_PLAIN_LAVA_FLOWING === '1'
 const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1'
 const farmlandWaterFixture = process.env.MC_PLAIN_FARMLAND_WATER_EDITS === '1'
 const bambooFixture = process.env.MC_PLAIN_BAMBOO_SAPLING === '1'
+const flowerPotFixture = process.env.MC_PLAIN_FLOWER_POTS === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -77,6 +78,7 @@ async function launch (label, experimental) {
   }))))
   if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+      (flowerPotFixture && experimental ? 'experimental-plain-flower-pots = true\n' : '') +
       (bambooFixture && experimental ? 'experimental-bamboo-sapling-support = true\n' : '') +
       (farmlandWaterFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\nexperimental-farmland-tilling = true\n' : '') +
       (farmlandWaterFixture && experimental ? 'experimental-farmland-water-edits = true\n' : '') +
@@ -224,6 +226,60 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (flowerPotFixture) {
+    const pot = at(0, 2)
+    const second = at(2, 0)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const clicks = position => use(position, 1, [0.5, 1, 0.5])
+    const hold = (name, slot, count = 1) => {
+      const item = name ? new Item(actor.bot.registry.itemsByName[name].id, count) : null
+      actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
+      select(slot)
+    }
+    await place('flower_pot', 0, pot)
+    hold('dandelion', 1, 2)
+    clicks(pot)
+    if (!enabled) {
+      await sendFence()
+      assert.ok(have(pot, 'flower_pot'), 'default off unexpectedly filled flower pot')
+      console.log(`PASS ${actor.version}: flower pot interaction stays disabled by default.`)
+      return
+    }
+    await wait(() => have(pot, 'potted_dandelion'), 'dandelion did not enter the exact flower pot')
+    hold('poppy', 2)
+    clicks(pot)
+    await sendFence()
+    assert.ok(have(pot, 'potted_dandelion') && have(pot.offset(0, 1, 0), 'air'),
+      'different flower overwrote an occupied pot or placed above it')
+    const updates = []
+    actor.bot._client.on('set_slot', packet => {
+      if ((packet.windowId === 0 || packet.windowId === -2) && [39, 40].includes(packet.slot)) {
+        const stack = Item.fromNotch(packet.item)
+        if (stack) updates.push({ slot: packet.slot, name: stack.name, count: stack.count })
+      }
+    })
+    hold(null, 3)
+    clicks(pot)
+    await wait(() => have(pot, 'flower_pot') && updates.some(u => u.slot === 39 && u.name === 'dandelion' && u.count === 1),
+      'empty hand did not receive exactly one dandelion and the empty pot')
+    hold(null, 4)
+    clicks(pot)
+    clicks(pot)
+    await sendFence()
+    assert.deepEqual(updates, [{ slot: 39, name: 'dandelion', count: 1 }], 'flower pot yielded a duplicated or unrelated item')
+    await place('flower_pot', 0, second)
+    await place('stone', 1, second.offset(0, 1, 0))
+    hold('red_mushroom', 2)
+    clicks(second)
+    await sendFence()
+    assert.ok(have(second, 'flower_pot'), 'blocked pot accepted a through-cover click')
+    actor.bot._client.write('block_dig', { status: 0, location: second.offset(0, 1, 0), face: 1, sequence: ++actor.sequence })
+    await wait(() => have(second.offset(0, 1, 0), 'air'), 'pot-cover fixture did not clear')
+    clicks(second)
+    await wait(() => have(second, 'potted_red_mushroom'), 'clear pot did not accept matching mushroom')
+    console.log(`PASS ${actor.version}: filled and emptied exact flower pot once; occupied and obstructed controls unchanged.`)
+    return
   }
   if (bambooFixture) {
     const grass = at(0, 2).offset(0, -1, 0)

@@ -341,18 +341,31 @@ impl Furnace {
     /// The reserved result is already part of the authoritative backpack.
     /// Moving it to an ordinary slot uses one exact compare-and-write plan.
     pub(super) fn place_output_plan(&self, slot: i16) -> Option<Backpack> {
-        let out = self.output.filter(|output| output.on_cursor)?;
         let target = usize::try_from(slot).ok()?.checked_sub(FIRST_BACKPACK)?;
+        self.move_output_plan(target, true)
+    }
+
+    /// Relocate only the committed backing of this output, never cook on click.
+    pub(super) fn hotbar_output_plan(&self, button: i8) -> Option<Backpack> {
+        let key = usize::try_from(button).ok().filter(|key| *key < 9)?;
+        self.move_output_plan(27 + key, false)
+    }
+
+    fn move_output_plan(&self, target: usize, from_cursor: bool) -> Option<Backpack> {
+        let out = self.output.filter(|output| output.on_cursor == from_cursor)?;
         let mut next = self.backpack;
         let home = next[out.home]?;
         if target != out.home {
+            if self.sources.contains(&Some(target)) {
+                return None;
+            }
             let limit = i32::from(ITEMS.get(usize::from(home.item))?.max_stack);
             let count = match next.get(target)? {
                 None => 1,
                 Some(stack) if stack.item == home.item && stack.count < limit => stack.count + 1,
                 Some(_) => return None,
             };
-            next[out.home] = self.source_visible(out.home);
+            debit_one(&mut next, out.home)?;
             next[target] = Some(ItemStack::new(home.item, count));
         }
         Some(next)
@@ -666,6 +679,45 @@ mod tests {
         assert_eq!(reopened.contents().0[2], None);
         assert_eq!(reopened.contents().0[30], Some(item("beef", 1)));
         assert_eq!(reopened.contents().0[38], Some(item("cooked_beef", 2)));
+    }
+
+    #[test]
+    fn result_key_relocates_exact_backing_only_to_compatible_hotbar() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("beef", 2));
+        backpack[28] = Some(item("coal", 2));
+        backpack[29] = Some(item("cooked_beef", 64));
+        backpack[30] = Some(item("cooked_beef", 2));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(f.click(30, 0, 0));
+        assert!(f.click(0, 0, 0));
+        assert!(f.click(31, 1, 0));
+        assert!(f.hotbar_output_plan(3).is_none());
+        for tick in 0..200 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(200).unwrap();
+        f.adopt(done);
+        assert_eq!(f.contents().0[2], Some(item("cooked_beef", 1)));
+        for key in [0, 1, 2, 9, 40] {
+            assert!(f.hotbar_output_plan(key).is_none());
+        }
+        let remap = f.hotbar_output_plan(8).unwrap();
+        f.adopt_output_placement(remap);
+        assert!(f.hotbar_output_plan(8).is_none());
+        assert_eq!(f.backpack[35], Some(item("cooked_beef", 1)));
+        for tick in 201..401 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(401).unwrap();
+        f.adopt(done);
+        let remap = f.hotbar_output_plan(3).unwrap();
+        f.adopt_output_placement(remap);
+        assert_eq!(f.backpack[27], None);
+        assert_eq!(f.backpack[28], Some(item("coal", 1)));
+        assert_eq!(f.backpack[29], Some(item("cooked_beef", 64)));
+        assert_eq!(f.backpack[30], Some(item("cooked_beef", 3)));
+        assert_eq!(f.backpack[35], Some(item("cooked_beef", 1)));
     }
 
     #[test]

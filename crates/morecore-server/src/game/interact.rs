@@ -3826,10 +3826,16 @@ impl Region {
         } else {
             click.action.is_none() && click.state_id == Some(view.state_id)
         };
-        let accepted = wire_ok
-            && view.legacy_rejection.is_none()
-            && if view.output_on_cursor() && click.mode == 0 && matches!(click.button, 0 | 1) {
-                view.place_output_plan(click.slot).is_some_and(|backpack| {
+        let accepted = wire_ok && view.legacy_rejection.is_none() && {
+            let edit = match (click.mode, click.slot) {
+                (2, 2) => Some(view.hotbar_output_plan(click.button)),
+                (0, _) if view.output_on_cursor() && matches!(click.button, 0 | 1) => {
+                    Some(view.place_output_plan(click.slot))
+                }
+                _ => None,
+            };
+            if let Some(edit) = edit {
+                edit.is_some_and(|backpack| {
                     if p.inventory.apply_workbench_backpack(&view.backpack, &backpack) {
                         view.adopt_output_placement(backpack);
                         let _ = p.inventory.take_changes();
@@ -3840,7 +3846,8 @@ impl Region {
                 })
             } else {
                 view.click(click.slot, click.mode, click.button)
-            };
+            }
+        };
         if let Some(action) = click.action {
             if !accepted && view.legacy_rejection.is_none() {
                 view.legacy_rejection = Some(action);
@@ -4394,6 +4401,70 @@ impl Region {
         self.change_blocks(ctx, &[(pos, next)], None)
     }
 
+    fn try_use_plain_flower_pot(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        pos: BlockPos,
+        face: Direction,
+    ) -> bool {
+        use block::flower_pot::PotUse;
+
+        let p = &self.players[player];
+        if p.game_mode != GameMode::Creative
+            || !self.vetted_terrain_item_target(ctx, player, pos)
+            || p.inventory.off_hand().is_some()
+        {
+            return false;
+        }
+        let held = match p.inventory.main_hand() {
+            None => None,
+            Some(stack) => {
+                let Some(item) = morecore_data::ITEMS.get(usize::from(stack.item)) else {
+                    return false;
+                };
+                if stack.damage != 0 || !(1..=i32::from(item.max_stack)).contains(&stack.count) {
+                    return false;
+                }
+                Some(item.name)
+            }
+        };
+        let Some(old) = self.chunks.loaded_terrain_block(pos) else {
+            return false;
+        };
+        let Some(plan) = block::flower_pot::plan(old, held) else {
+            return false;
+        };
+        let PotUse::Edit { replacement, reward } = plan else {
+            return true;
+        };
+        let [x, y, z] = p.pos;
+        let slot = p.inventory.hand_slot(Hand::Main);
+        let change = [(pos, replacement)];
+        if !clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+            self.may_use(sample.chunk())
+                && self
+                    .chunks
+                    .loaded_terrain_block(sample)
+                    .is_some_and(BlockState::is_air)
+        }) || !self.can_change_blocks_raw(ctx, &change)
+            || self.set_block(pos, replacement, ctx) != Some(old)
+        {
+            self.resend_block(ctx, player, pos);
+            return true;
+        }
+        // The extracted item goes only to the same validated empty hand.
+        // A live cursor (the sole slot reservation) was refused above.
+        if let Some(item) = reward {
+            self.players[player]
+                .inventory
+                .set(slot, Some(ItemStack::new(item, 1)));
+        }
+        self.publish_block_change(ctx, pos, old, replacement, None);
+        self.notify_block_changes(ctx, &change);
+        true
+    }
+
     /// Recognized Creative cake/candle clicks are consumed, even when a
     /// bitten cake or blocked face refuses direct decoration.
     fn try_decorate_plain_cake(
@@ -4744,6 +4815,13 @@ impl Region {
             && ctx.config.experimental_sweet_berry_harvest
             && hand == Hand::Main
             && self.try_pick_sweet_berries(ctx, i, pos, face, sequence)
+        {
+            return;
+        }
+        if may_use_block
+            && ctx.config.experimental_plain_flower_pots
+            && hand == Hand::Main
+            && self.try_use_plain_flower_pot(ctx, i, pos, face)
         {
             return;
         }
