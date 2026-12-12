@@ -145,7 +145,76 @@ const boundaryColumns = [
   { x: 0, z: 0, blocks: ['glass', 'dirt'], file: 'r.0.0.mca', slot: 0 }
 ]
 
-async function boundaryStorage () {
+function regionRecord (bytes, slot) {
+  const location = bytes.readUInt32BE(slot * 4)
+  const start = (location >>> 8) * 4096
+  const count = location & 255
+  const length = bytes.readUInt32BE(start)
+  assert.ok(start >= 8192 && count > 0 && length > 1 && length + 4 <= count * 4096)
+  return { start, count, length, marker: bytes[start + 4] }
+}
+
+async function javaLz4Writer (cwd) {
+  const binary = process.env.MC_STORAGE_JAVA_BIN
+  const jar = process.env.MC_STORAGE_LZ4_JAR
+  assert.ok(binary && jar, 'Set MC_STORAGE_JAVA_BIN and MC_STORAGE_LZ4_JAR to an existing JDK and lz4-java library')
+  // Only the standalone codec library runs; no Minecraft server or EULA is involved.
+  const source = join(cwd, 'EncodeAnvilLz4.java')
+  await writeFile(source, `import java.util.zip.InflaterInputStream;
+import net.jpountz.lz4.LZ4BlockOutputStream;
+class EncodeAnvilLz4 {
+  public static void main(String[] args) throws Exception {
+    try (var raw = new InflaterInputStream(System.in);
+         var target = new LZ4BlockOutputStream(System.out, 65536)) {
+      raw.transferTo(target);
+    }
+  }
+}
+`)
+  return async encoded => {
+    const proc = spawn(binary, ['-cp', resolve(jar), source], { stdio: ['pipe', 'pipe', 'pipe'] })
+    const output = []
+    const errors = []
+    let size = 0
+    const completed = new Promise((resolve, reject) => {
+      proc.once('error', reject)
+      proc.once('close', (code, signal) => code === 0
+        ? resolve(Buffer.concat(output, size))
+        : reject(new Error(`lz4-java fixture failed: ${code ?? signal}: ${Buffer.concat(errors)}`)))
+      proc.stdin.on('error', reject)
+      proc.stdout.on('data', data => {
+        size += data.length
+        if (size > 255 * 4096) {
+          proc.kill()
+          reject(new Error('lz4-java fixture exceeded inline Anvil size'))
+        } else output.push(data)
+      })
+      proc.stderr.on('data', data => { if (errors.length < 16) errors.push(data) })
+    })
+    const timer = setTimeout(() => proc.kill(), 15_000)
+    try {
+      proc.stdin.end(encoded)
+      return await completed
+    } finally { clearTimeout(timer) }
+  }
+}
+
+async function replaceWithLz4 (bytes, slot, encode) {
+  const { start, count, length, marker } = regionRecord(bytes, slot)
+  assert.equal(marker, 2, 'MoreCore originally writes zlib')
+  const payload = await encode(bytes.subarray(start + 5, start + 4 + length))
+  assert.equal(payload.subarray(0, 8).toString('ascii'), 'LZ4Block')
+  assert.equal(payload[8] & 0xf0, 0x20, 'Fixture must use an actually compressed Java block')
+  assert.ok(payload.length + 5 <= count * 4096, 'Compressed fixture needs more Anvil sectors')
+  const lz4 = Buffer.from(bytes)
+  lz4.fill(0, start, start + count * 4096)
+  lz4.writeUInt32BE(payload.length + 1, start)
+  lz4[start + 4] = 4
+  payload.copy(lz4, start + 5)
+  return lz4
+}
+
+async function boundaryStorage (lz4 = false) {
   const cwd = await setup('boundaries', true)
   let server = await start(cwd)
   await joinPlayer(server, '1.21.11', 'Bounds')
@@ -158,11 +227,15 @@ async function boundaryStorage () {
 
   const regions = join(cwd, worldDir, 'region')
   const baseline = new Map()
-  for (const { file, slot } of boundaryColumns) {
-    const bytes = await readFile(join(regions, file))
-    const location = bytes.readUInt32BE(slot * 4)
-    assert.ok((location >>> 8) >= 2 && (location & 255) > 0,
-      `${file}: expected non-empty Anvil slot ${slot}`)
+  const codec = lz4 ? await javaLz4Writer(cwd) : undefined
+  for (const [i, { file, slot }] of boundaryColumns.entries()) {
+    const path = join(regions, file)
+    let bytes = await readFile(path)
+    regionRecord(bytes, slot)
+    if (codec && i < 2) {
+      bytes = await replaceWithLz4(bytes, slot, codec)
+      await writeFile(path, bytes)
+    }
     baseline.set(file, bytes)
   }
 
@@ -197,12 +270,15 @@ async function boundaryStorage () {
     assert.deepEqual(await readFile(join(regions, file)), baseline.get(file),
       `${file}: editing another region rewrote this region`)
   }
-  assert.notDeepEqual(await readFile(join(regions, boundaryColumns[0].file)),
-    baseline.get(boundaryColumns[0].file), 'Replaced palette cell was not written')
+  const revised = await readFile(join(regions, boundaryColumns[0].file))
+  assert.notDeepEqual(revised, baseline.get(boundaryColumns[0].file), 'Replaced palette cell was not written')
+  if (lz4) assert.equal(regionRecord(revised, boundaryColumns[0].slot).marker, 2, 'Edited record should be rewritten as zlib')
   server = await start(cwd)
   await checkClients(server, true)
   await stop(server)
-  console.log('PASS Anvil boundary rewrite: all three clients read four signed region/slot combinations and both sections; only the edited region changed.')
+  console.log(lz4
+    ? 'PASS Java LZ4 region interop: all three clients read exact blocks from two Java-coded records; the edit used zlib, and untouched region bytes stayed exact.'
+    : 'PASS Anvil boundary rewrite: all three clients read four signed region/slot combinations and both sections; only the edited region changed.')
 }
 
 async function verticalStorage () {
@@ -301,6 +377,7 @@ try {
   console.log('PASS protection: corrupt region stopped the server and its bytes stayed unchanged.')
 
   if (process.env.MC_STORAGE_BOUNDARIES === '1') await boundaryStorage()
+  if (process.env.MC_STORAGE_LZ4 === '1') await boundaryStorage(true)
   if (process.env.MC_STORAGE_VERTICAL_BOUNDS === '1') await verticalStorage()
 } catch (error) {
   if (running) console.error(running.lines.slice(-18).join('\n'))

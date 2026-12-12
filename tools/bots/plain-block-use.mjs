@@ -482,20 +482,22 @@ async function check (server, actor, viewer, enabled) {
     await place(note.material, 8, note.base)
     await place('note_block', 7, note.position)
   }
-  const specialSounds = Object.fromEntries(['bass', 'snare', 'hat'].map(instrument => [
-    instrument,
-    states.map(state => {
-      const received = []
-      for (const packet of ['named_sound_effect', 'sound_effect']) {
-        state.bot._client.on(packet, event => {
-          if ((event.soundName ?? event.sound?.data?.soundName) === 'minecraft:block.note_block.' + instrument) {
-            received.push(event)
-          }
-        })
-      }
-      return received
-    })
-  ]))
+  const extraNotes = process.env.MC_PLAIN_NOTE_BASES === '1' ? [
+    ['gold_block', 'bell'], ['clay', 'flute'], ['packed_ice', 'chime'],
+    ['bone_block', 'xylophone'], ['white_wool', 'guitar']
+  ] : []
+  const specialSounds = Object.fromEntries(['bass', 'snare', 'hat', ...extraNotes.map(([, instrument]) => instrument)]
+    .map(instrument => [instrument, states.map(() => [])]))
+  for (const [index, state] of states.entries()) {
+    for (const packet of ['named_sound_effect', 'sound_effect']) {
+      state.bot._client.on(packet, event => {
+        const name = event.soundName ?? event.sound?.data?.soundName
+        const base = 'minecraft:block.note_block.'
+        if (typeof name !== 'string' || !name.startsWith(base)) return
+        specialSounds[name.slice(base.length)]?.[index].push(event)
+      })
+    }
+  }
   const drum = states.map(state => {
     const notes = []
     for (const packet of ['named_sound_effect', 'sound_effect']) {
@@ -617,6 +619,45 @@ async function check (server, actor, viewer, enabled) {
     }
   }
   console.log(`PASS ${actor.version}: plank bass, sand snare and glass hat use exact state and sound (block-use flag ${enabled}).`)
+
+  let before = enabled ? 2 : 0
+  if (extraNotes.length) {
+    actor.bot.chat('/gamemode creative')
+    await wait(() => actor.bot.game.gameMode === 'creative', 'missing Creative mode for note bases')
+    await sendFence(actor)
+  }
+  for (const [material, instrument] of extraNotes) {
+    select(4)
+    actor.bot._client.write('block_dig', { status: 0, location: drumBase, face: 4, sequence: ++actor.sequence })
+    await wait(() => both(state => block(state, drumBase)?.name === 'air'), 'old note base was not removed')
+    await place(material, 8, drumBase)
+    select(4)
+    await wait(() => checkSingle(drumNote, 'instrument', enabled ? instrument : 'harp'),
+    `${material} did not silently bind ${instrument}`)
+    await sendFence(actor)
+    await sendFence(viewer)
+    assert.ok(checkSingle(drumNote, 'note', before), 'rebinding discarded the pitch')
+    assert.ok(specialSounds[instrument].every(events => events.length === 0), 'rebinding produced sound')
+    use(drumNote, 1)
+    if (enabled) {
+      before++
+      await wait(() => checkSingle(drumNote, 'note', before) &&
+        specialSounds[instrument].every(events => events.length === 1), `${instrument} did not play`)
+    }
+    await sendFence(actor)
+    await sendFence(viewer)
+    assert.ok(checkSingle(drumNote, 'note', before))
+    for (const events of specialSounds[instrument]) {
+      assert.equal(events.length, Number(enabled))
+      if (enabled) assert.equal(events[0].pitch, Math.fround(2 ** ((before - 12) / 12)))
+    }
+  }
+  if (extraNotes.length) {
+    actor.bot.chat('/gamemode survival')
+    await wait(() => actor.bot.game.gameMode === 'survival', 'missing Survival mode after note bases')
+    await sendFence(actor)
+    console.log(`PASS ${actor.version}: five new note bases preserve pitch on silent edits and play only when enabled (${enabled}).`)
+  }
 
   if (!enabled) {
     use(doorTop, 2, [0.5, 0.5, 0])

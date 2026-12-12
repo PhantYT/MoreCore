@@ -240,6 +240,11 @@ pub(in crate::game) fn plain_note_instrument(base: BlockState) -> Option<&'stati
         "stone" => Some("basedrum"),
         "oak_planks" => Some("bass"),
         "sand" => Some("snare"),
+        "gold_block" => Some("bell"),
+        "clay" => Some("flute"),
+        "packed_ice" => Some("chime"),
+        "bone_block" => Some("xylophone"),
+        "white_wool" => Some("guitar"),
         "glass" => Some("hat"),
         _ => None,
     }
@@ -251,6 +256,11 @@ fn plain_note_sound(instrument: &str) -> Option<&'static str> {
         "basedrum" => Some("minecraft:block.note_block.basedrum"),
         "bass" => Some("minecraft:block.note_block.bass"),
         "snare" => Some("minecraft:block.note_block.snare"),
+        "bell" => Some("minecraft:block.note_block.bell"),
+        "flute" => Some("minecraft:block.note_block.flute"),
+        "chime" => Some("minecraft:block.note_block.chime"),
+        "xylophone" => Some("minecraft:block.note_block.xylophone"),
+        "guitar" => Some("minecraft:block.note_block.guitar"),
         "hat" => Some("minecraft:block.note_block.hat"),
         _ => None,
     }
@@ -528,6 +538,29 @@ mod tests {
     }
 
     #[test]
+    fn supported_note_bases_map_to_exact_tuned_sounds() {
+        let state = BlockState::parse("note_block[instrument=harp,note=12,powered=true]").unwrap();
+        for (base, instrument) in [
+            ("gold_block", "bell"),
+            ("clay", "flute"),
+            ("packed_ice", "chime"),
+            ("bone_block", "xylophone"),
+            ("white_wool", "guitar"),
+        ] {
+            let base = BlockState::default_of(base).unwrap();
+            let rebound = learn_plain_note_base(state, base).unwrap();
+            assert_eq!(rebound.get("instrument"), Some(instrument));
+            assert_eq!(rebound.get("note"), Some("12"));
+            assert_eq!(rebound.get("powered"), Some("true"));
+            let (tuned, pitch, sound) = tune_plain_note(rebound, base).unwrap();
+            assert_eq!(tuned.get("note"), Some("13"));
+            assert_eq!(tuned.get("powered"), Some("true"));
+            assert_eq!(sound, format!("minecraft:block.note_block.{instrument}"));
+            assert_eq!(pitch, 2.0_f64.powf(1.0 / 12.0) as f32);
+        }
+    }
+
+    #[test]
     fn note_base_edit_is_silent_and_preserves_note_and_power() {
         let drum = BlockState::parse("note_block[instrument=basedrum,note=17,powered=true]").unwrap();
         let dirt = BlockState::default_of("dirt").unwrap();
@@ -578,8 +611,8 @@ mod tests {
             }
         }
         let harp = block("note_block[instrument=harp]");
-        assert!(tune_plain_note(harp, block("clay")).is_none());
-        assert!(tune_plain_note(block("note_block[instrument=flute]"), block("stone")).is_none());
+        assert!(tune_plain_note(harp, block("obsidian")).is_none());
+        assert!(tune_plain_note(block("note_block[instrument=banjo]"), block("stone")).is_none());
         let bass = block("note_block[instrument=bass,note=17,powered=true]");
         let hat = learn_plain_note_base(bass, block("glass")).unwrap();
         assert_eq!(hat, block("note_block[instrument=hat,note=17,powered=true]"));

@@ -206,6 +206,11 @@ impl Vitals {
         self.wire.health != previous
     }
 
+    /// One accepted player attack costs 0.1 exhaustion (Java 1.21.11 Player.attack).
+    pub(super) fn exhaust_for_melee(&mut self) -> bool {
+        self.exhaust(0.1)
+    }
+
     /// Apply one saturation/food deduction per complete four points of exhaustion. In this
     /// small session model complete steps are applied immediately, not spread across food ticks.
     /// Subthreshold accumulation changes no wire field and must not emit a health packet.
@@ -508,6 +513,20 @@ mod tests {
         assert!(!vitals.heal(1.0));
         assert_eq!(vitals.snapshot().food, 20);
         assert_eq!(vitals.snapshot().saturation, 5.0);
+    }
+
+    #[test]
+    fn melee_exhaustion_is_fractional_and_visible_only_on_threshold_crossing() {
+        let mut vitals = Vitals::default();
+        let initial = vitals.snapshot();
+        assert!(!vitals.exhaust(3.85));
+        assert!(!vitals.exhaust_for_melee());
+        assert_eq!(vitals.snapshot(), initial);
+        assert!(vitals.exhaust_for_melee());
+        assert_eq!(vitals.snapshot().saturation, 4.0);
+        assert!((vitals.saved_exhaustion() - 0.05).abs() < 0.00001);
+        assert_eq!(vitals.snapshot().food, initial.food);
+        assert_eq!(vitals.snapshot().health, initial.health);
     }
 
     #[test]

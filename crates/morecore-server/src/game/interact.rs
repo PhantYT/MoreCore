@@ -4484,7 +4484,12 @@ impl Region {
             let worn = self.players[i].inventory.wear_combat_sword(sword);
             debug_assert!(worn);
         }
-        self.players[i].last_attack = Some(ctx.tick);
+        let attacker = &mut self.players[i];
+        attacker.last_attack = Some(ctx.tick);
+        // Only a landed hit costs hunger: all blocked/ignored attempts returned above.
+        if ctx.config.experimental_vitals && attacker.vitals.exhaust_for_melee() {
+            attacker.send_vitals();
+        }
         super::tracker::broadcast_hurt(self, ctx, j, hit_angle);
     }
 
