@@ -110,6 +110,7 @@ pub struct ServerConfig {
     pub experimental_survival_stem_planting: bool,
     pub experimental_survival_berry_planting: bool,
     pub experimental_block_use: bool,
+    pub experimental_survival_cauldron_water: bool,
     pub experimental_plain_flower_pots: bool,
     pub experimental_plain_composters: bool,
     pub experimental_placement_sound: bool,
@@ -131,6 +132,7 @@ pub struct ServerConfig {
     pub experimental_sloped_wire: bool,
     pub experimental_crop_soil: bool,
     pub experimental_bamboo_sapling_support: bool,
+    pub experimental_tall_flower_soil: bool,
     pub experimental_crop_fertilization: bool,
     pub experimental_natural_crop_growth: bool,
     pub experimental_stem_fruit: bool,
@@ -452,6 +454,9 @@ impl ServerConfig {
             experimental_survival_berry_planting: core.world.experimental_survival_berry_planting
                 && !core.world.persistent,
             experimental_ground_items: core.world.experimental_ground_items,
+            experimental_survival_cauldron_water: core.world.experimental_survival_cauldron_water
+                && core.world.experimental_block_use
+                && !core.world.persistent,
             experimental_block_use: core.world.experimental_block_use && !core.world.persistent,
             experimental_plain_flower_pots: core.world.experimental_plain_flower_pots
                 && !core.world.persistent,
@@ -512,6 +517,7 @@ impl ServerConfig {
                 && core.world.experimental_block_use
                 && !core.world.persistent,
             experimental_crop_soil: core.world.experimental_crop_soil && !core.world.persistent,
+            experimental_tall_flower_soil: core.world.experimental_tall_flower_soil && !core.world.persistent,
             experimental_bamboo_sapling_support: core.world.experimental_bamboo_sapling_support
                 && !core.world.persistent,
             experimental_crop_fertilization: core.world.experimental_crop_fertilization

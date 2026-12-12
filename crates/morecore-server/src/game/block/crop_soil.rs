@@ -105,6 +105,26 @@ pub(in crate::game) fn bamboo_sapling_loses_floor(
         && dry_air(new_floor)
 }
 
+pub(in crate::game) fn is_lower_tall_flower(state: BlockState) -> bool {
+    state.is_valid()
+        && matches!(state.block().name, "sunflower" | "lilac" | "rose_bush" | "peony")
+        && state.get("half") == Some("lower")
+}
+
+pub(in crate::game) fn tall_flower_floor(floor: BlockState) -> bool {
+    floor.is_valid() && ordinary_bush_soil(floor)
+}
+
+pub(in crate::game) fn matching_tall_flower_pair(
+    lower: Option<BlockState>,
+    upper: Option<BlockState>,
+) -> bool {
+    lower.filter(|&s| is_lower_tall_flower(s)).is_some_and(|s| {
+        s.with("half", "upper")
+            .is_some_and(|expected| upper == Some(expected))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,5 +332,29 @@ mod tests {
             Some(block("dirt")),
             block("sand")
         ));
+    }
+    #[test]
+    fn tall_flower_soil_and_exact_pair_are_not_interchangeable() {
+        for name in ["sunflower", "lilac", "rose_bush", "peony"] {
+            let lower = block(name).with("half", "lower").unwrap();
+            let upper = lower.with("half", "upper").unwrap();
+            assert!(is_lower_tall_flower(lower));
+            assert!(!is_lower_tall_flower(upper));
+            assert!(matching_tall_flower_pair(Some(lower), Some(upper)));
+            assert!(!matching_tall_flower_pair(Some(lower), Some(lower)));
+            assert!(!matching_tall_flower_pair(Some(lower), None));
+            let other = if name == "lilac" { "peony" } else { "lilac" };
+            assert!(!matching_tall_flower_pair(
+                Some(lower),
+                block(other).with("half", "upper")
+            ));
+        }
+        for name in ["dirt", "grass_block", "moss_block", "farmland[moisture=7]"] {
+            assert!(tall_flower_floor(block(name)));
+        }
+        for name in ["stone", "sand", "water"] {
+            assert!(!tall_flower_floor(block(name)));
+        }
+        assert!(!tall_flower_floor(BlockState(u16::MAX)));
     }
 }

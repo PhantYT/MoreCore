@@ -53,6 +53,8 @@ experimental-workbench = false
 # Session-only native furnace: beef with coal, requires volatile plain inventory.
 experimental-furnace = false
 experimental-furnace-retain-heat = false
+# Optional singleton bucket draw from a full water cauldron.
+experimental-survival-cauldron-water = false
 # Optional starvation damage; requires volatile vitals, not experimental food.
 experimental-starvation = false
 # Faster vanilla-shaped regeneration only at full food with positive saturation.
@@ -196,6 +198,7 @@ pub struct WorldSection {
     pub experimental_survival_stem_planting: bool,
     pub experimental_survival_berry_planting: bool,
     pub experimental_block_use: bool,
+    pub experimental_survival_cauldron_water: bool,
     pub experimental_plain_flower_pots: bool,
     pub experimental_plain_composters: bool,
     pub experimental_placement_sound: bool,
@@ -217,6 +220,7 @@ pub struct WorldSection {
     pub experimental_sloped_wire: bool,
     pub experimental_crop_soil: bool,
     pub experimental_bamboo_sapling_support: bool,
+    pub experimental_tall_flower_soil: bool,
     pub experimental_crop_fertilization: bool,
     pub experimental_natural_crop_growth: bool,
     pub experimental_stem_fruit: bool,
@@ -298,6 +302,7 @@ impl Default for WorldSection {
             experimental_survival_stem_planting: false,
             experimental_survival_berry_planting: false,
             experimental_block_use: false,
+            experimental_survival_cauldron_water: false,
             experimental_plain_flower_pots: false,
             experimental_plain_composters: false,
             experimental_placement_sound: false,
@@ -319,6 +324,7 @@ impl Default for WorldSection {
             experimental_sloped_wire: false,
             experimental_crop_soil: false,
             experimental_bamboo_sapling_support: false,
+            experimental_tall_flower_soil: false,
             experimental_crop_fertilization: false,
             experimental_natural_crop_growth: false,
             experimental_stem_fruit: false,

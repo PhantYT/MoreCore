@@ -166,6 +166,153 @@ pub fn nether_biome(target: ClimateTarget) -> Option<&'static str> {
 mod tests {
     use super::*;
 
+    use crate::{Chunk, HeightmapKind};
+    use morecore_data::{BlockState, biome_by_name};
+    use morecore_types::{ChunkPos, Dimension};
+
+    fn resolve_nether_ids() -> Option<[u16; 5]> {
+        let mut ids = [0; 5];
+        for (id, key) in ids.iter_mut().zip(NETHER_BIOMES) {
+            *id = biome_by_name(key)?;
+        }
+        Some(ids)
+    }
+
+    fn fresh_nether_palette_fixture(
+        pos: ChunkPos,
+        mut density: impl FnMut(ClimateAxis, [i32; 3]) -> Option<f64>,
+    ) -> Option<Chunk> {
+        let (qx, qz) = (pos.x.checked_mul(4)?, pos.z.checked_mul(4)?);
+        qx.checked_mul(4)?;
+        qx.checked_add(3)?.checked_mul(4)?;
+        qz.checked_mul(4)?;
+        qz.checked_add(3)?.checked_mul(4)?;
+        let ids = resolve_nether_ids()?;
+        let mut staged = [0_u16; 128];
+        // Java traverses each section X, then Y, then Z. The palette has a different order.
+        for sy in 0..2_i32 {
+            for x in 0..4 {
+                for y in 0..4 {
+                    for z in 0..4 {
+                        let local_y = sy * 4 + y;
+                        let target = ClimateTarget::sample_quart([qx + x, local_y, qz + z], &mut density)?;
+                        let key = nether_biome(target)?;
+                        let index = NETHER_BIOMES.iter().position(|&candidate| candidate == key)?;
+                        staged[(local_y * 16 + z * 4 + x) as usize] = ids[index];
+                    }
+                }
+            }
+        }
+        let mut chunk = Chunk::new_in_dimension(pos, 0, 32, ids[0], Dimension::Nether);
+        chunk.set_block(0, 0, 0, BlockState::default_of("netherrack")?)?;
+        for (i, id) in staged.into_iter().enumerate() {
+            chunk.set_biome(
+                ((i & 3) * 4) as i32,
+                ((i >> 4) * 4) as i32,
+                (((i >> 2) & 3) * 4) as i32,
+                id,
+            );
+        }
+        Some(chunk)
+    }
+
+    fn fixture_density(axis: ClimateAxis, [x, y, z]: [i32; 3]) -> f64 {
+        let values = [[0.0, 0.0], [0.0, -0.8], [0.9, 0.0], [0.0, 0.8], [-0.9, 0.0]];
+        let index =
+            (i64::from(x.div_euclid(4)) + 2 * i64::from(y.div_euclid(4)) + 3 * i64::from(z.div_euclid(4)))
+                .rem_euclid(5) as usize;
+        match axis {
+            ClimateAxis::Temperature => values[index][0],
+            ClimateAxis::Humidity => values[index][1],
+            _ => 0.0,
+        }
+    }
+
+    #[test]
+    fn java_nether_resolver_fills_two_fresh_palette_sections() {
+        let pos = ChunkPos::new(-2, 3);
+        let mut trace = Vec::new();
+        let c = fresh_nether_palette_fixture(pos, |axis, block| {
+            if axis == ClimateAxis::Temperature {
+                trace.push(block);
+            }
+            Some(fixture_density(axis, block))
+        })
+        .unwrap();
+        let mut expected_trace = Vec::new();
+        for sy in 0..2_i32 {
+            for x in 0..4 {
+                for y in 0..4 {
+                    for z in 0..4 {
+                        expected_trace.push([4 * (-8 + x), 4 * (sy * 4 + y), 4 * (12 + z)]);
+                    }
+                }
+            }
+        }
+        assert_eq!(trace, expected_trace);
+        assert_eq!(c.pos(), pos);
+        assert_eq!(c.dimension(), Dimension::Nether);
+        assert_eq!(c.height(), 32);
+        let ids = resolve_nether_ids().unwrap();
+        let fixtures = include_str!("../../../tools/datagen/worldgen-nether-palette-1.21.11.txt");
+        assert_eq!(fixtures.lines().count(), 2);
+        for (sy, row) in fixtures.lines().enumerate() {
+            let mut fields = row.split_ascii_whitespace();
+            assert_eq!(fields.next(), Some("palette"));
+            assert_eq!(fields.next().unwrap().parse::<usize>().unwrap(), sy * 4);
+            let row = fields.next().unwrap().as_bytes();
+            assert!(fields.next().is_none());
+            assert_eq!(row.len(), 64);
+            for (i, &label) in row.iter().enumerate() {
+                let expected = ids[usize::from(label - b'0')];
+                assert_eq!(c.sections()[sy].biomes().get(i), expected);
+                assert_eq!(
+                    c.biome(
+                        ((i & 3) * 4 + 3) as i32,
+                        (sy * 16 + (i >> 4) * 4 + 3) as i32,
+                        (((i >> 2) & 3) * 4 + 3) as i32
+                    ),
+                    expected
+                );
+            }
+        }
+        assert_eq!(c.block(0, 0, 0), BlockState::default_of("netherrack").unwrap());
+        assert_eq!(c.height_at(HeightmapKind::WorldSurface, 0, 0), 1);
+        assert_eq!(c.height_at(HeightmapKind::WorldSurface, 1, 1), 0);
+        assert_eq!(c.sky_light_at(0, 0, 0), 0);
+        assert_eq!(c.block_light_at(0, 0, 0), 0);
+    }
+
+    #[test]
+    fn fresh_palette_never_returns_a_partial_chunk() {
+        let pos = ChunkPos::new(-2, 3);
+        let mut examined = 0;
+        assert!(
+            fresh_nether_palette_fixture(pos, |axis, block| {
+                examined += 1;
+                if axis == ClimateAxis::Weirdness && block == [-20, 28, 60] {
+                    None
+                } else {
+                    Some(fixture_density(axis, block))
+                }
+            })
+            .is_none()
+        );
+        assert_eq!(examined, 128 * 6);
+        assert!(
+            fresh_nether_palette_fixture(ChunkPos::new(i32::MAX, 0), |_, _| panic!("invalid base sampled"))
+                .is_none()
+        );
+        assert!(
+            fresh_nether_palette_fixture(pos, |axis, _| Some(if axis == ClimateAxis::Temperature {
+                0.2
+            } else {
+                0.0
+            }))
+            .is_none()
+        );
+    }
+
     #[test]
     fn java_1_21_11_nether_climate_preset() {
         let rows = include_str!("../../../tools/datagen/worldgen-nether-climate-1.21.11.txt");

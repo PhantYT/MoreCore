@@ -1339,6 +1339,28 @@ impl Region {
                 }
             }
         }
+        if ctx.config.experimental_tall_flower_soil && changes[0].1.is_air() && self.may_use(pos.chunk()) {
+            let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
+            if let Some(top_y) = pos.y.checked_add(2).filter(|y| (min_y..=max_y).contains(y)) {
+                let lower = BlockPos::new(pos.x, top_y - 1, pos.z);
+                let upper = BlockPos::new(pos.x, top_y, pos.z);
+                if self
+                    .chunks
+                    .loaded_terrain_block(pos)
+                    .is_some_and(block::crop_soil::tall_flower_floor)
+                    && block::crop_soil::matching_tall_flower_pair(
+                        self.chunks.loaded_terrain_block(lower),
+                        self.chunks.loaded_terrain_block(upper),
+                    )
+                    && [lower, upper].into_iter().all(|target| {
+                        self.may_build_at(ctx, i, target)
+                            && !changes.iter().any(|&(located, _)| located == target)
+                    })
+                {
+                    changes.extend([(lower, BlockState::AIR), (upper, BlockState::AIR)]);
+                }
+            }
+        }
         self.append_creative_attachment_updates(ctx, i, &mut changes);
         self.append_creative_crop_removals(ctx, i, &mut changes);
         let actor = self.players[i].id;
@@ -4771,6 +4793,63 @@ impl Region {
         true
     }
 
+    /// One exact ordinary empty bucket may draw a full water cauldron.
+    fn try_draw_cauldron_water(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        pos: BlockPos,
+        face: Direction,
+    ) -> bool {
+        let p = &self.players[player];
+        if p.game_mode != GameMode::Survival
+            || !p.vitals.is_alive()
+            || p.open_furnace.is_some()
+            || p.open_workbench.is_some()
+            || !self.vetted_terrain_item_target(ctx, player, pos)
+        {
+            return false;
+        }
+        let Some(state) = self.chunks.loaded_terrain_block(pos) else {
+            return false;
+        };
+        if !matches!(state.block().name, "cauldron" | "water_cauldron")
+            || p.inventory
+                .main_hand()
+                .is_none_or(|item| morecore_data::item_by_name("bucket") != Some(item.item))
+        {
+            return false;
+        }
+        let [x, y, z] = p.pos;
+        let reachable = clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+            self.may_use(sample.chunk())
+                && self
+                    .chunks
+                    .loaded_terrain_block(sample)
+                    .is_some_and(BlockState::is_air)
+        });
+        let plan = p.inventory.plan_cauldron_bucket();
+        let after = block::toggle_use::bucket_cauldron(state, false)
+            .filter(|&after| reachable && self.can_change_blocks_raw(ctx, &[(pos, after)]));
+        if let Some((plan, after)) = plan.zip(after) {
+            if let Some(old) = self.set_block(pos, after, ctx) {
+                // Both preflights are unchanged on this region owner until this point.
+                let committed = self.players[player].inventory.fill_cauldron_bucket(plan);
+                debug_assert!(
+                    committed,
+                    "preflighted singleton bucket stays selected during block edit"
+                );
+                self.publish_block_change(ctx, pos, old, after, None);
+                self.notify_block_changes(ctx, &[(pos, after)]);
+                return true;
+            }
+        }
+        let inventory = &mut self.players[player].inventory;
+        inventory.sync_slot(inventory.selected_slot());
+        self.resend_block(ctx, player, pos);
+        true
+    }
+
     fn try_use_creative_target_item(
         &mut self,
         ctx: &Shared<'_>,
@@ -5036,6 +5115,13 @@ impl Region {
             && ctx.config.experimental_plain_flower_pots
             && hand == Hand::Main
             && self.try_use_plain_flower_pot(ctx, i, pos, face)
+        {
+            return;
+        }
+        if may_use_block
+            && ctx.config.experimental_survival_cauldron_water
+            && hand == Hand::Main
+            && self.try_draw_cauldron_water(ctx, i, pos, face)
         {
             return;
         }
@@ -5696,6 +5782,26 @@ impl Region {
                     .chunks
                     .loaded_terrain_block(below)
                     .is_some_and(block::crop_soil::bamboo_sapling_floor)
+            {
+                return false;
+            }
+        }
+        if creative
+            && ctx.config.experimental_tall_flower_soil
+            && block::crop_soil::is_lower_tall_flower(placement.parts[0].1)
+        {
+            let (lower, _) = placement.parts[0];
+            let floor = lower.relative(Direction::Down);
+            if !self.may_use(lower.chunk())
+                || !self
+                    .chunks
+                    .loaded_terrain_block(floor)
+                    .is_some_and(block::crop_soil::tall_flower_floor)
+                || !placement.parts.iter().all(|&(pos, _)| {
+                    self.chunks
+                        .loaded_terrain_block(pos)
+                        .is_some_and(BlockState::is_air)
+                })
             {
                 return false;
             }

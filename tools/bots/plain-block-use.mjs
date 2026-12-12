@@ -27,6 +27,7 @@ const composterFixture = process.env.MC_PLAIN_COMPOSTERS === '1'
 const spongeFixture = process.env.MC_PLAIN_SPONGE_POCKETS === '1'
 const lilyFixture = process.env.MC_PLAIN_LILY_PADS === '1'
 const lilyFlowing = process.env.MC_PLAIN_LILY_FLOWING === '1'
+const tallFlowerSoilFixture = process.env.MC_PLAIN_TALL_FLOWER_SOIL === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -82,6 +83,7 @@ async function launch (label, experimental) {
   }))))
   if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+      (tallFlowerSoilFixture && experimental ? 'experimental-tall-flower-soil = true\n' : '') +
       (lilyFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${lilyFlowing ? 3 : 0}]"\n` : '') +
       (lilyFixture && experimental ? 'experimental-lily-pad-surface = true\n' : '') +
       (spongeFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
@@ -235,6 +237,51 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (tallFlowerSoilFixture) {
+    const sunflower = at(0, 2)
+    const rose = at(0, -2)
+    const stone = at(2, 0)
+    const blocked = at(-2, 0)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const top = pos => pos.offset(0, 1, 0)
+    const pair = (pos, name) => have(pos, name) && have(top(pos), name) &&
+      both(state => property(state, pos, 'half') === 'lower' && property(state, top(pos), 'half') === 'upper')
+    const plant = (name, slot, floor) => {
+      const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
+      select(slot)
+      use(floor, 1, [0.5, 1, 0.5])
+    }
+    await place('sunflower', 0, sunflower, top(sunflower))
+    await place('rose_bush', 1, rose, top(rose))
+    await place('stone', 2, stone)
+    plant('lilac', 3, stone)
+    if (enabled) {
+      await sendFence()
+      assert.ok(have(top(stone), 'air') && have(top(top(stone)), 'air'), 'stone accepted a paired tall flower')
+    } else {
+      await wait(() => pair(top(stone), 'lilac'), 'default legacy tall-flower placement changed')
+    }
+    const obstruction = top(blocked)
+    actor.bot.chat(`/setblock ${obstruction.x} ${obstruction.y} ${obstruction.z} stone`)
+    await wait(() => have(obstruction, 'stone'), 'missing upper obstruction')
+    plant('peony', 4, blocked.offset(0, -1, 0))
+    await sendFence()
+    assert.ok(have(blocked, 'air') && have(obstruction, 'stone'), 'blocked upper half left a lower fragment')
+    const floor = sunflower.offset(0, -1, 0)
+    actor.bot._client.write('block_dig', { status: 0, location: floor, face: 1, sequence: ++actor.sequence })
+    await wait(() => have(floor, 'air'), 'tall-flower ground did not break')
+    if (enabled) {
+      await wait(() => have(sunflower, 'air') && have(top(sunflower), 'air'),
+        'direct soil removal did not clear the exact tall-flower pair')
+    } else {
+      await sendFence()
+      assert.ok(pair(sunflower, 'sunflower'), 'default legacy tall flower support removal unexpectedly ran')
+    }
+    assert.ok(pair(rose, 'rose_bush'), 'unrelated intact flower pair changed')
+    console.log(`PASS ${actor.version}: ${enabled ? 'tall flowers validate both cells and remove only the matching pair on direct soil loss' : 'legacy tall-flower behavior unchanged'}.`)
+    return
   }
   if (lilyFixture) {
     const target = at(0, 2)

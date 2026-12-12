@@ -740,6 +740,24 @@ impl Inventory {
         true
     }
 
+    pub(super) fn plan_cauldron_bucket(&self) -> Option<PlainDropPlan> {
+        let plan = self.plan_plain_hand(Hand::Main, false)?;
+        let bucket = morecore_data::item_by_name("bucket")?;
+        morecore_data::item_by_name("water_bucket")?;
+        (plan.held == ItemStack::new(bucket, 1)).then_some(plan)
+    }
+
+    pub(super) fn fill_cauldron_bucket(&mut self, plan: PlainDropPlan) -> bool {
+        if self.plan_cauldron_bucket() != Some(plan) {
+            return false;
+        }
+        let Some(water_bucket) = morecore_data::item_by_name("water_bucket") else {
+            return false;
+        };
+        self.set_plain(plan.slot, ItemStack::new(water_bucket, 1));
+        true
+    }
+
     /// Compute an outside click's drop from the authoritative ordinary cursor.
     pub(super) fn plain_cursor_drop(&self, all: bool) -> Option<ItemStack> {
         let cursor = self.plain_cursor?;
@@ -1617,6 +1635,26 @@ mod tests {
 
     fn named(name: &str, count: i32) -> ItemStack {
         ItemStack::new(morecore_data::item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn exact_cauldron_bucket_exchange_refuses_untrusted_stacks_and_stale_or_replayed_tokens() {
+        let mut inventory = Inventory::default();
+        let bucket = ItemStack::new(morecore_data::item_by_name("bucket").unwrap(), 1);
+        let water_bucket = ItemStack::new(morecore_data::item_by_name("water_bucket").unwrap(), 1);
+        inventory.set(HOTBAR_START, Some(bucket));
+        assert!(inventory.plan_cauldron_bucket().is_none());
+        inventory.set_plain(HOTBAR_START, ItemStack { count: 2, ..bucket });
+        assert!(inventory.plan_cauldron_bucket().is_none());
+        inventory.set_plain(HOTBAR_START, bucket);
+        let first = inventory.plan_cauldron_bucket().unwrap();
+        inventory.select(1);
+        inventory.select(0);
+        assert!(!inventory.fill_cauldron_bucket(first));
+        let current = inventory.plan_cauldron_bucket().unwrap();
+        assert!(inventory.fill_cauldron_bucket(current));
+        assert_eq!(inventory.get(HOTBAR_START), Some(water_bucket));
+        assert!(!inventory.fill_cauldron_bucket(current));
     }
 
     #[test]
