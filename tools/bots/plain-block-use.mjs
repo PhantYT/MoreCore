@@ -38,7 +38,11 @@ const campfireWetFixture = process.env.MC_PLAIN_WET_CAMPFIRE_PLACEMENT === '1'
 const campfireFlowing = process.env.MC_PLAIN_CAMPFIRE_FLOWING === '1'
 const ironDoorPowerFixture = process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
 const vineSupportFixture = process.env.MC_PLAIN_VINE_SUPPORT_LOSS === '1'
-const soulBubbleFixture = process.env.MC_PLAIN_SOUL_BUBBLE === '1'
+const magmaBubbleFixture = process.env.MC_PLAIN_MAGMA_BUBBLE === '1'
+const soulBubbleFixture = process.env.MC_PLAIN_SOUL_BUBBLE === '1' || magmaBubbleFixture
+const bubbleSupport = magmaBubbleFixture ? 'magma_block' : 'soul_sand'
+const bubbleCounterSupport = magmaBubbleFixture ? 'soul_sand' : 'magma_block'
+const bubbleDirection = magmaBubbleFixture ? 'downward' : 'upward'
 const soulBubbleFlowing = process.env.MC_PLAIN_SOUL_BUBBLE_FLOWING === '1'
 const floorBellFixture = process.env.MC_PLAIN_FLOOR_BELL_RING === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
@@ -98,7 +102,7 @@ async function launch (label, experimental) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (soulBubbleFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${soulBubbleFlowing ? 3 : 0}]"\n` : '') +
-      (soulBubbleFixture && experimental ? 'experimental-single-soul-bubble = true\n' : '') +
+      (soulBubbleFixture && experimental ? `experimental-single-${magmaBubbleFixture ? 'magma' : 'soul'}-bubble = true\n` : '') +
       (vineSupportFixture ? 'experimental-neighbor-connections = true\n' : '') +
       (vineSupportFixture && experimental ? 'experimental-vine-support-loss = true\n' : '') +
       (ironDoorPowerFixture && experimental ? 'experimental-direct-iron-doors = true\n' : '') +
@@ -334,6 +338,7 @@ async function check (server, actor, viewer, enabled) {
     const source = at(0, 2).offset(0, -1, 0)
     const covered = at(0, -2).offset(0, -1, 0)
     const lateral = source.offset(1, 0, 0)
+    const opposite = source.offset(-1, 0, 0)
     const cap = covered.offset(0, 1, 0)
     const base = pos => pos.offset(0, -1, 0)
     const have = (pos, name) => both(state => block(state, pos)?.name === name)
@@ -347,22 +352,26 @@ async function check (server, actor, viewer, enabled) {
     await clear(base(covered))
     actor.bot.chat(`/setblock ${cap.x} ${cap.y} ${cap.z} stone`)
     await wait(() => have(cap, 'stone'), 'covered-source fixture did not establish its cap')
-    await place('soul_sand', 0, base(covered))
-    await place('soul_sand', 1, base(source))
+    if (magmaBubbleFixture) {
+      await clear(base(opposite))
+      await place(bubbleCounterSupport, 2, base(opposite))
+    }
+    await place(bubbleSupport, 0, base(covered))
+    await place(bubbleSupport, 1, base(source))
     await sleep(120)
     assert.ok(water(source) && water(covered), 'bubble column started before its scheduled tick')
     if (enabled && !soulBubbleFlowing) {
-      await wait(() => have(source, 'bubble_column') && prop(source, 'drag', false),
-        'isolated free source did not become an upward bubble column')
-      assert.ok(water(covered) && water(lateral) && have(source.offset(0, 1, 0), 'air'))
+      await wait(() => have(source, 'bubble_column') && prop(source, 'drag', magmaBubbleFixture),
+        `isolated free source did not become a ${bubbleDirection} bubble column`)
+      assert.ok(water(covered) && water(lateral) && (!magmaBubbleFixture || water(opposite)) && have(source.offset(0, 1, 0), 'air'))
       await clear(base(source))
-      await wait(() => water(source), 'direct soul sand removal did not restore exact source water')
+      await wait(() => water(source), `direct ${bubbleSupport} removal did not restore exact source water`)
     } else {
       await sleep(1100)
-      assert.ok(water(source) && water(covered) && water(lateral),
+      assert.ok(water(source) && water(covered) && water(lateral) && (!magmaBubbleFixture || water(opposite)),
         'disabled or flowing source entered the single-cell bubble path')
     }
-    console.log(`PASS ${actor.version}: ${enabled && !soulBubbleFlowing ? 'known one-cell upward bubble after delay; direct support loss restores source' : 'bubble guard leaves water unchanged'}.`)
+    console.log(`PASS ${actor.version}: ${enabled && !soulBubbleFlowing ? `known one-cell ${bubbleDirection} bubble after delay; direct support loss restores source` : 'bubble guard leaves water unchanged'}.`)
     return
   }
   if (vineSupportFixture) {

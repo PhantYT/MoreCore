@@ -164,6 +164,7 @@ pub struct ServerConfig {
     pub experimental_wet_campfire_placement: bool,
     pub experimental_dirt_path_cover: bool,
     pub experimental_single_soul_bubble: bool,
+    pub experimental_single_magma_bubble: bool,
     pub experimental_ground_drops: bool,
     pub experimental_plain_inventory: bool,
     pub experimental_plain_crafting: bool,
@@ -535,6 +536,9 @@ impl ServerConfig {
                 && core.world.experimental_neighbor_connections
                 && !core.world.persistent,
             experimental_single_soul_bubble: core.world.experimental_single_soul_bubble
+                && core.world.experimental_block_use
+                && !core.world.persistent,
+            experimental_single_magma_bubble: core.world.experimental_single_magma_bubble
                 && core.world.experimental_block_use
                 && !core.world.persistent,
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces

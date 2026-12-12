@@ -53,6 +53,7 @@ const testHoney = foodKind === 'honey_bottle'
 const initialCount = remainder && !testHoney ? 1 : 2
 const offhand = process.env.MC_PLAIN_FOOD_OFFHAND === '1'
 const testMetadata = process.env.MC_PLAIN_FOOD_METADATA === '1'
+const testFoodMenu = process.env.MC_PLAIN_FOOD_MENU === '1'
 const testFoodSound = process.env.MC_PLAIN_FOOD_SOUND === '1'
 const foodSlot = offhand ? 45 : 36
 const servers = []
@@ -91,7 +92,8 @@ async function launch (label, experimental, saturated = false) {
   await writeFile(join(cwd, 'morecore.toml'),
     '[world]\nexperimental-vitals = true\nexperimental-ground-items = true\n' +
     (experimental ? 'experimental-food = true\n' : '') +
-    (saturated ? 'experimental-saturated-regen = true\n' : ''))
+    (saturated ? 'experimental-saturated-regen = true\n' : '') +
+    (testFoodMenu ? 'experimental-plain-inventory = true\nexperimental-plain-crafting = true\nexperimental-workbench = true\nflat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:crafting_table"\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -138,7 +140,7 @@ function problem (server, state) {
 
 function enter (server, profile) {
   const { name, version } = profile
-  const state = { name, version, legacy: version === '1.16.5', positions: 0, health: [], completions: 0, livingFlags: [], sounds: [], messages: [], drops: [], removals: [], slots: Array(46).fill(null), fence: 0, sequence: 0 }
+  const state = { name, version, legacy: version === '1.16.5', positions: 0, health: [], completions: 0, livingFlags: [], sounds: [], menus: [], inventorySnapshots: 0, messages: [], drops: [], removals: [], slots: Array(46).fill(null), fence: 0, sequence: 0 }
   const bot = state.bot = mineflayer.createBot({
     host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
     logErrors: false, hideErrors: true, physicsEnabled: false
@@ -161,8 +163,12 @@ function enter (server, profile) {
   bot._client.on('set_slot', p => {
     if (p.windowId === 0 || p.windowId === -2) state.slots[p.slot] = p.item
   })
+  bot._client.on('open_window', p => state.menus.push(p.windowId))
   bot._client.on('window_items', p => {
-    if (p.windowId === 0) state.slots = [...p.items]
+    if (p.windowId === 0) {
+      state.slots = [...p.items]
+      state.inventorySnapshots++
+    }
   })
   bot._client.on('entity_status', p => {
     if (p.entityId === bot.entity?.id && p.entityStatus === 9) state.completions++
@@ -177,7 +183,7 @@ function enter (server, profile) {
       })
     }
   }
-  if (testMetadata || testFoodSound) {
+  if (testMetadata || testFoodSound || testFoodMenu) {
     bot._client.on('entity_metadata', packet => {
       const flags = packet.metadata.find(entry => entry.key === (state.legacy ? 7 : 8))
       if (flags && typeof flags.value === 'number') state.livingFlags.push([packet.entityId, flags.value])
@@ -262,8 +268,8 @@ async function check (server, state, index, enabled) {
   const anchor = [x, 4, z]
   state.bot.chat('/tp ' + anchor.join(' '))
   await wait(() => state.positions > previous && same(state.position, anchor), 'fixture teleport not observed')
-  await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), 3, Math.floor(z)))?.name === 'grass_block',
-    'flat grass terrain not loaded')
+  await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), 3, Math.floor(z)))?.name ===
+    (testFoodMenu ? 'crafting_table' : 'grass_block'), 'fixture terrain not loaded')
   await sendFence()
 
   if (!enabled) {
@@ -304,7 +310,7 @@ async function check (server, state, index, enabled) {
   const readFlags = viewer => viewer.livingFlags
     .filter(([id]) => id === state.bot.entity.id)
     .map(([, flags]) => flags)
-  if (testMetadata || testFoodSound) {
+  if (testMetadata || testFoodSound || testFoodMenu) {
     observer = enter(server, { name: `FoodWatcher${index}`, version: versions[(index + 1) % versions.length] })
     await wait(() => observer.bot.entity && observer.positions > 0, 'watcher login')
     state.bot.chat(`/tp ${observer.name} ${state.name}`)
@@ -406,6 +412,33 @@ async function check (server, state, index, enabled) {
     release()
   })
   await waitFlags(releaseMarks, [activeFlag, 0], 'watchers never saw interrupted use clear')
+
+  if (testFoodMenu) {
+    const first = state.menus.length
+    const location = { x: Math.floor(x + 2), y: 3, z: Math.floor(z) }
+    const marks = flagMark()
+    await silent('opening the workbench cancels active use', async () => {
+      await waitFlags(marks, [activeFlag], 'watcher never saw use before the workbench opened')
+      state.bot._client.write('block_place', {
+        hand: 0, location, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+        insideBlock: false, worldBorderHit: false, sequence: ++state.sequence
+      })
+      await wait(() => state.menus.length === first + 1, 'real workbench menu did not open')
+    })
+    await waitFlags(marks, [activeFlag, 0], 'watcher never saw workbench clear the active flag')
+    const openMarks = flagMark()
+    await silent('workbench blocks a fresh use attempt')
+    for (const [i, viewer] of sources.entries()) assert.ok(
+      !readFlags(viewer).slice(openMarks[i]).some(flag => flag !== 0), 'open workbench advertised active food')
+    const beforeClose = state.inventorySnapshots
+    state.bot._client.write('close_window', { windowId: state.menus[first] })
+    await wait(() => state.inventorySnapshots > beforeClose, 'closing did not reconcile canonical inventory')
+    await sleep(1800)
+    await sendFence()
+    assert.equal(heldCount(), initialCount, 'blocked use ran after closing workbench')
+    assert.equal(state.completions, 0)
+    console.log(`PASS ${state.version}: native workbench cancels and blocks food use until a fresh post-close attempt.`)
+  }
 
   if (offhand) {
     await silent('main-hand request cannot consume offhand food', null, 0)

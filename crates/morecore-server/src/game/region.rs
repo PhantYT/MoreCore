@@ -893,10 +893,10 @@ impl Region {
                 let top = self
                     .chunks
                     .loaded_terrain_block(entry.pos.relative(morecore_types::Direction::Up));
-                if ctx.config.experimental_single_soul_bubble
-                    && self.may_use(entry.pos.chunk())
+                if self.may_use(entry.pos.chunk())
                     && current == Some(entry.expected)
-                    && super::block::soul_bubble::create(support, current, top) == Some(entry.released)
+                    && super::block::soul_bubble::create(Self::single_bubbles(ctx), support, current, top)
+                        == Some(entry.released)
                 {
                     self.change_blocks(ctx, &[(entry.pos, entry.released)], None);
                 }

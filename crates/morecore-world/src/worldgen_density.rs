@@ -575,6 +575,47 @@ impl LegacyNetherSurfaceSignals {
     pub fn patch(&self, x: i32, z: i32) -> Option<f64> {
         self.patch.sample(f64::from(x), 0.0, f64::from(z))
     }
+
+    /// A known dry, contiguous stone run in Basalt Deltas, above the gravel band and
+    /// below the upper blanket rule. The caller must supply independently verified bounds.
+    /// Applies the ceiling rule before the floor rule, as in the official sequence.
+    pub fn basalt_deltas_run(
+        &self,
+        x: i32,
+        z: i32,
+        bottom: i32,
+        top: i32,
+        base: &[morecore_data::BlockState],
+    ) -> Option<Vec<morecore_data::BlockState>> {
+        use morecore_data::BlockState;
+        if bottom < 36 || top >= 122 || bottom > top || base.len() != (top - bottom + 1) as usize {
+            return None;
+        }
+        let default = BlockState::default_of("netherrack")?;
+        let basalt = BlockState::parse("basalt[axis=y]")?;
+        let blackstone = BlockState::default_of("blackstone")?;
+        let foreign_solid = BlockState::default_of("soul_soil")?;
+        if base.iter().any(|&b| b != default && b != foreign_solid) {
+            return None;
+        }
+        let (depth, selector) = self.sample(x, z)?;
+        Some(
+            base.iter()
+                .enumerate()
+                .map(|(i, &b)| {
+                    if b != default {
+                        b
+                    } else if (i as i32) < depth + 1 {
+                        basalt
+                    } else if (base.len() - i) as i32 <= depth + 1 {
+                        if selector >= 0.0 { basalt } else { blackstone }
+                    } else {
+                        b
+                    }
+                })
+                .collect(),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -595,6 +636,83 @@ mod tests {
         } else {
             1
         }
+    }
+
+    #[test]
+    fn java_basalt_deltas_surface_restarts_at_each_dry_run() {
+        use morecore_data::BlockState;
+
+        let labels = [
+            BlockState::AIR,
+            BlockState::default_of("netherrack").unwrap(),
+            BlockState::parse("basalt[axis=y]").unwrap(),
+            BlockState::default_of("blackstone").unwrap(),
+            BlockState::default_of("soul_soil").unwrap(),
+        ];
+        let windows = [(45, 55), (58, 60), (64, 84)];
+        let rows = include_str!("../../../tools/datagen/worldgen-nether-basalt-runs-1.21.11.txt");
+        assert_eq!(rows.lines().count(), 6);
+        for row in rows.lines() {
+            let mut cells = row.split_ascii_whitespace();
+            assert_eq!(cells.next(), Some("basalt-runs"));
+            let seed = cells.next().unwrap().parse().unwrap();
+            let basalt = match cells.next().unwrap() {
+                "deltas" => true,
+                "wastes" => false,
+                _ => panic!("{row}"),
+            };
+            let totals: [usize; 3] = std::array::from_fn(|_| cells.next().unwrap().parse().unwrap());
+            let expected = u64::from_str_radix(cells.next().unwrap(), 16).unwrap();
+            assert!(cells.next().is_none());
+            let surface = LegacyNetherSurfaceSignals::from_seed(seed).unwrap();
+            let mut slab = vec![labels[0]; 42 * 256];
+            for i in 0..256 {
+                let x = -48 + (i % 16) as i32;
+                let z = 48 + (i / 16) as i32;
+                for (lo, hi) in windows {
+                    let mut base = vec![labels[1]; (hi - lo + 1) as usize];
+                    if i == 0 && hi == 55 {
+                        base[(hi - lo) as usize] = labels[4];
+                    }
+                    let result = if basalt {
+                        surface.basalt_deltas_run(x, z, lo, hi, &base).unwrap()
+                    } else {
+                        base
+                    };
+                    for (dy, b) in result.into_iter().enumerate() {
+                        slab[((lo - 44) as usize + dy) * 256 + i] = b;
+                    }
+                }
+            }
+            if basalt && seed == -1 {
+                let i = 7 + 9 * 16;
+                let kind = |y| slab[((y - 44) as usize) * 256 + i];
+                for y in 58..=60 {
+                    assert_eq!(kind(y), labels[2]);
+                }
+                assert_eq!(kind(50), labels[1]);
+                assert_eq!(kind(55), labels[3]);
+                assert_eq!(kind(56), labels[0]);
+                assert_eq!(kind(68), labels[2]);
+                assert_eq!(kind(80), labels[3]);
+            }
+            let mut counts = [0; 5];
+            let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+            for b in slab {
+                let i = labels.iter().position(|&s| s == b).unwrap();
+                counts[i] += 1;
+                digest = (digest ^ i as u64).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            assert_eq!(&counts[1..4], &totals, "{row}");
+            assert_eq!(digest, expected, "{row}");
+        }
+        let surface = LegacyNetherSurfaceSignals::from_seed(1).unwrap();
+        assert_eq!(
+            surface.basalt_deltas_run(0, 0, 45, 46, &[labels[1], labels[0]]),
+            None
+        );
+        assert_eq!(surface.basalt_deltas_run(0, 0, 35, 35, &[labels[1]]), None);
+        assert_eq!(surface.basalt_deltas_run(0, 0, 122, 122, &[labels[1]]), None);
     }
 
     #[test]

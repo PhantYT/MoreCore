@@ -1365,7 +1365,10 @@ impl Region {
         if ctx.config.experimental_chorus_flower_support && changes[0].1.is_air() {
             self.append_chorus_flower_support_loss(ctx, i, pos, &mut changes);
         }
-        if ctx.config.experimental_single_soul_bubble && changes[0].1.is_air() && self.may_use(pos.chunk()) {
+        if (ctx.config.experimental_single_soul_bubble || ctx.config.experimental_single_magma_bubble)
+            && changes[0].1.is_air()
+            && self.may_use(pos.chunk())
+        {
             let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
             if let Some(top_y) = pos.y.checked_add(2).filter(|y| (min_y..=max_y).contains(y)) {
                 let bubble = BlockPos::new(pos.x, top_y - 1, pos.z);
@@ -1373,6 +1376,7 @@ impl Region {
                 if self.may_build_at(ctx, i, bubble)
                     && !changes.iter().any(|&(p, _)| p == bubble)
                     && let Some(source) = block::soul_bubble::restore_source(
+                        Self::single_bubbles(ctx),
                         self.chunks.loaded_terrain_block(pos),
                         self.chunks.loaded_terrain_block(bubble),
                         self.chunks.loaded_terrain_block(top),
@@ -2205,8 +2209,8 @@ impl Region {
         if ctx.config.experimental_campfire_hay_signal {
             self.refresh_campfire_hay_signal(ctx, changes);
         }
-        if ctx.config.experimental_single_soul_bubble {
-            self.refresh_single_soul_bubble(ctx, changes);
+        if ctx.config.experimental_single_soul_bubble || ctx.config.experimental_single_magma_bubble {
+            self.refresh_single_bubble(ctx, changes);
         }
         if ctx.config.experimental_dirt_path_cover {
             self.refresh_dirt_path_cover(ctx, changes);
@@ -3180,14 +3184,21 @@ impl Region {
         }
     }
 
-    fn refresh_single_soul_bubble(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
+    pub(super) fn single_bubbles(ctx: &Shared<'_>) -> block::soul_bubble::Enabled {
+        block::soul_bubble::Enabled {
+            soul: ctx.config.experimental_single_soul_bubble,
+            magma: ctx.config.experimental_single_magma_bubble,
+        }
+    }
+
+    fn refresh_single_bubble(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
         use super::button_queue::{ButtonRelease, ReleaseKind};
-        use block::soul_bubble::{SOUL_DELAY_TICKS, create};
+        use block::soul_bubble::{BUBBLE_DELAY_TICKS, create};
 
         if changed.len() > 32 {
             return;
         }
-        let Some(due) = ctx.tick.checked_add(SOUL_DELAY_TICKS) else {
+        let Some(due) = ctx.tick.checked_add(BUBBLE_DELAY_TICKS) else {
             return;
         };
         let mut candidates = Vec::new();
@@ -3205,9 +3216,14 @@ impl Region {
             let source = self.chunks.loaded_terrain_block(pos);
             let support = self.chunks.loaded_terrain_block(pos.relative(Direction::Down));
             let top = self.chunks.loaded_terrain_block(pos.relative(Direction::Up));
-            let pending = self.buttons.peek(pos);
-            if let Some((expected, released)) = source.zip(create(support, source, top)) {
-                if pending.is_none() {
+            let plan = source.zip(create(Self::single_bubbles(ctx), support, source, top));
+            if self.buttons.peek(pos).is_some_and(|entry| {
+                entry.kind == ReleaseKind::SoulBubble && plan != Some((entry.expected, entry.released))
+            }) {
+                self.cancel_button(pos);
+            }
+            if let Some((expected, released)) = plan {
+                if self.buttons.peek(pos).is_none() {
                     self.schedule_button(ButtonRelease {
                         pos,
                         expected,
@@ -3216,8 +3232,6 @@ impl Region {
                         kind: ReleaseKind::SoulBubble,
                     });
                 }
-            } else if pending.is_some_and(|entry| entry.kind == ReleaseKind::SoulBubble) {
-                self.cancel_button(pos);
             }
         }
     }
@@ -4167,6 +4181,7 @@ impl Region {
         view.pair = pair;
         view.retained = retained;
         p.close_chest(true);
+        p.cancel_eating();
         p.last_chest_window = window_id;
         p.open_chest = Some(view);
         if pair.is_some() {
@@ -6473,6 +6488,9 @@ impl Region {
             || p.awaiting_teleport.is_some()
             || p.dimension_switch_pending
             || !matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
+            || p.open_chest.is_some()
+            || p.open_workbench.is_some()
+            || p.open_furnace.is_some()
             || p.inventory.cursor().is_some()
             || !p.vitals.is_alive()
         {
@@ -6504,7 +6522,13 @@ impl Region {
             }
             let previous = p.eating.hand();
             let candidate = previous
-                .filter(|_| p.inventory.cursor().is_none() && p.vitals.is_alive())
+                .filter(|_| {
+                    p.inventory.cursor().is_none()
+                        && p.open_chest.is_none()
+                        && p.open_workbench.is_none()
+                        && p.open_furnace.is_none()
+                        && p.vitals.is_alive()
+                })
                 .and_then(|hand| p.inventory.plan_plain_food(hand))
                 .filter(|plan| {
                     super::food::food(plan.stack())
