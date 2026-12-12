@@ -17,6 +17,7 @@ const cwd = await mkdtemp(join(tmpdir(), 'mc-local-light-'))
 const binary = process.env.MC_LIGHT_BINARY
   ? resolve(process.env.MC_LIGHT_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const restart = process.env.MC_LIGHT_RESTART === '1'
 const source = new Vec3(15, 4, 0)
 const sourceGround = source.offset(0, -1, 0)
 const points = [source.offset(-1, 0, 0), source, source.offset(1, 0, 0), source.offset(2, 0, 0)]
@@ -236,7 +237,7 @@ async function expectUpdates (server, states, before, expected) {
 
 try {
   await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
-  await writeFile(join(cwd, 'morecore.toml'), '[threading]\ntick-threads = 2\n')
+  await writeFile(join(cwd, 'morecore.toml'), '[threading]\ntick-threads = 2\n' + (restart ? '[world]\npersistent = true\n' : ''))
   await writeFile(join(cwd, 'server.properties'), [
     'online-mode=false', 'server-ip=127.0.0.1', 'server-port=0', 'view-distance=2',
     'gamemode=creative', 'spawn-protection=0', ''
@@ -244,14 +245,14 @@ try {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify([{
     name: 'LightBuilder', uuid: offlineUuid('LightBuilder'), level: 4, bypassesPlayerLimit: false
   }]))
-  const server = await start()
-  const watchers = []
+  let server = await start()
+  let watchers = []
   for (const [i, version] of versions.entries()) {
     watchers.push(await joinPlayer(server, version, i === 2 ? 'LightBuilder' : `LightWatch${i}`))
   }
   for (const s of watchers) assert.deepEqual(latestValues(s, s.initial), [0, 0, 0, 0], `${s.version}: initial block light`)
 
-  const builder = watchers.at(-1).bot
+  let builder = watchers.at(-1).bot
   builder.chat('/tp 15.5 4 -2.5')
   await until(() => builder.entity.position.distanceTo(new Vec3(15.5, 4, -2.5)) < 0.1 &&
     builder.blockAt(sourceGround)?.name === 'grass_block' && builder.blockAt(source)?.name === 'air',
@@ -262,6 +263,21 @@ try {
   builder.setQuickBarSlot(0)
   await builder.placeBlock(builder.blockAt(sourceGround), new Vec3(0, 1, 0))
   await expectUpdates(server, watchers, before, expectedLevels)
+
+  if (restart) {
+    // Reopen the real Anvil save; the original process, clients, and lighting cache are gone.
+    await stop(server)
+    server = await start()
+    watchers = await Promise.all(versions.map((version, i) =>
+      joinPlayer(server, version, i === 2 ? 'LightBuilder' : `LightWatch${i}`)))
+    await until(() => watchers.every(s => s.bot.blockAt(source)?.name === 'glowstone' &&
+      targetsEqual(s, expectedLevels)), 'Persisted emitter or neighboring block light did not recover',
+    () => serverError(server) ?? watchers.map(s => s.error).find(Boolean))
+    for (const s of watchers) {
+      console.log(`PASS ${s.version} restart: initial [${latestValues(s, s.initial)}], converged [${latestValues(s)}].`)
+    }
+    builder = watchers.at(-1).bot
+  }
 
   const late = []
   for (const [i, version] of versions.entries()) {
@@ -278,6 +294,16 @@ try {
     console.log(`PASS ${version}: initial darkness, live 14/15/14/13 across two chunks, lit initial join and darkness after removal.`)
   }
   await stop(server)
+  if (restart) {
+    server = await start()
+    const clean = await Promise.all(versions.map((version, i) => joinPlayer(server, version, `LightClean${i}`)))
+    for (const s of clean) {
+      assert.equal(s.bot.blockAt(source)?.name, 'air', 'Removed saved emitter returned')
+      assert.deepEqual(latestValues(s, s.initial), [0, 0, 0, 0], 'Ghost light returned in initial packets')
+    }
+    await stop(server)
+    console.log('PASS second restart: all three clients receive air and no ghost light on either side of the border.')
+  }
 } catch (error) {
   if (running) console.error(running.lines.slice(-18).join('\n'))
   throw error

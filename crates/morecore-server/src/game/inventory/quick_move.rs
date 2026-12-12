@@ -25,6 +25,11 @@ pub(super) fn plan(source: ItemStack, destinations: &[Slot], max: i32) -> Option
     plan_slots(source, destinations, max, false)
 }
 
+/// Crafting inputs can move into both ordinary bands, leaving any remainder.
+pub(super) fn plan_craft_input(source: ItemStack, destinations: &[Slot], max: i32) -> Option<Plan> {
+    plan_slots(source, destinations, max, true)
+}
+
 /// Crafting outputs use all ordinary slots; refuse even a valid partial plan.
 pub(super) fn plan_craft_result(
     source: ItemStack,

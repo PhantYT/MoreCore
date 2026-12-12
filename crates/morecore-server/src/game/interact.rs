@@ -3238,6 +3238,53 @@ impl Region {
         true
     }
 
+    fn try_use_plain_candle(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        pos: BlockPos,
+        face: Direction,
+        cursor_y: f32,
+    ) -> bool {
+        use block::toggle_use::CandleUse;
+        let p = &self.players[player];
+        if p.game_mode != GameMode::Creative || !self.vetted_terrain_item_target(ctx, player, pos) {
+            return false;
+        }
+        let action = match p.inventory.main_hand() {
+            None if p.inventory.off_hand().is_none() => CandleUse::Extinguish {
+                upper_hit: cursor_y > 0.5,
+            },
+            Some(held)
+                if held.count == 1
+                    && morecore_data::ITEMS
+                        .get(usize::from(held.item))
+                        .is_some_and(|item| item.name == "flint_and_steel") =>
+            {
+                CandleUse::Ignite
+            }
+            _ => return false,
+        };
+        let Some(next) = self
+            .chunks
+            .loaded_terrain_block(pos)
+            .and_then(|state| block::toggle_use::use_candle(state, action))
+        else {
+            return false;
+        };
+        let [x, y, z] = p.pos;
+        if !clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+            self.may_use(sample.chunk())
+                && self
+                    .chunks
+                    .loaded_terrain_block(sample)
+                    .is_some_and(BlockState::is_air)
+        }) {
+            return false;
+        }
+        self.change_blocks(ctx, &[(pos, next)], None)
+    }
+
     /// Recognized Creative cake/candle clicks are consumed, even when a
     /// bitten cake or blocked face refuses direct decoration.
     fn try_decorate_plain_cake(
@@ -3457,7 +3504,8 @@ impl Region {
         if may_use_block
             && ctx.config.experimental_block_use
             && hand == Hand::Main
-            && self.try_decorate_plain_cake(ctx, i, pos, face)
+            && (self.try_use_plain_candle(ctx, i, pos, face, cursor[1])
+                || self.try_decorate_plain_cake(ctx, i, pos, face))
         {
             return;
         }
@@ -4378,6 +4426,9 @@ impl Region {
                 (0, 0) => p.inventory.click_plain_left(click.slot),
                 (0, 1) => p.inventory.click_plain_right(click.slot),
                 (1, 0 | 1) if crafting && click.slot == 0 => p.inventory.shift_crafting_result(),
+                (1, 0 | 1) if crafting && (1..5).contains(&click.slot) => {
+                    p.inventory.shift_crafting_input(click.slot)
+                }
                 (1, 0 | 1) => p.inventory.click_plain_shift(click.slot),
                 (2, 0..=8) => p.inventory.click_plain_hotbar_swap(click.slot, click.button),
                 (6, 0 | 1) => p.inventory.click_plain_collect(click.slot, click.button),

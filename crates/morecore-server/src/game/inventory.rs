@@ -1123,13 +1123,29 @@ impl Inventory {
         let Some(slot) = Self::window_click_slot(slot) else {
             return false;
         };
-        let Some((source, limit)) = self.known_window_stack(slot) else {
-            return false;
-        };
         let range = if is_hotbar(slot) {
             MAIN_START..HOTBAR_START
         } else {
             HOTBAR_START..OFFHAND
+        };
+        self.shift_plain_stack(slot, range, false)
+    }
+
+    /// The 2×2 ingredient slots shift towards the entire ordinary inventory,
+    /// ascending 9..45 as in the vanilla player's InventoryMenu.
+    pub(super) fn shift_crafting_input(&mut self, slot: i16) -> bool {
+        let Ok(slot) = usize::try_from(slot) else {
+            return false;
+        };
+        if self.plain_cursor.is_some() || !(CRAFT_START..CRAFT_END).contains(&slot) {
+            return false;
+        }
+        self.shift_plain_stack(slot, MAIN_START..OFFHAND, true)
+    }
+
+    fn shift_plain_stack(&mut self, slot: usize, range: std::ops::Range<usize>, both_bands: bool) -> bool {
+        let Some((source, limit)) = self.known_window_stack(slot) else {
+            return false;
         };
         let destinations: Vec<_> = range
             .map(|pos| {
@@ -1140,7 +1156,12 @@ impl Inventory {
                 )
             })
             .collect();
-        let Some((changes, remaining)) = quick_move::plan(source, &destinations, limit) else {
+        let plan = if both_bands {
+            quick_move::plan_craft_input(source, &destinations, limit)
+        } else {
+            quick_move::plan(source, &destinations, limit)
+        };
+        let Some((changes, remaining)) = plan else {
             return false;
         };
         for (destination, stack) in changes {
@@ -1367,6 +1388,38 @@ mod tests {
 
     fn named(name: &str, count: i32) -> ItemStack {
         ItemStack::new(morecore_data::item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn shift_ingredient_merges_across_bands_before_first_empty_and_updates_preview() {
+        let mut inv = Inventory::default();
+        inv.set_plain(HOTBAR_START, named("oak_log", 63));
+        inv.set_plain(CRAFT_START + 3, named("oak_log", 3));
+        assert_eq!(inv.get(CRAFT_RESULT), Some(named("oak_planks", 4)));
+        assert!(inv.shift_crafting_input((CRAFT_START + 3) as i16));
+        assert_eq!(inv.get(HOTBAR_START), Some(named("oak_log", 64)));
+        assert_eq!(inv.get(MAIN_START), Some(named("oak_log", 2)));
+        assert_eq!(inv.get(CRAFT_START + 3), None);
+        assert!(inv.get(CRAFT_RESULT).is_none());
+        assert!(!inv.shift_crafting_input(CRAFT_RESULT as i16));
+        assert!(!inv.shift_crafting_input(OFFHAND as i16));
+    }
+
+    #[test]
+    fn shift_ingredient_keeps_remainder_and_refuses_opaque_sources() {
+        let mut inv = Inventory::default();
+        for slot in MAIN_START..OFFHAND {
+            inv.set_plain(slot, named("stone", 64));
+        }
+        inv.set_plain(MAIN_START, named("oak_log", 63));
+        inv.set(CRAFT_START, Some(named("oak_log", 2)));
+        assert!(!inv.shift_crafting_input(CRAFT_START as i16));
+        inv.set_plain(CRAFT_START, named("oak_log", 2));
+        assert!(inv.shift_crafting_input(CRAFT_START as i16));
+        assert_eq!(inv.get(MAIN_START), Some(named("oak_log", 64)));
+        assert_eq!(inv.get(CRAFT_START), Some(named("oak_log", 1)));
+        assert_eq!(inv.get(CRAFT_RESULT), Some(named("oak_planks", 4)));
+        assert!(!inv.shift_crafting_input(CRAFT_START as i16));
     }
 
     #[test]

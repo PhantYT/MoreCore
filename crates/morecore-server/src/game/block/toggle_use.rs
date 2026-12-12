@@ -157,6 +157,32 @@ pub(in crate::game) fn learn_plain_note_base(state: BlockState, base: BlockState
     state.with("instrument", plain_note_instrument(base)?)
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::game) enum CandleUse {
+    Ignite,
+    Extinguish { upper_hit: bool },
+}
+
+/// Local candle transitions: no fire placement, creative tool wear or particles.
+pub(in crate::game) fn use_candle(state: BlockState, action: CandleUse) -> Option<BlockState> {
+    if !state.is_valid() {
+        return None;
+    }
+    let name = state.block().name;
+    let ordinary = (name == "candle" || name.ends_with("_candle")) && state.get("candles").is_some();
+    let on_cake = name == "candle_cake" || name.ends_with("_candle_cake");
+    if !ordinary && !on_cake {
+        return None;
+    }
+    match (action, state.get("lit")?) {
+        (CandleUse::Ignite, "false") if !ordinary || state.get("waterlogged") == Some("false") => {
+            state.with("lit", "true")
+        }
+        (CandleUse::Extinguish { upper_hit }, "true") if ordinary || upper_hit => state.with("lit", "false"),
+        _ => None,
+    }
+}
+
 /// Resolve an ordinary candle item to its exact, initially unlit cake variant.
 pub(in crate::game) fn candle_cake_variant(candle: &str) -> Option<BlockState> {
     if candle != "candle" && !candle.ends_with("_candle") {
@@ -186,6 +212,32 @@ pub(in crate::game) fn bite_plain_cake(state: BlockState) -> Option<BlockState> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn candle_fire_writes_only_lit_and_refuses_water_and_low_cake_hits() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let floor = block("red_candle[candles=3,lit=false,waterlogged=false]");
+        let wet = block("red_candle[candles=3,lit=false,waterlogged=true]");
+        let cake = block("red_candle_cake[lit=false]");
+        let flame = CandleUse::Ignite;
+        let low = CandleUse::Extinguish { upper_hit: false };
+        let high = CandleUse::Extinguish { upper_hit: true };
+        let lit_floor = use_candle(floor, flame).unwrap();
+        let lit_cake = use_candle(cake, flame).unwrap();
+        assert_eq!(
+            lit_floor,
+            block("red_candle[candles=3,lit=true,waterlogged=false]")
+        );
+        assert_eq!(lit_cake, block("red_candle_cake[lit=true]"));
+        assert_eq!(use_candle(wet, flame), None);
+        assert_eq!(use_candle(lit_floor, flame), None);
+        assert_eq!(use_candle(lit_floor, low), Some(floor));
+        assert_eq!(use_candle(lit_cake, low), None);
+        assert_eq!(use_candle(lit_cake, high), Some(cake));
+        assert_eq!(use_candle(cake, high), None);
+        assert_eq!(use_candle(block("cake"), flame), None);
+        assert_eq!(use_candle(BlockState(u16::MAX), flame), None);
+    }
 
     #[test]
     fn decoration_requires_a_whole_cake_and_matches_the_exact_candle_color() {

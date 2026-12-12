@@ -203,12 +203,42 @@ async function check (server, actor, viewer, enabled) {
         equip(item, 5)
         use(pos, 1)
         if (enabled) {
-          await wait(() => both(state => block(state, pos)?.name === item + '_cake' &&
-            String(property(state, pos, 'lit')) === 'false'), 'whole cake did not take the exact unlit candle')
+          const lit = expected => both(state => block(state, pos)?.name === item + '_cake' &&
+            String(property(state, pos, 'lit')) === String(expected))
+          await wait(() => lit(false), 'whole cake did not take the exact unlit candle')
+          equip('flint_and_steel', 6)
+          use(pos, 1, [0.5, 0.8, 0.5])
+          await wait(() => lit(true), 'flint and steel did not light the cake candle')
+          select(4)
+          use(pos, 1, [0.5, 0.5, 0.5])
+          await sendFence()
+          assert.ok(lit(true), 'low hit on the cake should not extinguish its candle')
+          use(pos, 1, [0.5, 0.8, 0.5])
+          await wait(() => lit(false), 'empty hand did not extinguish the upper cake candle')
         } else {
           await sendFence()
           assert.ok(both(state => block(state, pos)?.name === 'cake'), 'disabled opt-in unexpectedly transformed a cake')
         }
+      }
+    }
+    if (actor.bot.registry.itemsByName.candle) {
+      const floorCandle = at(1, -1)
+      await place('red_candle', 5, floorCandle)
+      use(floorCandle, 1)
+      const lit = expected => both(state => block(state, floorCandle)?.name === 'red_candle' &&
+        String(property(state, floorCandle, 'lit')) === String(expected) &&
+        String(property(state, floorCandle, 'candles')) === '2')
+      await wait(() => lit(false), 'dry candle stack fixture did not form')
+      equip('flint_and_steel', 6)
+      use(floorCandle, 1)
+      if (enabled) {
+        await wait(() => lit(true), 'ordinary candle stack failed to light')
+        select(4)
+        use(floorCandle, 1, [0.5, 0.5, 0.5])
+        await wait(() => lit(false), 'ordinary candle stack did not extinguish')
+      } else {
+        await sendFence()
+        assert.ok(lit(false), 'disabled experiment lit an ordinary candle')
       }
     }
     select(4)

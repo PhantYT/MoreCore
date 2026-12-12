@@ -261,6 +261,28 @@ async function check (server, state, index, enabled, stems) {
     return
   }
 
+  if (process.env.MC_PLAIN_SHIFT_INGREDIENT === '1') {
+    const source = await receiveMaterial('oak_log', 3)
+    await act(source, { [source]: null, cursor: 'oak_log:3' }, 'take trusted logs')
+    await act(4, { 0: 'oak_planks:4', 4: 'oak_log:3', cursor: null }, 'set ingredient in fourth grid slot')
+    const mergeAt = await receiveMaterial('oak_log', 63)
+    assert.equal(mergeAt, 36)
+    const blocker = await receiveMaterial('stone', 1)
+    await act(blocker, { [blocker]: null, cursor: 'stone:1' }, 'occupy cursor')
+    await act(4, {}, 'ingredient quick move with occupied cursor is refused', { mode: 1, forged: true }, false)
+    await act(blocker, { [blocker]: 'stone:1', cursor: null }, 'clear cursor')
+    if (!state.legacy) {
+      await act(4, {}, 'stale ingredient quick move is refused',
+        { mode: 1, stateId: (state.stateId + 1) & 32767, forged: true }, false)
+    }
+    await act(4, { 0: null, 4: null, [mergeAt]: 'oak_log:64', 9: 'oak_log:2' },
+      'merge one into hotbar then move two into first main empty', { mode: 1, forged: true })
+    await act(4, {}, 'empty source cannot be shifted twice', { mode: 1, forged: true }, false)
+    assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, 3, 'shift ingredient spawned extra entities')
+    console.log(`PASS ${state.version}: grid ingredient shifts into both inventory bands, merges before empties, and clears stale recipe preview.`)
+    return
+  }
+
   if (process.env.MC_PLAIN_SHIFT_CRAFTING === '1') {
     const source = await receiveMaterial('oak_log', 3)
     await act(source, { [source]: null, cursor: 'oak_log:3' }, 'take trusted logs')
