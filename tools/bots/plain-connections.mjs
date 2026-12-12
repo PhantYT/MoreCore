@@ -247,6 +247,24 @@ async function check (server, actor, viewer, enabled) {
   await connect(glass, enabled, enabled, 'clear pane must join both brick wall and stained pane')
   await wait(() => both(state => property(state, stone, 'east') === (enabled ? 'low' : 'none')),
     'brick wall must join a clear pane too')
+  if (actor.version === '1.21.11') {
+    await dig(glass)
+    await place('copper_bars', 1, glass)
+    await connect(glass, enabled, enabled, 'copper bars must join both brick wall and stained pane')
+    await connect(colored, false, enabled, 'stained pane must reciprocate copper bars')
+    await wait(() => both(state => property(state, stone, 'east') === (enabled ? 'low' : 'none')),
+      'brick wall must reciprocate copper bars')
+    await dig(colored)
+    await connect(glass, false, enabled, 'removing the pane must clear only the copper bars east arm')
+    await place('waxed_oxidized_copper_bars', 2, colored)
+    await connect(glass, enabled, enabled, 'ordinary copper bars must join oxidized waxed bars')
+    await connect(colored, false, enabled, 'oxidized waxed bars must reciprocate copper bars')
+    await dig(glass)
+    await connect(colored, false, false, 'removing copper bars must clear the waxed bars arm')
+    await wait(() => both(state => property(state, stone, 'east') === 'none'),
+      'removing copper bars must clear brick wall arm')
+    console.log(`PASS ${actor.version}: copper bars pair with glass, masonry and waxed copper across the chunk seam (neighbor flag ${enabled}).`)
+  }
   console.log(`PASS ${actor.version}: ${enabled
     ? 'fences, panes, iron bars and masonry walls connect/disconnect across loaded chunks for both viewers'
     : 'disabled experiment leaves fence/pane defaults without neighbor updates'}.`)

@@ -5,7 +5,7 @@
 use morecore_data::{BlockState, block_has_tag};
 use morecore_types::Direction;
 
-use super::pane_connections::is_pane_or_iron_bars;
+use super::pane_connections::is_pane_or_bars;
 
 const SIDES: [Direction; 4] = [
     Direction::North,
@@ -114,7 +114,7 @@ pub(in crate::game) fn connected_wall(
         };
         let name = neighbor.block().name;
         *arm = block_has_tag(neighbor.block_id(), "walls")
-            || is_pane_or_iron_bars(name)
+            || is_pane_or_bars(neighbor)
             || full_cube(name)
             || fence_gate_axis(neighbor).is_some_and(|axis| side.axis() != axis);
     }

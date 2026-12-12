@@ -550,7 +550,22 @@ impl Chunks {
     /// Captures at most `limit` dirty snapshots to send to the I/O owner. At most one write
     /// per chunk may be in flight, since each write must use its predecessor's disk baseline.
     pub fn prepare_saves(&mut self, limit: usize) -> Vec<ChunkSave> {
-        let positions: Vec<_> = self.ready.iter().take(limit).copied().collect();
+        self.prepare_saves_where(limit, |_| true)
+    }
+
+    /// During final drain, never retry a chunk that has already failed to save.
+    pub fn prepare_saves_except(&mut self, limit: usize, failed: &FxHashSet<ChunkPos>) -> Vec<ChunkSave> {
+        self.prepare_saves_where(limit, |pos| !failed.contains(pos))
+    }
+
+    fn prepare_saves_where(&mut self, limit: usize, allowed: impl Fn(&ChunkPos) -> bool) -> Vec<ChunkSave> {
+        let positions: Vec<_> = self
+            .ready
+            .iter()
+            .filter(|pos| allowed(pos))
+            .take(limit)
+            .copied()
+            .collect();
         let mut saves = Vec::with_capacity(positions.len());
         for pos in positions {
             self.ready.remove(&pos);

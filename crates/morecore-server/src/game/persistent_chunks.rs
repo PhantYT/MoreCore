@@ -405,7 +405,16 @@ impl PersistentChunks {
         Ok(())
     }
 
-    fn queue_saves(&mut self, regions: &mut Regionizer<Region>, mut budget: usize) -> io::Result<()> {
+    fn queue_saves(&mut self, regions: &mut Regionizer<Region>, budget: usize) -> io::Result<()> {
+        self.queue_saves_except(regions, budget, None)
+    }
+
+    fn queue_saves_except(
+        &mut self,
+        regions: &mut Regionizer<Region>,
+        mut budget: usize,
+        failed: Option<&FxHashSet<ChunkPos>>,
+    ) -> io::Result<()> {
         // Dirty regions can keep refilling the six-slot tick budget, so restart after the
         // last writer instead of always draining the lowest numbered slot first. A cursor
         // may outlive a merged/split region; it is only a slot boundary, not an owner reference.
@@ -421,7 +430,10 @@ impl PersistentChunks {
                 break;
             }
             let Some(region) = slot else { continue };
-            let saves = region.chunks.prepare_saves(budget);
+            let saves = match failed {
+                Some(failed) => region.chunks.prepare_saves_except(budget, failed),
+                None => region.chunks.prepare_saves(budget),
+            };
             let mut queue_error = None;
             for save in saves {
                 if queue_error.is_some() {
@@ -593,26 +605,48 @@ impl PersistentChunks {
         tick: u64,
     ) -> io::Result<()> {
         // Drain results first, then submit remaining edits (including edits newer than an in-flight
-        // snapshot). Never spin retrying a persistent error on shutdown.
+        // snapshot). A failed chunk remains dirty, but must not prevent unrelated chunks from
+        // reaching disk or enter a retry loop. A chest fence or unexpected completion still stops us.
+        let mut failed = FxHashSet::default();
+        let mut first_error = None;
         loop {
             self.chest_shutdown_guard()?;
             while !self.is_drained() {
                 let result = self.io.wait()?;
-                self.apply_result(regions, world, tick, result, true)?;
+                let rejected_save = match (self.pending.get(&result.ticket), &result.result) {
+                    (Some(Pending::Save(token)), Err(failure)) if matches!(&failure.work, DiskWork::SaveChunk(chunk) if chunk.chunk().pos() == token.pos) => {
+                        Some(token.pos)
+                    }
+                    _ => None,
+                };
+                if let Err(error) = self.apply_result(regions, world, tick, result, true) {
+                    let Some(pos) = rejected_save else {
+                        return Err(error);
+                    };
+                    failed.insert(pos);
+                    if first_error.is_some() {
+                        tracing::error!(%error, "another chunk could not be saved at shutdown");
+                    } else {
+                        first_error = Some(error);
+                    }
+                }
                 self.chest_shutdown_guard()?;
             }
             if !regions.iter().any(|(_, region)| region.chunks.has_unsaved()) {
                 break;
             }
-            self.queue_saves(regions, CAPACITY)?;
+            self.queue_saves_except(regions, CAPACITY, Some(&failed))?;
             if self.pending.is_empty() {
+                if first_error.is_some() {
+                    break;
+                }
                 return Err(io::Error::other("dirty chunks made no progress at shutdown"));
             }
         }
         if !self.io.finish()?.is_empty() {
             return Err(io::Error::other("untracked world IO completion at shutdown"));
         }
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 }
 
@@ -926,6 +960,66 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn shutdown_reports_failed_chunk_and_still_flushes_newer_healthy_edit() {
+        use super::super::world_disk::WorldDisk;
+        use morecore_data::BlockState;
+        use morecore_world::anvil::RegionPos;
+
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let bad = BlockPos::new(0, 8, 0);
+        let healthy = BlockPos::new(64 * 16, 8, 0);
+        for pos in [bad, healthy] {
+            let id = regions.create();
+            regions
+                .get_mut(id)
+                .unwrap()
+                .sections
+                .add_ref(SectionPos::of(pos.chunk()));
+        }
+        regions.resolve(1);
+        let stone = BlockState::parse("stone").unwrap();
+        let diamond = BlockState::parse("diamond_block").unwrap();
+        let bad_file =
+            f.0.join("region")
+                .join(RegionPos::from_chunk(bad.chunk()).file_name());
+        fs::create_dir(bad_file.parent().unwrap()).unwrap();
+        fs::write(&bad_file, b"preserve corrupt header").unwrap();
+        for pos in [bad, healthy] {
+            let id = regions.owner_of(SectionPos::of(pos.chunk())).unwrap();
+            let chunks = &mut regions.get_mut(id).unwrap().chunks;
+            assert!(chunks.load(pos.chunk(), 0, &world));
+            assert_eq!(chunks.set_block(pos, stone), Some(BlockState::AIR));
+        }
+
+        // Both saves are in flight. The newer edit requires a second shutdown admission,
+        // not merely letting already queued work finish after receiving the error.
+        io.queue_saves(&mut regions, 2).unwrap();
+        assert_eq!(io.pending.len(), 2);
+        let id = regions.owner_of(SectionPos::of(healthy.chunk())).unwrap();
+        assert_eq!(
+            regions.get_mut(id).unwrap().chunks.set_block(healthy, diamond),
+            Some(stone)
+        );
+        let error = io.finish(&mut regions, &world, 2).unwrap_err();
+        assert!(error.to_string().contains("could not save chunk"));
+        assert_eq!(fs::read(bad_file).unwrap(), b"preserve corrupt header");
+        let mut disk = WorldDisk::open(&f.0).unwrap();
+        let stored = disk
+            .load_chunk(
+                healthy.chunk(),
+                world.dimension.min_y(),
+                world.dimension.height(),
+                world.default_biome(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.chunk().block(0, healthy.y, 0), diamond);
     }
 
     #[test]

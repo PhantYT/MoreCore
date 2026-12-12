@@ -32,7 +32,7 @@ fn connects(wooden: bool, side: Direction, neighbor: BlockState) -> Option<bool>
     }
     if neighbor.is_air()
         || block_has_tag(neighbor.block_id(), "walls")
-        || super::pane_connections::is_pane_or_iron_bars(name)
+        || super::pane_connections::is_pane_or_bars(neighbor)
         || matches!(name, "water" | "lava")
     {
         return Some(false);

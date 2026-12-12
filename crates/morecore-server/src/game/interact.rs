@@ -2366,7 +2366,7 @@ impl Region {
             };
             let name = state.block().name;
             let is_fence = name.ends_with("_fence");
-            let is_pane = name.ends_with("glass_pane") || name == "iron_bars";
+            let is_pane = block::pane_connections::is_pane_or_bars(state);
             let is_stair = name.ends_with("_stairs");
             let is_wall = name.ends_with("_wall");
             let is_gate = name.ends_with("_fence_gate");
@@ -4432,6 +4432,9 @@ impl Region {
                     p.inventory.shift_crafting_input(click.slot)
                 }
                 (1, 0 | 1) => p.inventory.click_plain_shift(click.slot),
+                (2, 0..=8 | 40) if crafting && (1..5).contains(&click.slot) => {
+                    p.inventory.click_plain_crafting_swap(click.slot, click.button)
+                }
                 (2, 0..=8) => p.inventory.click_plain_hotbar_swap(click.slot, click.button),
                 (2, 40) => p.inventory.click_plain_offhand_swap(click.slot),
                 (6, 0 | 1) => p.inventory.click_plain_collect(click.slot, click.button),

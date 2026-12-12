@@ -261,6 +261,36 @@ async function check (server, state, index, enabled, stems) {
     return
   }
 
+  if (process.env.MC_PLAIN_CRAFTING_SWAP === '1') {
+    const log = await receiveMaterial('oak_log', 3)
+    const key = log - 36
+    assert.ok(key >= 0 && key <= 8)
+    const swap = (slot, button, update, description, accepted = true, stateId = state.stateId) =>
+      act(slot, update, description, { mouseButton: button, mode: 2, forged: true, stateId }, accepted)
+    await swap(4, key, { [log]: null, 0: 'oak_planks:4', 4: 'oak_log:3' }, 'put logs into grid via number key')
+    await swap(0, key, {}, 'derived result cannot number-swap', false)
+    const stone = await receiveMaterial('stone', 5)
+    await act(stone, { [stone]: null, cursor: 'stone:5' }, 'hold cursor stack')
+    await swap(4, key, {}, 'ingredient cannot swap with held cursor', false)
+    await act(stone, { [stone]: 'stone:5', cursor: null }, 'return cursor stack')
+    await swap(stone, 40, { [stone]: null, 45: 'stone:5' }, 'fill offhand from ordinary slot')
+    if (!state.legacy) {
+      await swap(4, 40, {}, 'stale ingredient swap rejected', false, (state.stateId + 1) & 32767)
+    }
+    await swap(4, 40, { 45: 'oak_log:3', 4: 'stone:5', 0: 'stone_button:1' },
+      'swap occupied ingredient with offhand and reconcile preview')
+    await swap(4, key, { [log]: 'stone:5', 0: null, 4: null }, 'remove stone ingredient to hotbar')
+    await swap(1, 40, { 0: 'oak_planks:4', 1: 'oak_log:3', 45: null }, 'put offhand logs into a different grid slot')
+    state.bot._client.write('close_window', { windowId: 0 })
+    await wait(() => !state.cursor?.itemCount && !state.slots[0]?.itemCount &&
+      !state.slots[1]?.itemCount && Object.values(liveState()).includes('oak_log:3'),
+    'closing window did not return ingredient and clear preview')
+    assert.deepEqual(Object.values(liveState()).sort(), ['oak_log:3', 'stone:5'])
+    assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, 2, 'swap created a ghost item drop')
+    console.log(`PASS ${state.version}: grid number/F swaps reconcile recipe and occupied endpoints, refuse stale/derived/cursor actions, and return ingredients on close.`)
+    return
+  }
+
   if (process.env.MC_PLAIN_SHIFT_INGREDIENT === '1') {
     const source = await receiveMaterial('oak_log', 3)
     await act(source, { [source]: null, cursor: 'oak_log:3' }, 'take trusted logs')

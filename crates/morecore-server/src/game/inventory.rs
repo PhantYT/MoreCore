@@ -1138,6 +1138,22 @@ impl Inventory {
         Self::window_click_slot(slot).is_some_and(|slot| self.swap_plain_window_slots(slot, OFFHAND))
     }
 
+    /// Number key or F over one real ingredient slot. The result is derived and cannot swap.
+    pub(super) fn click_plain_crafting_swap(&mut self, slot: i16, key: i8) -> bool {
+        let Ok(slot) = usize::try_from(slot) else {
+            return false;
+        };
+        if !(CRAFT_START..CRAFT_END).contains(&slot) || self.crafting_grid().is_none() {
+            return false;
+        }
+        let other = match key {
+            0..=8 => HOTBAR_START + key as usize,
+            40 => OFFHAND,
+            _ => return false,
+        };
+        self.swap_plain_window_slots(slot, other)
+    }
+
     fn swap_plain_window_slots(&mut self, slot: usize, other: usize) -> bool {
         if self.plain_cursor.is_some() {
             return false;
@@ -1441,6 +1457,43 @@ mod tests {
 
     fn named(name: &str, count: i32) -> ItemStack {
         ItemStack::new(morecore_data::item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn crafting_swap_refreshes_preview_and_refunds_grid_without_using_cursor() {
+        let mut inv = Inventory::default();
+        inv.set_plain(HOTBAR_START, named("oak_log", 3));
+        inv.set_plain(OFFHAND, named("stone", 5));
+        let old = inv.plan_plain_drop(false).unwrap();
+        assert!(inv.click_plain_crafting_swap(CRAFT_START as i16, 0));
+        assert_eq!(inv.main_hand(), None);
+        assert_eq!(inv.get(CRAFT_RESULT), Some(named("oak_planks", 4)));
+        assert!(!inv.commit_plain_drop(old));
+        assert!(!inv.click_plain_crafting_swap(CRAFT_RESULT as i16, 40));
+        assert!(inv.click_plain_crafting_swap(CRAFT_START as i16, 40));
+        assert_eq!(inv.off_hand(), Some(named("oak_log", 3)));
+        assert_eq!(inv.get(CRAFT_RESULT), Some(named("stone_button", 1)));
+        assert_eq!(inv.cursor(), None);
+        assert!(inv.close_plain_crafting());
+        assert_eq!(inv.main_hand(), Some(named("stone", 5)));
+        assert_eq!(inv.off_hand(), Some(named("oak_log", 3)));
+        assert_eq!(inv.get(CRAFT_RESULT), None);
+    }
+
+    #[test]
+    fn crafting_swap_refuses_opaque_endpoints_and_nonempty_cursor() {
+        let mut inv = Inventory::default();
+        inv.set(CRAFT_START, Some(named("stone", 2)));
+        inv.set_plain(HOTBAR_START + 1, named("oak_log", 1));
+        assert!(!inv.click_plain_crafting_swap((CRAFT_START + 1) as i16, 1));
+        inv.set(CRAFT_START, None);
+        inv.set(OFFHAND, Some(named("stone", 2)));
+        assert!(!inv.click_plain_crafting_swap(CRAFT_START as i16, 40));
+        assert!(inv.click_plain_left((HOTBAR_START + 1) as i16));
+        assert!(!inv.click_plain_crafting_swap(CRAFT_START as i16, 1));
+        for (slot, key) in [(0, 0), (5, 0), (-1, 0), (1, -1), (1, 39)] {
+            assert!(!inv.click_plain_crafting_swap(slot, key));
+        }
     }
 
     #[test]

@@ -1,10 +1,16 @@
-//! Bounded horizontal connections for panes, iron bars and known wall
-//! neighbors. Copper bars and unknown solid geometry remain outside this slice.
+//! Bounded horizontal connections for panes and bars, including the copper family,
+//! and known wall neighbors. Unknown solid geometry remains outside this slice.
 
 use morecore_data::{BlockState, block_has_tag};
 
-pub(in crate::game) fn is_pane_or_iron_bars(name: &str) -> bool {
-    matches!(name, "iron_bars" | "glass_pane") || name.ends_with("_stained_glass_pane")
+pub(in crate::game) fn is_pane_or_bars(state: BlockState) -> bool {
+    if !state.is_valid() {
+        return false;
+    }
+    let name = state.block().name;
+    name == "glass_pane"
+        || name.ends_with("_stained_glass_pane")
+        || (name.ends_with("_bars") && block_has_tag(state.block_id(), "bars"))
 }
 
 fn ordinary_full_block(name: &str) -> bool {
@@ -33,7 +39,7 @@ pub(in crate::game) fn connected_pane(
     mut state: BlockState,
     neighbors: [Option<BlockState>; 4],
 ) -> Option<BlockState> {
-    if !state.is_valid() || !is_pane_or_iron_bars(state.block().name) {
+    if !is_pane_or_bars(state) {
         return None;
     }
     for (side, neighbor) in ["north", "east", "south", "west"].into_iter().zip(neighbors) {
@@ -41,7 +47,7 @@ pub(in crate::game) fn connected_pane(
             continue;
         };
         let name = neighbor.block().name;
-        let connect = is_pane_or_iron_bars(name)
+        let connect = is_pane_or_bars(neighbor)
             || block_has_tag(neighbor.block_id(), "walls")
             || ordinary_full_block(name);
         let value = if connect { "true" } else { "false" };
@@ -132,5 +138,32 @@ mod tests {
         }
         assert_eq!(connected_pane(BlockState(u16::MAX), [None; 4]), None);
         assert_eq!(connected_pane(block("oak_fence"), [None; 4]), None);
+    }
+
+    #[test]
+    fn all_copper_bar_states_join_other_bars_panes_and_walls_without_losing_water() {
+        for name in [
+            "copper_bars",
+            "exposed_copper_bars",
+            "weathered_copper_bars",
+            "oxidized_copper_bars",
+            "waxed_copper_bars",
+            "waxed_exposed_copper_bars",
+            "waxed_weathered_copper_bars",
+            "waxed_oxidized_copper_bars",
+        ] {
+            let wet = block(name).with("waterlogged", "true").unwrap();
+            let iron = block("iron_bars");
+            let red = block("red_stained_glass_pane");
+            let wall = block("brick_wall");
+            let linked =
+                connected_pane(wet, [Some(iron), Some(red), Some(wall), Some(block("glass"))]).unwrap();
+            assert_eq!(connections(linked), [true, true, true, false]);
+            assert_eq!(linked.get("waterlogged"), Some("true"));
+            for other in [iron, red] {
+                let reciprocated = connected_pane(other, [None, None, None, Some(wet)]).unwrap();
+                assert!(connections(reciprocated)[3]);
+            }
+        }
     }
 }
