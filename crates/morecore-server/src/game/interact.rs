@@ -1251,7 +1251,57 @@ impl Region {
         }
     }
 
+    /// Fruit/root block edits reconcile only adjacent attached stems which
+    /// actually face that changed fruit or stand on that changed farmland.
+    fn repair_attached_stems(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
+        const MAX_STEM_NEIGHBOR_EDITS: usize = 64;
+        if changes.len() > MAX_STEM_NEIGHBOR_EDITS {
+            return;
+        }
+        let read = |pos: BlockPos| {
+            if (ctx.world.min_y()..=ctx.world.max_y()).contains(&pos.y) && self.may_use(pos.chunk()) {
+                self.chunks.loaded_terrain_block(pos)
+            } else {
+                None
+            }
+        };
+        let mut repairs = Vec::new();
+        for &(edited, _) in changes {
+            for side in [
+                Direction::Up,
+                Direction::North,
+                Direction::South,
+                Direction::East,
+                Direction::West,
+            ] {
+                let pos = edited.relative(side);
+                let Some(stem) = read(pos) else { continue };
+                let Some(facing) = block::crop_grow::attached_stem_facing(stem) else {
+                    continue;
+                };
+                if side != Direction::Up && facing != side.opposite() {
+                    continue;
+                }
+                if let Some(new) = block::crop_grow::repair_attached_stem(
+                    stem,
+                    read(pos.relative(Direction::Down)),
+                    read(pos.relative(facing)),
+                ) {
+                    if !repairs.iter().any(|&(p, _)| p == pos) {
+                        repairs.push((pos, new));
+                    }
+                }
+            }
+        }
+        if !repairs.is_empty() {
+            self.change_blocks_raw(ctx, &repairs, None);
+        }
+    }
+
     fn notify_block_changes(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
+        if ctx.config.experimental_stem_fruit {
+            self.repair_attached_stems(ctx, changes);
+        }
         if ctx.config.experimental_block_use {
             self.refresh_plain_note_bases(ctx, changes);
         }

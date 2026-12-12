@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-natural-crops-'))
 const binary = process.env.MC_PLAIN_NATURAL_CROPS_BINARY
   ? resolve(process.env.MC_PLAIN_NATURAL_CROPS_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const stemFruit = process.env.MC_PLAIN_STEM_FRUIT === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -55,11 +56,12 @@ async function launch (label, experimental, dimension, night) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), `[world]\ndimension = "${dimension}"\nnatural-crop-growth-chance-denominator = 1\n` +
-    (experimental ? 'experimental-natural-crop-growth = true\n' : ''))
+    (experimental ? 'experimental-natural-crop-growth = true\n' : '') +
+    (label === 'stem-fruit-on' ? 'experimental-stem-fruit = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
-  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined }
+  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined, fruitEnabled: label === 'stem-fruit-on' }
   servers.push(server)
   server.closed = new Promise(resolve => {
     proc.once('close', (code, signal) => {
@@ -204,6 +206,75 @@ async function check (server, actor, viewer, enabled, dimension, night) {
     use(support, direction)
     await wait(() => has(target, item), `did not place ${item} at ${target}`)
   }
+  if (stemFruit) {
+    const write = async (pos, name) => {
+      actor.bot.chat(`/setblock ${pos.x} ${pos.y} ${pos.z} ${name}`)
+      await wait(() => has(pos, name), `stem fixture did not set ${name} at ${pos}`)
+    }
+    const breakAt = async (pos, newName = 'air') => {
+      select(7)
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => has(pos, newName), `stem fixture could not break ${pos}`)
+    }
+    const mel = corner.offset(0, 1, 0)
+    const pum = corner.offset(0, 1, 4)
+    const fruitAt = pos => pos.offset(1, 0, 0)
+    const opposite = pos => pos.offset(-1, 0, 0)
+    // Only the east target is ever possible. Start melon on the last x
+    // column of its chunk and the fruit's soil in the next loaded chunk.
+    for (const pos of [mel, pum]) {
+      for (const cell of [opposite(pos), pos.offset(0, 0, -1), pos.offset(0, 0, 1)]) await write(cell, 'stone')
+    }
+    // A solid future fruit substrate may still be illegal (stone).
+    const pumpkinFruitSoil = fruitAt(pum).offset(0, -1, 0)
+    await write(fruitAt(mel).offset(0, -1, 0), 'dirt')
+    await write(pumpkinFruitSoil, 'stone')
+    positionPacket(viewer, [x + 1, mel.y, mel.z + 0.5], false)
+    await sendFence(viewer)
+    positionPacket(actor, [x, surface, 8.5], true)
+    await sendFence(actor)
+    for (const [pos, seed, stem] of [[mel, 'melon_seeds', 'melon_stem'], [pum, 'pumpkin_seeds', 'pumpkin_stem']]) {
+      const soil = pos.offset(0, -1, 0)
+      await place('farmland', soil.offset(0, -1, 0), soil)
+      provision(seed, 1)
+      use(soil)
+      await wait(() => has(pos, stem), 'stem fixture did not plant')
+      await wait(() => ageIs(pos, 7), 'stem did not reach mature unattached age')
+    }
+    await sleep(900)
+    assert.ok(has(fruitAt(mel), 'air') && ageIs(mel, 7), 'grew a colliding melon inside player')
+    assert.ok(has(fruitAt(pum), 'air') && ageIs(pum, 7), 'grew a pumpkin on stone')
+    positionPacket(viewer, [x + 5, surface, 9.5], true)
+    await sendFence(viewer)
+    await write(pumpkinFruitSoil, 'dirt')
+    const attached = (pos, type) => has(pos, 'attached_' + type + '_stem') &&
+      clients.every(c => c.bot.blockAt(pos)?.getProperties()?.facing === 'east')
+    if (!server.fruitEnabled) {
+      await sleep(1500)
+      assert.ok(has(fruitAt(mel), 'air') && has(fruitAt(pum), 'air') && ageIs(mel, 7) && ageIs(pum, 7))
+      console.log(`PASS ${actor.version}: natural stems grow through age 7 with the separate fruit flag off, but do not produce fruit.`)
+      return
+    }
+    await wait(() => has(fruitAt(mel), 'melon') && has(fruitAt(pum), 'pumpkin')
+      && attached(mel, 'melon') && attached(pum, 'pumpkin'), 'both fruits and their exact attachments did not appear')
+    await write(opposite(mel), 'air')
+    assert.ok(attached(mel, 'melon'), 'wrong-side edit detached a healthy crop')
+    // Pause only fruit probes while observing the detached state.
+    actor.bot.chat('/time set night')
+    await sendFence(actor)
+    await breakAt(fruitAt(mel))
+    await wait(() => has(mel, 'melon_stem') && ageIs(mel, 7), 'breaking facing fruit did not reset the stem')
+    assert.ok(attached(pum, 'pumpkin'), 'breaking melon changed an unrelated attachment')
+    await breakAt(pum.offset(0, -1, 0))
+    await wait(() => has(pum, 'air'), 'attached pumpkin stem remained over removed farmland')
+    assert.ok(has(fruitAt(pum), 'pumpkin'), 'removing stem support disturbed the fruit')
+    await write(opposite(mel), 'stone')
+    actor.bot.chat('/time set day')
+    await sendFence(actor)
+    await wait(() => has(fruitAt(mel), 'melon') && attached(mel, 'melon'), 'age 7 stem did not fruit again')
+    console.log(`PASS ${actor.version}: ripe stems grow exactly one adjacent fruit with correct facing, use legal soil and clear player space, detach on fruit/root loss, and re-fruit.`)
+    return
+  }
   const [wheat, carrots, covered, wrong, beetroot, coveredBeet, wrongBeet, wart, wrongWart] = plots
   const head = covered.pos.offset(0, 1, 0)
   const beetHead = coveredBeet.pos.offset(0, 1, 0)
@@ -337,13 +408,16 @@ async function check (server, actor, viewer, enabled, dimension, night) {
 }
 
 try {
-  for (const [label, enabled, dimension, night] of [
+  for (const [label, enabled, dimension, night] of (stemFruit ? [
+    ['stem-fruit-off', true, 'overworld', false],
+    ['stem-fruit-on', true, 'overworld', false]
+  ] : [
     ['default-off', false, 'overworld', false],
     ['overworld-day', true, 'overworld', false],
     ['overworld-night', true, 'overworld', true],
     ['nether-default-off', false, 'nether', false],
     ['nether', true, 'nether', false]
-  ]) {
+  ])) {
     const server = await launch(label, enabled, dimension, night)
     await Promise.all(versions.map((_, i) => check(server,
       enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), enabled, dimension, night)))

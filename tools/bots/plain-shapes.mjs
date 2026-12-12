@@ -347,6 +347,14 @@ async function check (server, actor, viewer, enabled) {
   await sendFence()
   assert.ok(states.every(client => block(client, slab.offset(0, 1, 0))?.name === 'air'),
     'bottom slab accepted a pressure plate')
+  if (!actor.legacy) {
+    ladder(slab, 5, 'large_amethyst_bud')
+    ladder(slab, 1, 'amethyst_cluster')
+    await sendFence()
+    assert.ok(states.every(client => block(client, slabSide)?.name === 'air' &&
+      block(client, slab.offset(0, 1, 0))?.name === 'air'),
+    'bottom slab accepted a wall or floor amethyst growth')
+  }
   // Clicking the slab top with the same slab merges it into a double.
   const secondSlab = new Item(actor.bot.registry.itemsByName.oak_slab.id, 1)
   actor.bot._client.write('set_creative_slot', { slot: 36, item: Item.toNotch(secondSlab) })
@@ -356,6 +364,18 @@ async function check (server, actor, viewer, enabled) {
     insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
   })
   await checkProps(slab, { type: 'double' }, 'second slab did not merge')
+  if (!actor.legacy) {
+    ladder(slab, 5, 'large_amethyst_bud')
+    ladder(slab, 1, 'amethyst_cluster')
+    const cluster = slab.offset(0, 1, 0)
+    await wait(() => states.every(client => block(client, slabSide)?.name === 'large_amethyst_bud' &&
+      block(client, cluster)?.name === 'amethyst_cluster'), 'double slab rejected amethyst growth')
+    await checkProps(slabSide, { facing: 'east', waterlogged: false }, 'wall amethyst growth misoriented')
+    await checkProps(cluster, { facing: 'up', waterlogged: false }, 'floor amethyst growth misoriented')
+    await dig(slabSide)
+    await dig(cluster)
+    console.log(`PASS ${actor.version}: amethyst uses the full clicked slab face.`)
+  }
   ladder(slab, 5)
   await wait(() => states.every(client => block(client, slabSide)?.name === 'ladder'), 'double slab side refused ladder')
   console.log(`PASS ${actor.version}: ladder full stair and double-slab faces, denied partial faces.`)

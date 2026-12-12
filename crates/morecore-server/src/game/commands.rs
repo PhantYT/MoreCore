@@ -5,8 +5,8 @@
 
 use morecore_protocol::packets::commands::{CommandTree, Parser, StringKind};
 use morecore_protocol::packets::play::{
-    CommandSuggestions, GameEvent, InitializeWorldBorder, PlayerAbilities, PlayerInfoUpdate, game_event,
-    player_info,
+    CommandSuggestions, GameEvent, InitializeWorldBorder, PlayerAbilities, PlayerInfoUpdate,
+    SetPlayerRotation, game_event, player_info,
 };
 use morecore_text::{NamedColor, Text};
 use morecore_types::{BlockPos, Dimension, GameMode};
@@ -87,6 +87,11 @@ const COMMANDS: &[Command] = &[
         names: &["tp", "teleport"],
         level: 2,
         usage: "/tp <x y z> [yaw pitch] | /tp <player> [target|x y z [yaw pitch]]",
+    },
+    Command {
+        names: &["rotate"],
+        level: 2,
+        usage: "/rotate <online player|@s> <yaw> <pitch>",
     },
     Command {
         names: &["say"],
@@ -690,6 +695,11 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let target_location = t.argument(target, "targetLocation", Parser::Vec3, true);
                     t.argument(target_location, "targetRotation", Parser::Rotation, true);
                 }
+                "rotate" => {
+                    let root = t.literal(0, name, false);
+                    let target = t.server_argument(root, "target", word, false);
+                    t.argument(target, "rotation", Parser::Rotation, true);
+                }
                 "worldborder" => {
                     let root = t.literal(0, name, false);
                     t.literal(root, "get", true);
@@ -1147,6 +1157,13 @@ fn options<'a>(
                 .iter()
                 .map(|(name, _)| *name)
                 .chain(["*"])
+                .map(str::to_owned)
+                .collect();
+        }
+        ("rotate", []) => {
+            return player_names()
+                .into_iter()
+                .chain(["@s"])
                 .map(str::to_owned)
                 .collect();
         }
@@ -4644,6 +4661,7 @@ pub(super) fn run_measured(
                 );
             }
         }
+        "rotate" => rotate_command(g, src, &args),
         "tp" => teleport_command(g, src, &args, stamp),
         "seed" if args.is_empty() => {
             let dimension = match src {
@@ -5096,6 +5114,49 @@ fn teleport_rotation(raw: [&str; 2], yaw: f32, pitch: f32) -> Option<(f32, f32)>
     let yaw = wrap(parse_coord(raw[0], f64::from(yaw))?);
     let pitch = wrap(parse_coord(raw[1], f64::from(pitch))?).clamp(-90.0, 90.0);
     Some((yaw as f32, pitch as f32))
+}
+
+fn rotate_command(g: &mut Game, src: Source, args: &[&str]) {
+    let [target, yaw, pitch] = args else {
+        error(
+            g,
+            src,
+            Text::literal("Expected /rotate <online player|@s> <yaw> <pitch>."),
+        );
+        return;
+    };
+    let Some(id) = exact_player_target(g, src, target).filter(|&id| !g.player(id).removed) else {
+        error(g, src, Text::literal("Expected one online player or @s."));
+        return;
+    };
+    let (source_yaw, source_pitch) = match src {
+        Source::Player(source) => (g.player(source).yaw, g.player(source).pitch),
+        Source::Console => (0.0, 0.0),
+    };
+    let Some((yaw, pitch)) = teleport_rotation([yaw, pitch], source_yaw, source_pitch) else {
+        error(g, src, Text::literal("Invalid yaw or pitch."));
+        return;
+    };
+    let player = g.player_mut(id);
+    if !player.version.has_configuration_state() {
+        error(
+            g,
+            src,
+            Text::literal("Camera-only rotation requires a modern target (1.21+)."),
+        );
+        return;
+    }
+    if player.awaiting_teleport.is_some() || player.dimension_switch_pending || !player.vitals.is_alive() {
+        error(g, src, Text::literal("The target is not ready to rotate."));
+        return;
+    }
+    // Normal tracking notices the new angles without moving the player, closing containers,
+    // resending chunks, or cancelling mining/eating.
+    player.yaw = yaw;
+    player.pitch = pitch;
+    player.conn.send(&SetPlayerRotation { yaw, pitch });
+    let name = Text::literal(player.profile.name.clone());
+    reply(g, src, tr("commands.rotate.success", vec![name]));
 }
 
 fn teleport_coordinates(raw: [&str; 3], origin: [f64; 3]) -> Result<[f64; 3], &'static str> {

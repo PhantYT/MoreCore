@@ -115,6 +115,7 @@ pub struct ServerConfig {
     pub experimental_crop_soil: bool,
     pub experimental_crop_fertilization: bool,
     pub experimental_natural_crop_growth: bool,
+    pub experimental_stem_fruit: bool,
     pub natural_crop_growth_chance_denominator: u32,
     pub experimental_farmland_moisture: bool,
     pub experimental_farmland_tilling: bool,
@@ -435,6 +436,9 @@ impl ServerConfig {
             experimental_crop_fertilization: core.world.experimental_crop_fertilization
                 && !core.world.persistent,
             experimental_natural_crop_growth: core.world.experimental_natural_crop_growth
+                && !core.world.persistent,
+            experimental_stem_fruit: core.world.experimental_stem_fruit
+                && core.world.experimental_natural_crop_growth
                 && !core.world.persistent,
             natural_crop_growth_chance_denominator: core
                 .world
@@ -882,6 +886,7 @@ mod tests {
             assert!(!config.experimental_crop_soil);
             assert!(!config.experimental_crop_fertilization);
             assert!(!config.experimental_natural_crop_growth);
+            assert!(!config.experimental_stem_fruit);
             assert_eq!(config.natural_crop_growth_chance_denominator, 1200);
             assert!(!config.experimental_farmland_moisture);
             assert!(!config.experimental_farmland_tilling);
@@ -1057,6 +1062,20 @@ mod tests {
         core.world.persistent = true;
         let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
         assert!(!config.experimental_natural_crop_growth);
+    }
+
+    #[test]
+    fn ripe_stem_fruit_requires_both_flags_and_volatile_terrain() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..8 {
+            core.world.experimental_stem_fruit = flags & 1 != 0;
+            core.world.experimental_natural_crop_growth = flags & 2 != 0;
+            core.world.persistent = flags & 4 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_stem_fruit, flags == 3);
+        }
     }
 
     #[test]

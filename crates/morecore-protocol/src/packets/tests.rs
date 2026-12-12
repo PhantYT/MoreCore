@@ -311,6 +311,40 @@ fn player_position_layouts() {
 }
 
 #[test]
+fn camera_only_rotation_uses_each_modern_wire_layout() {
+    let packet = SetPlayerRotation {
+        yaw: -123.5,
+        pitch: 27.0,
+    };
+    assert_eq!(packet.id(V1_16_5), None);
+    assert!(packet.encode_body(&mut Vec::new(), V1_16_5).is_err());
+    let mut invalid = Vec::new();
+    assert!(
+        SetPlayerRotation {
+            yaw: f32::NAN,
+            ..packet
+        }
+        .encode_body(&mut invalid, V1_21_4)
+        .is_err()
+    );
+    assert!(invalid.is_empty());
+    for (version, id) in [(V1_21_4, 0x43), (V1_21_11, 0x47)] {
+        assert_eq!(packet.id(version), Some(id));
+        let bytes = body(&packet, version);
+        let mut reader = Reader::new(&bytes);
+        assert_eq!(reader.f32(), Ok(-123.5));
+        if version == V1_21_11 {
+            assert_eq!(reader.u8(), Ok(0));
+        }
+        assert_eq!(reader.f32(), Ok(27.0));
+        if version == V1_21_11 {
+            assert_eq!(reader.u8(), Ok(0));
+        }
+        reader.finish().unwrap();
+    }
+}
+
+#[test]
 fn game_event_13_not_for_1_16_5() {
     let e = GameEvent {
         event: game_event::LEVEL_CHUNKS_LOAD_START,

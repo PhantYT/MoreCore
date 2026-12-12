@@ -340,6 +340,11 @@ fn block_state(
         );
     }
 
+    if is_amethyst_growth(name) {
+        let support = world.block(target.relative(ctx.face.opposite()));
+        return button_or_lever_support(support, ctx.face).then(|| set(s, "facing", ctx.face.name()));
+    }
+
     if is_slab(s) {
         s = set(s, "type", if ctx.bottom_half(target) { "bottom" } else { "top" });
     }
@@ -806,13 +811,17 @@ pub(in crate::game) fn cake_uses_stone_floor(cake: BlockState, support: BlockSta
     }
 }
 
+fn is_amethyst_growth(name: &str) -> bool {
+    matches!(
+        name,
+        "small_amethyst_bud" | "medium_amethyst_bud" | "large_amethyst_bud" | "amethyst_cluster"
+    )
+}
+
 /// A dry amethyst growth faces away from the single sturdy face it rests on.
 pub(in crate::game) fn dry_amethyst_uses_face(crystal: BlockState, face: Direction) -> bool {
     crystal.is_valid()
-        && matches!(
-            crystal.block().name,
-            "small_amethyst_bud" | "medium_amethyst_bud" | "large_amethyst_bud" | "amethyst_cluster"
-        )
+        && is_amethyst_growth(crystal.block().name)
         && crystal.get("facing") == Some(face.name())
         && crystal.get("waterlogged") == Some("false")
 }
@@ -992,11 +1001,7 @@ fn six_way_facing(
                 ctx.face
             }
         }
-        "lightning_rod"
-        | "amethyst_cluster"
-        | "large_amethyst_bud"
-        | "medium_amethyst_bud"
-        | "small_amethyst_bud" => ctx.face,
+        "lightning_rod" => ctx.face,
         n if n == "shulker_box" || n.ends_with("_shulker_box") => ctx.face,
         // Pistons, dispensers, droppers, barrels, command blocks: front towards the player.
         _ => ctx.nearest_looking_direction().opposite(),
@@ -1601,6 +1606,55 @@ mod soil_tests {
         }
         assert!(!cake_uses_stone_floor(block("candle"), stone, Up));
         assert!(!cake_uses_stone_floor(BlockState(u16::MAX), stone, Up));
+    }
+
+    #[test]
+    fn amethyst_requires_the_clicked_full_face_and_preserves_water() {
+        let clicked = BlockPos::new(8, 8, 8);
+        let mut world = rustc_hash::FxHashMap::default();
+        for (face, base, valid) in [
+            (East, "stone", true),
+            (East, "oak_slab[type=bottom]", false),
+            (East, "oak_slab[type=double]", true),
+            (Up, "oak_slab[type=bottom]", false),
+            (Up, "oak_slab[type=top]", true),
+            (Down, "oak_slab[type=top]", false),
+            (Down, "oak_slab[type=bottom]", true),
+            (North, "oak_stairs[facing=north,shape=straight]", true),
+            (South, "oak_stairs[facing=north,shape=straight]", false),
+        ] {
+            let target = clicked.relative(face);
+            world.insert(clicked, BlockState::parse(base).unwrap());
+            world.insert(target, BlockState::parse("water").unwrap());
+            for name in [
+                "small_amethyst_bud",
+                "medium_amethyst_bud",
+                "large_amethyst_bud",
+                "amethyst_cluster",
+            ] {
+                let item = super::super::item_block(item_by_name(name).unwrap()).unwrap();
+                let ctx = PlaceContext {
+                    clicked,
+                    face,
+                    cursor: [0.5; 3],
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    sneaking: false,
+                    min_y: 0,
+                    max_y: 255,
+                };
+                let result = place(&mut world, item, &ctx);
+                assert_eq!(result.is_some(), valid, "{name} on {face:?} of {base}");
+                if let Some(result) = result {
+                    let [(placed, crystal)] = result.parts.as_slice() else {
+                        panic!("expected exactly one growth");
+                    };
+                    assert_eq!(*placed, target);
+                    assert_eq!(crystal.get("facing"), Some(face.name()));
+                    assert_eq!(crystal.get("waterlogged"), Some("true"));
+                }
+            }
+        }
     }
 
     #[test]

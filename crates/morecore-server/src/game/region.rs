@@ -810,7 +810,8 @@ impl Region {
         let old = self.chunks.set_block(pos, state)?;
         if ctx.config.experimental_natural_crop_growth && old != state {
             if ctx.world.dimension == Dimension::Overworld {
-                self.chunks.index_crop_edit(pos, state);
+                self.chunks
+                    .index_crop_edit(pos, state, ctx.config.experimental_stem_fruit);
             }
             if super::block::crop_grow::can_grow_without_daylight(old)
                 || super::block::crop_grow::can_grow_without_daylight(state)
@@ -993,6 +994,13 @@ impl Region {
             let Some(state) = self.chunks.loaded_terrain_block(pos) else {
                 continue;
             };
+            if ctx.config.experimental_stem_fruit && super::block::crop_grow::is_ripe_stem(state) {
+                if denominator != 0 && rng.gen_range(0..denominator) == 0 {
+                    use morecore_types::Direction::{East, North, South, West};
+                    self.advance_ripe_stem(ctx, pos, state, [North, South, East, West][rng.gen_range(0..4)]);
+                }
+                continue;
+            }
             let cactus = super::block::crop_grow::is_cactus(state);
             if cactus || super::block::crop_grow::is_sugar_cane(state) {
                 if denominator != 0 && rng.gen_range(0..denominator) == 0 {
@@ -1022,6 +1030,47 @@ impl Region {
         if !changes.is_empty() {
             self.change_blocks(ctx, &changes, None);
         }
+    }
+
+    fn advance_ripe_stem(
+        &mut self,
+        ctx: &Shared<'_>,
+        pos: BlockPos,
+        state: BlockState,
+        facing: morecore_types::Direction,
+    ) {
+        use morecore_types::Direction::Down;
+
+        let read = |at: BlockPos| {
+            if (ctx.world.min_y()..=ctx.world.max_y()).contains(&at.y) && self.may_use(at.chunk()) {
+                self.chunks.loaded_terrain_block(at)
+            } else {
+                None
+            }
+        };
+        let target = pos.relative(facing);
+        let (Some(soil), Some(existing), Some(target_soil)) = (
+            read(pos.relative(Down)),
+            read(target),
+            read(target.relative(Down)),
+        ) else {
+            return;
+        };
+        let Some((fruit, attached)) =
+            super::block::crop_grow::grow_stem_fruit(state, soil, facing, existing, target_soil)
+        else {
+            return;
+        };
+        if self.players.iter().any(|p| {
+            !p.removed
+                && p.vitals.is_alive()
+                && p.game_mode != GameMode::Spectator
+                && super::interact::overlaps(p, target)
+        }) {
+            return;
+        }
+        // Commit before a different stem's probe observes this candidate fruit cell.
+        self.change_blocks(ctx, &[(target, fruit), (pos, attached)], None);
     }
 
     fn advance_column_crop(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState, cactus: bool) {

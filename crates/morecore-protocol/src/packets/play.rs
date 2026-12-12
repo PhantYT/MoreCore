@@ -397,6 +397,39 @@ impl Clientbound for SyncPlayerPosition {
     }
 }
 
+/// Sets only the local camera orientation, with no movement or teleport acknowledgement.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SetPlayerRotation {
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+impl Clientbound for SetPlayerRotation {
+    const NAME: &'static str = "player_rotation";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::PlayerRotation.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if v == V1_16_5 {
+            return Err(EncodeError::Unrepresentable("player rotation packet", v.name()));
+        }
+        if !self.yaw.is_finite() || !self.pitch.is_finite() {
+            return Err(EncodeError::Unrepresentable("player rotation angles", v.name()));
+        }
+        out.write_f32(self.yaw);
+        if v == V1_21_11 {
+            out.write_bool(false); // absolute yaw
+        }
+        out.write_f32(self.pitch);
+        if v == V1_21_11 {
+            out.write_bool(false); // absolute pitch
+        }
+        Ok(())
+    }
+}
+
 macro_rules! varint_packet {
     ($(#[$meta:meta])* $name:ident, $wire:literal, $variant:ident, $field:ident) => {
         $(#[$meta])*

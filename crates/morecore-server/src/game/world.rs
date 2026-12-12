@@ -331,9 +331,12 @@ impl Chunks {
 
     /// Record only accepted edits in the opt-in volatile world. Full/removed
     /// chunks or mature/broken crops never create unload pins.
-    pub(super) fn index_crop_edit(&mut self, pos: BlockPos, state: BlockState) {
-        self.crops
-            .record(pos, super::block::crop_grow::can_grow_naturally(state));
+    pub(super) fn index_crop_edit(&mut self, pos: BlockPos, state: BlockState, stem_fruit: bool) {
+        use super::block::crop_grow;
+        self.crops.record(
+            pos,
+            crop_grow::can_grow_naturally(state) || (stem_fruit && crop_grow::is_ripe_stem(state)),
+        );
     }
 
     pub(super) fn has_crop_candidates(&self) -> bool {
@@ -934,16 +937,16 @@ mod tests {
 
         // Index insertion alone does not dirty the terrain or add a viewer.
         for pos in [c, a, b] {
-            chunks.index_crop_edit(pos, seedling);
+            chunks.index_crop_edit(pos, seedling, false);
         }
         let first = std::array::from_fn::<_, 4, _>(|_| chunks.next_crop_candidate());
         assert_eq!(first, [Some(a), Some(b), Some(a), Some(c)]);
         let mut other = chunks.split_off(|chunk| chunk == a.chunk());
         assert_eq!(other.next_crop_candidate(), Some(a));
         assert_eq!(chunks.next_crop_candidate(), Some(b));
-        other.index_crop_edit(a, mature);
+        other.index_crop_edit(a, mature, false);
         assert!(!other.has_crop_candidates());
-        other.index_crop_edit(a, seedling);
+        other.index_crop_edit(a, seedling, false);
         chunks.absorb(other);
         assert!(chunks.has_crop_candidates());
         let gone = chunks.unload_unused(UNLOAD_DELAY_TICKS);
@@ -960,7 +963,7 @@ mod tests {
         assert!(chunks.load(pos.chunk(), 0, &world));
         for age in 0..=3 {
             let state = BlockState::parse(&format!("beetroots[age={age}]")).unwrap();
-            chunks.index_crop_edit(pos, state);
+            chunks.index_crop_edit(pos, state, false);
             assert_eq!(chunks.next_crop_candidate(), (age < 3).then_some(pos));
         }
     }
@@ -976,7 +979,7 @@ mod tests {
         for pos in [a, b] {
             assert!(chunks.load(pos.chunk(), 0, &world));
             chunks.index_lightless_crop_edit(pos, seedling);
-            chunks.index_crop_edit(pos, seedling);
+            chunks.index_crop_edit(pos, seedling, false);
         }
         assert!(!chunks.has_crop_candidates());
         let mut other = chunks.split_off(|chunk| chunk == a.chunk());

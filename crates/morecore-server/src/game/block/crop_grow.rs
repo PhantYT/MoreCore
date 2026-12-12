@@ -203,6 +203,80 @@ pub(in crate::game) fn grow_sugar_cane(
     next_column_stage(state)
 }
 
+/// Only the exact mature, unattached melon/pumpkin stems may attempt fruit.
+pub(in crate::game) fn is_ripe_stem(state: BlockState) -> bool {
+    state.is_valid()
+        && matches!(state.block().name, "melon_stem" | "pumpkin_stem")
+        && state.get("age") == Some("7")
+}
+
+/// One sampled facing only: no search for a different vacant neighbor.
+pub(in crate::game) fn grow_stem_fruit(
+    stem: BlockState,
+    stem_soil: BlockState,
+    facing: Direction,
+    target: BlockState,
+    target_soil: BlockState,
+) -> Option<(BlockState, BlockState)> {
+    if !is_ripe_stem(stem)
+        || !facing.is_horizontal()
+        || !stem_soil.is_valid()
+        || stem_soil.block().name != "farmland"
+        || !known_air(Some(target))
+        || !target_soil.is_valid()
+        || !(target_soil.block().name == "farmland"
+            || morecore_data::block_has_tag(target_soil.block_id(), "dirt"))
+    {
+        return None;
+    }
+    let (fruit, attached) = match stem.block().name {
+        "melon_stem" => ("melon", "attached_melon_stem"),
+        "pumpkin_stem" => ("pumpkin", "attached_pumpkin_stem"),
+        _ => return None,
+    };
+    Some((
+        BlockState::default_of(fruit)?,
+        BlockState::default_of(attached)?.with("facing", facing.name())?,
+    ))
+}
+
+pub(in crate::game) fn attached_stem_facing(state: BlockState) -> Option<Direction> {
+    if !state.is_valid()
+        || !matches!(
+            state.block().name,
+            "attached_melon_stem" | "attached_pumpkin_stem"
+        )
+    {
+        return None;
+    }
+    HORIZONTAL
+        .into_iter()
+        .find(|face| state.get("facing") == Some(face.name()))
+}
+
+/// Reconcile an attached stem only on a known direct soil/fruit edit.
+pub(in crate::game) fn repair_attached_stem(
+    stem: BlockState,
+    below: Option<BlockState>,
+    neighbor: Option<BlockState>,
+) -> Option<BlockState> {
+    attached_stem_facing(stem)?;
+    if below.is_some_and(|s| s.is_valid() && s.block().name != "farmland") {
+        return Some(BlockState::AIR);
+    }
+    let (fruit, mature) = match stem.block().name {
+        "attached_melon_stem" => ("melon", "melon_stem"),
+        "attached_pumpkin_stem" => ("pumpkin", "pumpkin_stem"),
+        _ => return None,
+    };
+    if below.is_some_and(|s| s.is_valid() && s.block().name == "farmland")
+        && neighbor.is_some_and(|s| s.is_valid() && s.block().name != fruit)
+    {
+        return BlockState::default_of(mature)?.with("age", "7");
+    }
+    None
+}
+
 /// Do not load unknown neighbors while checking a natural-growth candidate.
 pub(in crate::game) fn natural_support(state: BlockState, pos: BlockPos) -> Option<BlockPos> {
     let direction = match natural_next(state)?.1 {
@@ -373,6 +447,35 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn ripe_fruit_uses_exact_facing_and_reverts_only_with_known_soil_and_missing_matching_fruit() {
+        let farm = block("farmland");
+        let dirt = block("coarse_dirt");
+        let air = BlockState::AIR;
+        for (stem, fruit, attached) in [
+            ("melon_stem", "melon", "attached_melon_stem"),
+            ("pumpkin_stem", "pumpkin", "attached_pumpkin_stem"),
+        ] {
+            let ripe = block(stem).with("age", "7").unwrap();
+            for side in HORIZONTAL {
+                let (grown, facing) = grow_stem_fruit(ripe, farm, side, air, dirt).unwrap();
+                assert_eq!(grown, block(fruit));
+                assert_eq!(facing, block(attached).with("facing", side.name()).unwrap());
+                assert_eq!(attached_stem_facing(facing), Some(side));
+                assert_eq!(repair_attached_stem(facing, Some(farm), Some(grown)), None);
+                assert_eq!(repair_attached_stem(facing, Some(farm), Some(air)), Some(ripe));
+                assert_eq!(repair_attached_stem(facing, Some(farm), None), None);
+                assert_eq!(repair_attached_stem(facing, None, Some(air)), None);
+                assert_eq!(repair_attached_stem(facing, Some(dirt), Some(grown)), Some(air));
+                assert_eq!(grow_stem_fruit(ripe, farm, side, grown, dirt), None);
+                assert_eq!(grow_stem_fruit(ripe, farm, side, air, block("sand")), None);
+                assert_eq!(grow_stem_fruit(ripe, dirt, side, air, dirt), None);
+                assert_eq!(grow_stem_fruit(block(stem), farm, side, air, dirt), None);
+            }
+            assert_eq!(grow_stem_fruit(ripe, farm, Direction::Up, air, dirt), None);
+        }
     }
 
     #[test]

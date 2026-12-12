@@ -136,6 +136,7 @@ try {
     if (version !== '1.16.5') guest.holdChunkAcks = true
     for (const c of [admin, guest]) {
       c.client.on('declare_commands', data => { c.tree = data })
+      c.client.once('login', data => { c.entityId = data.entityId })
       c.title = []
       c.client.on('packet', (data, meta) => {
         if (['title', 'set_title_text', 'set_title_subtitle', 'set_title_time', 'clear_titles'].includes(meta.name)) {
@@ -833,6 +834,49 @@ try {
     guest.client.off('position', captureNamedAngles)
     await expectCommand(admin, `/tp ${guest.username} ${admin.username}`, /commands.teleport.success.entity.single/)
     await until(() => guest.x === senderX, 'Old named destination form failed')
+    await expectCommand(guest, `/rotate ${admin.username} 20 10`, /command.unknown.command/)
+    await expectCommand(admin, '/rotate @a 20 10', /Expected one online player or @s/)
+    await expectCommand(admin, `/rotate ${guest.username} NaN 10`, /Invalid yaw or pitch/)
+    const rotatePrefix = '/rotate '
+    await complete(admin, rotatePrefix + '@', rotatePrefix.length, 1, ['@s'])
+    const localAnglePackets = []
+    const localPositions = []
+    const observedHeads = []
+    const onLocalAngle = packet => localAnglePackets.push(packet)
+    const onLocalPosition = packet => localPositions.push(packet)
+    const onHeadAngle = packet => {
+      if (packet.entityId === guest.entityId) observedHeads.push(packet.headYaw)
+    }
+    guest.client.on('player_rotation', onLocalAngle)
+    guest.client.on('position', onLocalPosition)
+    admin.client.on('entity_head_rotation', onHeadAngle)
+    const rotateAnchor = [guest.x, guest.z]
+    if (version === '1.16.5') {
+      await expectCommand(admin, `/rotate ${guest.username} 90 12`, /Camera-only rotation requires a modern target/)
+    } else {
+      await expectCommand(admin, `/minecraft:rotate ${guest.username} 450 12`, /commands.rotate.success/)
+      await until(() => localAnglePackets.some(p => p.yaw === 90 && p.pitch === 12), 'Absolute camera rotation missing')
+      await until(() => observedHeads.includes(64), 'Other player did not see rotated head')
+      await expectCommand(admin, `/rotate ${guest.username} ~15 ~5`, /commands.rotate.success/)
+      await until(() => localAnglePackets.some(p => p.yaw === 55 && p.pitch === -20),
+        'Camera rotation was not anchored to the command source')
+      assert.equal(localAnglePackets.length, 2)
+      if (version === '1.21.11') {
+        assert(localAnglePackets.every(p => p.relativeYaw === false && p.relativePitch === false))
+      }
+      const selfAngles = []
+      const onSelfAngle = packet => selfAngles.push(packet)
+      admin.client.on('player_rotation', onSelfAngle)
+      await expectCommand(admin, '/rotate @s ~ ~', /commands.rotate.success/)
+      await until(() => selfAngles.some(p => p.yaw === 40 && p.pitch === -25), 'Self camera rotation missing')
+      admin.client.off('player_rotation', onSelfAngle)
+    }
+    assert.deepEqual([guest.x, guest.z], rotateAnchor, 'Camera rotation moved the target')
+    assert.equal(localPositions.length, 0, 'Camera rotation used position synchronization')
+    guest.client.off('player_rotation', onLocalAngle)
+    guest.client.off('position', onLocalPosition)
+    admin.client.off('entity_head_rotation', onHeadAngle)
+
     const sessionName = `TagSession${i}`
     const enterTagSession = async () => {
       const session = openClient(port, version, sessionName)
