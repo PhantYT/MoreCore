@@ -1,5 +1,5 @@
-//! A bounded farmland tick: plain water supplies moisture, dry farmland
-//! loses one point. No rain, waterlogged blocks, trampling, or dirt conversion.
+//! A bounded farmland tick: plain water and known waterlogged states supply moisture.
+//! Dry farmland loses one point; no rain, trampling, or dirt conversion.
 
 use morecore_data::BlockState;
 use morecore_types::BlockPos;
@@ -34,7 +34,7 @@ pub(in crate::game) fn moisture_state(state: BlockState, water: Option<bool>) ->
 }
 
 /// Search the bounded 9×9 square at the farmland's Y and one Y above.
-/// A known water block wins immediately; a negative result requires every
+/// A known water or waterlogged block wins immediately; a negative result requires every
 /// cell to be observed. Unknown or invalid cells are never assumed dry.
 /// The reader owns chunk/load policy; this method performs at most 162 reads.
 pub(in crate::game) fn nearby_water(
@@ -53,7 +53,11 @@ pub(in crate::game) fn nearby_water(
                     .and_then(|((x, y), z)| read(BlockPos::new(x, y, z)))
                     .filter(|state| state.is_valid());
                 match observed {
-                    Some(state) if state.block().name == "water" => return Some(true),
+                    Some(state)
+                        if state.block().name == "water" || state.get("waterlogged") == Some("true") =>
+                    {
+                        return Some(true);
+                    }
                     Some(_) => (),
                     None => unknown = true,
                 }
@@ -159,6 +163,36 @@ mod tests {
     }
 
     #[test]
+    fn contained_water_hydrates_inside_the_same_exact_scan_bounds() {
+        let root = BlockPos::new(13, 70, 5);
+        let wet = block("stone_slab[type=bottom,waterlogged=true]");
+        let dry = block("stone_slab[type=bottom,waterlogged=false]");
+        for (x, y, z, expected) in [
+            (4, 0, 0, true),
+            (4, 1, 4, true),
+            (5, 0, 0, false),
+            (0, 2, 0, false),
+        ] {
+            let at = BlockPos::new(root.x + x, root.y + y, root.z + z);
+            assert_eq!(
+                nearby_water(root, |pos| Some(if pos == at { wet } else { dry })),
+                Some(expected)
+            );
+        }
+        let adjacent = BlockPos::new(root.x + 1, root.y, root.z);
+        assert_eq!(
+            nearby_water(root, |pos| (pos == adjacent).then_some(wet)),
+            Some(true)
+        );
+        assert_eq!(nearby_water(root, |pos| (pos == adjacent).then_some(dry)), None);
+        assert_eq!(
+            nearby_water(root, |_| Some(block("water_cauldron[level=3]"))),
+            Some(false)
+        );
+        assert_eq!(nearby_water(root, |_| Some(block("ice"))), Some(false));
+    }
+
+    #[test]
     fn unknown_cells_fail_dry_closed_but_do_not_hide_known_plain_water() {
         let pos = BlockPos::new(0, 70, 0);
         let water = BlockPos::new(4, 71, 4);
@@ -167,7 +201,7 @@ mod tests {
             Some(true)
         );
         assert_eq!(
-            nearby_water(pos, |_| Some(block("oak_slab[waterlogged=true]"))),
+            nearby_water(pos, |_| Some(block("oak_slab[waterlogged=false]"))),
             Some(false)
         );
         assert_eq!(nearby_water(pos, |_| Some(block("bubble_column"))), Some(false));

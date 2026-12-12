@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const containedWaterFixture = process.env.MC_PLAIN_FARMLAND_CONTAINED_WATER === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-farmland-moisture-'))
 const binary = process.env.MC_PLAIN_FARMLAND_MOISTURE_BINARY
   ? resolve(process.env.MC_PLAIN_FARMLAND_MOISTURE_BINARY)
@@ -220,10 +221,20 @@ async function check (server, actor, viewer, enabled) {
     })
     return stages
   })
+  if (containedWaterFixture) {
+    provision('stone_slab', 2)
+    placeAbove(water)
+    await wait(() => has(water, 'stone_slab') && observers.every(state => {
+      const props = state.bot.blockAt(water)?.getProperties()
+      return props?.type === 'bottom' && props?.waterlogged === true
+    }), 'sole source was not contained in an actual placed bottom stone slab')
+    await sendFence()
+  }
   provision('farmland', 1)
   placeAbove(wet)
   placeAbove(dry)
   await wait(() => has(wet, 'farmland') && has(dry, 'farmland'), 'farmland placement did not replicate')
+  if (containedWaterFixture) console.log(`CONTROL ${actor.version}: actual isolated waterlogged stone slab at radius four across the chunk seam, farmland placed afterward.`)
   if (!enabled) {
     await sleep(900)
     assert.ok(bothMoisture(wet, 0) && bothMoisture(dry, 0) && history.every(stages => stages.length === 0),
@@ -232,8 +243,16 @@ async function check (server, actor, viewer, enabled) {
     return
   }
 
-  await wait(() => bothMoisture(wet, 7), 'radius-four water did not hydrate farmland across seam')
+  await wait(() => bothMoisture(wet, 7), containedWaterFixture ? 'radius-four contained water did not hydrate farmland across seam' :
+    'radius-four water did not hydrate farmland across seam')
   assert.ok(bothMoisture(dry, 0), 'distance-five farmland was incorrectly hydrated')
+  if (containedWaterFixture) {
+    dig(water)
+    await wait(() => has(water, 'water') && observers.every(state =>
+      Number(state.bot.blockAt(water)?.getProperties()?.level) === 0), 'slab break did not release its source')
+    await sendFence()
+    assert.ok(bothMoisture(wet, 7), 'conversion from contained to free source dried the soil')
+  }
   provision('stone', 0)
   placeAbove(water)
   await wait(() => has(water, 'stone'), 'water removal did not replicate')

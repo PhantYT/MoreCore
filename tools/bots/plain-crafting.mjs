@@ -61,6 +61,7 @@ const testFurnaceCod = process.env.MC_PLAIN_FURNACE_COD === '1'
 const testFurnaceSalmon = process.env.MC_PLAIN_FURNACE_SALMON === '1'
 const testFurnaceKelp = process.env.MC_PLAIN_FURNACE_KELP === '1'
 const testFurnaceCursorClock = process.env.MC_PLAIN_FURNACE_CURSOR_CLOCK === '1'
+const testFurnaceFuelClock = process.env.MC_PLAIN_FURNACE_PAID_FUEL_CLOCK === '1'
 const testFurnacePickupHeat = process.env.MC_PLAIN_FURNACE_PICKUP_HEAT === '1'
 const testFurnaceMeal = testFurnacePork || testFurnaceCod || testFurnaceSalmon || testFurnaceKelp
 const testFurnaceRightSplit = process.env.MC_PLAIN_FURNACE_RIGHT_SPLIT === '1'
@@ -69,7 +70,7 @@ const testFurnaceStack = testFurnaceShiftWhole || testFurnaceMeal || testFurnace
 const testFurnaceOakPlanks = process.env.MC_PLAIN_FURNACE_OAK_PLANKS === '1'
 const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnaceCoalBlock = process.env.MC_PLAIN_FURNACE_COAL_BLOCK === '1'
-const testFurnace = testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceCoalBlock || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceSmoothStone ||
+const testFurnace = testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceCoalBlock || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceSmoothStone ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceOakPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbenchDropper = process.env.MC_PLAIN_WORKBENCH_DROPPER === '1'
@@ -684,7 +685,7 @@ async function check (server, state, index, enabled, stems) {
         assertFurnaceGround()
         return
       }
-      if (testFurnacePickupHeat) {
+      if (testFurnacePickupHeat || testFurnaceFuelClock) {
         let live = await open()
         live = await action(live, 30, 1, 0)
         live = await action(live, 31, 1, 0)
@@ -702,6 +703,28 @@ async function check (server, state, index, enabled, stems) {
         assert.equal(itemName(live.items[2]), null)
         assert.equal(itemName(live.items[30]), 'beef:1')
         assert.equal(itemName(live.items[31]), 'coal:1')
+        if (testFurnaceFuelClock) {
+          const secondCook = state.packets.length
+          live = await action(live, 30, 1, 0)
+          const progress = from => state.packets.slice(from).filter(p => p.name === 'craft_progress_bar' &&
+            p.windowId === id && p.property === 2)
+          await wait(() => progress(secondCook).some(p => p.value >= 8), 'paid second cook did not start')
+          const fuelMove = state.packets.length
+          live = await action(live, 31, 1, 0)
+          assert.equal(itemName(live.items[1]), 'coal:1')
+          live = await action(live, 1, 1, 0)
+          assert.equal(itemName(live.items[1]), null)
+          assert.equal(itemName(live.items[31]), 'coal:1')
+          await wait(() => progress(fuelMove).length > 0, 'paid cook progress did not advance after fuel edit')
+          assert.ok(progress(fuelMove).every(p => p.value >= 8), 'moving spare fuel reset the already-paid cook')
+          live = await waitOutput(secondCook)
+          live = await action(live, 2, 1, 0)
+          await close(live)
+          assert.deepEqual(liveState(), { 37: 'coal:1', 44: 'cooked_beef:2' })
+          assertFurnaceGround()
+          console.log(`PASS ${state.version}: staged and removed spare coal while real paid progress continued; two exact results, one net coal spent.`)
+          return
+        }
         const before = state.packets.length
         const drops = state.drops.length
         state.bot.chat('/morecore test-item stone 1')

@@ -197,6 +197,23 @@ impl Furnace {
     }
 
     pub(super) fn click(&mut self, slot: i16, mode: i32, button: i8) -> bool {
+        let input = (self.sources[0], self.input_count);
+        let fuel = self.sources[1];
+        if !self.click_projected(slot, mode, button) {
+            return false;
+        }
+        // Paid heat belongs to the furnace clock, not the next staged
+        // fuel item. Replacing the input or an unpaid fuel source still
+        // discards the old cook attempt.
+        if input != (self.sources[0], self.input_count)
+            || (fuel != self.sources[1] && !matches!(self.timing, Some((_, Heat::Paid))))
+        {
+            self.timing = None;
+        }
+        true
+    }
+
+    fn click_projected(&mut self, slot: i16, mode: i32, button: i8) -> bool {
         if mode == 2 {
             return self.stage_hotbar(slot, button);
         }
@@ -225,11 +242,7 @@ impl Furnace {
             return false;
         };
         if mode == 1 {
-            if !self.shift_stage(slot) {
-                return false;
-            }
-            self.timing = None;
-            return true;
+            return self.shift_stage(slot);
         }
         if mode != 0 {
             return false;
@@ -299,12 +312,6 @@ impl Furnace {
             }
             _ => return false,
         }
-        // A backpack-only click moves just the projected cursor, not the
-        // backed input or fuel. Keep the existing clock, but plan() still
-        // withholds any commit while that cursor has a reservation.
-        if slot < FIRST_BACKPACK {
-            self.timing = None;
-        }
         true
     }
 
@@ -326,7 +333,6 @@ impl Furnace {
             if target == 0 {
                 self.input_count = 0;
             }
-            self.timing = None;
             return true;
         }
         let Some(stack) = self.source_visible(source) else {
@@ -339,7 +345,6 @@ impl Furnace {
         if target == 0 {
             self.input_count = stack.count;
         }
-        self.timing = None;
         true
     }
 
@@ -571,6 +576,41 @@ mod tests {
         assert!(!f.refresh_unreserved_backpack(original));
         assert_eq!(f.backpack, next);
         assert_eq!(f.contents().0[0], Some(item("beef", 1)));
+    }
+
+    #[test]
+    fn paid_furnace_clock_ignores_staging_or_returning_unspent_fuel() {
+        let mut backpack: Backpack = [None; 36];
+        backpack[27] = Some(item("beef", 2));
+        backpack[28] = Some(item("coal", 2));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        stage(&mut f);
+        for tick in 10..210 {
+            assert!(f.tick(tick).is_none());
+        }
+        let first = f.tick(210).unwrap();
+        f.adopt(first);
+        assert!(f.click(2, 1, 0));
+        assert!(f.click(30, 1, 0));
+        for tick in 211..=260 {
+            assert!(f.tick(tick).is_none());
+        }
+        assert_eq!(f.properties(260)[2], 49);
+        assert!(f.click(31, 1, 0)); // Stage the spare coal.
+        assert_eq!(f.properties(260)[2], 49);
+        assert_eq!(f.contents().0[1], Some(item("coal", 1)));
+        assert!(f.click(1, 1, 0)); // Return it to its backed home.
+        assert_eq!(f.properties(260)[2], 49);
+        assert_eq!(f.contents().0[31], Some(item("coal", 1)));
+        for tick in 261..411 {
+            assert!(f.tick(tick).is_none());
+        }
+        let second = f.tick(411).unwrap();
+        f.adopt(second);
+        assert_eq!(f.backpack[27], None);
+        assert_eq!(f.backpack[28], Some(item("coal", 1)));
+        assert_eq!(f.backpack[35], Some(item("cooked_beef", 2)));
+        assert!(f.tick(411).is_none());
     }
 
     #[test]

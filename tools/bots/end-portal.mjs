@@ -129,7 +129,8 @@ function enter (server, profile) {
 
 const overworld = 'minecraft:overworld'
 const end = 'minecraft:the_end'
-const upperBody = process.env.MC_END_PORTAL_UPPER === '1'
+const edgeContact = process.env.MC_END_PORTAL_EDGE === '1'
+const upperBody = edgeContact || process.env.MC_END_PORTAL_UPPER === '1'
 const plane = upperBody ? 6 : 4
 const above = [3.5, plane + 2, 3.5]
 const contactY = upperBody ? 4.25 : plane
@@ -254,15 +255,25 @@ async function enterPortal (server, state, others) {
   const loads = state.loads
   const peers = others.map(s => s.respawns.length)
   assert.equal(state.respawns.length, 0, 'Above the End portal without touching it')
-  // Mineflayer can send position reports even with physics disabled.
-  state.bot.entity.position.set(3.5, contactY, 3.5)
-  state.bot._client.write('position', {
-    x: 3.5, y: contactY, z: 3.5, onGround: false,
-    flags: { onGround: false, hasHorizontalCollision: false }
-  })
+  function reportContact (x) {
+    // Mineflayer can send position reports even with physics disabled.
+    state.bot.entity.position.set(x, contactY, 3.5)
+    state.bot._client.write('position', {
+      x, y: contactY, z: 3.5, onGround: false,
+      flags: { onGround: false, hasHorizontalCollision: false }
+    })
+  }
+  if (edgeContact) {
+    // Portal begins at X=2. At X=1.69 the 0.6-wide body stops before it.
+    reportContact(1.69)
+    await sleep(350)
+    assert.equal(state.respawns.length, 0, 'Body outside the End portal must not transfer')
+  }
+  // At X=1.75 the center is still outside, but the upper body overlaps the portal.
+  reportContact(edgeContact ? 1.75 : 3.5)
   await until(() => state.respawns.length && state.loads > loads && state.positions > positions &&
       state.bot.blockAt(new Vec3(8, 63, 8))?.name === 'end_stone',
-    `${state.name}: ${upperBody ? 'Upper-body End portal contact' : 'Portal contact'} did not transfer to fresh End terrain (${JSON.stringify(state.respawns)})`,
+    `${state.name}: ${edgeContact ? 'Upper-body End portal edge contact' : upperBody ? 'Upper-body End portal contact' : 'Portal contact'} did not transfer to fresh End terrain (${JSON.stringify(state.respawns)})`,
     () => problem(server, others))
   assert.deepEqual(state.respawns, [{ key: end, type: end, keep: state.version === '1.16.5' ? true : 3 }])
   await sleep(150)
