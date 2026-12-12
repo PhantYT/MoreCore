@@ -7,6 +7,7 @@ use morecore_data::BlockState;
 enum Plant {
     Crop,
     Stem,
+    SweetBerry,
     Wart,
     Flower,
     Sapling,
@@ -22,6 +23,7 @@ fn family(plant: BlockState) -> Option<Plant> {
         "wheat" | "carrots" | "potatoes" | "beetroots" => Some(Plant::Crop),
         "melon_stem" | "pumpkin_stem" => Some(Plant::Stem),
         "nether_wart" => Some(Plant::Wart),
+        "sweet_berry_bush" => Some(Plant::SweetBerry),
         "dandelion" | "poppy" => Some(Plant::Flower),
         "wither_rose" => Some(Plant::WitherRose),
         "crimson_roots" | "warped_roots" => Some(Plant::NetherRoots),
@@ -51,7 +53,7 @@ pub(in crate::game) fn supports(plant: BlockState, below: BlockState) -> Option<
         // Java StemBlock.mayPlaceOn requires Blocks.FARMLAND.
         Plant::Crop | Plant::Stem => soil == "farmland",
         Plant::Wart => soil == "soul_sand",
-        Plant::Sapling => ordinary_bush_soil(below),
+        Plant::Sapling | Plant::SweetBerry => ordinary_bush_soil(below),
         // Java RootsBlock adds both nyliums and soul soil to the ordinary vegetation substrate.
         Plant::NetherRoots => {
             ordinary_bush_soil(below)
@@ -107,6 +109,20 @@ mod tests {
         assert_eq!(supports(wart, block("soul_sand")), Some(true));
         for soil in ["soul_soil", "dirt", "farmland", "netherrack"] {
             assert_eq!(supports(wart, block(soil)), Some(false));
+        }
+    }
+
+    #[test]
+    fn berry_bush_uses_vanilla_dirt_tag_and_farmland_at_every_age() {
+        for age in 0..=3 {
+            let berry = block(&format!("sweet_berry_bush[age={age}]"));
+            for proper in ["grass_block", "coarse_dirt", "podzol", "farmland", "mud"] {
+                assert_eq!(supports(berry, block(proper)), Some(true));
+            }
+            for bad in ["red_sand", "sand", "stone", "soul_sand", "air"] {
+                assert_eq!(supports(berry, block(bad)), Some(false));
+            }
+            assert_eq!(supports(berry, BlockState(u16::MAX)), Some(false));
         }
     }
 

@@ -37,7 +37,7 @@ const SNEAKING_HEIGHT: f64 = 1.5;
 /// Eye height of a swimming, crawling or gliding player.
 const LOW_EYE_HEIGHT: f64 = 0.4;
 
-fn eye_height(p: &Player) -> f64 {
+pub(super) fn eye_height(p: &Player) -> f64 {
     if p.sneaking { 1.27 } else { 1.62 }
 }
 
@@ -1959,7 +1959,8 @@ impl Region {
             let is_pane = name.ends_with("glass_pane") || name == "iron_bars";
             let is_stair = name.ends_with("_stairs");
             let is_wall = name.ends_with("_wall");
-            if !is_fence && !is_pane && !is_stair && !is_wall {
+            let is_gate = name.ends_with("_fence_gate");
+            if !is_fence && !is_pane && !is_stair && !is_wall && !is_gate {
                 continue;
             }
             let neighbors = SIDES.map(|direction| {
@@ -1974,6 +1975,8 @@ impl Region {
                 block::pane_connections::connected_pane(state, neighbors)
             } else if is_stair {
                 block::stair_connections::connected_stair(state, neighbors)
+            } else if is_gate {
+                block::wall_connections::connected_gate(state, neighbors)
             } else {
                 block::wall_connections::connected_wall(
                     state,

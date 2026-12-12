@@ -907,6 +907,28 @@ async function check (server, actor, viewer, enabled) {
   console.log(`PASS ${actor.version}: ${enabled
     ? 'stair outer/inner corners and capped wall arm/post states update and restore for actor and observer'
     : 'disabled experiment leaves stairs and walls at their placement defaults'}.`)
+
+  await dig(center)
+  await place('oak_fence_gate', 1, center)
+  const gate = inWall => checkProps(center, {
+    facing: 'south', in_wall: inWall, open: false, powered: false
+  }, 'fence gate disagrees with perpendicular wall supports')
+  await gate(enabled)
+  await checkProps(west, { east: enabled ? 'low' : 'none' }, 'west wall did not join gate hinge')
+  await checkProps(east, { west: enabled ? 'low' : 'none' }, 'east wall did not join gate hinge')
+  await dig(west)
+  await gate(enabled)
+  await dig(east)
+  await gate(false)
+  const axial = center.offset(0, 0, -1)
+  await place('cobblestone_wall', 1, axial)
+  await sendFence()
+  await gate(false)
+  await checkProps(axial, { south: 'none' }, 'wall in front of gate unexpectedly joined it')
+  await place('cobblestone_wall', 1, east)
+  await gate(enabled)
+  await checkProps(east, { west: enabled ? 'low' : 'none' }, 'new side wall did not join gate')
+  console.log(`PASS ${actor.version}: fence gate and walls join only at perpendicular hinges (neighbor flag ${enabled}).`)
 }
 
 try {

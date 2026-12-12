@@ -18,8 +18,10 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-natural-crops-'))
 const binary = process.env.MC_PLAIN_NATURAL_CROPS_BINARY
   ? resolve(process.env.MC_PLAIN_NATURAL_CROPS_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const berryGrowth = process.env.MC_PLAIN_BERRY_GROWTH === '1'
 const attachedHarvest = process.env.MC_PLAIN_ATTACHED_STEM_HARVEST === '1'
 const stemFruit = attachedHarvest || process.env.MC_PLAIN_STEM_FRUIT === '1'
+assert.ok(!(berryGrowth && stemFruit), 'choose one specialized growth fixture')
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -59,6 +61,7 @@ async function launch (label, experimental, dimension, night) {
   await writeFile(join(cwd, 'morecore.toml'), `[world]\ndimension = "${dimension}"\nnatural-crop-growth-chance-denominator = 1\n` +
     (experimental ? 'experimental-natural-crop-growth = true\n' : '') +
     (label === 'stem-fruit-on' || attachedHarvest ? 'experimental-stem-fruit = true\n' : '') +
+    (berryGrowth ? 'experimental-crop-soil = true\n' : '') +
     (attachedHarvest ? 'experimental-ground-items = true\n' : '') +
     (label === 'attached-harvest-on' ? 'experimental-stem-harvest = true\n' : ''))
   const proc = spawn(binary, [], {
@@ -208,6 +211,62 @@ async function check (server, actor, viewer, enabled, dimension, night) {
     provision(item, 0)
     use(support, direction)
     await wait(() => has(target, item), `did not place ${item} at ${target}`)
+  }
+  if (berryGrowth) {
+    const open = corner.offset(0, 1, 0)
+    const covered = open.offset(2, 0, 0)
+    const wrong = open.offset(-2, 0, 0)
+    const roof = covered.offset(0, 1, 0)
+    const soilAt = pos => pos.offset(0, -1, 0)
+    const write = async (pos, name) => {
+      actor.bot.chat(`/setblock ${pos.x} ${pos.y} ${pos.z} ${name}`)
+      await wait(() => has(pos, name), `berry fixture did not set ${name} at ${pos}`)
+    }
+    const cut = async pos => {
+      select(7)
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => has(pos, 'air'), `could not break ${pos}`)
+    }
+    await write(roof, 'stone')
+    await write(soilAt(wrong), 'stone')
+    await place('grass_block', soilAt(open).offset(0, -1, 0), soilAt(open))
+    await place('farmland', soilAt(covered).offset(0, -1, 0), soilAt(covered))
+    const berries = 'sweet_berry_bush'
+    const progress = clients.map(state => {
+      const ages = [[], []]
+      state.bot.on('blockUpdate', (old, next) => {
+        if (old?.name !== berries || next?.name !== berries) return
+        const index = [open, covered].findIndex(pos => pos.equals(next.position))
+        const before = Number(old.getProperties()?.age)
+        const after = Number(next.getProperties()?.age)
+        if (index >= 0 && before !== after) ages[index].push([before, after])
+      })
+      return ages
+    })
+    provision('sweet_berries', 1)
+    use(soilAt(wrong))
+    await sendFence()
+    assert.ok(has(wrong, 'air'), 'berry bush planted on stone')
+    for (const pos of [open, covered]) {
+      use(soilAt(pos))
+      await wait(() => has(pos, berries), 'sweet berries could not be planted')
+    }
+    if (!enabled || night) {
+      await sleep(1800)
+      assert.ok(ageIs(open, 0) && ageIs(covered, 0) && progress.every(ages => ages.every(edges => !edges.length)))
+      console.log(`PASS ${actor.version}: berry bushes stay age 0 ${night ? 'at night' : 'without the growth flag'}.`)
+      return
+    }
+    await wait(() => ageIs(open, 3), 'open berry bush did not mature', 15_000)
+    assert.ok(ageIs(covered, 0), 'covered bush matured in no trusted light')
+    await cut(roof)
+    await wait(() => ageIs(covered, 3), 'uncovered berry bush did not mature', 15_000)
+    for (const ages of progress) assert.deepEqual(ages, [[[0, 1], [1, 2], [2, 3]], [[0, 1], [1, 2], [2, 3]]])
+    await cut(soilAt(covered))
+    await wait(() => has(covered, 'air'), 'direct soil removal did not clear the berry bush')
+    assert.ok(has(open, berries) && ageIs(open, 3) && has(wrong, 'air'), 'neighboring healthy or rejected plots changed')
+    console.log(`PASS ${actor.version}: daylight berries grow on grass and newly uncovered farmland through exact ages 0→3; stone rejects planting, direct support loss clears only its bush.`)
+    return
   }
   if (stemFruit) {
     const write = async (pos, name) => {
@@ -470,7 +529,11 @@ async function check (server, actor, viewer, enabled, dimension, night) {
 }
 
 try {
-  for (const [label, enabled, dimension, night] of (attachedHarvest ? [
+  for (const [label, enabled, dimension, night] of (berryGrowth ? [
+    ['berry-off', false, 'overworld', false],
+    ['berry-night', true, 'overworld', true],
+    ['berry-day', true, 'overworld', false]
+  ] : attachedHarvest ? [
     ['attached-harvest-off', true, 'overworld', false],
     ['attached-harvest-on', true, 'overworld', false]
   ] : stemFruit ? [

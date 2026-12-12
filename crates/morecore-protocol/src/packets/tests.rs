@@ -345,6 +345,31 @@ fn camera_only_rotation_uses_each_modern_wire_layout() {
 }
 
 #[test]
+fn look_at_entity_wire_carries_anchor_and_fallback() {
+    let packet = LookAtEntity {
+        from: LookAnchor::Feet,
+        target_id: 321,
+        target: LookAnchor::Eyes,
+        fallback_pos: [1.5, 65.62, -2.0],
+    };
+    assert_eq!(packet.id(V1_16_5), None);
+    assert!(packet.encode_body(&mut Vec::new(), V1_16_5).is_err());
+    for (version, id) in [(V1_21_4, 0x41), (V1_21_11, 0x45)] {
+        assert_eq!(packet.id(version), Some(id));
+        let bytes = body(&packet, version);
+        let mut reader = Reader::new(&bytes);
+        assert_eq!(reader.varint(), Ok(0));
+        for coord in packet.fallback_pos {
+            assert_eq!(reader.f64(), Ok(coord));
+        }
+        assert_eq!(reader.u8(), Ok(1));
+        assert_eq!(reader.varint(), Ok(321));
+        assert_eq!(reader.varint(), Ok(1));
+        reader.finish().unwrap();
+    }
+}
+
+#[test]
 fn game_event_13_not_for_1_16_5() {
     let e = GameEvent {
         event: game_event::LEVEL_CHUNKS_LOAD_START,

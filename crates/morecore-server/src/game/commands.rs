@@ -5,8 +5,8 @@
 
 use morecore_protocol::packets::commands::{CommandTree, Parser, StringKind};
 use morecore_protocol::packets::play::{
-    CommandSuggestions, GameEvent, InitializeWorldBorder, PlayerAbilities, PlayerInfoUpdate,
-    SetPlayerRotation, game_event, player_info,
+    CommandSuggestions, GameEvent, InitializeWorldBorder, LookAnchor, LookAtEntity, PlayerAbilities,
+    PlayerInfoUpdate, SetPlayerRotation, game_event, player_info,
 };
 use morecore_text::{NamedColor, Text};
 use morecore_types::{BlockPos, Dimension, GameMode};
@@ -91,7 +91,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["rotate"],
         level: 2,
-        usage: "/rotate <online player|@s> <yaw pitch|facing x y z>",
+        usage: "/rotate <online player|@s> <yaw pitch|facing x y z|facing entity player [feet|eyes]>",
     },
     Command {
         names: &["say"],
@@ -701,6 +701,11 @@ pub fn tree_for(level: u8) -> CommandTree {
                     t.argument(target, "rotation", Parser::Rotation, true);
                     let facing = t.literal(target, "facing", false);
                     t.argument(facing, "location", Parser::Vec3, true);
+                    let entity = t.literal(facing, "entity", false);
+                    let watched = t.server_argument(entity, "watched", word, true);
+                    for anchor in ["feet", "eyes"] {
+                        t.literal(watched, anchor, true);
+                    }
                 }
                 "worldborder" => {
                     let root = t.literal(0, name, false);
@@ -1170,6 +1175,15 @@ fn options<'a>(
                 .collect();
         }
         ("rotate", [_]) => &["facing"],
+        ("rotate", [_, "facing"]) => &["entity"],
+        ("rotate", [_, "facing", "entity"]) => {
+            return player_names()
+                .into_iter()
+                .chain(["@s"])
+                .map(str::to_owned)
+                .collect();
+        }
+        ("rotate", [_, "facing", "entity", _]) => &["feet", "eyes"],
         ("title" | "tellraw" | "stopsound", []) => {
             return player_names()
                 .into_iter()
@@ -5149,12 +5163,50 @@ fn rotate_facing_angles(feet: [f64; 3], destination: [f64; 3]) -> (f32, f32) {
     (yaw as f32, pitch as f32)
 }
 
+fn rotate_facing_entity(
+    g: &Game,
+    src: Source,
+    actor: PlayerId,
+    target: &str,
+    anchor: Option<&str>,
+) -> Result<LookAtEntity, &'static str> {
+    let anchor = match anchor {
+        None | Some("feet") => LookAnchor::Feet,
+        Some("eyes") => LookAnchor::Eyes,
+        _ => return Err("Expected facing entity anchor feet or eyes."),
+    };
+    let id = exact_player_target(g, src, target).ok_or("Expected one online player or @s to face.")?;
+    if g.dimension_of(actor) != g.dimension_of(id) {
+        return Err("The player to face must be in the rotating player's dimension.");
+    }
+    let watched = g.player(id);
+    if watched.removed
+        || watched.dimension_switch_pending
+        || watched.awaiting_teleport.is_some()
+        || !watched.vitals.is_alive()
+    {
+        return Err("The player to face is not ready.");
+    }
+    let mut fallback_pos = watched.pos;
+    if anchor == LookAnchor::Eyes {
+        fallback_pos[1] += super::interact::eye_height(watched);
+    }
+    Ok(LookAtEntity {
+        from: LookAnchor::Feet,
+        target_id: watched.entity_id,
+        target: anchor,
+        fallback_pos,
+    })
+}
+
 fn rotate_command(g: &mut Game, src: Source, args: &[&str]) {
     let [target, rest @ ..] = args else {
         error(
             g,
             src,
-            Text::literal("Expected /rotate <online player|@s> <yaw pitch|facing x y z>."),
+            Text::literal(
+                "Expected /rotate <online player|@s> <yaw pitch|facing x y z|facing entity player [feet|eyes]>.",
+            ),
         );
         return;
     };
@@ -5162,6 +5214,7 @@ fn rotate_command(g: &mut Game, src: Source, args: &[&str]) {
         error(g, src, Text::literal("Expected one online player or @s."));
         return;
     };
+    let mut look = None;
     let (yaw, pitch) = match rest {
         [yaw, pitch] => {
             let (source_yaw, source_pitch) = match src {
@@ -5173,6 +5226,17 @@ fn rotate_command(g: &mut Game, src: Source, args: &[&str]) {
                 return;
             };
             rotation
+        }
+        ["facing", "entity", watched] | ["facing", "entity", watched, _] => {
+            let packet = match rotate_facing_entity(g, src, id, watched, rest.get(3).copied()) {
+                Ok(packet) => packet,
+                Err(reason) => {
+                    error(g, src, Text::literal(reason));
+                    return;
+                }
+            };
+            look = Some(packet);
+            rotate_facing_angles(g.player(id).pos, packet.fallback_pos)
         }
         ["facing", x, y, z] => {
             let (dimension, pos) = command_source_position(g, src);
@@ -5197,7 +5261,9 @@ fn rotate_command(g: &mut Game, src: Source, args: &[&str]) {
             error(
                 g,
                 src,
-                Text::literal("Expected /rotate <online player|@s> <yaw pitch|facing x y z>."),
+                Text::literal(
+                    "Expected /rotate <online player|@s> <yaw pitch|facing x y z|facing entity player [feet|eyes]>.",
+                ),
             );
             return;
         }
@@ -5219,7 +5285,11 @@ fn rotate_command(g: &mut Game, src: Source, args: &[&str]) {
     // resending chunks, or cancelling mining/eating.
     player.yaw = yaw;
     player.pitch = pitch;
-    player.conn.send(&SetPlayerRotation { yaw, pitch });
+    if let Some(packet) = look {
+        player.conn.send(&packet);
+    } else {
+        player.conn.send(&SetPlayerRotation { yaw, pitch });
+    }
     let name = Text::literal(player.profile.name.clone());
     reply(g, src, tr("commands.rotate.success", vec![name]));
 }

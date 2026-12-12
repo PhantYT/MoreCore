@@ -49,6 +49,7 @@ pub(in crate::game) fn fertilize(state: BlockState, base_increase: u8) -> Option
 enum NaturalCrop {
     Farmland,
     Beetroot,
+    SweetBerry,
     NetherWart,
     Cocoa,
 }
@@ -61,6 +62,7 @@ fn natural_next(state: BlockState) -> Option<(usize, NaturalCrop)> {
     let kind = match state.block().name {
         "wheat" | "carrots" | "potatoes" | "melon_stem" | "pumpkin_stem" => NaturalCrop::Farmland,
         "beetroots" => NaturalCrop::Beetroot,
+        "sweet_berry_bush" => NaturalCrop::SweetBerry,
         "nether_wart" => NaturalCrop::NetherWart,
         "cocoa" => NaturalCrop::Cocoa,
         _ => return None,
@@ -76,7 +78,12 @@ fn natural_next(state: BlockState) -> Option<(usize, NaturalCrop)> {
 }
 
 pub(in crate::game) fn can_grow_naturally(state: BlockState) -> bool {
-    natural_next(state).is_some_and(|(_, kind)| matches!(kind, NaturalCrop::Farmland | NaturalCrop::Beetroot))
+    natural_next(state).is_some_and(|(_, kind)| {
+        matches!(
+            kind,
+            NaturalCrop::Farmland | NaturalCrop::Beetroot | NaturalCrop::SweetBerry
+        )
+    })
 }
 
 pub(in crate::game) fn can_grow_without_daylight(state: BlockState) -> bool {
@@ -289,8 +296,8 @@ pub(in crate::game) fn natural_support(state: BlockState, pos: BlockPos) -> Opti
 }
 
 /// Beetroot skips a third of vanilla random ticks before the shared crop
-/// roll. Wart and cocoa grow on one in ten and one in five vanilla ticks,
-/// respectively, without the crop light gate.
+/// roll. Wart grows on one in ten; cocoa and berries on one in five.
+/// Only berries share the daylight gate.
 /// Fold each independent gate into the existing sampled probe chance D.
 fn natural_draw_rule(kind: NaturalCrop, base_denominator: u32) -> Option<(u32, u32)> {
     if base_denominator == 0 {
@@ -300,7 +307,7 @@ fn natural_draw_rule(kind: NaturalCrop, base_denominator: u32) -> Option<(u32, u
         NaturalCrop::Farmland => Some((base_denominator, 1)),
         NaturalCrop::Beetroot => Some((base_denominator.checked_mul(3)?, 2)),
         NaturalCrop::NetherWart => Some((base_denominator.checked_mul(10)?, 1)),
-        NaturalCrop::Cocoa => Some((base_denominator.checked_mul(5)?, 1)),
+        NaturalCrop::Cocoa | NaturalCrop::SweetBerry => Some((base_denominator.checked_mul(5)?, 1)),
     }
 }
 
@@ -326,6 +333,9 @@ pub(in crate::game) fn grow_naturally(
     let supported = match kind {
         NaturalCrop::NetherWart => support.block().name == "soul_sand",
         NaturalCrop::Cocoa => morecore_data::block_has_tag(support.block_id(), "jungle_logs"),
+        NaturalCrop::SweetBerry => {
+            matches!(light, Some(9..=15)) && super::crop_soil::supports(state, support) == Some(true)
+        }
         _ => support.block().name == "farmland" && matches!(light, Some(9..=15)),
     };
     let (_, wins) = natural_draw_rule(kind, chance_denominator)?;
@@ -475,6 +485,28 @@ mod tests {
                 assert_eq!(grow_stem_fruit(block(stem), farm, side, air, dirt), None);
             }
             assert_eq!(grow_stem_fruit(ripe, farm, Direction::Up, air, dirt), None);
+        }
+    }
+
+    #[test]
+    fn sweet_berry_growth_advances_one_through_age_three_on_one_in_five_bright_attempts() {
+        for age in 0..=3 {
+            let berry = block(&format!("sweet_berry_bush[age={age}]"));
+            let next = (age < 3).then(|| block(&format!("sweet_berry_bush[age={}]", age + 1)));
+            assert_eq!(can_grow_naturally(berry), age < 3);
+            assert!(!can_grow_without_daylight(berry));
+            assert_eq!(natural_roll_bound(berry, 2), (age < 3).then_some(10));
+            assert_eq!(natural_roll_bound(berry, u32::MAX), None);
+            for soil in ["grass_block", "farmland", "coarse_dirt"] {
+                assert_eq!(grow_naturally(berry, block(soil), Some(9), 0, 2), next);
+                assert_eq!(grow_naturally(berry, block(soil), Some(15), 0, 2), next);
+                assert_eq!(grow_naturally(berry, block(soil), Some(8), 0, 2), None);
+                assert_eq!(grow_naturally(berry, block(soil), None, 0, 2), None);
+                for roll in 1..10 {
+                    assert_eq!(grow_naturally(berry, block(soil), Some(15), roll, 2), None);
+                }
+            }
+            assert_eq!(grow_naturally(berry, block("sand"), Some(15), 0, 2), None);
         }
     }
 

@@ -1,7 +1,53 @@
 //! Loaded-neighbor shapes for a conservative subset of masonry walls.
-//! Partial caps, cross-family connections and exact collision are outside this model.
+//! Perpendicular fence gates connect; partial caps and exact collision are outside this model.
 
-use morecore_data::BlockState;
+use morecore_data::{BlockState, block_has_tag};
+use morecore_types::Direction;
+
+const SIDES: [Direction; 4] = [
+    Direction::North,
+    Direction::East,
+    Direction::South,
+    Direction::West,
+];
+
+fn fence_gate_axis(state: BlockState) -> Option<&'static str> {
+    if !state.is_valid() || !state.block().name.ends_with("_fence_gate") {
+        return None;
+    }
+    match state.get("facing") {
+        Some("north" | "south") => Some("z"),
+        Some("east" | "west") => Some("x"),
+        _ => None,
+    }
+}
+
+/// Vanilla lowers a fence gate if a wall sits at either hinge, not in
+/// front of the opening. Unknown backing cannot clear an existing flag.
+pub(in crate::game) fn connected_gate(
+    gate: BlockState,
+    neighbors: [Option<BlockState>; 4],
+) -> Option<BlockState> {
+    let axis = fence_gate_axis(gate)?;
+    let mut known = true;
+    for (side, neighbor) in SIDES.into_iter().zip(neighbors) {
+        if side.axis() == axis {
+            continue;
+        }
+        let Some(neighbor) = neighbor.filter(|state| state.is_valid()) else {
+            known = false;
+            continue;
+        };
+        if block_has_tag(neighbor.block_id(), "walls") {
+            return gate.with("in_wall", "true");
+        }
+    }
+    if known {
+        gate.with("in_wall", "false")
+    } else {
+        Some(gate)
+    }
+}
 
 fn masonry(name: &str) -> bool {
     matches!(
@@ -49,12 +95,14 @@ pub(in crate::game) fn connected_wall(
         return Some(state);
     }
     let mut arms = [false; 4];
-    for (arm, neighbor) in arms.iter_mut().zip(neighbors) {
+    for ((arm, side), neighbor) in arms.iter_mut().zip(SIDES).zip(neighbors) {
         let Some(neighbor) = neighbor.filter(|block| block.is_valid()) else {
             return Some(state);
         };
         let name = neighbor.block().name;
-        *arm = masonry(name) || full_cube(name);
+        *arm = masonry(name)
+            || full_cube(name)
+            || fence_gate_axis(neighbor).is_some_and(|axis| side.axis() != axis);
     }
     let straight = matches!(arms, [true, false, true, false] | [false, true, false, true]);
     for (side, connected) in ["north", "east", "south", "west"].into_iter().zip(arms) {
@@ -120,6 +168,42 @@ mod tests {
     }
 
     #[test]
+    fn lower_gate_and_join_masonry_only_across_gate_facing_axis() {
+        let wall_state = block("cobblestone_wall");
+        let wall = Some(wall_state);
+        let mismatched_wall = Some(block("brick_wall"));
+        let gate = BlockState::parse("oak_fence_gate[facing=north,open=true,powered=true]").unwrap();
+        let lower_east = connected_gate(gate, [AIR, wall, AIR, None]).unwrap();
+        let lower_west = connected_gate(gate, [AIR, None, AIR, mismatched_wall]).unwrap();
+        for lowered in [lower_east, lower_west] {
+            assert_eq!(lowered.get("in_wall"), Some("true"));
+            for prop in ["facing", "open", "powered"] {
+                assert_eq!(lowered.get(prop), gate.get(prop));
+            }
+        }
+        assert_eq!(connected_gate(gate, [wall, AIR, wall, AIR]), Some(gate));
+        assert_eq!(
+            connected_gate(lower_east, [None, AIR, None, None]),
+            Some(lower_east)
+        );
+        assert_eq!(connected_gate(lower_east, [None, AIR, None, AIR]), Some(gate));
+        let turn = gate.with("facing", "east").unwrap();
+        assert_eq!(
+            connected_gate(turn, [wall, AIR, AIR, AIR])
+                .unwrap()
+                .get("in_wall"),
+            Some("true")
+        );
+        let shape = connected_wall(wall_state, [Some(turn), Some(gate), AIR, AIR], AIR).unwrap();
+        assert_eq!(shape.get("north"), Some("low"));
+        assert_eq!(shape.get("east"), Some("low"));
+        let axial = connected_wall(wall_state, [Some(gate), Some(turn), AIR, AIR], AIR).unwrap();
+        assert_eq!(axial.get("north"), Some("none"));
+        assert_eq!(axial.get("east"), Some("none"));
+        assert_eq!(connected_gate(wall_state, [AIR; 4]), None);
+    }
+
+    #[test]
     fn uncertain_shapes_are_unchanged_and_recognized_cross_types_do_not_connect() {
         let initial = BlockState::parse("cobblestone_wall[north=tall,east=low,up=false]").unwrap();
         for above in [None, Some(block("stone_slab")), Some(BlockState(u16::MAX))] {
@@ -133,7 +217,7 @@ mod tests {
         }
         let cross = [
             Some(block("iron_bars")),
-            Some(block("oak_fence_gate")),
+            Some(BlockState::parse("oak_fence_gate[facing=east]").unwrap()),
             Some(block("brick_wall")),
             Some(block("glass")),
         ];

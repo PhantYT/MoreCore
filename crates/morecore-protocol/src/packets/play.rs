@@ -430,6 +430,48 @@ impl Clientbound for SetPlayerRotation {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum LookAnchor {
+    Feet = 0,
+    Eyes = 1,
+}
+
+/// Camera-only look at an entity. Clients without that entity use the anchored fallback point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LookAtEntity {
+    pub from: LookAnchor,
+    pub target_id: i32,
+    pub target: LookAnchor,
+    pub fallback_pos: [f64; 3],
+}
+
+impl Clientbound for LookAtEntity {
+    const NAME: &'static str = "face_player";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        if v == V1_16_5 {
+            None
+        } else {
+            PlayS2C::FacePlayer.id(v)
+        }
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        if v == V1_16_5 || !self.fallback_pos.iter().all(|coordinate| coordinate.is_finite()) {
+            return Err(EncodeError::Unrepresentable("look-at entity", v.name()));
+        }
+        out.write_varint(self.from as i32);
+        for coord in self.fallback_pos {
+            out.write_f64(coord);
+        }
+        out.write_bool(true);
+        out.write_varint(self.target_id);
+        out.write_varint(self.target as i32);
+        Ok(())
+    }
+}
+
 macro_rules! varint_packet {
     ($(#[$meta:meta])* $name:ident, $wire:literal, $variant:ident, $field:ident) => {
         $(#[$meta])*

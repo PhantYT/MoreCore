@@ -906,6 +906,34 @@ try {
       assert.deepEqual([guest.x, guest.z], [4.5, 0.5])
       assert.equal(facingTeleports.length, 0, 'Facing rotation synchronized position')
       guest.client.off('player_rotation', onFacingAngle)
+      const faceEntity = facingPrefix + 'facing entity '
+      const faceAnchor = faceEntity + admin.username + ' '
+      await complete(admin, facingPrefix + 'facing e', (facingPrefix + 'facing ').length, 1, ['entity'])
+      await complete(admin, faceEntity + '@', faceEntity.length, 1, ['@s'])
+      await complete(admin, faceAnchor + 'e', faceAnchor.length, 1, ['eyes'])
+      const lookPackets = []
+      const onLook = packet => lookPackets.push(packet)
+      guest.client.on('face_player', onLook)
+      await expectCommand(admin, faceEntity + '@a', /Expected one online player or @s to face/)
+      await expectCommand(admin, faceEntity + 'Absent', /Expected one online player or @s to face/)
+      await expectCommand(admin, faceAnchor + 'head', /Expected facing entity anchor feet or eyes/)
+      await expectCommand(admin, faceEntity + '@s', /commands.rotate.success/)
+      await until(() => lookPackets.length === 1, 'Default feet look-at packet did not arrive')
+      await expectCommand(admin, faceAnchor + 'eyes', /commands.rotate.success/)
+      await until(() => lookPackets.length === 2, 'Standing eyes look-at packet did not arrive')
+      admin.client.write('player_input', { inputs: { shift: true } })
+      await expectCommand(admin, faceAnchor + 'eyes', /commands.rotate.success/)
+      await until(() => lookPackets.length === 3, 'Crouching eyes look-at packet did not arrive')
+      admin.client.write('player_input', { inputs: { shift: false } })
+      for (const [j, packet] of lookPackets.entries()) {
+        assert.deepEqual([packet.feet_eyes, packet.x, packet.z, packet.isEntity, packet.entityId,
+          packet.entity_feet_eyes], [0, 0.5, 0.5, true, admin.entityId, j === 0 ? 0 : 1])
+        assert(Math.abs(packet.y - [64, 65.62, 65.27][j]) < 0.001, 'Wrong feet/eyes fallback')
+      }
+      assert.equal(facingPackets.length, 2, 'Entity facing used numeric rotation instead of native look-at')
+      assert.equal(facingTeleports.length, 0, 'Entity facing synchronized position')
+      assert.deepEqual([guest.x, guest.z], [4.5, 0.5])
+      guest.client.off('face_player', onLook)
       guest.client.off('position', onFacingPosition)
     }
 
