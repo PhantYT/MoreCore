@@ -20,7 +20,7 @@ pub fn strike_ceiling(state: BlockState, ceiling: Option<BlockState>, face: Dire
         && (0.0..=0.8124).contains(&height)
         && ceiling.is_some_and(|support| {
             support.is_valid()
-                && support.block().name == "stone"
+                && matches!(support.block().name, "stone" | "chain" | "iron_chain")
                 && super::place::vertical_bell_uses_support(state, support, Direction::Down)
         })
 }
@@ -95,6 +95,33 @@ mod tests {
             bell.with("attachment", "floor").unwrap(),
             ceiling,
             Direction::North,
+            0.5
+        ));
+    }
+
+    #[test]
+    fn actual_ceiling_chain_accepts_only_center_support_and_low_horizontal_hit() {
+        let block = |s: &str| BlockState::parse(s).unwrap();
+        let bell = block("bell[attachment=ceiling,facing=north]");
+        for wet in [false, true] {
+            let chain = block(&format!("iron_chain[axis=y,waterlogged={wet}]"));
+            assert!(strike_ceiling(bell, Some(chain), Direction::West, 0.5));
+            assert!(strike_ceiling(bell, Some(chain), Direction::North, 0.5));
+            assert!(!strike_ceiling(bell, Some(chain), Direction::Down, 0.5));
+            assert!(!strike_ceiling(bell, Some(chain), Direction::West, 0.9));
+            for axis in ["x", "z"] {
+                assert!(!strike_ceiling(
+                    bell,
+                    chain.with("axis", axis),
+                    Direction::West,
+                    0.5
+                ));
+            }
+        }
+        assert!(!strike_ceiling(
+            bell,
+            Some(block("stone_slab[type=double]")),
+            Direction::West,
             0.5
         ));
     }

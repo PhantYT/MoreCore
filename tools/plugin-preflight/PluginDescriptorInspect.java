@@ -41,7 +41,10 @@ public final class PluginDescriptorInspect {
     private static final Pattern API = Pattern.compile("[0-9]{1,3}(\\.[0-9]{1,3}){1,2}");
     private static final Set<String> FIELDS = Set.of(
         "name", "main", "version", "api-version", "depend", "softdepend", "loadbefore", "provides", "load",
-        "description", "prefix", "author", "authors", "contributors", "website", "libraries"
+        "description", "prefix", "author", "authors", "contributors", "website", "libraries", "commands"
+    );
+    private static final Set<String> COMMAND_FIELDS = Set.of(
+        "description", "usage", "aliases", "permission", "permission-message"
     );
 
     private static final Set<String> PAPER_FIELDS = Set.of(
@@ -224,9 +227,39 @@ public final class PluginDescriptorInspect {
         // Informational fields are not returned, evaluated, logged or used to make requests.
     }
 
+    private static void commandAlias(Node entry, Set<String> labels) throws Refused {
+        String alias = scalar(entry, NAME, 64, false);
+        require(labels.add(alias.toLowerCase(Locale.ROOT)), "duplicate-command-label");
+    }
+
+    private static void commands(Node node) throws Refused {
+        if (node == null) return;
+        var entries = map(node, null, 64);
+        var labels = new HashSet<String>();
+        for (String name : entries.keySet()) {
+            require(labels.add(name.toLowerCase(Locale.ROOT)), "duplicate-command-label");
+        }
+        for (var entry : entries.values()) {
+            var fields = map(entry, COMMAND_FIELDS, COMMAND_FIELDS.size());
+            info(fields.get("description"), 512, false);
+            info(fields.get("usage"), 1024, true);
+            info(fields.get("permission"), 128, false);
+            info(fields.get("permission-message"), 512, true);
+            var aliases = fields.get("aliases");
+            if (aliases instanceof SequenceNode list && list.getTag().equals(Tag.SEQ)) {
+                require(list.getValue().size() <= 16, "command-alias-list-too-large");
+                for (var alias : list.getValue()) commandAlias(alias, labels);
+            } else if (aliases != null) {
+                commandAlias(aliases, labels);
+            }
+        }
+        // Command labels/text are intentionally not exported or registered in this inspector.
+    }
+
     private static Metadata parse(String text) throws Refused {
         var values = map(compose(text), FIELDS, FIELDS.size());
         informative(values);
+        commands(values.get("commands"));
         Node apiVersion = values.get("api-version");
         return new Metadata(
             scalar(values.get("name"), NAME, 64, false),

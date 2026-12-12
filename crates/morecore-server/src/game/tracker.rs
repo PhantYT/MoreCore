@@ -94,6 +94,11 @@ pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
             let info = morecore_world::state::StateInfo::of(state.0);
             if info.has_fluid() {
                 FallCell::Fluid
+            } else if state.block().name == "stone_slab"
+                && state.get("type") == Some("bottom")
+                && state.get("waterlogged") == Some("false")
+            {
+                FallCell::LowerSlab
             } else if info.blocks_motion() && info.light_filter() == 15 && state.block().name != "magma_block"
             {
                 FallCell::FullSolid

@@ -58,6 +58,18 @@ def run(library, jdk):
         libraries = VALID + b"libraries: [org.postgresql:postgresql:42.7.3,io.netty:netty-all:4.1.110.Final]\n"
         expect(archive("fixed-libraries", [("plugin.yml", libraries)]),
                OUTPUT + ["libraries=org.postgresql:postgresql:42.7.3,io.netty:netty-all:4.1.110.Final"])
+        commands = b"""commands:
+  ping:
+    description: Ping fixture
+    usage: /<command>
+    aliases: [probe, echo-test]
+    permission: example.ping
+    permission-message: Not available
+  list-fixture:
+    aliases: lf
+  noop: {}
+"""
+        expect(archive("commands-with-inert-metadata", [("plugin.yml", VALID + commands)]), OUTPUT)
         zip_cases = [
             ("nested-only", [("nested/plugin.yml", VALID)]),
             ("duplicate-descriptor", [root_yml, root_yml]),
@@ -70,6 +82,12 @@ def run(library, jdk):
         for name, entries in zip_cases:
             expect(archive(name, entries))
         yaml_cases = [
+            ("duplicate-command-label", VALID + b"commands: {Echo: {}, echo: {}}\n"),
+            ("alias-collides-with-command", VALID + b"commands: {probe: {}, ping: {aliases: PROBE}}\n"),
+            ("nonliteral-alias", VALID + b"commands: {ping: {aliases: [on]}}\n"),
+            ("invalid-command-field", VALID + b"commands: {ping: {executor: Callback}}\n"),
+            ("overlong-command-alias-list", VALID + b"commands: {ping: {aliases: [" +
+             b",".join(f"a{i}".encode() for i in range(17)) + b"]}}\n"),
             ("duplicate-key", VALID + b"main: net.acme.Other\n"),
             ("boolean-name", VALID.replace(b"LogicNet\nmain", b"yes\nmain", 1)),
             ("boolean-depend", VALID.replace(b"[Vocabulary]", b"[on]")),
@@ -133,7 +151,7 @@ dependencies:
         ]
         for name, entries in paper_cases:
             expect(archive(name, entries), paper=True)
-        print(f"Plugin descriptor inspector: {7 + len(zip_cases) + len(yaml_cases) + len(paper_cases) + 1} offline cases passed")
+        print(f"Plugin descriptor inspector: {8 + len(zip_cases) + len(yaml_cases) + len(paper_cases) + 1} offline cases passed")
 
 
 if __name__ == "__main__":

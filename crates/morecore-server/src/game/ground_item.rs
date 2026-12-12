@@ -26,6 +26,7 @@ const FLOOR_CLEARANCE: f64 = 0.125;
 pub(super) enum FallCell {
     Air,
     FullSolid,
+    LowerSlab,
     /// Unloaded/unowned chunks, unsupported collision shapes, or undecodable states.
     Unknown,
     Fluid,
@@ -139,7 +140,10 @@ impl GroundItem {
         let x = x.floor() as i32;
         let z = z.floor() as i32;
         let occupied = old_y.floor() as i32;
-        if probe(BlockPos::new(x, occupied, z)) != FallCell::Air {
+        let occupied_cell = probe(BlockPos::new(x, occupied, z));
+        if occupied_cell != FallCell::Air
+            && !(occupied_cell == FallCell::LowerSlab && old_y >= f64::from(occupied) + 0.5 + FLOOR_CLEARANCE)
+        {
             fall.down_speed = 0.0;
             return FallStep::Frozen;
         }
@@ -151,13 +155,19 @@ impl GroundItem {
         let top = (old_y - FLOOR_CLEARANCE).floor() as i32;
         let bottom = ((next_y - FLOOR_CLEARANCE).ceil() - 1.0).max(floor_y) as i32;
         for y in (bottom..=top).rev() {
-            if y == occupied {
-                continue; // Already known air.
-            }
-            match probe(BlockPos::new(x, y, z)) {
+            let cell = if y == occupied {
+                occupied_cell
+            } else {
+                probe(BlockPos::new(x, y, z))
+            };
+            match cell {
                 FallCell::Air => {}
-                FallCell::FullSolid => {
-                    let resting_y = f64::from(y) + 1.0 + FLOOR_CLEARANCE;
+                FallCell::FullSolid | FallCell::LowerSlab => {
+                    let top = if cell == FallCell::LowerSlab { 0.5 } else { 1.0 };
+                    let resting_y = f64::from(y) + top + FLOOR_CLEARANCE;
+                    if resting_y < next_y {
+                        continue;
+                    }
                     fall.down_speed = 0.0;
                     if resting_y > old_y {
                         // Position is already embedded in the clearance of a new obstacle.
@@ -412,6 +422,41 @@ mod tests {
         assert_eq!(item.pos[1], 64.125);
         assert_eq!(item.step_fall(|_| FallCell::Air), FallStep::Moved); // Support removed.
         assert!(item.pos[1] < 64.125);
+    }
+
+    #[test]
+    fn exact_lower_slab_does_not_snap_early_and_holds_rested_item_without_embedding() {
+        let start = [-0.5, 65.125, -16.1];
+        let mut item = GroundItem::new(1, 1, start, gold(3), 0, -64, 319).unwrap();
+        item.enable_fall();
+        let slab = |pos: BlockPos| {
+            assert_eq!((pos.x, pos.z), (-1, -17));
+            if pos.y == 64 {
+                FallCell::LowerSlab
+            } else {
+                FallCell::Air
+            }
+        };
+        assert_eq!(item.step_fall(slab), FallStep::Moved);
+        assert!(item.pos[1] > 65.0);
+        let mut rested = false;
+        for _ in 0..15 {
+            match item.step_fall(slab) {
+                FallStep::Moved => assert!(item.pos[1] > 64.625),
+                FallStep::Rested => {
+                    rested = true;
+                    break;
+                }
+                other => panic!("unexpected step: {other:?}"),
+            }
+        }
+        assert!(rested);
+        assert_eq!(item.pos, [-0.5, 64.625, -16.1]);
+        assert_eq!(item.step_fall(slab), FallStep::Rested);
+        assert_eq!(item.stack(), Some(gold(3)));
+        item.pos[1] = 64.5;
+        assert_eq!(item.step_fall(slab), FallStep::Frozen);
+        assert_eq!(item.pos[1], 64.5);
     }
 
     #[test]

@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-drop-'))
 const binary = process.env.MC_PLAIN_DROP_BINARY
   ? resolve(process.env.MC_PLAIN_DROP_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const testSlabFall = process.env.MC_PLAIN_DROP_SLAB_FALL === '1'
 const testPlacement = process.env.MC_PLAIN_PLACEMENT_PROVENANCE === '1'
 const servers = []
 const clients = new Set()
@@ -183,6 +184,44 @@ async function check (server, state, index, enabled) {
       { flags: { onGround: true, hasHorizontalCollision: false } })
   })
   await sleep(120)
+  if (enabled && testSlabFall) {
+    state.bot.chat('/gamemode creative')
+    await wait(() => state.bot.game.gameMode === 'creative', 'slab fixture needs Creative setup')
+    positionPacket(state, [x + 1.5, 4, 5.5])
+    const Item = prismarineItem(state.bot.registry)
+    const pedestal = new Vec3(Math.floor(x), 4, 5)
+    const slab = new Vec3(Math.floor(x), 4, 7)
+    for (const [slot, name, cell] of [[2, 'cobblestone', pedestal], [3, 'stone_slab', slab]]) {
+      await state.bot.creative.setInventorySlot(36 + slot, new Item(state.bot.registry.itemsByName[name].id, 1))
+      state.bot._client.write('held_item_slot', { slotId: slot })
+      state.bot._client.write('block_place', {
+        hand: 0, location: cell.offset(0, -1, 0), direction: 1,
+        cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+        insideBlock: false, worldBorderHit: false, sequence: ++state.sequence
+      })
+      await wait(() => state.bot.blockAt(cell)?.name === name, 'real fixture block did not appear: ' + name)
+    }
+    assert.deepEqual(state.bot.blockAt(slab).getProperties(), { type: 'bottom', waterlogged: false })
+    state.bot._client.write('held_item_slot', { slotId: 0 })
+    state.bot.chat('/gamemode survival')
+    await wait(() => state.bot.game.gameMode === 'survival', 'could not restore Survival')
+    positionPacket(state, [x, 5, 5.5])
+    await sleep(120)
+    drop(state, true)
+    await wait(() => state.drops.length === 2 && inventoryCount(state) === 0, 'genuine elevated stack was not thrown')
+    const { entityId: id } = state.drops[1]
+    const land = () => state.moves.find(p => p.entityId === id && p.onGround && p.y === 4.625)
+    await wait(land, 'thrown stack did not land on the exact dry half-slab top plus clearance')
+    assert.deepEqual([land().x, land().z], [x, 7.25])
+    const mark = state.moves.length
+    await sleep(200)
+    assert.ok(state.moves.slice(mark).every(p => p.entityId !== id), 'resting item continued moving into the slab')
+    positionPacket(state, [x, 4.5, 7.25])
+    await wait(() => inventoryCount(state) === 5 && state.removals.includes(id), 'exact landed stack did not return')
+    assert.equal(state.removals.filter(entityId => entityId === id).length, 1)
+    console.log(`PASS ${state.version}: thrown stack rests on dry lower slab and is reclaimed once without count loss.`)
+    return
+  }
   if (testPlacement) {
     const target = new Vec3(Math.floor(x) + 1, 4, 5)
     const blocks = () => state.bot.blockAt(target)?.name
