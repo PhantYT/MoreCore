@@ -41,7 +41,8 @@ public final class PluginDescriptorInspect {
     private static final Pattern VERSION = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}");
     private static final Pattern API = Pattern.compile("[0-9]{1,3}(\\.[0-9]{1,3}){1,2}");
     private static final Set<String> FIELDS = Set.of(
-        "name", "main", "version", "api-version", "depend", "softdepend", "loadbefore", "provides", "load"
+        "name", "main", "version", "api-version", "depend", "softdepend", "loadbefore", "provides", "load",
+        "description", "prefix", "author", "authors", "contributors", "website"
     );
 
     private static class Refused extends Exception {
@@ -117,6 +118,26 @@ public final class PluginDescriptorInspect {
         return List.copyOf(output);
     }
 
+    private static void info(Node node, int limit, boolean multiline) throws Refused {
+        if (node == null) return;
+        if (!(node instanceof ScalarNode s) || !s.getTag().equals(Tag.STR)) {
+            throw new Refused("informational-string-required");
+        }
+        String text = s.getValue();
+        require(text.codePointCount(0, text.length()) <= limit, "informational-string-too-large");
+        require(text.codePoints().noneMatch(c -> Character.isISOControl(c)
+            && !(multiline && c == '\n')), "informational-control-character");
+    }
+
+    private static void infoList(Node node) throws Refused {
+        if (node == null) return;
+        if (!(node instanceof SequenceNode s) || !s.getTag().equals(Tag.SEQ)) {
+            throw new Refused("informational-list-required");
+        }
+        require(s.getValue().size() <= 32, "informational-list-too-large");
+        for (var entry : s.getValue()) info(entry, 128, false);
+    }
+
     private static String loadPhase(Node node) throws Refused {
         if (node == null) return "";
         String phase = scalar(node, NAME, 16, false);
@@ -146,11 +167,19 @@ public final class PluginDescriptorInspect {
             require(FIELDS.contains(key), "field-outside-legacy-subset");
             require(values.putIfAbsent(key, pair.getValueNode()) == null, "duplicate-field");
         }
+        info(values.get("description"), 4096, true);
+        info(values.get("prefix"), 128, false);
+        info(values.get("author"), 128, false);
+        info(values.get("website"), 2048, false);
+        infoList(values.get("authors"));
+        infoList(values.get("contributors"));
+        // Informational fields are not returned, evaluated, logged or used to make requests.
+        Node apiVersion = values.get("api-version");
         return new Metadata(
             scalar(values.get("name"), NAME, 64, false),
             scalar(values.get("main"), CLASS, 256, false),
             scalar(values.get("version"), VERSION, 64, true),
-            scalar(values.get("api-version"), API, 16, true),
+            apiVersion == null ? "LEGACY" : scalar(apiVersion, API, 16, true),
             dependencies(values.get("depend")), dependencies(values.get("softdepend")),
             dependencies(values.get("loadbefore")), dependencies(values.get("provides")), loadPhase(values.get("load"))
         );

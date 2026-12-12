@@ -1453,6 +1453,24 @@ impl Region {
                 }
             }
         }
+        if ctx.config.experimental_wet_sea_pickle_support
+            && changes[0].1.is_air()
+            && self.may_use(pos.chunk())
+        {
+            let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
+            if let Some(y) = pos.y.checked_add(1).filter(|y| (min_y..=max_y).contains(y)) {
+                let top = BlockPos::new(pos.x, y, pos.z);
+                if self.may_build_at(ctx, i, top)
+                    && !changes.iter().any(|&(p, _)| p == top)
+                    && let Some(water) = self
+                        .chunks
+                        .loaded_terrain_block(top)
+                        .and_then(|pickle| block::sea_pickle_after_wet_support_loss(pickle, state))
+                {
+                    changes.push((top, water));
+                }
+            }
+        }
         if ctx.config.experimental_tall_flower_soil && changes[0].1.is_air() && self.may_use(pos.chunk()) {
             let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
             if let Some(top_y) = pos.y.checked_add(2).filter(|y| (min_y..=max_y).contains(y)) {
@@ -6826,10 +6844,13 @@ impl Region {
             return;
         }
         let target = &mut self.players[j];
-        if !target.apply_hurt(
+        // java minecraft:player_attack damage type: 0.1 victim food
+        // exhaustion, independently of the already-charged attacker action.
+        if !target.apply_hurt_with_exhaustion(
             damage,
             ctx.config.experimental_death,
             "You were hit by another player.",
+            ctx.config.experimental_vitals.then_some(0.1),
         ) {
             return;
         }

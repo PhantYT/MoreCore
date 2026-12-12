@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-melee-'))
 const binary = process.env.MC_PLAIN_MELEE_BINARY
   ? resolve(process.env.MC_PLAIN_MELEE_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const testReceivedCost = process.env.MC_PLAIN_MELEE_RECEIVED_EXHAUSTION === '1'
 const testHitCost = process.env.MC_PLAIN_MELEE_EXHAUSTION === '1'
 const servers = []
 const clients = new Set()
@@ -187,16 +188,17 @@ async function check (server, attacker, target, enabled) {
     assert.deepEqual(baseline(), before, message)
     if (testHitCost) assert.equal(attacker.health.length, beforeAttacker, 'denied attack charged exhaustion')
   }
-  const prime = async amount => {
-    const before = attacker.health.length
-    const beforeReplies = attacker.messages.length
-    attacker.bot.chat('/morecore test-vitals exhaust ' + amount)
-    await sendFence()
-    assert.ok(attacker.messages.slice(beforeReplies).some(m => m.includes('No visible vitals change.')),
+  const prime = async (state, amount) => {
+    const before = state.health.length
+    const beforeReplies = state.messages.length
+    state.bot.chat('/morecore test-vitals exhaust ' + amount)
+    await sendFence(state)
+    assert.ok(state.messages.slice(beforeReplies).some(m => m.includes('No visible vitals change.')),
       'missing fresh prime fixture reply')
-    assert.equal(attacker.health.length, before, 'priming unexpectedly changed visible vitals')
+    assert.equal(state.health.length, before, 'priming unexpectedly changed visible vitals')
   }
-  if (testHitCost) await prime(enabled ? 3.85 : 3.95)
+  if (testHitCost) await prime(attacker, enabled ? 3.85 : 3.95)
+  if (testReceivedCost) await prime(target, enabled ? 3.85 : 3.95)
 
   if (!enabled) {
     await deny('disabled/forbidden PvP should not change target health or broadcast hurt')
@@ -204,23 +206,25 @@ async function check (server, attacker, target, enabled) {
     return
   }
 
-  const hit = async (hp, doubled = false) => {
+  const hit = async (hp, doubled = false, sat = 5) => {
     const before = baseline()
     swing()
     if (doubled) swing()
-    await wait(() => equal(target.health.at(-1), [hp, 20, 5]) &&
+    await wait(() => target.health.at(-1)?.[0] === hp &&
       baseline()[1] > before[1] && baseline()[2] > before[2], 'missing health and hurt-animation packets for legal hit')
     await sendFence()
     assert.deepEqual(baseline(), before.map(n => n + 1), 'legal attack expected exactly one damage and animation')
+    assert.deepEqual(target.health.at(-1), [hp, 20, sat], 'victim HP and saturation must publish together as one update')
   }
   await hit(19, true)
   if (testHitCost) assert.ok(equal(attacker.health.at(-1), [20, 20, 5]), 'same-tick duplicate charged exhaustion')
   await sleep(550)
-  await hit(18)
+  await hit(18, false, testReceivedCost ? 4 : 5)
+  if (testReceivedCost) await prime(target, 3.875)
   if (testHitCost) {
     await wait(() => equal(attacker.health.at(-1), [20, 20, 4]), 'second accepted hit did not cost one saturation')
     // Remaining 0.05 + 3.875 puts one extra incorrectly charged attempt across the threshold.
-    await prime(3.875)
+    await prime(attacker, 3.875)
   }
   await sleep(550)
   look(180)
@@ -250,7 +254,8 @@ async function check (server, attacker, target, enabled) {
   await mode('survival')
   look(0)
   await deny('solid wall must occlude the melee ray')
-  assert.ok(equal(target.health.at(-1), [18, 20, 5]), 'invalid attack changed expected final vitals')
+  assert.ok(equal(target.health.at(-1), [18, 20, testReceivedCost ? 4 : 5]), 'invalid attack changed expected final vitals')
+  if (testReceivedCost) console.log(`PASS ${attacker.version}: accepted melee hits charge victim exhaustion in the same HP update; all denials were free.`)
   if (testHitCost) {
     assert.ok(equal(attacker.health.at(-1), [20, 20, 4]), 'denials changed final attacker food')
     console.log(`PASS ${attacker.version}: two accepted hits spent one saturation; duplicate, range, aim, wall and gamemode denials were free.`)

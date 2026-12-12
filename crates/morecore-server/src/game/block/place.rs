@@ -1146,6 +1146,22 @@ pub(in crate::game) fn dry_sea_pickle_uses_support(
         && sea_pickle_known_floor(support) == Some(true)
 }
 
+/// A waterlogged pickle over a known valid floor restores a source if
+/// an explicit direct break destroys that floor. No liquid scheduling.
+pub(in crate::game) fn sea_pickle_after_wet_support_loss(
+    pickle: BlockState,
+    floor: BlockState,
+) -> Option<BlockState> {
+    if !pickle.is_valid()
+        || pickle.block().name != "sea_pickle"
+        || pickle.get("waterlogged") != Some("true")
+        || sea_pickle_known_floor(floor) != Some(true)
+    {
+        return None;
+    }
+    BlockState::default_of("water").filter(|water| water.get("level") == Some("0"))
+}
+
 /// Banners check material solidity, not a fully covered face. Restrict
 /// this one-hop update to plain stone rather than inferring solidity from collision.
 pub(in crate::game) fn banner_uses_stone_support(
@@ -1650,6 +1666,26 @@ fn second_part(
 mod soil_tests {
     use super::*;
     use morecore_data::item_by_name;
+
+    #[test]
+    fn wet_sea_pickle_restores_source_only_after_its_qualified_floor() {
+        let water = BlockState::parse("water[level=0]");
+        let wet = BlockState::parse("sea_pickle[pickles=4,waterlogged=true]").unwrap();
+        let dry = wet.with("waterlogged", "false").unwrap();
+        for floor in [
+            "stone",
+            "stone_slab[type=top,waterlogged=false]",
+            "iron_chain[axis=y,waterlogged=false]",
+        ] {
+            let state = BlockState::parse(floor).unwrap();
+            assert_eq!(sea_pickle_after_wet_support_loss(wet, state), water);
+            assert_eq!(sea_pickle_after_wet_support_loss(dry, state), None);
+        }
+        let bottom = BlockState::parse("stone_slab[type=bottom,waterlogged=false]").unwrap();
+        assert_eq!(sea_pickle_after_wet_support_loss(wet, bottom), None);
+        assert_eq!(sea_pickle_after_wet_support_loss(wet, BlockState::AIR), None);
+        assert_eq!(sea_pickle_after_wet_support_loss(BlockState::AIR, bottom), None);
+    }
 
     #[test]
     fn capped_vine_side_loss_never_clears_its_known_ceiling() {

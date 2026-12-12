@@ -17,7 +17,7 @@ java -cp /trusted/snakeyaml-2.6.jar \
 
 Выводятся `name`, `main`, `version`, `api-version` и списки `depend`,
 `softdepend`, `loadbefore`. После основных полей могут идти `provides` и затем `load`. Успешная проверка не означает, что плагин
-загрузится. Первый вариант намеренно отклоняет расширенные поля,
+загрузится. Инспектор намеренно отклоняет неподдерживаемые поля,
 `paper-plugin.yml`, дубли, якоря и противоречивые типы YAML. Проверяйте
 копию в стабильном локальном каталоге: это не наблюдатель за директориями
 и не защита от параллельной подмены файлов.
@@ -64,3 +64,11 @@ morecore plugin-plan fixture.txt other-fixture.txt
 бы выполнить `POSTWORLD` перед `STARTUP`, отклоняется. Это консервативная
 проверка метаданных, не запуск жизненного цикла Bukkit.
 [Фазы в Paper 1.21.11](https://jd.papermc.io/paper/1.21.11/org/bukkit/plugin/PluginDescriptionFile.html#getLoad())
+
+
+Неуказанный `api-version` отмечается как `LEGACY` в экспорте и отдельной
+строкой плана. Это не заключение о совместимости с конкретной версией.
+Информационные поля `description`, `prefix`, `author`, `authors`,
+`contributors` и `website` проходят проверку типа и предела размера,
+но не влияют на порядок и не открывают ссылки.
+[Описание метаданных Paper](https://docs.papermc.io/paper/dev/plugin-yml/)

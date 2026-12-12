@@ -50,6 +50,11 @@ def run(library, jdk):
         expect(archive("deflated", [root_yml, ("nested/plugin.yml", b"ignored"),
                                     ("net/acme/LogicNet.class", b"not a class")]), OUTPUT)
         expect(archive("stored", [root_yml], zipfile.ZIP_STORED), OUTPUT)
+        legacy = VALID.replace(b"api-version: 1.21\n", b"")
+        expect(archive("legacy", [("plugin.yml", legacy)]),
+               [value if not value.startswith("api-version=") else "api-version=LEGACY" for value in OUTPUT])
+        info = VALID + "description: |\n  Описание\n  Вторая строка\nprefix: Example\nauthors: [Developer]\ncontributors: [Team]\nwebsite: https://example.invalid\n".encode()
+        expect(archive("info", [("plugin.yml", info)]), OUTPUT)
         zip_cases = [
             ("nested-only", [("nested/plugin.yml", VALID)]),
             ("duplicate-descriptor", [root_yml, root_yml]),
@@ -74,14 +79,19 @@ def run(library, jdk):
             ("scalar-depend", VALID.replace(b"[Vocabulary]", b"Vocabulary")),
             ("duplicate-depend", VALID.replace(b"[Vocabulary]", b"[Vocabulary,vocabulary]")),
             ("unqualified-main", VALID.replace(b"net.acme.LogicNet", b"LogicNet")),
-            ("missing-api-version", VALID.replace(b"api-version: 1.21\n", b"")),
+            ("null-api-version", VALID.replace(b"api-version: 1.21", b"api-version: null")),
+            ("bad-information-type", VALID + b"description: [wrong]\n"),
+            ("bad-contributors-type", VALID + b"contributors: [on]\n"),
+            ("overlong-prefix", VALID + b"prefix: " + b"x" * 129 + b"\n"),
+            ("multiline-prefix", VALID + b"prefix: |\n  first\n  second\n"),
+            ("large-contributors", VALID + b"contributors: [" + b"person," * 32 + b"person]\n"),
         ]
         for name, yaml in yaml_cases:
             expect(archive(name, [("plugin.yml", yaml)]))
         bad_zip = root / "not-zip.jar"
         bad_zip.write_bytes(b"not a zip")
         expect(bad_zip)
-        print(f"Plugin descriptor inspector: {2 + len(zip_cases) + len(yaml_cases) + 1} offline cases passed")
+        print(f"Plugin descriptor inspector: {4 + len(zip_cases) + len(yaml_cases) + 1} offline cases passed")
 
 
 if __name__ == "__main__":

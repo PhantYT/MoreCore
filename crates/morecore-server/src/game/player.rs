@@ -174,12 +174,28 @@ impl Player {
     }
 
     pub(super) fn apply_hurt(&mut self, amount: f32, lethal: bool, message: &'static str) -> bool {
+        self.apply_hurt_with_exhaustion(amount, lethal, message, None)
+    }
+
+    /// Apply damage-source exhaustion and health as one authoritative update.
+    /// No state is committed if the hit was not accepted at the current health floor.
+    pub(super) fn apply_hurt_with_exhaustion(
+        &mut self,
+        amount: f32,
+        lethal: bool,
+        message: &'static str,
+        exhaustion: Option<f32>,
+    ) -> bool {
         use super::vitals::VitalDamage;
         use morecore_protocol::packets::play::CombatDeath;
 
+        let mut after = self.vitals;
+        if let Some(exhaustion) = exhaustion {
+            after.exhaust(exhaustion);
+        }
         let result = if lethal {
-            self.vitals.hurt_lethal(amount)
-        } else if self.vitals.hurt_nonlethal(amount) {
+            after.hurt_lethal(amount)
+        } else if after.hurt_nonlethal(amount) {
             VitalDamage::Hurt
         } else {
             VitalDamage::Unchanged
@@ -187,6 +203,7 @@ impl Player {
         if result == VitalDamage::Unchanged {
             return false;
         }
+        self.vitals = after;
         self.send_vitals();
         if result == VitalDamage::Died {
             self.cancel_mining();

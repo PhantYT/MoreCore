@@ -24,6 +24,7 @@ pub const USAGE: &str = "Usage: morecore plugin-plan <descriptor-export> [<descr
 
 struct Export<'a> {
     identity: &'a str,
+    legacy: bool,
     hard: Vec<&'a str>,
     soft: Vec<&'a str>,
     before: Vec<&'a str>,
@@ -70,15 +71,16 @@ fn class_ok(s: &str) -> bool {
 }
 
 fn versions_ok(version: &str, api: &str) -> bool {
+    let numbered_api = (2..=3).contains(&api.split('.').count())
+        && api
+            .split('.')
+            .all(|v| (1..=3).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit()));
     version.len() <= 64
         && version.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && version
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'+'))
-        && (2..=3).contains(&api.split('.').count())
-        && api
-            .split('.')
-            .all(|v| (1..=3).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit()))
+        && (api == "LEGACY" || numbered_api)
 }
 
 fn dependencies(value: &str) -> Result<Vec<&str>, &'static str> {
@@ -141,6 +143,7 @@ fn parse(text: &str) -> Result<Export<'_>, &'static str> {
     }
     Ok(Export {
         identity,
+        legacy: api == "LEGACY",
         hard: dependencies(hard)?,
         soft: dependencies(soft)?,
         before: dependencies(before)?,
@@ -198,6 +201,14 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
     for (name, optional) in plan.absent_soft {
         out.push_str(&format!("Optional dependency absent: {name} -> {optional}\n"));
     }
+    for name in parsed
+        .iter()
+        .filter(|item| item.legacy)
+        .map(|item| item.identity)
+        .collect::<BTreeSet<_>>()
+    {
+        out.push_str(&format!("Legacy descriptor (API not declared): {name}\n"));
+    }
     Ok(out)
 }
 
@@ -216,6 +227,13 @@ mod tests {
         assert_eq!(data.soft, vec!["Reports"]);
         assert_eq!(data.before, vec!["After"]);
         assert!(data.aliases.is_empty());
+        assert!(!data.legacy);
+        assert!(
+            parse(&VALID.replace("api-version=1.21", "api-version=LEGACY"))
+                .unwrap()
+                .legacy
+        );
+        assert!(parse(&VALID.replace("api-version=1.21", "api-version=legacy")).is_err());
         assert_eq!(data.phase, PluginPhase::PostWorld);
         assert_eq!(
             parse(&format!("{VALID}load=STARTUP\n")).unwrap().phase,

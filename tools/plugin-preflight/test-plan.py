@@ -28,11 +28,11 @@ def run(binary, yaml, jdk):
                         str(HERE / "PluginDescriptorInspect.java")], check=True, timeout=30)
         cp = os.pathsep.join(map(str, (classes, yaml)))
 
-        def export(name, deps=b""):
+        def export(name, deps=b"", api=b"api-version: 01.021.004\n"):
             jar = root / f"{name}.jar"
             with zipfile.ZipFile(jar, "w", zipfile.ZIP_DEFLATED) as z:
                 z.writestr("plugin.yml", f"name: {name}\nmain: net.acme.Logic$Inner\n"
-                           "version: 1.00\napi-version: 01.021.004\n".encode() + deps)
+                           "version: 1.00\n".encode() + api + deps)
             p = subprocess.run([java, "-cp", cp, "PluginDescriptorInspect", str(jar)],
                                capture_output=True, check=True, timeout=10)
             file = root / f"{name}.txt"
@@ -90,6 +90,10 @@ def run(binary, yaml, jdk):
         assert "ReversePhaseEdge" in execute([early, late, opposite]).stderr
         opposite = export("WrongBefore", b"loadbefore: [ZEarly]\n")
         assert "ReversePhaseEdge" in execute([early, opposite]).stderr
+        legacy = export("LegacyInfo", b"description: Metadata only\nwebsite: https://example.invalid\n", b"")
+        execute([legacy, distinct], [EXPECTED[0], "AIndependent", "LegacyInfo",
+                                    "Legacy descriptor (API not declared): LegacyInfo"])
+        print("Offline plugin plan: informational descriptor fields and legacy status passed")
         print("Offline plugin plan: phase partition and reverse-edge rejection passed")
         print("Offline plugin plan: exact alias resolution and rejection controls passed")
         print("Offline plugin plan: Java exports, two newline formats and rejection controls passed")

@@ -149,6 +149,7 @@ pub struct ServerConfig {
     pub experimental_bamboo_sapling_support: bool,
     pub experimental_mushroom_special_floor: bool,
     pub experimental_dead_bush_soil: bool,
+    pub experimental_wet_sea_pickle_support: bool,
     pub experimental_tall_flower_soil: bool,
     pub experimental_chorus_flower_support: bool,
     pub experimental_crop_fertilization: bool,
@@ -587,6 +588,8 @@ impl ServerConfig {
                 && !core.world.persistent,
             experimental_wall_bell_ring: core.world.experimental_wall_bell_ring && !core.world.persistent,
             experimental_dead_bush_soil: core.world.experimental_dead_bush_soil && !core.world.persistent,
+            experimental_wet_sea_pickle_support: core.world.experimental_wet_sea_pickle_support
+                && !core.world.persistent,
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces
                 && core.world.experimental_neighbor_connections
                 && !core.world.persistent,

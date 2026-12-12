@@ -20,6 +20,7 @@ const lavaFixture = process.env.MC_PLAIN_LAVA_WATER === '1'
 const lavaCobble = process.env.MC_PLAIN_LAVA_COBBLE === '1'
 const lavaFlowing = lavaCobble || process.env.MC_PLAIN_LAVA_FLOWING === '1'
 const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1'
+const seaPickleWetFixture = process.env.MC_PLAIN_WET_SEA_PICKLE_SUPPORT === '1'
 const farmlandWaterFixture = process.env.MC_PLAIN_FARMLAND_WATER_EDITS === '1'
 const bambooFixture = process.env.MC_PLAIN_BAMBOO_SAPLING === '1'
 const mushroomFloorFixture = process.env.MC_PLAIN_MUSHROOM_SPECIAL_FLOOR === '1'
@@ -112,7 +113,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -152,8 +153,9 @@ async function launch (label, experimental) {
       (deadBushSoilFixture && experimental ? 'experimental-dead-bush-soil = true\n' : '') +
       (farmlandWaterFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\nexperimental-farmland-tilling = true\n' : '') +
       (farmlandWaterFixture && experimental ? 'experimental-farmland-water-edits = true\n' : '') +
-      (seagrassFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
+      (seagrassFixture || seaPickleWetFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
       (seagrassFixture && experimental ? 'experimental-seagrass-support = true\n' : '') +
+      (seaPickleWetFixture && experimental ? 'experimental-wet-sea-pickle-support = true\n' : '') +
       (lavaFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:lava[level=${lavaFlowing ? 3 : 0}],minecraft:water[level=0]"\n` : '') +
       (lavaFixture && experimental ? 'experimental-lava-water-contact = true\n' : '') +
       (lavaFixture && experimental && lavaCobble ? 'experimental-flowing-lava-water-contact = true\n' : '') +
@@ -266,7 +268,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -1607,6 +1609,47 @@ async function check (server, actor, viewer, enabled) {
     }
     assert.ok(moisture(outside, 0) && moisture(above, 0), 'radius-five or above-water farmland was incorrectly hydrated')
     console.log(`PASS ${actor.version}: ${enabled ? 'new source hydrates same-level radius four and next floor only' : 'water-edit hydration disabled'}.`)
+    return
+  }
+  if (seaPickleWetFixture) {
+    const wet = at(0, 2).offset(0, -1, 0)
+    const control = at(-2, 0).offset(0, -1, 0)
+    const dry = at(0, -2)
+    const stoneBelow = pos => pos.offset(0, -1, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const mine = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'sea-pickle floor fixture did not break')
+    }
+    const addPickle = pos => {
+      const item = new Item(actor.bot.registry.itemsByName.sea_pickle.id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 38, item: Item.toNotch(item) })
+      select(2)
+      use(pos, 1, [0.5, 1, 0.5])
+    }
+    for (const pos of [wet, control]) {
+      await mine(stoneBelow(pos))
+      await place('stone', 0, stoneBelow(pos))
+      await wait(() => have(pos, 'water') && prop(pos, 'level', 0), 'true source above stone was not preserved')
+      await place('sea_pickle', 1, pos)
+      await wait(() => prop(pos, 'waterlogged', true) && prop(pos, 'pickles', 1), 'sea pickle was not genuinely waterlogged')
+    }
+    addPickle(wet)
+    await wait(() => prop(wet, 'waterlogged', true) && prop(wet, 'pickles', 2), 'wet pickle pair was not established')
+    await place('stone', 0, stoneBelow(dry))
+    await place('sea_pickle', 1, dry)
+    assert.ok(prop(dry, 'waterlogged', false), 'dry comparison pickle was waterlogged')
+    await mine(stoneBelow(dry))
+    assert.ok(have(dry, 'sea_pickle') && prop(dry, 'waterlogged', false),
+      'wet-only support rule changed the dry path')
+    await mine(stoneBelow(wet))
+    await wait(() => enabled ? have(wet, 'water') && prop(wet, 'level', 0) :
+      have(wet, 'sea_pickle') && prop(wet, 'waterlogged', true) && prop(wet, 'pickles', 2),
+    'wet pickle support removal did not restore exact source water')
+    assert.ok(have(control, 'sea_pickle') && prop(control, 'waterlogged', true) && prop(control, 'pickles', 1),
+      'wet support update touched its separately supported neighbor')
+    console.log(`PASS ${actor.version}: ${enabled ? 'waterlogged pickle pair restores source on exact floor break; dry and separate wet pickles unchanged' : 'wet sea pickle support updates remain disabled'}.`)
     return
   }
   if (seagrassFixture) {
