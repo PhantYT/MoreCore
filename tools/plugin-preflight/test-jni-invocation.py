@@ -73,9 +73,11 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
     tested = run(callback_probe, java_home / "lib/server/libjvm.so", "--fixture")
     assert tested.returncode == 0, tested.stderr
     lines = tested.stdout.splitlines()
-    assert len(lines) == 2 and lines[0].startswith("JNI invocation: 0 -> 1 -> 0;")
+    assert len(lines) == 3 and lines[0].startswith("JNI invocation: 0 -> 1 -> 0;")
     assert lines[1] == "JNI fixture: phase 0 -> 3 -> 8; invalid transition exception caught and cleared"
+    assert lines[2] == "JNI owned upcall: 0,75,86,0; 4 calls; unregistered"
     print(lines[1])
+    print(lines[2])
 
 print("Offline JNI invocation: real JDK child, nonexistent library and missing exports passed")
 print("Offline JNI callback: unembedded fixture refused, exact owned phase transition and recovery passed")

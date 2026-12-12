@@ -45,6 +45,7 @@ enum Ingredient {
     Stone,
     Glass,
     Sandstone,
+    RedSandstone,
     Coal,
     CoalBlock,
     Chest,
@@ -63,6 +64,7 @@ impl Ingredient {
             "stone" => Some(Self::Stone),
             "glass" => Some(Self::Glass),
             "sandstone" => Some(Self::Sandstone),
+            "red_sandstone" => Some(Self::RedSandstone),
             "coal" => Some(Self::Coal),
             "coal_block" => Some(Self::CoalBlock),
             "chest" => Some(Self::Chest),
@@ -160,6 +162,9 @@ impl Workbench {
             }
             LADDER_H if uniform(Stick) => ("ladder", 3),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::Sandstone) => ("sandstone_slab", 6),
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::RedSandstone) => {
+                ("red_sandstone_slab", 6)
+            }
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Iron) => ("iron_bars", 16),
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::Glass) => ("glass_pane", 16),
             IRON_BARS_UPPER | IRON_BARS_LOWER
@@ -1067,6 +1072,33 @@ mod tests {
             assert_eq!(plan.backpack[27], Some(item("sandstone", 1)));
             assert_eq!(plan.backpack[28], Some(item("redstone", 1)));
             assert_eq!(plan.backpack[35], Some(item("sandstone_slab", 6)));
+        }
+    }
+
+    #[test]
+    fn red_sandstone_slab_requires_one_complete_horizontal_row_of_exact_red_sandstone() {
+        for offset in [0_i16, 3, 6] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("red_sandstone", 4));
+            backpack[28] = Some(item("sandstone", 1));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for cell in [1, 2] {
+                assert!(bench.pickup(cell + offset, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(3 + offset, 0));
+            assert!(bench.result().is_none());
+            assert!(bench.shift_return_grid(3 + offset));
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(3 + offset, 1));
+            assert!(bench.pickup(37, 0));
+            assert_eq!(bench.result(), Some(item("red_sandstone_slab", 6)));
+            let plan = bench.craft_plan(false).unwrap();
+            assert_eq!(plan.backpack[27], Some(item("red_sandstone", 1)));
+            assert_eq!(plan.backpack[28], Some(item("sandstone", 1)));
+            assert_eq!(plan.backpack[35], Some(item("red_sandstone_slab", 6)));
         }
     }
 

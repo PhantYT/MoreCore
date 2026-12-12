@@ -2,11 +2,18 @@
 
 use morecore_data::{BlockState, item_by_name};
 
-const PLANTS: [(&str, &str); 4] = [
+const PLANTS: [(&str, &str); 11] = [
     ("poppy", "potted_poppy"),
     ("dandelion", "potted_dandelion"),
     ("red_mushroom", "potted_red_mushroom"),
     ("brown_mushroom", "potted_brown_mushroom"),
+    ("cactus", "potted_cactus"),
+    ("oak_sapling", "potted_oak_sapling"),
+    ("spruce_sapling", "potted_spruce_sapling"),
+    ("birch_sapling", "potted_birch_sapling"),
+    ("jungle_sapling", "potted_jungle_sapling"),
+    ("acacia_sapling", "potted_acacia_sapling"),
+    ("dark_oak_sapling", "potted_dark_oak_sapling"),
 ];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -73,5 +80,7 @@ mod tests {
         assert_eq!(plan(BlockState::AIR, Some("poppy")), None);
         assert_eq!(plan(BlockState(u16::MAX), Some("poppy")), None);
         assert_eq!(plan(empty, None), None);
+        assert_eq!(plan(empty, Some("cocoa_beans")), None);
+        assert_eq!(plan(empty, Some("sugar_cane")), None);
     }
 }

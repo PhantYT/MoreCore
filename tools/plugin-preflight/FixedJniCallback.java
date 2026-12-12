@@ -6,6 +6,12 @@ public final class FixedJniCallback {
 
     private FixedJniCallback() {}
 
+    private static native int hostStep(int code);
+
+    public static int exercise(int code) {
+        return hostStep(code) + 64;
+    }
+
     public static int advance(int expected, int next) {
         if (phase != expected || next <= phase) {
             throw new IllegalStateException("unexpected fixture transition");
