@@ -31,6 +31,7 @@ pub(super) mod lava_contact;
 pub(super) mod lily_pad;
 pub(super) mod nether_frame;
 pub(super) mod nether_roots_harvest;
+pub(super) mod nether_vine_tip;
 pub(super) mod nether_wart_harvest;
 pub(super) mod pane_connections;
 pub(super) mod piston_stroke;

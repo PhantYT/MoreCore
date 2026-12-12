@@ -115,6 +115,7 @@ pub struct ServerConfig {
     pub experimental_survival_cauldron_refill: bool,
     pub experimental_plain_flower_pots: bool,
     pub experimental_survival_flower_pot_insert: bool,
+    pub experimental_survival_flower_pot_extract: bool,
     pub experimental_plain_composters: bool,
     pub experimental_floor_bell_ring: bool,
     pub experimental_dragon_egg_teleport: bool,
@@ -166,6 +167,7 @@ pub struct ServerConfig {
     pub experimental_neighbor_connections: bool,
     pub experimental_vine_support_loss: bool,
     pub experimental_vine_ceiling_loss: bool,
+    pub experimental_nether_vine_tip_support: bool,
     pub experimental_pane_slab_faces: bool,
     pub experimental_snowy_ground: bool,
     pub experimental_campfire_hay_signal: bool,
@@ -492,6 +494,9 @@ impl ServerConfig {
             experimental_survival_flower_pot_insert: core.world.experimental_survival_flower_pot_insert
                 && core.world.experimental_plain_flower_pots
                 && !core.world.persistent,
+            experimental_survival_flower_pot_extract: core.world.experimental_survival_flower_pot_extract
+                && core.world.experimental_plain_flower_pots
+                && !core.world.persistent,
             experimental_redstone_ore_step: core.world.experimental_redstone_ore_step
                 && !core.world.persistent,
             experimental_plain_composters: core.world.experimental_plain_composters
@@ -567,6 +572,8 @@ impl ServerConfig {
                 && !core.world.persistent,
             experimental_vine_ceiling_loss: core.world.experimental_vine_ceiling_loss
                 && core.world.experimental_neighbor_connections
+                && !core.world.persistent,
+            experimental_nether_vine_tip_support: core.world.experimental_nether_vine_tip_support
                 && !core.world.persistent,
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces
                 && core.world.experimental_neighbor_connections

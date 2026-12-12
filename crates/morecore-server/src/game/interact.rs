@@ -1398,6 +1398,35 @@ impl Region {
                 }
             }
         }
+        if ctx.config.experimental_nether_vine_tip_support
+            && changes[0].1.is_air()
+            && matches!(
+                state.block().name,
+                "netherrack" | "crimson_nylium" | "warped_nylium"
+            )
+            && self.may_use(pos.chunk())
+        {
+            let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
+            for dir in [Direction::Up, Direction::Down] {
+                let [_, dy, _] = dir.normal();
+                let Some(end) = pos.y.checked_add(2 * dy).filter(|y| (min_y..=max_y).contains(y)) else {
+                    continue;
+                };
+                let tip = BlockPos::new(pos.x, end - dy, pos.z);
+                let beyond = BlockPos::new(pos.x, end, pos.z);
+                if self.may_build_at(ctx, i, tip)
+                    && !changes.iter().any(|&(p, _)| p == tip)
+                    && block::nether_vine_tip::falls(
+                        state,
+                        self.chunks.loaded_terrain_block(tip),
+                        self.chunks.loaded_terrain_block(beyond),
+                        dir,
+                    )
+                {
+                    changes.push((tip, BlockState::AIR));
+                }
+            }
+        }
         if ctx.config.experimental_tall_flower_soil && changes[0].1.is_air() && self.may_use(pos.chunk()) {
             let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
             if let Some(top_y) = pos.y.checked_add(2).filter(|y| (min_y..=max_y).contains(y)) {
@@ -5159,10 +5188,14 @@ impl Region {
         use block::flower_pot::PotUse;
 
         let p = &self.players[player];
-        let survival =
-            p.game_mode == GameMode::Survival && ctx.config.experimental_survival_flower_pot_insert;
+        let survival = p.game_mode == GameMode::Survival;
+        let survival_enabled = if p.inventory.main_hand().is_none() {
+            ctx.config.experimental_survival_flower_pot_extract
+        } else {
+            ctx.config.experimental_survival_flower_pot_insert
+        };
         if (!survival && p.game_mode != GameMode::Creative)
-            || (survival && !p.vitals.is_alive())
+            || (survival && (!survival_enabled || !p.vitals.is_alive()))
             || !self.vetted_terrain_item_target(ctx, player, pos)
             || p.inventory.off_hand().is_some()
         {
@@ -5191,12 +5224,9 @@ impl Region {
         };
         let [x, y, z] = p.pos;
         let slot = p.inventory.hand_slot(Hand::Main);
-        // Only insertion has an attested one-item payment. Extraction and
-        // unsupported pots remain outside this Survival experiment.
-        let payment = if survival {
-            if reward.is_some() {
-                return false;
-            }
+        // Insertion has an attested one-item payment. An empty main hand
+        // on extraction proves ordinary inventory capacity for one known item.
+        let payment = if survival && reward.is_none() {
             let Some(payment) = p.inventory.plan_plain_drop(false) else {
                 self.players[player].inventory.sync_slot(slot);
                 self.resend_block(ctx, player, pos);
@@ -5224,12 +5254,21 @@ impl Region {
             let committed = self.players[player].inventory.commit_plain_drop(payment);
             debug_assert!(committed, "preflighted flower remains selected through pot edit");
         }
-        // The extracted item goes only to the same validated empty hand.
-        // A live cursor (the sole slot reservation) was refused above.
+        // A live cursor (the sole slot reservation) was refused above. On
+        // Survival extraction the authoritative plant state is consumed and
+        // the one ordinary item may merge; no item entity fallback is needed.
         if let Some(item) = reward {
-            self.players[player]
-                .inventory
-                .set(slot, Some(ItemStack::new(item, 1)));
+            let item = ItemStack::new(item, 1);
+            let inventory = &mut self.players[player].inventory;
+            if survival {
+                let restored = inventory.insert_plain_exact(item);
+                debug_assert!(
+                    restored,
+                    "preflighted empty hotbar slot fits one extracted flower"
+                );
+            } else {
+                inventory.set(slot, Some(item));
+            }
         }
         self.publish_block_change(ctx, pos, old, replacement, None);
         self.notify_block_changes(ctx, &change);

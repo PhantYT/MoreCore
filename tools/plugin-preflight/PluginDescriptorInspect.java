@@ -1,0 +1,171 @@
+// Offline J0 descriptor inspection, not a Bukkit loader. No classes or descriptor libraries load.
+// JDK 17+ with a trusted SnakeYAML 2.6 JAR already available:
+// java -cp /trusted/snakeyaml-2.6.jar PluginDescriptorInspect.java /fixture/plugin.jar
+import java.io.StringReader;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.zip.CRC32;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+
+import org.yaml.snakeyaml.LoaderOptions;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.constructor.SafeConstructor;
+import org.yaml.snakeyaml.events.AliasEvent;
+import org.yaml.snakeyaml.events.NodeEvent;
+import org.yaml.snakeyaml.nodes.MappingNode;
+import org.yaml.snakeyaml.nodes.Node;
+import org.yaml.snakeyaml.nodes.ScalarNode;
+import org.yaml.snakeyaml.nodes.SequenceNode;
+import org.yaml.snakeyaml.nodes.Tag;
+
+public final class PluginDescriptorInspect {
+    private static final long MAX_JAR = 32L * 1024 * 1024;
+    private static final int MAX_ENTRIES = 4096;
+    private static final int MAX_DESCRIPTOR = 65_536;
+    private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}");
+    private static final Pattern CLASS = Pattern.compile(
+        "[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)+"
+    );
+    private static final Pattern VERSION = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}");
+    private static final Pattern API = Pattern.compile("[0-9]{1,3}(\\.[0-9]{1,3}){1,2}");
+    private static final Set<String> FIELDS = Set.of(
+        "name", "main", "version", "api-version", "depend", "softdepend", "loadbefore"
+    );
+
+    private static class Refused extends Exception {
+        Refused(String reason) { super(reason); }
+    }
+
+    private record Metadata(String name, String main, String version, String api,
+                            List<String> depend, List<String> softdepend, List<String> loadbefore) { }
+
+    private static void require(boolean valid, String reason) throws Refused {
+        if (!valid) throw new Refused(reason);
+    }
+
+    private static String descriptor(Path path) throws Exception {
+        // Intended for a stable, caller-supplied fixture path, not a watched directory.
+        var attributes = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        require(attributes.isRegularFile() && attributes.size() <= MAX_JAR, "jar-not-regular-or-too-large");
+        try (var jar = new ZipFile(path.toFile(), StandardCharsets.UTF_8)) {
+            require(jar.size() <= MAX_ENTRIES, "too-many-zip-entries");
+            ZipEntry chosen = null;
+            boolean paper = false;
+            var iter = jar.entries();
+            while (iter.hasMoreElements()) {
+                var entry = iter.nextElement();
+                switch (entry.getName()) {
+                    case "plugin.yml" -> {
+                        require(chosen == null && !entry.isDirectory(), "duplicate-or-invalid-plugin-yml");
+                        chosen = entry;
+                    }
+                    case "paper-plugin.yml" -> paper = true;
+                    default -> { } // No other entry is opened or extracted.
+                }
+            }
+            require(!paper, "paper-descriptor-not-covered");
+            require(chosen != null, "missing-root-plugin-yml");
+            long declared = chosen.getSize();
+            require(declared >= 0 && declared <= MAX_DESCRIPTOR, "descriptor-size");
+            byte[] bytes;
+            try (var input = jar.getInputStream(chosen)) {
+                bytes = input.readNBytes(MAX_DESCRIPTOR + 1);
+            }
+            require(bytes.length == declared, "descriptor-size-mismatch");
+            var crc = new CRC32();
+            crc.update(bytes);
+            require(crc.getValue() == chosen.getCrc(), "descriptor-crc-mismatch");
+            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+        }
+    }
+
+    private static String scalar(Node node, Pattern pattern, int maxLength, boolean numericVersion)
+            throws Refused {
+        if (!(node instanceof ScalarNode s)) throw new Refused("non-scalar-or-missing-field");
+        String v = s.getValue();
+        boolean expected = s.getTag().equals(Tag.STR) ||
+            (numericVersion && (s.getTag().equals(Tag.INT) || s.getTag().equals(Tag.FLOAT)));
+        require(expected && v.length() <= maxLength && pattern.matcher(v).matches(), "invalid-field-value");
+        return v;
+    }
+
+    private static List<String> dependencies(Node node) throws Refused {
+        if (node == null) return List.of();
+        if (!(node instanceof SequenceNode s) || !s.getTag().equals(Tag.SEQ)) {
+            throw new Refused("dependency-list-required");
+        }
+        require(s.getValue().size() <= 32, "dependency-list-too-large");
+        var folded = new HashSet<String>();
+        var output = new ArrayList<String>();
+        for (var entry : s.getValue()) {
+            String name = scalar(entry, NAME, 64, false);
+            require(folded.add(name.toLowerCase(Locale.ROOT)), "duplicate-dependency-identity");
+            output.add(name);
+        }
+        return List.copyOf(output);
+    }
+
+    private static Metadata parse(String text) throws Refused {
+        var limits = new LoaderOptions();
+        limits.setAllowDuplicateKeys(false);
+        limits.setMaxAliasesForCollections(0);
+        limits.setNestingDepthLimit(16);
+        limits.setCodePointLimit(MAX_DESCRIPTOR);
+        var yaml = new Yaml(new SafeConstructor(limits));
+        for (var event : yaml.parse(new StringReader(text))) {
+            require(!(event instanceof AliasEvent), "yaml-alias-or-anchor");
+            if (event instanceof NodeEvent n) require(n.getAnchor() == null, "yaml-alias-or-anchor");
+        }
+        // Compose, never load: only inert node types are interpreted by this allowlist.
+        var root = yaml.compose(new StringReader(text));
+        if (!(root instanceof MappingNode m) || !m.getTag().equals(Tag.MAP)) {
+            throw new Refused("root-mapping-required");
+        }
+        var values = new HashMap<String, Node>();
+        for (var pair : m.getValue()) {
+            String key = scalar(pair.getKeyNode(), NAME, 64, false);
+            require(FIELDS.contains(key), "field-outside-legacy-subset");
+            require(values.putIfAbsent(key, pair.getValueNode()) == null, "duplicate-field");
+        }
+        return new Metadata(
+            scalar(values.get("name"), NAME, 64, false),
+            scalar(values.get("main"), CLASS, 256, false),
+            scalar(values.get("version"), VERSION, 64, true),
+            scalar(values.get("api-version"), API, 16, true),
+            dependencies(values.get("depend")), dependencies(values.get("softdepend")),
+            dependencies(values.get("loadbefore"))
+        );
+    }
+
+    public static void main(String[] args) {
+        if (args.length != 1) {
+            System.err.println("Usage: PluginDescriptorInspect.java <jar>");
+            System.exit(2);
+        }
+        try {
+            var m = parse(descriptor(Path.of(args[0])));
+            System.out.printf("name=%s%nmain=%s%nversion=%s%napi-version=%s%ndepend=%s%nsoftdepend=%s%nloadbefore=%s%n",
+                m.name(), m.main(), m.version(), m.api(), String.join(",", m.depend()),
+                String.join(",", m.softdepend()), String.join(",", m.loadbefore()));
+        } catch (Refused e) {
+            System.err.println("Plugin descriptor refused: " + e.getMessage());
+            System.exit(1);
+        } catch (Exception e) {
+            // Do not echo untrusted archive content or leak the caller's directory.
+            System.err.println("Plugin descriptor refused: invalid ZIP, UTF-8 or YAML");
+            System.exit(1);
+        }
+    }
+}

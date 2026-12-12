@@ -1,0 +1,90 @@
+"""Offline role-independent fixture checks; no plugin classes or network access."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import warnings
+import zipfile
+
+
+HERE = Path(__file__).resolve().parent
+VALID = (b"name: LogicNet\nmain: net.acme.LogicNet\nversion: 1.00\napi-version: 1.21\n"
+         b"depend: [Vocabulary]\nsoftdepend:\n - Reports\nloadbefore: [After]\n")
+OUTPUT = ["name=LogicNet", "main=net.acme.LogicNet", "version=1.00", "api-version=1.21",
+          "depend=Vocabulary", "softdepend=Reports", "loadbefore=After"]
+
+
+def run(library, jdk):
+    suffix = ".exe" if sys.platform == "win32" else ""
+    tools = jdk / "bin" if jdk else None
+    java = str(tools / ("java" + suffix)) if tools else "java"
+    javac = str(tools / ("javac" + suffix)) if tools else "javac"
+    with tempfile.TemporaryDirectory(prefix="morecore-descriptor-") as directory:
+        import os
+        root = Path(directory)
+        classes = root / "classes"
+        classes.mkdir()
+        subprocess.run([javac, "--release", "17", "-cp", str(library), "-d", str(classes),
+                        str(HERE / "PluginDescriptorInspect.java")], check=True, timeout=30)
+        cp = os.pathsep.join(map(str, (classes, library)))
+        command = [java, "-cp", cp, "PluginDescriptorInspect"]
+
+        def archive(name, entries, compression=zipfile.ZIP_DEFLATED):
+            path = root / f"{name}.jar"
+            with warnings.catch_warnings(), zipfile.ZipFile(path, "w", compression) as jar:
+                warnings.filterwarnings("ignore", "Duplicate name")
+                for entry in entries:
+                    jar.writestr(*entry)
+            return path
+
+        def expect(path, lines=None):
+            p = subprocess.run(command + [str(path)], capture_output=True, text=True, timeout=10)
+            if lines is None:
+                assert p.returncode == 1 and not p.stdout and p.stderr.startswith(
+                    "Plugin descriptor refused:"), (path.name, p.stdout, p.stderr, p.returncode)
+            else:
+                assert p.returncode == 0 and not p.stderr and p.stdout.splitlines() == lines, (
+                    path.name, p.stdout, p.stderr, p.returncode)
+
+        root_yml = ("plugin.yml", VALID)
+        expect(archive("deflated", [root_yml, ("nested/plugin.yml", b"ignored"),
+                                    ("net/acme/LogicNet.class", b"not a class")]), OUTPUT)
+        expect(archive("stored", [root_yml], zipfile.ZIP_STORED), OUTPUT)
+        zip_cases = [
+            ("nested-only", [("nested/plugin.yml", VALID)]),
+            ("duplicate-descriptor", [root_yml, root_yml]),
+            ("paper-only", [("paper-plugin.yml", VALID)]),
+            ("dual", [root_yml, ("paper-plugin.yml", VALID)]),
+            ("invalid-utf8", [("plugin.yml", b"\xff")]),
+            ("large-descriptor", [("plugin.yml", b"x" * 65_537)]),
+            ("large-entry-count", [root_yml] + [(f"entries/{i}", b"") for i in range(4096)]),
+        ]
+        for name, entries in zip_cases:
+            expect(archive(name, entries))
+        yaml_cases = [
+            ("duplicate-key", VALID + b"main: net.acme.Other\n"),
+            ("boolean-name", VALID.replace(b"LogicNet\nmain", b"yes\nmain", 1)),
+            ("boolean-depend", VALID.replace(b"[Vocabulary]", b"[on]")),
+            ("null-depend", VALID.replace(b"[Vocabulary]", b"[null]")),
+            ("collection-alias", VALID.replace(b"[Vocabulary]", b"&x [Vocabulary]").replace(b"[After]", b"*x")),
+            ("scalar-anchor", VALID.replace(b"name: LogicNet", b"name: &x LogicNet")),
+            ("custom-tag", VALID.replace(b"LogicNet\nmain", b"!!java.lang.String LogicNet\nmain", 1)),
+            ("multiple-documents", VALID + b"---\nname: Other\n"),
+            ("external-libraries", VALID + b"libraries: [org.example:test:1.0]\n"),
+            ("scalar-depend", VALID.replace(b"[Vocabulary]", b"Vocabulary")),
+            ("duplicate-depend", VALID.replace(b"[Vocabulary]", b"[Vocabulary,vocabulary]")),
+            ("unqualified-main", VALID.replace(b"net.acme.LogicNet", b"LogicNet")),
+            ("missing-api-version", VALID.replace(b"api-version: 1.21\n", b"")),
+        ]
+        for name, yaml in yaml_cases:
+            expect(archive(name, [("plugin.yml", yaml)]))
+        bad_zip = root / "not-zip.jar"
+        bad_zip.write_bytes(b"not a zip")
+        expect(bad_zip)
+        print(f"Plugin descriptor inspector: {2 + len(zip_cases) + len(yaml_cases) + 1} offline cases passed")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) not in (2, 3):
+        raise SystemExit("usage: test-inspector.py <trusted-snakeyaml-2.6.jar> [JDK-home]")
+    run(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else None)
