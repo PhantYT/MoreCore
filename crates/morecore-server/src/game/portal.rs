@@ -27,8 +27,20 @@ impl PortalKind {
     }
 }
 
-/// Sample only the loaded center column, covering the vertical cells overlapped by a
-/// standing or crouched player. End gateways remain separate from End portals.
+fn touched_columns(center: f64) -> [Option<i32>; 2] {
+    let own = center.floor() as i32;
+    let low = (center - 0.3).floor() as i32;
+    let high = (center + 0.3).ceil() as i32 - 1;
+    let neighbor = if low != own {
+        Some(low)
+    } else {
+        (high != own).then_some(high)
+    };
+    [Some(own), neighbor]
+}
+
+/// Read only loaded cells overlapped by the standing or crouched player box (up to twelve).
+/// Prefer the center column when several portal blocks overlap. End gateways remain separate.
 pub(super) fn detect(
     pos: [f64; 3],
     sneaking: bool,
@@ -44,19 +56,25 @@ pub(super) fn detect(
     {
         return None;
     }
-    let (x, z) = (x.floor() as i32, z.floor() as i32);
     let feet = y.floor() as i32;
     let height = if sneaking { 1.5 } else { 1.8 };
     // Landing exactly at a block boundary does not overlap the next cell.
     let top_exclusive = (y + height).ceil() as i32;
-    (feet..top_exclusive).find_map(|y| {
-        let state = block(BlockPos::new(x, y, z))?;
-        match state.block().name {
-            "nether_portal" => Some(PortalKind::Nether),
-            "end_portal" => Some(PortalKind::End),
-            _ => None,
+    for bx in touched_columns(x).into_iter().flatten() {
+        for bz in touched_columns(z).into_iter().flatten() {
+            for by in feet..top_exclusive {
+                let Some(state) = block(BlockPos::new(bx, by, bz)) else {
+                    continue;
+                };
+                match state.block().name {
+                    "nether_portal" => return Some(PortalKind::Nether),
+                    "end_portal" => return Some(PortalKind::End),
+                    _ => {}
+                }
+            }
         }
-    })
+    }
+    None
 }
 
 #[derive(Default)]
@@ -165,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn samples_only_loaded_center_blocks_in_the_player_body() {
+    fn samples_center_column_first_in_the_player_body() {
         let portal = BlockState::parse("nether_portal[axis=x]").unwrap();
         let mut probes = Vec::new();
         let got = detect([-0.01, 63.25, 16.9], false, |pos| {
@@ -204,6 +222,43 @@ mod tests {
         assert_eq!(detect(pos, true, |p| (p == upper).then_some(portal)), None);
         let boundary = [-0.01, 63.5, 16.9];
         assert_eq!(detect(boundary, true, |p| (p == upper).then_some(portal)), None);
+    }
+
+    #[test]
+    fn loaded_portal_edge_contact_crosses_a_column_without_probing_beyond_the_body() {
+        let portal = BlockState::parse("nether_portal[axis=x]").unwrap();
+        // X=15 and X=16 are in different chunks. The player remains in the first
+        // center column but overlaps the edge of a known portal in the second.
+        let adjacent = BlockPos::new(16, 64, 0);
+        let mut probes = Vec::new();
+        let kind = detect([15.8, 64.0, 0.5], false, |p| {
+            probes.push(p);
+            (p == adjacent).then_some(portal)
+        });
+        assert_eq!(kind, Some(PortalKind::Nether));
+        assert_eq!(
+            probes,
+            [BlockPos::new(15, 64, 0), BlockPos::new(15, 65, 0), adjacent]
+        );
+        assert_eq!(
+            detect([15.7, 64.0, 0.5], false, |p| (p == adjacent).then_some(portal)),
+            None
+        );
+
+        let mut corner = Vec::new();
+        assert_eq!(
+            detect([15.8, 64.3, -0.1], false, |p| {
+                corner.push(p);
+                None
+            }),
+            None
+        );
+        assert_eq!(corner.len(), 12);
+        assert!(
+            corner
+                .iter()
+                .all(|p| [15, 16].contains(&p.x) && [-1, 0].contains(&p.z) && (64..=66).contains(&p.y))
+        );
     }
 
     #[test]

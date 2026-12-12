@@ -1399,8 +1399,11 @@ impl Region {
             }
             let source = ctx.world.dimension;
             let position = player.pos;
-            let contact = super::portal::detect(position, player.sneaking, |pos| self.chunks.block(pos))
-                .filter(|portal| portal.destination(source).is_some());
+            let contact = super::portal::detect(position, player.sneaking, |pos| {
+                player.view.sent.contains(&pos.chunk()).then_some(())?;
+                self.chunks.block(pos)
+            })
+            .filter(|portal| portal.destination(source).is_some());
             if let Some(kind) = player.portal_timer.observe(contact, player.game_mode, ctx.tick) {
                 self.tasks.push(GlobalTask::Portal {
                     player: player.id,
@@ -1719,6 +1722,9 @@ impl Region {
                     PlayerCommandAction::StopSprinting => p.sprinting = false,
                     _ => {}
                 }
+                if ctx.config.experimental_vitals {
+                    p.clear_disallowed_sprint();
+                }
                 if (sneak, sprint) != (p.sneaking, p.sprinting) {
                     p.metadata_dirty = true;
                     p.last_activity = Instant::now();
@@ -1729,6 +1735,9 @@ impl Region {
                 let sneaking = flags & input::SHIFT != 0;
                 if sneaking != p.sneaking {
                     p.sneaking = sneaking;
+                    if ctx.config.experimental_vitals {
+                        p.clear_disallowed_sprint();
+                    }
                     p.metadata_dirty = true;
                     p.last_activity = Instant::now();
                 }

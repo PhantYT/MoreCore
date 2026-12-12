@@ -179,6 +179,10 @@ impl Vitals {
         self.is_alive() && self.wire.food > 6
     }
 
+    pub(super) fn sprint_allowed(&self, sneaking: bool) -> bool {
+        !sneaking && self.has_food_to_sprint()
+    }
+
     pub fn can_eat(&self) -> bool {
         self.is_alive() && self.wire.food < MAX_FOOD
     }
@@ -970,6 +974,16 @@ mod tests {
         assert_eq!(vitals.snapshot().health, 20.0);
         assert!(!vitals.exhaust(40.0));
         assert_eq!(vitals.exhaustion, 0.0);
+    }
+
+    #[test]
+    fn crouch_blocks_survival_sprint_independently_of_the_food_threshold() {
+        let v = Vitals::default();
+        assert!(v.sprint_allowed(false));
+        assert!(!v.sprint_allowed(true));
+        let hungry = Vitals::from_saved(20.0, 6, 0.0, 0.0).unwrap();
+        assert!(!hungry.sprint_allowed(false));
+        assert!(!hungry.sprint_allowed(true));
     }
 
     #[test]

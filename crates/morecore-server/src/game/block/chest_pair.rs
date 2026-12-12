@@ -92,10 +92,14 @@ pub(in crate::game) fn reset_single(state: BlockState) -> Option<BlockState> {
     state.with("type", "single")
 }
 
-/// Admit only the known transparent full cube explicitly supported by this
-/// chest path, continuing to refuse unknown blocks and other covers.
+/// Admit clear and stained full glass cubes, not panes or other covers.
+/// Unknown and opaque blocks still block both single and paired lids.
 pub(in crate::game) fn clear_lid(above: BlockState) -> bool {
-    above.is_valid() && (above.is_air() || above.block().name == "glass")
+    if !above.is_valid() {
+        return false;
+    }
+    let cover = above.block().name;
+    above.is_air() || cover == "glass" || cover.ends_with("_stained_glass")
 }
 
 #[cfg(test)]
@@ -116,16 +120,38 @@ mod tests {
     }
 
     #[test]
-    fn exact_plain_glass_does_not_obstruct_a_known_chest_lid() {
+    fn clear_and_all_stained_glass_cubes_do_not_obstruct_chest_lids() {
         let block = |s: &str| BlockState::parse(s).unwrap();
         assert!(clear_lid(BlockState::AIR));
         assert!(clear_lid(block("glass")));
+        for color in [
+            "white",
+            "orange",
+            "magenta",
+            "light_blue",
+            "yellow",
+            "lime",
+            "pink",
+            "gray",
+            "light_gray",
+            "cyan",
+            "purple",
+            "blue",
+            "brown",
+            "green",
+            "red",
+            "black",
+        ] {
+            assert!(clear_lid(block(&format!("{color}_stained_glass"))));
+            assert!(!clear_lid(block(&format!("{color}_stained_glass_pane"))));
+        }
         for cover in [
             "stone",
             "dirt",
             "oak_slab[type=top]",
             "tinted_glass",
-            "red_stained_glass",
+            "glass_pane",
+            "barrier",
         ] {
             assert!(!clear_lid(block(cover)), "{cover} not in the supported subset");
         }

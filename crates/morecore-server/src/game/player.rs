@@ -189,10 +189,10 @@ impl Player {
 
     pub(super) fn sprint_permitted(&self) -> bool {
         !matches!(self.game_mode, GameMode::Survival | GameMode::Adventure)
-            || self.vitals.has_food_to_sprint()
+            || self.vitals.sprint_allowed(self.sneaking)
     }
 
-    pub(super) fn clear_exhausted_sprint(&mut self) {
+    pub(super) fn clear_disallowed_sprint(&mut self) {
         if self.sprinting && !self.sprint_permitted() {
             self.sprinting = false;
             self.metadata_dirty = true;
@@ -201,7 +201,7 @@ impl Player {
 
     pub(super) fn send_vitals(&mut self) {
         use morecore_protocol::packets::play::SetHealth;
-        self.clear_exhausted_sprint();
+        self.clear_disallowed_sprint();
         let stats = self.vitals.snapshot();
         self.conn.send(&SetHealth {
             health: stats.health,

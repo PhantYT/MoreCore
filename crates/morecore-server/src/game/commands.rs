@@ -6181,7 +6181,7 @@ fn set_game_mode(g: &mut Game, t: PlayerId, mode: GameMode) {
     p.regen.reset();
     p.game_mode = mode;
     if experimental_vitals {
-        p.clear_exhausted_sprint();
+        p.clear_disallowed_sprint();
     }
     p.conn.send(&GameEvent {
         event: game_event::CHANGE_GAME_MODE,

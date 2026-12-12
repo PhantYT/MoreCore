@@ -39,6 +39,7 @@ const testWadingNeighbor = process.env.MC_VITALS_WADING_NEIGHBOR === '1'
 const testWadingExhaustion = testWadingNeighbor || process.env.MC_VITALS_WADING_EXHAUSTION === '1'
 const testDrowning = testWadingExhaustion || testUnderwaterExhaustion || testAirSurface || testPlainHelmetAir || testAirProtocol || testAirRecovery || process.env.MC_VITALS_DROWNING === '1'
 const testSprintFood = process.env.MC_VITALS_SPRINT_FOOD === '1'
+const testSprintSneak = process.env.MC_VITALS_SPRINT_SNEAK === '1'
 const testSprintRounded = process.env.MC_VITALS_SPRINT_ROUNDED === '1'
 const servers = []
 const clients = new Set()
@@ -640,6 +641,44 @@ async function check (server, state, index, enabled) {
       await quiet('hot-floor damage disabled without opt-in', () => contact(true))
     }
     console.log(`PASS ${state.version}: known grounded magma contact ${enabled ? 'deals exact spaced damage and stops on exit' : 'is disabled by default'}; Creative, airborne and sneak stay quiet.`)
+    return
+  }
+
+  if (testSprintSneak) {
+    await tele(4)
+    if (enabled) await command('exhaust 3.95', null, 'arming the crouch/sprint fatigue threshold')
+    const before = state.health.length
+    const action = actionId => state.bot._client.write('entity_action', {
+      entityId: state.bot.entity.id, actionId, jumpBoost: 0
+    })
+    const sneak = value => {
+      if (state.legacy) action(value ? 'start_sneaking' : 'stop_sneaking')
+      else state.bot._client.write('player_input', { inputs: { shift: value } })
+    }
+    const move = async offset => {
+      positionPacket(state, [x + offset, 4, z], true)
+      await sendFence()
+    }
+    action('start_sprinting')
+    await sendFence()
+    sneak(true)
+    await sendFence()
+    await move(0.6)
+    expectUnchanged(before, 'entering crouch must cancel the running sprint')
+    action('start_sprinting')
+    await sendFence()
+    await move(1.2)
+    expectUnchanged(before, 'new sprint must be refused while crouching')
+    sneak(false)
+    await sendFence()
+    await move(1.8)
+    expectUnchanged(before, 'releasing crouch must not resume a stale sprint')
+    action('start_sprinting')
+    await sendFence()
+    await move(2.4)
+    if (enabled) await expectLast([20, 20, 4], 'fresh standing sprint did not resume fatigue', before)
+    else expectUnchanged(before, 'default-off vitals emitted a sprint update')
+    console.log(`PASS ${state.version}: crouch cancels running or new sprint until a fresh standing action, without changing defaults.`)
     return
   }
 
