@@ -635,8 +635,8 @@ impl Inventory {
 
     /// Insert a stack independently known by the caller to have no custom components.
     ///
-    /// First merge into matching known-plain stacks, then fill empty slots; both passes
-    /// search hotbar first and then main inventory in ascending order. Crafting, armour and
+    /// First merge into the selected matching known-plain stack, then other
+    /// known-plain stacks and finally empty slots in ordinary inventory order. Crafting, armour and
     /// offhand are never pickup destinations. Generic writes (including restores) leave
     /// a stack's original components unknown, so such stacks cannot be merged here.
     ///
@@ -652,7 +652,8 @@ impl Inventory {
         }
 
         let mut remaining = stack.count;
-        for slot in search_order() {
+        let selected = self.selected_slot();
+        for slot in std::iter::once(selected).chain(search_order().filter(|&slot| slot != selected)) {
             let Some((current, room)) = self.plain_merge_space(slot, item, max) else {
                 continue;
             };
@@ -2638,6 +2639,25 @@ mod tests {
         inventory.set_known(HOTBAR_START, Some(ItemStack::new(cobble, 63)));
         assert!(!inventory.insert_plain_exact(ItemStack::new(cobble, 1)));
         assert_eq!(inventory.get(HOTBAR_START), Some(ItemStack::new(cobble, 63)));
+    }
+
+    #[test]
+    fn plain_pickup_fills_the_selected_matching_stack_then_routes_exact_remainder() {
+        let mut inventory = Inventory::default();
+        inventory.set_plain(HOTBAR_START, named("stone", 4));
+        inventory.set_plain(HOTBAR_START + 1, named("stone", 63));
+        inventory.select(1);
+        assert!(inventory.insert_plain(named("stone", 2)).is_none());
+        assert_eq!(inventory.get(HOTBAR_START), Some(named("stone", 5)));
+        assert_eq!(inventory.get(HOTBAR_START + 1), Some(named("stone", 64)));
+        assert!(inventory.off_hand().is_none());
+
+        // The selected slot gets no special trust and no empty-slot priority.
+        inventory.select(3);
+        inventory.set(HOTBAR_START + 3, Some(named("stone", 31)));
+        assert!(inventory.insert_plain(named("stone", 1)).is_none());
+        assert_eq!(inventory.get(HOTBAR_START + 3), Some(named("stone", 31)));
+        assert_eq!(inventory.get(HOTBAR_START), Some(named("stone", 6)));
     }
 
     #[test]

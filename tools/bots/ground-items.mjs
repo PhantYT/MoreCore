@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-ground-items-'))
 const binary = process.env.MC_GROUND_ITEMS_BINARY
   ? resolve(process.env.MC_GROUND_ITEMS_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const testSelectedStack = process.env.MC_GROUND_ITEM_SELECTED_STACK === '1'
 const testPickupBounds = process.env.MC_GROUND_ITEM_PICKUP_BOUNDS === '1'
 const testCollect = process.env.MC_GROUND_ITEM_COLLECT === '1'
 const testStaticMerge = process.env.MC_STATIC_ITEM_MERGING === '1'
@@ -327,6 +328,49 @@ async function checkEnabled () {
   await stop(server, true)
 }
 
+async function checkSelectedStack () {
+  const server = await launch('selected-pickup-stack', true)
+  const states = profiles.map(profile => enter(server, profile))
+  await Promise.all(states.map(async (state, index) => {
+    const x = anchor[0] + index * 160
+    const [y, z] = [anchor[1], anchor[2]]
+    const wait = (ready, message) => until(ready, state.version + ': ' + message, () => problem(server, state))
+    await teleport(server, state, [x, y, z])
+    const stoneAt = slot => {
+      const item = state.bot.inventory.slots[slot]
+      return item?.name === 'stone' ? item.count : 0
+    }
+    const swap = sequence => state.bot._client.write('block_dig', {
+      status: 6, location: { x: 0, y: 0, z: 0 }, face: 0, sequence
+    })
+    state.bot.chat('/give @s minecraft:stone 63')
+    await wait(() => stoneAt(36) === 63, 'first backed stack did not arrive')
+    swap(1)
+    await wait(() => stoneAt(45) === 63 && stoneAt(36) === 0, 'first stack was not moved into offhand')
+    state.bot.chat('/give @s minecraft:stone 4')
+    await wait(() => stoneAt(36) === 4, 'second backed stack did not arrive')
+    state.bot._client.write('held_item_slot', { slotId: 1 })
+    swap(2)
+    await wait(() => stoneAt(37) === 63 && stoneAt(45) === 0, 'first stack was not moved into selected hotbar')
+    assert.equal(stoneAt(36), 4)
+
+    state.bot.chat('/morecore test-item stone 2')
+    const drop = () => state.drops.find(p => p.x === x + 2 && p.y === y + 0.125 && p.z === z)
+    await wait(() => drop() && stackEntries(state, drop().entityId).at(-1)?.value?.itemCount === 2,
+      'exact nearby drop did not appear')
+    const id = drop().entityId
+    positionPacket(state, [x + 2, y, z])
+    await wait(() => inventoryCount(state, 'stone') === 69 && removalCount(state, id) === 1,
+      'ground pickup did not consume both backed stones once')
+    assert.deepEqual([stoneAt(36), stoneAt(37)], [5, 64], 'pickup did not fill held stack before the other stack')
+    await sleep(220)
+    assert.equal(inventoryCount(state, 'stone'), 69)
+    assert.equal(removalCount(state, id), 1)
+    console.log(`PASS ${state.version}: picked up two stones once, filling the exact selected stack before its neighbor.`)
+  }))
+  await stop(server, true)
+}
+
 async function checkPickupBounds () {
   const server = await launch('pickup-box', true)
   const states = profiles.map(profile => enter(server, profile))
@@ -467,7 +511,10 @@ async function checkCollect () {
 }
 
 try {
-  if (testPickupBounds) {
+  if (testSelectedStack) {
+    await checkDefault()
+    await checkSelectedStack()
+  } else if (testPickupBounds) {
     await checkDefault()
     await checkPickupBounds()
   } else if (testCollect) {

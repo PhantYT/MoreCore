@@ -98,10 +98,10 @@ pub(in super::super) fn strip_pillar(state: BlockState) -> Option<BlockState> {
     BlockState::default_of(&format!("stripped_{source}"))?.with("axis", axis)
 }
 
-/// Wax or scrape one known noninteractive copper block without resetting its
-/// orientation, slab shape, or waterlogging. Scraping removes wax first.
+/// Wax or scrape known single-cell copper without resetting any properties,
+/// including a trapdoor's live position and contained water. Scraping removes wax first.
 pub(in super::super) fn use_copper(state: BlockState, action: CopperUse) -> Option<BlockState> {
-    const FAMILIES: [[&str; 4]; 6] = [
+    const FAMILIES: [[&str; 4]; 7] = [
         [
             "copper_block",
             "exposed_copper",
@@ -137,6 +137,12 @@ pub(in super::super) fn use_copper(state: BlockState, action: CopperUse) -> Opti
             "exposed_copper_grate",
             "weathered_copper_grate",
             "oxidized_copper_grate",
+        ],
+        [
+            "copper_trapdoor",
+            "exposed_copper_trapdoor",
+            "weathered_copper_trapdoor",
+            "oxidized_copper_trapdoor",
         ],
     ];
     if !state.is_valid() {
@@ -875,6 +881,29 @@ mod tests {
             assert_eq!(use_copper(unsupported, Wax), None);
             assert_eq!(use_copper(unsupported, Scrape), None);
         }
+    }
+
+    #[test]
+    fn copper_trapdoor_finish_changes_keep_live_mount_water_and_open_power_bits() {
+        use CopperUse::{Scrape, Wax};
+        let block = |s: &str| BlockState::parse(s).unwrap();
+        for wet in [false, true] {
+            for open in [false, true] {
+                for powered in [false, true] {
+                    let props =
+                        format!("[facing=west,half=top,open={open},powered={powered},waterlogged={wet}]");
+                    let oxidized = block(&format!("oxidized_copper_trapdoor{props}"));
+                    let waxed = block(&format!("waxed_oxidized_copper_trapdoor{props}"));
+                    let weathered = block(&format!("weathered_copper_trapdoor{props}"));
+                    assert_eq!(use_copper(oxidized, Wax), Some(waxed));
+                    assert_eq!(use_copper(waxed, Wax), None);
+                    assert_eq!(use_copper(waxed, Scrape), Some(oxidized));
+                    assert_eq!(use_copper(oxidized, Scrape), Some(weathered));
+                }
+            }
+        }
+        assert_eq!(use_copper(block("iron_trapdoor"), Wax), None);
+        assert_eq!(use_copper(block("copper_trapdoor"), Scrape), None);
     }
 
     #[test]

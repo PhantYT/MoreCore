@@ -81,5 +81,19 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
     assert lines[3] == "JNI worker attachment: detached -> attached -> detached; phase 8 -> 13 -> 21"
     print(lines[3])
 
+    isolated_source = Path(__file__).with_name("J0ClassIsolationFixture.java").resolve()
+    isolation = root / "isolation"
+    isolation.mkdir()
+    compiled = run(java_home / "bin/javac", "-proc:none", "--release", "17",
+                   "-d", isolation, isolated_source)
+    assert compiled.returncode == 0, compiled.stderr
+    isolation_cp = os.pathsep.join(map(str, (isolation, classes)))
+    isolated = run(java_home / "bin/java", "-cp", isolation_cp, "J0ClassIsolationFixture")
+    expected = "J0 owned class identity: repeated stable; isolated phase 5/13; platform shared"
+    assert isolated.returncode == 0 and not isolated.stderr and isolated.stdout == expected + "\n", (
+        isolated.stdout, isolated.stderr
+    )
+    print(expected)
+
 print("Offline JNI invocation: real JDK child, nonexistent library and missing exports passed")
 print("Offline JNI callback: unembedded fixture refused, exact owned phase transition and recovery passed")

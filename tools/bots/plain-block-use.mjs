@@ -118,7 +118,8 @@ const campfireFixture = campfireBucketFixture || process.env.MC_PLAIN_CAMPFIRE_T
 const pathFixture = process.env.MC_PLAIN_SHOVEL_PATH === '1'
 const carveFixture = process.env.MC_PLAIN_CARVE_PUMPKIN === '1'
 const stripFixture = process.env.MC_PLAIN_STRIP_PILLARS === '1'
-const copperFixture = process.env.MC_PLAIN_COPPER_USE === '1'
+const wetCopperTrapdoorFixture = process.env.MC_PLAIN_COPPER_TRAPDOOR_WAX === '1'
+const copperFixture = wetCopperTrapdoorFixture || process.env.MC_PLAIN_COPPER_USE === '1'
 const woodFixture = process.env.MC_PLAIN_WOOD_USE === '1'
 const cakeHeldFixture = process.env.MC_PLAIN_CAKE_HELD_FOOD === '1'
 const candleBucketFixture = process.env.MC_PLAIN_CANDLE_WATER_BUCKET === '1'
@@ -163,7 +164,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -217,7 +218,7 @@ async function launch (label, experimental) {
       (deadBushSoilFixture && experimental ? 'experimental-dead-bush-soil = true\n' : '') +
       (farmlandWaterFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\nexperimental-farmland-tilling = true\n' : '') +
       (farmlandWaterFixture && experimental ? 'experimental-farmland-water-edits = true\n' : '') +
-      (seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
+      (seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
       (seagrassFixture && experimental ? 'experimental-seagrass-support = true\n' : '') +
       (seaPickleWetFixture && experimental ? 'experimental-wet-sea-pickle-support = true\n' : '') +
       (wetLanternFixture && experimental ? 'experimental-wet-lantern-support = true\n' : '') +
@@ -351,7 +352,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : basaltFixture ? 'lava' : slabDrainFixture ? 'stone_slab' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : basaltFixture ? 'lava' : slabDrainFixture ? 'stone_slab' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -4055,6 +4056,7 @@ async function check (server, actor, viewer, enabled) {
   }
   if (copperFixture) {
     const target = at(0, 1)
+    if (wetCopperTrapdoorFixture) await place('stone', 0, target.offset(0, -1, 0))
     if (actor.legacy) {
       await place('stone', 0, target)
     } else {
@@ -4072,6 +4074,42 @@ async function check (server, actor, viewer, enabled) {
       select(slot)
       use(target, 1, [0.5, 1, 0.5])
     }
+    const testWetTrapdoor = async () => {
+      if (!wetCopperTrapdoorFixture) return
+      if (actor.legacy) {
+        assert.ok(!actor.bot.registry.itemsByName.oxidized_copper_trapdoor, 'modern copper trapdoor leaked into legacy')
+        return
+      }
+      const trap = at(-2, -2).offset(0, -1, 0)
+      const initial = 'oxidized_copper_trapdoor'
+      await place(initial, 0, trap)
+      const prop = (k, v) => both(state => property(state, trap, k) === String(v))
+      const face = property(actor, trap, 'facing')
+      const half = property(actor, trap, 'half')
+      assert.ok(prop('waterlogged', true) && prop('open', false) && prop('powered', false),
+        'actual copper trapdoor did not start as a closed contained source')
+      const clickTrap = slot => { select(slot); use(trap, 1, [0.5, 1, 0.5]) }
+      const exactTrapdoor = (expected, open = enabled) => both(state => block(state, trap)?.name === expected) &&
+        prop('waterlogged', true) && prop('open', open) && prop('powered', false) &&
+        prop('facing', face) && prop('half', half)
+      clickTrap(4)
+      await sendFence()
+      await wait(() => exactTrapdoor(initial), 'ordinary empty-hand copper control did not match block-use flag')
+      clickTrap(5)
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: honeycomb used on native waterlogged trapdoor with exact observed manual position.`)
+      const waxed = 'waxed_oxidized_copper_trapdoor'
+      await wait(() => exactTrapdoor(enabled ? waxed : initial), 'wax did not change finish while preserving the exact wet copper trapdoor')
+      clickTrap(5)
+      await sendFence()
+      // An already waxed trapdoor has no finish action; ordinary use still closes it.
+      await wait(() => exactTrapdoor(enabled ? waxed : initial, false), 'repeat wax did not retain finish and follow ordinary use')
+      clickTrap(6)
+      await wait(() => exactTrapdoor(initial, false), 'axe did not remove only wax from wet copper trapdoor')
+      clickTrap(6)
+      await wait(() => exactTrapdoor(enabled ? 'weathered_copper_trapdoor' : initial, false), 'axe did not scrape one exact wet copper stage')
+      console.log(`PASS ${actor.version}: wet copper trapdoor finish swaps preserve facing, half, open, powered and water state (flag ${enabled}).`)
+    }
     click(5)
     if (!enabled || actor.legacy) {
       await sendFence()
@@ -4079,6 +4117,7 @@ async function check (server, actor, viewer, enabled) {
       click(6)
       await sendFence()
       assert.ok(exact(before.name), 'scrape must not change unsupported or default-off fixture')
+      await testWetTrapdoor()
       console.log(`PASS ${actor.version}: wax/scrape remain inactive on unsupported or default-off fixture.`)
       return
     }
@@ -4093,6 +4132,7 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(exact('cut_copper_stairs'), 'fresh copper must not change on scrape')
     click(5)
     await wait(() => exact('waxed_cut_copper_stairs'), 'Creative must retain the original honeycomb')
+    await testWetTrapdoor()
     console.log(`PASS ${actor.version}: honeycomb waxes, then axe unwaxes and scrapes one stage at a time; original stair geometry retained.`)
     return
   }
