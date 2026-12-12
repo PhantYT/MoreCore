@@ -351,13 +351,15 @@ try {
       const origin = bot.entity.position.floored()
       const source = [0, 1, 2].map(x => origin.offset(x, 2, 1))
       const target = [0, 1, 2].map(x => origin.offset(x, 2, 3))
+      const selective = [0, 1, 2].map(x => origin.offset(x, 2, 5))
       const position = p => [p.x, p.y, p.z].join(' ')
       const block = p => bot.blockAt(p)?.name
       const matches = (cells, expected) => cells.every((cell, j) => block(cell) === expected[j])
       const fail = () => botError(bot) ?? serverError(server)
-      await until(() => [...source, ...target].every(p => block(p) === 'air'),
+      await until(() => [...source, ...target, ...selective].every(p => block(p) === 'air'),
         `${fixture.version}: clone fixture needs loaded air rows`, fail)
-      for (const [p, material] of [[source[0], 'glass'], [source[1], 'stone'], [target[2], 'dirt']]) {
+      for (const [p, material] of [[source[0], 'glass'], [source[1], 'stone'],
+        [target[2], 'dirt'], [selective[1], 'diorite'], [selective[2], 'granite']]) {
         bot.chat(`/setblock ${position(p)} ${material}`)
         await until(() => block(p) === material, `could not establish clone fixture at ${p}`, fail)
       }
@@ -377,15 +379,24 @@ try {
       const command = `/clone ${position(source[2])} ${position(source[0])}`
       await reject(`${command} ${position(source[1])}`, /may not overlap/)
       await reject(`${command} 100000 6 100000`, /loaded chunks/)
-      await reject(`${command} ${position(target[0])} replace move`, /optional replace normal/)
+      await reject(`${command} ${position(target[0])} replace move`, /optional replace, masked, or filtered/)
       // Source includes non-plain grass below and plain terrain above; no partial copy.
       const bottom = origin.offset(0, -1, 1)
       await reject(`/clone ${position(bottom)} ${position(source[2])} ${position(target[0])}`, /non-plain block/)
+      await reject(`${command} ${position(target[0])} filtered #minecraft:logs`, /optional replace, masked, or filtered/)
+      await reject(`/clone ${position(source[2])} ${position(source[2])} ${position(target[2])} masked`, /No block was changed/)
+      bot.chat(`${command} ${position(target[0])} masked normal`)
+      await until(() => matches(target, ['glass', 'stone', 'dirt']),
+        `${fixture.version}: masked clone overwrote the block behind source air`, fail)
+      bot.chat(`${command} ${position(selective[0])} filtered minecraft:glass normal`)
+      const selectiveExpected = ['glass', 'diorite', 'granite']
+      await until(() => matches(selective, selectiveExpected),
+        `${fixture.version}: filtered clone did not copy only exact glass`, fail)
       bot.chat(`${command} ${position(target[0])} replace normal`)
       const expected = ['glass', 'stone', 'air']
       await until(() => matches(target, expected), `${fixture.version}: plain clone did not publish exact states`, fail)
       assert.ok(matches(source, expected), 'clone mutated its source')
-      cloneEdits.set(fixture.version, [target, expected])
+      cloneEdits.set(fixture.version, [[...target, ...selective], [...expected, ...selectiveExpected]])
     }
   }
   let terrainEdit
@@ -494,7 +505,7 @@ try {
       const [target, expected] = cloneEdits.get(f.version)
       await until(() => target.every((p, i) => bot.blockAt(p)?.name === expected[i]),
         `${f.version}: bounded clone missing after checkpoint and SIGKILL`, () => botError(bot) ?? serverError(server))
-      console.log(`PASS ${f.version}: atomic bounded clone, including air replacement and checkpoint restore.`)
+      console.log(`PASS ${f.version}: atomic bounded clone with replace/masked/filtered and checkpoint restore.`)
     }
     if (give) {
       assert.equal(blocksInInventory(bot), recoveredCounts[fixtures.indexOf(f)])

@@ -18,7 +18,8 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-natural-crops-'))
 const binary = process.env.MC_PLAIN_NATURAL_CROPS_BINARY
   ? resolve(process.env.MC_PLAIN_NATURAL_CROPS_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
-const berryGrowth = process.env.MC_PLAIN_BERRY_GROWTH === '1'
+const berryHarvest = process.env.MC_PLAIN_BERRY_HARVEST === '1'
+const berryGrowth = berryHarvest || process.env.MC_PLAIN_BERRY_GROWTH === '1'
 const attachedHarvest = process.env.MC_PLAIN_ATTACHED_STEM_HARVEST === '1'
 const stemFruit = attachedHarvest || process.env.MC_PLAIN_STEM_FRUIT === '1'
 assert.ok(!(berryGrowth && stemFruit), 'choose one specialized growth fixture')
@@ -62,12 +63,14 @@ async function launch (label, experimental, dimension, night) {
     (experimental ? 'experimental-natural-crop-growth = true\n' : '') +
     (label === 'stem-fruit-on' || attachedHarvest ? 'experimental-stem-fruit = true\n' : '') +
     (berryGrowth ? 'experimental-crop-soil = true\n' : '') +
+    (berryHarvest ? 'experimental-ground-items = true\n' : '') +
+    (label === 'berry-harvest-on' ? 'experimental-sweet-berry-harvest = true\n' : '') +
     (attachedHarvest ? 'experimental-ground-items = true\n' : '') +
     (label === 'attached-harvest-on' ? 'experimental-stem-harvest = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
-  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined, fruitEnabled: label === 'stem-fruit-on' || attachedHarvest, harvestEnabled: label === 'attached-harvest-on' }
+  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined, fruitEnabled: label === 'stem-fruit-on' || attachedHarvest, harvestEnabled: label === 'attached-harvest-on' || label === 'berry-harvest-on' }
   servers.push(server)
   server.closed = new Promise(resolve => {
     proc.once('close', (code, signal) => {
@@ -259,6 +262,69 @@ async function check (server, actor, viewer, enabled, dimension, night) {
     }
     await wait(() => ageIs(open, 3), 'open berry bush did not mature', 15_000)
     assert.ok(ageIs(covered, 0), 'covered bush matured in no trusted light')
+    if (berryHarvest) {
+      // Shade only this plot; the other versions in the same world still need daylight.
+      await write(open.offset(0, 2, 0), 'stone')
+      await sendFence()
+      const loot = clients.map(state => {
+        const ids = new Set()
+        const entries = new Map()
+        state.bot._client.on('spawn_entity', packet => {
+          if (packet.type === state.bot.registry.entitiesByName.item.id) ids.add(packet.entityId)
+        })
+        state.bot._client.on('entity_metadata', packet => {
+          const key = state.legacy ? 7 : 8
+          const stack = packet.metadata.find(entry => entry.key === key && entry.value?.itemCount)?.value
+          if (stack) entries.set(packet.entityId, [state.bot.registry.items[stack.itemId]?.name, stack.itemCount])
+        })
+        return { ids, entries }
+      })
+      // Remove the Creative source seedlings before evaluating real pickup.
+      actor.bot._client.write('set_creative_slot', { slot: 37, item: Item.toNotch(null) })
+      provision('stick', 2)
+      actor.bot.chat('/gamemode survival')
+      await wait(() => actor.bot.game.gameMode === 'survival', 'could not test berry picking in Survival')
+      positionPacket(actor, [open.x + 0.5, surface, open.z + 2.5], true)
+      await sendFence()
+      const pick = (pos, hand = 0, sequence = ++actor.sequence) => actor.bot._client.write('block_place', {
+        hand, location: pos, direction: 3, cursorX: 0.5, cursorY: 0.5, cursorZ: 1,
+        insideBlock: false, worldBorderHit: false, sequence
+      })
+      pick(open) // holding the stick
+      select(7)
+      await sendFence()
+      pick(open, 1)
+      pick(covered)
+      await sendFence()
+      assert.ok(ageIs(open, 3) && ageIs(covered, 0) && loot.every(l => l.ids.size === 0),
+        'wrong hand, held item or young bush unexpectedly harvested')
+      const request = ++actor.sequence
+      pick(open, 0, request)
+      if (!server.harvestEnabled) {
+        await sendFence()
+        assert.ok(ageIs(open, 3) && loot.every(l => l.ids.size === 0), 'berry picking enabled without its own flag')
+        console.log(`PASS ${actor.version}: mature berry picking remains separately off by default.`)
+        return
+      }
+      await wait(() => ageIs(open, 1) && loot.every(({ ids, entries }) => [...ids].some(id => entries.has(id))),
+        'berry picking did not reset the mature bush and emit a real stack')
+      await sendFence()
+      assert.ok(loot.every(l => l.ids.size === 1), 'one berry interaction must produce one stack')
+      const [own, remote] = loot.map(({ ids, entries }) => entries.get([...ids][0]))
+      assert.deepEqual(own, remote, 'actor and observer differ on berry loot')
+      assert.equal(own[0], 'sweet_berries')
+      assert.ok(own[1] >= 2 && own[1] <= 3)
+      pick(open, 0, request)
+      pick(open)
+      await sendFence()
+      assert.ok(ageIs(open, 1) && loot.every(l => l.ids.size === 1) && ageIs(covered, 0), 'repeat pick changed a young bush')
+      assert.ok(has(soilAt(open), 'grass_block'), 'harvest changed bush support')
+      positionPacket(actor, [open.x + 0.5, open.y, open.z + 0.5], true)
+      const picked = () => actor.bot.inventory.items().find(item => item.name === 'sweet_berries')
+      await wait(() => picked()?.count === own[1], 'mature berry loot was not collectible')
+      console.log(`PASS ${actor.version}: empty main hand picks exactly one collectible 2–3 berry stack, resets age 3→1 and cannot duplicate or affect young bushes.`)
+      return
+    }
     await cut(roof)
     await wait(() => ageIs(covered, 3), 'uncovered berry bush did not mature', 15_000)
     for (const ages of progress) assert.deepEqual(ages, [[[0, 1], [1, 2], [2, 3]], [[0, 1], [1, 2], [2, 3]]])
@@ -529,7 +595,10 @@ async function check (server, actor, viewer, enabled, dimension, night) {
 }
 
 try {
-  for (const [label, enabled, dimension, night] of (berryGrowth ? [
+  for (const [label, enabled, dimension, night] of (berryHarvest ? [
+    ['berry-harvest-off', true, 'overworld', false],
+    ['berry-harvest-on', true, 'overworld', false]
+  ] : berryGrowth ? [
     ['berry-off', false, 'overworld', false],
     ['berry-night', true, 'overworld', true],
     ['berry-day', true, 'overworld', false]

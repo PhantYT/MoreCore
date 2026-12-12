@@ -2938,6 +2938,13 @@ impl Region {
         {
             return;
         }
+        if may_use_block
+            && ctx.config.experimental_sweet_berry_harvest
+            && hand == Hand::Main
+            && self.try_pick_sweet_berries(ctx, i, pos, face, sequence)
+        {
+            return;
+        }
         if may_use_block && ctx.config.experimental_block_use && self.try_toggle_block(ctx, i, pos) {
             let p = &mut self.players[i];
             let slot = p.inventory.hand_slot(hand);
@@ -3025,6 +3032,92 @@ impl Region {
         // Whatever happened, the client gets both blocks as the server has them.
         self.resend_block(ctx, i, pos);
         self.resend_block(ctx, i, pos.relative(face));
+    }
+
+    fn try_pick_sweet_berries(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        pos: BlockPos,
+        face: Direction,
+        sequence: i32,
+    ) -> bool {
+        let p = &self.players[player];
+        let legacy = p.version == ProtocolVersion::V1_16_5;
+        if p.game_mode != GameMode::Survival
+            || !p.vitals.is_alive()
+            || p.inventory.main_hand().is_some()
+            || p.inventory.off_hand().is_some()
+            || (!legacy
+                && (sequence < 0 || p.last_crop_harvest_sequence.is_some_and(|last| sequence <= last)))
+            || !self.vetted_terrain_item_target(ctx, player, pos)
+        {
+            return false;
+        }
+        let Some(state) = self.chunks.loaded_terrain_block(pos) else {
+            return false;
+        };
+        if !block::crop_grow::can_pick_sweet_berries(state) {
+            return false;
+        }
+        let [x, y, z] = p.pos;
+        if !clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+            self.may_use(sample.chunk())
+                && self
+                    .chunks
+                    .loaded_terrain_block(sample)
+                    .is_some_and(BlockState::is_air)
+        }) {
+            return false;
+        }
+        let Some(id) = ctx.ground_drop_id.and_then(|ids| ids.at(0)) else {
+            return false;
+        };
+        if self.drop_slot_count() >= super::region::GROUND_ITEM_ADMISSION
+            || self.ground_items.try_reserve(1).is_err()
+        {
+            return false;
+        }
+        use rand::Rng;
+        let mut rng = rand::thread_rng();
+        let Some((new, count)) = block::crop_grow::pick_sweet_berries(state, rng.gen_range(0..2)) else {
+            return false;
+        };
+        let Some(berries) = morecore_data::item_by_name("sweet_berries") else {
+            return false;
+        };
+        let stack = ItemStack::new(berries, count);
+        let point = [
+            f64::from(pos.x) + 0.375,
+            f64::from(pos.y) + 0.125,
+            f64::from(pos.z) + 0.5,
+        ];
+        let Some(item) = super::ground_item::GroundItem::new(
+            id,
+            rand::random::<u128>().max(1),
+            point,
+            stack,
+            ctx.tick,
+            ctx.world.min_y(),
+            ctx.world.max_y(),
+        ) else {
+            return false;
+        };
+        let change = [(pos, new)];
+        if !self.can_change_blocks_raw(ctx, &change) {
+            return false;
+        }
+        let Some(old) = self.set_block(pos, new, ctx) else {
+            return false;
+        };
+        debug_assert_eq!(old, state);
+        self.add_ground_item(item);
+        if !legacy {
+            self.players[player].last_crop_harvest_sequence = Some(sequence);
+        }
+        self.publish_block_change(ctx, pos, old, new, None);
+        self.notify_block_changes(ctx, &change);
+        true
     }
 
     fn vetted_terrain_item_target(&self, ctx: &Shared<'_>, player: usize, pos: BlockPos) -> bool {

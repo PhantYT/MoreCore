@@ -284,6 +284,22 @@ pub(in crate::game) fn repair_attached_stem(
     None
 }
 
+/// Mature and almost mature bushes respond to the non-destructive pick interaction.
+pub(in crate::game) fn can_pick_sweet_berries(state: BlockState) -> bool {
+    state.is_valid()
+        && state.block().name == "sweet_berry_bush"
+        && matches!(state.get("age"), Some("2" | "3"))
+}
+
+/// Vanilla returns 1 + nextInt(2), plus one for a fully mature bush.
+pub(in crate::game) fn pick_sweet_berries(state: BlockState, roll: u8) -> Option<(BlockState, i32)> {
+    if !can_pick_sweet_berries(state) || roll > 1 {
+        return None;
+    }
+    let bonus = i32::from(state.get("age") == Some("3"));
+    Some((state.with("age", "1")?, 1 + i32::from(roll) + bonus))
+}
+
 /// Do not load unknown neighbors while checking a natural-growth candidate.
 pub(in crate::game) fn natural_support(state: BlockState, pos: BlockPos) -> Option<BlockPos> {
     let direction = match natural_next(state)?.1 {
@@ -486,6 +502,22 @@ mod tests {
             }
             assert_eq!(grow_stem_fruit(ripe, farm, Direction::Up, air, dirt), None);
         }
+    }
+
+    #[test]
+    fn sweet_berry_pick_resets_to_one_and_uses_one_uniform_draw_plus_maturity_bonus() {
+        for age in 0..=3 {
+            let berry = block(&format!("sweet_berry_bush[age={age}]"));
+            assert_eq!(can_pick_sweet_berries(berry), age >= 2);
+            for roll in 0..=1 {
+                let expected =
+                    (age >= 2).then(|| (block("sweet_berry_bush[age=1]"), age - 1 + i32::from(roll)));
+                assert_eq!(pick_sweet_berries(berry, roll), expected);
+            }
+            assert_eq!(pick_sweet_berries(berry, 2), None);
+        }
+        assert_eq!(pick_sweet_berries(BlockState::AIR, 0), None);
+        assert_eq!(pick_sweet_berries(BlockState(u16::MAX), 0), None);
     }
 
     #[test]

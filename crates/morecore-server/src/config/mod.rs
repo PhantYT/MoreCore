@@ -90,6 +90,7 @@ pub struct ServerConfig {
     pub experimental_cocoa_harvest: bool,
     pub experimental_stem_harvest: bool,
     pub experimental_sugar_cane_harvest: bool,
+    pub experimental_sweet_berry_harvest: bool,
     pub experimental_torch_harvest: bool,
     pub experimental_small_flower_harvest: bool,
     pub experimental_fungus_harvest: bool,
@@ -369,6 +370,9 @@ impl ServerConfig {
                 && core.world.experimental_ground_items
                 && !core.world.persistent,
             experimental_sugar_cane_harvest: core.world.experimental_sugar_cane_harvest
+                && core.world.experimental_ground_items
+                && !core.world.persistent,
+            experimental_sweet_berry_harvest: core.world.experimental_sweet_berry_harvest
                 && core.world.experimental_ground_items
                 && !core.world.persistent,
             experimental_torch_harvest: core.world.experimental_torch_harvest
@@ -1062,6 +1066,20 @@ mod tests {
         core.world.persistent = true;
         let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
         assert!(!config.experimental_natural_crop_growth);
+    }
+
+    #[test]
+    fn sweet_berry_harvest_is_separately_opt_in_with_volatile_ground_items() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        let mut core = CoreFile::default();
+        for flags in 0..8 {
+            core.world.experimental_sweet_berry_harvest = flags & 1 != 0;
+            core.world.experimental_ground_items = flags & 2 != 0;
+            core.world.persistent = flags & 4 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_sweet_berry_harvest, flags == 3);
+        }
     }
 
     #[test]

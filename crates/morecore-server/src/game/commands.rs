@@ -171,7 +171,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["clone"],
         level: 2,
-        usage: "/clone <x1 y1 z1> <x2 y2 z2> <x y z> [replace] [normal] (up to 64 cells)",
+        usage: "/clone <x1 y1 z1> <x2 y2 z2> <x y z> [replace|masked|filtered block] [normal] (up to 64 cells)",
     },
     Command {
         names: &["fill"],
@@ -352,8 +352,13 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let begin = t.argument(root, "begin", Parser::BlockPos, false);
                     let end = t.argument(begin, "end", Parser::BlockPos, false);
                     let dest = t.argument(end, "destination", Parser::BlockPos, true);
-                    let replace = t.literal(dest, "replace", true);
-                    t.literal(replace, "normal", true);
+                    for mode in ["replace", "masked"] {
+                        let mode = t.literal(dest, mode, true);
+                        t.literal(mode, "normal", true);
+                    }
+                    let filtered = t.literal(dest, "filtered", false);
+                    let block = t.server_argument(filtered, "block", Parser::ResourceLocation, true);
+                    t.literal(block, "normal", true);
                 }
                 "fill" => {
                     let root = t.literal(0, name, false);
@@ -1045,6 +1050,10 @@ fn options<'a>(
                 .map(|world| world.key().to_owned())
                 .collect();
         }
+        ("clone", [_, _, _, _, _, _, _, _, _]) => &["replace", "masked", "filtered"],
+        ("clone", [_, _, _, _, _, _, _, _, _, "replace" | "masked"]) => &["normal"],
+        ("clone", [_, _, _, _, _, _, _, _, _, "filtered"]) => SAFE_COMMAND_BLOCKS,
+        ("clone", [_, _, _, _, _, _, _, _, _, "filtered", _]) => &["normal"],
         ("weather", []) => super::weather::NAMES,
         ("tag", []) => {
             return player_names()
@@ -3538,10 +3547,39 @@ fn clone_positions(
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloneFilter {
+    Replace,
+    Masked,
+    Exact(morecore_data::BlockState),
+}
+
+impl CloneFilter {
+    fn parse(args: &[&str]) -> Option<Self> {
+        match args {
+            [] | ["replace"] | ["replace", "normal"] => Some(Self::Replace),
+            ["masked"] | ["masked", "normal"] => Some(Self::Masked),
+            ["filtered", block] | ["filtered", block, "normal"] => {
+                plain_command_block(block).map(Self::Exact)
+            }
+            _ => None,
+        }
+    }
+
+    fn includes(self, source: morecore_data::BlockState) -> bool {
+        match self {
+            Self::Replace => true,
+            Self::Masked => !source.is_air(),
+            Self::Exact(block) => source == block,
+        }
+    }
+}
+
 fn clone_plain_volume(
     g: &mut Game,
     dimension: Dimension,
     pairs: &[(BlockPos, BlockPos)],
+    filter: CloneFilter,
 ) -> Result<usize, &'static str> {
     use super::regions::SectionPos;
     const UNAVAILABLE: &str = "Clone requires loaded chunks within one writable region.";
@@ -3578,9 +3616,14 @@ fn clone_plain_volume(
     for &(from, to) in pairs {
         let new = region.chunks.loaded_terrain_block(from).ok_or(UNAVAILABLE)?;
         let old = region.chunks.loaded_terrain_block(to).ok_or(UNAVAILABLE)?;
-        if !new.is_valid()
-            || !old.is_valid()
-            || plain_command_block(new.block().name) != Some(new)
+        if !new.is_valid() || !old.is_valid() {
+            return Err("Clone encountered a non-plain block; nothing changed.");
+        }
+        // Availability is checked even for masked cells, but their existing blocks are untouched.
+        if !filter.includes(new) {
+            continue;
+        }
+        if plain_command_block(new.block().name) != Some(new)
             || plain_command_block(old.block().name) != Some(old)
         {
             return Err("Clone encountered a non-plain block; nothing changed.");
@@ -3602,24 +3645,20 @@ fn clone_plain_volume(
 }
 
 fn clone_command(g: &mut Game, src: Source, args: &[&str]) {
-    let coords = match args {
-        [a, b, c, d, e, f, x, y, z]
-        | [a, b, c, d, e, f, x, y, z, "replace"]
-        | [a, b, c, d, e, f, x, y, z, "replace", "normal"] => ([*a, *b, *c], [*d, *e, *f], [*x, *y, *z]),
-        _ => {
-            error(
-                g,
-                src,
-                Text::literal("Expected three positions and optional replace normal."),
-            );
-            return;
-        }
+    const USAGE: &str = "Expected three positions and optional replace, masked, or filtered <plain block>, optionally followed by normal.";
+    let [a, b, c, d, e, f, x, y, z, tail @ ..] = args else {
+        error(g, src, Text::literal(USAGE));
+        return;
+    };
+    let Some(filter) = CloneFilter::parse(tail) else {
+        error(g, src, Text::literal(USAGE));
+        return;
     };
     let (dimension, origin) = command_source_position(g, src);
     let (Some(a), Some(b), Some(target)) = (
-        command_block_position(coords.0, origin),
-        command_block_position(coords.1, origin),
-        command_block_position(coords.2, origin),
+        command_block_position([a, b, c], origin),
+        command_block_position([d, e, f], origin),
+        command_block_position([x, y, z], origin),
     ) else {
         error(
             g,
@@ -3628,7 +3667,7 @@ fn clone_command(g: &mut Game, src: Source, args: &[&str]) {
         );
         return;
     };
-    match clone_positions(a, b, target).and_then(|pairs| clone_plain_volume(g, dimension, &pairs)) {
+    match clone_positions(a, b, target).and_then(|pairs| clone_plain_volume(g, dimension, &pairs, filter)) {
         Ok(count) => reply(
             g,
             src,
@@ -5783,6 +5822,33 @@ mod tests {
             options(2, &["give", "Someone"], Vec::new, |_| Vec::new()),
             SAFE_COMMAND_ITEMS
         );
+    }
+
+    #[test]
+    fn clone_filters_distinguish_air_and_safe_exact_states() {
+        let state = |name| morecore_data::BlockState::parse(name).unwrap();
+        let air = state("air");
+        let cave_air = state("cave_air");
+        let stone = state("stone");
+        let glass = state("glass");
+        assert!(CloneFilter::parse(&[]).unwrap().includes(air));
+        let masked = CloneFilter::parse(&["masked", "normal"]).unwrap();
+        assert!(!masked.includes(air));
+        assert!(!masked.includes(cave_air));
+        assert!(masked.includes(stone));
+        let filtered = CloneFilter::parse(&["filtered", "minecraft:glass", "normal"]).unwrap();
+        assert!(filtered.includes(glass));
+        assert!(!filtered.includes(stone));
+        assert!(!filtered.includes(air));
+        for mode in [
+            &["masked", "move"][..],
+            &["replace", "force"],
+            &["filtered", "#minecraft:logs"],
+            &["filtered", "chest"],
+            &["filtered", "glass", "move"],
+        ] {
+            assert_eq!(CloneFilter::parse(mode), None);
+        }
     }
 
     #[test]

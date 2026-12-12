@@ -298,7 +298,7 @@ fn needs_floor_despite_collision(name: &str) -> bool {
         || name.ends_with("candle")
         || matches!(
             name,
-            "repeater" | "comparator" | "cake" | "snow" | "sea_pickle" | "redstone_wire"
+            "repeater" | "comparator" | "cake" | "sea_pickle" | "redstone_wire"
         )
 }
 
@@ -316,14 +316,22 @@ fn block_state(
     let name = info.name;
     let mut s = BlockState(info.default_state);
 
+    if name == "snow" {
+        let below = world.block(target.relative(Down));
+        if !snow_layer_supported(below) {
+            return None;
+        }
+        if existing.block_id() == block {
+            let layers = number(existing, "layers").unwrap_or(1);
+            s = set(existing, "layers", &(layers + 1).min(8).to_string());
+        }
+        return Some(s);
+    }
+
     // Adding to the same block: slabs, snow layers, candles and the like, more multiface faces.
     if existing.block_id() == block {
         if is_slab(existing) {
             return Some(set(set(existing, "type", "double"), "waterlogged", "false"));
-        }
-        if name == "snow" {
-            let layers = number(existing, "layers").unwrap_or(1);
-            return Some(set(existing, "layers", &(layers + 1).min(8).to_string()));
         }
         if let Some((prop, n)) = stack_count(existing) {
             return Some(set(existing, prop, &(n + 1).min(4).to_string()));
@@ -935,6 +943,20 @@ pub(in crate::game) fn hanging_root_support(above: BlockState) -> bool {
         return button_or_lever_support(above, Down);
     }
     sturdy(above) || name == "hanging_roots"
+}
+
+/// Snow requires a full upper surface, with vanilla's specific overrides.
+fn snow_layer_supported(below: BlockState) -> bool {
+    if !below.is_valid() || morecore_data::block_has_tag(below.block_id(), "snow_layer_cannot_survive_on") {
+        return false;
+    }
+    if morecore_data::block_has_tag(below.block_id(), "snow_layer_can_survive_on") {
+        return true;
+    }
+    if below.block().name == "snow" {
+        return below.get("layers") == Some("8");
+    }
+    button_or_lever_support(below, Up)
 }
 
 /// Whether a block that stands on a floor or hangs from a ceiling has something there.
@@ -1625,6 +1647,56 @@ mod soil_tests {
         }
         assert!(!cake_uses_stone_floor(block("candle"), stone, Up));
         assert!(!cake_uses_stone_floor(BlockState(u16::MAX), stone, Up));
+    }
+
+    #[test]
+    fn snow_uses_full_upper_face_or_explicit_vanilla_substrate() {
+        let base = BlockPos::new(8, 8, 8);
+        let mut world = rustc_hash::FxHashMap::default();
+        let item = super::super::item_block(item_by_name("snow").unwrap()).unwrap();
+        let ctx = PlaceContext {
+            clicked: base,
+            face: Up,
+            cursor: [0.5, 1.0, 0.5],
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking: false,
+            min_y: 0,
+            max_y: 255,
+        };
+        for (name, allowed) in [
+            ("ice", false),
+            ("packed_ice", false),
+            ("barrier", false),
+            ("honey_block", true),
+            ("soul_sand", true),
+            ("mud", true),
+            ("stone", true),
+            ("oak_slab[type=top]", true),
+            ("oak_slab[type=bottom]", false),
+            ("snow[layers=8]", true),
+        ] {
+            world.insert(base, BlockState::parse(name).unwrap());
+            assert_eq!(place(&mut world, item, &ctx).is_some(), allowed, "{name}");
+        }
+        assert!(!snow_layer_supported(
+            BlockState::parse("snow[layers=7]").unwrap()
+        ));
+        assert!(!snow_layer_supported(BlockState(u16::MAX)));
+        // A preexisting unsupported layer must not gain additional layers.
+        world.insert(base, BlockState::parse("ice").unwrap());
+        world.insert(base.relative(Up), BlockState::parse("snow[layers=2]").unwrap());
+        assert!(
+            place(
+                &mut world,
+                item,
+                &PlaceContext {
+                    clicked: base.relative(Up),
+                    ..ctx
+                }
+            )
+            .is_none()
+        );
     }
 
     #[test]

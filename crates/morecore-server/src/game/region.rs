@@ -1165,6 +1165,22 @@ impl Region {
                     })
                     .unwrap_or(0)
             }
+            Some(PlayPacket::UseItemOn {
+                hand: morecore_protocol::packets::play::Hand::Main,
+                pos,
+                ..
+            }) if config.experimental_sweet_berry_harvest
+                && p.game_mode == GameMode::Survival
+                && p.vitals.is_alive()
+                && p.inventory.main_hand().is_none()
+                && p.inventory.off_hand().is_none() =>
+            {
+                usize::from(
+                    chunks
+                        .loaded_terrain_block(*pos)
+                        .is_some_and(super::block::crop_grow::can_pick_sweet_berries),
+                )
+            }
             Some(PlayPacket::PlayerAction {
                 action: Action::StopDestroyBlock,
                 ..

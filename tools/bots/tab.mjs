@@ -197,6 +197,11 @@ try {
     const [admin, guest] = clients.slice(i * 2, i * 2 + 2)
     assert.match(JSON.stringify(admin.tree), /minecraft:ask_server/, `${version}: missing server suggestion flag`)
     assert.match(JSON.stringify(admin.tree), /minecraft:block_predicate/, `${version}: missing native block predicate parser`)
+    const clonePrefix = '/clone 0 64 0 1 64 0 5 64 5 '
+    await complete(admin, clonePrefix + 'm', clonePrefix.length, 1, ['masked'])
+    await complete(guest, clonePrefix + 'm', clonePrefix.length, 1, [])
+    const filteredClone = clonePrefix + 'filtered '
+    await complete(admin, filteredClone + 'g', filteredClone.length, 1, ['glass', 'granite'])
     await complete(guest, '/help s', 6, 1, [])
     await complete(guest, '/ver', 1, 3, ['version'])
     await complete(admin, '/morecore ver', 10, 3, ['version'])

@@ -929,6 +929,25 @@ async function check (server, actor, viewer, enabled) {
   await gate(enabled)
   await checkProps(east, { west: enabled ? 'low' : 'none' }, 'new side wall did not join gate')
   console.log(`PASS ${actor.version}: fence gate and walls join only at perpendicular hinges (neighbor flag ${enabled}).`)
+
+  const snowFloor = at(-1, 3)
+  const snow = snowFloor.offset(0, 1, 0)
+  await place('ice', 0, snowFloor)
+  ladder(snowFloor, 1, 'snow')
+  await sendFence()
+  assert.ok(states.every(client => block(client, snow)?.name === 'air'),
+    'ice accepted a snow layer')
+  await dig(snowFloor)
+  await place('soul_sand', 0, snowFloor)
+  ladder(snowFloor, 1, 'snow')
+  await checkProps(snow, { layers: 1 }, 'soul sand rejected snow')
+  for (let layers = 2; layers <= 8; layers++) {
+    ladder(snow, 1, 'snow')
+    await checkProps(snow, { layers }, 'snow layer count does not match stack')
+  }
+  ladder(snow, 1, 'snow')
+  await checkProps(snow.offset(0, 1, 0), { layers: 1 }, 'full snow layers refused top snow')
+  console.log(`PASS ${actor.version}: snow rejects ice, stacks on soul sand and supports a ninth layer above.`)
 }
 
 try {
