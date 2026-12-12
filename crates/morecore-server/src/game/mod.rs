@@ -2907,6 +2907,7 @@ impl Game {
             last_crop_harvest_sequence: None,
             last_cake_bite_sequence: None,
             last_floor_bell_ring: None,
+            last_note_attack: None,
             last_cauldron_use: None,
             last_beetroot_fertilize_sequence: None,
             joined_tick: self.tick,

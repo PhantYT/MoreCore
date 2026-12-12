@@ -2170,6 +2170,8 @@ impl Region {
                     (15.0 / 16.0, FallSurface::ReducedDamage)
                 } else if name.ends_with("_bed") && matches!(floor.get("part"), Some("head" | "foot")) {
                     (9.0 / 16.0, FallSurface::Bed)
+                } else if super::mining::dry_stone_slab_floor(floor, y - y.floor()) {
+                    (super::fall::DRY_LOWER_STONE_SLAB_HEIGHT, FallSurface::Landed)
                 } else {
                     return None;
                 };

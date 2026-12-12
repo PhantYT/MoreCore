@@ -34,7 +34,7 @@ impl MiningSample {
 
 /// A narrow collision sample for ordinary dry lower stone slabs.
 pub(super) fn dry_stone_slab_floor(state: BlockState, height_in_block: f64) -> bool {
-    (height_in_block - 0.5).abs() <= 0.001
+    (height_in_block - super::fall::DRY_LOWER_STONE_SLAB_HEIGHT).abs() <= 0.001
         && state.is_valid()
         && state.block().name == "stone_slab"
         && state.get("type") == Some("bottom")

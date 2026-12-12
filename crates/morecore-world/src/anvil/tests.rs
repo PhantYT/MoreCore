@@ -177,6 +177,33 @@ fn validates_lengths_and_external_markers_before_reading_payload() {
 }
 
 #[test]
+fn inline_region_writer_keeps_external_record_and_sidecar() {
+    let dir = Temp::new();
+    let file = dir.file(REGION);
+    let sidecar = file.with_file_name(format!("c.{}.{}.mcc", A.x, A.z));
+    fixture(&file, &[(A, 0x201)], b"\x00\x00\x00\x01\x82");
+    std::fs::write(&sidecar, b"fixture sidecar bytes").unwrap();
+    let original = std::fs::read(&file).unwrap();
+
+    let mut region = RegionFile::open_for_update(&file, REGION).unwrap();
+    let refused = region.write_chunk(A, Compression::Zlib, 99, b"inline");
+    assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::Unsupported);
+    assert_eq!(std::fs::read(&file).unwrap(), original);
+    assert_eq!(std::fs::read(&sidecar).unwrap(), b"fixture sidecar bytes");
+    region
+        .write_chunk(B, Compression::Uncompressed, 40, b"neighbor")
+        .unwrap();
+    assert!(matches!(
+        region.read_chunk(A).unwrap().unwrap().payload,
+        ChunkPayload::External { .. }
+    ));
+    assert_eq!(
+        region.read_chunk(B).unwrap().unwrap().payload,
+        ChunkPayload::Inline(b"neighbor".to_vec())
+    );
+}
+
+#[test]
 fn maximum_inline_record_is_bounded_and_larger_one_never_publishes() {
     let dir = Temp::new();
     let file = dir.file(REGION);

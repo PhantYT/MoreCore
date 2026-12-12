@@ -22,6 +22,7 @@ const testPeacefulSaturation = process.env.MC_VITALS_PEACEFUL_SATURATION === '1'
 const testPeaceful = process.env.MC_VITALS_PEACEFUL === '1'
 const testStarvation = process.env.MC_VITALS_STARVATION === '1'
 const testEnvironmentalHurt = process.env.MC_VITALS_ENVIRONMENT_HURT === '1'
+const testSlabFall = process.env.MC_VITALS_LOWER_SLAB_FALL === '1'
 const testBedFall = process.env.MC_VITALS_BED_FALL === '1'
 const testHoneyFall = process.env.MC_VITALS_HONEY_FALL === '1'
 const testHayFall = process.env.MC_VITALS_HAY_FALL === '1'
@@ -772,21 +773,26 @@ async function check (server, state, index, enabled) {
     return
   }
 
-  if (testBedFall) {
+  if (testBedFall || testSlabFall) {
     await mode('creative')
     await tele(6)
     const Item = prismarineItem(state.bot.registry)
-    const bed = new Item(state.bot.registry.itemsByName.red_bed.id, 1)
-    state.bot._client.write('set_creative_slot', { slot: 36, item: Item.toNotch(bed) })
+    const blockName = testSlabFall ? 'stone_slab' : 'red_bed'
+    const surface = new Item(state.bot.registry.itemsByName[blockName].id, 1)
+    state.bot._client.write('set_creative_slot', { slot: 36, item: Item.toNotch(surface) })
     state.bot._client.write('held_item_slot', { slotId: 0 })
     const ground = new Vec3(Math.floor(x), 3, Math.floor(z))
     state.bot._client.write('block_place', {
       hand: 0, location: ground, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
       insideBlock: false, worldBorderHit: false, sequence: 1
     })
-    await wait(() => state.bot.blockAt(ground.offset(0, 1, 0))?.name === 'red_bed', 'fixture bed not placed')
+    await wait(() => {
+      const placed = state.bot.blockAt(ground.offset(0, 1, 0))
+      return placed?.name === blockName && (!testSlabFall ||
+        (placed.getProperties().type === 'bottom' && placed.getProperties().waterlogged === false))
+    }, 'fixture landing surface not placed in the exact state')
     await mode('survival')
-    const landing = 4 + 9 / 16
+    const landing = 4 + (testSlabFall ? 0.5 : 9 / 16)
     const peak = landing + 6.5
     const land = async y => {
       await tele(peak - 0.5)
@@ -797,12 +803,12 @@ async function check (server, state, index, enabled) {
     await land(landing + 0.015)
     expectUnchanged(before, 'grounded packet above the collision top should not land')
     await land(landing)
-    if (enabled) await expectLast([19, 20, 5], 'bed should charge one damage point at the exact collision top', before)
-    else expectUnchanged(before, 'bed fall damage remains opt-in')
+    if (enabled) await expectLast([testSlabFall ? 16 : 19, 20, 5], 'exact collision top must charge its proper fall damage', before)
+    else expectUnchanged(before, 'partial landing fall damage remains opt-in')
     const after = state.health.length
     await trip([[landing, true], [landing, true]])
-    expectUnchanged(after, 'bed landing may not repeat damage')
-    console.log(`PASS ${state.version}: valid centered bed landing ${enabled ? 'charges one reduced damage hit' : 'keeps damage disabled'}.`)
+    expectUnchanged(after, 'partial landing may not repeat damage')
+    console.log(`PASS ${state.version}: centered ${blockName} landing ${enabled ? 'charges its exact damage once' : 'keeps damage disabled'}.`)
     return
   }
 

@@ -739,6 +739,9 @@ impl Region {
         hit: (BlockPos, Direction, i32),
     ) {
         let (pos, face, _) = hit;
+        if action == PlayerActionKind::StartDestroyBlock && ctx.config.experimental_block_use {
+            self.try_preview_note_attack(ctx, i, pos, face);
+        }
         let p = &self.players[i];
         let legacy = p.version == ProtocolVersion::V1_16_5;
         let (min_y, max_y) = self.build_limits(ctx, p);
@@ -5388,6 +5391,44 @@ impl Region {
             self.commit_chest_storage(side, plan);
         }
         true
+    }
+
+    fn try_preview_note_attack(&mut self, ctx: &Shared<'_>, player: usize, pos: BlockPos, face: Direction) {
+        let p = &self.players[player];
+        if p.game_mode != GameMode::Survival
+            || !p.vitals.is_alive()
+            || p.open_furnace.is_some()
+            || p.open_workbench.is_some()
+            || p.last_note_attack
+                .is_some_and(|last| ctx.tick.saturating_sub(last) < 4)
+            || !self.vetted_terrain_item_target(ctx, player, pos)
+        {
+            return;
+        }
+        let Some((pitch, sound)) = self.chunks.loaded_terrain_block(pos).and_then(|state| {
+            if state.block().name != "note_block" {
+                return None;
+            }
+            let ceiling = pos.y.checked_add(1).filter(|&y| y <= ctx.world.max_y())?;
+            block::toggle_use::preview_plain_note(
+                state,
+                self.chunks
+                    .loaded_terrain_block(BlockPos::new(pos.x, ceiling, pos.z)),
+            )
+        }) else {
+            return;
+        };
+        let [x, y, z] = p.pos;
+        if clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+            self.may_use(sample.chunk())
+                && self
+                    .chunks
+                    .loaded_terrain_block(sample)
+                    .is_some_and(BlockState::is_air)
+        }) {
+            self.players[player].last_note_attack = Some(ctx.tick);
+            self.play_plain_note(ctx, pos, pitch, sound);
+        }
     }
 
     fn try_tune_plain_note(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) -> bool {

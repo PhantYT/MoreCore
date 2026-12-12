@@ -275,7 +275,8 @@ impl RegionFile {
         }))
     }
 
-    /// Save a pre-encoded inline payload. Allocate a distinct extent and flush it before making
+    /// Save a pre-encoded inline payload without replacing an external sidecar reference.
+    /// Allocate a distinct extent and flush it before making
     /// the location visible. After publication the previous extent becomes reusable. The file
     /// is not compacted; interrupted writes can leave free sectors. An I/O error while updating
     /// the header invalidates this handle; reopen to validate the on-disk header before retrying.
@@ -302,6 +303,21 @@ impl RegionFile {
                 io::ErrorKind::InvalidInput,
                 "Anvil payload needs an external .mcc sidecar",
             ));
+        }
+
+        let current = self.slots[slot];
+        if current.count != 0 {
+            // Inline-only writes do not own sidecars. Do not orphan an
+            // existing .mcc even if the caller did not pre-read the slot.
+            self.file.seek(SeekFrom::Start(current.offset() + 4))?;
+            let mut marker = [0];
+            self.file.read_exact(&mut marker)?;
+            if marker[0] & EXTERNAL != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "cannot replace an Anvil external .mcc record with an inline record",
+                ));
+            }
         }
 
         let bytes = encoded.len() + RECORD_HEADER;

@@ -8,6 +8,7 @@ const MAX_SAMPLE_GAP: u64 = 5;
 const MAX_SAMPLE_DELTA: f64 = 10.0;
 const MAX_WORLD_Y: f64 = 20_000_000.0;
 const SAFE_DISTANCE: f64 = 3.0;
+pub(super) const DRY_LOWER_STONE_SLAB_HEIGHT: f64 = 0.5;
 
 // Vanilla's stock first displacement is the promotion of 0.42_f32.
 const MIN_JUMP_RISE: f64 = 0.40;
@@ -316,6 +317,33 @@ mod tests {
         assert_eq!(fall.observe(landing + 8.0, landing + 3.0, Air, 10), None);
         assert_eq!(fall.observe(landing + 3.0, landing, ReducedDamage, 11), Some(1.0));
         assert_eq!(fall.observe(landing, landing, ReducedDamage, 12), None);
+    }
+
+    #[test]
+    fn exact_half_block_landing_keeps_normal_fall_distance_and_cannot_repeat() {
+        let landing = 4.0 + DRY_LOWER_STONE_SLAB_HEIGHT;
+        assert!(partial_landing_height(
+            -4.5,
+            landing,
+            5.5,
+            DRY_LOWER_STONE_SLAB_HEIGHT
+        ));
+        assert!(!partial_landing_height(
+            -4.5,
+            landing + 0.015,
+            5.5,
+            DRY_LOWER_STONE_SLAB_HEIGHT
+        ));
+        assert!(!partial_landing_height(
+            -4.9,
+            landing,
+            5.5,
+            DRY_LOWER_STONE_SLAB_HEIGHT
+        ));
+        let mut fall = FallTracker::default();
+        assert_eq!(fall.observe(landing + 6.5, landing + 4.0, Air, 10), None);
+        assert_eq!(fall.observe(landing + 4.0, landing, Landed, 11), Some(4.0));
+        assert_eq!(fall.observe(landing, landing, Landed, 12), None);
     }
 
     #[test]

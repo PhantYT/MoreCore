@@ -121,6 +121,7 @@ const poweredButtonSlabFixture = process.env.MC_PLAIN_POWERED_BUTTON_SLAB_SUPPOR
 const poweredButtonSupportFixture = poweredButtonSlabFixture || process.env.MC_PLAIN_POWERED_BUTTON_SUPPORT === '1'
 const noteRepeaterFixture = process.env.MC_PLAIN_NOTE_REPEATER === '1'
 const noteTorchFixture = process.env.MC_PLAIN_NOTE_TORCH === '1'
+const noteAttackFixture = process.env.MC_PLAIN_NOTE_ATTACK_PREVIEW === '1'
 const notePowerFixture = process.env.MC_PLAIN_NOTE_POWER === '1'
 const familyNoteFixture = process.env.MC_PLAIN_NOTE_BASE_FAMILIES === '1'
 const extendedNoteFixture = process.env.MC_PLAIN_NOTE_EXTENDED_BASES === '1' || familyNoteFixture
@@ -4095,6 +4096,58 @@ async function check (server, actor, viewer, enabled) {
     await clear(second)
     assert.ok(exact(false), 'last direct source removal did not close iron trapdoor')
     console.log(`PASS ${actor.version}: direct iron trapdoor power (flag ${enabled}), placement and manual-use controls.`)
+    return
+  }
+  if (noteAttackFixture) {
+    const open = at(0, 2)
+    const covered = at(-2, 0)
+    const occluded = at(2, 0)
+    const blocker = occluded.offset(-1, 0, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    for (const pos of [open, covered, occluded]) await place('note_block', 0, pos)
+    await place('stone', 1, blocker)
+    const cover = covered.offset(0, 1, 0)
+    actor.bot.chat(`/setblock ${cover.x} ${cover.y} ${cover.z} stone`)
+    await wait(() => have(cover, 'stone'), 'actual solid cover did not appear')
+    const events = states.map(() => [])
+    for (const [i, state] of states.entries()) {
+      for (const packet of ['named_sound_effect', 'sound_effect']) {
+        state.bot._client.on(packet, event => {
+          if ((event.soundName ?? event.sound?.data?.soundName) === 'minecraft:block.note_block.harp') events[i].push(event)
+        })
+      }
+    }
+    const count = n => events.every(received => received.length === n)
+    select(4)
+    use(open, 2, [0.5, 0.5, 0])
+    await sendFence()
+    assert.ok(prop(open, 'note', enabled ? '1' : '0') && count(enabled ? 1 : 0),
+      'ordinary right-click tune control did not match block-use flag')
+    for (const received of events) received.length = 0
+    actor.bot.chat('/gamemode survival')
+    await wait(() => actor.bot.game.gameMode === 'survival', 'note actor did not enter Survival')
+    const dig = (pos, face, status) => actor.bot._client.write('block_dig', {
+      status, location: pos, face, sequence: ++actor.sequence
+    })
+    dig(covered, 5, 0)
+    dig(occluded, 4, 0)
+    dig(open, 2, 1)
+    dig(open, 2, 2)
+    await sendFence()
+    assert.ok(count(0) && have(blocker, 'stone'), 'covered, occluded, abort or completion emitted a preview')
+    dig(open, 2, 0)
+    dig(open, 2, 0)
+    dig(open, 2, 1)
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: actual Survival starts and aborts a visible note hit after normal tune and negatives.`)
+    await wait(() => count(enabled ? 1 : 0), 'visible note strike failed to play exact one native pitch')
+    assert.ok(have(open, 'note_block') && prop(open, 'note', enabled ? '1' : '0') && prop(open, 'powered', false),
+      'note preview modified the block')
+    if (enabled) assert.ok(events.every(([sound]) =>
+      sound.pitch === Math.fround(2 ** (-11 / 12)) && sound.x === (open.x + 0.5) * 8 &&
+      sound.y === (open.y + 0.5) * 8 && sound.z === (open.z + 0.5) * 8), 'wrong pitch or position for preview')
+    console.log(`PASS ${actor.version}: a Survival attack previews the unchanged note once, with mute and replay controls (flag ${enabled}).`)
     return
   }
   if (notePowerFixture) {

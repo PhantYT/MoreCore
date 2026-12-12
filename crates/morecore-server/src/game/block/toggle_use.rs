@@ -637,6 +637,16 @@ pub(in crate::game) fn plain_note_playback(state: BlockState) -> Option<(f32, &'
     ))
 }
 
+/// A preview strike on an ordinary note block plays its existing pitch only
+/// if the loaded space above it is known air.
+pub(in crate::game) fn preview_plain_note(
+    state: BlockState,
+    above: Option<BlockState>,
+) -> Option<(f32, &'static str)> {
+    above.filter(|s| s.is_valid() && s.is_air())?;
+    plain_note_playback(state)
+}
+
 /// Cycle one note and learn the instrument from a supported actual base.
 pub(in crate::game) fn tune_plain_note(
     state: BlockState,
@@ -1487,6 +1497,19 @@ mod tests {
             None,
             "unknown is not an off event"
         );
+    }
+
+    #[test]
+    fn preview_plays_current_supported_note_without_tuning_and_only_under_known_air() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let state = block("note_block[instrument=basedrum,note=12,powered=true]");
+        assert_eq!(
+            preview_plain_note(state, Some(BlockState::AIR)),
+            Some((1.0, "minecraft:block.note_block.basedrum"))
+        );
+        assert_eq!(preview_plain_note(state, Some(block("stone"))), None);
+        assert_eq!(preview_plain_note(state, None), None);
+        assert_eq!(preview_plain_note(BlockState::AIR, Some(BlockState::AIR)), None);
     }
 
     #[test]
