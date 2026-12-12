@@ -770,6 +770,17 @@ pub(in crate::game) fn isolated_tripwire_hook_uses_face(hook: BlockState, face: 
         && hook.get("powered") == Some("false")
 }
 
+/// A dry amethyst growth faces away from the single sturdy face it rests on.
+pub(in crate::game) fn dry_amethyst_uses_face(crystal: BlockState, face: Direction) -> bool {
+    crystal.is_valid()
+        && matches!(
+            crystal.block().name,
+            "small_amethyst_bud" | "medium_amethyst_bud" | "large_amethyst_bud" | "amethyst_cluster"
+        )
+        && crystal.get("facing") == Some(face.name())
+        && crystal.get("waterlogged") == Some("false")
+}
+
 /// A dry standing sign is supported from below. Keep this detachment
 /// subset on known full upper faces; wall and hanging signs differ.
 pub(in crate::game) fn dry_standing_sign_uses_support(
@@ -1504,6 +1515,28 @@ mod soil_tests {
         }
         assert!(!isolated_tripwire_hook_uses_face(block("ladder"), East));
         assert!(!isolated_tripwire_hook_uses_face(BlockState(u16::MAX), West));
+    }
+
+    #[test]
+    fn only_dry_amethyst_growths_follow_their_backing_face() {
+        let block = |name: &str| BlockState::parse(name).unwrap();
+        for name in [
+            "small_amethyst_bud",
+            "medium_amethyst_bud",
+            "large_amethyst_bud",
+            "amethyst_cluster",
+        ] {
+            for facing in Direction::ALL {
+                for wet in [false, true] {
+                    let crystal = block(&format!("{name}[facing={},waterlogged={wet}]", facing.name()));
+                    for face in Direction::ALL {
+                        assert_eq!(dry_amethyst_uses_face(crystal, face), face == facing && !wet);
+                    }
+                }
+            }
+        }
+        assert!(!dry_amethyst_uses_face(block("budding_amethyst"), Up));
+        assert!(!dry_amethyst_uses_face(BlockState(u16::MAX), West));
     }
 
     #[test]

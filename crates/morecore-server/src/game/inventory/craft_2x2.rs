@@ -105,6 +105,8 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         _ if mask.count_ones() == 1 && materials.contains(&Some("bone_block")) => ("bone_meal", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("melon_slice")) => ("melon_seeds", 1),
         _ if mask.count_ones() == 1 && materials.contains(&Some("pumpkin")) => ("pumpkin_seeds", 4),
+        _ if mask.count_ones() == 1 && materials.contains(&Some("beetroot")) => ("red_dye", 1),
+        _ if mask.count_ones() == 1 && materials.contains(&Some("bone_meal")) => ("white_dye", 1),
         _ if mask.count_ones() == 1 => (matching_planks?, 4),
         _ => return None,
     };
@@ -120,6 +122,23 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn beetroot_and_bone_meal_make_one_dye_and_leave_the_rest_of_the_stack() {
+        for (input, dye) in [("beetroot", "red_dye"), ("bone_meal", "white_dye")] {
+            for at in 0..4 {
+                let mut grid = [None; 4];
+                grid[at] = Some(item(input, 3));
+                let crafted = plan(grid).unwrap();
+                assert_eq!(crafted.output, item(dye, 1));
+                grid[at] = Some(item(input, 2));
+                assert_eq!(crafted.remaining, grid);
+                grid[(at + 1) % 4] = Some(item("pumpkin_seeds", 1));
+                assert_eq!(plan(grid), None);
+            }
+        }
+        assert_eq!(plan([Some(item("beetroot_seeds", 1)), None, None, None]), None);
+    }
 
     fn item(name: &str, count: i32) -> ItemStack {
         ItemStack::new(item_by_name(name).unwrap(), count)

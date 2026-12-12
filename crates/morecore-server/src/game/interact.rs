@@ -1044,7 +1044,8 @@ impl Region {
                         || block::wool_carpet_uses_support(attachment, before, face)
                         || block::vertical_bell_uses_support(attachment, before, face)
                         || block::simple_pressure_plate_uses_support(attachment, before, face)
-                        || (block::inactive_switch_uses_face(attachment, face)
+                        || ((block::inactive_switch_uses_face(attachment, face)
+                            || block::dry_amethyst_uses_face(attachment, face))
                             && block::known_full_attachment_face(before, face)))
                         && !changes.iter().any(|&(changed, _)| changed == pos)
                         && self.may_build_at(ctx, player, pos)
@@ -1077,6 +1078,7 @@ impl Region {
                     || block::dry_ladder_uses_face(attachment, face)
                     || block::dry_wall_sign_uses_face(attachment, face)
                     || block::isolated_tripwire_hook_uses_face(attachment, face)
+                    || block::dry_amethyst_uses_face(attachment, face)
                     || block::single_wall_bell_uses_support(attachment, before, face)
                     || block::inactive_switch_uses_face(attachment, face)
                 {

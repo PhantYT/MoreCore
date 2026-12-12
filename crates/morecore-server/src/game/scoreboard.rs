@@ -38,7 +38,7 @@ struct Objective {
     render: ScoreRender,
     number_format: NumberFormat,
     scores: BTreeMap<String, i32>,
-    blank_rows: BTreeSet<String>,
+    row_formats: BTreeMap<String, NumberFormat>,
 }
 
 #[derive(Default)]
@@ -136,7 +136,7 @@ pub(super) enum Event {
         objective: String,
         holder: String,
         value: i32,
-        blank_numbers: bool,
+        number_format: NumberFormat,
     },
     Reset {
         objective: String,
@@ -155,12 +155,12 @@ impl Clientbound for Wire<'_> {
                 objective,
                 holder,
                 value,
-                blank_numbers,
+                number_format,
             } => SetScore {
                 objective,
                 holder,
                 value: *value,
-                blank_numbers: *blank_numbers,
+                number_format: number_format.wire(),
             }
             .id(version),
             Event::Reset { objective, holder } => ResetScore { objective, holder }.id(version),
@@ -211,12 +211,12 @@ impl Clientbound for Wire<'_> {
                 objective,
                 holder,
                 value,
-                blank_numbers,
+                number_format,
             } => SetScore {
                 objective,
                 holder,
                 value: *value,
-                blank_numbers: *blank_numbers,
+                number_format: number_format.wire(),
             }
             .encode_body(out, version),
             Event::Reset { objective, holder } => ResetScore { objective, holder }.encode_body(out, version),
@@ -283,7 +283,7 @@ impl Scoreboard {
                 render: ScoreRender::Integer,
                 number_format: NumberFormat::Default,
                 scores: BTreeMap::new(),
-                blank_rows: BTreeSet::new(),
+                row_formats: BTreeMap::new(),
             },
         );
         Ok(())
@@ -470,7 +470,11 @@ impl Scoreboard {
                     objective: objective.to_owned(),
                     holder: holder.to_owned(),
                     value,
-                    blank_numbers: self.objectives[objective].blank_rows.contains(holder),
+                    number_format: self.objectives[objective]
+                        .row_formats
+                        .get(holder)
+                        .cloned()
+                        .unwrap_or_default(),
                 });
             }
         }
@@ -506,34 +510,37 @@ impl Scoreboard {
                 objective: objective.to_owned(),
                 holder: holder.to_owned(),
                 value,
-                blank_numbers: state.blank_rows.contains(holder),
+                number_format: state.row_formats.get(holder).cloned().unwrap_or_default(),
             })
             .into_iter()
             .collect())
     }
 
     /// Optional per-row override; never creates a numerical score or changes its value.
-    pub(super) fn set_row_blank(
+    pub(super) fn set_row_format(
         &mut self,
         objective: &str,
         holder: &str,
-        blank: bool,
+        format: NumberFormat,
     ) -> Result<Vec<Event>, Error> {
         Self::checked_holder(holder)?;
         let visible = self.is_displayed(objective);
         let state = self.objectives.get_mut(objective).ok_or(Error::NotFound)?;
         let value = *state.scores.get(holder).ok_or(Error::MissingScore)?;
-        let changed = if blank {
-            state.blank_rows.insert(holder.to_owned())
+        if state.row_formats.get(holder).unwrap_or(&NumberFormat::Default) == &format {
+            return Ok(Vec::new());
+        }
+        if format == NumberFormat::Default {
+            state.row_formats.remove(holder);
         } else {
-            state.blank_rows.remove(holder)
-        };
-        Ok((changed && visible)
+            state.row_formats.insert(holder.to_owned(), format.clone());
+        }
+        Ok(visible
             .then(|| Event::Set {
                 objective: objective.to_owned(),
                 holder: holder.to_owned(),
                 value,
-                blank_numbers: blank,
+                number_format: format,
             })
             .into_iter()
             .collect())
@@ -573,7 +580,7 @@ impl Scoreboard {
         let visible = self.is_displayed(objective);
         let state = self.objectives.get_mut(objective).ok_or(Error::NotFound)?;
         state.scores.remove(holder).ok_or(Error::MissingScore)?;
-        state.blank_rows.remove(holder);
+        state.row_formats.remove(holder);
         Ok(visible
             .then(|| Event::Reset {
                 objective: objective.to_owned(),
@@ -591,7 +598,7 @@ impl Scoreboard {
         let mut events = Vec::new();
         for (name, objective) in &mut self.objectives {
             if objective.scores.remove(holder).is_some() {
-                objective.blank_rows.remove(holder);
+                objective.row_formats.remove(holder);
                 removed = true;
                 if self.slots.iter().flatten().any(|tracked| tracked == name) {
                     events.push(Event::Reset {
@@ -614,7 +621,7 @@ impl Scoreboard {
                 objective: objective.to_owned(),
                 holder: holder.clone(),
                 value: *value,
-                blank_numbers: state.blank_rows.contains(holder),
+                number_format: state.row_formats.get(holder).cloned().unwrap_or_default(),
             }));
         }
     }
@@ -830,13 +837,13 @@ mod tests {
                     objective: "a".into(),
                     holder: "a".into(),
                     value: -7,
-                    blank_numbers: false,
+                    number_format: NumberFormat::Default,
                 },
                 Event::Set {
                     objective: "a".into(),
                     holder: "z".into(),
                     value: i32::MIN,
-                    blank_numbers: false,
+                    number_format: NumberFormat::Default,
                 }
             ]
         );
@@ -948,7 +955,7 @@ mod tests {
                 objective: "v".into(),
                 holder: "absent".into(),
                 value: -3,
-                blank_numbers: false,
+                number_format: NumberFormat::Default,
             }]
         );
         assert!(
@@ -1008,7 +1015,7 @@ mod tests {
             objective: "visible".into(),
             holder: holder.into(),
             value,
-            blank_numbers: false,
+            number_format: NumberFormat::Default,
         };
         assert_eq!(
             board
@@ -1048,7 +1055,7 @@ mod tests {
                 objective: "a".into(),
                 holder: "holder".into(),
                 value: i32::MIN,
-                blank_numbers: false,
+                number_format: NumberFormat::Default,
             }]
         );
         board.add_to_score("a", "holder", -1).unwrap();
@@ -1165,54 +1172,84 @@ mod tests {
         let mut board = Scoreboard::default();
         board.create("a", Text::literal("A")).unwrap();
         board.create("b", Text::literal("B")).unwrap();
-        assert_eq!(board.set_row_blank("a", "@a", true), Err(Error::InvalidHolder));
-        assert_eq!(board.set_row_blank("a", "row", true), Err(Error::MissingScore));
+        assert_eq!(
+            board.set_row_format("a", "@a", NumberFormat::Blank),
+            Err(Error::InvalidHolder)
+        );
+        assert_eq!(
+            board.set_row_format("a", "row", NumberFormat::Blank),
+            Err(Error::MissingScore)
+        );
         board.set_score("a", "row", 7).unwrap();
         board.set_score("b", "row", 8).unwrap();
-        assert!(board.set_row_blank("a", "row", true).unwrap().is_empty());
+        assert!(
+            board
+                .set_row_format("a", "row", NumberFormat::Blank)
+                .unwrap()
+                .is_empty()
+        );
         board.display(ScoreSlot::Sidebar, Some("a")).unwrap();
         board.display(ScoreSlot::List, Some("b")).unwrap();
         let snapshot = board.snapshot();
         assert!(snapshot.iter().any(
-            |e| matches!(e, Event::Set { objective, value: 7, blank_numbers: true, .. } if objective == "a")
+            |e| matches!(e, Event::Set { objective, value: 7, number_format: NumberFormat::Blank, .. } if objective == "a")
         ));
         assert!(snapshot.iter().any(
-            |e| matches!(e, Event::Set { objective, value: 8, blank_numbers: false, .. } if objective == "b")
+            |e| matches!(e, Event::Set { objective, value: 8, number_format: NumberFormat::Default, .. } if objective == "b")
         ));
-        assert!(board.set_row_blank("a", "row", true).unwrap().is_empty());
+        assert!(
+            board
+                .set_row_format("a", "row", NumberFormat::Blank)
+                .unwrap()
+                .is_empty()
+        );
         assert!(matches!(
             board.add_to_score("a", "row", 1).unwrap()[0],
             Event::Set {
                 value: 8,
-                blank_numbers: true,
+                number_format: NumberFormat::Blank,
                 ..
             }
         ));
         assert!(matches!(
-            board.set_row_blank("a", "row", false).unwrap()[0],
+            board.set_row_format("a", "row", NumberFormat::Default).unwrap()[0],
             Event::Set {
                 value: 8,
-                blank_numbers: false,
+                number_format: NumberFormat::Default,
                 ..
             }
         ));
-        board.set_row_blank("a", "row", true).unwrap();
+        board.set_row_format("a", "row", NumberFormat::Blank).unwrap();
         board.reset_holder("row").unwrap();
         assert!(matches!(
             board.set_score("a", "row", 9).unwrap()[0],
             Event::Set {
                 value: 9,
-                blank_numbers: false,
+                number_format: NumberFormat::Default,
                 ..
             }
         ));
-        board.set_row_blank("a", "row", true).unwrap();
+        board.set_row_format("a", "row", NumberFormat::Blank).unwrap();
+        let fixed = NumberFormat::Fixed(Box::new(Text::literal("Points")));
+        assert!(
+            matches!(board.set_row_format("a", "row", fixed.clone()).unwrap()[0],
+            Event::Set { value: 9, ref number_format, .. } if *number_format == fixed)
+        );
+        assert!(
+            board
+                .set_row_format("a", "row", fixed.clone())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(board.snapshot().iter().any(|e| matches!(e,
+            Event::Set { objective, value: 9, number_format, .. } if objective == "a" && *number_format == fixed)));
+        assert_eq!(board.get_score("a", "row"), Ok(9));
         board.reset_score("a", "row").unwrap();
         assert!(matches!(
             board.set_score("a", "row", 10).unwrap()[0],
             Event::Set {
                 value: 10,
-                blank_numbers: false,
+                number_format: NumberFormat::Default,
                 ..
             }
         ));

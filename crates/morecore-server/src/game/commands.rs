@@ -564,6 +564,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let holder = t.argument(format, "holder", word, false);
                     let objective = t.argument(holder, "objective", word, true);
                     t.literal(objective, "blank", true);
+                    let fixed = t.literal(objective, "fixed", false);
+                    t.argument(fixed, "contents", greedy, true);
                     let operation = t.literal(players, "operation", false);
                     let holder = t.argument(operation, "target", word, false);
                     let objective = t.argument(holder, "targetObjective", word, false);
@@ -859,6 +861,7 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "blaze_powder",
     "slime_ball",
     "spider_eye",
+    "beetroot",
 ];
 const TEST_HOES: &[&str] = &[
     "wooden_hoe",
@@ -1053,7 +1056,7 @@ fn options<'a>(
             "operation",
             "numberformat",
         ],
-        ("scoreboard", ["players", "numberformat", _, _]) => &["blank"],
+        ("scoreboard", ["players", "numberformat", _, _]) => &["blank", "fixed"],
         ("scoreboard", ["objectives"]) => &["add", "remove", "list", "modify", "setdisplay"],
         ("scoreboard", ["objectives", "modify", _]) => &["displayname", "numberformat", "rendertype"],
         ("scoreboard", ["objectives", "modify", _, "numberformat"]) => &["blank", "fixed"],
@@ -1550,15 +1553,32 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
                 .operate(target_objective, target, operation, source_objective, source)
         }
         ["players", "numberformat", holder, objective] => {
-            g.scoreboard.set_row_blank(objective, holder, false)
+            g.scoreboard
+                .set_row_format(objective, holder, NumberFormat::Default)
         }
         ["players", "numberformat", holder, objective, "blank"] => {
-            g.scoreboard.set_row_blank(objective, holder, true)
+            g.scoreboard
+                .set_row_format(objective, holder, NumberFormat::Blank)
+        }
+        ["players", "numberformat", holder, objective, "fixed", _, ..] => {
+            let mut tail = rest;
+            for token in ["players", "numberformat", holder, objective, "fixed"] {
+                tail = tail[token.len()..].trim_start();
+            }
+            let Some(contents) = fixed_scoreboard_text(tail) else {
+                fail(
+                    g,
+                    "Expected fixed numberformat with one plain JSON string or text object, up to 64 UTF-16 units.",
+                );
+                return;
+            };
+            g.scoreboard
+                .set_row_format(objective, holder, NumberFormat::Fixed(Box::new(contents)))
         }
         ["players", "numberformat", ..] => {
             fail(
                 g,
-                "Expected players numberformat <holder> <objective> [blank]. Modern clients only render the override.",
+                "Expected players numberformat <holder> <objective> [blank|fixed <plain JSON text>]. Modern clients only render the override.",
             );
             return;
         }
@@ -5180,6 +5200,10 @@ mod tests {
     #[test]
     fn test_item_fixture_is_operator_only_and_accepts_plain_stone_family() {
         assert_eq!(parse_test_item(&["test-item", "stone"]), Some(("stone", 1)));
+        assert_eq!(
+            parse_test_item(&["test-item", "beetroot", "2"]),
+            Some(("beetroot", 2))
+        );
         assert_eq!(
             parse_test_item(&["test-item", "minecraft:andesite", "64"]),
             Some(("andesite", 64))

@@ -414,7 +414,7 @@ try {
   await expect(first, row + ' blank', 'command.unknown.command')
   await expect(ops[2], '/scoreboard players numberformat * styled blank', 'not a selector')
   await expect(ops[2], '/scoreboard players numberformat Unknown styled blank', 'No such scoreboard score.')
-  await expect(ops[2], row + ' fixed "Ready"', 'Expected players numberformat')
+  await expect(ops[2], row + ' fixed {"text":"Unsafe","clickEvent":{}}', 'Expected fixed numberformat')
   await expect(ops[2], row, 'Scoreboard updated')
   await expectCounts(rowBase)
   await expect(ops[2], row + ' blank', 'Scoreboard updated')
@@ -438,6 +438,43 @@ try {
   await expect(ops[2], row, 'Scoreboard updated')
   await expectCounts(rowBase.map(([c, n]) => [c, n + 3]))
   for (const [c, n] of rowBase) verifyRow(c, c.scoreEvents[n + 2], 0, false)
+  const literalBase = rowBase.map(([c, n]) => [c, n + 3])
+  const literal = 'Fixed row 一'
+  const fixedRow = row + ' fixed {"text":"' + literal + '"}'
+  await expect(first, fixedRow, 'command.unknown.command')
+  await expect(ops[2], fixedRow, 'Scoreboard updated')
+  await expect(ops[2], row + ' fixed "' + literal + '"', 'Scoreboard updated')
+  await expect(ops[2], '/scoreboard players get StyledSwap styled', 'Scoreboard score: 0')
+  await expect(ops[2], '/scoreboard players remove StyledSwap styled 1', 'Scoreboard updated')
+  await expectCounts(literalBase.map(([c, n]) => [c, n + 2]))
+  function verifyFixedRow (c, packet, value) {
+    assert.deepEqual([packet.kind, packet.itemName, packet.scoreName, packet.value],
+      ['scoreboard_score', 'StyledSwap', 'styled', value])
+    if (c.version === '1.16.5') {
+      assert.equal(packet.number_format, undefined)
+      assert.equal(packet.styling, undefined)
+    } else {
+      assert.equal(packet.number_format, 2)
+      assert(JSON.stringify(packet.styling).includes(literal))
+    }
+  }
+  for (const [c, n] of literalBase) {
+    verifyFixedRow(c, c.scoreEvents[n], 0)
+    verifyFixedRow(c, c.scoreEvents[n + 1], -1)
+  }
+  const literalJoin = open('LiteralViewer', versions[1])
+  await until(() => literalJoin.joined && literalJoin.chunks > 0 &&
+    literalJoin.scoreEvents.some(p => p.kind === 'scoreboard_score' && p.itemName === 'StyledSwap'),
+  'Fixed score-row snapshot not received')
+  verifyFixedRow(literalJoin, literalJoin.scoreEvents.find(p => p.kind === 'scoreboard_score' && p.itemName === 'StyledSwap'), -1)
+  await expect(ops[2], row + ' blank', 'Scoreboard updated')
+  await expect(ops[2], row, 'Scoreboard updated')
+  await expectCounts(literalBase.map(([c, n]) => [c, n + 4]))
+  for (const [c, n] of literalBase) {
+    verifyRow(c, c.scoreEvents[n + 2], -1, true)
+    verifyRow(c, c.scoreEvents[n + 3], -1, false)
+  }
+  console.log('PASS native fixed score row, unchanged score, dedup, legacy numeric fallback and modern snapshot.')
   console.log('PASS native per-holder blank override, signed updates, reset, legacy fallback and join.')
   console.log('PASS native fixed scoreboard text on 1.21.4/1.21.11, legacy fallback, dedup and snapshot.')
   console.log('PASS native blank scoreboard number format in 1.21.4/1.21.11, legacy fallback, reset, ACL and snapshot.')

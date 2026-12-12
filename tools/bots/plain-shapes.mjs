@@ -768,6 +768,44 @@ async function check (server, actor, viewer, enabled) {
   'isolated tripwire hook backing support opt-in/default mismatch')
   console.log(`PASS ${actor.version}: direct stone support for isolated tripwire hook (neighbor flag ${enabled}).`)
 
+  if (!actor.legacy) {
+    if (!enabled) {
+      await dig(wallLight)
+      await dig(uprightLantern)
+      await dig(otherPlate)
+    }
+    await place('stone', 0, uprightChain)
+    await place('stone', 0, decoyWall)
+    await place('stone', 0, otherPlate)
+    await place('stone', 0, bellCeiling)
+    await dig(otherPlate)
+    ladder(uprightChain, 5, 'small_amethyst_bud')
+    ladder(uprightChain, 1, 'medium_amethyst_bud')
+    ladder(bellCeiling, 0, 'amethyst_cluster')
+    const crystals = [
+      [wallLight, 'small_amethyst_bud', 'east'],
+      [uprightLantern, 'medium_amethyst_bud', 'up'],
+      [otherPlate, 'amethyst_cluster', 'down']
+    ]
+    for (const [pos, name, facing] of crystals) {
+      await wait(() => states.every(client => block(client, pos)?.name === name),
+        'amethyst fixture did not place ' + name)
+      await checkProps(pos, { facing, waterlogged: false }, 'incorrect dry amethyst fixture')
+    }
+    await dig(decoyWall)
+    await sendFence()
+    await checkProps(wallLight, { facing: 'east', waterlogged: false },
+      'unrelated north side changed dry amethyst bud')
+    await dig(uprightChain)
+    await dig(bellCeiling)
+    await sendFence()
+    for (const [pos, name] of crystals) {
+      assert.ok(states.every(client => block(client, pos)?.name === (enabled ? 'air' : name)),
+        name + ' backing support opt-in/default mismatch')
+    }
+    console.log(`PASS ${actor.version}: direct wall, floor and ceiling supports for dry amethyst (neighbor flag ${enabled}).`)
+  }
+
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {
     east: arms, west: arms, north: 'none', south: 'none', up, waterlogged: false

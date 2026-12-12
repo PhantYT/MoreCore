@@ -107,6 +107,35 @@ fn check_name(s: &str, max: usize, field: &'static str, v: ProtocolVersion) -> R
     Ok(())
 }
 
+fn fixed_number_text(
+    format: Option<ScoreNumberFormat<'_>>,
+    v: ProtocolVersion,
+) -> Result<Vec<u8>, EncodeError> {
+    let mut bytes = Vec::new();
+    if let Some(ScoreNumberFormat::Fixed(text)) = format {
+        write_text(&mut bytes, text, v)?;
+        if bytes.len() > MAX_TITLE_BYTES {
+            return Err(EncodeError::Unrepresentable(
+                "scoreboard fixed number text length",
+                v.name(),
+            ));
+        }
+    }
+    Ok(bytes)
+}
+
+fn write_number_format(out: &mut Vec<u8>, format: Option<ScoreNumberFormat<'_>>, fixed: &[u8]) {
+    out.write_bool(format.is_some());
+    match format {
+        None => {}
+        Some(ScoreNumberFormat::Blank) => out.write_varint(0),
+        Some(ScoreNumberFormat::Fixed(_)) => {
+            out.write_varint(2);
+            out.write_bytes(fixed);
+        }
+    }
+}
+
 impl Clientbound for ScoreObjective<'_> {
     const NAME: &'static str = "scoreboard_objective";
 
@@ -131,33 +160,18 @@ impl Clientbound for ScoreObjective<'_> {
                 ));
             }
         }
-        let mut fixed_bytes = Vec::new();
-        if let (true, Some(ScoreNumberFormat::Fixed(text))) =
-            (v != V1_16_5 && render.is_some(), self.number_format)
-        {
-            write_text(&mut fixed_bytes, text, v)?;
-            if fixed_bytes.len() > MAX_TITLE_BYTES {
-                return Err(EncodeError::Unrepresentable(
-                    "scoreboard fixed number text length",
-                    v.name(),
-                ));
-            }
-        }
+        let fixed = if v != V1_16_5 && render.is_some() {
+            fixed_number_text(self.number_format, v)?
+        } else {
+            Vec::new()
+        };
         out.write_string_checked(self.name, MAX_OBJECTIVE)?;
         out.write_u8(action);
         if let Some(render) = render {
             out.write_bytes(&title_bytes);
             out.write_varint(render as i32);
             if v != V1_16_5 {
-                out.write_bool(self.number_format.is_some());
-                match self.number_format {
-                    None => {}
-                    Some(ScoreNumberFormat::Blank) => out.write_varint(0),
-                    Some(ScoreNumberFormat::Fixed(_)) => {
-                        out.write_varint(2);
-                        out.write_bytes(&fixed_bytes);
-                    }
-                }
+                write_number_format(out, self.number_format, &fixed);
             }
         }
         Ok(())
@@ -191,12 +205,12 @@ impl Clientbound for ScoreDisplay<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SetScore<'a> {
     pub holder: &'a str,
     pub objective: &'a str,
     pub value: i32,
-    pub blank_numbers: bool,
+    pub number_format: Option<ScoreNumberFormat<'a>>,
 }
 
 impl Clientbound for SetScore<'_> {
@@ -209,6 +223,11 @@ impl Clientbound for SetScore<'_> {
     fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
         check_name(self.holder, MAX_HOLDER, "scoreboard holder", v)?;
         check_name(self.objective, MAX_OBJECTIVE, "scoreboard objective name", v)?;
+        let fixed = if v != V1_16_5 {
+            fixed_number_text(self.number_format, v)?
+        } else {
+            Vec::new()
+        };
         out.write_string_checked(self.holder, MAX_HOLDER)?;
         if v == V1_16_5 {
             out.write_varint(0); // create/change score
@@ -217,10 +236,7 @@ impl Clientbound for SetScore<'_> {
         out.write_varint(self.value);
         if v != V1_16_5 {
             out.write_bool(false); // optional display name absent
-            out.write_bool(self.blank_numbers);
-            if self.blank_numbers {
-                out.write_varint(0); // minecraft:blank, no payload
-            }
+            write_number_format(out, self.number_format, &fixed);
         }
         Ok(())
     }
@@ -321,32 +337,41 @@ mod tests {
     }
 
     #[test]
-    fn blank_score_row_formats_only_modern_clients() {
-        for (v, [_, _, score_id, _]) in LAYOUTS {
-            let frame = encode(
-                &SetScore {
-                    holder: "row",
-                    objective: "round",
-                    value: -7,
-                    blank_numbers: true,
-                },
-                v,
-            )
-            .unwrap();
-            let mut r = Reader::new(&frame);
-            assert_eq!(r.varint(), Ok(score_id));
-            assert_eq!(r.string(40).unwrap(), "row");
-            if v == V1_16_5 {
-                assert_eq!(r.varint(), Ok(0));
+    fn score_row_formats_only_modern_clients() {
+        let fixed = Text::literal("Round 一");
+        for (number_format, kind) in [
+            (ScoreNumberFormat::Blank, 0),
+            (ScoreNumberFormat::Fixed(&fixed), 2),
+        ] {
+            for (v, [_, _, score_id, _]) in LAYOUTS {
+                let frame = encode(
+                    &SetScore {
+                        holder: "row",
+                        objective: "round",
+                        value: -7,
+                        number_format: Some(number_format),
+                    },
+                    v,
+                )
+                .unwrap();
+                let mut r = Reader::new(&frame);
+                assert_eq!(r.varint(), Ok(score_id));
+                assert_eq!(r.string(40).unwrap(), "row");
+                if v == V1_16_5 {
+                    assert_eq!(r.varint(), Ok(0));
+                }
+                assert_eq!(r.string(16).unwrap(), "round");
+                assert_eq!(r.varint(), Ok(-7));
+                if v != V1_16_5 {
+                    assert_eq!(r.u8(), Ok(0));
+                    assert_eq!(r.u8(), Ok(1));
+                    assert_eq!(r.varint(), Ok(kind));
+                    if kind == 2 {
+                        title(&mut r, v);
+                    }
+                }
+                r.finish().unwrap();
             }
-            assert_eq!(r.string(16).unwrap(), "round");
-            assert_eq!(r.varint(), Ok(-7));
-            if v != V1_16_5 {
-                assert_eq!(r.u8(), Ok(0));
-                assert_eq!(r.u8(), Ok(1));
-                assert_eq!(r.varint(), Ok(0));
-            }
-            r.finish().unwrap();
         }
     }
 
@@ -450,7 +475,7 @@ mod tests {
                 holder: "synthetic",
                 objective: "round",
                 value: -37,
-                blank_numbers: false,
+                number_format: None,
             };
             let wire = encode(&score, v).unwrap();
             let mut r = Reader::new(&wire);
@@ -508,7 +533,7 @@ mod tests {
                 holder: &holder,
                 objective: "round",
                 value: 0,
-                blank_numbers: false,
+                number_format: None,
             };
             assert_eq!(
                 encode(&score, v),
