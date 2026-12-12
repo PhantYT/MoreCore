@@ -5174,6 +5174,41 @@ impl Region {
         self.change_blocks(ctx, &[(pos, next)], None)
     }
 
+    pub(super) fn try_fill_plain_stone_slab(&mut self, ctx: &Shared<'_>, player: usize, hand: Hand) -> bool {
+        let p = &self.players[player];
+        if hand != Hand::Main
+            || p.game_mode != GameMode::Creative
+            || p.sneaking
+            || p.inventory.off_hand().is_some()
+            || p.open_furnace.is_some()
+            || p.open_workbench.is_some()
+            || p.inventory.cursor().is_some()
+            || !p.inventory.main_hand().is_some_and(|held| {
+                held.count == 1
+                    && held.damage == 0
+                    && morecore_data::ITEMS
+                        .get(usize::from(held.item))
+                        .is_some_and(|item| item.name == "water_bucket")
+            })
+        {
+            return false;
+        }
+        let eye = [p.pos[0], p.pos[1] + eye_height(p), p.pos[2]];
+        let Some((pos, wet)) = block::bucket_slab::aimed_dry_slab(eye, p.pitch, |pos| {
+            ((ctx.world.min_y()..=ctx.world.max_y()).contains(&pos.y)
+                && self.may_use(pos.chunk())
+                && p.view.sent.contains(&pos.chunk()))
+            .then(|| self.chunks.loaded_terrain_block(pos))
+            .flatten()
+        }) else {
+            return true;
+        };
+        if self.vetted_terrain_item_target(ctx, player, pos) {
+            self.change_blocks(ctx, &[(pos, wet)], None);
+        }
+        true
+    }
+
     pub(super) fn try_place_plain_lily_pad(&mut self, ctx: &Shared<'_>, player: usize, hand: Hand) -> bool {
         let p = &self.players[player];
         if hand != Hand::Main

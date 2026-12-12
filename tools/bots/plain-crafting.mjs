@@ -26,6 +26,7 @@ const testWorkbenchChest = testTrappedChest || process.env.MC_PLAIN_WORKBENCH_CH
 const testWorkbenchTripwire = process.env.MC_PLAIN_WORKBENCH_TRIPWIRE === '1'
 const testWorkbenchIronBars = process.env.MC_PLAIN_WORKBENCH_IRON_BARS === '1'
 const testWorkbenchRepeater = process.env.MC_PLAIN_WORKBENCH_REPEATER === '1'
+const testWorkbenchGlassPane = process.env.MC_PLAIN_WORKBENCH_GLASS_PANE === '1'
 const testWorkbenchCompass = process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
 const testCauldronRefill = process.env.MC_PLAIN_SURVIVAL_CAULDRON_REFILL === '1'
 const testCauldronWater = testCauldronRefill || process.env.MC_PLAIN_SURVIVAL_CAULDRON_WATER === '1'
@@ -64,7 +65,7 @@ const testWorkbenchHotbarGrid = process.env.MC_PLAIN_WORKBENCH_HOTBAR_GRID === '
 const testWorkbenchBackpackSplit = process.env.MC_PLAIN_WORKBENCH_BACKPACK_SPLIT === '1'
 const testWorkbenchShiftReturn = process.env.MC_PLAIN_WORKBENCH_SHIFT_RETURN === '1'
 const testWorkbenchShiftStage = process.env.MC_PLAIN_WORKBENCH_SHIFT_STAGE === '1'
-const testWorkbench = testWorkbenchShiftStage || testWorkbenchShiftReturn || testWorkbenchBackpackSplit || testWorkbenchNoteBlock || testWorkbenchRepeater || testWorkbenchChest || testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
+const testWorkbench = testWorkbenchGlassPane || testWorkbenchShiftStage || testWorkbenchShiftReturn || testWorkbenchBackpackSplit || testWorkbenchNoteBlock || testWorkbenchRepeater || testWorkbenchChest || testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
   testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || testWorkbenchDropper || testWorkbenchHotbarGrid || process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
@@ -180,7 +181,7 @@ function enter (server, profile) {
     if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
   })
   bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
-  if (testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage) {
+  if (testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane) {
     state.dropItems = new Map()
     bot._client.on('entity_metadata', p => {
       const item = p.metadata?.find(entry => entry.key === (state.legacy ? 7 : 8))?.value
@@ -331,7 +332,7 @@ async function check (server, state, index, enabled, stems) {
       })), [], 'unexpected ground item in isolated furnace plot')
       assert.deepEqual(new Set(observed.map(drop => drop.entityId)), furnaceFixtureIds)
     }
-    if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage) await receiveFurnaceMaterial(input, initial, 36)
+    if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane) await receiveFurnaceMaterial(input, initial, 36)
     else await receive(input, initial)
     const table = { x: Math.floor(x + 2), y: 3, z: 5 }
     const interact = () => state.bot._client.write('block_place', {
@@ -346,7 +347,7 @@ async function check (server, state, index, enabled, stems) {
       await teleport(server, state, [x + 2, 4, 5.5])
       assert.equal(since(first, 'open_window'), undefined, 'menu opt-in must default to off')
       assert.equal(itemName(state.slots[36]), `cobblestone:${initial}`)
-      if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage) assertFurnaceGround()
+      if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane) assertFurnaceGround()
       console.log(`PASS ${state.version}: no ${testFurnace ? 'furnace' : 'crafting-table'} screen without explicit opt-in.`)
       return
     }
@@ -1231,6 +1232,41 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 38: 'redstone:1', 40: 'note_block:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: eight 2×2-crafted planks surround center dust, yielding exactly one note block into the numbered hotbar slot.`)
+      return
+    }
+
+    if (testWorkbenchGlassPane) {
+      state.bot.chat('/give @s minecraft:glass 7')
+      await wait(() => itemName(state.slots[37]) === 'glass:7', 'ordinary glass missing from canonical inventory')
+      const stage = async (live, correct) => {
+        live = await action(live, 38, 0, 0)
+        for (const cell of correct ? [4, 5, 6, 7, 8, 9] : [4, 5, 6, 7, 8]) {
+          live = await action(live, cell, 0, 1)
+        }
+        live = await action(live, 38, 0, 0)
+        if (!correct) {
+          live = await action(live, 37, 0, 0)
+          live = await action(live, 9, 0, 1)
+          live = await action(live, 37, 0, 0)
+        }
+        return live
+      }
+      let live = await stage(await open(), false)
+      assert.equal(itemName(live.items[0]), null, 'mixed cobblestone must not preview')
+      live = await action(live, 0, 1, 0, false)
+      await close(live)
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'glass:7' })
+      live = await stage(await open(), true)
+      assert.equal(itemName(live.items[0]), 'glass_pane:16', 'proper glass rows must yield 16 panes')
+      live = await action(live, 0, 0, 0)
+      await verifyCursor(live, 'glass_pane:16')
+      live = await action(live, 43, 0, 0)
+      await verifyCursor(live, null)
+      live = await action(live, 0, 1, 0, false)
+      await close(live)
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'glass:1', 42: 'glass_pane:16' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: native 3×3 panes require two rows of ordinary glass, issue 16 once, and conserve incorrect inputs.`)
       return
     }
 

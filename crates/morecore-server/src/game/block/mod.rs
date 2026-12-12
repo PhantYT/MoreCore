@@ -8,6 +8,7 @@
 
 pub(super) mod beetroot_harvest;
 pub(super) mod bell_ring;
+pub(super) mod bucket_slab;
 pub(super) mod campfire_signal;
 pub(super) mod carrot_harvest;
 pub(super) mod chest_pair;

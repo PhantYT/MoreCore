@@ -40,6 +40,7 @@ enum Ingredient {
     Redstone,
     RedstoneTorch,
     Stone,
+    Glass,
     Chest,
     TripwireHook,
 }
@@ -54,6 +55,7 @@ impl Ingredient {
             "redstone" => Some(Self::Redstone),
             "redstone_torch" => Some(Self::RedstoneTorch),
             "stone" => Some(Self::Stone),
+            "glass" => Some(Self::Glass),
             "chest" => Some(Self::Chest),
             "tripwire_hook" => Some(Self::TripwireHook),
             // These canonical plank blocks share names with the matching vanilla
@@ -149,6 +151,7 @@ impl Workbench {
             }
             LADDER_H if uniform(Stick) => ("ladder", 3),
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Iron) => ("iron_bars", 16),
+            IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::Glass) => ("glass_pane", 16),
             IRON_BARS_UPPER | IRON_BARS_LOWER
                 if {
                     let top = mask.trailing_zeros() as usize;
@@ -997,6 +1000,33 @@ mod tests {
         assert_eq!(bench.backpack[29], Some(item("redstone", 1)));
         assert_eq!(bench.backpack[31], Some(item("note_block", 1)));
         assert!(bench.result().is_none());
+    }
+
+    #[test]
+    fn plain_glass_pane_requires_six_exact_glass_at_both_row_offsets() {
+        for offset in [0_i16, 3] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("glass", 7));
+            backpack[28] = Some(item("stone", 1));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for cell in 1..=5 {
+                assert!(bench.pickup(cell + offset, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(6 + offset, 0));
+            assert!(bench.result().is_none());
+            assert!(bench.shift_return_grid(6 + offset));
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(6 + offset, 1));
+            assert!(bench.pickup(37, 0));
+            assert_eq!(bench.result(), Some(item("glass_pane", 16)));
+            let plan = bench.craft_plan(false).unwrap();
+            assert_eq!(plan.backpack[27], Some(item("glass", 1)));
+            assert_eq!(plan.backpack[28], Some(item("stone", 1)));
+            assert_eq!(plan.backpack[35], Some(item("glass_pane", 16)));
+        }
     }
 
     #[test]

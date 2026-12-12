@@ -40,6 +40,7 @@ const composterFixture = process.env.MC_PLAIN_COMPOSTERS === '1'
 const spongeFixture = process.env.MC_PLAIN_SPONGE_POCKETS === '1'
 const lilyFixture = process.env.MC_PLAIN_LILY_PADS === '1'
 const lilyIceFixture = process.env.MC_PLAIN_LILY_PADS_ICE === '1'
+const stoneSlabBucketFixture = process.env.MC_PLAIN_WATER_BUCKET_SLAB === '1'
 const lilyFlowing = process.env.MC_PLAIN_LILY_FLOWING === '1'
 const tallFlowerFertilizer = process.env.MC_PLAIN_TALL_FLOWER_FERTILIZER === '1'
 const tallFlowerSoilFixture = process.env.MC_PLAIN_TALL_FLOWER_SOIL === '1'
@@ -171,6 +172,7 @@ async function launch (label, experimental) {
       (lilyFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${lilyFlowing ? 3 : 0}]"\n` : '') +
       ((lilyFixture || lilyIceFixture) && experimental ? 'experimental-lily-pad-surface = true\n' : '') +
       (lilyIceFixture && experimental ? 'experimental-lily-pad-ice = true\n' : '') +
+      (stoneSlabBucketFixture && experimental ? 'experimental-water-bucket-slab = true\n' : '') +
       (spongeFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
       (spongeFixture && experimental ? 'experimental-sponge-source-pockets = true\n' : '') +
       (composterFixture && experimental ? 'experimental-plain-composters = true\nexperimental-ground-items = true\n' : '') +
@@ -1530,6 +1532,69 @@ async function check (server, actor, viewer, enabled) {
       'red concrete acted as wool, or caused unexpected sound or pitch reset')
     }
     console.log(`PASS ${actor.version}: ${enabled ? 'six exact known bases rebind silently and play at the preserved pitch' : 'extended note bases remain disabled'}.`)
+    return
+  }
+  if (stoneSlabBucketFixture) {
+    const bottom = at(0, 2)
+    const top = at(0, -2)
+    const double = at(2, 0)
+    const back = top.offset(-1, 0, 0)
+    const cover = bottom.offset(0, 1, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const exact = (pos, shape, wet) => have(pos, 'stone_slab') && prop(pos, 'type', shape) && prop(pos, 'waterlogged', wet)
+    await place('stone', 0, back)
+    await place('stone_slab', 1, bottom)
+    await place('stone_slab', 1, double)
+    use(double, 1, [0.5, 0.5, 0.5])
+    await wait(() => exact(double, 'double', false), 'native double-slab control did not merge')
+    use(back, 5, [1, 0.85, 0.5])
+    await wait(() => exact(top, 'top', false), 'native upper slab control was not placed')
+    await place('stone', 0, cover)
+    actor.bot._client.write('set_creative_slot', {
+      slot: 38, item: Item.toNotch(new Item(actor.bot.registry.itemsByName.water_bucket.id, 1))
+    })
+    select(2)
+    const flags = actor.legacy ? { onGround: false } :
+      { flags: { onGround: false, hasHorizontalCollision: false } }
+    const look = pitch => actor.bot._client.write('look', { yaw: 0, pitch, ...flags })
+    const trigger = () => actor.bot._client.write('use_item', {
+      hand: 0, sequence: ++actor.sequence, rotation: { x: 0, y: 90 }
+    })
+    const moveHigh = async support => {
+      const sky = [support.x + 0.5, 7, support.z + 0.5]
+      const before = actor.positions
+      actor.bot.chat('/tp ' + sky.join(' '))
+      await wait(() => actor.positions > before && equal(actor.position, sky), 'missing slab eye-column teleport')
+      positionPacket(actor, sky, false)
+    }
+    await moveHigh(double)
+    look(90)
+    trigger()
+    await sendFence()
+    assert.ok(exact(double, 'double', false), 'double slab accepted water')
+    await moveHigh(bottom)
+    look(90)
+    trigger()
+    await sendFence()
+    assert.ok(have(cover, 'stone') && exact(bottom, 'bottom', false), 'bucket hit went through a solid obstruction')
+    actor.bot._client.write('block_dig', { status: 0, location: cover, face: 1, sequence: ++actor.sequence })
+    await wait(() => have(cover, 'air'), 'solid cover did not break')
+    look(0)
+    trigger()
+    await sendFence()
+    assert.ok(exact(bottom, 'bottom', false), 'horizontal rotation waterlogged slab')
+    look(90)
+    trigger()
+    await wait(() => exact(bottom, 'bottom', enabled), 'real downward water bucket did not fill the bottom slab')
+    trigger()
+    await sendFence()
+    assert.ok(exact(bottom, 'bottom', enabled) && have(cover, 'air'), 'repeat bucket use changed slab or created free water')
+    await moveHigh(top)
+    look(90)
+    trigger()
+    await wait(() => exact(top, 'top', enabled), 'real downward water bucket did not fill the top slab')
+    console.log(`PASS ${actor.version}: ${enabled ? 'actual downward bucket fills both single slab shapes; cover/double/horizontal controls unchanged' : 'stone slab bucket behavior remains disabled'}.`)
     return
   }
   if (lilyIceFixture) {

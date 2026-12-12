@@ -8,9 +8,59 @@
 typedef jint (JNICALL *create_vm)(JavaVM **, void **, void *);
 typedef jint (JNICALL *list_vms)(JavaVM **, jsize, jsize *);
 
+#ifdef MC_JNI_CALLBACK_FIXTURE
+#include "fixed_jni_fixture_bytes.h"
+
+static int fixed_callback(JNIEnv *env) {
+    /* Exactly the repository-owned fixture compiled by the runner; no runtime classpath. */
+    jclass fixture = (*env)->DefineClass(env, "morecore/bridgefixture/FixedJniCallback",
+                                        NULL, owned_fixture, (jsize)sizeof owned_fixture);
+    if (fixture == NULL) {
+        return 0;
+    }
+    jmethodID advance = (*env)->GetStaticMethodID(env, fixture, "advance", "(II)I");
+    if (advance == NULL) {
+        (*env)->DeleteLocalRef(env, fixture);
+        return 0;
+    }
+    jint started = (*env)->CallStaticIntMethod(env, fixture, advance, (jint)0, (jint)3);
+    if ((*env)->ExceptionCheck(env) || started != 3) {
+        (*env)->DeleteLocalRef(env, fixture);
+        return 0;
+    }
+    (void)(*env)->CallStaticIntMethod(env, fixture, advance, (jint)0, (jint)9);
+    jthrowable thrown = (*env)->ExceptionOccurred(env);
+    if (thrown == NULL) {
+        (*env)->DeleteLocalRef(env, fixture);
+        return 0;
+    }
+    (*env)->ExceptionClear(env);
+    jclass expected = (*env)->FindClass(env, "java/lang/IllegalStateException");
+    int right_exception = expected != NULL && (*env)->IsInstanceOf(env, thrown, expected);
+    if (expected != NULL) {
+        (*env)->DeleteLocalRef(env, expected);
+    }
+    (*env)->DeleteLocalRef(env, thrown);
+    if (!right_exception) {
+        (*env)->DeleteLocalRef(env, fixture);
+        return 0;
+    }
+    jint finished = (*env)->CallStaticIntMethod(env, fixture, advance, (jint)3, (jint)8);
+    int ok = !(*env)->ExceptionCheck(env) && finished == 8;
+    (*env)->DeleteLocalRef(env, fixture);
+    return ok;
+}
+#else
+static int fixed_callback(JNIEnv *env) {
+    (void)env;
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv) {
-    if (argc != 2 || argv[1][0] != '/') {
-        fputs("Usage: jni_invocation_probe /trusted/jdk/lib/server/libjvm.so\n", stderr);
+    int callback = argc == 3 && strcmp(argv[2], "--fixture") == 0;
+    if ((argc != 2 && !callback) || argv[1][0] != '/') {
+        fputs("Usage: jni_invocation_probe /trusted/jdk/lib/server/libjvm.so [--fixture]\n", stderr);
         return 2;
     }
     void *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
@@ -62,6 +112,11 @@ int main(int argc, char **argv) {
     jsize live = -1;
     seen = NULL;
     int live_ok = list(&seen, 1, &live) == JNI_OK && live == 1 && seen == vm;
+    int callback_ok = !callback || (env != NULL && fixed_callback(env));
+    if (env != NULL && (*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        callback_ok = 0;
+    }
     jint destroyed = (*vm)->DestroyJavaVM(vm);
     if (destroyed != JNI_OK) {
         fputs("DestroyJavaVM did not finish.\n", stderr);
@@ -74,7 +129,14 @@ int main(int argc, char **argv) {
         fputs("Unexpected JVM count or old native JNI interface.\n", stderr);
         return 1;
     }
+    if (!callback_ok) {
+        fputs("Fixed JNI callback failed; the isolated JVM shut down.\n", stderr);
+        return 1;
+    }
     printf("JNI invocation: %d -> %d -> %d; interface 0x%08" PRIx32 "\n",
            before, live, after, (uint32_t)interface_version);
+    if (callback) {
+        puts("JNI fixture: phase 0 -> 3 -> 8; invalid transition exception caught and cleared");
+    }
     return 0;
 }

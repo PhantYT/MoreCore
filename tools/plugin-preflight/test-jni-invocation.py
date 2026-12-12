@@ -43,4 +43,39 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
     assert denied.returncode == 1 and not denied.stdout and "exports are missing" in denied.stderr
     print(started.stdout.strip())
 
+    # A probe built without its fixture must report refusal after a clean shutdown.
+    absent = run(probe, java_home / "lib/server/libjvm.so", "--fixture")
+    assert absent.returncode == 1 and not absent.stdout and "isolated JVM shut down" in absent.stderr
+
+    classes = root / "classes"
+    classes.mkdir()
+    java_fixture = Path(__file__).with_name("FixedJniCallback.java").resolve()
+    compiled = run(java_home / "bin/javac", "-proc:none", "--release", "17",
+                   "-d", classes, java_fixture)
+    assert compiled.returncode == 0, compiled.stderr
+    assert [str(p.relative_to(classes)) for p in classes.rglob("*.class")] == [
+        "morecore/bridgefixture/FixedJniCallback.class"
+    ]
+    class_bytes = (classes / "morecore/bridgefixture/FixedJniCallback.class").read_bytes()
+    assert class_bytes.startswith(bytes.fromhex("cafebabe")) and 1 <= len(class_bytes) <= 8192
+    signed = [str(n if n < 128 else n - 256) for n in class_bytes]
+    (root / "fixed_jni_fixture_bytes.h").write_text(
+        "static const jbyte owned_fixture[] = {\n" +
+        "".join("    " + ", ".join(signed[i:i+16]) + ",\n" for i in range(0, len(signed), 16)) +
+        "};\n"
+    )
+    callback_probe = root / "callback-probe"
+    built = run(cc, "-std=c17", "-Wall", "-Wextra", "-Werror", "-pedantic",
+                "-DMC_JNI_CALLBACK_FIXTURE=1", "-I", root,
+                "-I", java_home / "include", "-I", java_home / "include/linux",
+                source, "-o", callback_probe, "-ldl")
+    assert built.returncode == 0, built.stderr
+    tested = run(callback_probe, java_home / "lib/server/libjvm.so", "--fixture")
+    assert tested.returncode == 0, tested.stderr
+    lines = tested.stdout.splitlines()
+    assert len(lines) == 2 and lines[0].startswith("JNI invocation: 0 -> 1 -> 0;")
+    assert lines[1] == "JNI fixture: phase 0 -> 3 -> 8; invalid transition exception caught and cleared"
+    print(lines[1])
+
 print("Offline JNI invocation: real JDK child, nonexistent library and missing exports passed")
+print("Offline JNI callback: unembedded fixture refused, exact owned phase transition and recovery passed")
