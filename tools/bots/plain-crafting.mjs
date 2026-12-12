@@ -58,7 +58,8 @@ const testFurnaceShiftWhole = process.env.MC_PLAIN_FURNACE_SHIFT_STACK === '1'
 const testFurnaceStack = testFurnaceShiftWhole || testFurnaceMeal || testFurnaceRightSplit || testFurnacePotato || process.env.MC_PLAIN_FURNACE_STACK === '1'
 const testFurnaceOakPlanks = process.env.MC_PLAIN_FURNACE_OAK_PLANKS === '1'
 const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
-const testFurnace = testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceSmoothStone ||
+const testFurnaceCoalBlock = process.env.MC_PLAIN_FURNACE_COAL_BLOCK === '1'
+const testFurnace = testFurnaceCoalBlock || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceSmoothStone ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceOakPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbenchDropper = process.env.MC_PLAIN_WORKBENCH_DROPPER === '1'
@@ -106,7 +107,7 @@ async function launch (label, experimental, stems) {
   await writeFile(join(cwd, 'morecore.toml'),
     '[world]\nexperimental-ground-items = true\nexperimental-plain-inventory = true\n' +
     (experimental ? 'experimental-plain-crafting = true\n' : '') +
-    (testWorkbench && experimental ? 'experimental-workbench = true\n' : '') +
+    ((testWorkbench || testFurnaceCoalBlock) && experimental ? 'experimental-workbench = true\n' : '') +
     (testCauldronWater && experimental ? 'experimental-block-use = true\nexperimental-survival-cauldron-water = true\n' : '') +
     (testCauldronRefill && experimental ? 'experimental-survival-cauldron-refill = true\n' : '') +
     (testWorkbench ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:crafting_table"\n' : '') +
@@ -337,8 +338,8 @@ async function check (server, state, index, enabled, stems) {
     if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock) await receiveFurnaceMaterial(input, initial, 36)
     else await receive(input, initial)
     const table = { x: Math.floor(x + 2), y: 3, z: 5 }
-    const interact = () => state.bot._client.write('block_place', {
-      hand: 0, location: table, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+    const interact = (location = table) => state.bot._client.write('block_place', {
+      hand: 0, location, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
       insideBlock: false, worldBorderHit: false, sequence: ++state.action
     })
     const since = (first, name, windowId) => state.packets.slice(first)
@@ -353,18 +354,18 @@ async function check (server, state, index, enabled, stems) {
       console.log(`PASS ${state.version}: no ${testFurnace ? 'furnace' : 'crafting-table'} screen without explicit opt-in.`)
       return
     }
-    const open = async () => {
+    const open = async (position = table, furnace = testFurnace) => {
       const first = state.packets.length
-      interact()
+      interact(position)
       const opened = () => since(first, 'open_window')
       await wait(opened, 'right-click did not open the native menu')
       const { windowId, inventoryType } = opened()
-      assert.equal(inventoryType, (state.legacy ? 11 : 12) + (testFurnace ? 2 : 0))
+      assert.equal(inventoryType, (state.legacy ? 11 : 12) + (furnace ? 2 : 0))
       const snapshot = () => since(first, 'window_items', windowId)
       await wait(() => snapshot() && state.bot.currentWindow?.id === windowId,
         'native client did not receive menu contents')
-      assert.equal(state.bot.currentWindow.type, testFurnace ? 'minecraft:furnace' : 'minecraft:crafting')
-      assert.equal(state.bot.currentWindow.slots.length, testFurnace ? 39 : 46)
+      assert.equal(state.bot.currentWindow.type, furnace ? 'minecraft:furnace' : 'minecraft:crafting')
+      assert.equal(state.bot.currentWindow.slots.length, furnace ? 39 : 46)
       return snapshot()
     }
     const action = async (window, slot, mode, mouseButton, accepted = true, stateId = window.stateId) => {
@@ -396,6 +397,69 @@ async function check (server, state, index, enabled, stems) {
       await wait(() => since(first, 'window_items', 0), 'closing did not reconcile real inventory')
     }
     if (testFurnace) {
+      if (testFurnaceCoalBlock) {
+        const station = new Vec3(table.x + 1, table.y, table.z)
+        const mode = async value => {
+          state.bot.chat('/gamemode ' + value)
+          await wait(() => state.bot.game.gameMode === value, 'fixture mode change missing: ' + value)
+        }
+        await mode('creative')
+        state.bot._client.write('block_dig', { status: 0, location: station, face: 1, sequence: ++state.action })
+        await wait(() => state.bot.blockAt(station)?.name === 'air', 'adjacent workstation was not cleared')
+        const Item = prismarineItem(state.bot.registry)
+        const crafted = new Item(state.bot.registry.itemsByName.crafting_table.id, 1)
+        state.bot._client.write('set_creative_slot', { slot: 42, item: Item.toNotch(crafted) })
+        state.bot._client.write('held_item_slot', { slotId: 6 })
+        interact(station.offset(0, -1, 0))
+        await wait(() => state.bot.blockAt(station)?.name === 'crafting_table', 'adjacent native workbench missing')
+        state.bot._client.write('set_creative_slot', { slot: 42, item: Item.toNotch(null) })
+        await wait(() => itemName(state.slots[42]) === null, 'creative setup did not clear its fixture item')
+        await mode('survival')
+        await receiveFurnaceMaterial('coal', 10, 37, true)
+        state.bot._client.write('held_item_slot', { slotId: 6 })
+        let live = await open(station, false)
+        live = await action(live, 38, 0, 0)
+        for (const cell of [1, 2, 3, 4, 5, 6, 7, 8, 9]) live = await action(live, cell, 0, 1)
+        live = await action(live, 38, 0, 0)
+        assert.equal(itemName(live.items[0]), 'coal_block:1', 'B204 prepared fuel recipe missing')
+        live = await action(live, 0, 1, 0)
+        await close(live)
+        assert.deepEqual(liveState(), { 36: 'beef:2', 37: 'coal:1', 44: 'coal_block:1' })
+        console.log(`CONTROL ${state.version}: prepared one trusted coal block and kept one spare coal.`)
+        live = await open()
+        live = await action(live, 30, 1, 0)
+        const first = state.packets.length
+        let started = performance.now()
+        live = await action(live, 38, 1, 0)
+        assert.equal(itemName(live.items[1]), 'coal_block:1', 'prepared coal block did not route to fuel')
+        const id = live.windowId
+        await wait(() => state.packets.slice(first).some(p => p.name === 'craft_progress_bar' &&
+          p.windowId === id && p.property === 1 && p.value === 16000), 'coal block duration was not 16,000 ticks')
+        const awaitOutput = async baseline => {
+          const snapshot = () => state.packets.slice(baseline).find(p => p.name === 'window_items' &&
+            p.windowId === id && itemName(p.items[2]) === 'cooked_beef:1')
+          await wait(snapshot, 'paid coal block did not produce expected cooked beef')
+          assert.ok(performance.now() - started > 9000, 'coal block accelerated cook time')
+          return snapshot()
+        }
+        live = await awaitOutput(first)
+        assert.equal(itemName(live.items[1]), null)
+        assert.equal(itemName(live.items[31]), 'coal:1')
+        await wait(() => state.packets.slice(first).some(p => p.name === 'craft_progress_bar' &&
+          p.windowId === id && p.property === 0 && p.value === 15800), 'first result retained incorrect paid heat')
+        live = await action(live, 2, 1, 0)
+        const second = state.packets.length
+        started = performance.now()
+        live = await action(live, 30, 1, 0)
+        assert.equal(itemName(live.items[1]), null)
+        live = await awaitOutput(second)
+        live = await action(live, 2, 1, 0)
+        await close(live)
+        assert.deepEqual(liveState(), { 37: 'coal:1', 44: 'cooked_beef:2' })
+        assertFurnaceGround()
+        console.log(`PASS ${state.version}: coal block crafted in game buys 16,000 heat ticks once; two real furnace portions conserve spare coal.`)
+        return
+      }
       if (testFurnaceOakPlanks) {
         await receiveFurnaceMaterial('oak_log', 1, 37, true)
         const beef = itemName(state.slots[36])

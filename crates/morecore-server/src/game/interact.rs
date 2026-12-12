@@ -1565,6 +1565,24 @@ impl Region {
                 }
             }
         }
+        if ctx.config.experimental_wet_standing_sign_support
+            && changes[0].1.is_air()
+            && state.block().name == "stone"
+            && self.may_use(pos.chunk())
+        {
+            let mount = pos.relative(Direction::Up);
+            let (_, max_y) = self.build_limits(ctx, &self.players[i]);
+            if mount.y <= max_y
+                && self.may_build_at(ctx, i, mount)
+                && !changes.iter().any(|&(p, _)| p == mount)
+                && let Some(water) = self
+                    .chunks
+                    .loaded_terrain_block(mount)
+                    .and_then(|sign| block::wet_standing_sign_after_support_loss(sign, state, Direction::Up))
+            {
+                changes.push((mount, water));
+            }
+        }
         if ctx.config.experimental_wet_lantern_support && changes[0].1.is_air() && self.may_use(pos.chunk()) {
             let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
             for face in [Direction::Up, Direction::Down] {

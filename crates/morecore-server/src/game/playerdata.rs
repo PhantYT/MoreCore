@@ -429,6 +429,10 @@ impl PlayerData {
     }
 
     pub fn load(playerdata_dir: &Path, uuid: u128) -> Result<Option<Self>, Error> {
+        Self::load_with_image(playerdata_dir, uuid).map(|existing| existing.map(|(parsed, _)| parsed))
+    }
+
+    fn load_with_image(playerdata_dir: &Path, uuid: u128) -> Result<Option<(Self, Vec<u8>)>, Error> {
         if !regular_playerdata_path(playerdata_dir, true)? {
             return Ok(None);
         }
@@ -439,18 +443,35 @@ impl PlayerData {
         let file = File::open(path)?;
         let mut bytes = Vec::new();
         file.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut bytes)?;
-        let data = Self::decode_gzip(&bytes)?;
+        let image = decompress_gzip_image(&bytes)?;
+        let data = Self::decode(&image)?;
         if data.uuid != uuid {
             return Err(Error::WrongPlayer);
         }
-        Ok(Some(data))
+        Ok(Some((data, image)))
+    }
+
+    /// Keep a validated on-disk file intact only when the exact original
+    /// decoded bytes match the entire new NBT image, including retained fields.
+    pub(super) fn save_if_changed(&self, playerdata_dir: &Path) -> Result<(), Error> {
+        let old = Self::load_with_image(playerdata_dir, self.uuid)?.map(|(_, image)| image);
+        let image = self.encode()?;
+        if old.as_deref() == Some(image.as_slice()) {
+            return Ok(());
+        }
+        drop(old);
+        self.save_image(playerdata_dir, &image)
     }
 
     /// Save using a same-directory replacement. A write failure before rename leaves the old
     /// file intact. The caller must serialize saves for a single UUID and respect load errors;
     /// never create a fresh object to overwrite a file that failed to load.
     pub fn save(&self, playerdata_dir: &Path) -> Result<(), Error> {
-        let bytes = self.encode_gzip()?;
+        self.save_image(playerdata_dir, &self.encode()?)
+    }
+
+    fn save_image(&self, playerdata_dir: &Path, image: &[u8]) -> Result<(), Error> {
+        let bytes = compress_gzip_image(image)?;
         if !regular_playerdata_path(playerdata_dir, true)? {
             // The managed world owns the parent; create only its profile directory.
             let directory = fs::DirBuilder::new();

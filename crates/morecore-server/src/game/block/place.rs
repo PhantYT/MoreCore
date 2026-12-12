@@ -1286,6 +1286,23 @@ pub(in crate::game) fn dry_standing_sign_uses_support(
         && known_full_attachment_face(support, face)
 }
 
+/// Retain the contained source when a wet upright sign loses its exact stone floor.
+pub(in crate::game) fn wet_standing_sign_after_support_loss(
+    sign: BlockState,
+    support: BlockState,
+    face: Direction,
+) -> Option<BlockState> {
+    (sign.is_valid()
+        && support.is_valid()
+        && support.block().name == "stone"
+        && sign.get("waterlogged") == Some("true")
+        && sign
+            .with("waterlogged", "false")
+            .is_some_and(|dry| dry_standing_sign_uses_support(dry, support, face)))
+    .then(|| BlockState::parse("water[level=0]"))
+    .flatten()
+}
+
 /// An ordinary moss carpet has a flat CarpetBlock footprint, not pale moss's
 /// multi-face shape. Its floor can be any non-air block, even a non-solid one.
 fn moss_carpet_floor(support: BlockState) -> bool {
@@ -3212,6 +3229,27 @@ mod soil_tests {
         for other in ["moss_carpet", "pale_moss_carpet", "white_wool", "air"] {
             assert!(!wool_carpet_uses_support(block(other), block("stone"), Up));
         }
+    }
+
+    #[test]
+    fn wet_standing_sign_only_restores_source_from_stone_below() {
+        let block = |s| BlockState::parse(s).unwrap();
+        let stone = block("stone");
+        let wet = block("oak_sign[waterlogged=true,rotation=7]");
+        assert_eq!(
+            wet_standing_sign_after_support_loss(wet, stone, Up),
+            Some(block("water[level=0]"))
+        );
+        assert_eq!(wet_standing_sign_after_support_loss(wet, stone, East), None);
+        assert_eq!(wet_standing_sign_after_support_loss(wet, block("dirt"), Up), None);
+        assert_eq!(
+            wet_standing_sign_after_support_loss(block("oak_wall_sign[waterlogged=true]"), stone, Up),
+            None
+        );
+        assert_eq!(
+            wet_standing_sign_after_support_loss(block("oak_sign[waterlogged=false]"), stone, Up),
+            None
+        );
     }
 
     #[test]

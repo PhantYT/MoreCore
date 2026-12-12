@@ -22,6 +22,7 @@ const lavaFlowing = lavaCobble || process.env.MC_PLAIN_LAVA_FLOWING === '1'
 const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1'
 const seaPickleWetFixture = process.env.MC_PLAIN_WET_SEA_PICKLE_SUPPORT === '1'
 const wetLanternFixture = process.env.MC_PLAIN_WET_LANTERN_SUPPORT === '1'
+const wetStandingSignFixture = process.env.MC_PLAIN_WET_STANDING_SIGN_SUPPORT === '1'
 const wetLadderFixture = process.env.MC_PLAIN_WET_LADDER_SUPPORT === '1'
 const scaffoldPillarFixture = process.env.MC_PLAIN_SCAFFOLDING_STONE_PILLAR === '1'
 const scaffoldCantileverFixture = process.env.MC_PLAIN_SCAFFOLDING_STONE_CANTILEVER === '1'
@@ -137,7 +138,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -189,10 +190,11 @@ async function launch (label, experimental) {
       (deadBushSoilFixture && experimental ? 'experimental-dead-bush-soil = true\n' : '') +
       (farmlandWaterFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\nexperimental-farmland-tilling = true\n' : '') +
       (farmlandWaterFixture && experimental ? 'experimental-farmland-water-edits = true\n' : '') +
-      (seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || woodTrapdoorFixture || coralDecayFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
+      (seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || woodTrapdoorFixture || coralDecayFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
       (seagrassFixture && experimental ? 'experimental-seagrass-support = true\n' : '') +
       (seaPickleWetFixture && experimental ? 'experimental-wet-sea-pickle-support = true\n' : '') +
       (wetLanternFixture && experimental ? 'experimental-wet-lantern-support = true\n' : '') +
+      (wetStandingSignFixture && experimental ? 'experimental-wet-standing-sign-support = true\n' : '') +
       (wetLadderFixture && experimental ? 'experimental-wet-ladder-support = true\n' : '') +
       ((scaffoldPillarFixture && experimental) || scaffoldCantileverFixture || scaffoldGroundingFixture ? 'experimental-scaffolding-stone-pillar = true\n' : '') +
       ((scaffoldCantileverFixture && experimental) || scaffoldGroundingFixture ? 'experimental-scaffolding-stone-cantilever = true\n' : '') +
@@ -314,7 +316,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : slabDrainFixture ? 'stone_slab' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : slabDrainFixture ? 'stone_slab' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -2384,6 +2386,41 @@ async function check (server, actor, viewer, enabled) {
     await wait(() => enabled ? have(wet, 'water') && prop(wet, 'level', 0) : have(wet, 'ladder'),
       'waterlogged ladder did not restore its source after the exact backing broke')
     console.log(`PASS ${actor.version}: ${enabled ? 'wet east-facing ladder restores source only on western backing break' : 'wet ladder support changes remain disabled'}.`)
+    return
+  }
+  if (wetStandingSignFixture) {
+    const wet = at(0, 2).offset(0, -1, 0)
+    const floor = wet.offset(0, -1, 0)
+    const beside = wet.offset(-1, 0, 0)
+    const dry = at(0, -2)
+    const dryFloor = dry.offset(0, -1, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const mine = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'standing sign fixture support did not break')
+    }
+    await mine(floor)
+    await place('stone', 0, floor)
+    await place('stone', 0, beside)
+    await place('oak_sign', 1, wet)
+    await wait(() => have(wet, 'oak_sign') && prop(wet, 'waterlogged', true),
+      'actual placed wet standing sign did not replicate')
+    const rotation = property(actor, wet, 'rotation')
+    await place('stone', 0, dryFloor)
+    await place('oak_sign', 1, dry)
+    await wait(() => have(dry, 'oak_sign') && prop(dry, 'waterlogged', false),
+      'actual placed dry standing sign did not replicate')
+    await mine(dryFloor)
+    assert.ok(have(dry, 'oak_sign') && prop(dry, 'waterlogged', false), 'wet experiment changed the dry input')
+    await mine(beside)
+    await sendFence()
+    assert.ok(have(wet, 'oak_sign') && prop(wet, 'waterlogged', true) && prop(wet, 'rotation', rotation),
+      'unrelated lateral break changed the exact standing sign')
+    await mine(floor)
+    await wait(() => enabled ? have(wet, 'water') && prop(wet, 'level', 0) : have(wet, 'oak_sign'),
+      'waterlogged standing sign did not restore its source after the exact floor broke')
+    console.log(`PASS ${actor.version}: ${enabled ? 'wet sign restores its exact source after stone floor loss' : 'wet standing sign support remains disabled'}.`)
     return
   }
   if (wetLanternFixture) {

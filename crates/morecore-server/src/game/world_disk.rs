@@ -387,8 +387,7 @@ impl WorldDisk {
 
     /// Update an existing retained player document, or save a new one if it did not exist.
     pub fn save_player(&self, player: &PlayerData) -> Result<(), WorldDiskError> {
-        self.load_player(player.uuid())?;
-        player.save(&self.root.join("playerdata"))?;
+        player.save_if_changed(&self.root.join("playerdata"))?;
         Ok(())
     }
 
@@ -1937,6 +1936,44 @@ mod tests {
             matches!(reopened.save_chunk(&mut fresh()), Err(WorldDiskError::Io(e)) if e.kind() == io::ErrorKind::InvalidData)
         );
         assert_eq!(fs::read(path).unwrap(), [1]);
+    }
+
+    #[test]
+    fn unchanged_player_nbt_preserves_the_original_gzip_and_changed_data_still_saves() {
+        let f = Fixture::new();
+        let disk = f.open();
+        let uuid = 0x1100_2077_ca5f_4180_bc70_3f1e_7000_0002;
+        let mut player = PlayerData::new(
+            uuid,
+            [1.0, 64.0, -2.0],
+            [1.0, -2.0],
+            GameMode::Survival,
+            "minecraft:overworld",
+        );
+        disk.save_player(&player).unwrap();
+        let path = disk
+            .root()
+            .join("playerdata")
+            .join(format!("{}.dat", crate::profile::uuid_string(uuid)));
+        let mut original = fs::read(&path).unwrap();
+        // Gzip header mtime is not part of the uncompressed NBT or its CRC.
+        // Old unconditional recompression replaces this header even for identical NBT.
+        let prior = u32::from_le_bytes(original[4..8].try_into().unwrap());
+        original[4..8].copy_from_slice(&prior.wrapping_add(1).to_le_bytes());
+        fs::write(&path, &original).unwrap();
+        let reloaded = disk.load_player(uuid).unwrap().unwrap();
+        assert_eq!(reloaded.encode().unwrap(), player.encode().unwrap());
+
+        disk.save_player(&player).unwrap();
+        disk.save_player(&reloaded).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+        player.position[0] += 1.0;
+        disk.save_player(&player).unwrap();
+        assert_ne!(fs::read(&path).unwrap(), original);
+        assert_eq!(disk.load_player(uuid).unwrap().unwrap().position, player.position);
+        fs::write(&path, b"intentionally corrupt").unwrap();
+        assert!(disk.save_player(&player).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"intentionally corrupt");
     }
 
     #[test]

@@ -74,7 +74,7 @@ pub(super) use place::{
     simple_pressure_plate_uses_support, single_wall_bell_after_support_gain, single_wall_bell_uses_support,
     spore_blossom_uses_ceiling, standing_torch_uses_support, vertical_bell_uses_support,
     wall_hanging_sign_end, wall_torch_uses_face, wet_ladder_after_support_loss,
-    wet_lantern_after_support_loss, wool_carpet_uses_support,
+    wet_lantern_after_support_loss, wet_standing_sign_after_support_loss, wool_carpet_uses_support,
 };
 
 use std::sync::LazyLock;

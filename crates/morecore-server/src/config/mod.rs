@@ -157,6 +157,7 @@ pub struct ServerConfig {
     pub experimental_wet_sea_pickle_support: bool,
     pub experimental_wet_lantern_support: bool,
     pub experimental_wet_ladder_support: bool,
+    pub experimental_wet_standing_sign_support: bool,
     pub experimental_scaffolding_stone_pillar: bool,
     pub experimental_scaffolding_stone_cantilever: bool,
     pub experimental_scaffolding_grounding: bool,
@@ -626,6 +627,8 @@ impl ServerConfig {
             experimental_wet_lantern_support: core.world.experimental_wet_lantern_support
                 && !core.world.persistent,
             experimental_wet_ladder_support: core.world.experimental_wet_ladder_support
+                && !core.world.persistent,
+            experimental_wet_standing_sign_support: core.world.experimental_wet_standing_sign_support
                 && !core.world.persistent,
             experimental_scaffolding_stone_pillar: core.world.experimental_scaffolding_stone_pillar
                 && !core.world.persistent,
