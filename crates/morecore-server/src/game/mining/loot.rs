@@ -37,6 +37,10 @@ pub fn resolve(
         | "basalt"
         | "polished_basalt"
         | "blackstone"
+        | "polished_blackstone"
+        | "polished_blackstone_bricks"
+        | "cracked_polished_blackstone_bricks"
+        | "chiseled_polished_blackstone"
         | "nether_bricks"
         | "red_nether_bricks"
         | "prismarine"
@@ -76,6 +80,28 @@ mod tests {
 
     fn state(name: &str) -> BlockState {
         BlockState::default_of(name).unwrap()
+    }
+
+    #[test]
+    fn polished_blackstone_full_blocks_drop_only_themselves() {
+        let tool = Some(item("wooden_pickaxe", 1));
+        for name in [
+            "polished_blackstone",
+            "polished_blackstone_bricks",
+            "cracked_polished_blackstone_bricks",
+            "chiseled_polished_blackstone",
+        ] {
+            assert_eq!(resolve(state(name), tool, true), Some(item(name, 1)));
+            assert_eq!(resolve(state(name), tool, false), None);
+        }
+        for name in [
+            "polished_blackstone_slab",
+            "polished_blackstone_brick_stairs",
+            "polished_blackstone_brick_wall",
+            "gilded_blackstone",
+        ] {
+            assert_eq!(resolve(state(name), tool, true), None);
+        }
     }
 
     #[test]

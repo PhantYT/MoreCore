@@ -88,7 +88,8 @@ const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
 const woodTrapdoorFixture = process.env.MC_PLAIN_WOOD_TRAPDOOR_POWER === '1'
 const gatePowerFixture = process.env.MC_PLAIN_FENCE_GATE_POWER === '1'
 const poweredLeverSupportFixture = process.env.MC_PLAIN_POWERED_LEVER_SUPPORT === '1'
-const poweredButtonSupportFixture = process.env.MC_PLAIN_POWERED_BUTTON_SUPPORT === '1'
+const poweredButtonSlabFixture = process.env.MC_PLAIN_POWERED_BUTTON_SLAB_SUPPORT === '1'
+const poweredButtonSupportFixture = poweredButtonSlabFixture || process.env.MC_PLAIN_POWERED_BUTTON_SUPPORT === '1'
 const noteRepeaterFixture = process.env.MC_PLAIN_NOTE_REPEATER === '1'
 const noteTorchFixture = process.env.MC_PLAIN_NOTE_TORCH === '1'
 const notePowerFixture = process.env.MC_PLAIN_NOTE_POWER === '1'
@@ -2942,8 +2943,9 @@ async function check (server, actor, viewer, enabled) {
     return
   }
   if (poweredButtonSupportFixture) {
-    const button = at(0, 2)
-    const actual = button.offset(-1, 0, 0)
+    const mount = at(0, 2)
+    const button = poweredButtonSlabFixture ? mount.offset(0, 1, 0) : mount
+    const actual = poweredButtonSlabFixture ? mount : button.offset(-1, 0, 0)
     const opposite = button.offset(1, 0, 0)
     const have = (pos, b) => both(state => block(state, pos)?.name === b)
     const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
@@ -2951,24 +2953,40 @@ async function check (server, actor, viewer, enabled) {
       actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
       await wait(() => have(pos, 'air'), 'active button proof backing was not removed')
     }
-    await place('stone', 0, actual)
+    if (poweredButtonSlabFixture) {
+      const back = actual.offset(-1, 0, 0)
+      await place('stone', 0, back)
+      await place('stone_slab', 1, at(2, 0))
+      use(back, 5, [1, 0.85, 0.5])
+      await wait(() => have(actual, 'stone_slab') && prop(actual, 'type', 'top') &&
+        prop(actual, 'waterlogged', false), 'real upper stone slab did not replicate')
+      await mine(back)
+      await place('stone', 0, opposite.offset(0, -1, 0))
+    } else {
+      await place('stone', 0, actual)
+    }
     await place('stone', 0, opposite)
     actor.bot._client.write('set_creative_slot', {
       slot: 37, item: Item.toNotch(new Item(actor.bot.registry.itemsByName.oak_button.id, 1))
     })
     select(1)
-    use(actual, 5, [1, 0.5, 0.5])
-    await wait(() => have(button, 'oak_button') && prop(button, 'face', 'wall') &&
-      prop(button, 'facing', 'east') && prop(button, 'powered', false), 'real eastern wall-button mount did not replicate')
+    if (poweredButtonSlabFixture) use(actual, 1, [0.5, 1, 0.5])
+    else use(actual, 5, [1, 0.5, 0.5])
+    await wait(() => have(button, 'oak_button') &&
+      prop(button, 'face', poweredButtonSlabFixture ? 'floor' : 'wall') &&
+      (poweredButtonSlabFixture || prop(button, 'facing', 'east')) &&
+      prop(button, 'powered', false), 'real mounted button did not replicate')
     select(4)
     use(button, 2, [0.5, 0.5, 0])
     await wait(() => prop(button, 'powered', true), 'real oak-button press did not enter the timed state')
     await mine(opposite)
     assert.ok(have(button, 'oak_button') && prop(button, 'powered', true), 'opposite stone removed the still-pressed button')
+    if (poweredButtonSlabFixture) console.log(`CONTROL ${actor.version}: real button pressed before exact upper slab removal.`)
     await mine(actual)
     await wait(() => enabled ? have(button, 'air') : have(button, 'oak_button'),
       'exact mount break did not remove the authoritative still-pressed button')
     if (enabled) {
+      if (poweredButtonSlabFixture) await place('stone', 0, actual)
       await place('stone', 0, button)
       await sleep(1750)
       assert.ok(have(button, 'stone'), 'old timed release replayed into the later stone')

@@ -30,6 +30,8 @@ assert.ok([
   'stone', 'smooth_stone', 'stone_bricks', 'polished_andesite', 'polished_granite', 'polished_diorite',
   'cracked_stone_bricks', 'mossy_stone_bricks', 'chiseled_stone_bricks',
   'prismarine', 'prismarine_bricks', 'dark_prismarine',
+  'polished_blackstone', 'polished_blackstone_bricks',
+  'cracked_polished_blackstone_bricks', 'chiseled_polished_blackstone',
   'basalt', 'polished_basalt', 'blackstone', 'terracotta', 'red_terracotta', 'end_stone', 'end_stone_bricks',
   'nether_bricks', 'red_nether_bricks', 'chiseled_nether_bricks', 'cracked_nether_bricks',
   'iron_block', 'lapis_block', 'gold_block', 'diamond_block', 'emerald_block', 'redstone_block',

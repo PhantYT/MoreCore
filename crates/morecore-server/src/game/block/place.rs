@@ -863,16 +863,18 @@ pub(in crate::game) fn inactive_switch_uses_face(state: BlockState, face: Direct
     }
 }
 
-/// Powered timed buttons on known solid stone retain their usual
-/// mounting constraints. Permanent switches have separate lifecycle rules.
-pub(in crate::game) fn powered_button_uses_stone_face(
+/// Powered timed buttons retain their exact attachment on known stone or a
+/// dry stone slab with a full face. Permanent switches are separate.
+pub(in crate::game) fn powered_button_uses_known_face(
     state: BlockState,
     support: BlockState,
     face: Direction,
 ) -> bool {
     state.is_valid()
         && support.is_valid()
-        && support.block().name == "stone"
+        && matches!(support.block().name, "stone" | "stone_slab")
+        && support.get("waterlogged") != Some("true")
+        && known_full_attachment_face(support, face)
         && matches!(state.block().name, "oak_button" | "stone_button")
         && state.get("powered") == Some("true")
         && state
@@ -1776,17 +1778,42 @@ mod soil_tests {
         let stone = BlockState::default_of("stone").unwrap();
         for (face, out) in [("wall", East), ("floor", Up), ("ceiling", Down)] {
             let on = BlockState::parse(&format!("oak_button[face={face},facing=east,powered=true]")).unwrap();
-            assert!(powered_button_uses_stone_face(on, stone, out));
-            assert!(!powered_button_uses_stone_face(on, stone, out.opposite()));
-            assert!(!powered_button_uses_stone_face(on, BlockState::AIR, out));
-            assert!(!powered_button_uses_stone_face(
+            assert!(powered_button_uses_known_face(on, stone, out));
+            assert!(!powered_button_uses_known_face(on, stone, out.opposite()));
+            assert!(!powered_button_uses_known_face(on, BlockState::AIR, out));
+            assert!(!powered_button_uses_known_face(
                 on.with("powered", "false").unwrap(),
                 stone,
                 out
             ));
         }
         let lever = BlockState::parse("lever[face=wall,facing=east,powered=true]").unwrap();
-        assert!(!powered_button_uses_stone_face(lever, stone, East));
+        assert!(!powered_button_uses_known_face(lever, stone, East));
+    }
+
+    #[test]
+    fn powered_button_detaches_only_from_a_full_dry_stone_slab_face() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        for (face, outward, slab, wrong) in [
+            ("floor", Up, "top", "bottom"),
+            ("ceiling", Down, "bottom", "top"),
+            ("wall", East, "double", "top"),
+        ] {
+            let on = parse(&format!("oak_button[face={face},facing=east,powered=true]"));
+            let full = parse(&format!("stone_slab[type={slab},waterlogged=false]"));
+            let partial = full.with("type", wrong).unwrap();
+            assert!(powered_button_uses_known_face(on, full, outward));
+            assert!(!powered_button_uses_known_face(on, full, outward.opposite()));
+            assert!(!powered_button_uses_known_face(on, partial, outward));
+        }
+        let floor = parse("oak_button[face=floor,facing=east,powered=true]");
+        let wet = parse("stone_slab[type=top,waterlogged=true]");
+        assert!(!powered_button_uses_known_face(floor, wet, Up));
+        assert!(!powered_button_uses_known_face(
+            floor,
+            parse("oak_slab[type=top]"),
+            Up
+        ));
     }
 
     #[test]

@@ -59,6 +59,18 @@ pub struct LevelSpawn {
     pub pitch: f32,
 }
 
+/// A named level document may be absent, but an existing entry must be a regular file.
+fn regular_level_file(path: &Path) -> io::Result<fs::Metadata> {
+    let metadata = path.symlink_metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "level.dat is not a regular file",
+        ));
+    }
+    Ok(metadata)
+}
+
 /// Lossless for known and unknown tags which can be represented by the NBT library.
 /// The writer uses standard gzip with one member; it does not preserve compression bytes.
 #[derive(Clone, Debug, PartialEq)]
@@ -73,10 +85,17 @@ impl LevelData {
         Ok(Self { name, root })
     }
 
-    /// Reads the exact file path. No directory lookup, upgrade or fallback to level.dat_old.
+    /// Reads the requested regular file. Rejects linked entries; no upgrade or backup fallback.
     pub fn read(path: &Path) -> Result<Self, LevelDataError> {
+        if regular_level_file(path)?.len() > MAX_COMPRESSED as u64 {
+            return Err(LevelDataError::CompressedLimit);
+        }
         let file = File::open(path)?;
-        if file.metadata()?.len() > MAX_COMPRESSED as u64 {
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "level.dat is not a regular file").into());
+        }
+        if metadata.len() > MAX_COMPRESSED as u64 {
             return Err(LevelDataError::CompressedLimit);
         }
         let mut bytes = Vec::new();
@@ -135,9 +154,14 @@ impl LevelData {
         Ok(bytes)
     }
 
-    /// Replace the file only after the new gzip stream has been fully written and synced.
-    /// Must be called from a storage worker, not a game tick.
+    /// Replace a regular file only after the new gzip stream has been fully written and synced.
+    /// The caller serializes access to the world directory. This is storage-worker I/O.
     pub fn write_atomic(&self, path: &Path) -> Result<(), LevelDataError> {
+        match regular_level_file(path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
         let bytes = self.encode_gzip()?;
         let temp = path.with_extension(format!("morecore-{:016x}.tmp", rand::random::<u64>()));
         let mut options = OpenOptions::new();
@@ -495,6 +519,39 @@ mod tests {
             LevelData::decode_gzip(&vec![0; MAX_COMPRESSED + 1]),
             Err(LevelDataError::CompressedLimit)
         ));
+    }
+
+    #[test]
+    fn level_paths_must_be_regular_before_read_or_atomic_replacement() {
+        let dir = std::env::temp_dir().join(format!("morecore-leveldat-{:016x}", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("level.dat");
+        let level = modern();
+        let invalid = |e| matches!(e, LevelDataError::Io(e) if e.kind() == io::ErrorKind::InvalidData);
+
+        fs::create_dir(&path).unwrap();
+        assert!(invalid(LevelData::read(&path).unwrap_err()));
+        assert!(invalid(level.write_atomic(&path).unwrap_err()));
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir(&path).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let missing = dir.join("missing.dat");
+            symlink(&missing, &path).unwrap();
+            assert!(invalid(LevelData::read(&path).unwrap_err()));
+            assert!(invalid(level.write_atomic(&path).unwrap_err()));
+            assert_eq!(fs::read_link(&path).unwrap(), missing);
+            assert!(!missing.exists());
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+            fs::remove_file(&path).unwrap();
+        }
+
+        level.write_atomic(&path).unwrap();
+        assert_eq!(LevelData::read(&path).unwrap(), level);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

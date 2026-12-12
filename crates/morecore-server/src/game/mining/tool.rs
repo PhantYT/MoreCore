@@ -103,6 +103,10 @@ pub fn is_supported_pickaxe_target(state: BlockState) -> bool {
                     | "basalt"
                     | "polished_basalt"
                     | "blackstone"
+                    | "polished_blackstone"
+                    | "polished_blackstone_bricks"
+                    | "cracked_polished_blackstone_bricks"
+                    | "chiseled_polished_blackstone"
                     | "nether_bricks"
                     | "red_nether_bricks"
                     | "prismarine"
@@ -180,6 +184,28 @@ mod tests {
 
     fn rock(name: &str) -> BlockState {
         BlockState::default_of(name).unwrap()
+    }
+
+    #[test]
+    fn polished_blackstone_full_blocks_have_exact_mining_budgets() {
+        for (name, wood, stone, gold) in [
+            ("polished_blackstone", 30, 15, 5),
+            ("polished_blackstone_bricks", 23, 12, 4),
+            ("cracked_polished_blackstone_bricks", 23, 12, 4),
+            ("chiseled_polished_blackstone", 23, 12, 4),
+        ] {
+            let block = rock(name);
+            assert_eq!(pickaxe_break_ticks(block, item("wooden_pickaxe")), Some(wood));
+            assert_eq!(pickaxe_break_ticks(block, item("stone_pickaxe")), Some(stone));
+            assert_eq!(pickaxe_break_ticks(block, item("golden_pickaxe")), Some(gold));
+        }
+        for name in [
+            "gilded_blackstone",
+            "polished_blackstone_slab",
+            "polished_blackstone_brick_wall",
+        ] {
+            assert_eq!(pickaxe_break_ticks(rock(name), item("golden_pickaxe")), None);
+        }
     }
 
     #[test]
