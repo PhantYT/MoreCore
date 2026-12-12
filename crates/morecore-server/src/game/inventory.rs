@@ -110,6 +110,7 @@ impl PlainDropPlan {
 #[derive(Clone, Copy)]
 pub(super) enum CauldronBucketUse {
     Draw,
+    DrawLava,
     Refill,
 }
 
@@ -117,6 +118,7 @@ impl CauldronBucketUse {
     pub(super) fn item_names(self) -> (&'static str, &'static str) {
         match self {
             Self::Draw => ("bucket", "water_bucket"),
+            Self::DrawLava => ("bucket", "lava_bucket"),
             Self::Refill => ("water_bucket", "bucket"),
         }
     }
@@ -1867,6 +1869,32 @@ mod tests {
         assert!(inventory.commit_plain_consumption(last, Some(glass)));
         assert_eq!(inventory.main_hand(), Some(glass));
         assert_eq!(inventory.get(9), Some(glass));
+    }
+
+    #[test]
+    fn exact_cauldron_lava_draw_needs_attested_single_bucket_and_cannot_replay() {
+        let mut inventory = Inventory::default();
+        let lava = ItemStack::new(morecore_data::item_by_name("lava_bucket").unwrap(), 1);
+        let empty = ItemStack::new(morecore_data::item_by_name("bucket").unwrap(), 1);
+        inventory.set(HOTBAR_START, Some(empty));
+        assert!(
+            inventory
+                .plan_cauldron_bucket(Hand::Main, CauldronBucketUse::DrawLava)
+                .is_none()
+        );
+        inventory.set_plain(HOTBAR_START, ItemStack { count: 2, ..empty });
+        assert!(
+            inventory
+                .plan_cauldron_bucket(Hand::Main, CauldronBucketUse::DrawLava)
+                .is_none()
+        );
+        inventory.set_plain(HOTBAR_START, empty);
+        let current = inventory
+            .plan_cauldron_bucket(Hand::Main, CauldronBucketUse::DrawLava)
+            .unwrap();
+        assert!(inventory.exchange_cauldron_bucket(current, CauldronBucketUse::DrawLava));
+        assert_eq!(inventory.main_hand(), Some(lava));
+        assert!(!inventory.exchange_cauldron_bucket(current, CauldronBucketUse::DrawLava));
     }
 
     #[test]

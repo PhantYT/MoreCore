@@ -6179,8 +6179,8 @@ impl Region {
         true
     }
 
-    /// Exact singleton bucket exchange with a water cauldron; no item or fluid spawn.
-    fn try_exchange_cauldron_water(
+    /// Exact singleton bucket exchange with a supported cauldron; no item or fluid spawn.
+    fn try_exchange_cauldron(
         &mut self,
         ctx: &Shared<'_>,
         player: usize,
@@ -6201,7 +6201,12 @@ impl Region {
         let Some(state) = self.chunks.loaded_terrain_block(pos) else {
             return false;
         };
-        if !matches!(state.block().name, "cauldron" | "water_cauldron") {
+        let is_water = ctx.config.experimental_survival_cauldron_water
+            && matches!(state.block().name, "cauldron" | "water_cauldron");
+        let is_lava = ctx.config.experimental_survival_cauldron_lava_draw
+            && p.version != ProtocolVersion::V1_16_5
+            && state.block().name == "lava_cauldron";
+        if !is_water && !is_lava {
             return false;
         }
         // An offhand click is only admitted when the main hand would have
@@ -6216,8 +6221,11 @@ impl Region {
             return false;
         };
         let action = match info.name {
+            "bucket" if is_lava => CauldronBucketUse::DrawLava,
             "bucket" => CauldronBucketUse::Draw,
-            "water_bucket" if ctx.config.experimental_survival_cauldron_refill => CauldronBucketUse::Refill,
+            "water_bucket" if is_water && ctx.config.experimental_survival_cauldron_refill => {
+                CauldronBucketUse::Refill
+            }
             _ => return false,
         };
         // Modern interaction IDs must strictly ascend. Legacy has no sequence:
@@ -6239,6 +6247,7 @@ impl Region {
         let plan = p.inventory.plan_cauldron_bucket(hand, action);
         let after = match action {
             CauldronBucketUse::Draw => block::toggle_use::bucket_cauldron(state, false),
+            CauldronBucketUse::DrawLava => block::toggle_use::bucket_cauldron(state, true),
             CauldronBucketUse::Refill => block::toggle_use::fill_survival_water_cauldron(state),
         }
         .filter(|&after| fresh && reachable && self.can_change_blocks_raw(ctx, &[(pos, after)]));
@@ -6624,8 +6633,9 @@ impl Region {
             return;
         }
         if may_use_block
-            && ctx.config.experimental_survival_cauldron_water
-            && self.try_exchange_cauldron_water(ctx, i, hand, (pos, face), sequence)
+            && (ctx.config.experimental_survival_cauldron_water
+                || ctx.config.experimental_survival_cauldron_lava_draw)
+            && self.try_exchange_cauldron(ctx, i, hand, (pos, face), sequence)
         {
             return;
         }

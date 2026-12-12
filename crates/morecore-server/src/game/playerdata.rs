@@ -462,23 +462,36 @@ impl PlayerData {
     /// Keep a validated on-disk file intact only when the exact original
     /// decoded bytes match the entire new NBT image, including retained fields.
     pub(super) fn save_if_changed(&self, playerdata_dir: &Path) -> Result<(), Error> {
+        self.save_if_changed_with_fence(playerdata_dir, sync_playerdata_directory)
+    }
+
+    fn save_if_changed_with_fence(
+        &self,
+        playerdata_dir: &Path,
+        fence: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<(), Error> {
         let old = Self::load_with_image(playerdata_dir, self.uuid)?.map(|(_, image)| image);
         let image = self.encode()?;
-        if old.as_deref() == Some(image.as_slice()) {
-            return Ok(());
+        if old.as_deref() != Some(image.as_slice()) {
+            drop(old);
+            self.replace_synced_image(playerdata_dir, &image)?;
         }
-        drop(old);
-        self.save_image(playerdata_dir, &image)
+        // An identical snapshot may follow a rename whose directory sync failed.
+        // Confirm durability without rewriting the existing file or its gzip header.
+        fence(playerdata_dir)?;
+        Ok(())
     }
 
     /// Save using a same-directory replacement. A write failure before rename leaves the old
     /// file intact. The caller must serialize saves for a single UUID and respect load errors;
     /// never create a fresh object to overwrite a file that failed to load.
     pub fn save(&self, playerdata_dir: &Path) -> Result<(), Error> {
-        self.save_image(playerdata_dir, &self.encode()?)
+        self.replace_synced_image(playerdata_dir, &self.encode()?)?;
+        sync_playerdata_directory(playerdata_dir)?;
+        Ok(())
     }
 
-    fn save_image(&self, playerdata_dir: &Path, image: &[u8]) -> Result<(), Error> {
+    fn replace_synced_image(&self, playerdata_dir: &Path, image: &[u8]) -> Result<(), Error> {
         let bytes = compress_gzip_image(image)?;
         if !regular_playerdata_path(playerdata_dir, true)? {
             // The managed world owns the parent; create only its profile directory.
@@ -521,10 +534,6 @@ impl PlayerData {
             drop(file);
             written?;
             fs::rename(&temp, &path)?;
-            #[cfg(unix)]
-            if let Err(error) = File::open(playerdata_dir).and_then(|dir| dir.sync_all()) {
-                tracing::warn!(path = %playerdata_dir.display(), %error, "playerdata moved but directory could not be flushed");
-            }
             Ok(())
         })();
         if result.is_err() {
@@ -532,6 +541,14 @@ impl PlayerData {
         }
         result.map_err(Into::into)
     }
+}
+
+fn sync_playerdata_directory(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
 /// Managed worlds own the parent path and serialize this worker's access. Check the
@@ -1454,6 +1471,45 @@ mod tests {
         try_profiles();
         assert!(path.is_dir());
         assert_eq!(fs::read_dir(&ordinary).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn profile_checkpoint_can_confirm_visible_replacement_without_rewriting() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = std::env::temp_dir().join(format!("morecore-player-fence-{:016x}", rand::random::<u64>()));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let mut player = sample();
+        player.save_if_changed(&dir).unwrap();
+        player.position[0] += 1.0;
+        let error = player
+            .save_if_changed_with_fence(&dir, |path| {
+                assert_eq!(path, dir);
+                assert_eq!(
+                    PlayerData::load(path, PLAYER).unwrap().unwrap().position,
+                    player.position
+                );
+                Err(io::Error::other("fixture directory fence failure"))
+            })
+            .unwrap_err();
+        assert!(matches!(error, Error::Io(e) if e.to_string() == "fixture directory fence failure"));
+        let path = dir.join(format!("{}.dat", uuid_string(PLAYER)));
+        let replaced = fs::metadata(&path).unwrap();
+        let image = fs::read(&path).unwrap();
+        player
+            .save_if_changed_with_fence(&dir, |dir_path| {
+                assert_eq!(fs::metadata(&path)?.ino(), replaced.ino());
+                sync_playerdata_directory(dir_path)
+            })
+            .unwrap();
+        assert_eq!(fs::read(path).unwrap(), image);
     }
 
     #[test]

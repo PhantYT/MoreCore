@@ -38,7 +38,8 @@ const testWorkbenchCompass = process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
 const testCauldronOffhand = process.env.MC_PLAIN_SURVIVAL_CAULDRON_OFFHAND === '1'
 const testCauldronTopup = process.env.MC_PLAIN_SURVIVAL_CAULDRON_TOPUP === '1'
 const testCauldronRefill = testCauldronTopup || testCauldronOffhand || process.env.MC_PLAIN_SURVIVAL_CAULDRON_REFILL === '1'
-const testCauldronWater = testCauldronRefill || process.env.MC_PLAIN_SURVIVAL_CAULDRON_WATER === '1'
+const testCauldronLava = process.env.MC_PLAIN_SURVIVAL_CAULDRON_LAVA_DRAW === '1'
+const testCauldronWater = testCauldronLava || testCauldronRefill || process.env.MC_PLAIN_SURVIVAL_CAULDRON_WATER === '1'
 const testWorkbenchHotbarResult = process.env.MC_PLAIN_WORKBENCH_HOTBAR_RESULT === '1'
 const testWorkbenchBucket = testWorkbenchHotbarResult || testCauldronWater || process.env.MC_PLAIN_WORKBENCH_BUCKET === '1'
 const testWorkbenchLadder = process.env.MC_PLAIN_WORKBENCH_LADDERS === '1'
@@ -124,6 +125,7 @@ async function launch (label, experimental, stems) {
     (testDeathGrid && experimental ? 'experimental-vitals = true\nexperimental-death = true\n' : '') +
     ((testWorkbench || testFurnaceCoalBlock) && experimental ? 'experimental-workbench = true\n' : '') +
     (testCauldronWater && experimental ? 'experimental-block-use = true\nexperimental-survival-cauldron-water = true\n' : '') +
+    (testCauldronLava && label === 'lava-draw-on' ? 'experimental-survival-cauldron-lava-draw = true\n' : '') +
     (testCauldronRefill && experimental ? 'experimental-survival-cauldron-refill = true\n' : '') +
     (testWorkbench ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:crafting_table"\n' : '') +
     (testFurnace ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:furnace"\n' : '') +
@@ -1790,9 +1792,12 @@ async function check (server, state, index, enabled, stems) {
         creativeItem('cauldron')
         use(target.offset(0, -1, 0))
         await wait(() => block()?.name === 'cauldron', 'creative setup did not place cauldron')
-        creativeItem('water_bucket')
+        const modernLava = testCauldronLava && !state.legacy
+        const filled = () => modernLava ? block()?.name === 'lava_cauldron' :
+          Number(block()?.getProperties()?.level) === 3
+        creativeItem(modernLava ? 'lava_bucket' : 'water_bucket')
         use(target)
-        await wait(() => Number(block()?.getProperties()?.level) === 3, 'creative setup did not fill cauldron')
+        await wait(filled, 'creative setup did not fill exact cauldron')
         creativeItem(null)
         await mode('survival')
 
@@ -1807,7 +1812,7 @@ async function check (server, state, index, enabled, stems) {
         state.bot._client.write('held_item_slot', { slotId: 8 })
         use(target)
         await packetFence()
-        assert.equal(Number(block()?.getProperties()?.level), 3)
+        assert.ok(filled(), 'a two-bucket stack incorrectly drained the cauldron')
         assert.equal(itemName(state.slots[44]), 'bucket:2')
         await perform(44, { mouseButton: 1 }, true,
           { 36: 'iron_ingot:1', 44: 'bucket:1', cursor: 'bucket:1' }, 'lift one real crafted bucket')
@@ -1831,6 +1836,22 @@ async function check (server, state, index, enabled, stems) {
           use(target, ++state.action, 0)
           await packetFence()
           assert.equal(Number(block()?.getProperties()?.level), 3, 'empty main-hand packet used offhand bucket')
+        }
+        if (modernLava) {
+          const expected = server.label === 'lava-draw-on'
+          assert.ok(filled(), 'lava was not present immediately before a real crafted singleton draw')
+          console.log(`CONTROL ${state.version}: real lava cauldron and a native workbench-made attested singleton bucket.`)
+          use(target, ++state.action, hand)
+          await packetFence()
+          assert.equal(block()?.name, expected ? 'cauldron' : 'lava_cauldron',
+            'exact Survival lava cauldron did not respect its own draw switch')
+          assert.equal(itemName(state.slots[bucketSlot]), expected ? 'lava_bucket:1' : 'bucket:1')
+          if (expected) use(target, state.action, hand)
+          await packetFence()
+          assert.deepEqual(liveState(), { 36: 'iron_ingot:1',
+            [bucketSlot]: expected ? 'lava_bucket:1' : 'bucket:1', 44: 'bucket:1' })
+          console.log(`PASS ${state.version}: lava draw opt-in ${expected}, no duplicate output or bucket debit.`)
+          return
         }
         use(target, ++state.action, hand)
         await wait(() => block()?.name === 'cauldron' && Number(block().getProperties()?.level ?? 0) === 0 &&
@@ -3040,7 +3061,9 @@ try {
     ? [['stem-off', true, false], ['stem-on', true, true]]
     : testFurnaceShiftWhole
       ? [['default-off', false], ['shift-stack-off', true], ['opt-in', true]]
-      : [['default-off', false], ['opt-in', true]]
+      : testCauldronLava
+        ? [['lava-draw-off', true], ['lava-draw-on', true]]
+        : [['default-off', false], ['opt-in', true]]
   for (const [label, enabled, stems] of cases) {
     const server = await launch(label, enabled, stems)
     await Promise.all(profiles.map((profile, index) => check(server, enter(server, profile), index, enabled, stems)))

@@ -90,6 +90,7 @@ pub fn is_supported_pickaxe_target(state: BlockState) -> bool {
                 "stone"
                     | "cobblestone"
                     | "coal_ore"
+                    | "diamond_ore"
                     | "smooth_stone"
                     | "granite"
                     | "diorite"
@@ -511,7 +512,7 @@ mod tests {
     fn effective_pickaxe_tag_does_not_add_unimplemented_blocks() {
         let diamond = item("diamond_pickaxe");
         for bad in [
-            rock("diamond_ore"),
+            rock("deepslate_diamond_ore"),
             rock("polished_granite_slab"),
             rock("polished_diorite_stairs"),
             rock("infested_stone_bricks"),

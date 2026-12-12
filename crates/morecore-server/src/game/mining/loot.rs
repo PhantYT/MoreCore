@@ -18,10 +18,11 @@ pub fn resolve(
         return None;
     }
     // Verified against the separate vanilla 1.21.11 block loot tables.
-    // Silk Touch, Fortune and coal experience orbs are still out of scope.
+    // Silk Touch, Fortune and ore experience orbs are still out of scope.
     let drop = match state.block().name {
         "stone" => "cobblestone",
         "coal_ore" => "coal",
+        "diamond_ore" => "diamond",
         "deepslate" => "cobbled_deepslate",
         name @ ("cobblestone"
         | "smooth_stone"
@@ -272,6 +273,31 @@ mod tests {
     }
 
     #[test]
+    fn exact_diamond_ore_requires_iron_tier_and_returns_one_unenchanted_gem() {
+        let ore = state("diamond_ore");
+        for name in [
+            "wooden_pickaxe",
+            "stone_pickaxe",
+            "copper_pickaxe",
+            "golden_pickaxe",
+        ] {
+            let tool = item(name, 1);
+            assert_eq!(super::super::tool::pickaxe_break_ticks(ore, tool), None);
+            assert_eq!(resolve(ore, Some(tool), true), None);
+        }
+        for (name, ticks) in [
+            ("iron_pickaxe", 15),
+            ("diamond_pickaxe", 12),
+            ("netherite_pickaxe", 10),
+        ] {
+            let tool = item(name, 1);
+            assert_eq!(super::super::tool::pickaxe_break_ticks(ore, tool), Some(ticks));
+            assert_eq!(resolve(ore, Some(tool), true), Some(item("diamond", 1)));
+            assert_eq!(resolve(ore, Some(tool), false), None);
+        }
+    }
+
+    #[test]
     fn unsupported_blocks_including_ores_never_drop_here() {
         let held = Some(item("netherite_pickaxe", 1));
         for block in [
@@ -282,7 +308,6 @@ mod tests {
             "deepslate_tile_wall",
             "cracked_deepslate_bricks",
             "deepslate_coal_ore",
-            "diamond_ore",
             "deepslate_diamond_ore",
             "gilded_blackstone",
             "netherrack",

@@ -23,13 +23,13 @@ const mineTarget = process.env.MC_PICKAXE_MINING_BLOCK ?? (testCoalTorch ? 'coal
 assert.ok(!testCoalTorch || mineTarget === 'coal_ore', 'Torch progression requires an actual coal ore block')
 const tierRocks = ['obsidian', 'crying_obsidian', 'ancient_debris', 'netherite_block']
 const stoneTierStorage = ['iron_block', 'lapis_block'].includes(mineTarget)
-const ironTierStorage = ['gold_block', 'diamond_block', 'emerald_block'].includes(mineTarget)
+const ironTierTargets = ['gold_block', 'diamond_block', 'emerald_block', 'diamond_ore'].includes(mineTarget)
 const highTierRock = tierRocks.includes(mineTarget)
 const modernRocks = [
   'deepslate', 'cobbled_deepslate', 'polished_deepslate', 'deepslate_bricks', 'deepslate_tiles'
 ]
 assert.ok([
-  'stone', 'coal_ore', 'smooth_stone', 'stone_bricks', 'polished_andesite', 'polished_granite', 'polished_diorite',
+  'stone', 'coal_ore', 'diamond_ore', 'smooth_stone', 'stone_bricks', 'polished_andesite', 'polished_granite', 'polished_diorite',
   'cracked_stone_bricks', 'mossy_stone_bricks', 'chiseled_stone_bricks',
   'prismarine', 'prismarine_bricks', 'dark_prismarine',
   'polished_blackstone', 'polished_blackstone_bricks',
@@ -43,13 +43,14 @@ const newerRock = modernRocks.includes(mineTarget)
 const minedDrop = new Map([
   ['stone', 'cobblestone'],
   ['coal_ore', 'coal'],
+  ['diamond_ore', 'diamond'],
   ['deepslate', 'cobbled_deepslate']
 ]).get(mineTarget) ?? mineTarget
 const testMiningExhaustion = process.env.MC_PICKAXE_MINING_EXHAUSTION === '1'
 const servers = []
 const clients = new Set()
 const allowedTools = highTierRock ? ['diamond_pickaxe', 'netherite_pickaxe']
-  : ironTierStorage ? ['iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']
+  : ironTierTargets ? ['iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']
     : stoneTierStorage ? ['stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']
       : mineTarget === 'coal_ore' ? ['wooden_pickaxe', 'stone_pickaxe']
         : ['golden_pickaxe', 'copper_pickaxe']
@@ -57,8 +58,8 @@ const requestedTool = process.env.MC_PICKAXE_MINING_TOOL ?? allowedTools[0]
 assert.ok(allowedTools.includes(requestedTool), 'unsupported fixture tool')
 const highTierTicks = Math.ceil(30 * (mineTarget === 'ancient_debris' ? 30 : 50) /
   (requestedTool === 'netherite_pickaxe' ? 9 : 8))
-const toolWaitMs = highTierRock ? highTierTicks * 50 + 550 :
-  stoneTierStorage || ironTierStorage || mineTarget === 'coal_ore' ? 2500
+const toolWaitMs = highTierRock ? highTierTicks * 50 + 550 : mineTarget === 'diamond_ore' ? 1100 :
+  stoneTierStorage || ironTierTargets || mineTarget === 'coal_ore' ? 2500
     : newerRock || mineTarget.startsWith('end_stone') || mineTarget === 'redstone_block' ? 1500 : 700
 const toolFor = state => requestedTool === 'copper_pickaxe' && state.version !== '1.21.11' ? 'golden_pickaxe' : requestedTool
 const profiles = versions.map((version, index) => ({ version, index, name: `PickTest${index}` }))
@@ -400,14 +401,14 @@ async function checkOptIn (server, state) {
   const toolSlot = 38 // Hotbar index 2, empty and selected by setup.
   const label = state.version + ': '
   await checkUntrusted(server, state)
-  if (highTierRock || stoneTierStorage || ironTierStorage) {
-    const wrongTool = ironTierStorage ? 'stone_pickaxe' : 'golden_pickaxe'
+  if (highTierRock || stoneTierStorage || ironTierTargets) {
+    const wrongTool = ironTierTargets ? 'stone_pickaxe' : 'golden_pickaxe'
     await switchSlot(state, 4)
     bot.chat('/morecore test-pickaxe ' + wrongTool)
     await until(() => bot.heldItem?.name === wrongTool, label + 'wrong-tier fixture not received', fail)
     const wrongToolWrites = state.slots.length
     await dig(server, state, first, 0)
-    if (stoneTierStorage || ironTierStorage) await sleep(toolWaitMs)
+    if (stoneTierStorage || ironTierTargets) await sleep(toolWaitMs)
     await dig(server, state, first, 2, mineTarget)
     assert.equal(itemsAtTarget(state, first).length, 0, label + 'wrong tier dropped a block')
     assert.ok(state.slots.slice(wrongToolWrites).every(p => damage(state, p.item) === 0),
