@@ -8,6 +8,7 @@ use morecore_data::BlockState;
 use morecore_types::{BlockPos, Direction};
 
 use super::pulse_budget::{PulseBudget, PulseTicket};
+use super::toggle_use::{ButtonPress, press_button};
 
 #[derive(Clone, Copy)]
 pub(in crate::game) struct Pair {
@@ -70,8 +71,8 @@ impl Pair {
             match read(self.base.relative(side)).filter(|state| state.is_valid()) {
                 Some(state)
                     if state.block().name == "redstone_block"
-                        || (matches!(state.block().name, "lever" | "stone_button")
-                            && state.get("powered") == Some("true")) =>
+                        || (state.block().name == "lever" && state.get("powered") == Some("true"))
+                        || press_button(state) == Some(ButtonPress::AlreadyPowered) =>
                 {
                     return Some(true);
                 }
@@ -494,21 +495,28 @@ mod tests {
     }
 
     #[test]
-    fn exact_pressed_stone_button_powers_non_front_faces_until_release() {
+    fn exact_pressed_buttons_power_non_front_faces_until_release() {
         let p = BlockPos::new(8, 4, 8);
         let parse = |s: &str| BlockState::parse(s).unwrap();
         let pair = Pair::new(p, parse("piston[facing=east,extended=false]"), -64, 319, false).unwrap();
-        for active in [false, true] {
-            let button = parse(&format!("stone_button[face=floor,powered={active}]"));
-            for side in Direction::ALL {
-                assert_eq!(
-                    pair.power(|at| Some(if at == p.relative(side) {
-                        button
-                    } else {
-                        BlockState::AIR
-                    })),
-                    Some(active && side != Direction::East)
-                );
+        for name in [
+            "stone_button",
+            "spruce_button",
+            "cherry_button",
+            "polished_blackstone_button",
+        ] {
+            for active in [false, true] {
+                let button = parse(&format!("{name}[face=floor,powered={active}]"));
+                for side in Direction::ALL {
+                    assert_eq!(
+                        pair.power(|at| Some(if at == p.relative(side) {
+                            button
+                        } else {
+                            BlockState::AIR
+                        })),
+                        Some(active && side != Direction::East)
+                    );
+                }
             }
         }
         let button = parse("stone_button[powered=true]");
@@ -516,10 +524,10 @@ mod tests {
             pair.power(|at| (at == p.relative(Direction::West)).then_some(button)),
             Some(true)
         );
-        let wooden = parse("oak_button[powered=true]");
+        let unrelated = parse("tripwire_hook[powered=true]");
         assert_eq!(
             pair.power(|at| Some(if at == p.relative(Direction::West) {
-                wooden
+                unrelated
             } else {
                 BlockState::AIR
             })),

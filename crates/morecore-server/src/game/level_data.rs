@@ -337,10 +337,17 @@ impl LevelData {
             }
             .validated()
         } else {
+            // Vanilla saves may omit the legacy angle. Do not silently turn a
+            // present but malformed value into zero during a managed import.
+            let yaw = if data.get("SpawnAngle").is_some() {
+                angle(data, "SpawnAngle")?
+            } else {
+                0.0
+            };
             LevelSpawn {
                 position: BlockPos::new(int(data, "SpawnX")?, int(data, "SpawnY")?, int(data, "SpawnZ")?),
                 dimension: Identifier::vanilla("overworld"),
-                yaw: angle(data, "SpawnAngle").unwrap_or(0.0),
+                yaw,
                 pitch: 0.0,
             }
             .validated()
@@ -591,6 +598,30 @@ mod tests {
                 .root_name(),
             "legacy"
         );
+    }
+
+    #[test]
+    fn legacy_spawn_distinguishes_an_omitted_angle_from_a_malformed_one() {
+        let coords = Compound::new()
+            .with("DataVersion", DATA_VERSION_1_16_5)
+            .with("SpawnX", -24i32)
+            .with("SpawnY", 70i32)
+            .with("SpawnZ", 31i32);
+        let fixture = |data: Compound| {
+            let level = LevelData::from_root("Legacy".into(), Compound::new().with("Data", data)).unwrap();
+            LevelData::decode_gzip(&level.encode_gzip().unwrap()).unwrap()
+        };
+        assert_eq!(fixture(coords.clone()).spawn().unwrap().yaw, 0.0);
+        let retained = fixture(coords.clone().with("SpawnAngle", -0.0f32));
+        assert_eq!(retained.spawn().unwrap().yaw.to_bits(), (-0.0f32).to_bits());
+        for malformed in [
+            Tag::String("45".into()),
+            Tag::Float(f32::NAN),
+            Tag::Double(f64::INFINITY),
+        ] {
+            let document = fixture(coords.clone().with("SpawnAngle", malformed));
+            assert!(document.spawn().is_none());
+        }
     }
 
     #[test]

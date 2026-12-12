@@ -110,7 +110,8 @@ const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const verticalPistonFixture = process.env.MC_PLAIN_VERTICAL_EMPTY_PISTON === '1'
 const stickyEmptyPistonFixture = process.env.MC_PLAIN_STICKY_EMPTY_PISTON === '1'
 const pistonLeverFixture = process.env.MC_PLAIN_PISTON_SIDE_LEVER === '1'
-const pistonButtonFixture = process.env.MC_PLAIN_PISTON_SIDE_BUTTON === '1'
+const pistonWoodButtonFixture = process.env.MC_PLAIN_PISTON_SIDE_WOOD_BUTTON === '1'
+const pistonButtonFixture = process.env.MC_PLAIN_PISTON_SIDE_BUTTON === '1' || pistonWoodButtonFixture
 const emptyPistonFixture = verticalPistonFixture || stickyEmptyPistonFixture || pistonLeverFixture || pistonButtonFixture || process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const wetIronTrapdoorFixture = process.env.MC_PLAIN_WET_IRON_TRAPDOOR_POWER === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -3452,16 +3453,17 @@ async function check (server, actor, viewer, enabled) {
       console.log(`PASS ${actor.version}: direct side lever routes to piston only with stroke opt-in (${enabled}).`)
     }
     const trySideButton = async () => {
-      await place('stone_button', 1, side)
+      const name = pistonWoodButtonFixture ? (actor.legacy ? 'spruce_button' : 'cherry_button') : 'stone_button'
+      await place(name, 1, side)
       assert.ok(prop(side, 'face', 'floor') && prop(side, 'powered', false) && resting() && have(head, 'air'),
-        'stone button must start released beside a real resting piston')
+        `${name} must start released beside a real resting piston`)
       select(4)
       use(side, 1, [0.5, 1, 0.5])
-      await wait(() => prop(side, 'powered', true), 'actual attached stone button never pressed')
+      await wait(() => prop(side, 'powered', true), `actual attached ${name} never pressed`)
       await sendFence()
-      console.log(`CONTROL ${actor.version}: actual adjacent stone button pressed, exact empty front and resting setup.`)
-      assert.ok(enabled ? extended() : resting() && have(head, 'air'),
-        'adjacent pressed stone button did not supply the exact opted-in stroke')
+      console.log(`CONTROL ${actor.version}: actual adjacent ${name} pressed, exact empty front and resting setup.`)
+      await wait(() => enabled ? extended() : resting() && have(head, 'air'),
+        `adjacent pressed ${name} did not supply the exact opted-in stroke`)
       await wait(() => prop(side, 'powered', false) && resting() && have(head, 'air'),
         'button pulse expiry did not retract the exact piston head')
     }

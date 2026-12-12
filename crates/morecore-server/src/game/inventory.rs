@@ -324,6 +324,16 @@ impl Inventory {
     /// Apply exactly one wear using the token of the accepted break. A rejected or
     /// replayed token never changes the inventory. Returns true also when the tool broke.
     pub(super) fn wear_selected_pickaxe(&mut self, expected: PickaxeIdentity) -> bool {
+        self.wear_pickaxe_exact(expected, 1)
+    }
+
+    /// The caller attests a committed ordinary hit. Its tool wear is two,
+    /// separate from the one-point block-mining transaction.
+    pub(super) fn wear_pickaxe_for_hit(&mut self, expected: PickaxeIdentity) -> bool {
+        self.wear_pickaxe_exact(expected, 2)
+    }
+
+    fn wear_pickaxe_exact(&mut self, expected: PickaxeIdentity, amount: u16) -> bool {
         if self.selected_pickaxe() != Some(expected) {
             return false;
         }
@@ -331,7 +341,7 @@ impl Inventory {
         let Some(max) = pickaxe_max_damage(stack) else {
             return false;
         };
-        let damage = stack.damage + 1; // The validated token guarantees damage < max.
+        let damage = stack.damage.saturating_add(amount);
         let slot = self.selected_slot();
         if damage >= max {
             self.set(slot, None);
@@ -2851,6 +2861,24 @@ mod tests {
         assert!(inv.issue_pickaxe(HOTBAR_START, plain.item));
         assert_eq!(inv.selected_pickaxe().unwrap().stack(), plain);
         assert!(!inv.issue_pickaxe(HOTBAR_START, plain.item));
+    }
+
+    #[test]
+    fn one_pickaxe_hit_spends_two_wear_and_cannot_replay_an_old_token() {
+        let mut inventory = Inventory::default();
+        let wood = morecore_data::item_by_name("wooden_pickaxe").unwrap();
+        assert!(inventory.issue_pickaxe(HOTBAR_START, wood));
+        let pristine = inventory.selected_pickaxe().unwrap();
+        assert!(inventory.wear_pickaxe_for_hit(pristine));
+        assert_eq!(inventory.main_hand().unwrap().damage, 2);
+        assert!(!inventory.wear_pickaxe_for_hit(pristine));
+        let worn = inventory.selected_pickaxe().unwrap();
+        assert!(inventory.wear_selected_pickaxe(worn));
+        assert_eq!(inventory.main_hand().unwrap().damage, 3);
+
+        inventory.set_trusted_pickaxe(HOTBAR_START, ItemStack::new(wood, 1).with_damage(58));
+        assert!(inventory.wear_pickaxe_for_hit(inventory.selected_pickaxe().unwrap()));
+        assert_eq!(inventory.main_hand(), None);
     }
 
     #[test]

@@ -19,6 +19,7 @@ const binary = process.env.MC_PLAIN_MELEE_BINARY
   ? resolve(process.env.MC_PLAIN_MELEE_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const testReceivedCost = process.env.MC_PLAIN_MELEE_RECEIVED_EXHAUSTION === '1'
+const testPickaxeMelee = process.env.MC_PLAIN_MELEE_WOODEN_PICKAXE === '1'
 const testWoodenCritical = process.env.MC_PLAIN_MELEE_WOODEN_CRITICAL === '1'
 const testCritical = testWoodenCritical || process.env.MC_PLAIN_MELEE_CONFIRMED_CRITICAL === '1'
 const testPassiveMainHand = process.env.MC_PLAIN_MELEE_PASSIVE_MAIN_HAND === '1'
@@ -62,7 +63,8 @@ async function launch (label, experimental, pvp) {
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-vitals = true\n' +
     (experimental ? 'experimental-melee = true\n' : '') +
-    (experimental && testWoodenCritical ? 'experimental-combat-gear = true\n' : ''))
+    (experimental && (testWoodenCritical || testPickaxeMelee) ? 'experimental-combat-gear = true\n' : '') +
+    (experimental && testPickaxeMelee ? 'experimental-ground-items = true\nexperimental-survival-mining = true\nexperimental-pickaxe-mining = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -220,6 +222,33 @@ async function check (server, attacker, target, enabled) {
     await sendFence()
     assert.deepEqual(baseline(), before.map(n => n + 1), 'legal attack expected exactly one damage and animation')
     assert.deepEqual(target.health.at(-1), [hp, 20, sat], 'victim HP and saturation must publish together as one update')
+  }
+  if (testPickaxeMelee) {
+    const { bot } = attacker
+    const Item = prismarineItem(bot.registry)
+    const pickaxe = bot.registry.itemsByName.wooden_pickaxe.id
+    const wearPackets = []
+    bot._client.on('set_slot', p => {
+      if ((p.windowId === 0 || p.windowId === -2) && p.slot === 36 && p.item?.itemId === pickaxe) {
+        wearPackets.push(attacker.legacy ? p.item.nbtData?.value?.Damage?.value ?? 0 :
+          p.item.components?.find(component => component.type === 'damage')?.data ?? 0)
+      }
+    })
+    await mode('creative')
+    await bot.creative.setInventorySlot(37, new Item(pickaxe, 1))
+    bot.setQuickBarSlot(1)
+    await wait(() => bot.heldItem?.name === 'wooden_pickaxe', 'opaque Creative pickaxe missing')
+    await mode('survival')
+    await deny('opaque Creative pickaxe should not deal experimental damage')
+    bot.setQuickBarSlot(0)
+    bot.chat('/morecore test-pickaxe wooden_pickaxe')
+    await wait(() => wearPackets.length === 1 && wearPackets[0] === 0 &&
+      bot.heldItem?.name === 'wooden_pickaxe', 'real trusted wooden pickaxe missing')
+    await hit(18, true)
+    await wait(() => wearPackets.length >= 2, 'trusted tool wear update missing')
+    assert.deepEqual(wearPackets, [0, 2], 'one accepted hit should use exactly two wear')
+    console.log(`PASS ${attacker.version}: issued wooden pickaxe deals two damage and spends two durability; opaque item and repeat fail closed.`)
+    return
   }
   if (testCritical) {
     const wearPackets = []

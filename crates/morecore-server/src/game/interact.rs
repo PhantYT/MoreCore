@@ -7813,16 +7813,25 @@ impl Region {
         let bare_hand = attacker.inventory.main_hand().is_none();
         let base_hit = bare_hand
             || (attacker.eating.hand().is_none() && attacker.inventory.melee_main_hand_is_passive());
-        let (sword, raw_damage) = if base_hit {
-            (None, 1.0)
+        let (sword, pickaxe, raw_damage) = if base_hit {
+            (None, None, 1.0)
         } else if ctx.config.experimental_combat_gear {
-            let Some(stack) = attacker.inventory.combat_sword() else {
+            if let Some(stack) = attacker.inventory.combat_sword() {
+                let Some(spec) = combat_gear::sword(stack) else {
+                    return;
+                };
+                (Some(stack), None, spec.damage)
+            } else if let Some(tool) = attacker.inventory.selected_pickaxe().filter(|tool| {
+                ctx.config.experimental_pickaxe_mining
+                    && morecore_data::ITEMS
+                        .get(usize::from(tool.stack().item))
+                        .is_some_and(|item| item.name == "wooden_pickaxe")
+            }) {
+                // Wood contributes one point in addition to the player's base hit.
+                (None, Some(tool), 2.0)
+            } else {
                 return;
-            };
-            let Some(spec) = combat_gear::sword(stack) else {
-                return;
-            };
-            (Some(stack), spec.damage)
+            }
         } else {
             return;
         };
@@ -7928,6 +7937,12 @@ impl Region {
         if let Some(sword) = sword {
             let worn = self.players[i].inventory.wear_combat_sword(sword);
             debug_assert!(worn);
+        }
+        if let Some(tool) = pickaxe {
+            let attacker = &mut self.players[i];
+            let worn = attacker.inventory.wear_pickaxe_for_hit(tool);
+            debug_assert!(worn);
+            attacker.cancel_mining();
         }
         let attacker = &mut self.players[i];
         attacker.last_attack = Some(ctx.tick);
