@@ -1,5 +1,6 @@
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.Holder;
@@ -50,10 +51,11 @@ public class WorldgenNetherPaletteProbe {
             registries.lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST).getOrThrow(key));
         var sampler=new Climate.Sampler(axis(0),axis(1),axis(2),axis(3),axis(4),axis(5),List.of());
         var keys=List.of(Biomes.NETHER_WASTES,Biomes.SOUL_SAND_VALLEY,Biomes.CRIMSON_FOREST,Biomes.WARPED_FOREST,Biomes.BASALT_DELTAS);
+        var biomeStrategy=Strategy.createForBiomes(mapper);
         for (int sy=0;sy<2;sy++) {
             var s=new LevelChunkSection(
                 new PalettedContainer<>(Blocks.AIR.defaultBlockState(),Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY)),
-                new PalettedContainer<>(biomes.getOrThrow(Biomes.NETHER_WASTES),Strategy.createForBiomes(mapper)));
+                new PalettedContainer<>(biomes.getOrThrow(Biomes.NETHER_WASTES),biomeStrategy));
             var trace=new ArrayList<String>();
             s.fillBiomesFromNoise((x,y,z,ctx)->{
                 trace.add(x+","+y+","+z);
@@ -70,6 +72,11 @@ public class WorldgenNetherPaletteProbe {
                 palette.append(index);
             }
             out.println("palette "+(sy*4)+" "+palette);
+            var packed=s.getBiomes().pack(biomeStrategy);
+            var row=new StringBuilder("packed "+sy+" "+packed.bitsPerEntry());
+            packed.paletteEntries().forEach(h->row.append(' ').append(h.unwrapKey().orElseThrow().identifier()));
+            packed.storage().orElseThrow().forEach(word->row.append(' ').append(HexFormat.of().toHexDigits(word)));
+            out.println(row);
         }
     }
 }

@@ -21,6 +21,7 @@ const binary = process.env.MC_PLAIN_CRAFTING_BINARY
 const testOutputThrow = process.env.MC_PLAIN_CRAFTING_OUTPUT_THROW === '1'
 const testWorkbenchMulti = process.env.MC_PLAIN_WORKBENCH_MULTI === '1'
 const testWorkbenchOutput = process.env.MC_PLAIN_WORKBENCH_OUTPUT_CURSOR === '1'
+const testWorkbenchCompass = process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
 const testCauldronWater = process.env.MC_PLAIN_SURVIVAL_CAULDRON_WATER === '1'
 const testWorkbenchBucket = testCauldronWater || process.env.MC_PLAIN_WORKBENCH_BUCKET === '1'
 const testWorkbenchLadder = process.env.MC_PLAIN_WORKBENCH_LADDERS === '1'
@@ -44,7 +45,7 @@ const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnace = testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceOakPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
-const testWorkbench = testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
+const testWorkbench = testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
   testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
@@ -158,7 +159,7 @@ function enter (server, profile) {
     if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
   })
   bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
-  if (testOutputThrow || testFurnace || testWorkbenchBucket) {
+  if (testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass) {
     state.dropItems = new Map()
     bot._client.on('entity_metadata', p => {
       const item = p.metadata?.find(entry => entry.key === (state.legacy ? 7 : 8))?.value
@@ -278,8 +279,8 @@ async function check (server, state, index, enabled, stems) {
 
   if (testWorkbench || testFurnace) {
     const stacked = testWorkbenchOutput || testWorkbenchGridStack || testWorkbenchShiftStack
-    const initial = (testFurnaceReuse || testFurnaceOutput || testFurnaceStack) ? 3 : testFurnace ? 2 : testWorkbenchBucket ? 7 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
-    const input = testFurnace && enabled ? (testFurnaceCharcoalRecipe ? 'oak_log' : testFurnacePotato ? 'potato' : testFurnacePork ? 'porkchop' : 'beef') : testWorkbenchBucket && enabled ? 'iron_ingot' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
+    const initial = (testFurnaceReuse || testFurnaceOutput || testFurnaceStack) ? 3 : testFurnace ? 2 : testWorkbenchCompass ? 5 : testWorkbenchBucket ? 7 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
+    const input = testFurnace && enabled ? (testFurnaceCharcoalRecipe ? 'oak_log' : testFurnacePotato ? 'potato' : testFurnacePork ? 'porkchop' : 'beef') : (testWorkbenchBucket || testWorkbenchCompass) && enabled ? 'iron_ingot' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
     // Other bots' fixtures can be visible at shared login spawn. Entering the
     // isolated plot starts our accounting; a respawn of the same ID is not a
     // duplicate item. Require each known ingredient's metadata AND real pickup.
@@ -309,7 +310,7 @@ async function check (server, state, index, enabled, stems) {
       })), [], 'unexpected ground item in isolated furnace plot')
       assert.deepEqual(new Set(observed.map(drop => drop.entityId)), furnaceFixtureIds)
     }
-    if (testFurnace || testWorkbenchBucket) await receiveFurnaceMaterial(input, initial, 36)
+    if (testFurnace || testWorkbenchBucket || testWorkbenchCompass) await receiveFurnaceMaterial(input, initial, 36)
     else await receive(input, initial)
     const table = { x: Math.floor(x + 2), y: 3, z: 5 }
     const interact = () => state.bot._client.write('block_place', {
@@ -324,7 +325,7 @@ async function check (server, state, index, enabled, stems) {
       await teleport(server, state, [x + 2, 4, 5.5])
       assert.equal(since(first, 'open_window'), undefined, 'menu opt-in must default to off')
       assert.equal(itemName(state.slots[36]), `cobblestone:${initial}`)
-      if (testFurnace || testWorkbenchBucket) assertFurnaceGround()
+      if (testFurnace || testWorkbenchBucket || testWorkbenchCompass) assertFurnaceGround()
       console.log(`PASS ${state.version}: no ${testFurnace ? 'furnace' : 'crafting-table'} screen without explicit opt-in.`)
       return
     }
@@ -988,6 +989,31 @@ async function check (server, state, index, enabled, stems) {
       assert.equal(itemName(state.slots[44]), 'cooked_beef:2')
       assertFurnaceGround()
       console.log(`PASS ${state.version}: native furnace properties, 200-tick cook, exact coal/beef spending, cancellation and safe close/Shift.`)
+      return
+    }
+
+    if (testWorkbenchCompass) {
+      await receiveFurnaceMaterial('redstone', 2, 37, true)
+      let live = await open()
+      live = await action(live, 37, 0, 0)
+      for (const cell of [2, 4, 5, 6, 8]) live = await action(live, cell, 0, 1)
+      assert.equal(itemName(live.items[0]), null, 'iron center must not preview')
+      live = await action(live, 5, 0, 0)
+      live = await action(live, 37, 0, 0)
+      live = await action(live, 38, 0, 0)
+      live = await action(live, 5, 0, 1)
+      live = await action(live, 38, 0, 0)
+      assert.equal(itemName(live.items[0]), 'compass:1')
+      live = await action(live, 0, 0, 0)
+      await verifyCursor(live, 'compass:1')
+      assert.equal(itemName(live.items[45]), null)
+      live = await action(live, 0, 0, 0, false)
+      await close(live)
+      assert.equal(itemName(state.slots[36]), 'iron_ingot:1')
+      assert.equal(itemName(state.slots[37]), 'redstone:1')
+      assert.equal(itemName(state.slots[44]), 'compass:1')
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: compass iron cross and redstone center, exact cost, one reserved output after closing with cursor held.`)
       return
     }
 

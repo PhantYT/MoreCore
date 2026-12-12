@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 use morecore_data::BlockState;
-use morecore_types::{BlockPos, Direction};
+use morecore_types::{BlockPos, Dimension, Direction};
 use rustc_hash::FxHashSet;
 
 use super::concrete_contact::free_source;
@@ -41,6 +41,14 @@ pub fn absorb(
         }
     }
     (!sources.is_empty()).then_some(sources)
+}
+
+/// A placed wet sponge dries immediately in this server's only
+/// ultrawarm dimension. No fluid or placement cascade is implied.
+pub fn dry_after_placement(state: BlockState, dimension: Dimension) -> Option<BlockState> {
+    (dimension == Dimension::Nether && state.is_valid() && state.block().name == "wet_sponge")
+        .then(|| BlockState::default_of("sponge"))
+        .flatten()
 }
 
 #[cfg(test)]
@@ -81,5 +89,15 @@ mod tests {
         assert!(absorb(BlockPos::new(15, 40, 8), |_| Some(water)).is_none());
         assert_eq!(absorb(start, |_| Some(water)), None);
         assert_eq!(absorb(start, |_| Some(BlockState::AIR)), None);
+    }
+    #[test]
+    fn wet_sponge_only_dries_on_nether_placement() {
+        let wet = BlockState::default_of("wet_sponge").unwrap();
+        let dry = BlockState::default_of("sponge");
+        assert_eq!(dry_after_placement(wet, Dimension::Nether), dry);
+        assert_eq!(dry_after_placement(wet, Dimension::Overworld), None);
+        assert_eq!(dry_after_placement(wet, Dimension::End), None);
+        assert_eq!(dry_after_placement(dry.unwrap(), Dimension::Nether), None);
+        assert_eq!(dry_after_placement(BlockState(u16::MAX), Dimension::Nether), None);
     }
 }

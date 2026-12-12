@@ -14,6 +14,7 @@ const FURNACE_RING: u16 = CELLS ^ (1 << 4);
 const LADDER_H: u16 = CELLS ^ ((1 << 1) | (1 << 7));
 const BUCKET_UPPER: u16 = (1 << 0) | (1 << 2) | (1 << 4);
 const BUCKET_LOWER: u16 = BUCKET_UPPER << 3;
+const COMPASS_CROSS: u16 = (1 << 1) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 7);
 pub(super) const WORKBENCH_SLOTS: usize = FIRST_BACKPACK + BACKPACK;
 pub(super) type Backpack = [Option<ItemStack>; BACKPACK];
 
@@ -110,6 +111,12 @@ impl Workbench {
             FURNACE_RING if uniform(Cobble) => ("furnace", 1),
             LADDER_H if uniform(Stick) => ("ladder", 3),
             BUCKET_UPPER | BUCKET_LOWER if uniform(Iron) => ("bucket", 1),
+            COMPASS_CROSS
+                if [1, 3, 5, 7].iter().all(|index| materials[*index] == Some(Iron))
+                    && materials[4] == Some(Redstone) =>
+            {
+                ("compass", 1)
+            }
             CELLS if materials == PISTON.map(Some) => ("piston", 1),
             _ => return None,
         };
@@ -367,6 +374,33 @@ mod tests {
         for slot in [1, 2, 3, 4, 6, 7, 8, 9] {
             assert!(bench.pickup(slot, 1));
         }
+    }
+
+    #[test]
+    fn compass_requires_iron_cross_and_exact_redstone_center() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("iron_ingot", 5));
+        backpack[28] = Some(item("redstone", 2));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        for slot in [2, 4, 6, 8, 5] {
+            assert!(bench.pickup(slot, 1));
+        }
+        assert!(bench.craft_plan(false).is_none());
+        assert_eq!(bench.backpack, backpack);
+        assert!(bench.pickup(5, 0));
+        assert!(bench.pickup(37, 0));
+        assert!(bench.pickup(38, 0));
+        assert!(bench.pickup(5, 1));
+        assert!(bench.pickup(38, 0));
+        assert_eq!(bench.contents().0[0], Some(item("compass", 1)));
+        let plan = bench.craft_plan(true).unwrap();
+        bench.adopt(plan);
+        assert_eq!(bench.contents().1, Some(item("compass", 1)));
+        assert_eq!(bench.backpack[27], Some(item("iron_ingot", 1)));
+        assert_eq!(bench.backpack[28], Some(item("redstone", 1)));
+        assert_eq!(bench.backpack[35], Some(item("compass", 1)));
+        assert!(bench.craft_plan(true).is_none());
     }
 
     #[test]

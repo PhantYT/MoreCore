@@ -1,0 +1,2 @@
+packed 0 3 minecraft:warped_forest minecraft:basalt_deltas minecraft:nether_wastes minecraft:soul_sand_valley minecraft:crimson_forest 011a4448d1223688 102348891a2446d1 22046911234488da 0000000000000003
+packed 1 3 minecraft:soul_sand_valley minecraft:crimson_forest minecraft:warped_forest minecraft:basalt_deltas minecraft:nether_wastes 011a4448d1223688 102348891a2446d1 22046911234488da 0000000000000003

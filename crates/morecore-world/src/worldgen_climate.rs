@@ -284,6 +284,68 @@ mod tests {
     }
 
     #[test]
+    fn fresh_palette_matches_java_anvil_nbt_words() {
+        use crate::chunk_nbt::ChunkNbt;
+        use morecore_nbt::{List, ReadLimits, Tag, read_named};
+
+        let p = ChunkPos::new(-2, 3);
+        let chunk =
+            fresh_nether_palette_fixture(p, |axis, block| Some(fixture_density(axis, block))).unwrap();
+        let fresh = ChunkNbt::from_chunk(chunk);
+        let encoded = fresh.encode().unwrap();
+        let mut input = encoded.as_slice();
+        let (_, root) = read_named(&mut input, ReadLimits::default()).unwrap();
+        assert!(input.is_empty());
+        assert_eq!(root.get_i64("DataVersion"), Some(4671));
+        assert_eq!(root.get_i64("xPos"), Some(-2));
+        assert_eq!(root.get_i64("zPos"), Some(3));
+        let Some(Tag::List(List::Compound(sections))) = root.get("sections") else {
+            panic!("missing chunk sections");
+        };
+        assert_eq!(sections.len(), 2);
+        let fixtures = include_str!("../../../tools/datagen/worldgen-nether-palette-nbt-1.21.11.txt");
+        assert_eq!(fixtures.lines().count(), 2);
+        for (y, (section, line)) in sections.iter().zip(fixtures.lines()).enumerate() {
+            assert_eq!(section.get_i64("Y"), Some(y as i64));
+            let biome = section.get_compound("biomes").unwrap();
+            let Some(Tag::List(List::String(entries))) = biome.get("palette") else {
+                panic!("missing biome palette names");
+            };
+            let Some(Tag::LongArray(actual)) = biome.get("data") else {
+                panic!("missing packed biome data");
+            };
+            let mut fields = line.split_ascii_whitespace();
+            assert_eq!(fields.next(), Some("packed"));
+            assert_eq!(fields.next().unwrap().parse::<usize>().unwrap(), y);
+            assert_eq!(fields.next(), Some("3"));
+            assert_eq!(entries.len(), 5);
+            for name in entries {
+                assert_eq!(fields.next(), Some(name.as_str()));
+            }
+            assert_eq!(actual.len(), 4);
+            for &word in actual {
+                assert_eq!(i64::from_str_radix(fields.next().unwrap(), 16).unwrap(), word);
+            }
+            assert!(fields.next().is_none());
+        }
+        let restored = ChunkNbt::decode_in_dimension(
+            &encoded,
+            p,
+            0,
+            32,
+            resolve_nether_ids().unwrap()[0],
+            Dimension::Nether,
+        )
+        .unwrap();
+        assert_eq!(restored.chunk().dimension(), Dimension::Nether);
+        for (wanted, got) in fresh.chunk().sections().iter().zip(restored.chunk().sections()) {
+            for i in 0..64 {
+                assert_eq!(got.biomes().get(i), wanted.biomes().get(i));
+            }
+        }
+    }
+
+    #[test]
     fn fresh_palette_never_returns_a_partial_chunk() {
         let pos = ChunkPos::new(-2, 3);
         let mut examined = 0;

@@ -5823,6 +5823,16 @@ impl Region {
             .experimental_placement_sound
             .then(|| self.chunks.block(main_pos))
             .flatten();
+        if creative
+            && ctx.config.experimental_nether_sponge_drying
+            && self.may_use(main_pos.chunk())
+            && self.chunks.loaded_terrain_block(main_pos).is_some()
+            && let Some(dry) = block::sponge_pocket::dry_after_placement(main_state, ctx.world.dimension)
+        {
+            // Publish only the final dry state. Deliberately do not run the
+            // separate source-pocket planner on this converted wet item.
+            placement.parts[0].1 = dry;
+        }
         if creative && ctx.config.experimental_sponge_source_pockets && main_state.block().name == "sponge" {
             let pocket = block::sponge_pocket::absorb(main_pos, |pos| {
                 ((ctx.world.min_y()..=ctx.world.max_y()).contains(&pos.y) && self.may_use(pos.chunk()))

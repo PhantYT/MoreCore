@@ -28,6 +28,8 @@ const spongeFixture = process.env.MC_PLAIN_SPONGE_POCKETS === '1'
 const lilyFixture = process.env.MC_PLAIN_LILY_PADS === '1'
 const lilyFlowing = process.env.MC_PLAIN_LILY_FLOWING === '1'
 const tallFlowerSoilFixture = process.env.MC_PLAIN_TALL_FLOWER_SOIL === '1'
+const spongeDryingFixture = process.env.MC_PLAIN_NETHER_SPONGE_DRYING === '1'
+const spongeDryingOverworld = process.env.MC_PLAIN_SPONGE_OVERWORLD === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -81,8 +83,10 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+      (spongeDryingFixture ? `dimension = "${spongeDryingOverworld ? 'overworld' : 'nether'}"\nflat-base-y = 0\nflat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block"\n` : '') +
+      (spongeDryingFixture && experimental ? 'experimental-nether-sponge-drying = true\n' : '') +
       (tallFlowerSoilFixture && experimental ? 'experimental-tall-flower-soil = true\n' : '') +
       (lilyFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${lilyFlowing ? 3 : 0}]"\n` : '') +
       (lilyFixture && experimental ? 'experimental-lily-pad-surface = true\n' : '') +
@@ -167,6 +171,9 @@ function enter (server, profile) {
   })
   bot.on('error', error => { state.error = error })
   bot.on('kicked', reason => { state.error = new Error(`Kicked ${name}: ${JSON.stringify(reason)}`) })
+  if (spongeDryingFixture) bot._client.once('login', p => {
+    state.joinDimension = p.worldState?.name ?? p.worldName
+  })
   bot._client.on('position', p => {
     state.positions++
     state.position = [p.x, p.y, p.z]
@@ -187,7 +194,9 @@ const equal = (a, b) => a?.length === b.length && b.every((value, i) => value ==
 
 async function check (server, actor, viewer, enabled) {
   const x = 5.5 + Number(actor.name.at(-1)) * 160
-  const anchor = [x, 4, 5.5]
+  const netherDrying = spongeDryingFixture && !spongeDryingOverworld
+  const floorY = netherDrying ? 64 : 4
+  const anchor = [x, floorY, 5.5]
   const wait = (ready, message) => until(ready, actor.version + ': ' + message,
     () => problem(server, actor) ?? problem(server, viewer))
   const sendFence = async (state = actor) => {
@@ -202,13 +211,13 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
   }
-  await Promise.all([teleport(actor, anchor), teleport(viewer, [x + 3, 4, 9.5])])
-  const at = (dx, dz) => new Vec3(Math.floor(x) + dx, 4, 5 + dz)
+  await Promise.all([teleport(actor, anchor), teleport(viewer, [x + 3, floorY, 9.5])])
+  const at = (dx, dz) => new Vec3(Math.floor(x) + dx, floorY, 5 + dz)
   const door = at(0, 2)
   const doorTop = door.offset(0, 1, 0)
   const trapdoor = at(2, 0)
@@ -237,6 +246,26 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (spongeDryingFixture) {
+    const expectedDimension = spongeDryingOverworld ? 'minecraft:overworld' : 'minecraft:the_nether'
+    for (const state of states) assert.equal(state.joinDimension, expectedDimension)
+    const wet = at(0, 2)
+    const existingDry = at(2, 0)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const stack = new Item(actor.bot.registry.itemsByName.wet_sponge.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 37, item: Item.toNotch(stack) })
+    select(1)
+    use(wet.offset(0, -1, 0), 1, [0.5, 1, 0.5])
+    const expectedBlock = enabled && !spongeDryingOverworld ? 'sponge' : 'wet_sponge'
+    await wait(() => have(wet, expectedBlock), `wet sponge placement in ${expectedDimension} did not yield ${expectedBlock}`)
+    await place('sponge', 2, existingDry)
+    await sendFence()
+    assert.ok(have(wet, expectedBlock) && have(existingDry, 'sponge'))
+    assert.ok(have(wet.offset(0, 1, 0), 'air') && have(wet.offset(0, -1, 0), netherDrying ? 'netherrack' : 'grass_block'),
+      'dimension-specific reaction changed neighboring terrain')
+    console.log(`PASS ${actor.version}: ${expectedDimension} ${enabled ? 'opt-in' : 'default-off'} places ${expectedBlock} without changing neighboring state.`)
+    return
   }
   if (tallFlowerSoilFixture) {
     const sunflower = at(0, 2)
