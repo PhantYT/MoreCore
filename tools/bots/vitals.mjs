@@ -21,6 +21,7 @@ const binary = process.env.MC_VITALS_BINARY
 const testPeaceful = process.env.MC_VITALS_PEACEFUL === '1'
 const testStarvation = process.env.MC_VITALS_STARVATION === '1'
 const testHayFall = process.env.MC_VITALS_HAY_FALL === '1'
+const testJumpCost = process.env.MC_VITALS_JUMP_COST === '1'
 const testHotFloor = process.env.MC_VITALS_HOT_FLOOR === '1'
 const servers = []
 const clients = new Set()
@@ -251,6 +252,36 @@ async function check (server, state, index, enabled) {
     state.bot.chat('/gamemode ' + name)
     await wait(() => state.bot.game.gameMode === name, 'gamemode change not observed: ' + name)
     await sendFence()
+  }
+
+  if (testJumpCost) {
+    await tele(4)
+    const sprint = actionId => state.bot._client.write('entity_action', {
+      entityId: state.bot.entity.id, actionId, jumpBoost: 0
+    })
+    const sameX = (y, ground) => positionPacket(state, [x, y, z], ground)
+    const mark = state.health.length
+    sprint('start_sprinting')
+    // Tiny and duplicate-airborne samples must never create exhaustion.
+    for (let i = 0; i < 21; i++) {
+      sameX(4, true)
+      sameX(4.1, false)
+      sameX(4, true)
+      sameX(4.42, false)
+      sameX(4.42, false)
+      await sleep(175)
+      sameX(4, true)
+      await sleep(300)
+    }
+    sprint('stop_sprinting')
+    await sendFence()
+    if (enabled) {
+      await expectLast([20, 20, 4], '21 sprint jumps must spend exactly one saturation', mark)
+    } else {
+      expectUnchanged(mark, 'jump cost disabled without experimental vitals')
+    }
+    console.log(`PASS ${state.version}: 21 verified sprint takeoffs ${enabled ? 'spent one saturation' : 'remain free with opt-in off'}; tiny and repeat-airborne packets did not add cost.`)
+    return
   }
 
   if (testHotFloor) {

@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const carveFixture = process.env.MC_PLAIN_CARVE_PUMPKIN === '1'
 const stripFixture = process.env.MC_PLAIN_STRIP_PILLARS === '1'
 const copperFixture = process.env.MC_PLAIN_COPPER_USE === '1'
 const woodFixture = process.env.MC_PLAIN_WOOD_USE === '1'
@@ -191,6 +192,33 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (carveFixture) {
+    const side = at(0, 2)
+    const top = at(2, 0)
+    await place('pumpkin', 0, side)
+    await place('pumpkin', 0, top)
+    const shears = new Item(actor.bot.registry.itemsByName.shears.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 42, item: Item.toNotch(shears) })
+    select(6)
+    const ground = actor.legacy ? { onGround: true } :
+      { flags: { onGround: true, hasHorizontalCollision: false } }
+    actor.bot._client.write('look', { yaw: 90, pitch: 0, ...ground })
+    for (const [pos, face, cursor, facing] of [
+      [side, 2, [0.5, 0.5, 0], 'north'],
+      [top, 1, [0.5, 1, 0.5], 'east']
+    ]) {
+      const expected = () => both(state => block(state, pos)?.name ===
+        (enabled ? 'carved_pumpkin' : 'pumpkin') && (!enabled || property(state, pos, 'facing') === facing))
+      use(pos, face, cursor)
+      await sendFence()
+      await wait(expected, 'unexpected carved pumpkin orientation or feature gate')
+      use(pos, face, cursor)
+      await sendFence()
+      assert.ok(expected(), 'repeat shears click changed a carved pumpkin')
+    }
+    console.log(`PASS ${actor.version}: shears orient side/top pumpkin toward correct face (flag ${enabled}).`)
+    return
   }
   if (stripFixture) {
     const target = at(0, 1)

@@ -7,6 +7,12 @@ const MAX_SAMPLE_DELTA: f64 = 10.0;
 const MAX_WORLD_Y: f64 = 20_000_000.0;
 const SAFE_DISTANCE: f64 = 3.0;
 
+// Vanilla's stock first displacement is the promotion of 0.42_f32.
+const MIN_JUMP_RISE: f64 = 0.40;
+const MAX_JUMP_RISE: f64 = 0.44;
+const MAX_JUMP_HORIZONTAL: f64 = 0.45;
+const JUMP_MIN_GAP: u64 = 8;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FallSurface {
     Air,
@@ -24,11 +30,33 @@ struct Trace {
 #[derive(Default)]
 pub(super) struct FallTracker {
     airborne: Option<Trace>,
+    last_jump: Option<u64>,
 }
 
 impl FallTracker {
     pub(super) fn reset(&mut self) {
         self.airborne = None;
+        self.last_jump = None;
+    }
+
+    /// Take one stock-sized jump from an independently checked dry takeoff floor.
+    pub(super) fn jump_cost(
+        &mut self,
+        rise: f64,
+        horizontal: f64,
+        sprinting: bool,
+        tick: u64,
+    ) -> Option<f32> {
+        if !(MIN_JUMP_RISE..=MAX_JUMP_RISE).contains(&rise)
+            || !(0.0..=MAX_JUMP_HORIZONTAL).contains(&horizontal)
+            || self
+                .last_jump
+                .is_some_and(|then| tick.checked_sub(then).is_none_or(|age| age < JUMP_MIN_GAP))
+        {
+            return None;
+        }
+        self.last_jump = Some(tick);
+        Some(if sprinting { 0.2 } else { 0.05 })
     }
 
     /// Returns damage at most once for a validated landing with a prior observed airborne
@@ -85,6 +113,21 @@ impl FallTracker {
 #[cfg(test)]
 mod tests {
     use super::{FallSurface::*, *};
+
+    #[test]
+    fn stock_jump_has_exact_sprint_or_walk_cost_and_bounded_repetition() {
+        let mut fall = FallTracker::default();
+        for (rise, horizontal) in [(0.1, 0.0), (0.55, 0.0), (f64::NAN, 0.2), (0.42, 0.6)] {
+            assert_eq!(fall.jump_cost(rise, horizontal, true, 10), None);
+        }
+        assert_eq!(fall.jump_cost(f64::from(0.42_f32), 0.0, false, 10), Some(0.05));
+        assert_eq!(fall.jump_cost(0.42, 0.25, true, 10), None);
+        assert_eq!(fall.jump_cost(0.42, 0.25, true, 17), None);
+        assert_eq!(fall.jump_cost(0.42, 0.25, true, 9), None);
+        assert_eq!(fall.jump_cost(0.42, 0.25, true, 18), Some(0.2));
+        fall.reset();
+        assert_eq!(fall.jump_cost(0.42, 0.25, true, 21), Some(0.2));
+    }
 
     #[test]
     fn jumps_track_peak_and_apply_landing_damage_once() {

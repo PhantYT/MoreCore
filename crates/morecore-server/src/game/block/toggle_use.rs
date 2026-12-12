@@ -55,6 +55,24 @@ pub(in super::super) enum CopperUse {
     Scrape,
 }
 
+/// Shears carve a plain pumpkin toward a side click or toward the player
+/// for top and bottom clicks. Does not produce seed entities.
+pub(in super::super) fn carve_plain_pumpkin(
+    state: BlockState,
+    face: Direction,
+    player: Direction,
+) -> Option<BlockState> {
+    if !state.is_valid() || state.block().name != "pumpkin" || !player.is_horizontal() {
+        return None;
+    }
+    let facing = if face.is_horizontal() {
+        face
+    } else {
+        player.opposite()
+    };
+    BlockState::default_of("carved_pumpkin")?.with("facing", facing.name())
+}
+
 /// Axe-stripping changes only an unstripped log, wood, stem, hyphae or bamboo block
 /// with an actual registered stripped counterpart, preserving its original axis.
 pub(in super::super) fn strip_pillar(state: BlockState) -> Option<BlockState> {
@@ -357,6 +375,22 @@ mod tests {
             assert_eq!(use_copper(unsupported, Wax), None);
             assert_eq!(use_copper(unsupported, Scrape), None);
         }
+    }
+
+    #[test]
+    fn carve_uses_side_face_or_the_opposite_of_horizontal_look() {
+        let pumpkin = BlockState::default_of("pumpkin").unwrap();
+        for face in Direction::ALL {
+            let carved = carve_plain_pumpkin(pumpkin, face, Direction::West).unwrap();
+            let expected = if face.is_horizontal() {
+                face
+            } else {
+                Direction::East
+            };
+            assert_eq!(carved.get("facing"), Some(expected.name()));
+            assert_eq!(carve_plain_pumpkin(carved, face, Direction::West), None);
+        }
+        assert_eq!(carve_plain_pumpkin(pumpkin, Direction::Up, Direction::Down), None);
     }
 
     #[test]

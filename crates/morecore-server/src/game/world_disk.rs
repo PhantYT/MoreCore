@@ -676,7 +676,8 @@ fn inflate_with_limit(
                 Err(WorldDiskError::InflatedLimit)
             };
         }
-        other => return Err(WorldDiskError::UnsupportedCompression(other)),
+        Compression::Lz4 => return java_lz4::decode(&encoded, limit),
+        Compression::Custom => return Err(WorldDiskError::UnsupportedCompression(format)),
     };
     let mut decompressor = Decompressor::new();
     let mut bytes = vec![0; (encoded.len() * 2).clamp(4096, limit)];
@@ -692,6 +693,170 @@ fn inflate_with_limit(
             }
             Err(DecompressionError::InsufficientSpace) => return Err(WorldDiskError::InflatedLimit),
         }
+    }
+}
+
+/// Java Edition's marker 4 uses the lz4-java block stream, not the LZ4 frame format.
+/// The stream and block readers below inspect every declared size before allocating.
+mod java_lz4 {
+    use super::{Compression, WorldDiskError};
+
+    const MAGIC: &[u8] = b"LZ4Block";
+    const HEADER: usize = 21;
+    const RAW: u8 = 0x10;
+    const COMPRESSED: u8 = 0x20;
+
+    pub(super) fn decode(mut input: &[u8], limit: usize) -> Result<Vec<u8>, WorldDiskError> {
+        let corrupt = || WorldDiskError::CorruptCompression(Compression::Lz4);
+        let mut output = Vec::new();
+        loop {
+            let (header, after) = input.split_at_checked(HEADER).ok_or_else(corrupt)?;
+            if &header[..MAGIC.len()] != MAGIC {
+                return Err(corrupt());
+            }
+            let method = header[8] & 0xf0;
+            let ceiling = 1usize << (10 + u32::from(header[8] & 0x0f));
+            let encoded = word(&header[9..]) as usize;
+            let size = word(&header[13..]) as usize;
+            let expected = word(&header[17..]);
+            if encoded == 0 || size == 0 {
+                return if encoded == 0 && size == 0 && method == RAW && expected == 0 && after.is_empty() {
+                    Ok(output)
+                } else {
+                    Err(corrupt())
+                };
+            }
+            if size > ceiling || !matches!(method, RAW | COMPRESSED) {
+                return Err(corrupt());
+            }
+            if (method == RAW && encoded != size) || (method == COMPRESSED && encoded >= size) {
+                return Err(corrupt());
+            }
+            let end = output
+                .len()
+                .checked_add(size)
+                .filter(|&n| n <= limit)
+                .ok_or(WorldDiskError::InflatedLimit)?;
+            let (payload, next) = after.split_at_checked(encoded).ok_or_else(corrupt)?;
+            let start = output.len();
+            if end > output.capacity() {
+                let capacity = end.max(output.capacity().saturating_mul(2)).min(limit);
+                output.reserve_exact(capacity - start);
+            }
+            if method == RAW {
+                output.extend_from_slice(payload);
+            } else {
+                decode_block(payload, &mut output, start, end).ok_or_else(corrupt)?;
+            }
+            if checksum(&output[start..end]) != expected {
+                return Err(corrupt());
+            }
+            input = next;
+        }
+    }
+
+    fn decode_block(mut input: &[u8], output: &mut Vec<u8>, start: usize, end: usize) -> Option<()> {
+        loop {
+            let (&token, rest) = input.split_first()?;
+            input = rest;
+            let literals = length(usize::from(token >> 4), &mut input)?;
+            if literals > end - output.len() {
+                return None;
+            }
+            let (bytes, after) = input.split_at_checked(literals)?;
+            output.extend_from_slice(bytes);
+            if after.is_empty() {
+                return (output.len() == end).then_some(());
+            }
+            let (offset, rest) = after.split_at_checked(2)?;
+            let distance = usize::from(u16::from_le_bytes(offset.try_into().ok()?));
+            if distance == 0 || distance > output.len() - start {
+                return None;
+            }
+            input = rest;
+            let count = length(usize::from(token & 0x0f), &mut input)?.checked_add(4)?;
+            if count > end - output.len() {
+                return None;
+            }
+            let source = output.len() - distance;
+            let target = output.len() + count;
+            // extend_from_within handles the non-overlapping first part. The
+            // expanding available source duplicates overlapping LZ4 runs too.
+            while output.len() < target {
+                let copy = (output.len() - source).min(target - output.len());
+                output.extend_from_within(source..source + copy);
+            }
+        }
+    }
+
+    fn length(short: usize, input: &mut &[u8]) -> Option<usize> {
+        let mut total = short;
+        if short == 15 {
+            loop {
+                let (&n, rest) = input.split_first()?;
+                *input = rest;
+                total = total.checked_add(usize::from(n))?;
+                if n != 255 {
+                    break;
+                }
+            }
+        }
+        Some(total)
+    }
+
+    fn word(bytes: &[u8]) -> u32 {
+        u32::from_le_bytes(bytes[..4].try_into().expect("four LZ4 bytes"))
+    }
+
+    // XXH32 seeded and masked exactly like lz4-java's StreamingXXHash32.asChecksum().
+    pub(super) fn checksum(mut bytes: &[u8]) -> u32 {
+        const SEED: u32 = 0x9747_b28c;
+        const P1: u32 = 0x9e37_79b1;
+        const P2: u32 = 0x85eb_ca77;
+        const P3: u32 = 0xc2b2_ae3d;
+        const P4: u32 = 0x27d4_eb2f;
+        const P5: u32 = 0x1656_67b1;
+        let len = bytes.len() as u32;
+        let mut hash = if bytes.len() >= 16 {
+            let mut v = [
+                SEED.wrapping_add(P1).wrapping_add(P2),
+                SEED.wrapping_add(P2),
+                SEED,
+                SEED.wrapping_sub(P1),
+            ];
+            while let Some((stripe, rest)) = bytes.split_at_checked(16) {
+                for (i, accumulator) in v.iter_mut().enumerate() {
+                    *accumulator = accumulator
+                        .wrapping_add(word(&stripe[i * 4..]).wrapping_mul(P2))
+                        .rotate_left(13)
+                        .wrapping_mul(P1);
+                }
+                bytes = rest;
+            }
+            [1, 7, 12, 18]
+                .into_iter()
+                .zip(v)
+                .fold(0u32, |sum, (rotate, n)| sum.wrapping_add(n.rotate_left(rotate)))
+        } else {
+            SEED.wrapping_add(P5)
+        };
+        hash = hash.wrapping_add(len);
+        while let Some((lane, rest)) = bytes.split_at_checked(4) {
+            hash = hash
+                .wrapping_add(word(lane).wrapping_mul(P3))
+                .rotate_left(17)
+                .wrapping_mul(P4);
+            bytes = rest;
+        }
+        for &byte in bytes {
+            hash = hash
+                .wrapping_add(u32::from(byte).wrapping_mul(P5))
+                .rotate_left(11)
+                .wrapping_mul(P1);
+        }
+        hash = (hash ^ (hash >> 15)).wrapping_mul(P2);
+        hash = (hash ^ (hash >> 13)).wrapping_mul(P3);
+        (hash ^ (hash >> 16)) & 0x0fff_ffff
     }
 }
 
@@ -1401,6 +1566,100 @@ mod tests {
     }
 
     #[test]
+    fn java_lz4_stream_matches_official_block_library_and_rejects_bad_envelopes() {
+        // Generated with at.yawk.lz4:lz4-java:1.8.1 LZ4BlockOutputStream, 64 byte blocks.
+        // Two compressed blocks, one raw block, and a terminal block.
+        const MIXED: &str = concat!(
+            "4c5a34426c6f636b200d00000040000000e650a70b3f616263030025506361626361",
+            "4c5a34426c6f636b200d000000400000006ec1ec053f626361030025506162636162",
+            "4c5a34426c6f636b101d0000001d00000027413e09808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c",
+            "4c5a34426c6f636b10000000000000000000000000",
+        );
+        let encoded = MIXED
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect::<Vec<_>>();
+        let plain = (0..157u8)
+            .map(|i| if i < 128 { b'a' + (i % 3) } else { i })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            inflate_with_limit(Compression::Lz4, encoded.clone(), plain.len()).unwrap(),
+            plain
+        );
+        assert!(matches!(
+            inflate_with_limit(Compression::Lz4, encoded.clone(), plain.len() - 1),
+            Err(WorldDiskError::InflatedLimit)
+        ));
+        let corrupt = |bytes| {
+            assert!(matches!(
+                inflate(Compression::Lz4, bytes),
+                Err(WorldDiskError::CorruptCompression(Compression::Lz4))
+            ))
+        };
+        for n in 0..encoded.len() {
+            corrupt(encoded[..n].to_vec());
+        }
+        let mut trailing = encoded.clone();
+        trailing.push(0);
+        corrupt(trailing);
+        for at in [8, 17, 25] {
+            // method, checksum, match offset
+            let mut altered = encoded.clone();
+            altered[at] ^= 0x80;
+            corrupt(altered);
+        }
+    }
+
+    #[test]
+    fn lz4_anvil_region_reopens_and_preserves_a_neighbor_when_edited() {
+        let f = Fixture::new();
+        let (region, path) = f.region(POS);
+        let mut raw = fresh();
+        raw.edit_block(BlockPos::new(POS.x * 16, -63, POS.z * 16 + 1), stone())
+            .unwrap();
+        let nbt = raw.document.encode().unwrap();
+        assert!(!nbt.is_empty());
+        // Valid raw LZ4 blocks also occur when Java cannot reduce a block's size.
+        let mut encoded = Vec::new();
+        for piece in nbt.chunks(1024) {
+            let size = (piece.len() as u32).to_le_bytes();
+            encoded.extend_from_slice(b"LZ4Block\x10");
+            encoded.extend_from_slice(&size);
+            encoded.extend_from_slice(&size);
+            encoded.extend_from_slice(&java_lz4::checksum(piece).to_le_bytes());
+            encoded.extend_from_slice(piece);
+        }
+        encoded.extend_from_slice(b"LZ4Block\x10");
+        encoded.extend_from_slice(&[0; 12]);
+        let neighbor = ChunkPos::new(POS.x - 1, POS.z);
+        let mut handle = RegionFile::open_or_create(&path, region).unwrap();
+        handle.write_chunk(POS, Compression::Lz4, 10, &encoded).unwrap();
+        handle
+            .write_chunk(neighbor, Compression::Uncompressed, 11, b"unchanged neighbor")
+            .unwrap();
+        let before = handle.read_chunk(neighbor).unwrap().unwrap();
+        drop(handle);
+
+        let mut disk = f.open();
+        let mut loaded = load(&mut disk).unwrap().unwrap();
+        assert_eq!(loaded.chunk().block(0, -63, 1), stone());
+        let target = BlockPos::new(POS.x * 16, -63, POS.z * 16 + 1);
+        assert_eq!(loaded.edit_block(target, BlockState::AIR), Some(stone()));
+        disk.save_chunk(&mut loaded).unwrap();
+        let mut handle = RegionFile::open(&path, region).unwrap();
+        assert_eq!(
+            handle.read_chunk(POS).unwrap().unwrap().compression,
+            Compression::Zlib
+        );
+        assert_eq!(handle.read_chunk(neighbor).unwrap(), Some(before));
+        assert_eq!(
+            load(&mut disk).unwrap().unwrap().chunk().block(0, -63, 1),
+            BlockState::AIR
+        );
+    }
+
+    #[test]
     fn corrupt_and_unsupported_existing_records_are_not_missing() {
         let f = Fixture::new();
         let (region, path) = f.region(POS);
@@ -1427,7 +1686,14 @@ mod tests {
         region.write_chunk(POS, Compression::Lz4, 0, &[0, 1, 2]).unwrap();
         assert!(matches!(
             load(&mut disk),
-            Err(WorldDiskError::UnsupportedCompression(Compression::Lz4))
+            Err(WorldDiskError::CorruptCompression(Compression::Lz4))
+        ));
+        region
+            .write_chunk(POS, Compression::Custom, 0, &[0, 1, 2])
+            .unwrap();
+        assert!(matches!(
+            load(&mut disk),
+            Err(WorldDiskError::UnsupportedCompression(Compression::Custom))
         ));
         region
             .write_chunk(POS, Compression::Uncompressed, 0, &[0, 1, 2])

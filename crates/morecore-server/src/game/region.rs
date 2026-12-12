@@ -1551,7 +1551,7 @@ impl Region {
         if ctx.config.experimental_vitals {
             p.vitals.set_hot_floor_sample(m.on_ground.then_some(ctx.tick));
             if new != previous || was_on_ground != m.on_ground {
-                self.observe_vitals(ctx, i, previous, new, m.on_ground);
+                self.observe_vitals(ctx, i, previous, new, was_on_ground, m.on_ground);
             }
         }
         if self.players[i].chunk() != old_chunk {
@@ -1617,6 +1617,7 @@ impl Region {
         i: usize,
         previous: [f64; 3],
         next: [f64; 3],
+        was_on_ground: bool,
         on_ground: bool,
     ) {
         use super::fall::FallSurface;
@@ -1635,13 +1636,15 @@ impl Region {
             && p.view.sent.contains(&chunk)
             && air(feet)
             && air(feet.relative(Direction::Up));
-        let floor = (loaded && (y - y.round()).abs() < 0.001)
-            .then(|| self.chunks.block(feet.relative(Direction::Down)))
-            .flatten()
-            .filter(|floor| {
+        let dry_full_floor = |pos: BlockPos| {
+            self.chunks.block(pos.relative(Direction::Down)).filter(|floor| {
                 let info = morecore_world::state::StateInfo::of(floor.0);
                 info.blocks_motion() && info.light_filter() == 15 && !info.has_fluid()
-            });
+            })
+        };
+        let floor = (loaded && (y - y.round()).abs() < 0.001)
+            .then(|| dry_full_floor(feet))
+            .flatten();
         let straight = previous[0].floor() == x.floor() && previous[2].floor() == z.floor();
         let clear_column = straight && loaded && {
             let from = previous[1].floor() as i32;
@@ -1668,6 +1671,19 @@ impl Region {
         }
         let mut changed = false;
         let distance = (x - previous[0]).hypot(z - previous[2]);
+        // Require a verified whole-block takeoff in the same known dry/clear column.
+        if was_on_ground
+            && !on_ground
+            && clear_column
+            && (previous[1] - previous[1].round()).abs() < 0.001
+            && feet.y == previous[1].floor() as i32
+            && dry_full_floor(feet).is_some()
+        {
+            changed |= p
+                .fall
+                .jump_cost(y - previous[1], distance, p.sprinting, ctx.tick)
+                .is_some_and(|cost| p.vitals.exhaust(cost));
+        }
         if p.sprinting
             && on_ground
             && floor.is_some()

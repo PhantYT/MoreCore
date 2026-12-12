@@ -63,6 +63,15 @@ fn within_reach(eye: [f64; 3], pos: BlockPos, reach: f64) -> bool {
     d2 < reach * reach
 }
 
+fn horizontal_facing(yaw: f32) -> Direction {
+    [
+        Direction::South,
+        Direction::West,
+        Direction::North,
+        Direction::East,
+    ][((f64::from(yaw) / 90.0 + 0.5).floor() as i64).rem_euclid(4) as usize]
+}
+
 /// Conservative point-to-face visibility for the stationary mining subset. At most a small
 /// number of loaded voxels towards a reachable face are checked, and any non-air occludes.
 fn clear_mining_ray(
@@ -3416,7 +3425,7 @@ impl Region {
         true
     }
 
-    fn try_use_creative_contained_item(
+    fn try_use_creative_target_item(
         &mut self,
         ctx: &Shared<'_>,
         player: usize,
@@ -3443,6 +3452,7 @@ impl Region {
         let after = match item.name {
             "water_bucket" => block::toggle_use::fill_water_cauldron(before),
             "glowstone" => block::toggle_use::charge_respawn_anchor(before),
+            "shears" => block::toggle_use::carve_plain_pumpkin(before, face, horizontal_facing(p.yaw)),
             _ => None,
         };
         let Some(after) = after else {
@@ -3558,12 +3568,7 @@ impl Region {
         if let Some(toggled) = block::toggle_use::toggle_single(state) {
             return self.change_blocks(ctx, &[(pos, toggled)], None);
         }
-        let facing = [
-            Direction::South,
-            Direction::West,
-            Direction::North,
-            Direction::East,
-        ][(((f64::from(p.yaw) / 90.0 + 0.5).floor() as i64).rem_euclid(4)) as usize];
+        let facing = horizontal_facing(p.yaw);
         if let Some(toggled) = block::toggle_use::toggle_gate(state, facing) {
             return self.change_blocks(ctx, &[(pos, toggled)], None);
         }
@@ -3658,7 +3663,7 @@ impl Region {
         if may_use_block
             && ctx.config.experimental_block_use
             && hand == Hand::Main
-            && self.try_use_creative_contained_item(ctx, i, pos, face)
+            && self.try_use_creative_target_item(ctx, i, pos, face)
         {
             return;
         }
