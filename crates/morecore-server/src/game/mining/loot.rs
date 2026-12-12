@@ -18,9 +18,10 @@ pub fn resolve(
         return None;
     }
     // Verified against the separate vanilla 1.21.11 block loot tables.
-    // Silk Touch and Fortune are out of scope; no other ore drop is inferred.
+    // Silk Touch, Fortune and coal experience orbs are still out of scope.
     let drop = match state.block().name {
         "stone" => "cobblestone",
+        "coal_ore" => "coal",
         "deepslate" => "cobbled_deepslate",
         name @ ("cobblestone"
         | "smooth_stone"
@@ -257,6 +258,20 @@ mod tests {
     }
 
     #[test]
+    fn exact_coal_ore_yields_one_coal_to_plain_verified_pickaxes_only() {
+        let ore = state("coal_ore");
+        for name in ["wooden_pickaxe", "stone_pickaxe", "iron_pickaxe"] {
+            let tool = Some(item(name, 1));
+            assert_eq!(resolve(ore, tool, true), Some(item("coal", 1)));
+            assert_eq!(resolve(ore, tool, false), None);
+        }
+        let wood = item("wooden_pickaxe", 1);
+        assert_eq!(super::super::tool::pickaxe_break_ticks(ore, wood), Some(45));
+        assert_eq!(resolve(ore, None, true), None);
+        assert_eq!(resolve(state("deepslate_coal_ore"), Some(wood), true), None);
+    }
+
+    #[test]
     fn unsupported_blocks_including_ores_never_drop_here() {
         let held = Some(item("netherite_pickaxe", 1));
         for block in [
@@ -266,7 +281,7 @@ mod tests {
             "deepslate_brick_slab",
             "deepslate_tile_wall",
             "cracked_deepslate_bricks",
-            "coal_ore",
+            "deepslate_coal_ore",
             "diamond_ore",
             "deepslate_diamond_ore",
             "gilded_blackstone",

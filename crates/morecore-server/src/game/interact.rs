@@ -2631,6 +2631,10 @@ impl Region {
                 });
                 if let Some(replacement) = block::toggle_use::direct_powered_rail(state, neighbors) {
                     self.change_blocks_raw(ctx, &[(pos, replacement)], None);
+                } else if let Some(edits) = block::plain_rails::powered_pair(pos, state, read)
+                    && !edits.is_empty()
+                {
+                    self.change_blocks_raw(ctx, &edits, None);
                 }
                 continue;
             }

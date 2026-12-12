@@ -105,10 +105,127 @@ pub(in crate::game) fn reconcile(
     Some(edits)
 }
 
+/// Only a two-cell dry straight pair on stone. Recompute from the adjacent
+/// redstone blocks, not the rails' old powered bits, so the pair cannot latch.
+pub(in crate::game) fn powered_pair(
+    seed: BlockPos,
+    initial: BlockState,
+    mut loaded: impl FnMut(BlockPos) -> Option<BlockState>,
+) -> Option<Vec<(BlockPos, BlockState)>> {
+    if !initial.is_valid()
+        || !matches!(initial.block().name, "powered_rail" | "activator_rail")
+        || initial.get("waterlogged") != Some("false")
+    {
+        return None;
+    }
+    let sides = match initial.get("shape")? {
+        "north_south" => [Direction::North, Direction::South],
+        "east_west" => [Direction::East, Direction::West],
+        _ => return None,
+    };
+    let mut second = None;
+    for side in sides {
+        let pos = seed.relative(side);
+        let state = known(seed, pos, &mut loaded)?;
+        if state.block_id() == initial.block_id()
+            && state.get("shape") == initial.get("shape")
+            && state.get("waterlogged") == Some("false")
+        {
+            if second.is_some() {
+                return None;
+            }
+            second = Some((pos, state));
+        }
+    }
+    let (other, second) = second?;
+    let pair = [(seed, initial), (other, second)];
+    let mut powered = false;
+    for &(pos, _) in &pair {
+        if known(seed, pos.relative(Direction::Down), &mut loaded)?
+            .block()
+            .name
+            != "stone"
+        {
+            return None;
+        }
+        for side in Direction::ALL {
+            let at = pos.relative(side);
+            let state = known(seed, at, &mut loaded)?;
+            if track(state) && !pair.iter().any(|&(member, _)| at == member) {
+                return None;
+            }
+            if state.block().name == "redstone_block" {
+                powered = true;
+            }
+            if side.is_horizontal()
+                && [Direction::Down, Direction::Up]
+                    .into_iter()
+                    .any(|vertical| known(seed, at.relative(vertical), &mut loaded).is_none_or(track))
+            {
+                return None;
+            }
+        }
+    }
+    let desired = if powered { "true" } else { "false" };
+    pair.into_iter()
+        .filter(|&(_, state)| state.get("powered") != Some(desired))
+        .map(|(pos, state)| Some((pos, state.with("powered", desired)?)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use Direction::*;
+
+    #[test]
+    fn exact_two_powered_rails_share_only_real_local_source_and_never_latch() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let base = BlockPos::new(4, 5, 5);
+        let second = base.relative(East);
+        let beyond = second.relative(East);
+        let south = second.relative(South);
+        let stone = parse("stone");
+        let expected = |rails: &[(BlockPos, BlockState)], unknown| {
+            powered_pair(base, rails[0].1, |p| {
+                if Some(p) == unknown {
+                    return None;
+                }
+                Some(rails.iter().find(|&&(at, _)| at == p).map_or_else(
+                    || if p.y == 4 { stone } else { BlockState::AIR },
+                    |&(_, state)| state,
+                ))
+            })
+        };
+        for name in ["powered_rail", "activator_rail"] {
+            let off = parse(&format!(
+                "{name}[shape=east_west,powered=false,waterlogged=false]"
+            ));
+            let on = off.with("powered", "true").unwrap();
+            let source = parse("redstone_block");
+            assert_eq!(
+                expected(&[(base, off), (second, off), (beyond, source)], None),
+                Some(vec![(base, on), (second, on)])
+            );
+            assert_eq!(
+                expected(&[(base, on), (second, on)], None),
+                Some(vec![(base, off), (second, off)])
+            );
+            assert_eq!(expected(&[(base, off), (second, off), (beyond, off)], None), None);
+            assert_eq!(
+                expected(&[(base, off), (second, off), (south, parse("rail"))], None),
+                None
+            );
+            assert_eq!(
+                expected(
+                    &[(base, off), (second, off.with("shape", "north_south").unwrap())],
+                    None
+                ),
+                None
+            );
+            assert_eq!(expected(&[(base, off), (second, off)], Some(beyond)), None);
+        }
+    }
 
     #[test]
     fn exact_three_track_component_curves_and_realigns_without_extending_scope() {

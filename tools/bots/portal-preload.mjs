@@ -18,7 +18,10 @@ const binary = process.env.MC_PORTAL_PRELOAD_BINARY
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const profile = { version: '1.21.11', name: 'PortalPreload' }
 const offset = new Vec3(1024, 0, -1024)
-const source = [1026.5, 5, -1019.5]
+const edgeContact = process.env.MC_PORTAL_PRELOAD_EDGE === '1'
+// The frame's portal cells occupy Z=-1020. Its outer face is at that
+// exact border. In edge mode the player's center stays on the outside.
+const source = [1026.5, 5, edgeContact ? -1020.25 : -1019.5]
 const chunkOf = (x, z) => `${Math.floor(x / 16)},${Math.floor(z / 16)}`
 const clients = new Set()
 
@@ -241,13 +244,23 @@ try {
   traveler.bot.setQuickBarSlot(2)
   const positions = traveler.positions
   assert.deepEqual(traveler.respawns, [], 'No Nether client or command loaded the destination')
-  traveler.bot.entity.position.set(...source)
-  traveler.bot._client.write('position', {
-    x: source[0], y: source[1], z: source[2], flags: { onGround: true, hasHorizontalCollision: false }
-  })
+  const moveTo = ([x, y, z]) => {
+    traveler.bot.entity.position.set(x, y, z)
+    traveler.bot._client.write('position', {
+      x, y, z, flags: { onGround: true, hasHorizontalCollision: false }
+    })
+  }
+  if (edgeContact) {
+    // At -1020.31 the 0.6-wide body is still wholly outside. This pause also
+    // catches a mistaken transfer from a merely adjacent block.
+    moveTo([source[0], source[1], -1020.31])
+    await sleep(600)
+    assert.deepEqual(traveler.respawns, [], 'Body not touching the portal must not enter the Nether')
+  }
+  moveTo(source)
   await until(() => traveler.respawns.length && traveler.positions > positions &&
     traveler.loaded.has(chunkOf(traveler.position[0], traveler.position[2])),
-  'Traveler did not enter the preloaded destination', fail)
+  edgeContact ? 'Body-edge contact did not reach the preloaded destination' : 'Traveler did not enter the preloaded destination', fail)
   assert.deepEqual(traveler.respawns, [{ key: nether.id, type: nether.id, keep: 3 }])
   assert.equal(traveler.connections, 1, 'Transfer must not reconnect')
   assert.equal(traveler.bot.heldItem?.name, 'apple')
@@ -259,6 +272,7 @@ try {
   await until(() => (exit = frameAt(traveler, exitPosition)),
     'Traveler did not arrive inside a complete and safely accessible frame at ' + exitPosition, fail)
   assert.equal(traveler.respawns.length, 1)
+  if (edgeContact) console.log('PASS continuous body-edge overlap reached the cold Nether destination.')
   console.log(`PASS cold Nether preloaded offscreen, generated safe ${exit.axis}-axis frame at ${exitPosition}, transferred once with inventory.`)
 
   // Save the player outside the active portal: reconnecting on top of it would start new contact.

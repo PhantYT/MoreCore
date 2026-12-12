@@ -113,7 +113,8 @@ const diodeFloorFixture = diodeSlabFloorFixture || process.env.MC_PLAIN_DIODE_ST
 const gatePowerFixture = gateRepeaterFixture || process.env.MC_PLAIN_FENCE_GATE_POWER === '1'
 const hopperLeverFixture = process.env.MC_PLAIN_HOPPER_SIDE_LEVER === '1'
 const hopperLockFixture = hopperLeverFixture || process.env.MC_PLAIN_HOPPER_DIRECT_LOCK === '1'
-const railPowerFixture = process.env.MC_PLAIN_DIRECT_POWERED_RAILS === '1'
+const railPowerPairFixture = process.env.MC_PLAIN_DIRECT_RAIL_PAIR === '1'
+const railPowerFixture = railPowerPairFixture || process.env.MC_PLAIN_DIRECT_POWERED_RAILS === '1'
 const poweredLeverSupportFixture = process.env.MC_PLAIN_POWERED_LEVER_SUPPORT === '1'
 const poweredButtonSlabFixture = process.env.MC_PLAIN_POWERED_BUTTON_SLAB_SUPPORT === '1'
 const poweredButtonSupportFixture = poweredButtonSlabFixture || process.env.MC_PLAIN_POWERED_BUTTON_SUPPORT === '1'
@@ -3614,6 +3615,32 @@ async function check (server, actor, viewer, enabled) {
       select(4)
       actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
       await wait(() => have(pos, 'air'), 'powered-rail edit did not commit')
+    }
+    if (railPowerPairFixture) {
+      for (const [name, floor] of [['powered_rail', at(-2, 1)], ['activator_rail', at(2, 1)]]) {
+        const first = floor.offset(0, 1, 0)
+        const second = first.offset(0, 0, 1)
+        const source = first.offset(0, 0, -1)
+        const diagonal = source.offset(0, 0, -1).offset(1, 0, 1)
+        for (const pos of [first, second, source, diagonal]) await place('stone', 0, pos.offset(0, -1, 0))
+        actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
+        await place(name, 0, first)
+        await place(name, 0, second)
+        const exact = powered => [first, second].every(pos =>
+          have(pos, name) && prop(pos, 'shape', 'north_south') && prop(pos, 'powered', powered))
+        await place('redstone_block', 1, diagonal)
+        await sendFence()
+        assert.ok(exact(false), 'diagonal-only source powered a rail pair')
+        await place('redstone_block', 1, source)
+        await sendFence()
+        console.log(`CONTROL ${actor.version}: actual adjacent source touches one end of two aligned dry ${name} tracks.`)
+        await wait(() => exact(enabled), 'two exact rails did not share one adjacent source')
+        await mine(source)
+        await wait(() => exact(false), 'the pair retained power after last actual source loss')
+        assert.ok(have(diagonal, 'redstone_block'), 'unrelated diagonal control source changed')
+      }
+      console.log(`PASS ${actor.version}: two same-kind rails share one direct source without latching (opt-in ${enabled}).`)
+      return
     }
     for (const [name, floor] of [['powered_rail', at(-2, 3)], ['activator_rail', at(2, 2)]]) {
       const rail = floor.offset(0, 1, 0)

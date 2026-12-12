@@ -89,6 +89,7 @@ pub fn is_supported_pickaxe_target(state: BlockState) -> bool {
                 state.block().name,
                 "stone"
                     | "cobblestone"
+                    | "coal_ore"
                     | "smooth_stone"
                     | "granite"
                     | "diorite"
