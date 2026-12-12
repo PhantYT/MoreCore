@@ -1,4 +1,4 @@
-//! Same-chunk contact with a known, free source; no fluid ticks or flow.
+//! Same-chunk contact with a known source; no fluid ticks or flow.
 
 use morecore_data::BlockState;
 use morecore_types::{BlockPos, Direction};
@@ -15,6 +15,17 @@ pub fn free_source(state: BlockState) -> bool {
     state.block().name == "water" && state.get("level") == Some("0")
 }
 
+fn exposed_wet_stone_slab(state: BlockState) -> bool {
+    state.is_valid()
+        && state.block().name == "stone_slab"
+        && state.get("waterlogged") == Some("true")
+        && matches!(state.get("type"), Some("bottom" | "top"))
+}
+
+pub fn contact_source(state: BlockState) -> bool {
+    free_source(state) || exposed_wet_stone_slab(state)
+}
+
 pub fn harden(
     pos: BlockPos,
     powder: BlockState,
@@ -28,7 +39,10 @@ pub fn harden(
     (replaced.is_some_and(free_source)
         || CONTACT_FACES.into_iter().any(|side| {
             let neighbor = pos.relative(side);
-            neighbor.chunk() == pos.chunk() && loaded(neighbor).is_some_and(free_source)
+            neighbor.chunk() == pos.chunk()
+                && loaded(neighbor).is_some_and(|state| {
+                    free_source(state) || (side.is_horizontal() && exposed_wet_stone_slab(state))
+                })
         }))
     .then(|| BlockState::default_of(name))
     .flatten()
@@ -37,6 +51,29 @@ pub fn harden(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_waterlogged_stone_slab_hardens_only_a_lateral_face_and_preserves_color() {
+        let p = BlockPos::new(8, 4, 8);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let powder = parse("blue_concrete_powder");
+        let blue = Some(parse("blue_concrete"));
+        for half in ["bottom", "top"] {
+            let wet = parse(&format!("stone_slab[type={half},waterlogged=true]"));
+            let dry = wet.with("waterlogged", "false").unwrap();
+            assert!(contact_source(wet));
+            assert!(!contact_source(dry));
+            for face in Direction::ALL {
+                let read = |state| move |q| (q == p.relative(face)).then_some(state);
+                assert_eq!(
+                    harden(p, powder, None, read(wet)),
+                    if face.is_horizontal() { blue } else { None }
+                );
+                assert_eq!(harden(p, powder, None, read(dry)), None);
+            }
+            assert_eq!(harden(p, powder, Some(wet), |_| None), None);
+        }
+    }
 
     #[test]
     fn concrete_contact_requires_exact_free_source_and_keeps_color() {

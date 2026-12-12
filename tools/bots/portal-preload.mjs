@@ -9,14 +9,18 @@ import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import mineflayer from 'mineflayer'
+import nbt from 'prismarine-nbt'
 import prismarineItem from 'prismarine-item'
 import { Vec3 } from 'vec3'
+import { versions } from './local-client.mjs'
 
+const version = process.env.MC_PORTAL_PRELOAD_VERSION ?? '1.21.11'
+assert.ok(versions.includes(version), 'Unsupported portal-preload fixture version')
 const root = await mkdtemp(join(tmpdir(), 'mc-local-portal-preload-'))
 const binary = process.env.MC_PORTAL_PRELOAD_BINARY
   ? resolve(process.env.MC_PORTAL_PRELOAD_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
-const profile = { version: '1.21.11', name: 'PortalPreload' }
+const profile = { version, name: 'PortalPreload' }
 const offset = new Vec3(1024, 0, -1024)
 const edgeContact = process.env.MC_PORTAL_PRELOAD_EDGE === '1'
 // The frame's portal cells occupy Z=-1020. Its outer face is at that
@@ -121,7 +125,7 @@ function enter (server, profile) {
     const d = p.worldState || p
     state.respawns.push({
       key: d.name ?? d.worldName,
-      type: state.dimensions[d.dimension]?.key,
+      type: version === '1.16.5' ? nbt.simplify(d.dimension).effects : state.dimensions[d.dimension]?.key,
       keep: p.copyMetadata
     })
   })
@@ -247,7 +251,7 @@ try {
   const moveTo = ([x, y, z]) => {
     traveler.bot.entity.position.set(x, y, z)
     traveler.bot._client.write('position', {
-      x, y, z, flags: { onGround: true, hasHorizontalCollision: false }
+      x, y, z, onGround: true, flags: { onGround: true, hasHorizontalCollision: false }
     })
   }
   if (edgeContact) {
@@ -261,7 +265,7 @@ try {
   await until(() => traveler.respawns.length && traveler.positions > positions &&
     traveler.loaded.has(chunkOf(traveler.position[0], traveler.position[2])),
   edgeContact ? 'Body-edge contact did not reach the preloaded destination' : 'Traveler did not enter the preloaded destination', fail)
-  assert.deepEqual(traveler.respawns, [{ key: nether.id, type: nether.id, keep: 3 }])
+  assert.deepEqual(traveler.respawns, [{ key: nether.id, type: nether.id, keep: version === '1.16.5' ? true : 3 }])
   assert.equal(traveler.connections, 1, 'Transfer must not reconnect')
   assert.equal(traveler.bot.heldItem?.name, 'apple')
   assert.equal(traveler.bot.heldItem?.count, 6)
@@ -290,7 +294,7 @@ try {
   assert.deepEqual(saved.respawns, [])
   assert.equal(saved.bot.heldItem?.name, 'apple')
   assert.equal(saved.bot.heldItem?.count, 6)
-  console.log('PASS cold-generated portal and traveler world, position and inventory survived restart.')
+  console.log(`PASS ${version}: cold-generated portal and traveler world, position and inventory survived restart.`)
   await stop(server, true)
 } catch (error) {
   if (server) console.error(server.lines.slice(-20).join('\n'))

@@ -18,7 +18,9 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-pickaxe-mining-'))
 const binary = process.env.MC_PICKAXE_MINING_BINARY
   ? resolve(process.env.MC_PICKAXE_MINING_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
-const mineTarget = process.env.MC_PICKAXE_MINING_BLOCK ?? 'stone'
+const testCoalTorch = process.env.MC_PICKAXE_MINING_COAL_TORCH === '1'
+const mineTarget = process.env.MC_PICKAXE_MINING_BLOCK ?? (testCoalTorch ? 'coal_ore' : 'stone')
+assert.ok(!testCoalTorch || mineTarget === 'coal_ore', 'Torch progression requires an actual coal ore block')
 const tierRocks = ['obsidian', 'crying_obsidian', 'ancient_debris', 'netherite_block']
 const stoneTierStorage = ['iron_block', 'lapis_block'].includes(mineTarget)
 const ironTierStorage = ['gold_block', 'diamond_block', 'emerald_block'].includes(mineTarget)
@@ -98,7 +100,8 @@ async function launch (label, experimental) {
   if (experimental) {
     await writeFile(join(cwd, 'morecore.toml'), [
       '[world]', 'experimental-survival-mining = true', 'experimental-ground-items = true',
-      'experimental-pickaxe-mining = true', ...(testMiningExhaustion ? ['experimental-vitals = true'] : []), ''
+      'experimental-pickaxe-mining = true', ...(testMiningExhaustion ? ['experimental-vitals = true'] : []),
+      ...(testCoalTorch ? ['experimental-plain-inventory = true', 'experimental-plain-crafting = true'] : []), ''
     ].join('\n'))
   }
   const proc = spawn(binary, [], {
@@ -325,6 +328,72 @@ async function checkDefault (server, state) {
   console.log(`PASS ${state.version}: default denies pickaxe fixture and normal client-supplied tool mining.`)
 }
 
+// End-to-end provenance: the output must debit the actual ore's collected
+// coal, not a command-issued substitute or a client-claimed recipe result.
+async function craftTorchFromMinedCoal (server, state) {
+  const { bot } = state
+  const label = state.version + ': '
+  const wait = (ready, message) => until(ready, label + message, () => problem(server, state))
+  let snapshot
+  let serial = 0
+  bot._client.on('window_items', packet => {
+    if (packet.windowId === 0) snapshot = packet
+  })
+  let cursor
+  if (state.legacy) bot._client.on('set_slot', packet => {
+    if (packet.windowId === -1 && packet.slot === -1) cursor = packet.item
+  })
+  const acks = new Map()
+  if (state.legacy) bot._client.on('transaction', packet => {
+    if (packet.windowId === 0) acks.set(packet.action, packet.accepted)
+  })
+  const itemName = item => item?.itemCount
+    ? bot.registry.items[item.itemId]?.name + ':' + item.itemCount
+    : null
+  assert.equal(inventoryCount(state, 'coal'), 1)
+  assert.equal(inventoryCount(state, 'stick'), 0)
+  assert.equal(inventoryCount(state, 'torch'), 0)
+  bot.chat('/give @s minecraft:stick 2')
+  await wait(() => inventoryCount(state, 'stick') === 2, 'issued sticks missing')
+  bot._client.write('close_window', { windowId: 0 })
+  await wait(() => snapshot, 'initial canonical inventory snapshot missing')
+  const coalSlot = snapshot.items.findIndex((stack, index) => index >= 9 && index < 45 && itemName(stack) === 'coal:1')
+  const stickSlot = snapshot.items.findIndex((stack, index) => index >= 9 && index < 45 && itemName(stack) === 'stick:2')
+  assert.ok(coalSlot >= 9 && stickSlot >= 9, label + 'verified recipe sources missing')
+  const click = async (slot, slots, carried) => {
+    const before = snapshot
+    const action = ++serial
+    const base = { windowId: 0, slot, mouseButton: 0, mode: 0 }
+    if (state.legacy) bot._client.write('window_click', { ...base, action, item: { present: false } })
+    else bot._client.write('window_click', {
+      ...base, stateId: before.stateId, changedSlots: [],
+      cursorItem: state.version === '1.21.4' ? { itemCount: 0 } : undefined
+    })
+    await wait(() => snapshot !== before, 'missing canonical click snapshot for slot ' + slot)
+    if (state.legacy) {
+      await wait(() => acks.has(action), 'missing legacy click acknowledgement')
+      assert.equal(acks.get(action), true, label + 'rejected canonical click at ' + slot)
+    }
+    await wait(() => itemName(state.legacy ? cursor : snapshot.carriedItem) === carried,
+      'wrong canonical cursor after slot ' + slot)
+    for (const [at, expected] of Object.entries(slots)) {
+      assert.equal(itemName(snapshot.items[at]), expected, label + 'canonical slot ' + at)
+    }
+  }
+  await click(coalSlot, { [coalSlot]: null }, 'coal:1')
+  await click(1, { 0: null, 1: 'coal:1' }, null)
+  await click(stickSlot, { [stickSlot]: null }, 'stick:2')
+  await click(3, { 0: 'torch:4', 1: 'coal:1', 3: 'stick:2' }, null)
+  await click(0, { 0: null, 1: null, 3: 'stick:1' }, 'torch:4')
+  await click(coalSlot, { [coalSlot]: 'torch:4' }, null)
+  await click(3, { 3: null }, 'stick:1')
+  await click(stickSlot, { [stickSlot]: 'stick:1' }, null)
+  assert.equal(inventoryCount(state, 'coal'), 0)
+  assert.equal(inventoryCount(state, 'stick'), 1)
+  assert.equal(inventoryCount(state, 'torch'), 4)
+  console.log(`PASS ${state.version}: mined and collected coal was consumed exactly once to craft four torches, with one spare stick retained.`)
+}
+
 async function checkOptIn (server, state) {
   const { bot, first, second } = state
   const fail = () => problem(server, state)
@@ -418,6 +487,7 @@ async function checkOptIn (server, state) {
   }
   const damages = toolSlotUpdates(state, toolSlot).map(p => damage(state, p.item))
   assert.deepEqual(damages, [0, 1], label + 'tool should wear exactly once')
+  if (testCoalTorch) await craftTorchFromMinedCoal(server, state)
   console.log(`PASS ${state.version}: opt-in trusted pickaxe only, early stop neutral, ${mineTarget} → one ${minedDrop}; durability incremented once, pickup removes entity, replay is harmless.`)
 }
 

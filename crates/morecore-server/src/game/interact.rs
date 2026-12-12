@@ -2791,7 +2791,7 @@ impl Region {
     }
 
     fn refresh_concrete_contact(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
-        use block::concrete_contact::{CONTACT_FACES, free_source, harden};
+        use block::concrete_contact::{CONTACT_FACES, contact_source, harden};
 
         if changes.len() > 32 {
             return;
@@ -2807,7 +2807,7 @@ impl Region {
             if loaded(edited) != Some(new) {
                 continue;
             }
-            if free_source(new) {
+            if contact_source(new) {
                 for side in CONTACT_FACES {
                     let pos = edited.relative(side.opposite());
                     if pos.chunk() == edited.chunk()
