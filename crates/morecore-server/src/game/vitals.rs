@@ -366,6 +366,7 @@ pub(super) struct NaturalRegen {
     last_tick: Option<u64>,
     peaceful: bool,
     peaceful_food_since: Option<u64>,
+    peaceful_saturation_since: Option<u64>,
 }
 
 impl NaturalRegen {
@@ -378,7 +379,7 @@ impl NaturalRegen {
     }
 
     /// Common peaceful healing and food refill; no food/saturation is spent on healing.
-    /// The 1.21.11 saturation refill is not included in this shared living-state subset.
+    /// An independent opt-in can also refill saturation at full food.
     pub fn tick_peaceful(&mut self, now: u64, stats: &mut Vitals) -> bool {
         if !self.peaceful || self.last_tick.is_some_and(|last| now < last) {
             self.reset();
@@ -409,6 +410,25 @@ impl NaturalRegen {
             changed = true;
         }
         changed
+    }
+
+    /// One point per peaceful second at full food, in the bounded 1.21.11
+    /// subset. Below full food we preserve the saturation <= food invariant.
+    pub(super) fn tick_peaceful_saturation(&mut self, now: u64, stats: &mut Vitals) -> bool {
+        if Self::due(
+            &mut self.peaceful_saturation_since,
+            now,
+            self.peaceful
+                && stats.is_alive()
+                && stats.wire.food == MAX_FOOD
+                && stats.wire.saturation < MAX_FOOD as f32,
+            PEACEFUL_HEAL_INTERVAL_TICKS,
+        ) {
+            stats.wire.saturation = (stats.wire.saturation + 1.0).min(MAX_FOOD as f32);
+            true
+        } else {
+            false
+        }
     }
 
     fn due(since: &mut Option<u64>, now: u64, eligible: bool, interval: u64) -> bool {
@@ -475,6 +495,27 @@ fn valid_amount(amount: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peaceful_saturation_starts_only_at_full_food_and_caps_without_catch_up() {
+        let mut stats = Vitals::from_saved(20.0, 19, 18.5, 0.0).unwrap();
+        let mut regen = NaturalRegen::default();
+        for tick in [100, 109] {
+            assert!(!regen.tick_peaceful(tick, &mut stats));
+            assert!(!regen.tick_peaceful_saturation(tick, &mut stats));
+        }
+        assert!(regen.tick_peaceful(110, &mut stats));
+        assert!(!regen.tick_peaceful_saturation(110, &mut stats));
+        assert!(!regen.tick_peaceful_saturation(129, &mut stats));
+        assert!(regen.tick_peaceful_saturation(130, &mut stats));
+        assert_eq!(stats.snapshot().saturation, 19.5);
+        assert!(regen.tick_peaceful_saturation(1000, &mut stats));
+        assert_eq!(stats.snapshot().saturation, 20.0);
+        assert!(!regen.tick_peaceful_saturation(1020, &mut stats));
+        assert!(stats.exhaust(4.0));
+        regen.reset();
+        assert!(!regen.tick_peaceful_saturation(1100, &mut stats));
+    }
 
     #[test]
     fn harvested_block_exhaustion_uses_exact_vanilla_increment() {

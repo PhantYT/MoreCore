@@ -46,6 +46,7 @@ const bubbleCounterSupport = magmaBubbleFixture ? 'soul_sand' : 'magma_block'
 const bubbleDirection = magmaBubbleFixture ? 'downward' : 'upward'
 const soulBubbleFlowing = process.env.MC_PLAIN_SOUL_BUBBLE_FLOWING === '1'
 const floorBellFixture = process.env.MC_PLAIN_FLOOR_BELL_RING === '1'
+const setblockTorchFixture = process.env.MC_PLAIN_SETBLOCK_WALL_TORCH === '1'
 const redstoneOreTouchFixture = process.env.MC_PLAIN_REDSTONE_ORE_TOUCH === '1'
 const redstoneOreStepFixture = process.env.MC_PLAIN_REDSTONE_ORE_STEP === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
@@ -104,6 +105,7 @@ async function launch (label, experimental) {
   if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
+      (setblockTorchFixture && experimental ? 'experimental-setblock-wall-torch-loss = true\n' : '') +
       (redstoneOreTouchFixture && experimental ? 'experimental-redstone-ore-touch = true\n' : '') +
       (redstoneOreStepFixture && experimental ? 'experimental-redstone-ore-step = true\n' : '') +
       (soulBubbleFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${soulBubbleFlowing ? 3 : 0}]"\n` : '') +
@@ -364,6 +366,41 @@ async function check (server, actor, viewer, enabled) {
       assert.ok(lit(enabled), 'repeated touch was not idempotent or ignored default off')
     }
     console.log(`PASS ${actor.version}: ${enabled ? 'visible empty hand lights exact ore family; blocked and occupied-hand controls stay unlit' : 'ore touch remains disabled'}.`)
+    return
+  }
+  if (setblockTorchFixture) {
+    const support = at(0, 2)
+    const west = support.offset(-1, 0, 0)
+    const east = support.offset(1, 0, 0)
+    const separateSupport = at(0, -2)
+    const separateTorch = separateSupport.offset(1, 0, 0)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const attach = async (itemName, expected, base, face, pos) => {
+      const item = new Item(actor.bot.registry.itemsByName[itemName].id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 37, item: Item.toNotch(item) })
+      select(1)
+      use(base, face, [face === 5 ? 1 : 0, 0.5, 0.5])
+      await wait(() => have(pos, expected) && both(state => property(state, pos, 'facing') ===
+        (face === 5 ? 'east' : 'west')), 'native side torch placement was not replicated')
+    }
+    const replace = async (blockName) => {
+      actor.bot.chat(`/setblock ${support.x} ${support.y} ${support.z} ${blockName}`)
+      await wait(() => have(support, blockName), 'plain command backing was not changed')
+      await sendFence()
+    }
+    await place('stone', 0, support)
+    await place('stone', 0, separateSupport)
+    await attach('torch', 'wall_torch', support, 4, west)
+    await attach('soul_torch', 'soul_wall_torch', support, 5, east)
+    await attach('torch', 'wall_torch', separateSupport, 5, separateTorch)
+    await replace('dirt')
+    assert.ok(have(west, 'wall_torch') && have(east, 'soul_wall_torch'), 'solid backing replacement removed torches')
+    await replace('stone')
+    await replace('air')
+    await wait(() => have(west, enabled ? 'air' : 'wall_torch') &&
+      have(east, enabled ? 'air' : 'soul_wall_torch'), 'plain backing removal did not detach both exact torches')
+    assert.ok(have(separateTorch, 'wall_torch'), 'ordinary torch on another backing was incorrectly removed')
+    console.log(`PASS ${actor.version}: ${enabled ? 'plain command detaches exact side torches from erased stone only' : 'command torch support update remains disabled'}.`)
     return
   }
   if (floorBellFixture) {

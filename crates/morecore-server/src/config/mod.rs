@@ -116,6 +116,7 @@ pub struct ServerConfig {
     pub experimental_plain_flower_pots: bool,
     pub experimental_plain_composters: bool,
     pub experimental_floor_bell_ring: bool,
+    pub experimental_setblock_wall_torch_loss: bool,
     pub experimental_redstone_ore_touch: bool,
     pub experimental_redstone_ore_step: bool,
     pub experimental_placement_sound: bool,
@@ -183,6 +184,7 @@ pub struct ServerConfig {
     pub experimental_weather: bool,
     pub experimental_food: bool,
     pub experimental_saturated_regen: bool,
+    pub experimental_peaceful_saturation: bool,
     pub experimental_pickaxe_mining: bool,
     pub pregen_only: bool,
     pub autosave_interval_ticks: u64,
@@ -550,6 +552,8 @@ impl ServerConfig {
                 && !core.world.persistent,
             experimental_mushroom_special_floor: core.world.experimental_mushroom_special_floor
                 && !core.world.persistent,
+            experimental_setblock_wall_torch_loss: core.world.experimental_setblock_wall_torch_loss
+                && !core.world.persistent,
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces
                 && core.world.experimental_neighbor_connections
                 && !core.world.persistent,
@@ -651,6 +655,10 @@ impl ServerConfig {
                 && core.world.experimental_vitals
                 && !core.world.persistent,
             experimental_saturated_regen: core.world.experimental_saturated_regen
+                && core.world.experimental_food
+                && core.world.experimental_vitals
+                && !core.world.persistent,
+            experimental_peaceful_saturation: core.world.experimental_peaceful_saturation
                 && core.world.experimental_food
                 && core.world.experimental_vitals
                 && !core.world.persistent,
@@ -1353,6 +1361,21 @@ mod tests {
             core.world.persistent = flags & 8 != 0;
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
             assert_eq!(config.experimental_ripe_fruit_harvest, flags == 7);
+        }
+    }
+
+    #[test]
+    fn peaceful_saturation_requires_its_own_flag_and_volatile_food_and_vitals() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        for flags in 0..16 {
+            let mut core = CoreFile::default();
+            core.world.experimental_peaceful_saturation = flags & 1 != 0;
+            core.world.experimental_food = flags & 2 != 0;
+            core.world.experimental_vitals = flags & 4 != 0;
+            core.world.persistent = flags & 8 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_peaceful_saturation, flags == 7);
         }
     }
 

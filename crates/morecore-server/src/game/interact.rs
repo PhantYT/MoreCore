@@ -6638,7 +6638,10 @@ impl Region {
             }
             p.metadata_dirty |= previous != p.eating.hand();
             changed |= if difficulty == 0 {
-                p.regen.tick_peaceful(ctx.tick, &mut p.vitals)
+                let changed = p.regen.tick_peaceful(ctx.tick, &mut p.vitals);
+                let saturation = ctx.config.experimental_peaceful_saturation
+                    && p.regen.tick_peaceful_saturation(ctx.tick, &mut p.vitals);
+                changed || saturation
             } else {
                 p.regen
                     .tick(ctx.tick, &mut p.vitals, ctx.config.experimental_saturated_regen)

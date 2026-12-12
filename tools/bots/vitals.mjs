@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-vitals-'))
 const binary = process.env.MC_VITALS_BINARY
   ? resolve(process.env.MC_VITALS_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const testPeacefulSaturation = process.env.MC_VITALS_PEACEFUL_SATURATION === '1'
 const testPeaceful = process.env.MC_VITALS_PEACEFUL === '1'
 const testStarvation = process.env.MC_VITALS_STARVATION === '1'
 const testEnvironmentalHurt = process.env.MC_VITALS_ENVIRONMENT_HURT === '1'
@@ -70,7 +71,8 @@ async function launch (label, experimental, starvation) {
       (testDrowning ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block,3*minecraft:water"\n' : '') +
       (starvation?.enabled ? 'experimental-starvation = true\n' : '') +
       (starvation?.death ? 'experimental-death = true\n' : '') +
-      (starvation?.food ? 'experimental-food = true\n' : ''))
+      (starvation?.food ? 'experimental-food = true\n' : '') +
+      (starvation?.saturation ? 'experimental-peaceful-saturation = true\n' : ''))
   }
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -318,6 +320,26 @@ async function checkDrowning (server, state, index, enabled) {
   await sustain(wet, 1150)
   assert.equal(hp(), enabled ? 18 : 20, 'restored air must keep the next short dip safe')
   console.log(`PASS ${state.version}: source-water drowning ${enabled ? 'waits the air budget, deals 2 HP and restores air on surfacing' : 'is disabled by default'}.`)
+}
+
+async function checkPeacefulSaturation (server, state, scenario) {
+  const wait = (ready, label, timeout) => until(ready, state.version + ': ' + label, () => problem(server, state), timeout)
+  const last = () => state.health.at(-1)
+  await wait(() => last()?.[0] === 20 && last()?.[1] === 20, 'initial full health and food missing')
+  if (!scenario.active) {
+    await sleep(2350)
+    assert.deepEqual(last(), [20, 20, 5], 'saturation changed without both flags and Peaceful')
+    console.log(`PASS ${state.version}: no peaceful saturation without all prerequisites (${scenario.label}).`)
+    return
+  }
+  await wait(() => last()?.[2] >= 7, 'missing separately opted-in peaceful saturation')
+  assert.deepEqual(state.health.slice(0, 3), [[20, 20, 5], [20, 20, 6], [20, 20, 7]])
+  await wait(() => last()?.[2] === 20, 'peaceful saturation did not reach cap', 20000)
+  const capped = state.health.length
+  await sleep(1250)
+  assert.equal(state.health.length, capped, 'saturation advanced after cap')
+  assert.deepEqual(state.health.slice(1).map(row => row[2]), Array.from({ length: 15 }, (_, i) => 6 + i))
+  console.log(`PASS ${state.version}: native peaceful saturation rises by exact one-point steps and stops at 20.`)
 }
 
 async function checkPeaceful (server, state, enabled) {
@@ -674,6 +696,17 @@ try {
     for (const enabled of [false, true]) {
       const server = await launch(`drowning-${enabled}`, enabled)
       await Promise.all(profiles.map((profile, index) => checkDrowning(server, enter(server, profile), index, enabled)))
+      await stop(server, true)
+    }
+  } else if (testPeacefulSaturation) {
+    for (const scenario of [
+      { label: 'no-flag', difficulty: 'peaceful', food: true },
+      { label: 'no-food', difficulty: 'peaceful', saturation: true },
+      { label: 'wrong-difficulty', difficulty: 'normal', food: true, saturation: true },
+      { label: 'full', difficulty: 'peaceful', food: true, saturation: true, active: true }
+    ]) {
+      const server = await launch('peaceful-saturation-' + scenario.label, true, scenario)
+      await Promise.all(profiles.map(profile => checkPeacefulSaturation(server, enter(server, profile), scenario)))
       await stop(server, true)
     }
   } else if (testPeaceful) {

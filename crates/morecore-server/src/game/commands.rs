@@ -4483,8 +4483,32 @@ fn change_plain_command_block(
         has_ops: g.net.access.has_operators(),
         ground_drop_id: None,
     };
+    let mut changes = vec![(pos, new)];
+    // The operator's one-cell /setblock edit includes at most four exact
+    // attached wall torches. Do not follow anything across a chunk boundary.
+    if ctx.config.experimental_setblock_wall_torch_loss && old.block().name == "stone" && new.is_air() {
+        use morecore_types::Direction;
+
+        for face in [
+            Direction::North,
+            Direction::South,
+            Direction::West,
+            Direction::East,
+        ] {
+            let neighbor = pos.relative(face);
+            if neighbor.chunk() == pos.chunk()
+                && region.chunks.can_edit_block(neighbor, g.config.pregen_only)
+                && region
+                    .chunks
+                    .loaded_terrain_block(neighbor)
+                    .is_some_and(|s| super::block::wall_torch_uses_face(s, face))
+            {
+                changes.push((neighbor, morecore_data::BlockState::AIR));
+            }
+        }
+    }
     if !region.chunks.can_edit_block(pos, g.config.pregen_only)
-        || !region.change_blocks(&ctx, &[(pos, new)], None)
+        || !region.change_blocks(&ctx, &changes, None)
         || region.chunks.block(pos) != Some(new)
     {
         return Err("Block is not in a loaded, writable chunk.");

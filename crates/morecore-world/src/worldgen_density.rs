@@ -535,6 +535,15 @@ pub struct LegacyNetherSurfaceSignals {
     surface: crate::worldgen_octaves::NormalNoise,
     selector: crate::worldgen_octaves::NormalNoise,
     patch: crate::worldgen_octaves::NormalNoise,
+    netherrack: crate::worldgen_octaves::NormalNoise,
+    wart: crate::worldgen_octaves::NormalNoise,
+}
+
+/// Forest biomes with the shared Nether `ON_FLOOR` nylium and wart rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetherForestSurface {
+    Crimson,
+    Warped,
 }
 
 impl LegacyNetherSurfaceSignals {
@@ -560,6 +569,16 @@ impl LegacyNetherSurfaceSignals {
                 -5,
                 &[1.0, 0.0, 0.0, 0.0, 0.0, 0.013333333333333334],
             )?,
+            netherrack: NormalNoise::legacy_surface_noise(
+                &mut factory.named("minecraft:netherrack"),
+                -3,
+                &[1.0, 0.0, 0.0, 0.35],
+            )?,
+            wart: NormalNoise::legacy_surface_noise(
+                &mut factory.named("minecraft:nether_wart"),
+                -3,
+                &[1.0, 0.0, 0.0, 0.9],
+            )?,
         })
     }
 
@@ -574,6 +593,34 @@ impl LegacyNetherSurfaceSignals {
     /// Raw named PATCH sampled by the Nether surface rules; not a biome or floor decision.
     pub fn patch(&self, x: i32, z: i32) -> Option<f64> {
         self.patch.sample(f64::from(x), 0.0, f64::from(z))
+    }
+
+    fn forest_noises(&self, x: i32, z: i32) -> Option<(f64, f64)> {
+        let (x, z) = (f64::from(x), f64::from(z));
+        Some((self.netherrack.sample(x, 0.0, z)?, self.wart.sample(x, 0.0, z)?))
+    }
+
+    /// The top block of a known dry, exposed run in one of the Nether forests.
+    /// The caller establishes the fixed biome and the air boundary; this is not a full
+    /// surface pass. Excludes the bedrock bands, preserves a supported foreign solid, and
+    /// handles the earlier lava-hole rule before nylium or wart.
+    pub fn forest_floor(
+        &self,
+        biome: NetherForestSurface,
+        [x, y, z]: [i32; 3],
+        top: morecore_data::BlockState,
+    ) -> Option<morecore_data::BlockState> {
+        use morecore_data::BlockState;
+        if !(5..122).contains(&y) {
+            return None;
+        }
+        let default = BlockState::default_of("netherrack")?;
+        if top != default {
+            return (top == BlockState::default_of("blackstone")?).then_some(top);
+        }
+        let depth = self.sample(x, z)?.0;
+        let (netherrack, wart) = self.forest_noises(x, z)?;
+        forest_floor_choice(biome, y, depth, netherrack, wart)
     }
 
     /// A known dry, contiguous stone run in Basalt Deltas, above the gravel band and
@@ -616,6 +663,29 @@ impl LegacyNetherSurfaceSignals {
                 .collect(),
         )
     }
+}
+
+fn forest_floor_choice(
+    biome: NetherForestSurface,
+    y: i32,
+    depth: i32,
+    netherrack: f64,
+    wart: f64,
+) -> Option<morecore_data::BlockState> {
+    use morecore_data::BlockState;
+    if y < 32 && depth <= 0 {
+        return BlockState::parse("lava[level=0]");
+    }
+    BlockState::default_of(if y < 31 || netherrack >= 0.54 {
+        "netherrack"
+    } else {
+        match (biome, wart >= 1.17) {
+            (NetherForestSurface::Crimson, true) => "nether_wart_block",
+            (NetherForestSurface::Warped, true) => "warped_wart_block",
+            (NetherForestSurface::Crimson, false) => "crimson_nylium",
+            (NetherForestSurface::Warped, false) => "warped_nylium",
+        }
+    })
 }
 
 #[cfg(test)]
@@ -1019,6 +1089,64 @@ mod tests {
                 }
             }
             assert_eq!((counts, gravel, hash), (totals, by_top, expected), "{row}");
+        }
+    }
+
+    #[test]
+    fn java_nether_forest_cap_keeps_exact_noise_height_and_material_order() {
+        use morecore_data::BlockState;
+
+        let signals = LegacyNetherSurfaceSignals::from_seed(0).unwrap();
+        let rock = BlockState::default_of("netherrack").unwrap();
+        let blackstone = BlockState::default_of("blackstone").unwrap();
+        let lava = BlockState::parse("lava[level=0]").unwrap();
+        let fixtures = include_str!("../../../tools/datagen/worldgen-nether-forest-1.21.11.txt");
+        let mut counts = [0; 3];
+        for line in fixtures.lines() {
+            let words: Vec<_> = line.split_whitespace().collect();
+            let ["forest", biome, x, z, y, kind, depth, netherrack, wart, material] = words.as_slice() else {
+                panic!("malformed Java forest vector: {line}");
+            };
+            let coord = |value: &str| value.parse::<i32>().unwrap();
+            let (x, y, z) = (coord(x), coord(y), coord(z));
+            let biome = if biome.parse::<bool>().unwrap() {
+                NetherForestSurface::Warped
+            } else {
+                NetherForestSurface::Crimson
+            };
+            let (n, w) = signals.forest_noises(x, z).unwrap();
+            let bits = |value| u64::from_str_radix(value, 16).unwrap();
+            assert_eq!(n.to_bits(), bits(netherrack));
+            let depth = coord(depth);
+            assert_eq!(signals.sample(x, z).unwrap().0, depth);
+            let expected = if *material == "lava" {
+                Some(lava)
+            } else {
+                BlockState::default_of(material)
+            };
+            assert!(expected.is_some());
+            let kind = kind.parse::<usize>().unwrap();
+            counts[kind] += 1;
+            if kind == 1 {
+                // Java exercised this branch with only its wart-noise entry amplified.
+                let amplified = f64::from_bits(bits(wart));
+                assert_eq!(w * 4.0, amplified);
+                assert_eq!(forest_floor_choice(biome, y, depth, n, amplified), expected);
+                assert_eq!(forest_floor_choice(biome, y, depth, n, 1.17), expected);
+                assert_eq!(forest_floor_choice(biome, y, depth, 0.54, amplified), Some(rock));
+            } else {
+                assert_eq!(w.to_bits(), bits(wart));
+                let base = if kind == 2 { blackstone } else { rock };
+                assert_eq!(signals.forest_floor(biome, [x, y, z], base), expected);
+            }
+        }
+        assert_eq!(counts, [14, 2, 2]);
+        for (y, top) in [(4, rock), (122, rock), (32, BlockState::AIR), (32, lava)] {
+            assert!(
+                signals
+                    .forest_floor(NetherForestSurface::Crimson, [-2048, y, -2048], top)
+                    .is_none()
+            );
         }
     }
 
