@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const anchorFixture = process.env.MC_PLAIN_COMPARATORS_ANCHOR === '1'
 const cauldronFixture = process.env.MC_PLAIN_COMPARATORS_CAULDRON === '1'
 const cakeFixture = process.env.MC_PLAIN_COMPARATORS_CAKE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-comparators-'))
@@ -59,7 +60,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\n' +
     (experimental ? 'experimental-comparators = true\nexperimental-chests = true\n' +
       'experimental-chest-transfer = true\nexperimental-ground-items = true\n' : '') +
-    (cauldronFixture && !cakeFixture ? 'experimental-flat-wire = true\n' : '') +
+    ((anchorFixture || cauldronFixture) && !cakeFixture ? 'experimental-flat-wire = true\n' : '') +
     (cakeFixture ? 'experimental-vitals = true\nexperimental-food = true\nexperimental-flat-wire = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -205,6 +206,32 @@ async function check (server, actor, viewer, enabled) {
   await place('comparator', 0, comparator)
   assert.ok(prop(comparator, 'facing', 'north') && prop(comparator, 'mode', 'compare') &&
     powered(false), 'unexpected initial comparator geometry or mode')
+  if (anchorFixture) {
+    await place('redstone', 1, output, 'redstone_wire')
+    await place('respawn_anchor', 2, side)
+    await place('respawn_anchor', 2, input)
+    assert.ok(prop(side, 'charges', 0) && prop(input, 'charges', 0))
+    const glowstone = new Item(actor.bot.registry.itemsByName.glowstone.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 41, item: Item.toNotch(glowstone) })
+    select(5)
+    use(side, 1, [0.5, 1, 0.5])
+    await wait(() => prop(side, 'charges', 1), 'side anchor did not charge')
+    await sendFence()
+    assert.ok(powered(false) && prop(output, 'power', 0), 'side anchor emitted analog input')
+    for (const [charge, strength] of [[1, 3], [2, 7], [3, 11], [4, 15]]) {
+      use(input, 1, [0.5, 1, 0.5])
+      await wait(() => prop(input, 'charges', charge) && prop(output, 'power', enabled ? strength : 0),
+        `charge ${charge} did not yield rear strength ${strength} with flag ${enabled}`)
+    }
+    use(input, 1, [0.5, 1, 0.5])
+    await sendFence()
+    assert.ok(prop(input, 'charges', 4) && both(state => block(state, input.offset(0, 1, 0))?.name === 'air'),
+      'full anchor should consume the interaction without creating a glowstone block')
+    await dig(input)
+    await wait(() => powered(false) && prop(output, 'power', 0), 'removal did not clear the rear anchor signal')
+    console.log(`PASS ${actor.version}: all four Creative anchor charges, exact rear strengths and no side signal (comparator flag ${enabled}).`)
+    return
+  }
   if (cauldronFixture) {
     await place('redstone', 1, output, 'redstone_wire')
     const waterName = actor.legacy ? 'cauldron' : 'water_cauldron'

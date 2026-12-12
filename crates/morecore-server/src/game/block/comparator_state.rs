@@ -136,6 +136,15 @@ pub(in crate::game) fn cauldron_signal(state: BlockState) -> Option<u8> {
     }
 }
 
+/// Direct rear interpolation of a respawn anchor's charge states (Java: floor(15 × n / 4)).
+pub(in crate::game) fn respawn_anchor_signal(state: BlockState) -> Option<u8> {
+    if !state.is_valid() || state.block().name != "respawn_anchor" {
+        return None;
+    }
+    let charge: u8 = state.get("charges")?.parse().ok()?;
+    (charge <= 4).then(|| MAX_POWER * charge / 4)
+}
+
 /// Signal from a plain, ordinary chest: zero when empty, otherwise one plus
 /// floor(14 × mean fraction filled). Both ordinary single and double sizes are
 /// supported. Canonical item caps are 1, 16 or 64, so each occupied fraction is
@@ -172,6 +181,18 @@ mod tests {
 
     fn item(name: &str, count: i32) -> ItemStack {
         ItemStack::new(morecore_data::item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn creative_anchor_has_four_charge_steps_and_exact_floored_strength() {
+        let mut state = BlockState::default_of("respawn_anchor").unwrap();
+        for strength in [0, 3, 7, 11, 15] {
+            assert_eq!(respawn_anchor_signal(state), Some(strength));
+            state = crate::game::block::toggle_use::charge_respawn_anchor(state).unwrap();
+        }
+        assert_eq!(state.get("charges"), Some("4"));
+        assert_eq!(respawn_anchor_signal(BlockState::AIR), None);
+        assert!(crate::game::block::toggle_use::charge_respawn_anchor(BlockState::AIR).is_none());
     }
 
     #[test]

@@ -15,6 +15,7 @@ pub(super) struct Sword {
 pub(super) struct Armor {
     pub slot: EquipmentSlot,
     pub points: u8,
+    pub toughness: u8,
     pub max_damage: u16,
 }
 
@@ -29,29 +30,35 @@ pub(super) fn sword(stack: ItemStack) -> Option<Sword> {
 }
 
 pub(super) fn armor(stack: ItemStack) -> Option<Armor> {
-    let (slot, points, max_damage) = match ITEMS.get(usize::from(stack.item))?.name {
-        "iron_helmet" => (EquipmentSlot::Head, 2, 165),
-        "iron_chestplate" => (EquipmentSlot::Chest, 6, 240),
-        "iron_leggings" => (EquipmentSlot::Legs, 5, 225),
-        "iron_boots" => (EquipmentSlot::Feet, 2, 195),
+    let (slot, points, toughness, max_damage) = match ITEMS.get(usize::from(stack.item))?.name {
+        "iron_helmet" => (EquipmentSlot::Head, 2, 0, 165),
+        "iron_chestplate" => (EquipmentSlot::Chest, 6, 0, 240),
+        "iron_leggings" => (EquipmentSlot::Legs, 5, 0, 225),
+        "iron_boots" => (EquipmentSlot::Feet, 2, 0, 195),
+        "diamond_helmet" => (EquipmentSlot::Head, 3, 2, 363),
+        "diamond_chestplate" => (EquipmentSlot::Chest, 8, 2, 528),
+        "diamond_leggings" => (EquipmentSlot::Legs, 6, 2, 495),
+        "diamond_boots" => (EquipmentSlot::Feet, 3, 2, 429),
         _ => return None,
     };
     (stack.count == 1 && stack.damage < max_damage).then_some(Armor {
         slot,
         points,
+        toughness,
         max_damage,
     })
 }
 
-/// Defense with zero armor toughness and no enchanted/effect modifiers. The narrow
+/// Defense with ordinary armor toughness but no enchanted/effect modifiers. The narrow
 /// combat caller should pass only raw fist or supported sword damage; reject input
 /// outside that bounded domain rather than making it effective.
-pub(super) fn reduce_damage(damage: f32, armor: u8) -> Option<f32> {
-    if !damage.is_finite() || !(0.0 < damage && damage <= 6.0) || armor > 20 {
+pub(super) fn reduce_damage(damage: f32, armor: u8, toughness: u8) -> Option<f32> {
+    if !damage.is_finite() || !(0.0 < damage && damage <= 6.0) || armor > 20 || toughness > 8 {
         return None;
     }
     let armor = f32::from(armor);
-    let effective = (armor - damage / 2.0).clamp(armor * 0.2, 20.0);
+    let divisor = 2.0 + f32::from(toughness) / 4.0;
+    let effective = (armor - damage / divisor).clamp(armor * 0.2, 20.0);
     Some(damage * (1.0 - effective / 25.0))
 }
 
@@ -79,17 +86,22 @@ mod tests {
     }
 
     #[test]
-    fn exact_iron_armor_descriptors_and_singleton_wear_guard() {
+    fn exact_iron_and_diamond_armor_descriptors_and_singleton_wear_guard() {
         use EquipmentSlot::*;
-        for (name, slot, points, max_damage) in [
-            ("iron_helmet", Head, 2, 165),
-            ("iron_chestplate", Chest, 6, 240),
-            ("iron_leggings", Legs, 5, 225),
-            ("iron_boots", Feet, 2, 195),
+        for (name, slot, points, toughness, max_damage) in [
+            ("iron_helmet", Head, 2, 0, 165),
+            ("iron_chestplate", Chest, 6, 0, 240),
+            ("iron_leggings", Legs, 5, 0, 225),
+            ("iron_boots", Feet, 2, 0, 195),
+            ("diamond_helmet", Head, 3, 2, 363),
+            ("diamond_chestplate", Chest, 8, 2, 528),
+            ("diamond_leggings", Legs, 6, 2, 495),
+            ("diamond_boots", Feet, 3, 2, 429),
         ] {
             let expected = Some(Armor {
                 slot,
                 points,
+                toughness,
                 max_damage,
             });
             assert_eq!(armor(item(name, 1, 0)), expected);
@@ -98,25 +110,34 @@ mod tests {
             assert_eq!(armor(item(name, 0, 0)), None);
             assert_eq!(armor(item(name, 2, 0)), None);
         }
-        assert_eq!(armor(item("diamond_helmet", 1, 0)), None);
+        assert_eq!(armor(item("netherite_helmet", 1, 0)), None);
         assert_eq!(armor(item("iron_sword", 1, 0)), None);
         assert_eq!(armor(ItemStack::new(u16::MAX, 1)), None);
     }
 
     #[test]
     fn defense_matches_fixed_cases_and_rejects_out_of_domain_input() {
-        for (raw, points, expected) in [(6.0, 6, 5.28), (1.0, 15, 0.42), (6.0, 0, 6.0), (6.0, 2, 5.904)] {
-            assert!((reduce_damage(raw, points).unwrap() - expected).abs() < 1e-6);
-        }
-        for (raw, points) in [
-            (0.0, 0),
-            (-1.0, 20),
-            (6.01, 0),
-            (1.0, 21),
-            (f32::NAN, 1),
-            (f32::INFINITY, 0),
+        for (raw, points, toughness, expected) in [
+            (6.0, 6, 0, 5.28),
+            (1.0, 15, 0, 0.42),
+            (6.0, 0, 0, 6.0),
+            (6.0, 2, 0, 5.904),
+            (6.0, 8, 2, 4.656),
+            (6.0, 10, 2, 4.176),
+            (6.0, 20, 8, 1.56),
         ] {
-            assert_eq!(reduce_damage(raw, points), None);
+            assert!((reduce_damage(raw, points, toughness).unwrap() - expected).abs() < 1e-6);
+        }
+        for (raw, points, toughness) in [
+            (0.0, 0, 0),
+            (-1.0, 20, 0),
+            (6.01, 0, 0),
+            (1.0, 21, 0),
+            (1.0, 20, 9),
+            (f32::NAN, 1, 0),
+            (f32::INFINITY, 0, 0),
+        ] {
+            assert_eq!(reduce_damage(raw, points, toughness), None);
         }
     }
 }

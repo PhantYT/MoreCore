@@ -14,6 +14,8 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const diamondFixture = process.env.MC_PLAIN_DIAMOND_ARMOR === '1'
+const chestName = diamondFixture ? 'diamond_chestplate' : 'iron_chestplate'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-combat-gear-'))
 const binary = process.env.MC_PLAIN_COMBAT_GEAR_BINARY
   ? resolve(process.env.MC_PLAIN_COMBAT_GEAR_BINARY)
@@ -220,7 +222,7 @@ async function check (server, attacker, target, enabled) {
 
   if (!enabled) {
     await gear(attacker, 'iron_sword', 36, false)
-    await gear(target, 'iron_chestplate', 6, false)
+    await gear(target, chestName, 6, false)
     await hit(19)
     console.log(`PASS ${attacker.version}: gear is opt-in; enabling only melee still allows the one-point fist hit.`)
     return
@@ -244,10 +246,12 @@ async function check (server, attacker, target, enabled) {
   await hit(14, true)
   await wait(() => damage(attacker, attacker.slots[37]) === 1,
     'first hit did not add exactly one durability damage to sword')
-  const chest = await gear(target, 'iron_chestplate', 6, true)
+  const chest = await gear(target, chestName, 6, true)
+  const helmet = diamondFixture ? await gear(target, 'iron_helmet', 5, true) : null
   const chestStart = target.slotEvents.length
   await sleep(550)
-  await hit(8.72)
+  // 6 raw damage, 10 armor and 2 toughness: 6 × (1 − (10 − 6/2.5)/25) = 4.176.
+  await hit(diamondFixture ? 9.824 : 8.72)
   await wait(() => damage(attacker, attacker.slots[37]) === 2 && damage(target, target.slots[6]) === 1,
     'armored hit did not apply exact weapon and chestplate wear')
   const deltas = (state, mark, slot, id) => state.slotEvents.slice(mark)
@@ -255,7 +259,11 @@ async function check (server, attacker, target, enabled) {
     .map(p => damage(state, p.item))
   assert.deepEqual(deltas(attacker, swordStart, 37, sword), [1, 2], 'unexpected sword slot updates')
   assert.deepEqual(deltas(target, chestStart, 6, chest), [1], 'unexpected armor slot updates')
-  console.log(`PASS ${attacker.version}: trusted sword and chestplate, correct mitigation/wear, Creative spoof and cooldown fail closed.`)
+  if (diamondFixture) {
+    await wait(() => damage(target, target.slots[5]) === 1, 'mixed armor helmet wear missing')
+    assert.deepEqual(deltas(target, chestStart, 5, helmet), [1], 'unexpected helmet slot updates')
+  }
+  console.log(`PASS ${attacker.version}: trusted sword and ${diamondFixture ? 'mixed diamond and iron armor' : 'iron chestplate'}, correct mitigation/wear, Creative spoof and cooldown fail closed.`)
 }
 
 try {

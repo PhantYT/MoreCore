@@ -386,11 +386,16 @@ impl PersistentChunks {
                 break;
             }
             let Some(pos) = self.pregen.peek() else { break };
-            if self.loading.contains(&pos)
-                || regions
-                    .owner_of(SectionPos::of(pos))
-                    .and_then(|id| regions.get(id))
-                    .is_some_and(|region| region.chunks.is_loaded(pos))
+            if self.loading.contains(&pos) {
+                // A completion can be discarded if its viewer left the section. Keep this
+                // position at the cursor until the bounded, already-admitted read resolves;
+                // otherwise pregen reports success with a hole in the requested square.
+                break;
+            }
+            if regions
+                .owner_of(SectionPos::of(pos))
+                .and_then(|id| regions.get(id))
+                .is_some_and(|region| region.chunks.is_loaded(pos))
             {
                 // In-memory chunks may have no disk revision yet. Let normal saves own them;
                 // writing behind their back would cause a stale-revision failure on live edits.
@@ -1181,6 +1186,75 @@ mod tests {
         assert!(io.preload_portal(skipped, &world).unwrap());
         io.finish(&mut regions, &world, 2).unwrap();
         assert!(!regions.get(region).unwrap().chunks.is_loaded(skipped));
+    }
+
+    #[test]
+    fn pregen_revisits_in_flight_player_read_after_its_section_loses_all_owners() {
+        use super::super::world_disk::WorldDisk;
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let target = ChunkPos::new(-1, -1);
+        let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+
+        // A normal player read was already admitted; by the time the result arrives
+        // all claims have gone away (no live owner can retain or save this chunk).
+        let ticket = io
+            .io
+            .submit(DiskWork::LoadChunk {
+                pos: target,
+                min_y: world.dimension.min_y(),
+                height: world.dimension.height(),
+                default_biome: world.default_biome(),
+            })
+            .map_err(|error| error.why)
+            .unwrap();
+        io.pending.insert(ticket, Pending::Load(target));
+        io.loading.insert(target);
+
+        io.pregen.start(ChunkPos::new(0, 0), 1).unwrap();
+        io.queue_pregen(&regions, &world).unwrap();
+        assert_eq!(io.pregen.peek(), Some(target));
+        assert_eq!(io.pregen.pending(), 0);
+
+        let read = io.io.wait().unwrap();
+        io.apply_result(&mut regions, &world, 1, read, false).unwrap();
+        assert!(regions.owner_of(SectionPos::of(target)).is_none());
+        assert!(!io.loading.contains(&target));
+        for tick in 2..12 {
+            io.queue_pregen(&regions, &world).unwrap();
+            while io.pregen.pending() != 0 {
+                let outcome = io.io.wait().unwrap();
+                io.apply_result(&mut regions, &world, tick, outcome, false)
+                    .unwrap();
+            }
+            if io.pregen.peek().is_none() {
+                break;
+            }
+        }
+        assert!(
+            io.pregen
+                .status()
+                .contains("Pregen complete: created 9, existing 0, skipped 0")
+        );
+        io.finish(&mut regions, &world, 12).unwrap();
+
+        let mut disk = WorldDisk::open(&f.0).unwrap();
+        for x in -1..=1 {
+            for z in -1..=1 {
+                let pos = ChunkPos::new(x, z);
+                let stored = disk
+                    .load_chunk(
+                        pos,
+                        world.dimension.min_y(),
+                        world.dimension.height(),
+                        world.default_biome(),
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(stored.chunk().pos(), pos);
+            }
+        }
     }
 
     #[test]

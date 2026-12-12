@@ -132,6 +132,22 @@ pub(in super::super) fn fill_water_cauldron(state: BlockState) -> Option<BlockSt
     BlockState::parse("water_cauldron[level=3]")
 }
 
+/// Charge an ordinary respawn anchor by one, without invoking respawn or any empty-hand behavior.
+pub(in super::super) fn charge_respawn_anchor(state: BlockState) -> Option<BlockState> {
+    if !state.is_valid() || state.block().name != "respawn_anchor" {
+        return None;
+    }
+    let old: u8 = state.get("charges")?.parse().ok()?;
+    match old {
+        0 => state.with("charges", "1"),
+        1 => state.with("charges", "2"),
+        2 => state.with("charges", "3"),
+        3 => state.with("charges", "4"),
+        4 => Some(state),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum ButtonPress {
     /// The click is handled without resetting or stacking its release timer.

@@ -5659,7 +5659,9 @@ pub(super) fn run_measured(
                 error(
                     g,
                     src,
-                    Text::literal("Usage: /morecore test-gear <wooden_sword|iron_sword|iron armor piece>"),
+                    Text::literal(
+                        "Usage: /morecore test-gear <wooden_sword|iron_sword|iron or diamond armor piece>",
+                    ),
                 );
                 return;
             };

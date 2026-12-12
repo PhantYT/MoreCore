@@ -3416,7 +3416,7 @@ impl Region {
         true
     }
 
-    fn try_fill_creative_water_cauldron(
+    fn try_use_creative_contained_item(
         &mut self,
         ctx: &Shared<'_>,
         player: usize,
@@ -3434,16 +3434,18 @@ impl Region {
         else {
             return false;
         };
-        if !morecore_data::ITEMS
-            .get(usize::from(held.item))
-            .is_some_and(|item| item.name == "water_bucket")
-        {
+        let Some(item) = morecore_data::ITEMS.get(usize::from(held.item)) else {
             return false;
-        }
+        };
         let Some(before) = self.chunks.loaded_terrain_block(pos) else {
             return false;
         };
-        let Some(after) = block::toggle_use::fill_water_cauldron(before) else {
+        let after = match item.name {
+            "water_bucket" => block::toggle_use::fill_water_cauldron(before),
+            "glowstone" => block::toggle_use::charge_respawn_anchor(before),
+            _ => None,
+        };
+        let Some(after) = after else {
             return false;
         };
         if before == after {
@@ -3653,7 +3655,7 @@ impl Region {
         if may_use_block
             && ctx.config.experimental_block_use
             && hand == Hand::Main
-            && self.try_fill_creative_water_cauldron(ctx, i, pos, face)
+            && self.try_use_creative_contained_item(ctx, i, pos, face)
         {
             return;
         }
@@ -4429,12 +4431,21 @@ impl Region {
             }
             [None; 4]
         };
-        let Some(points) = armor.into_iter().flatten().try_fold(0u8, |sum, stack| {
-            sum.checked_add(combat_gear::armor(stack)?.points)
-        }) else {
+        let Some((points, toughness)) =
+            armor
+                .into_iter()
+                .flatten()
+                .try_fold((0u8, 0u8), |(points, toughness), stack| {
+                    let piece = combat_gear::armor(stack)?;
+                    Some((
+                        points.checked_add(piece.points)?,
+                        toughness.checked_add(piece.toughness)?,
+                    ))
+                })
+        else {
             return;
         };
-        let Some(damage) = combat_gear::reduce_damage(raw_damage, points) else {
+        let Some(damage) = combat_gear::reduce_damage(raw_damage, points, toughness) else {
             return;
         };
         let clear = clear_hit(eyes, yaw, pitch, target.pos, target.sneaking, |pos| {
