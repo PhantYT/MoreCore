@@ -28,9 +28,10 @@ const testFurnaceOutput = process.env.MC_PLAIN_FURNACE_OUTPUT_CURSOR === '1'
 const testFurnaceGlass = process.env.MC_PLAIN_FURNACE_GLASS === '1'
 const testFurnaceStone = process.env.MC_PLAIN_FURNACE_STONE === '1'
 const testFurnaceShiftStage = process.env.MC_PLAIN_FURNACE_SHIFT_STAGE === '1'
+const testFurnaceOakPlanks = process.env.MC_PLAIN_FURNACE_OAK_PLANKS === '1'
 const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnace = testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass ||
-  testFurnaceShiftStage || testFurnaceCharcoal || process.env.MC_PLAIN_FURNACE === '1'
+  testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceOakPlanks || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbench = testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
   testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || process.env.MC_PLAIN_WORKBENCH === '1'
@@ -357,7 +358,17 @@ async function check (server, state, index, enabled, stems) {
       await wait(() => since(first, 'window_items', 0), 'closing did not reconcile real inventory')
     }
     if (testFurnace) {
-      await receiveFurnaceMaterial(testFurnaceCharcoal ? 'charcoal' : 'coal', 2, 37, true)
+      if (testFurnaceOakPlanks) {
+        await receiveFurnaceMaterial('oak_log', 1, 37, true)
+        const beef = itemName(state.slots[36])
+        await perform(37, {}, true, { 36: beef, cursor: 'oak_log:1' }, 'lift trusted log')
+        await perform(1, {}, true, { 0: 'oak_planks:4', 1: 'oak_log:1', 36: beef },
+          'show real crafting preview')
+        await perform(0, {}, true, { 36: beef, cursor: 'oak_planks:4' }, 'craft ordinary oak planks')
+        await perform(37, {}, true, { 36: beef, 37: 'oak_planks:4' }, 'store crafted fuel')
+      } else {
+        await receiveFurnaceMaterial(testFurnaceCharcoal ? 'charcoal' : 'coal', 2, 37, true)
+      }
       const stage = async () => {
         let view = await open()
         const returnBeef = count(view.items[30]) > 1
@@ -377,6 +388,44 @@ async function check (server, state, index, enabled, stems) {
       }
       const progressSeen = (view, atLeast) => state.packets.some(p => p.name === 'craft_progress_bar' &&
         p.windowId === view.windowId && p.property === 2 && p.value >= atLeast)
+      if (testFurnaceOakPlanks) {
+        state.bot.chat('/give @s minecraft:dirt 1')
+        await wait(() => itemName(state.slots[38]) === 'dirt:1', 'non-fuel fixture missing')
+        let live = await open()
+        live = await action(live, 32, 1, 0, false)
+        assert.equal(itemName(live.items[1]), null, 'dirt became fuel')
+        live = await action(live, 30, 1, 0)
+        const first = state.packets.length
+        const firstStarted = performance.now()
+        live = await action(live, 31, 1, 0)
+        assert.equal(itemName(live.items[1]), 'oak_planks:1')
+        const id = live.windowId
+        const sinceFirst = predicate => state.packets.slice(first).find(p => p.windowId === id && predicate(p))
+        const tracked = (property, value) => sinceFirst(p =>
+          p.name === 'craft_progress_bar' && p.property === property && p.value === value)
+        await wait(() => tracked(1, 300), 'wrong oak plank fuel duration')
+        const done = () => sinceFirst(p => p.name === 'window_items' && itemName(p.items[2]) === 'cooked_beef:1')
+        await wait(done, 'oak plank cook did not complete')
+        assert.ok(performance.now() - firstStarted > 9000, 'oak plank cook completed early')
+        await wait(() => tracked(0, 100), 'oak plank should leave 100 paid heat ticks')
+        live = await action(done(), 2, 1, 0)
+        const second = state.packets.length
+        live = await action(live, 30, 1, 0)
+        assert.equal(itemName(live.items[0]), 'beef:1')
+        assert.equal(itemName(live.items[1]), null)
+        await wait(() => state.packets.slice(second).some(p => p.name === 'craft_progress_bar' &&
+          p.windowId === id && p.property === 0 && p.value === 0), 'insufficient heat did not decay to zero')
+        assert.ok(!state.packets.slice(second).some(p => p.name === 'window_items' &&
+          p.windowId === id && itemName(p.items[2]) !== null), 'insufficient heat cooked a second portion')
+        await close(live)
+        assert.equal(itemName(state.slots[36]), 'beef:1')
+        assert.equal(itemName(state.slots[37]), 'oak_planks:3')
+        assert.equal(itemName(state.slots[38]), 'dirt:1')
+        assert.equal(itemName(state.slots[44]), 'cooked_beef:1')
+        assertFurnaceGround()
+        console.log(`PASS ${state.version}: oak planks pay 300 heat ticks, 100 decays without a second portion; wrong fuel refused and exact inventory conserved.`)
+        return
+      }
       if (testFurnaceCharcoal) {
         await receiveFurnaceMaterial('coal', 1, 38, true)
         state.bot.chat('/give @s minecraft:stone 1')

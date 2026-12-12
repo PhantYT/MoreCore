@@ -17,7 +17,8 @@ import { versions } from './local-client.mjs'
 const concreteFixture = process.env.MC_PLAIN_CONCRETE_WATER === '1'
 const concreteFlowing = process.env.MC_PLAIN_CONCRETE_FLOWING === '1'
 const lavaFixture = process.env.MC_PLAIN_LAVA_WATER === '1'
-const lavaFlowing = process.env.MC_PLAIN_LAVA_FLOWING === '1'
+const lavaCobble = process.env.MC_PLAIN_LAVA_COBBLE === '1'
+const lavaFlowing = lavaCobble || process.env.MC_PLAIN_LAVA_FLOWING === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -75,6 +76,7 @@ async function launch (label, experimental) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (lavaFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:lava[level=${lavaFlowing ? 3 : 0}],minecraft:water[level=0]"\n` : '') +
       (lavaFixture && experimental ? 'experimental-lava-water-contact = true\n' : '') +
+      (lavaFixture && experimental && lavaCobble ? 'experimental-flowing-lava-water-contact = true\n' : '') +
       (concreteFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       (concreteFixture && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
       (experimental || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
@@ -241,13 +243,15 @@ async function check (server, actor, viewer, enabled) {
     await wait(() => have(wet, 'water') && prop(wet, 'level', 0), 'breaking wet slab did not publish free source')
     if (enabled && !lavaFlowing) {
       await wait(() => have(source, 'obsidian'), 'committed free source above did not cool lava source')
+    } else if (enabled && lavaCobble) {
+      await wait(() => have(source, 'cobblestone'), 'committed source above did not cool admitted horizontal lava flow')
     } else {
       await sendFence()
       assert.ok(have(source, 'lava') && prop(source, 'level', lavaFlowing ? 3 : 0),
         'disabled or flowing-lava fixture unexpectedly transformed')
     }
     assert.ok(have(untouched, 'lava'), 'unrelated generated contact was activated')
-    console.log(`PASS ${actor.version}: ${enabled ? 'opt-in' : 'default-off'} direct lava/water contact (${lavaFlowing ? 'flowing lava negative' : 'source, contained, untouched controls'}).`)
+    console.log(`PASS ${actor.version}: ${enabled ? 'opt-in' : 'default-off'} direct lava/water contact (${lavaCobble ? 'horizontal flow to cobblestone' : lavaFlowing ? 'flowing lava negative' : 'source, contained, untouched controls'}).`)
     return
   }
   if (concreteFixture) {

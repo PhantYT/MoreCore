@@ -1,5 +1,5 @@
 //! An opt-in volatile furnace session. The first 200-tick cook pays for one
-//! coal or charcoal atomically; remaining heat burns in the same open window.
+//! trusted fuel atomically; remaining heat burns in the same open window.
 //! Closing discards heat. There are no shared block contents or offline ticks.
 
 use morecore_data::{ITEMS, item_by_name};
@@ -9,7 +9,8 @@ use morecore_types::BlockPos;
 use super::workbench::Backpack;
 
 const COOK_TICKS: i16 = 200;
-const SUPPORTED_FUEL_TICKS: i16 = 1600;
+const COAL_TICKS: i16 = 1600;
+const OAK_PLANKS_TICKS: i16 = 300;
 const FIRST_BACKPACK: usize = 3;
 pub(super) const SLOTS: usize = FIRST_BACKPACK + 36;
 const RECIPES: [(&str, &str); 3] = [
@@ -24,16 +25,18 @@ fn recipe_output(item: u16) -> Option<u16> {
     item_by_name(output)
 }
 
-fn supported_fuel(item: u16) -> bool {
-    ITEMS
-        .get(usize::from(item))
-        .is_some_and(|info| matches!(info.name, "coal" | "charcoal"))
+fn fuel_ticks(item: u16) -> Option<i16> {
+    match ITEMS.get(usize::from(item))?.name {
+        "coal" | "charcoal" => Some(COAL_TICKS),
+        "oak_planks" => Some(OAK_PLANKS_TICKS),
+        _ => None,
+    }
 }
 
 fn ingredient_for(slot: usize, item: u16) -> bool {
     match slot {
         0 => recipe_output(item).is_some(),
-        1 => supported_fuel(item),
+        1 => fuel_ticks(item).is_some(),
         _ => false,
     }
 }
@@ -48,11 +51,12 @@ pub(super) struct CookedResult {
     pub backpack: Backpack,
     home: usize,
     heat_after: i16,
+    fuel_duration: i16,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Heat {
-    FreshFuel,
+    FreshFuel(i16),
     Paid,
 }
 
@@ -73,6 +77,7 @@ pub(super) struct Furnace {
     timing: Option<(u64, Heat)>,
     last_tick: Option<u64>,
     paid_heat: i16,
+    fuel_duration: i16,
     output: Option<CookedBacking>,
     pub last_properties: Option<[i16; 4]>,
 }
@@ -90,6 +95,7 @@ impl Furnace {
             timing: None,
             last_tick: None,
             paid_heat: 0,
+            fuel_duration: COAL_TICKS,
             output: None,
             last_properties: None,
         }
@@ -197,7 +203,7 @@ impl Furnace {
                     let Some(stack) = self.source_visible(source) else {
                         return false;
                     };
-                    if recipe_output(stack.item).is_none() && !supported_fuel(stack.item) {
+                    if recipe_output(stack.item).is_none() && fuel_ticks(stack.item).is_none() {
                         return false;
                     }
                     self.cursor = Some((source, stack.count));
@@ -272,9 +278,15 @@ impl Furnace {
         }
         let mut backpack = self.backpack;
         let output = recipe_output(debit_one(&mut backpack, self.sources[0]?)?)?;
-        if heat == Heat::FreshFuel && !supported_fuel(debit_one(&mut backpack, self.sources[1]?)?) {
-            return None;
-        }
+        let (heat_after, fuel_duration) = match heat {
+            Heat::FreshFuel(duration) => {
+                if fuel_ticks(debit_one(&mut backpack, self.sources[1]?)?) != Some(duration) {
+                    return None;
+                }
+                (duration - COOK_TICKS, duration)
+            }
+            Heat::Paid => (self.paid_heat, self.fuel_duration),
+        };
         let limit = i32::from(ITEMS.get(usize::from(output))?.max_stack);
         if limit < 1 {
             return None;
@@ -285,15 +297,11 @@ impl Furnace {
             .or_else(|| backpack.iter().rposition(Option::is_none))?;
         let count = backpack[home].map_or(1, |stack| stack.count + 1);
         backpack[home] = Some(ItemStack::new(output, count));
-        let heat_after = if heat == Heat::FreshFuel {
-            SUPPORTED_FUEL_TICKS - COOK_TICKS
-        } else {
-            self.paid_heat
-        };
         Some(CookedResult {
             backpack,
             home,
             heat_after,
+            fuel_duration,
         })
     }
 
@@ -307,6 +315,7 @@ impl Furnace {
             }
             if tick.checked_sub(last) != Some(1) {
                 self.paid_heat = 0;
+                self.fuel_duration = COAL_TICKS;
                 self.timing = None;
             }
         }
@@ -327,7 +336,11 @@ impl Furnace {
         }
         let heat = match self.paid_heat {
             COOK_TICKS.. => Heat::Paid,
-            0 => Heat::FreshFuel,
+            0 => {
+                let fuel = self.backpack[self.sources[1]?]?;
+                let duration = fuel_ticks(fuel.item).filter(|ticks| *ticks >= COOK_TICKS)?;
+                Heat::FreshFuel(duration)
+            }
             _ => return None, // Keep burning the paid remainder; never buy fuel early.
         };
         self.plan(heat)?;
@@ -343,12 +356,11 @@ impl Furnace {
                 .saturating_sub(start)
                 .min(COOK_TICKS as u64) as i16
         });
-        let lit = if self.timing.is_some_and(|(_, heat)| heat == Heat::FreshFuel) {
-            SUPPORTED_FUEL_TICKS - elapsed
-        } else {
-            self.paid_heat
+        let (lit, duration) = match self.timing {
+            Some((_, Heat::FreshFuel(duration))) => (duration - elapsed, duration),
+            _ => (self.paid_heat, self.fuel_duration),
         };
-        [lit, SUPPORTED_FUEL_TICKS, elapsed, COOK_TICKS]
+        [lit, duration, elapsed, COOK_TICKS]
     }
 
     pub(super) fn adopt(&mut self, plan: CookedResult) {
@@ -358,6 +370,7 @@ impl Furnace {
             on_cursor: false,
         });
         self.paid_heat = plan.heat_after;
+        self.fuel_duration = plan.fuel_duration;
         self.sources = [None; 2];
         self.cursor = None;
         self.timing = None;
@@ -514,6 +527,36 @@ mod tests {
         assert_eq!(f.backpack[29], Some(item("cobblestone", 1)));
         assert_eq!(f.backpack[30], Some(item("dirt", 1)));
         assert_eq!(f.backpack[31], Some(item("cooked_beef", 1)));
+    }
+
+    #[test]
+    fn oak_plank_pays_for_one_portion_and_short_heat_runs_out() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("beef", 2));
+        backpack[28] = Some(item("oak_planks", 2));
+        backpack[29] = Some(item("dirt", 1));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(!f.click(32, 1, 0));
+        assert!(f.click(30, 1, 0));
+        assert!(f.click(31, 1, 0));
+        for tick in 0..200 {
+            assert!(f.tick(tick).is_none());
+        }
+        assert_eq!(f.properties(199), [101, 300, 199, 200]);
+        let done = f.tick(200).unwrap();
+        f.adopt(done);
+        assert_eq!(f.properties(200), [100, 300, 0, 200]);
+        assert!(f.click(2, 1, 0));
+        assert!(f.click(30, 1, 0));
+        for tick in 201..=501 {
+            assert!(f.tick(tick).is_none());
+        }
+        assert_eq!(f.properties(300), [0, 300, 0, 200]);
+        assert_eq!(f.contents().0[2], None);
+        assert_eq!(f.backpack[27], Some(item("beef", 1)));
+        assert_eq!(f.backpack[28], Some(item("oak_planks", 1)));
+        assert_eq!(f.backpack[29], Some(item("dirt", 1)));
+        assert_eq!(f.backpack[35], Some(item("cooked_beef", 1)));
     }
 
     #[test]

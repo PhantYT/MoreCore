@@ -135,6 +135,13 @@ impl LegacyRandom {
         (self.state >> (48 - bits)) as u32
     }
 
+    /// Consumes the single-draw steps for an omitted legacy noise octave.
+    pub(crate) fn skip_octave(&mut self) {
+        for _ in 0..262 {
+            self.next_bits(32);
+        }
+    }
+
     /// Returns exact Java nextLong bits; its low draw is sign-extended before addition.
     pub fn next_u64(&mut self) -> u64 {
         let hi = i64::from(self.next_bits(32) as i32) << 32;

@@ -1,8 +1,8 @@
-//! Bounded nonlegacy Java 1.21.11 Perlin octave accumulation.
-//! Not wired to terrain generation; legacy sequential seeding is not supported.
+//! Bounded Java 1.21.11 Perlin octave accumulation.
+//! Not wired to terrain generation; only a bounded subset of both seed modes is supported.
 
 use crate::worldgen_noise::ImprovedNoise;
-use crate::worldgen_random::XoroshiroRandom;
+use crate::worldgen_random::{LegacyRandom, XoroshiroRandom};
 
 const MAX_OCTAVES: usize = 32;
 const MAX_AMPLITUDE: f64 = 32.0;
@@ -46,6 +46,39 @@ impl PerlinOctaves {
         Some(Self {
             octaves,
             input_factor: 2.0_f64.powi(first_octave),
+            value_factor: (n * 0.5) / (n - 1.0),
+        })
+    }
+
+    /// Builds the legacy sequential stream for strictly increasing active indices in -31..=0.
+    /// The zero anchor consumes a sampler even when absent; invalid layouts consume nothing.
+    pub fn from_legacy(random: &mut LegacyRandom, active: &[i32]) -> Option<Self> {
+        if active.is_empty()
+            || active.len() > MAX_OCTAVES
+            || !(-31..=0).contains(&active[0])
+            || *active.last()? > 0
+            || active.windows(2).any(|p| p[0] >= p[1])
+        {
+            return None;
+        }
+        let (first, last) = (active[0], *active.last()?);
+        let len = (last - first + 1) as usize;
+        let mut octaves = vec![None; len];
+        let zero = ImprovedNoise::from_legacy(random);
+        if last == 0 {
+            octaves[len - 1] = Some((1.0, zero));
+        }
+        for octave in (first..0).rev() {
+            if active.binary_search(&octave).is_ok() {
+                octaves[(octave - first) as usize] = Some((1.0, ImprovedNoise::from_legacy(random)));
+            } else {
+                random.skip_octave();
+            }
+        }
+        let n = 2.0_f64.powi(len as i32);
+        Some(Self {
+            octaves,
+            input_factor: 2.0_f64.powi(first),
             value_factor: (n * 0.5) / (n - 1.0),
         })
     }
@@ -116,6 +149,52 @@ impl NormalNoise {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_1_21_11_legacy_octaves_and_parent_stream() {
+        let vectors = include_str!("../../../tools/datagen/worldgen-legacy-octaves-1.21.11.txt");
+        assert_eq!(vectors.lines().count(), 15);
+        let layouts: [&[i32]; 5] = [
+            &[0],
+            &[-2, 0],
+            &[-3, -1],
+            &[-5, -4, -1, 0],
+            &[-7, -6, -5, -4, -3, -2, -1, 0],
+        ];
+        for row in vectors.lines() {
+            let mut words = row
+                .split_ascii_whitespace()
+                .map(|word| u64::from_str_radix(word, 16).unwrap());
+            let seed = words.next().unwrap() as i64;
+            let layout = words.next().unwrap() as usize;
+            let mut random = LegacyRandom::from_seed(seed);
+            let perlin = PerlinOctaves::from_legacy(&mut random, layouts[layout]).unwrap();
+            assert_eq!(random.next_u64(), words.next().unwrap(), "{row}");
+            for [x, y, z] in [
+                [0.0, 0.0, 0.0],
+                [-31.25, -64.125, 16.75],
+                [30_000_000.5, 319.125, -30_000_000.25],
+                [2_147_483_648.0, 2_147_483_647.0, -2_147_483_648.0],
+            ] {
+                assert_eq!(
+                    perlin.sample(x, y, z).unwrap().to_bits(),
+                    words.next().unwrap(),
+                    "{row}"
+                );
+            }
+            assert!(words.next().is_none());
+        }
+    }
+
+    #[test]
+    fn invalid_legacy_indices_do_not_advance_the_stream() {
+        let mut random = LegacyRandom::from_seed(-73);
+        let mut same = random.clone();
+        for wrong in [&[][..], &[-2, -3][..], &[-1, -1][..], &[-2, 1][..], &[-32][..]] {
+            assert!(PerlinOctaves::from_legacy(&mut random, wrong).is_none());
+        }
+        assert_eq!(random.next_u64(), same.next_u64());
+    }
 
     #[test]
     fn java_1_21_11_normal_and_parent_stream() {

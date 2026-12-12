@@ -1687,12 +1687,14 @@ impl Region {
         changes: &[(BlockPos, BlockState)],
         broken_by: Option<PlayerId>,
     ) -> bool {
+        let allow_flowing = ctx.config.experimental_flowing_lava_water_contact;
         let contact_edits = if ctx.config.experimental_lava_water_contact && changes.len() <= 32 {
             changes
                 .iter()
                 .copied()
                 .filter(|&(pos, new)| {
-                    (block::concrete_contact::free_source(new) || block::lava_contact::lava_source(new))
+                    (block::concrete_contact::free_source(new)
+                        || block::lava_contact::product(new, allow_flowing).is_some())
                         && self.may_use(pos.chunk())
                         && self
                             .chunks
@@ -1718,6 +1720,7 @@ impl Region {
         use block::concrete_contact::{CONTACT_FACES, free_source};
         use block::lava_contact::contact;
 
+        let allow_flowing = ctx.config.experimental_flowing_lava_water_contact;
         let loaded = |pos: BlockPos| {
             self.may_use(pos.chunk())
                 .then(|| self.chunks.loaded_terrain_block(pos))
@@ -1733,13 +1736,13 @@ impl Region {
                     let lava = pos.relative(side.opposite());
                     if lava.chunk() == pos.chunk()
                         && let Some(old) = loaded(lava)
-                        && let Some(obsidian) = contact(lava, old, loaded)
+                        && let Some(product) = contact(lava, old, loaded, allow_flowing)
                     {
-                        cooled.push((lava, obsidian));
+                        cooled.push((lava, product));
                     }
                 }
-            } else if let Some(obsidian) = contact(pos, new, loaded) {
-                cooled.push((pos, obsidian));
+            } else if let Some(product) = contact(pos, new, loaded, allow_flowing) {
+                cooled.push((pos, product));
             }
         }
         cooled.sort_unstable_by_key(|(pos, _)| (pos.x, pos.y, pos.z));
