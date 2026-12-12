@@ -2,9 +2,21 @@
 
 use morecore_data::{BlockState, item_by_name};
 
-const PLANTS: [(&str, &str); 17] = [
+const PLANTS: [(&str, &str); 29] = [
     ("poppy", "potted_poppy"),
     ("dandelion", "potted_dandelion"),
+    ("blue_orchid", "potted_blue_orchid"),
+    ("allium", "potted_allium"),
+    ("azure_bluet", "potted_azure_bluet"),
+    ("red_tulip", "potted_red_tulip"),
+    ("orange_tulip", "potted_orange_tulip"),
+    ("white_tulip", "potted_white_tulip"),
+    ("pink_tulip", "potted_pink_tulip"),
+    ("oxeye_daisy", "potted_oxeye_daisy"),
+    ("cornflower", "potted_cornflower"),
+    ("lily_of_the_valley", "potted_lily_of_the_valley"),
+    ("wither_rose", "potted_wither_rose"),
+    ("dead_bush", "potted_dead_bush"),
     ("red_mushroom", "potted_red_mushroom"),
     ("brown_mushroom", "potted_brown_mushroom"),
     ("cactus", "potted_cactus"),

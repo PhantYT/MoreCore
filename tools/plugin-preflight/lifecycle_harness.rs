@@ -179,6 +179,14 @@ fn main() {
         "OK READY\nOK LOAD\nERR CALLBACK\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nOK TRACE 1 1 0 0 1\nOK STOP\n",
     );
     println!("J0 owned enable failure: partial activation cleaned up once, no commands or scheduled work");
+    transcript(
+        &java,
+        &classes,
+        b"HELLO J0-1\nCOMPLETE p\nLOAD\nCOMPLETE pi\nENABLE\nCOMPLETE\nCOMPLETE p\nCOMPLETE pi\nCOMPLETE x\nCOMMAND ping\nDISABLE\nCOMPLETE p\nTRACE\nSTOP\n",
+        true,
+        "OK READY\nERR STATE\nOK LOAD\nERR STATE\nOK ENABLE\nOK COMPLETE ping\nOK COMPLETE ping\nOK COMPLETE ping\nOK COMPLETE\nOK COMMAND pong\nOK DISABLE\nERR STATE\nOK TRACE 1 1 1 0 1\nOK STOP\n",
+    );
+    println!("J0 owned completion: fixed prefix matches only while enabled, never executes a command");
     transcript(&java, &classes, b"HELLO J0-1\n\xff\n", false, "OK READY\n");
     let mut oversized = b"HELLO J0-1\n".to_vec();
     oversized.extend_from_slice(&[b'X'; 65]);

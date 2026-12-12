@@ -30,6 +30,7 @@ const REPEATER: [Ingredient; 6] = [
     Ingredient::Stone,
     Ingredient::Stone,
 ];
+const CAMPFIRE_MASK: u16 = CELLS ^ ((1 << 0) | (1 << 2));
 const COMPASS_CROSS: u16 = (1 << 1) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 7);
 pub(super) const WORKBENCH_SLOTS: usize = FIRST_BACKPACK + BACKPACK;
 pub(super) type Backpack = [Option<ItemStack>; BACKPACK];
@@ -48,6 +49,8 @@ enum Ingredient {
     RedSandstone,
     SugarCane,
     Coal,
+    Charcoal,
+    OakLog,
     CoalBlock,
     DriedKelp,
     Chest,
@@ -69,6 +72,8 @@ impl Ingredient {
             "red_sandstone" => Some(Self::RedSandstone),
             "sugar_cane" => Some(Self::SugarCane),
             "coal" => Some(Self::Coal),
+            "charcoal" => Some(Self::Charcoal),
+            "oak_log" => Some(Self::OakLog),
             "coal_block" => Some(Self::CoalBlock),
             "dried_kelp" => Some(Self::DriedKelp),
             "chest" => Some(Self::Chest),
@@ -222,6 +227,13 @@ impl Workbench {
                 ("trapped_chest", 1)
             }
             CELLS if materials == PISTON.map(Some) => ("piston", 1),
+            CAMPFIRE_MASK
+                if [1, 3, 5].into_iter().all(|index| materials[index] == Some(Stick))
+                    && matches!(materials[4], Some(Ingredient::Coal | Ingredient::Charcoal))
+                    && (6..9).all(|index| materials[index] == Some(Ingredient::OakLog)) =>
+            {
+                ("campfire", 1)
+            }
             CELLS if uniform(Ingredient::Coal) => ("coal_block", 1),
             CELLS if uniform(Ingredient::DriedKelp) => ("dried_kelp_block", 1),
             m if m.count_ones() == 1 && uniform(Ingredient::CoalBlock) => ("coal", 9),
@@ -1148,6 +1160,40 @@ mod tests {
         let plan = bench.craft_plan(false).unwrap();
         assert_eq!(plan.backpack[27], Some(item("coal", 10)));
         assert_eq!(plan.backpack[28], Some(item("coal_block", 2)));
+    }
+
+    #[test]
+    fn exact_oak_campfire_accepts_coal_or_charcoal_but_not_swapped_materials() {
+        for fuel in ["coal", "charcoal"] {
+            let make = |correct| {
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item("oak_log", 4));
+                backpack[28] = Some(item("stick", 3));
+                backpack[29] = Some(item(fuel, 1));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                assert!(bench.pickup(37, 0));
+                for cell in 7..=9 {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(38, 0));
+                for cell in [2, if correct { 4 } else { 5 }, 6] {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(39, 0));
+                assert!(bench.pickup(if correct { 5 } else { 4 }, 1));
+                bench
+            };
+            assert!(make(false).craft_plan(false).is_none());
+            let mut bench = make(true);
+            assert_eq!(bench.result(), Some(item("campfire", 1)));
+            bench.adopt(bench.craft_plan(false).unwrap());
+            assert_eq!(bench.backpack[27], Some(item("oak_log", 1)));
+            assert_eq!(bench.backpack[28], None);
+            assert_eq!(bench.backpack[29], None);
+            assert_eq!(bench.backpack[35], Some(item("campfire", 1)));
+            assert!(bench.craft_plan(false).is_none());
+        }
     }
 
     #[test]

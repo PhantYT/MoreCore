@@ -46,6 +46,7 @@ const deadBushSoilFixture = process.env.MC_PLAIN_DEAD_BUSH_SOIL === '1'
 const extractPotFixture = process.env.MC_PLAIN_SURVIVAL_FLOWER_POT_EXTRACT === '1'
 const survivalPotFixture = process.env.MC_PLAIN_SURVIVAL_FLOWER_POT === '1'
 const expandedPotFixture = process.env.MC_PLAIN_EXPANDED_FLOWER_POTS === '1'
+const classicBloomPotFixture = process.env.MC_PLAIN_CLASSIC_BLOOM_POTS === '1'
 const foliagePotFixture = process.env.MC_PLAIN_FOLIAGE_FLOWER_POTS === '1'
 const flowerPotFixture = process.env.MC_PLAIN_FLOWER_POTS === '1'
 const firstCompostFixture = process.env.MC_PLAIN_COMPOSTER_FIRST_SEEDS === '1'
@@ -238,7 +239,7 @@ async function launch (label, experimental) {
       (spongeFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
       (spongeFixture && experimental ? 'experimental-sponge-source-pockets = true\n' : '') +
       (composterFixture && experimental ? 'experimental-plain-composters = true\nexperimental-ground-items = true\n' : '') +
-      (((flowerPotFixture || expandedPotFixture || foliagePotFixture) && experimental) || survivalPotFixture || extractPotFixture ? 'experimental-plain-flower-pots = true\n' : '') +
+      (((flowerPotFixture || expandedPotFixture || foliagePotFixture || classicBloomPotFixture) && experimental) || survivalPotFixture || extractPotFixture ? 'experimental-plain-flower-pots = true\n' : '') +
       (survivalPotFixture ? 'experimental-crop-soil = true\nexperimental-small-flower-harvest = true\nexperimental-ground-items = true\n' : '') +
       (((survivalPotFixture && experimental) || extractPotFixture) ? 'experimental-survival-flower-pot-insert = true\n' : '') +
       (extractPotFixture && experimental ? 'experimental-survival-flower-pot-extract = true\n' : '') +
@@ -2348,7 +2349,7 @@ async function check (server, actor, viewer, enabled) {
     console.log(`PASS ${actor.version}: trusted Survival flowers fill exact empty pots, spend once, and refuse occupied/untrusted inputs.`)
     return
   }
-  if (expandedPotFixture || foliagePotFixture) {
+  if (expandedPotFixture || foliagePotFixture || classicBloomPotFixture) {
     const pot = at(0, 2)
     const have = (pos, name) => both(state => block(state, pos)?.name === name)
     const click = () => use(pot, 1, [0.5, 1, 0.5])
@@ -2358,11 +2359,14 @@ async function check (server, actor, viewer, enabled) {
       select(slot)
     }
     await place('flower_pot', 0, pot)
-    const plants = foliagePotFixture
+    const plants = classicBloomPotFixture
+      ? ['blue_orchid', 'allium', 'azure_bluet', 'red_tulip', 'orange_tulip', 'white_tulip', 'pink_tulip', 'oxeye_daisy', 'cornflower', 'lily_of_the_valley', 'wither_rose', 'dead_bush']
+      : foliagePotFixture
       ? ['crimson_fungus', 'warped_fungus', 'crimson_roots', 'warped_roots', 'bamboo', 'fern']
       : ['cactus', 'oak_sapling', 'spruce_sapling', 'birch_sapling', 'jungle_sapling', 'acacia_sapling', 'dark_oak_sapling']
     hold(plants[0], 1, 2)
     click()
+    if (classicBloomPotFixture) console.log(`CONTROL ${actor.version}: actual ${plants[0]} item used over empty flower pot.`)
     if (!enabled) {
       await sendFence()
       assert.ok(have(pot, 'flower_pot'), 'default off unexpectedly filled the pot')

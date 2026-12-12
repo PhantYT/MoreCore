@@ -25,6 +25,10 @@ public final class J0LifecycleWorker {
             if (fail) throw new FixtureCallbackFailure();
         }
         String onCommand() { ++commands; return "pong"; }
+        String onComplete(String prefix) {
+            // Fixed fixture vocabulary; no console command and no user-controlled response.
+            return "ping".startsWith(prefix) ? " ping" : "";
+        }
         void onFailedCommand() { throw new FixtureCallbackFailure(); }
         void onScheduledCallback() { ++scheduled; }
         void onDisable(boolean fail) {
@@ -59,6 +63,11 @@ public final class J0LifecycleWorker {
             case "COMMAND ping" -> {
                 if (state != State.ENABLED) yield "ERR STATE";
                 yield "OK COMMAND " + hooks.onCommand();
+            }
+            case "COMPLETE", "COMPLETE p", "COMPLETE pi", "COMPLETE x" -> {
+                if (state != State.ENABLED) yield "ERR STATE";
+                String prefix = command.length() == 8 ? "" : command.substring(9);
+                yield "OK COMPLETE" + hooks.onComplete(prefix);
             }
             case "COMMAND fail" -> {
                 if (state != State.ENABLED) yield "ERR STATE";
