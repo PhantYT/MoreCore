@@ -956,6 +956,34 @@ async function check (server, actor, viewer, enabled) {
     console.log(`PASS ${actor.version}: wall hanging sign extends from plank end, not the editable face.`)
   }
 
+  const placeEastTrapdoor = (support, cursorY) => {
+    const item = new Item(actor.bot.registry.itemsByName.oak_trapdoor.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 39, item: Item.toNotch(item) })
+    actor.bot._client.write('held_item_slot', { slotId: 3 })
+    actor.bot._client.write('block_place', {
+      hand: 0, location: support, direction: 5, cursorX: 1, cursorY, cursorZ: 0.5,
+      insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
+    })
+  }
+  const replacedLayer = at(-3, 0)
+  await place('snow', 0, replacedLayer)
+  placeEastTrapdoor(replacedLayer, 0.0625)
+  await wait(() => states.every(client => block(client, replacedLayer)?.name === 'oak_trapdoor'),
+    'trapdoor did not replace the clicked snow layer in place')
+  await checkProps(replacedLayer, { facing: 'north', half: 'top', waterlogged: false },
+    'side-click replacement should use player facing and top half')
+  await dig(replacedLayer)
+  await place('stone', 0, replacedLayer)
+  placeEastTrapdoor(replacedLayer, 0.5)
+  const sideTrapdoor = replacedLayer.offset(1, 0, 0)
+  await wait(() => states.every(client => block(client, sideTrapdoor)?.name === 'oak_trapdoor'),
+    'trapdoor did not mount next to the stone face')
+  await checkProps(sideTrapdoor, { facing: 'east', half: 'bottom', waterlogged: false },
+    'ordinary side mount should retain its clicked facing and hit-height half')
+  await dig(sideTrapdoor)
+  await dig(replacedLayer)
+  console.log(`PASS ${actor.version}: trapdoor orientation distinguishes clicked replacement and side mounting.`)
+
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {
     east: arms, west: arms, north: 'none', south: 'none', up, waterlogged: false

@@ -54,6 +54,8 @@ experimental-survival-mining = false
 experimental-ripe-fruit-harvest = false
 # Consume one trusted berry when manually planting a new bush in Survival.
 experimental-survival-berry-planting = false
+# Sugar cane base/center harvest with at most three exposed segments.
+experimental-sugar-cane-column-harvest = false
 # Initial dimension: overworld, nether, or end.
 dimension = "overworld"
 # flat generates missing terrain; pregen-only keeps missing chunks read-only in an imported persistent world or group.
@@ -162,6 +164,7 @@ pub struct WorldSection {
     pub experimental_cocoa_harvest: bool,
     pub experimental_stem_harvest: bool,
     pub experimental_sugar_cane_harvest: bool,
+    pub experimental_sugar_cane_column_harvest: bool,
     pub experimental_sweet_berry_harvest: bool,
     pub experimental_torch_harvest: bool,
     pub experimental_small_flower_harvest: bool,
@@ -239,6 +242,7 @@ impl Default for WorldSection {
             experimental_cocoa_harvest: false,
             experimental_stem_harvest: false,
             experimental_sugar_cane_harvest: false,
+            experimental_sugar_cane_column_harvest: false,
             experimental_sweet_berry_harvest: false,
             experimental_torch_harvest: false,
             experimental_small_flower_harvest: false,

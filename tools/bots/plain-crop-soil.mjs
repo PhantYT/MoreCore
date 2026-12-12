@@ -18,7 +18,8 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-crop-soil-'))
 const binary = process.env.MC_PLAIN_CROP_SOIL_BINARY
   ? resolve(process.env.MC_PLAIN_CROP_SOIL_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
-const caneHarvest = process.env.MC_PLAIN_SUGAR_CANE_HARVEST === '1'
+const caneColumn = process.env.MC_PLAIN_SUGAR_CANE_COLUMN_HARVEST === '1'
+const caneHarvest = caneColumn || process.env.MC_PLAIN_SUGAR_CANE_HARVEST === '1'
 const caneGrowth = process.env.MC_PLAIN_SUGAR_CANE_GROWTH === '1'
 const cane = caneGrowth || caneHarvest || process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
 const cactusGrowth = process.env.MC_PLAIN_CACTUS_GROWTH === '1'
@@ -66,7 +67,8 @@ async function launch (label, experimental) {
     (growth ? 'natural-crop-growth-chance-denominator = 1\n' : '') +
     (experimental ? (growth ? 'experimental-natural-crop-growth = true\n' : 'experimental-crop-soil = true\n') : '') +
     (caneHarvest ? 'experimental-ground-items = true\n' : '') +
-    (caneHarvest && experimental ? 'experimental-sugar-cane-harvest = true\n' : ''))
+    ((caneHarvest && experimental) || caneColumn ? 'experimental-sugar-cane-harvest = true\n' : '') +
+    (caneColumn && experimental ? 'experimental-sugar-cane-column-harvest = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -398,6 +400,87 @@ async function check (server, actor, viewer, enabled) {
       } else {
         await wait(() => has(up(soil), 'sugar_cane'), 'disabled soil rule altered permissive cane')
       }
+    }
+    if (caneColumn) {
+      // Three legitimate placed segments plus a second three-segment column and a
+      // four-segment control. The control confirms bounded admission, not a crop cap.
+      const second = wet.offset(-3, 0, 0)
+      const tall = wet.offset(-6, 0, 0)
+      for (const [soil, existing, wanted] of [[wet, 2, 3], [second, 0, 3], [tall, 0, 4]]) {
+        positionPacket(actor, [soil.x + 0.5, 4, soil.z - 1.5], true)
+        await sendFence()
+        if (!existing) await prepareSoil(soil, 'sand')
+        for (let height = existing; height < wanted; height++) {
+          const support = soil.offset(0, height, 0)
+          place('sugar_cane', 1, support)
+          await wait(() => has(up(support), 'sugar_cane'), 'column segment did not load')
+        }
+      }
+      const recordings = [actor, viewer].map(state => {
+        const ids = new Map()
+        const stacks = new Map()
+        state.bot._client.on('spawn_entity', packet => {
+          if (packet.type === state.bot.registry.entitiesByName.item.id) {
+            ids.set(packet.entityId, [Math.floor(packet.x), Math.floor(packet.z)])
+          }
+        })
+        state.bot._client.on('entity_metadata', packet => {
+          const key = state.legacy ? 7 : 8
+          const stack = packet.metadata.find(entry => entry.key === key && entry.value?.itemCount)?.value
+          if (stack) stacks.set(packet.entityId, [state.bot.registry.items[stack.itemId]?.name, stack.itemCount])
+        })
+        return { ids, stacks }
+      })
+      const lootIds = ({ ids }, soil) => [...ids].filter(([, [x, z]]) =>
+        x === soil.x && z === soil.z).map(([id]) => id)
+      const dig = (location, sequence = ++actor.sequence) => actor.bot._client.write('block_dig', {
+        status: 0, location, face: 2, sequence
+      })
+      const count = () => actor.bot.inventory.items().filter(item => item.name === 'sugar_cane')
+        .reduce((sum, item) => sum + item.count, 0)
+      const stage = async soil => {
+        positionPacket(actor, [soil.x + 0.5, 4, soil.z - 1.5], true)
+        await sendFence()
+      }
+      actor.bot.chat('/gamemode survival')
+      await wait(() => actor.bot.game.gameMode === 'survival', 'could not test column harvest in Survival')
+      actor.bot._client.write('held_item_slot', { slotId: 8 })
+      await stage(tall)
+      dig(up(tall))
+      await sendFence()
+      assert.ok([1, 2, 3, 4].every(n => has(tall.offset(0, n, 0), 'sugar_cane')) &&
+        recordings.every(observer => lootIds(observer, tall).length === 0),
+      'unsupported tall harvest changed blocks or released items')
+      for (const [soil, first, amount] of [[wet, 2, 2], [second, 1, 3]]) {
+        await stage(soil)
+        const start = soil.offset(0, first, 0)
+        const before = count()
+        const sequence = ++actor.sequence
+        dig(start, sequence)
+        if (!enabled) {
+          await sendFence()
+          assert.ok([1, 2, 3].every(n => has(soil.offset(0, n, 0), 'sugar_cane')) &&
+            recordings.every(observer => lootIds(observer, soil).length === 0),
+          'tip-only mode unexpectedly removed a supporting column')
+          continue
+        }
+        await wait(() => Array.from({ length: amount }, (_, n) => start.offset(0, n, 0)).every(cell => has(cell, 'air')) &&
+          recordings.every(record => lootIds(record, soil).length === amount &&
+            lootIds(record, soil).every(id => record.stacks.has(id))),
+        'known exposed column did not collapse with one real stack per removed segment')
+        for (const record of recordings) {
+          for (const id of lootIds(record, soil)) assert.deepEqual(record.stacks.get(id), ['sugar_cane', 1])
+        }
+        assert.deepEqual(new Set(lootIds(recordings[0], soil)), new Set(lootIds(recordings[1], soil)))
+        assert.ok(has(soil, 'sand') && (first === 1 || has(up(soil), 'sugar_cane')), 'harvest changed support below the click')
+        dig(start, sequence)
+        await sendFence()
+        assert.ok(recordings.every(record => lootIds(record, soil).length === amount), 'repeat dig produced extra ground items')
+        positionPacket(actor, [soil.x + 0.375, start.y + 0.125, soil.z + 0.5], true)
+        await wait(() => count() === before + amount, 'column items were not collected exactly once')
+      }
+      console.log(`PASS ${actor.version}: bounded cane column harvest ${enabled ? 'breaks middle/base, preserves supported cane and yields one collectible item per segment' : 'stays tip-only'}.`)
+      return
     }
     if (caneHarvest) {
       const lower = up(wet)

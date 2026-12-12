@@ -1160,8 +1160,17 @@ impl Region {
                 chunks
                     .loaded_terrain_block(*pos)
                     .and_then(|state| {
-                        super::interact::ManualHarvest::enabled(config, state)
-                            .map(|crop| crop.required_ground_ids(state))
+                        let harvest = super::interact::ManualHarvest::enabled(config, state)?;
+                        if config.experimental_sugar_cane_column_harvest
+                            && matches!(harvest, super::interact::ManualHarvest::SugarCane)
+                        {
+                            super::block::sugar_cane_harvest::exposed_column(*pos, |cell| {
+                                chunks.loaded_terrain_block(cell)
+                            })
+                            .map(|(_, length)| length)
+                        } else {
+                            Some(harvest.required_ground_ids(state))
+                        }
                     })
                     .unwrap_or(0)
             }

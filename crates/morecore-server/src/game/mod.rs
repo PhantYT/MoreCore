@@ -349,7 +349,10 @@ struct GroundDropIds {
 
 impl GroundDropIds {
     fn reserve(first: i32, count: usize, world_items: usize) -> Option<Self> {
-        if first <= 0 || !(1..=2).contains(&count) || world_items.checked_add(count)? > 128 {
+        if first <= 0
+            || !(1..=block::sugar_cane_harvest::MAX_COLUMN_HARVEST).contains(&count)
+            || world_items.checked_add(count)? > 128
+        {
             return None;
         }
         first.checked_add((count - 1) as i32)?;
@@ -376,7 +379,17 @@ mod ground_id_tests {
         assert!(GroundDropIds::reserve(1, 1, 127).is_some());
         assert!(GroundDropIds::reserve(1, 1, 128).is_none());
         assert!(GroundDropIds::reserve(0, 1, 0).is_none());
-        assert!(GroundDropIds::reserve(1, 3, 0).is_none());
+        assert!(GroundDropIds::reserve(1, 4, 0).is_none());
+    }
+
+    #[test]
+    fn cane_column_reservation_checks_three_ids_without_partial_admission() {
+        let ids = GroundDropIds::reserve(i32::MAX - 2, 3, 125).unwrap();
+        assert_eq!(ids.at(0), Some(i32::MAX - 2));
+        assert_eq!(ids.at(2), Some(i32::MAX));
+        assert_eq!(ids.at(3), None);
+        assert!(GroundDropIds::reserve(i32::MAX - 1, 3, 125).is_none());
+        assert!(GroundDropIds::reserve(1, 3, 126).is_none());
     }
 }
 

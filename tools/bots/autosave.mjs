@@ -334,13 +334,20 @@ try {
       await expectRejected(`/fill ${location(first)} ${location(last)} stone replace`, /non-plain existing block/)
       await expectRejected(`/fill ${location(first)} ${location(first.offset(64, 0, 0))} stone`, /Fill is limited to 64 cells/)
       await expectRejected(`/fill ${location(first)} ${location(last)} stone destroy`, /optional replace, keep, outline, or hollow/)
+      await expectRejected(`/fill ${location(first)} ${location(last)} stone replace #minecraft:logs`, /exact plain replacement filter/)
+      await expectRejected(`/fill ${location(first)} ${location(last)} stone replace oak_log[axis=y]`, /exact plain replacement filter/)
       bot.chat(`/fill ${location(last)} ${location(first)} glass keep`)
       await until(() => [first, middle].every(pos => bot.blockAt(pos)?.name === 'glass'),
         `${f.version}: keep fill did not publish both cells`, () => botError(bot) ?? serverError(server))
       assert.equal(bot.blockAt(last)?.name, 'oak_log')
-      bot.chat(`/fill ${location(first)} ${location(middle)} granite replace`)
-      await until(() => [first, middle].every(pos => bot.blockAt(pos)?.name === 'granite'),
-        `${f.version}: replace fill did not publish both cells`, () => botError(bot) ?? serverError(server))
+      bot.chat(`/fill ${location(first)} ${location(first)} stone replace`)
+      await until(() => bot.blockAt(first)?.name === 'stone',
+        `${f.version}: explicit replace failed to establish one plain stone`, () => botError(bot) ?? serverError(server))
+      bot.chat(`/fill ${location(last)} ${location(first)} granite replace minecraft:stone`)
+      await until(() => bot.blockAt(first)?.name === 'granite',
+        `${f.version}: filtered replace did not edit the exact matching cell`, () => botError(bot) ?? serverError(server))
+      assert.deepEqual(cells.map(pos => bot.blockAt(pos)?.name), ['granite', 'glass', 'oak_log'],
+        'Filtered fill overwrote an excluded plain or non-plain block')
       const low = origin.offset(2, 3, 0)
       const high = low.offset(2, 2, 2)
       const inside = low.offset(1, 1, 1)
@@ -514,11 +521,11 @@ try {
     }
     if (fill) {
       const { cells: [first, middle, last], shell, inside } = fillEdits.get(f.version)
-      await until(() => [first, middle].every(pos => bot.blockAt(pos)?.name === 'granite') && bot.blockAt(last)?.name === 'oak_log',
+      await until(() => bot.blockAt(first)?.name === 'granite' && bot.blockAt(middle)?.name === 'glass' && bot.blockAt(last)?.name === 'oak_log',
         `${f.version}: bounded fill missing after checkpoint and SIGKILL`, () => botError(bot) ?? serverError(server))
       await until(() => shell.every(pos => bot.blockAt(pos)?.name === 'stone') && bot.blockAt(inside)?.name === 'air',
         `${f.version}: hollow shell/interior missing after restart`, () => botError(bot) ?? serverError(server))
-      console.log(`PASS ${f.version}: bounded fill atomic rejection, keep/replace/outline/hollow native changes and checkpoint restore.`)
+      console.log(`PASS ${f.version}: bounded fill atomic rejection, keep/replace/filter/outline/hollow native changes and checkpoint restore.`)
     }
     if (clone) {
       const [target, expected] = cloneEdits.get(f.version)

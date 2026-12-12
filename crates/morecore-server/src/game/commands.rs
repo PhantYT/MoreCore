@@ -189,7 +189,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["fill"],
         level: 2,
-        usage: "/fill <x1 y1 z1> <x2 y2 z2> <plain block> [replace|keep|outline|hollow] (up to 64 cells)",
+        usage: "/fill <x1 y1 z1> <x2 y2 z2> <plain block> [replace [<plain filter>]|keep|outline|hollow] (up to 64 cells)",
     },
     Command {
         names: &["setblock"],
@@ -378,7 +378,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let from = t.argument(root, "from", Parser::BlockPos, false);
                     let to = t.argument(from, "to", Parser::BlockPos, false);
                     let block = t.server_argument(to, "block", Parser::ResourceLocation, true);
-                    t.literal(block, "replace", true);
+                    let replace = t.literal(block, "replace", true);
+                    t.server_argument(replace, "filter", Parser::BlockPredicate, true);
                     t.literal(block, "keep", true);
                     t.literal(block, "outline", true);
                     t.literal(block, "hollow", true);
@@ -1175,6 +1176,7 @@ fn options<'a>(
         ("setblock", [_, _, _]) | ("fill", [_, _, _, _, _, _]) => SAFE_COMMAND_BLOCKS,
         ("setblock", [_, _, _, _]) => &["replace", "keep"],
         ("fill", [_, _, _, _, _, _, _]) => &["replace", "keep", "outline", "hollow"],
+        ("fill", [_, _, _, _, _, _, _, "replace"]) => SAFE_COMMAND_BLOCKS,
         ("particle", [_, _, _, _, _, _, _, _, _]) => &["normal"],
         ("particle", [_, _, _, _, _, _, _, _, _, "normal"]) => {
             return player_names()
@@ -2934,6 +2936,7 @@ fn fill_positions(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FillMode {
     Replace,
+    Filtered(morecore_data::BlockState),
     Keep,
     Outline,
     Hollow,
@@ -3003,6 +3006,7 @@ fn change_plain_command_volume(
         let boundary = fill_boundary(pos, low, high);
         let new = match mode {
             FillMode::Keep if !old.is_air() => continue,
+            FillMode::Filtered(filter) if old != filter => continue,
             FillMode::Outline if !boundary => continue,
             FillMode::Hollow if !boundary => morecore_data::BlockState::AIR,
             _ => new,
@@ -3033,6 +3037,19 @@ fn change_plain_command_volume(
 
 fn fill_command(g: &mut Game, src: Source, args: &[&str]) {
     let (from, to, block, mode) = match args {
+        [a, b, c, x, y, z, block, "replace", filter] => {
+            let Some(filter) = plain_command_block(filter) else {
+                error(
+                    g,
+                    src,
+                    Text::literal(
+                        "Expected an exact plain replacement filter; no block tags, properties, or NBT.",
+                    ),
+                );
+                return;
+            };
+            ([*a, *b, *c], [*x, *y, *z], block, FillMode::Filtered(filter))
+        }
         [
             a,
             b,
@@ -6197,6 +6214,21 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn exact_fill_filter_completions_are_operator_only_and_share_the_plain_palette() {
+        let arguments = ["fill", "0", "64", "0", "1", "64", "0", "stone", "replace"];
+        let choices = |level| options(level, &arguments, Vec::new, |_| Vec::new());
+        assert_eq!(choices(2), SAFE_COMMAND_BLOCKS);
+        assert!(choices(1).is_empty());
+        assert_eq!(
+            plain_command_block("minecraft:stone"),
+            plain_command_block("stone")
+        );
+        for invalid in ["#minecraft:logs", "stone[]", "stone{}", "mod:stone", "cave_air"] {
+            assert!(plain_command_block(invalid).is_none());
+        }
     }
 
     #[test]

@@ -156,6 +156,38 @@ fn replaceable_blocks_are_replaced_in_place() {
 }
 
 #[test]
+fn trapdoors_distinguish_side_mounts_from_replacement_orientation() {
+    let mut w = floor();
+    for name in ["oak_trapdoor", "iron_trapdoor"] {
+        for hit_y in [0.25, 0.5, 0.75] {
+            let mut ctx = on_side(Direction::East);
+            ctx.cursor[1] = hit_y;
+            w.insert(PILLAR, state("stone"));
+            let (pos, mounted) = place_one(&mut w, name, &ctx).unwrap();
+            assert_eq!(pos, PILLAR.relative(Direction::East));
+            assert_eq!(mounted.get("facing"), Some("east"));
+            assert_eq!(
+                mounted.get("half"),
+                Some(if hit_y > 0.5 { "top" } else { "bottom" })
+            );
+
+            w.insert(PILLAR, state("snow[layers=1]"));
+            let (pos, replaced) = place_one(&mut w, name, &ctx).unwrap();
+            assert_eq!(pos, PILLAR);
+            assert_eq!(replaced.get("facing"), Some("north"));
+            assert_eq!(replaced.get("half"), Some("top"));
+            assert_eq!(replaced.get("waterlogged"), Some("false"));
+
+            ctx.face = Direction::Up;
+            let (pos, from_top) = place_one(&mut w, name, &ctx).unwrap();
+            assert_eq!(pos, PILLAR);
+            assert_eq!(from_top.get("facing"), Some("north"));
+            assert_eq!(from_top.get("half"), Some("bottom"));
+        }
+    }
+}
+
+#[test]
 fn pillars_follow_the_clicked_axis() {
     let mut w = floor();
     let east = on_side(Direction::East);

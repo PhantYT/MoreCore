@@ -91,6 +91,7 @@ pub struct ServerConfig {
     pub experimental_cocoa_harvest: bool,
     pub experimental_stem_harvest: bool,
     pub experimental_sugar_cane_harvest: bool,
+    pub experimental_sugar_cane_column_harvest: bool,
     pub experimental_sweet_berry_harvest: bool,
     pub experimental_torch_harvest: bool,
     pub experimental_small_flower_harvest: bool,
@@ -376,6 +377,10 @@ impl ServerConfig {
                 && core.world.experimental_ground_items
                 && !core.world.persistent,
             experimental_sugar_cane_harvest: core.world.experimental_sugar_cane_harvest
+                && core.world.experimental_ground_items
+                && !core.world.persistent,
+            experimental_sugar_cane_column_harvest: core.world.experimental_sugar_cane_column_harvest
+                && core.world.experimental_sugar_cane_harvest
                 && core.world.experimental_ground_items
                 && !core.world.persistent,
             experimental_sweet_berry_harvest: core.world.experimental_sweet_berry_harvest
@@ -1146,6 +1151,21 @@ mod tests {
             core.world.experimental_survival_farmland_tilling = flags & 4 != 0;
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
             assert_eq!(config.experimental_survival_farmland_tilling, flags == 5);
+        }
+    }
+
+    #[test]
+    fn cane_column_harvest_requires_volatile_cane_and_ground_items() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        for flags in 0..16 {
+            let mut core = CoreFile::default();
+            core.world.experimental_sugar_cane_column_harvest = flags & 1 != 0;
+            core.world.experimental_sugar_cane_harvest = flags & 2 != 0;
+            core.world.experimental_ground_items = flags & 4 != 0;
+            core.world.persistent = flags & 8 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_sugar_cane_column_harvest, flags == 7);
         }
     }
 

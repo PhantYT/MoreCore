@@ -681,7 +681,10 @@ impl Region {
         {
             return false;
         }
+        let cane_column =
+            matches!(crop, ManualHarvest::SugarCane) && ctx.config.experimental_sugar_cane_column_harvest;
         if matches!(crop, ManualHarvest::SugarCane)
+            && !cane_column
             && !block::sugar_cane_harvest::is_exposed_tip(
                 self.chunks.loaded_terrain_block(pos.relative(Direction::Up)),
             )
@@ -698,6 +701,9 @@ impl Region {
                     .is_some_and(BlockState::is_air)
         }) {
             return false;
+        }
+        if cane_column {
+            return self.try_harvest_cane_column(ctx, player, pos, sequence);
         }
         let Some(ids) = ctx.ground_drop_id else {
             return false;
@@ -768,6 +774,83 @@ impl Region {
         }
         self.publish_block_change(ctx, pos, old, BlockState::AIR, Some(actor));
         self.notify_block_changes(ctx, &change);
+        true
+    }
+
+    fn try_harvest_cane_column(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        pos: BlockPos,
+        sequence: i32,
+    ) -> bool {
+        use block::sugar_cane_harvest as cane;
+
+        let (min_y, max_y) = self.build_limits(ctx, &self.players[player]);
+        let Some((cells, len)) = cane::exposed_column(pos, |cell| {
+            ((min_y..=max_y).contains(&cell.y) && self.may_use(cell.chunk()))
+                .then(|| self.chunks.loaded_terrain_block(cell))
+                .flatten()
+        }) else {
+            return false;
+        };
+        let Some(ids) = ctx.ground_drop_id else {
+            return false;
+        };
+        if ids.at(len - 1).is_none()
+            || self.drop_slot_count() + len > super::region::GROUND_ITEM_ADMISSION
+            || self.ground_items.try_reserve(len).is_err()
+        {
+            return false;
+        }
+        let mut planned = [(pos, BlockState::AIR); cane::MAX_COLUMN_HARVEST];
+        let mut staged = std::array::from_fn::<_, { cane::MAX_COLUMN_HARVEST }, _>(|_| None);
+        for (index, &cell) in cells[..len].iter().enumerate() {
+            if !self.may_build_at(ctx, player, cell) {
+                return false;
+            }
+            let Some(state) = self.chunks.loaded_terrain_block(cell) else {
+                return false;
+            };
+            let Some(drop) = cane::drop(state) else {
+                return false;
+            };
+            let Some(id) = ids.at(index) else {
+                return false;
+            };
+            let Some(mut item) = super::ground_item::GroundItem::new(
+                id,
+                rand::random::<u128>().max(1),
+                [
+                    f64::from(cell.x) + 0.375,
+                    f64::from(cell.y) + 0.125,
+                    f64::from(cell.z) + 0.5,
+                ],
+                drop,
+                ctx.tick,
+                ctx.world.min_y(),
+                ctx.world.max_y(),
+            ) else {
+                return false;
+            };
+            item.enable_fall();
+            staged[index] = Some(item);
+            planned[index].0 = cell;
+        }
+        let p = &self.players[player];
+        let (actor, legacy) = (p.id, p.version == ProtocolVersion::V1_16_5);
+        // All cells, blocks, and complete loot batch are admitted before the first write.
+        let changes = &planned[..len];
+        if !self.change_blocks_raw(ctx, changes, Some(actor)) {
+            return false;
+        }
+        for item in staged.into_iter().flatten() {
+            self.add_ground_item(item);
+        }
+        if !legacy {
+            self.players[player].last_crop_harvest_sequence = Some(sequence);
+        }
+        self.notify_block_changes(ctx, changes);
         true
     }
 

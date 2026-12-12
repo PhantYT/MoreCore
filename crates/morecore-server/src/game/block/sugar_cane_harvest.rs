@@ -1,8 +1,8 @@
-//! Bare-hand harvest of an exposed sugar cane segment. Lower segments
-//! supporting a stack require neighbor physics outside this slice.
+//! Bare-hand harvest of exposed sugar cane with a separately enabled bounded collapse.
 
 use morecore_data::{BlockState, item_by_name};
 use morecore_protocol::packets::play::ItemStack;
+use morecore_types::BlockPos;
 
 pub(in crate::game) fn is_cane(state: BlockState) -> bool {
     state.is_valid() && state.block().name == "sugar_cane"
@@ -10,6 +10,30 @@ pub(in crate::game) fn is_cane(state: BlockState) -> bool {
 
 pub(in crate::game) fn is_exposed_tip(above: Option<BlockState>) -> bool {
     above.is_some_and(|state| state.is_valid() && state.is_air())
+}
+
+pub(in crate::game) const MAX_COLUMN_HARVEST: usize = 3;
+
+/// Gather only the clicked cane and its contiguous column above. A known
+/// air terminator is required: refuse a roof, unknown cell, or taller run
+/// rather than partially remove a column. Never read more than four cells.
+pub(in crate::game) fn exposed_column(
+    clicked: BlockPos,
+    mut read: impl FnMut(BlockPos) -> Option<BlockState>,
+) -> Option<([BlockPos; MAX_COLUMN_HARVEST], usize)> {
+    let mut positions = [clicked; MAX_COLUMN_HARVEST];
+    for index in 0..=MAX_COLUMN_HARVEST {
+        let next = BlockPos::new(clicked.x, clicked.y.checked_add(index as i32)?, clicked.z);
+        let state = read(next)?;
+        if state.is_valid() && state.is_air() {
+            return (index > 0).then_some((positions, index));
+        }
+        if !is_cane(state) {
+            return None;
+        }
+        *positions.get_mut(index)? = next;
+    }
+    None
 }
 
 /// Ordinary Java block loot is exactly one cane, irrespective of age.
@@ -21,6 +45,40 @@ pub(in crate::game) fn drop(state: BlockState) -> Option<ItemStack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exposed_column_is_bounded_and_never_partially_admits_a_tall_run() {
+        let base = BlockPos::new(1, 10, 2);
+        let cane = BlockState::default_of("sugar_cane").unwrap();
+        let other = BlockState::default_of("stone").unwrap();
+        for count in 1..=4 {
+            let mut reads = 0;
+            let plan = exposed_column(base, |p| {
+                reads += 1;
+                Some(if p.y < base.y + count {
+                    cane
+                } else {
+                    BlockState::AIR
+                })
+            });
+            assert!(reads <= 4);
+            if count <= 3 {
+                let (cells, length) = plan.unwrap();
+                assert_eq!(length, count as usize);
+                assert!(
+                    cells[..length]
+                        .iter()
+                        .enumerate()
+                        .all(|(i, p)| p.y == base.y + i as i32)
+                );
+            } else {
+                assert!(plan.is_none());
+            }
+        }
+        assert!(exposed_column(base, |_| Some(BlockState::AIR)).is_none());
+        assert!(exposed_column(base, |p| (p == base).then_some(cane)).is_none());
+        assert!(exposed_column(base, |p| Some(if p == base { cane } else { other })).is_none());
+    }
 
     #[test]
     fn exact_single_drop_for_every_cane_age_only() {

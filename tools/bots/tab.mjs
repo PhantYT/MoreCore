@@ -197,6 +197,9 @@ try {
     const [admin, guest] = clients.slice(i * 2, i * 2 + 2)
     assert.match(JSON.stringify(admin.tree), /minecraft:ask_server/, `${version}: missing server suggestion flag`)
     assert.match(JSON.stringify(admin.tree), /minecraft:block_predicate/, `${version}: missing native block predicate parser`)
+    const fillFilter = '/fill 0 64 0 1 64 0 stone replace '
+    await complete(admin, fillFilter + 'g', fillFilter.length, 1, ['glass', 'granite'])
+    await complete(guest, fillFilter + 'g', fillFilter.length, 1, [])
     const clonePrefix = '/clone 0 64 0 1 64 0 5 64 5 '
     await complete(admin, clonePrefix + 'm', clonePrefix.length, 1, ['masked'])
     await complete(guest, clonePrefix + 'm', clonePrefix.length, 1, [])

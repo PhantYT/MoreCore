@@ -365,7 +365,9 @@ fn block_state(
 
     let player = ctx.horizontal_direction();
     if name.ends_with("_trapdoor") {
-        if ctx.face.is_horizontal() {
+        // A replaceable clicked block (e.g. one snow layer) uses the
+        // player's direction, even when the hit was on its side.
+        if target != ctx.clicked && ctx.face.is_horizontal() {
             s = set(s, "facing", ctx.face.name());
             s = set(s, "half", if ctx.upper_half(target) { "top" } else { "bottom" });
         } else {
