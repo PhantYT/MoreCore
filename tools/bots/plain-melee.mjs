@@ -20,6 +20,7 @@ const binary = process.env.MC_PLAIN_MELEE_BINARY
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const testReceivedCost = process.env.MC_PLAIN_MELEE_RECEIVED_EXHAUSTION === '1'
 const testCritical = process.env.MC_PLAIN_MELEE_CONFIRMED_CRITICAL === '1'
+const testPassiveMainHand = process.env.MC_PLAIN_MELEE_PASSIVE_MAIN_HAND === '1'
 const testPassiveOffhand = process.env.MC_PLAIN_MELEE_PASSIVE_OFFHAND === '1'
 const testHitCost = process.env.MC_PLAIN_MELEE_EXHAUSTION === '1'
 const servers = []
@@ -236,6 +237,32 @@ async function check (server, attacker, target, enabled) {
     assert.deepEqual(baseline(), before.map(n => n + 1), 'descending hit or replay did not resolve exactly once')
     assert.equal(target.health.at(-1)?.[0], 17.5, 'valid descending hit did not add exact critical damage')
     console.log(`PASS ${attacker.version}: normal rising hit, one 1.5-HP confirmed falling fist hit, same-tick duplicate denied.`)
+    return
+  }
+  if (testPassiveMainHand) {
+    attacker.bot.chat('/give @s minecraft:stone 3')
+    await wait(() => attacker.bot.inventory.slots[36]?.name === 'stone' &&
+      attacker.bot.inventory.slots[36].count === 3, 'independently backed ordinary held stack did not arrive')
+    await sendFence()
+    const before = baseline()
+    swing()
+    swing()
+    await wait(() => baseline().every((n, i) => n > before[i]), 'supported held stack failed to produce a base hit')
+    await sendFence()
+    assert.deepEqual(baseline(), before.map(n => n + 1))
+    assert.deepEqual(target.health.at(-1), [19, 20, 5])
+    assert.equal(attacker.bot.inventory.slots[36].count, 3, 'passive held stack was worn or consumed')
+
+    await mode('creative')
+    const Item = prismarineItem(attacker.bot.registry)
+    await attacker.bot.creative.setInventorySlot(36, new Item(attacker.bot.registry.itemsByName.dirt.id, 3))
+    await wait(() => attacker.bot.inventory.slots[36]?.name === 'dirt', 'opaque block fixture did not appear')
+    await mode('survival')
+    await sleep(550)
+    look(0)
+    await deny('opaque held stack must not be interpreted as a backed ordinary attack')
+    assert.equal(attacker.bot.inventory.slots[36].count, 3)
+    console.log(`PASS ${attacker.version}: supported held material hits once with base damage, is not spent, and opaque replacement is refused.`)
     return
   }
   if (testPassiveOffhand) {

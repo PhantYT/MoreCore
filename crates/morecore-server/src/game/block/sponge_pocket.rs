@@ -11,12 +11,12 @@ use super::concrete_contact::free_source;
 const MAX_SOURCES: usize = 8;
 const MAX_DEPTH: u8 = 6;
 
-/// Only the six faces of known, connected free still water are traversed.
+/// Traverse only connected free still water and contained water in stone slabs.
 /// In an open/oversized pocket or at unknown terrain, change nothing.
 pub fn absorb(
     center: BlockPos,
     mut loaded: impl FnMut(BlockPos) -> Option<BlockState>,
-) -> Option<Vec<BlockPos>> {
+) -> Option<Vec<(BlockPos, BlockState)>> {
     let mut visit = VecDeque::from([(center, 0)]);
     let mut seen = FxHashSet::from_iter([center]);
     let mut sources = Vec::new();
@@ -30,13 +30,20 @@ pub fn absorb(
                 continue;
             }
             let state = loaded(neighbor).filter(|s| s.is_valid())?;
-            if !free_source(state) {
+            let replacement = if free_source(state) {
+                BlockState::AIR
+            } else if state.block().name == "stone_slab"
+                && state.get("waterlogged") == Some("true")
+                && matches!(state.get("type"), Some("top" | "bottom"))
+            {
+                state.with("waterlogged", "false")?
+            } else {
                 continue;
-            }
+            };
             if sources.len() == MAX_SOURCES || depth == MAX_DEPTH {
                 return None;
             }
-            sources.push(neighbor);
+            sources.push((neighbor, replacement));
             visit.push_back((neighbor, depth + 1));
         }
     }
@@ -56,6 +63,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exact_stone_slab_keeps_its_half_and_admits_connected_water_only_inside_bounds() {
+        let start = BlockPos::new(8, 40, 8);
+        let slab = start.relative(Direction::East);
+        let source = slab.relative(Direction::East);
+        let water = BlockState::parse("water[level=0]").unwrap();
+        for half in ["top", "bottom"] {
+            let wet = BlockState::parse(&format!("stone_slab[type={half},waterlogged=true]")).unwrap();
+            let dry = wet.with("waterlogged", "false").unwrap();
+            assert_eq!(
+                absorb(start, |p| Some(if p == slab {
+                    wet
+                } else if p == source {
+                    water
+                } else {
+                    BlockState::AIR
+                })),
+                Some(vec![(slab, dry), (source, BlockState::AIR)])
+            );
+            assert!(
+                absorb(start, |p| if p == source {
+                    None
+                } else if p == slab {
+                    Some(wet)
+                } else {
+                    Some(BlockState::AIR)
+                })
+                .is_none()
+            );
+            assert!(
+                absorb(start, |p| Some(if p == slab {
+                    dry
+                } else if p == source {
+                    water
+                } else {
+                    BlockState::AIR
+                }))
+                .is_none()
+            );
+        }
+    }
+
+    #[test]
     fn exact_source_pocket_rejects_flow_unknown_chunk_and_oversize() {
         let start = BlockPos::new(8, 40, 8);
         let east = start.relative(Direction::East);
@@ -66,7 +115,7 @@ mod tests {
         let wet = BlockState::parse("oak_slab[type=bottom,waterlogged=true]").unwrap();
         assert_eq!(
             absorb(start, |p| Some(if p == east || p == east2 { water } else { wet })),
-            Some(vec![east, east2])
+            Some(vec![(east, BlockState::AIR), (east2, BlockState::AIR)])
         );
         assert_eq!(
             absorb(start, |p| Some(if p == east || p == beyond {
@@ -74,7 +123,7 @@ mod tests {
             } else {
                 flowing
             })),
-            Some(vec![east])
+            Some(vec![(east, BlockState::AIR)])
         );
         assert_eq!(
             absorb(start, |p| if p == east2 {

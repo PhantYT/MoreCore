@@ -442,8 +442,18 @@ impl Inventory {
     /// The bounded hit model accepts an empty hand or an attested ordinary
     /// stack, not possible shields, revival items or opaque equipment.
     pub(super) fn melee_target_offhand_is_passive(&self) -> bool {
-        self.off_hand().is_none_or(|stack| {
-            self.plain & (1 << OFFHAND) != 0 && Self::window_stack_limit(stack).is_some_and(|max| max > 1)
+        self.melee_passive_slot(OFFHAND)
+    }
+
+    /// The empty hand and ordinary attested stackable items use base damage.
+    /// Singleton equipment and opaque Creative/imported stacks need separate rules.
+    pub(super) fn melee_main_hand_is_passive(&self) -> bool {
+        self.melee_passive_slot(self.selected_slot())
+    }
+
+    fn melee_passive_slot(&self, slot: usize) -> bool {
+        self.get(slot).is_none_or(|stack| {
+            self.plain & (1 << slot) != 0 && Self::window_stack_limit(stack).is_some_and(|max| max > 1)
         })
     }
 
@@ -1767,6 +1777,24 @@ mod tests {
         let diamond = morecore_data::item_by_name("diamond_helmet").unwrap();
         assert!(inventory.issue_combat_gear(diamond));
         assert!(inventory.has_known_unprotected_air_supply());
+    }
+
+    #[test]
+    fn melee_main_hand_accepts_only_the_selected_attested_stackable_item_or_empty_hand() {
+        let mut inventory = Inventory::default();
+        assert!(inventory.melee_main_hand_is_passive());
+        let ordinary = named("stone", 3);
+        inventory.set(HOTBAR_START, Some(ordinary));
+        assert!(!inventory.melee_main_hand_is_passive());
+        inventory.set_plain(HOTBAR_START, ordinary);
+        assert!(inventory.melee_main_hand_is_passive());
+        inventory.set_plain(HOTBAR_START + 1, named("iron_sword", 1));
+        inventory.select(1);
+        assert!(!inventory.melee_main_hand_is_passive());
+        inventory.select(0);
+        inventory.swap_hands();
+        assert!(inventory.melee_main_hand_is_passive());
+        assert_eq!(inventory.off_hand(), Some(ordinary));
     }
 
     #[test]

@@ -7524,12 +7524,10 @@ impl Region {
                     .flatten()
             });
             if let Some((wet, pocket)) = BlockState::default_of("wet_sponge").zip(pocket)
-                && pocket.iter().all(|&pos| self.may_build_at(ctx, i, pos))
+                && pocket.iter().all(|&(pos, _)| self.may_build_at(ctx, i, pos))
             {
                 placement.parts[0].1 = wet;
-                placement
-                    .parts
-                    .extend(pocket.into_iter().map(|pos| (pos, BlockState::AIR)));
+                placement.parts.extend(pocket);
             }
         }
         if creative && ctx.config.experimental_lily_pad_surface {
@@ -7665,8 +7663,12 @@ impl Region {
         // Ignore more than one candidate per tick, including invalid targets.
         attacker.last_melee_attempt = Some(ctx.tick);
         let attacker = &self.players[i];
-        // Non-empty hands are never treated as fists. Only in-memory server-issued swords qualify.
-        let (sword, raw_damage) = if attacker.inventory.main_hand().is_none() {
+        // Ordinary attested stacks still permit a base hit. Opaque held
+        // items and unmodeled equipment never fall back to base damage.
+        let bare_hand = attacker.inventory.main_hand().is_none();
+        let base_hit = bare_hand
+            || (attacker.eating.hand().is_none() && attacker.inventory.melee_main_hand_is_passive());
+        let (sword, raw_damage) = if base_hit {
             (None, 1.0)
         } else if ctx.config.experimental_combat_gear {
             let Some(stack) = attacker.inventory.combat_sword() else {
@@ -7736,7 +7738,7 @@ impl Region {
         };
         // The narrow experimental hit uses its existing attack cooldown.
         // Never infer a critical solely from the client saying "not grounded".
-        let critical = sword.is_none()
+        let critical = bare_hand
             && ctx.config.experimental_vitals
             && !attacker.on_ground
             && !attacker.sprinting

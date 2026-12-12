@@ -2937,6 +2937,57 @@ mod tests {
         assert_eq!(world.metadata(), changed);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn pending_managed_level_fence_refuses_conflicts_before_newer_checkpoint() {
+        let fixture = Fixture::new();
+        let mut world = fixture.open().unwrap();
+        let path = world.world_root().join(LEVEL_FILE);
+        let owner = world.world_root().join(OWNER_FILE);
+        let original_owner = fs::read(&owner).unwrap();
+        let mut current = world.metadata();
+        current.day_time += 1;
+        world
+            .save_with_directory_fence(current, |_| Err(io::Error::other("fixture fence failure")))
+            .unwrap_err();
+        let published = fs::read(&path).unwrap();
+        let mut newer = current;
+        newer.day_time += 1;
+
+        fs::write(&owner, "deadbeefdeadbeefdeadbeefdeadbeef").unwrap();
+        assert!(matches!(
+            world.save_with_directory_fence(newer, |_| panic!("conflicting owner reached fence")),
+            Err(PersistentLevelError::Unowned(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), published);
+        assert!(world.directory_sync_pending);
+        fs::write(&owner, original_owner).unwrap();
+
+        let mut external = LevelData::read(&path).unwrap();
+        external.set_level_name("External edit".into());
+        external.write_atomic(&path).unwrap();
+        let external_bytes = fs::read(&path).unwrap();
+        assert!(matches!(
+            world.save_with_directory_fence(newer, |_| panic!("conflicting level reached fence")),
+            Err(PersistentLevelError::StaleLevel)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), external_bytes);
+        assert!(world.directory_sync_pending);
+
+        fs::write(&path, published).unwrap();
+        world
+            .save_with_directory_fence(newer, |dir| {
+                assert_eq!(
+                    extract(&LevelData::read(&path).unwrap(), Dimension::Overworld).unwrap(),
+                    newer
+                );
+                sync_import_directory(dir)
+            })
+            .unwrap();
+        assert!(!world.directory_sync_pending);
+        assert_eq!(world.metadata(), newer);
+    }
+
     #[test]
     fn checkpoint_accepts_retained_nan_but_preserves_an_external_signed_zero_edit() {
         let f = Fixture::new();

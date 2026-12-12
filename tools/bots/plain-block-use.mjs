@@ -45,7 +45,8 @@ const flowerPotFixture = process.env.MC_PLAIN_FLOWER_POTS === '1'
 const firstCompostFixture = process.env.MC_PLAIN_COMPOSTER_FIRST_SEEDS === '1'
 const heldCompostExtractFixture = process.env.MC_PLAIN_COMPOSTER_HELD_EXTRACT === '1'
 const composterFixture = heldCompostExtractFixture || firstCompostFixture || process.env.MC_PLAIN_COMPOSTERS === '1'
-const spongeFixture = process.env.MC_PLAIN_SPONGE_POCKETS === '1'
+const spongeSlabFixture = process.env.MC_PLAIN_SPONGE_WET_SLAB === '1'
+const spongeFixture = spongeSlabFixture || process.env.MC_PLAIN_SPONGE_POCKETS === '1'
 const lilyFixture = process.env.MC_PLAIN_LILY_PADS === '1'
 const lilyIceFixture = process.env.MC_PLAIN_LILY_PADS_ICE === '1'
 const stoneSlabBucketFixture = process.env.MC_PLAIN_WATER_BUCKET_SLAB === '1'
@@ -1972,15 +1973,24 @@ async function check (server, actor, viewer, enabled) {
     const isSource = pos => have(pos, 'water') && both(state => property(state, pos, 'level') === '0')
     for (const pos of ring) await place('stone', 0, pos)
     assert.ok(isSource(source) && isSource(outside) && isSource(overflow))
+    const slab = wet => have(source, 'stone_slab') && both(state =>
+      property(state, source, 'type') === 'bottom' &&
+      property(state, source, 'waterlogged') === String(wet))
+    if (spongeSlabFixture) {
+      await place('stone_slab', 0, source)
+      assert.ok(slab(true), 'actual held stone slab did not start waterlogged')
+      console.log(`CONTROL ${actor.version}: actual bottom slab contains the sole water in the bounded pocket.`)
+    }
     const sponge = new Item(actor.bot.registry.itemsByName.sponge.id, 1)
     actor.bot._client.write('set_creative_slot', { slot: 37, item: Item.toNotch(sponge) })
     select(1)
     use(center.offset(0, -1, 0), 1, [0.5, 1, 0.5])
     if (enabled) {
-      await wait(() => have(center, 'wet_sponge') && have(source, 'air'), 'bounded free source pocket did not absorb atomically')
+      await wait(() => have(center, 'wet_sponge') && (spongeSlabFixture ? slab(false) : have(source, 'air')),
+        'bounded pocket did not absorb atomically while preserving solid slab state')
     } else {
       await wait(() => have(center, 'sponge'), 'default off did not leave the sponge dry')
-      assert.ok(isSource(source), 'default off drained neighboring source')
+      assert.ok(spongeSlabFixture ? slab(true) : isSource(source), 'default off drained neighboring source')
     }
     await place('sponge', 1, open)
     await sendFence()
