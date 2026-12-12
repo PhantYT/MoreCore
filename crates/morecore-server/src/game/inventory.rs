@@ -125,6 +125,8 @@ impl CauldronBucketUse {
 /// Exact one-use token for a server-issued ordinary singleton hoe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct HoeWearPlan {
+    hand: Hand,
+    slot: usize,
     stack: ItemStack,
     updated: Option<ItemStack>,
     selected: u8,
@@ -276,7 +278,7 @@ impl Inventory {
     }
 
     fn refresh_offhand_generation(&mut self) {
-        self.offhand_generation = if self.plain & (1 << OFFHAND) == 0 {
+        self.offhand_generation = if (self.plain | self.trusted_hoes) & (1 << OFFHAND) == 0 {
             0
         } else {
             next_selected_generation()
@@ -341,6 +343,8 @@ impl Inventory {
         self.trusted_hoes |= 1 << slot;
         if slot == self.selected_slot() {
             self.refresh_selected_generation();
+        } else if slot == OFFHAND {
+            self.refresh_offhand_generation();
         }
     }
 
@@ -358,26 +362,33 @@ impl Inventory {
         true
     }
 
-    pub(super) fn plan_hoe_wear(&self) -> Option<HoeWearPlan> {
-        let slot = self.selected_slot();
-        if self.selected_generation == 0 || self.slot_reserved(slot) || self.trusted_hoes & (1 << slot) == 0 {
+    pub(super) fn plan_hoe_wear(&self, hand: Hand) -> Option<HoeWearPlan> {
+        let slot = self.hand_slot(hand);
+        let generation = match hand {
+            Hand::Main => self.selected_generation,
+            Hand::Off if self.main_hand().is_none() => self.offhand_generation,
+            Hand::Off => return None,
+        };
+        if generation == 0 || self.slot_reserved(slot) || self.trusted_hoes & (1 << slot) == 0 {
             return None;
         }
-        let stack = self.main_hand()?;
+        let stack = self.get(slot)?;
         let updated = super::block::farmland_till::wear_hoe(stack, true)?;
         Some(HoeWearPlan {
+            hand,
+            slot,
             stack,
             updated,
             selected: self.selected,
-            generation: self.selected_generation,
+            generation,
         })
     }
 
     pub(super) fn commit_hoe_wear(&mut self, expected: HoeWearPlan) -> bool {
-        if self.plan_hoe_wear() != Some(expected) {
+        if self.plan_hoe_wear(expected.hand) != Some(expected) {
             return false;
         }
-        let slot = self.selected_slot();
+        let slot = expected.slot;
         if let Some(stack) = expected.updated {
             self.set_trusted_hoe(slot, stack);
         } else {
@@ -2210,31 +2221,55 @@ mod tests {
         let mut inv = Inventory::default();
         let slot = inv.selected_slot();
         inv.set_known(slot, Some(tool));
-        assert!(inv.plan_hoe_wear().is_none());
+        assert!(inv.plan_hoe_wear(Hand::Main).is_none());
         assert!(!inv.issue_hoe(slot, tool.item));
         inv.set(slot, None);
         assert!(inv.insert_plain(tool).is_none());
-        assert!(inv.plan_hoe_wear().is_none());
+        assert!(inv.plan_hoe_wear(Hand::Main).is_none());
         inv.set(slot, None);
         assert!(inv.issue_hoe(slot, tool.item));
-        let issued = inv.plan_hoe_wear().unwrap();
+        let issued = inv.plan_hoe_wear(Hand::Main).unwrap();
         assert_eq!(inv.main_hand(), Some(tool));
         assert!(!inv.clone().commit_hoe_wear(issued));
         assert!(inv.commit_hoe_wear(issued));
         assert!(!inv.commit_hoe_wear(issued));
         assert_eq!(inv.main_hand(), Some(tool.with_damage(1)));
 
-        let stale = inv.plan_hoe_wear().unwrap();
+        let stale = inv.plan_hoe_wear(Hand::Main).unwrap();
         inv.swap_slots(slot, OFFHAND);
-        assert!(inv.plan_hoe_wear().is_none());
+        assert!(inv.plan_hoe_wear(Hand::Main).is_none());
         inv.swap_slots(slot, OFFHAND);
         assert!(!inv.commit_hoe_wear(stale));
-        let stale_again = inv.plan_hoe_wear().unwrap();
+        let stale_again = inv.plan_hoe_wear(Hand::Main).unwrap();
         inv.select(1);
         inv.select(0);
         assert!(!inv.commit_hoe_wear(stale_again));
         inv.set_known(slot, Some(tool.with_damage(1)));
-        assert!(inv.plan_hoe_wear().is_none());
+        assert!(inv.plan_hoe_wear(Hand::Main).is_none());
+    }
+
+    #[test]
+    fn exact_offhand_hoe_wear_requires_empty_main_and_stays_in_its_slot() {
+        let mut inv = Inventory::default();
+        let hoe = named("wooden_hoe", 1);
+        let selected = inv.selected_slot();
+        inv.set(OFFHAND, Some(hoe));
+        assert!(inv.plan_hoe_wear(Hand::Off).is_none());
+        inv.set(OFFHAND, None);
+        assert!(inv.issue_hoe(selected, hoe.item));
+        let before_swap = inv.plan_hoe_wear(Hand::Main).unwrap();
+        inv.swap_hands();
+        assert!(!inv.commit_hoe_wear(before_swap));
+        let plan = inv.plan_hoe_wear(Hand::Off).unwrap();
+        inv.set(selected, Some(named("stone", 1)));
+        assert!(!inv.commit_hoe_wear(plan));
+        assert_eq!(inv.off_hand(), Some(hoe));
+        inv.set(selected, None);
+        let accepted = inv.plan_hoe_wear(Hand::Off).unwrap();
+        assert!(inv.commit_hoe_wear(accepted));
+        assert!(!inv.commit_hoe_wear(accepted));
+        assert_eq!(inv.off_hand(), Some(hoe.with_damage(1)));
+        assert!(inv.main_hand().is_none());
     }
 
     #[test]
@@ -2242,11 +2277,11 @@ mod tests {
         let tool = named("golden_hoe", 1).with_damage(31);
         let mut inv = Inventory::default();
         inv.set_trusted_hoe(inv.selected_slot(), tool);
-        let last = inv.plan_hoe_wear().unwrap();
+        let last = inv.plan_hoe_wear(Hand::Main).unwrap();
         assert!(inv.commit_hoe_wear(last));
         assert_eq!(inv.main_hand(), None);
         assert!(!inv.commit_hoe_wear(last));
-        assert!(inv.plan_hoe_wear().is_none());
+        assert!(inv.plan_hoe_wear(Hand::Main).is_none());
     }
 
     #[test]

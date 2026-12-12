@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const offhand = process.env.MC_PLAIN_SURVIVAL_TILLING_OFFHAND === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-survival-tilling-'))
 const binary = process.env.MC_PLAIN_SURVIVAL_TILLING_BINARY
   ? resolve(process.env.MC_PLAIN_SURVIVAL_TILLING_BINARY)
@@ -192,8 +193,8 @@ async function check (server, actor, viewer, enabled) {
     actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
     select(slot)
   }
-  const use = (support, direction = 1) => actor.bot._client.write('block_place', {
-    hand: 0, location: support, direction, cursorX: 0.5,
+  const use = (support, direction = 1, hand = 0) => actor.bot._client.write('block_place', {
+    hand, location: support, direction, cursorX: 0.5,
     cursorY: direction === 1 ? 1 : direction === 0 ? 0 : 0.5,
     cursorZ: direction === 2 ? 0 : 0.5,
     insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
@@ -254,6 +255,27 @@ async function check (server, actor, viewer, enabled) {
   await wait(() => has(coarse, 'dirt') && heldAt(trusted, 2), 'trusted tool lost its authority between actions')
   use(coarse)
   await wait(() => farmland(coarse) && heldAt(trusted, 3), 'coarse second accepted action did not take exactly one wear')
+  if (offhand) {
+    actor.bot._client.write('block_dig', {
+      status: 6, location: new Vec3(0, 0, 0), face: 0, sequence: ++actor.sequence
+    })
+    await wait(() => heldAt(45, 3) && !heldAt(trusted, 3), 'trusted hoe did not move to offhand')
+    select(4)
+    use(last, 1, 1)
+    await sendFence()
+    assert.ok(has(last, 'dirt') && heldAt(45, 3), 'nonempty main allowed offhand terrain or wear')
+    select(trusted - 36)
+    use(last, 0, 1)
+    use(last, 1, 0)
+    await sendFence()
+    assert.ok(has(last, 'dirt') && heldAt(45, 3), 'wrong face or hand spent offhand hoe')
+    use(last, 1, 1)
+    await wait(() => farmland(last) && heldAt(45, 4), 'offhand did not till and wear exactly its own slot')
+    use(last, 1, 1)
+    await sendFence()
+    assert.ok(heldAt(45, 4) && !heldAt(trusted, 4), 'repeat on farmland spent or moved the hoe')
+    console.log(`PASS ${actor.version}: verified offhand tilling changes both views and debits exactly one point in slot 45.`)
+  }
   console.log(`PASS ${actor.version}: trusted Survival hoe exact damage0→1→2→3 via real wire; refusals preserve terrain/item, generic Creative input denied; observer agrees.`)
 }
 

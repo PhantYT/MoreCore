@@ -21,7 +21,8 @@ const composterSignalFixture = process.env.MC_PLAIN_COMPARATORS_COMPOSTER === '1
 const honeySignalFixture = process.env.MC_PLAIN_COMPARATORS_HONEY === '1'
 const bottleFixture = process.env.MC_PLAIN_CAULDRON_BOTTLE === '1'
 const bucketsFixture = process.env.MC_PLAIN_CAULDRON_BUCKETS === '1'
-const cauldronFixture = bottleFixture || bucketsFixture || process.env.MC_PLAIN_COMPARATORS_CAULDRON === '1'
+const powderCauldronFixture = process.env.MC_PLAIN_CAULDRON_POWDER_SNOW === '1'
+const cauldronFixture = bottleFixture || bucketsFixture || powderCauldronFixture || process.env.MC_PLAIN_COMPARATORS_CAULDRON === '1'
 const cakeFixture = process.env.MC_PLAIN_COMPARATORS_CAKE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-comparators-'))
 const binary = process.env.MC_PLAIN_COMPARATORS_BINARY
@@ -397,6 +398,48 @@ async function check (server, actor, viewer, enabled) {
     use(input, 1, [0.5, 1, 0.5])
     await sendFence()
     assert.ok(full(input) && prop(output, 'power', enabled ? 3 : 0), 'repeated full fill must be idempotent')
+    if (powderCauldronFixture) {
+      const put = (slot, name) => {
+        const tool = new Item(actor.bot.registry.itemsByName[name].id, 1)
+        actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(tool) })
+      }
+      const click = (slot, pos = input) => { select(slot); use(pos, 1, [0.5, 1, 0.5]) }
+      put(7, 'bucket')
+      const powderId = actor.bot.registry.itemsByName.powder_snow_bucket
+      if (!actor.legacy) {
+        assert.ok(powderId, 'native powder snow bucket item is required')
+        put(6, 'powder_snow_bucket')
+        click(6)
+        await sendFence()
+        assert.ok(full(input) && prop(output, 'power', enabled ? 3 : 0), 'powder bucket overwrote water')
+      } else {
+        assert.equal(powderId, undefined, 'legacy must not expose the later powder snow bucket')
+      }
+      click(7)
+      await wait(() => empty(input) && powered(false) && prop(output, 'power', 0),
+        'ordinary empty bucket did not drain the water control')
+      if (actor.legacy) {
+        assert.ok(full(side), 'legacy adjacent water control changed')
+        console.log('PASS 1.16.5: ordinary water cauldron still drains and powder bucket is unavailable.')
+        return
+      }
+      const snow = () => both(state => block(state, input)?.name === 'powder_snow_cauldron') && prop(input, 'level', 3)
+      click(6)
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: actual powder snow bucket use after successful water fill/drain on rear cauldron.`)
+      await wait(() => snow() && powered(enabled) && prop(output, 'power', enabled ? 3 : 0),
+        'powder snow bucket did not fill the rear cauldron with exact level 3')
+      click(6)
+      click(5)
+      await sendFence()
+      assert.ok(snow() && prop(output, 'power', enabled ? 3 : 0), 'refill or water changed powder snow state or output')
+      click(7)
+      await wait(() => empty(input) && powered(false) && prop(output, 'power', 0),
+        'empty bucket did not drain full powder snow and release comparator')
+      assert.ok(full(side), 'contained powder bucket action altered a separate water cauldron')
+      console.log(`PASS ${actor.version}: full powder snow fills and drains with exact rear comparator output (flag ${enabled}).`)
+      return
+    }
     if (bucketsFixture) {
       for (const [slot, name] of [[6, 'lava_bucket'], [7, 'bucket'], [8, 'glass_bottle']]) {
         const tool = new Item(actor.bot.registry.itemsByName[name].id, 1)

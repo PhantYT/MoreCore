@@ -1,5 +1,6 @@
 //! Configuration state (1.21.x): brand, feature flags, known packs, registries, tags.
 
+use std::future::Future;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -16,6 +17,8 @@ use morecore_types::ProtocolVersion;
 use super::conn::{Conn, ConnError};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);
+/// Optional configuration packets do not restart this overall deadline.
+const CONFIGURATION_TIMEOUT: Duration = Duration::from_secs(60);
 pub const BRAND: &str = "MoreCore";
 
 /// What the client told us during configuration.
@@ -85,8 +88,26 @@ fn note(c: &mut Configured, p: ConfigPacket) {
     }
 }
 
-/// Runs the configuration state until the client acknowledges Finish Configuration.
+async fn finish_configuration_within<T>(
+    timeout: Duration,
+    progress: impl Future<Output = Result<T, ConnError>>,
+) -> Result<T, ConnError> {
+    tokio::time::timeout(timeout, progress)
+        .await
+        .map_err(|_| ConnError::Timeout)?
+}
+
+/// Runs configuration until the client acknowledges Finish Configuration,
+/// closing the connection if optional information keeps circulating without an ACK.
 pub async fn configure(
+    conn: &mut Conn,
+    v: ProtocolVersion,
+    cache: &ConfigFrames,
+) -> Result<Configured, ConnError> {
+    finish_configuration_within(CONFIGURATION_TIMEOUT, configure_inner(conn, v, cache)).await
+}
+
+async fn configure_inner(
     conn: &mut Conn,
     v: ProtocolVersion,
     cache: &ConfigFrames,
@@ -133,4 +154,46 @@ pub async fn configure(
         }
     }
     Ok(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn configuration_optional_updates_do_not_extend_the_finish_deadline() {
+        use tokio::sync::mpsc;
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum Update {
+            ClientInformation,
+            Finished,
+        }
+
+        let await_finish = |mut rx: mpsc::UnboundedReceiver<Update>| async move {
+            let mut observed = 0;
+            while let Some(update) = rx.recv().await {
+                if update == Update::Finished {
+                    return Ok(observed);
+                }
+                observed += 1;
+            }
+            Err(ConnError::Closed)
+        };
+        let (tx, rx) = mpsc::unbounded_channel();
+        tx.send(Update::ClientInformation).unwrap();
+        tx.send(Update::Finished).unwrap();
+        assert_eq!(
+            finish_configuration_within(Duration::from_secs(2), await_finish(rx))
+                .await
+                .unwrap(),
+            1
+        );
+
+        let (tx, rx) = mpsc::unbounded_channel();
+        tx.send(Update::ClientInformation).unwrap();
+        let response = finish_configuration_within(Duration::from_millis(20), await_finish(rx)).await;
+        assert!(matches!(response, Err(ConnError::Timeout)));
+        assert!(tx.is_closed());
+    }
 }

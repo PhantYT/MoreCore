@@ -6205,6 +6205,9 @@ impl Region {
             "lava_bucket" if p.version != ProtocolVersion::V1_16_5 => {
                 block::toggle_use::fill_lava_cauldron(before)
             }
+            "powder_snow_bucket" if p.version != ProtocolVersion::V1_16_5 => {
+                block::toggle_use::fill_powder_snow_cauldron(before)
+            }
             "bucket" => block::toggle_use::bucket_cauldron(before, p.version != ProtocolVersion::V1_16_5),
             "glass_bottle" => block::toggle_use::bottle_water_cauldron(before),
             "wooden_shovel" | "stone_shovel" | "iron_shovel" | "golden_shovel" | "diamond_shovel"
@@ -6850,8 +6853,10 @@ impl Region {
             {
                 None
             }
-            GameMode::Survival if ctx.config.experimental_survival_farmland_tilling && hand == Hand::Main => {
-                let Some(plan) = p.inventory.plan_hoe_wear() else {
+            GameMode::Survival
+                if ctx.config.experimental_survival_farmland_tilling && p.vitals.is_alive() =>
+            {
+                let Some(plan) = p.inventory.plan_hoe_wear(hand) else {
                     return false;
                 };
                 Some(plan)
