@@ -491,6 +491,37 @@ pub(super) fn broadcast_hurt(region: &mut Region, ctx: &Shared<'_>, victim: usiz
     }
 }
 
+pub(super) fn broadcast_environmental_hurt(
+    region: &mut Region,
+    ctx: &Shared<'_>,
+    victim: usize,
+    source: &'static str,
+) {
+    use morecore_protocol::packets::play::{EntityEvent, EnvironmentalDamageEvent};
+
+    let entity_id = region.players[victim].entity_id;
+    let event = EnvironmentalDamageEvent { entity_id, source };
+    let legacy_event = EntityEvent { entity_id, event: 2 };
+    let mut modern = Frames::new(&event, ctx.encoder);
+    let mut legacy = Frames::new(&legacy_event, ctx.encoder);
+    let mut viewers = viewer_indices(region, victim);
+    viewers.push(victim);
+    for viewer in viewers {
+        let player = &mut region.players[viewer];
+        if player.removed || player.conn.is_closed() {
+            continue;
+        }
+        let frame = if player.version == ProtocolVersion::V1_16_5 {
+            legacy.get(player.version)
+        } else {
+            modern.get(player.version)
+        };
+        if let Some(frame) = frame {
+            player.conn.send_frame(frame);
+        }
+    }
+}
+
 fn send_to_viewers<P: morecore_protocol::packets::Clientbound>(
     g: &mut Region,
     ctx: &Shared<'_>,

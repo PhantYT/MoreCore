@@ -37,6 +37,7 @@ const campfireHayFixture = process.env.MC_PLAIN_CAMPFIRE_HAY_SIGNAL === '1'
 const campfireWetFixture = process.env.MC_PLAIN_WET_CAMPFIRE_PLACEMENT === '1'
 const campfireFlowing = process.env.MC_PLAIN_CAMPFIRE_FLOWING === '1'
 const ironDoorPowerFixture = process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
+const vineSupportFixture = process.env.MC_PLAIN_VINE_SUPPORT_LOSS === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -90,8 +91,10 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || campfireWetFixture || ironDoorPowerFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+      (vineSupportFixture ? 'experimental-neighbor-connections = true\n' : '') +
+      (vineSupportFixture && experimental ? 'experimental-vine-support-loss = true\n' : '') +
       (ironDoorPowerFixture && experimental ? 'experimental-direct-iron-doors = true\n' : '') +
       (campfireWetFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${campfireFlowing ? 3 : 0}]"\n` : '') +
       (campfireWetFixture && experimental ? 'experimental-wet-campfire-placement = true\n' : '') +
@@ -260,6 +263,50 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (vineSupportFixture) {
+    const vine = at(0, 2)
+    const covered = at(0, -2)
+    const west = vine.offset(-1, 0, 0)
+    const east = vine.offset(1, 0, 0)
+    const belowBacking = covered.offset(-1, 0, 0)
+    const upperBacking = belowBacking.offset(0, 1, 0)
+    const crown = covered.offset(0, 1, 0)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const clear = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'fixture stone backing did not clear')
+    }
+    const attach = (support, face) => {
+      const item = new Item(actor.bot.registry.itemsByName.vine.id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 38, item: Item.toNotch(item) })
+      select(2)
+      use(support, face, [face === 5 ? 1 : 0, 0.5, 0.5])
+    }
+    await place('stone', 0, west)
+    await place('stone', 1, east)
+    attach(west, 5)
+    await wait(() => have(vine, 'vine') && prop(vine, 'west', true), 'western vine face was not established')
+    attach(east, 4)
+    await wait(() => prop(vine, 'west', true) && prop(vine, 'east', true), 'both vine faces were not established')
+    await clear(west)
+    await wait(() => prop(vine, 'east', true) && prop(vine, 'west', !enabled),
+      'breaking one backing did not leave exactly the other vine face')
+    await clear(east)
+    await wait(() => have(vine, enabled ? 'air' : 'vine'), 'last known backing did not remove the isolated vine')
+    await place('stone', 0, belowBacking)
+    await place('stone', 1, upperBacking)
+    attach(belowBacking, 5)
+    attach(upperBacking, 5)
+    await wait(() => [covered, crown].every(p => have(p, 'vine') && prop(p, 'west', true)),
+      'overhead vine fixture not established')
+    await clear(belowBacking)
+    await sendFence()
+    assert.ok([covered, crown].every(p => have(p, 'vine') && prop(p, 'west', true)),
+      'vine with proved overhead support was incorrectly peeled')
+    console.log(`PASS ${actor.version}: ${enabled ? 'known vine face peels independently, last face disappears, overhead control survives' : 'vine support edits remain disabled'}.`)
+    return
   }
   if (ironDoorPowerFixture) {
     const base = at(0, 2)

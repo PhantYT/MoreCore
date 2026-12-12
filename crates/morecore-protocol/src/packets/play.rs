@@ -1972,6 +1972,33 @@ impl Clientbound for EntityEvent {
     }
 }
 
+/// Modern environmental damage notification with no causing entity or location.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnvironmentalDamageEvent {
+    pub entity_id: i32,
+    pub source: &'static str,
+}
+
+impl Clientbound for EnvironmentalDamageEvent {
+    const NAME: &'static str = "damage_event";
+
+    fn id(&self, v: ProtocolVersion) -> Option<i32> {
+        PlayS2C::DamageEvent.id(v)
+    }
+
+    fn encode_body(&self, out: &mut Vec<u8>, v: ProtocolVersion) -> Result<(), EncodeError> {
+        let kind = synced_registry_id(v, "minecraft:damage_type", self.source).ok_or(
+            EncodeError::Unrepresentable("environmental damage source", v.name()),
+        )?;
+        out.write_varint(self.entity_id);
+        out.write_varint(kind);
+        out.write_varint(0); // No causing entity (wire ids are offset by one).
+        out.write_varint(0); // No directly damaging entity.
+        out.write_bool(false);
+        Ok(())
+    }
+}
+
 /// Modern hurt feedback. Legacy servers use Entity Event 2 instead.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HurtAnimation {

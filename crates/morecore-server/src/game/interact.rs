@@ -1610,6 +1610,16 @@ impl Region {
                     || block::inactive_switch_uses_face(attachment, face)
                 {
                     Some(BlockState::AIR)
+                } else if ctx.config.experimental_vine_support_loss
+                    && attachment.block().name == "vine"
+                    && pos.chunk() == support.chunk()
+                {
+                    block::dry_vine_after_support_loss(
+                        attachment,
+                        before,
+                        self.chunks.loaded_terrain_block(pos.relative(Direction::Up)),
+                        face,
+                    )
                 } else if attachment.block().name == "bell"
                     && attachment.get("attachment") == Some("double_wall")
                 {

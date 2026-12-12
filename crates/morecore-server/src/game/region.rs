@@ -1889,7 +1889,8 @@ impl Region {
     fn tick_hot_floor(&mut self, ctx: &Shared<'_>) {
         use morecore_types::{Direction, GameMode};
 
-        for p in &mut self.players {
+        let mut hurt = Vec::new();
+        for (index, p) in self.players.iter_mut().enumerate() {
             if p.removed
                 || !p.vitals.is_alive()
                 || p.awaiting_teleport.is_some()
@@ -1923,13 +1924,17 @@ impl Region {
                     .block(feet.relative(Direction::Down))
                     .is_some_and(|floor| floor.block().name == "magma_block")
                 && p.vitals.hot_floor_due(ctx.tick)
-            {
-                p.apply_hurt(
+                && p.apply_hurt(
                     1.0,
                     ctx.config.experimental_death,
                     "You discovered the floor was lava.",
-                );
+                )
+            {
+                hurt.push(index);
             }
+        }
+        for index in hurt {
+            tracker::broadcast_environmental_hurt(self, ctx, index, "minecraft:hot_floor");
         }
     }
 
@@ -1941,7 +1946,8 @@ impl Region {
 
         let source_water =
             |block: BlockState| block.block().name == "water" && block.get("level") == Some("0");
-        for p in &mut self.players {
+        let mut hurt = Vec::new();
+        for (index, p) in self.players.iter_mut().enumerate() {
             let medium = if !p.removed
                 && p.awaiting_teleport.is_none()
                 && !p.dimension_switch_pending
@@ -1974,12 +1980,17 @@ impl Region {
             } else {
                 AirMedium::Uncertain
             };
-            if p.vitals.drowning_due(ctx.tick, medium) {
-                p.apply_hurt(2.0, ctx.config.experimental_death, "You drowned.");
+            if p.vitals.drowning_due(ctx.tick, medium)
+                && p.apply_hurt(2.0, ctx.config.experimental_death, "You drowned.")
+            {
+                hurt.push(index);
             }
             if !p.removed && !p.conn.is_closed() {
                 p.sync_own_air_supply(ctx.tick);
             }
+        }
+        for index in hurt {
+            tracker::broadcast_environmental_hurt(self, ctx, index, "minecraft:drown");
         }
     }
 
@@ -2034,13 +2045,16 @@ impl Region {
                 None => FallSurface::Unknown,
             }
         };
-        if let Some(amount) = p.fall.observe(previous[1], y, surface, ctx.tick) {
-            p.apply_hurt(
-                amount,
-                ctx.config.experimental_death,
-                "You fell from a high place.",
-            );
-        }
+        let was_hurt = p
+            .fall
+            .observe(previous[1], y, surface, ctx.tick)
+            .is_some_and(|amount| {
+                p.apply_hurt(
+                    amount,
+                    ctx.config.experimental_death,
+                    "You fell from a high place.",
+                )
+            });
         let mut changed = false;
         let distance = (x - previous[0]).hypot(z - previous[2]);
         // Require a verified whole-block takeoff in the same known dry/clear column.
@@ -2067,6 +2081,9 @@ impl Region {
         }
         if changed {
             p.send_vitals();
+        }
+        if was_hurt {
+            tracker::broadcast_environmental_hurt(self, ctx, i, "minecraft:fall");
         }
     }
 

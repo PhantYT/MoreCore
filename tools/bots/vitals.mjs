@@ -20,6 +20,7 @@ const binary = process.env.MC_VITALS_BINARY
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const testPeaceful = process.env.MC_VITALS_PEACEFUL === '1'
 const testStarvation = process.env.MC_VITALS_STARVATION === '1'
+const testEnvironmentalHurt = process.env.MC_VITALS_ENVIRONMENT_HURT === '1'
 const testHayFall = process.env.MC_VITALS_HAY_FALL === '1'
 const testJumpCost = process.env.MC_VITALS_JUMP_COST === '1'
 const testHotFloor = process.env.MC_VITALS_HOT_FLOOR === '1'
@@ -116,7 +117,7 @@ function problem (server, state) {
 
 function enter (server, profile) {
   const { name, version } = profile
-  const state = { name, version, legacy: version === '1.16.5', positions: 0, health: [], air: [], messages: [], fence: 0 }
+  const state = { name, version, legacy: version === '1.16.5', positions: 0, health: [], air: [], hurt: [], messages: [], fence: 0 }
   const bot = state.bot = mineflayer.createBot({
     host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
     logErrors: false, hideErrors: true, physicsEnabled: false, ...(testStarvation ? { respawn: false } : {})
@@ -131,6 +132,9 @@ function enter (server, profile) {
   bot._client.on('position', p => {
     state.positions++
     state.position = [p.x, p.y, p.z]
+  })
+  bot._client.on(state.legacy ? 'entity_status' : 'damage_event', packet => {
+    if (!state.legacy || packet.entityStatus === 2) state.hurt.push(packet)
   })
   bot._client.on('update_health', p => state.health.push([p.health, p.food, p.foodSaturation]))
   bot._client.on('entity_metadata', packet => {
@@ -533,6 +537,41 @@ async function check (server, state, index, enabled) {
     await trip([[5, true], [5, true]])
     expectUnchanged(repeated, 'repeated landing flags must not repeat hay damage')
     console.log(`PASS ${state.version}: known hay landing ${enabled ? 'cushions seven blocks and deals one point at eight' : 'leaves opt-in fall damage disabled'}; Creative and repeated landing flags stay quiet.`)
+    return
+  }
+
+  if (testEnvironmentalHurt) {
+    await tele(4)
+    const watcher = enter(server, { name: 'EnvWatcher' + index, version: versions[(index + 1) % versions.length] })
+    await wait(() => watcher.bot.entity && watcher.positions, 'observer did not join')
+    const destination = [x + 2, 4, z]
+    state.bot.chat('/tp ' + watcher.name + ' ' + destination.join(' '))
+    const entityId = state.bot.entity.id
+    await wait(() => same(watcher.position, destination) && watcher.bot.entities[entityId],
+      'near observer did not reach its arena and track the victim')
+    const packets = viewer => viewer.hurt.filter(p => p.entityId === entityId)
+    assert.deepEqual(packets(state), [])
+    assert.deepEqual(packets(watcher), [])
+    const mark = state.health.length
+    await fall()
+    if (enabled) {
+      await expectLast([15, 20, 5], 'supported fall must apply exact damage', mark)
+      await wait(() => packets(state).length && packets(watcher).length, 'native event missed victim or viewer')
+      for (const viewer of [state, watcher]) {
+        assert.equal(packets(viewer).length, 1)
+        if (!viewer.legacy) {
+          const [event] = packets(viewer)
+          assert.deepEqual([event.sourceTypeId, event.sourceCauseId, event.sourceDirectId], [10, 0, 0])
+          assert.equal(event.sourcePosition ?? null, null)
+        }
+      }
+    } else {
+      expectUnchanged(mark, 'fall damage must stay disabled by default')
+    }
+    await trip([[4, true], [4, true], [4, true]])
+    assert.equal(packets(state).length, Number(enabled))
+    assert.equal(packets(watcher).length, Number(enabled))
+    console.log(`PASS ${state.version}: environmental damage notifies the victim and tracked watcher exactly once only when real damage applies.`)
     return
   }
 

@@ -472,6 +472,72 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fresh_nether_palettes_and_heightmaps_match_java_base_heights() {
+        use crate::{Chunk, HeightmapKind};
+        use morecore_data::{BlockState, biome_by_name};
+        use morecore_types::{ChunkPos, Dimension};
+
+        let pos = ChunkPos::new(-3, 3);
+        let rows = include_str!("../../../tools/datagen/worldgen-nether-base-heights-1.21.11.txt");
+        assert_eq!(rows.lines().count(), 16);
+        let mut references = std::collections::BTreeMap::new();
+        for row in rows.lines() {
+            let mut cells = row.split_ascii_whitespace();
+            assert_eq!(cells.next(), Some("nether-height"));
+            let seed = cells.next().unwrap().parse::<i64>().unwrap();
+            let x = cells.next().unwrap().parse::<i32>().unwrap();
+            let z = cells.next().unwrap().parse::<i32>().unwrap();
+            let height = cells.next().unwrap().parse::<u32>().unwrap();
+            let expected: [i32; 4] = std::array::from_fn(|_| cells.next().unwrap().parse().unwrap());
+            assert!(cells.next().is_none());
+            assert!(references.insert((seed, x, z, height), expected).is_none());
+        }
+        let biome = biome_by_name("nether_wastes").unwrap();
+        for seed in [0, -1] {
+            let slab = LegacyNetherDensity::from_seed(seed)
+                .unwrap()
+                .base_slab(pos)
+                .unwrap();
+            for height in [32, 64, 96, 128] {
+                let prefix = &slab[..height as usize * 256];
+                let mut chunk = Chunk::new_in_dimension(pos, 0, height, biome, Dimension::Nether);
+                for (i, &state) in prefix.iter().enumerate() {
+                    if state != BlockState::AIR {
+                        assert_eq!(
+                            chunk.set_block_deferred_light(
+                                (i & 15) as i32,
+                                (i >> 8) as i32,
+                                ((i >> 4) & 15) as i32,
+                                state
+                            ),
+                            Some(BlockState::AIR)
+                        );
+                    }
+                }
+                let check = |chunk: &Chunk| {
+                    for (x, z) in [(7, 9), (11, 10)] {
+                        let found = HeightmapKind::ALL.map(|kind| chunk.height_at(kind, x, z));
+                        assert_eq!(
+                            found,
+                            references[&(seed, x, z, height)],
+                            "seed {seed}, column ({x},{z}), height {height}"
+                        );
+                    }
+                };
+                check(&chunk);
+                chunk.recalculate_heightmaps();
+                chunk.compact();
+                check(&chunk);
+                assert!(prefix.iter().enumerate().all(|(i, &s)| chunk.block(
+                    (i & 15) as i32,
+                    (i >> 8) as i32,
+                    ((i >> 4) & 15) as i32
+                ) == s));
+            }
+        }
+    }
+
+    #[test]
     fn java_base_slab_reuses_a_single_corner_grid() {
         use morecore_data::BlockState;
         use morecore_types::ChunkPos;

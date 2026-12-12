@@ -930,6 +930,41 @@ pub(in crate::game) fn isolated_rail_uses_floor(
         })
 }
 
+/// An exact known horizontal backing face can peel a vine under open air.
+/// A vine above can relay lateral attachment, so do not edit under a cover.
+pub(in crate::game) fn dry_vine_after_support_loss(
+    vine: BlockState,
+    backing: BlockState,
+    above: Option<BlockState>,
+    out: Direction,
+) -> Option<BlockState> {
+    if !out.is_horizontal()
+        || !vine.is_valid()
+        || vine.block().name != "vine"
+        || vine.get("up") != Some("false")
+        || !backing.is_valid()
+        || backing.block().name != "stone"
+        || !above.is_some_and(|s| s.is_valid() && s.is_air())
+    {
+        return None;
+    }
+    let lost = out.opposite().name();
+    if vine.get(lost) != Some("true") {
+        return None;
+    }
+    let next = vine.with(lost, "false")?;
+    Some(
+        if [North, East, South, West]
+            .into_iter()
+            .any(|side| next.get(side.name()) == Some("true"))
+        {
+            next
+        } else {
+            BlockState::AIR
+        },
+    )
+}
+
 /// A dry MultifaceBlock loses only the face toward the removed backing.
 pub(in crate::game) fn dry_multiface_after_support_loss(
     attachment: BlockState,
@@ -3131,5 +3166,22 @@ mod soil_tests {
             assert!(place_with_crop_soil(&mut world, item, &ctx).is_none());
             assert!(place(&mut world, item, &ctx).is_some());
         }
+    }
+    #[test]
+    fn vine_peels_only_exact_removed_wall_and_leaves_overhead_unknowns() {
+        let v = BlockState::parse("vine[east=true,north=false,south=false,up=false,west=true]").unwrap();
+        let stone = BlockState::default_of("stone").unwrap();
+        let air = Some(BlockState::AIR);
+        let one = v.with("west", "false").unwrap();
+        assert_eq!(dry_vine_after_support_loss(v, stone, air, East), Some(one));
+        assert_eq!(
+            dry_vine_after_support_loss(one, stone, air, West),
+            Some(BlockState::AIR)
+        );
+        assert_eq!(dry_vine_after_support_loss(v, stone, air, North), None);
+        assert_eq!(dry_vine_after_support_loss(v, stone, air, Up), None);
+        assert_eq!(dry_vine_after_support_loss(v, stone, Some(v), East), None);
+        assert_eq!(dry_vine_after_support_loss(v, stone, None, East), None);
+        assert_eq!(dry_vine_after_support_loss(v, BlockState::AIR, air, East), None);
     }
 }

@@ -154,6 +154,7 @@ pub struct ServerConfig {
     pub experimental_piston_single_push: bool,
     pub experimental_redstone_torches: bool,
     pub experimental_neighbor_connections: bool,
+    pub experimental_vine_support_loss: bool,
     pub experimental_pane_slab_faces: bool,
     pub experimental_snowy_ground: bool,
     pub experimental_campfire_hay_signal: bool,
@@ -520,6 +521,9 @@ impl ServerConfig {
                 && core.world.experimental_block_use
                 && !core.world.persistent,
             experimental_wet_campfire_placement: core.world.experimental_wet_campfire_placement
+                && !core.world.persistent,
+            experimental_vine_support_loss: core.world.experimental_vine_support_loss
+                && core.world.experimental_neighbor_connections
                 && !core.world.persistent,
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces
                 && core.world.experimental_neighbor_connections

@@ -1078,6 +1078,24 @@ fn dropped_item_appearance_tracks_versioned_object_and_slot_layouts() {
 }
 
 #[test]
+fn environmental_damage_event_uses_negotiated_registry_order_and_no_source_entity() {
+    for (source, id) in [
+        ("minecraft:drown", 6),
+        ("minecraft:fall", 10),
+        ("minecraft:hot_floor", 20),
+    ] {
+        let packet = EnvironmentalDamageEvent {
+            entity_id: 129,
+            source,
+        };
+        assert_eq!(packet.id(V1_16_5), None);
+        for version in [V1_21_4, V1_21_11] {
+            assert_eq!(body(&packet, version), [0x81, 1, id, 0, 0, 0]);
+        }
+    }
+}
+
+#[test]
 fn item_pickup_animation_has_exact_ids_and_count_in_all_versions() {
     let packet = CollectItem {
         item_entity_id: 129,

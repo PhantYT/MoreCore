@@ -1,0 +1,16 @@
+nether-height 0 7 9 32 32 32 32 24
+nether-height 0 7 9 64 62 62 62 62
+nether-height 0 7 9 96 96 96 96 96
+nether-height 0 7 9 128 128 128 128 128
+nether-height 0 11 10 32 32 32 32 23
+nether-height 0 11 10 64 62 62 62 62
+nether-height 0 11 10 96 93 93 93 93
+nether-height 0 11 10 128 128 128 128 128
+nether-height -1 7 9 32 32 32 32 32
+nether-height -1 7 9 64 37 37 37 37
+nether-height -1 7 9 96 37 37 37 37
+nether-height -1 7 9 128 128 128 128 128
+nether-height -1 11 10 32 32 32 32 32
+nether-height -1 11 10 64 37 37 37 37
+nether-height -1 11 10 96 91 91 91 91
+nether-height -1 11 10 128 128 128 128 128
