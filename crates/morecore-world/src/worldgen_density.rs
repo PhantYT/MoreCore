@@ -548,6 +548,13 @@ pub enum NetherForestSurface {
     Warped,
 }
 
+/// The Java Nether biomes admitted by the bounded dry-column surface adapter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetherDrySurfaceBiome {
+    Forest(NetherForestSurface),
+    Wastes,
+}
+
 impl LegacyNetherSurfaceSignals {
     pub fn from_seed(seed: i64) -> Option<Self> {
         use crate::worldgen_octaves::NormalNoise;
@@ -694,6 +701,60 @@ impl LegacyNetherSurfaceSignals {
                 })
                 .collect(),
         )
+    }
+
+    /// One in-memory dry Y0–127 column at an already resolved horizontal position.
+    ///
+    /// The caller supplies the resolved biome at each solid block, after biome zoom.
+    /// Supports dry constant-biome runs of netherrack and blackstone separated by air.
+    /// Refuses a whole input if any solid run changes biome, has no known biome,
+    /// contains fluid or another material, or enters a bedrock band. Not a chunk generator.
+    pub fn classify_dry_column(
+        &self,
+        x: i32,
+        z: i32,
+        input: &[morecore_data::BlockState; 128],
+        biomes: &[Option<NetherDrySurfaceBiome>; 128],
+    ) -> Option<[morecore_data::BlockState; 128]> {
+        use morecore_data::BlockState;
+        let rock = BlockState::default_of("netherrack")?;
+        let foreign = BlockState::default_of("blackstone")?;
+        let mut output = *input;
+        let mut start = 0;
+        while start < input.len() {
+            if input[start] == BlockState::AIR {
+                start += 1;
+                continue;
+            }
+            let end = (start + 1..input.len())
+                .find(|&at| input[at] == BlockState::AIR)
+                .unwrap_or(input.len());
+            let biome = biomes[start]?;
+            if start < 5
+                || end > 122
+                || input[start..end].iter().any(|&b| b != rock && b != foreign)
+                || biomes[start..end].iter().any(|&b| b != Some(biome))
+            {
+                return None;
+            }
+            match biome {
+                NetherDrySurfaceBiome::Forest(forest) => {
+                    let top = end - 1;
+                    output[top] = self.forest_floor(forest, [x, top as i32, z], input[top])?;
+                }
+                NetherDrySurfaceBiome::Wastes => {
+                    output[start..end].copy_from_slice(&self.wastes_run(
+                        x,
+                        z,
+                        start as i32,
+                        (end - 1) as i32,
+                        &input[start..end],
+                    )?);
+                }
+            }
+            start = end;
+        }
+        Some(output)
     }
 
     /// A known dry, contiguous stone run in Basalt Deltas, above the gravel band and
@@ -1163,6 +1224,157 @@ mod tests {
             }
             assert_eq!((counts, gravel, hash), (totals, by_top, expected), "{row}");
         }
+    }
+
+    // Independent fixture-side Java BiomeManager mapping; not a live biome source.
+    fn mixed_dry_biome(zoom_seed: i64, pos: [i32; 3]) -> usize {
+        let shifted = pos.map(|v| v - 2);
+        let q = shifted.map(|v| v >> 2);
+        let f = shifted.map(|v| f64::from(v & 3) / 4.0);
+        let step = |s: i64, salt| {
+            s.wrapping_mul(
+                s.wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407),
+            )
+            .wrapping_add(salt)
+        };
+        let jitter = |s: i64| (((s >> 24) & 1023) as f64 / 1024.0 - 0.5) * 0.9;
+        let mut best = f64::INFINITY;
+        let mut selected = 0;
+        for i in 0..8 {
+            let [dx, dy, dz] = [(i >> 2) & 1, (i >> 1) & 1, i & 1];
+            let [a, b, c] = [q[0] + dx, q[1] + dy, q[2] + dz];
+            let [rx, ry, rz] = [f[0] - f64::from(dx), f[1] - f64::from(dy), f[2] - f64::from(dz)];
+            let mut s = [a, b, c, a, b, c]
+                .into_iter()
+                .fold(zoom_seed, |s, k| step(s, i64::from(k)));
+            let ax = rx + jitter(s);
+            s = step(s, zoom_seed);
+            let ay = ry + jitter(s);
+            s = step(s, zoom_seed);
+            let az = rz + jitter(s);
+            let distance = az * az + ay * ay + ax * ax;
+            if distance < best {
+                best = distance;
+                selected = (a + c + i32::from(b >= 5)).rem_euclid(3) as usize;
+            }
+        }
+        selected
+    }
+
+    #[test]
+    fn java_mixed_dry_nether_columns_match_the_offline_adapter() {
+        use morecore_data::BlockState;
+
+        let biome_kind = [
+            NetherDrySurfaceBiome::Wastes,
+            NetherDrySurfaceBiome::Forest(NetherForestSurface::Crimson),
+            NetherDrySurfaceBiome::Forest(NetherForestSurface::Warped),
+        ];
+        let rock = BlockState::default_of("netherrack").unwrap();
+        let lava = BlockState::parse("lava[level=0]").unwrap();
+        let states = [
+            BlockState::AIR,
+            rock,
+            BlockState::default_of("soul_sand").unwrap(),
+            BlockState::default_of("gravel").unwrap(),
+            lava,
+            BlockState::default_of("crimson_nylium").unwrap(),
+            BlockState::default_of("warped_nylium").unwrap(),
+            BlockState::default_of("nether_wart_block").unwrap(),
+            BlockState::default_of("warped_wart_block").unwrap(),
+        ];
+        let vectors = include_str!("../../../tools/datagen/worldgen-nether-mixed-dry-1.21.11.txt");
+        let mut measured = 0;
+        let extend = |hash: u64, index| (hash ^ index as u64).wrapping_mul(0x0000_0100_0000_01b3);
+        for line in vectors.lines() {
+            let f: Vec<_> = line.split_whitespace().collect();
+            assert_eq!(f.len(), 18);
+            let signals = LegacyNetherSurfaceSignals::from_seed(f[0].parse().unwrap()).unwrap();
+            let x0 = 16 * f[1].parse::<i32>().unwrap();
+            let z0 = 16 * f[2].parse::<i32>().unwrap();
+            let bits = |word| u64::from_str_radix(word, 16).unwrap();
+            let zoom = bits(f[3]) as i64;
+            let (mut biome_hash, mut material_hash) = (0xcbf2_9ce4_8422_2325, 0xcbf2_9ce4_8422_2325);
+            let mut counts = [0; 12];
+            for dz in 0..16 {
+                for dx in 0..16 {
+                    let (x, z) = (x0 + dx, z0 + dz);
+                    let top = (28 + dx % 7) as usize;
+                    let biome: [usize; 128] =
+                        std::array::from_fn(|y| mixed_dry_biome(zoom, [x, y as i32, z]));
+                    let stable = |range: std::ops::RangeInclusive<usize>| {
+                        biome[range.clone()].iter().all(|&b| b == biome[*range.start()])
+                    };
+                    let accepted = stable(12..=18) && stable(24..=top);
+                    let mut input = [BlockState::AIR; 128];
+                    input[12..=18].fill(rock);
+                    input[24..=top].fill(rock);
+                    let found =
+                        signals.classify_dry_column(x, z, &input, &biome.map(|b| Some(biome_kind[b])));
+                    assert_eq!(found.is_some(), accepted);
+                    let output = found.unwrap_or([BlockState::AIR; 128]);
+                    counts[0] += usize::from(accepted);
+                    counts[1] += usize::from(accepted && biome[12] != biome[24]);
+                    for (&b, &block) in biome[11..=35].iter().zip(&output[11..=35]) {
+                        biome_hash = extend(biome_hash, b);
+                        let material = states.iter().position(|&s| s == block).unwrap();
+                        material_hash = extend(material_hash, material);
+                        if material != 0 {
+                            counts[2 + b] += 1;
+                        }
+                        if material >= 2 {
+                            counts[3 + material] += 1;
+                        }
+                        measured += 1;
+                    }
+                }
+            }
+            assert_eq!((biome_hash, material_hash), (bits(f[4]), bits(f[5])), "{line}");
+            assert_eq!(
+                counts.as_slice(),
+                f[6..].iter().map(|n| n.parse().unwrap()).collect::<Vec<usize>>()
+            );
+        }
+        assert_eq!(measured, 32_000);
+    }
+
+    #[test]
+    fn bounded_dry_column_rejects_an_unresolved_run_without_changing_input() {
+        use morecore_data::BlockState;
+
+        let s = LegacyNetherSurfaceSignals::from_seed(0).unwrap();
+        let rock = BlockState::default_of("netherrack").unwrap();
+        let crimson = NetherDrySurfaceBiome::Forest(NetherForestSurface::Crimson);
+        let empty = [BlockState::AIR; 128];
+        assert_eq!(
+            s.classify_dry_column(-2048, -2048, &empty, &[None; 128]),
+            Some(empty)
+        );
+        let mut input = empty;
+        input[12..19].fill(rock);
+        input[24..33].fill(rock);
+        let mut biomes = [None; 128];
+        biomes[12..19].fill(Some(NetherDrySurfaceBiome::Wastes));
+        biomes[24..33].fill(Some(crimson));
+        let original = input;
+        let output = s.classify_dry_column(-2048, -2048, &input, &biomes).unwrap();
+        assert_eq!(output[18], rock);
+        assert_eq!(output[32], BlockState::default_of("crimson_nylium").unwrap());
+        assert_eq!(output[20], BlockState::AIR);
+        biomes[29] = None;
+        assert!(s.classify_dry_column(-2048, -2048, &input, &biomes).is_none());
+        biomes[29] = Some(NetherDrySurfaceBiome::Wastes);
+        assert!(s.classify_dry_column(-2048, -2048, &input, &biomes).is_none());
+        biomes[29] = Some(crimson);
+        assert_eq!(input, original);
+        input[22] = BlockState::parse("lava[level=0]").unwrap();
+        biomes[22] = Some(crimson);
+        assert!(s.classify_dry_column(-2048, -2048, &input, &biomes).is_none());
+        input[22] = BlockState::AIR;
+        input[4] = rock;
+        biomes[4] = Some(crimson);
+        assert!(s.classify_dry_column(-2048, -2048, &input, &biomes).is_none());
     }
 
     #[test]

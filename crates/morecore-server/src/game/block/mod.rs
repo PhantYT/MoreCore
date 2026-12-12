@@ -19,6 +19,7 @@ pub(super) mod crop_grow;
 pub(super) mod crop_soil;
 pub(super) mod dirt_path_cover;
 pub(super) mod door_use;
+pub(super) mod dragon_egg;
 pub(super) mod end_frame;
 pub(super) mod farmland_moisture;
 pub(super) mod farmland_till;

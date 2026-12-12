@@ -14,6 +14,8 @@ const FURNACE_RING: u16 = CELLS ^ (1 << 4);
 const LADDER_H: u16 = CELLS ^ ((1 << 1) | (1 << 7));
 const BUCKET_UPPER: u16 = (1 << 0) | (1 << 2) | (1 << 4);
 const BUCKET_LOWER: u16 = BUCKET_UPPER << 3;
+const IRON_BARS_UPPER: u16 = (1 << 6) - 1;
+const IRON_BARS_LOWER: u16 = IRON_BARS_UPPER << 3;
 const COMPASS_CROSS: u16 = (1 << 1) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 7);
 pub(super) const WORKBENCH_SLOTS: usize = FIRST_BACKPACK + BACKPACK;
 pub(super) type Backpack = [Option<ItemStack>; BACKPACK];
@@ -110,6 +112,7 @@ impl Workbench {
         let (output, count) = match mask {
             FURNACE_RING if uniform(Cobble) => ("furnace", 1),
             LADDER_H if uniform(Stick) => ("ladder", 3),
+            IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Iron) => ("iron_bars", 16),
             BUCKET_UPPER | BUCKET_LOWER if uniform(Iron) => ("bucket", 1),
             COMPASS_CROSS
                 if [1, 3, 5, 7].iter().all(|index| materials[*index] == Some(Iron))
@@ -401,6 +404,36 @@ mod tests {
         assert_eq!(bench.backpack[28], Some(item("redstone", 1)));
         assert_eq!(bench.backpack[35], Some(item("compass", 1)));
         assert!(bench.craft_plan(true).is_none());
+    }
+
+    #[test]
+    fn iron_bars_require_two_complete_rows_and_debit_each_shift_batch() {
+        for (cells, valid) in [
+            ([1, 2, 3, 4, 5, 6], true),
+            ([4, 5, 6, 7, 8, 9], true),
+            ([1, 2, 3, 4, 5, 7], false),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("iron_ingot", 13));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for slot in cells {
+                assert!(bench.pickup(slot, 1));
+                assert!(bench.pickup(slot, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            if valid {
+                assert_eq!(bench.contents().0[0], Some(item("iron_bars", 16)));
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[27], Some(item("iron_ingot", 1)));
+                assert_eq!(plan.backpack[35], Some(item("iron_bars", 32)));
+                bench.adopt(plan);
+            } else {
+                assert_eq!(bench.backpack, backpack);
+            }
+            assert_eq!(bench.contents().0[0], None);
+            assert!(bench.craft_plan(false).is_none());
+        }
     }
 
     #[test]

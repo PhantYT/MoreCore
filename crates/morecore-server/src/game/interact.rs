@@ -4861,6 +4861,58 @@ impl Region {
         true
     }
 
+    fn try_teleport_dragon_egg(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        pos: BlockPos,
+        face: Direction,
+    ) -> bool {
+        use rand::seq::SliceRandom;
+        let p = &self.players[player];
+        if p.game_mode != GameMode::Creative
+            || p.inventory.main_hand().is_some()
+            || p.inventory.off_hand().is_some()
+            || !self.vetted_terrain_item_target(ctx, player, pos)
+        {
+            return false;
+        }
+        let Some(egg) = self
+            .chunks
+            .loaded_terrain_block(pos)
+            .filter(|s| s.is_valid() && s.block().name == "dragon_egg")
+        else {
+            return false;
+        };
+        let [x, y, z] = p.pos;
+        if self.players.len() > 32
+            || !clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+                self.may_use(sample.chunk())
+                    && self
+                        .chunks
+                        .loaded_terrain_block(sample)
+                        .is_some_and(BlockState::is_air)
+            })
+        {
+            return true;
+        }
+        let mut offsets = block::dragon_egg::OFFSETS;
+        offsets.shuffle(&mut rand::thread_rng());
+        let target = offsets.into_iter().find_map(|offset| {
+            let at = block::dragon_egg::candidate(pos, offset, |p| self.chunks.loaded_terrain_block(p))?;
+            (self.may_build_at(ctx, player, at)
+                && self.chunks.can_edit_block(at, ctx.config.pregen_only)
+                && !self.players.iter().any(|other| {
+                    !other.removed && other.game_mode != GameMode::Spectator && overlaps(other, at)
+                }))
+            .then_some(at)
+        });
+        if let Some(target) = target {
+            self.change_blocks(ctx, &[(pos, BlockState::AIR), (target, egg)], None);
+        }
+        true
+    }
+
     fn try_ring_floor_bell(
         &mut self,
         ctx: &Shared<'_>,
@@ -5623,6 +5675,13 @@ impl Region {
             && ctx.config.experimental_soul_fire_ignition
             && hand == Hand::Main
             && self.try_ignite_soul_fire(ctx, i, pos, face)
+        {
+            return;
+        }
+        if may_use_block
+            && ctx.config.experimental_dragon_egg_teleport
+            && hand == Hand::Main
+            && self.try_teleport_dragon_egg(ctx, i, pos, face)
         {
             return;
         }

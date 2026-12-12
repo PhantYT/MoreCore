@@ -46,6 +46,7 @@ const bubbleCounterSupport = magmaBubbleFixture ? 'soul_sand' : 'magma_block'
 const bubbleDirection = magmaBubbleFixture ? 'downward' : 'upward'
 const soulBubbleFlowing = process.env.MC_PLAIN_SOUL_BUBBLE_FLOWING === '1'
 const floorBellFixture = process.env.MC_PLAIN_FLOOR_BELL_RING === '1'
+const dragonEggFixture = process.env.MC_PLAIN_DRAGON_EGG_TELEPORT === '1'
 const soulFireFixture = process.env.MC_PLAIN_SOUL_FIRE_IGNITION === '1'
 const setblockTorchFixture = process.env.MC_PLAIN_SETBLOCK_WALL_TORCH === '1'
 const redstoneOreTouchFixture = process.env.MC_PLAIN_REDSTONE_ORE_TOUCH === '1'
@@ -106,6 +107,7 @@ async function launch (label, experimental) {
   if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
+      (dragonEggFixture && experimental ? 'experimental-dragon-egg-teleport = true\n' : '') +
       (soulFireFixture && experimental ? 'experimental-soul-fire-ignition = true\n' : '') +
       (setblockTorchFixture && experimental ? 'experimental-setblock-wall-torch-loss = true\n' : '') +
       (redstoneOreTouchFixture && experimental ? 'experimental-redstone-ore-touch = true\n' : '') +
@@ -440,6 +442,43 @@ async function check (server, actor, viewer, enabled) {
     await wait(() => posMatches(cap, 'air'), 'soul fire remained after its exact floor was removed')
     assert.ok(posMatches(soilFire, enabled ? 'soul_fire' : 'air'), 'fire on another base changed')
     console.log(`PASS ${actor.version}: ${enabled ? 'soul sand and soil ignite one upward cell; direct floor loss extinguishes only that cell' : 'soul-fire ignition remains disabled'}.`)
+    return
+  }
+  if (dragonEggFixture) {
+    const source = at(0, 2)
+    const onlyLanding = source.offset(0, 0, -1)
+    const ring = [-1, 0, 1].flatMap(dx => [-1, 0, 1]
+      .filter(dz => dx !== 0 || dz !== 0).map(dz => source.offset(dx, 0, dz)))
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const oneEgg = () => states.every(state => [source, ...ring]
+      .filter(pos => block(state, pos)?.name === 'dragon_egg').length === 1)
+    await place('dragon_egg', 0, source)
+    for (const pos of ring) {
+      actor.bot.chat(`/setblock ${pos.x} ${pos.y} ${pos.z} stone`)
+      await wait(() => have(pos, 'stone'), 'egg fixture ring was not built')
+    }
+    const click = () => use(source, 2, [0.5, 0.5, 0])
+    select(4)
+    click()
+    await sendFence()
+    assert.ok(have(source, 'dragon_egg') && oneEgg(), 'no free landing must preserve exactly one egg')
+    actor.bot._client.write('block_dig', { status: 0, location: onlyLanding, face: 1, sequence: ++actor.sequence })
+    await wait(() => have(onlyLanding, 'air'), 'the sole known landing did not clear')
+    const held = new Item(actor.bot.registry.itemsByName.stick.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 37, item: Item.toNotch(held) })
+    select(1)
+    click()
+    await sendFence()
+    assert.ok(have(source, 'dragon_egg') && have(onlyLanding, 'air') && oneEgg(),
+      'occupied-hand control moved the egg')
+    select(4)
+    click()
+    await sendFence()
+    await wait(() => oneEgg() && have(source, enabled ? 'air' : 'dragon_egg') &&
+      have(onlyLanding, enabled ? 'dragon_egg' : 'air'), 'egg did not move exactly once to the sole known landing')
+    assert.ok(ring.filter(pos => !pos.equals(onlyLanding)).every(pos => have(pos, 'stone')),
+      'egg teleport overwrote an occupied candidate')
+    console.log(`PASS ${actor.version}: ${enabled ? 'known landing moves one exact egg with no losses or duplicates' : 'egg teleport remains disabled'}.`)
     return
   }
   if (floorBellFixture) {
