@@ -443,6 +443,58 @@ async function legacyUpgradeStaging () {
   console.log('PASS legacy upgrade staging: CLI copied both synthetic legacy worlds, including nested and empty directories, without modifying the source or starting Java.')
 }
 
+async function persistedSpawnRotation () {
+  const cwd = await setup('spawn-rotation', true)
+  let server = await start(cwd)
+  await stop(server)
+  const levelPath = join(cwd, worldDir, 'level.dat')
+  async function setAngles (yaw, pitch) {
+    const level = nbt.parseUncompressed(gunzipSync(await readFile(levelPath)))
+    const spawn = level.value.Data.value.spawn.value
+    spawn.yaw = { type: 'float', value: yaw }
+    spawn.pitch = { type: 'float', value: pitch }
+    await writeFile(levelPath, gzipSync(nbt.writeUncompressed(level)))
+  }
+
+  async function watch (version, username, spawnAngles, playerAngles) {
+    const visitor = openClient(server.port, version, username)
+    let spawn, position
+    visitor.client.once('spawn_position', packet => { spawn = packet })
+    visitor.client.once('position', packet => { position = packet })
+    try {
+      await until(() => spawn && position && visitor.centerChunkReady,
+        `${version}: did not receive spawn state and terrain`, () => visitor.error && new Error(visitor.error))
+      const [yaw, pitch] = spawnAngles
+      assert.deepEqual([position.yaw, position.pitch], playerAngles, `${version}: player rotation`)
+      if (version === '1.16.5') {
+        assert.ok(spawn.location)
+        assert.equal(spawn.angle, undefined)
+      } else if (version === '1.21.4') {
+        assert.equal(spawn.angle, yaw)
+        assert.equal(spawn.pitch, undefined)
+      } else {
+        assert.equal(spawn.globalPos.dimensionName, 'minecraft:overworld')
+        assert.deepEqual([spawn.yaw, spawn.pitch], [yaw, pitch])
+      }
+    } finally { visitor.client.end('spawn fixture finished') }
+  }
+
+  const original = [67.5, -12.25]
+  await setAngles(...original)
+  server = await start(cwd)
+  for (const [i, version] of versions.entries()) await watch(version, `Spawn${i}`, original, original)
+  await stop(server)
+  const revised = [-91.25, 30]
+  await setAngles(...revised)
+  server = await start(cwd)
+  await watch('1.21.11', 'Spawn2', revised, original)
+  await watch('1.21.11', 'SpawnFresh', revised, revised)
+  await stop(server)
+  const saved = nbt.parseUncompressed(gunzipSync(await readFile(levelPath))).value.Data.value.spawn.value
+  assert.deepEqual([saved.yaw.value, saved.pitch.value], revised)
+  console.log('PASS spawn rotation: managed level.dat drives each version’s spawn packet and new-player pose; returning profile keeps its own pose.')
+}
+
 async function verticalStorage () {
   const cwd = await setup('vertical', true)
   let server = await start(cwd)
@@ -546,6 +598,7 @@ try {
   if (process.env.MC_STORAGE_EMPTY_REGION === '1') await emptyRegionStorage()
   if (process.env.MC_STORAGE_IMPORT_PLACEHOLDER === '1') await importPlaceholderStorage()
   if (process.env.MC_STORAGE_UPGRADE_STAGING === '1') await legacyUpgradeStaging()
+  if (process.env.MC_STORAGE_SPAWN_ROTATION === '1') await persistedSpawnRotation()
 } catch (error) {
   if (running) console.error(running.lines.slice(-18).join('\n'))
   throw error

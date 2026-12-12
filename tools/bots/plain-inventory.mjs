@@ -21,6 +21,7 @@ const testHotbarSwap = process.env.MC_PLAIN_HOTBAR_SWAP === '1'
 const testCursorSwap = process.env.MC_PLAIN_CURSOR_SWAP === '1'
 const testCollect = process.env.MC_PLAIN_DOUBLE_CLICK === '1'
 const testOffhand = process.env.MC_PLAIN_OFFHAND_SWAP === '1'
+const testSlotThrow = process.env.MC_PLAIN_SLOT_THROW === '1'
 const testCursorDrop = process.env.MC_PLAIN_CURSOR_DROP === '1'
 const servers = []
 const clients = new Set()
@@ -59,7 +60,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'morecore.toml'),
     '[world]\nexperimental-ground-items = true\n' +
     (experimental ? 'experimental-plain-inventory = true\n' : '') +
-    (testCursorDrop ? 'experimental-ground-drops = true\n' : ''))
+    (testCursorDrop || testSlotThrow ? 'experimental-ground-drops = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -127,7 +128,7 @@ function enter (server, profile) {
   })
   bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
   state.dropItems = new Map()
-  if (testCursorDrop) {
+  if (testCursorDrop || testSlotThrow) {
     bot._client.on('entity_metadata', p => {
       const item = p.metadata?.find(entry => entry.key === (state.legacy ? 7 : 8))?.value
       if (item?.itemId !== undefined) state.dropItems.set(p.entityId, item)
@@ -250,7 +251,8 @@ async function check (server, state, index, enabled) {
     if (testCursorDrop) {
       click(state, 36, { forged: true })
       click(state, -999, { forged: true })
-    } else if (testOffhand) click(state, 36, { mode: 2, mouseButton: 40, forged: true })
+    } else if (testSlotThrow) click(state, 36, { mode: 4, forged: true })
+    else if (testOffhand) click(state, 36, { mode: 2, mouseButton: 40, forged: true })
     else if (testCollect) click(state, 9, { mode: 6, forged: true })
     else if (testHotbarSwap) click(state, 9, { mode: 2, mouseButton: 0, forged: true })
     else click(state, 36, { forged: true })
@@ -259,6 +261,46 @@ async function check (server, state, index, enabled) {
     await teleport(server, state, [x, 4, 7.5])
     inventory(5, 0, 0, 'feature off')
     console.log(`PASS ${state.version}: no inventory movement without opt-in.`)
+    return
+  }
+
+  if (testSlotThrow) {
+    await perform(36, { mode: 1 }, true, [0, 5, 0], 'shift trusted stack to backpack')
+    const direct = async (slot, mouseButton, expected, message, accepted = true, stateId = state.stateId) => {
+      const first = state.packets.length
+      const action = click(state, slot, { mode: 4, mouseButton, stateId, forged: true })
+      const ack = () => state.packets.slice(first).find(p => p.name === 'transaction' && p.action === action)
+      if (state.legacy) {
+        await wait(ack, 'missing throw ACK: ' + message)
+        assert.equal(ack().accepted, accepted, message)
+        if (!accepted) state.bot._client.write('transaction', { windowId: 0, action, accepted: true })
+      }
+      await wait(() => state.packets.slice(first).some(p => p.name === 'window_items') &&
+        count(state.slots[9]) === expected, 'no throw reconciliation: ' + message)
+      assert.equal(count(state.cursor), 0)
+      assert.equal(count(state.slots[36]), 0)
+    }
+    const look = yaw => {
+      const flags = state.legacy ? { onGround: true }
+        : { flags: { onGround: true, hasHorizontalCollision: false } }
+      state.bot._client.write('look', { yaw, pitch: 0, ...flags })
+    }
+    const original = state.stateId
+    look(0)
+    await direct(9, 0, 4, 'Q throws precisely one from unselected backpack slot')
+    if (!state.legacy) {
+      assert.notEqual(state.stateId, original, 'window throw must advance state id')
+      await direct(9, 0, 4, 'stale Q changes nothing', false, original)
+    }
+    look(180)
+    await direct(9, 1, 0, 'Ctrl+Q throws the remaining stack')
+    await direct(9, 1, 0, 'empty slot cannot throw', false)
+    const drops = () => state.drops.slice(1).map(p => state.dropItems.get(p.entityId)).filter(Boolean)
+    await wait(() => drops().length === 2, 'missing exact thrown stacks')
+    const stone = state.bot.registry.itemsByName.stone.id
+    assert.deepEqual(drops().map(item => [item.itemId, count(item)]), [[stone, 1], [stone, 4]])
+    assert.ok(state.slots.every(slot => count(slot) === 0), 'forged click created an inventory stack')
+    console.log(`PASS ${state.version}: Q and Ctrl+Q throw one and then the remaining stack from the backpack; stale and empty clicks yield no item.`)
     return
   }
 

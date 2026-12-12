@@ -319,6 +319,20 @@ fn plain_note_sound(instrument: &str) -> Option<&'static str> {
 }
 
 /// A limited direct source model: only an adjacent redstone block, never indirect inputs.
+fn adjacent_redstone_block(neighbors: [Option<BlockState>; 6]) -> Option<bool> {
+    if neighbors
+        .iter()
+        .flatten()
+        .any(|n| n.is_valid() && n.block().name == "redstone_block")
+    {
+        Some(true)
+    } else if neighbors.iter().all(|n| n.is_some_and(BlockState::is_valid)) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 pub(in crate::game) fn direct_note_power(
     state: BlockState,
     neighbors: [Option<BlockState>; 6],
@@ -327,19 +341,28 @@ pub(in crate::game) fn direct_note_power(
         return None;
     }
     let old = state.get("powered")? == "true";
-    let new = if neighbors
-        .iter()
-        .flatten()
-        .any(|n| n.is_valid() && n.block().name == "redstone_block")
-    {
-        true
-    } else if neighbors.iter().all(|n| n.is_some_and(BlockState::is_valid)) {
-        false
-    } else {
-        return None;
-    };
+    let new = adjacent_redstone_block(neighbors)?;
     (old != new).then_some(())?;
     Some((state.with("powered", if new { "true" } else { "false" })?, new))
+}
+
+/// A dry iron trapdoor follows direct power; this does not change hinge geometry,
+/// perform fluid updates, or open any other trapdoor family.
+pub(in crate::game) fn direct_iron_trapdoor_power(
+    state: BlockState,
+    neighbors: [Option<BlockState>; 6],
+) -> Option<BlockState> {
+    if !state.is_valid() || state.block().name != "iron_trapdoor" || state.get("waterlogged") != Some("false")
+    {
+        return None;
+    }
+    let next = if adjacent_redstone_block(neighbors)? {
+        "true"
+    } else {
+        "false"
+    };
+    let replacement = state.with("powered", next)?.with("open", next)?;
+    (replacement != state).then_some(replacement)
 }
 
 /// Play the existing supported note and instrument without advancing the pitch.
@@ -703,6 +726,38 @@ mod tests {
         assert!(bite_plain_cake(cake).is_none());
         assert!(bite_plain_cake(BlockState::default_of("candle_cake").unwrap()).is_none());
         assert!(bite_plain_cake(BlockState(u16::MAX)).is_none());
+    }
+
+    #[test]
+    fn direct_iron_trapdoor_power_preserves_mount_and_requires_known_negative() {
+        let closed = BlockState::parse(
+            "iron_trapdoor[facing=east,half=top,open=false,powered=false,waterlogged=false]",
+        )
+        .unwrap();
+        let open = closed
+            .with("powered", "true")
+            .unwrap()
+            .with("open", "true")
+            .unwrap();
+        for face in 0..6 {
+            let mut neighbors = [None; 6];
+            neighbors[face] = BlockState::default_of("redstone_block");
+            assert_eq!(direct_iron_trapdoor_power(closed, neighbors), Some(open));
+            assert_eq!(direct_iron_trapdoor_power(open, neighbors), None);
+            neighbors[face] = Some(BlockState::AIR);
+            assert_eq!(direct_iron_trapdoor_power(open, neighbors), None);
+        }
+        let air = [Some(BlockState::AIR); 6];
+        assert_eq!(direct_iron_trapdoor_power(open, air), Some(closed));
+        assert_eq!(direct_iron_trapdoor_power(closed, air), None);
+        let source = [BlockState::default_of("redstone_block"); 6];
+        for other in [
+            closed.with("waterlogged", "true").unwrap(),
+            BlockState::default_of("oak_trapdoor").unwrap(),
+            BlockState(u16::MAX),
+        ] {
+            assert_eq!(direct_iron_trapdoor_power(other, source), None);
+        }
     }
 
     #[test]

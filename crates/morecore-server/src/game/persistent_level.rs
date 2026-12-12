@@ -350,6 +350,12 @@ impl PersistentLevel {
         }
     }
 
+    /// The yaw and pitch checked on open, retained in level.dat on subsequent saves.
+    pub(super) fn spawn_rotation(&self) -> [f32; 2] {
+        let spawn = self.level.spawn().expect("world spawn validated on open");
+        [spawn.yaw, spawn.pitch]
+    }
+
     pub fn metadata(&self) -> WorldMetadata {
         self.metadata
     }

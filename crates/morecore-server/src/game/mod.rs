@@ -512,6 +512,7 @@ impl WorldRuntime {
             info.age = metadata.age;
             info.day_time = metadata.day_time;
             info.spawn = metadata.spawn;
+            info.spawn_rotation = level.spawn_rotation();
             let chunks = PersistentChunks::start(level.world_root(), dim, config.pregen_only)
                 .map_err(|e| format!("cannot start world storage for {}: {e}", dim.key()))?;
             root = Some(level.world_root().to_owned());
@@ -2471,7 +2472,9 @@ impl Game {
         } else {
             self.config.dimension
         };
-        let spawn = self.world_for(initial).spawn;
+        let world = self.world_for(initial);
+        let spawn = world.spawn;
+        let [yaw, pitch] = world.spawn_rotation;
         let pos = [
             f64::from(spawn.x) + 0.5,
             f64::from(spawn.y),
@@ -2490,8 +2493,8 @@ impl Game {
             game_mode: self.join_game_mode,
             op_level,
             pos,
-            yaw: 0.0,
-            pitch: 0.0,
+            yaw,
+            pitch,
             on_ground: true,
             sneaking: false,
             sprinting: false,

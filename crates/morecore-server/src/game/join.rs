@@ -112,8 +112,8 @@ pub(super) fn send_join(g: &Game, dimension: Dimension, p: &mut Player) {
     p.conn.send(&SetDefaultSpawnPosition {
         dimension: world.name,
         pos: world.spawn,
-        yaw: 0.0,
-        pitch: 0.0,
+        yaw: world.spawn_rotation[0],
+        pitch: world.spawn_rotation[1],
     });
     if v.has_configuration_state() {
         // The loading screen waits for this and the chunk at the player's position.
@@ -185,8 +185,8 @@ pub(super) fn send_dimension_change(
     player.conn.send(&SetDefaultSpawnPosition {
         dimension: world.name,
         pos: world.spawn,
-        yaw: 0.0,
-        pitch: 0.0,
+        yaw: world.spawn_rotation[0],
+        pitch: world.spawn_rotation[1],
     });
     if player.version.has_configuration_state() {
         player.conn.send(&GameEvent {

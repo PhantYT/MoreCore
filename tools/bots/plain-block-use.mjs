@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
 const notePowerFixture = process.env.MC_PLAIN_NOTE_POWER === '1'
 const campfireFixture = process.env.MC_PLAIN_CAMPFIRE_TOOLS === '1'
 const pathFixture = process.env.MC_PLAIN_SHOVEL_PATH === '1'
@@ -62,10 +63,10 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || cakeFixture || notePowerFixture) {
+  if (experimental || cakeFixture || notePowerFixture || trapdoorPowerFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (experimental ? 'experimental-block-use = true\n' : '') +
-      (notePowerFixture ? 'experimental-direct-redstone = true\n' : '') +
+      (notePowerFixture || trapdoorPowerFixture ? 'experimental-direct-redstone = true\n' : '') +
       (cakeFixture ? 'experimental-vitals = true\nexperimental-food = true\n' : ''))
   }
   const proc = spawn(binary, [], {
@@ -196,6 +197,42 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (trapdoorPowerFixture) {
+    const iron = at(0, 1)
+    const first = at(0, 2)
+    const second = at(-1, 1)
+    const remote = at(0, 3)
+    await place('iron_trapdoor', 0, iron)
+    const mount = Object.entries(block(actor, iron).getProperties())
+      .filter(([key]) => key !== 'open' && key !== 'powered')
+    const exact = powered => both(state => block(state, iron)?.name === 'iron_trapdoor' &&
+      property(state, iron, 'open') === String(powered) &&
+      property(state, iron, 'powered') === String(powered) &&
+      mount.every(([key, value]) => property(state, iron, key) === String(value)))
+    const clear = async pos => {
+      select(4)
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => both(state => block(state, pos)?.name === 'air'), 'source removal missing')
+      await sendFence()
+    }
+    select(4)
+    use(iron, 1)
+    await sendFence()
+    assert.ok(exact(false), 'iron trapdoor opened by hand')
+    await place('redstone_block', 0, remote)
+    await sendFence()
+    assert.ok(exact(false), 'non-adjacent source opened iron trapdoor')
+    await place('redstone_block', 0, first)
+    await sendFence()
+    assert.ok(exact(enabled), 'adjacent source did not set open and powered together')
+    await place('redstone_block', 0, second)
+    await clear(first)
+    assert.ok(exact(enabled), 'removal of redundant source changed trapdoor')
+    await clear(second)
+    assert.ok(exact(false), 'last direct source removal did not close iron trapdoor')
+    console.log(`PASS ${actor.version}: direct iron trapdoor power (flag ${enabled}), placement and manual-use controls.`)
+    return
   }
   if (notePowerFixture) {
     const open = at(0, 1)

@@ -1774,9 +1774,9 @@ impl Region {
         }
     }
 
-    fn refresh_direct_note_power(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
-        const MAX_NOTE_POWER_EDITS: usize = 64;
-        if changed.len() > MAX_NOTE_POWER_EDITS {
+    fn refresh_direct_block_power(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
+        const MAX_DIRECT_POWER_EDITS: usize = 64;
+        if changed.len() > MAX_DIRECT_POWER_EDITS {
             return;
         }
         let mut candidates = Vec::with_capacity(changed.len() * 7);
@@ -1795,10 +1795,19 @@ impl Region {
                     .then(|| self.chunks.loaded_terrain_block(at))
                     .flatten()
             };
-            let Some(state) = read(pos).filter(|s| s.is_valid() && s.block().name == "note_block") else {
+            let Some(state) = read(pos).filter(|s| s.is_valid()) else {
                 continue;
             };
+            if !matches!(state.block().name, "note_block" | "iron_trapdoor") {
+                continue;
+            }
             let neighbors = Direction::ALL.map(|side| read(pos.relative(side)));
+            if state.block().name == "iron_trapdoor" {
+                if let Some(replacement) = block::toggle_use::direct_iron_trapdoor_power(state, neighbors) {
+                    self.change_blocks_raw(ctx, &[(pos, replacement)], None);
+                }
+                continue;
+            }
             let Some((replacement, rising)) = block::toggle_use::direct_note_power(state, neighbors) else {
                 continue;
             };
@@ -1817,7 +1826,7 @@ impl Region {
         if ctx.config.experimental_block_use {
             self.refresh_plain_note_bases(ctx, changes);
             if ctx.config.experimental_direct_redstone {
-                self.refresh_direct_note_power(ctx, changes);
+                self.refresh_direct_block_power(ctx, changes);
             }
         }
         if ctx.config.gravity_integration && !ctx.config.persistent_world && !ctx.config.pregen_only {
@@ -4668,6 +4677,23 @@ impl Region {
         }
     }
 
+    fn try_plain_window_throw(&mut self, ctx: &Shared<'_>, i: usize, slot: i16, all: bool) -> bool {
+        let Some(stack) = self.players[i].inventory.plain_window_throw(slot, all) else {
+            return false;
+        };
+        let Some(entity) = self.plain_drop_entity(ctx, i, stack) else {
+            return false;
+        };
+        if !self.players[i]
+            .inventory
+            .commit_plain_window_throw(slot, all, stack)
+        {
+            return false;
+        }
+        self.add_ground_item(entity);
+        true
+    }
+
     pub(super) fn handle_plain_inventory_click(
         &mut self,
         ctx: &Shared<'_>,
@@ -4697,9 +4723,13 @@ impl Region {
             && matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
             && click.state_id.is_none_or(|id| id == p.inventory.state_id());
         let outside = click.slot == -999 && click.mode == 0 && matches!(click.button, 0 | 1);
+        let throwing = click.mode == 4 && matches!(click.button, 0 | 1);
         let accepted = eligible
             && if outside {
                 ctx.config.experimental_ground_drops && self.try_plain_cursor_drop(ctx, i, click.button == 0)
+            } else if throwing {
+                ctx.config.experimental_ground_drops
+                    && self.try_plain_window_throw(ctx, i, click.slot, click.button == 1)
             } else {
                 let p = &mut self.players[i];
                 match (click.mode, click.button) {

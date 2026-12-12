@@ -858,6 +858,37 @@ impl Inventory {
         (MAIN_START..OFFHAND).contains(&slot).then_some(slot)
     }
 
+    /// Q/Ctrl+Q while hovering an ordinary window-0 slot. The cursor must be
+    /// empty; special slots and stacks with separate provenance are excluded.
+    pub(super) fn plain_window_throw(&self, slot: i16, all: bool) -> Option<ItemStack> {
+        let slot = Self::window_click_slot(slot)?;
+        let special = self.trusted_hoes | self.trusted_combat;
+        if self.plain_cursor.is_some() || special & (1 << slot) != 0 {
+            return None;
+        }
+        let (stack, _) = self.known_window_stack(slot)?;
+        Some(ItemStack::new(stack.item, if all { stack.count } else { 1 }))
+    }
+
+    /// The caller has already made space for the matching ground entity.
+    pub(super) fn commit_plain_window_throw(&mut self, slot: i16, all: bool, drop: ItemStack) -> bool {
+        if self.plain_window_throw(slot, all) != Some(drop) {
+            return false;
+        }
+        let Some(slot) = Self::window_click_slot(slot) else {
+            return false;
+        };
+        let Some(stack) = self.get(slot) else {
+            return false;
+        };
+        if stack.count == drop.count {
+            self.set(slot, None);
+        } else {
+            self.set_plain(slot, ItemStack::new(stack.item, stack.count - drop.count));
+        }
+        true
+    }
+
     fn same_window_count(&self, slot: usize, item: u16) -> Option<i32> {
         if self.get(slot).is_none() {
             return Some(0);
@@ -1530,6 +1561,36 @@ mod tests {
 
     fn named(name: &str, count: i32) -> ItemStack {
         ItemStack::new(morecore_data::item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn ordinary_window_throw_keeps_cursor_and_special_slots_out_of_the_transaction() {
+        let mut inv = Inventory::default();
+        inv.set_plain(MAIN_START, named("stone", 5));
+        inv.set_plain(CRAFT_START, named("stone", 5));
+        inv.set_plain(OFFHAND, named("stone", 5));
+        inv.set(MAIN_START + 1, Some(named("stone", 5)));
+        for excluded in [CRAFT_START, OFFHAND, MAIN_START + 1] {
+            assert_eq!(inv.plain_window_throw(excluded as i16, false), None);
+        }
+
+        let slot = MAIN_START as i16;
+        assert!(inv.click_plain_right(slot));
+        assert_eq!(inv.plain_window_throw(slot, false), None);
+        assert!(inv.click_plain_left(slot));
+
+        let _ = inv.take_changes();
+        let state = inv.state_id();
+        let one = inv.plain_window_throw(slot, false).unwrap();
+        assert_eq!(one, named("stone", 1));
+        assert!(!inv.commit_plain_window_throw(slot, false, named("dirt", 1)));
+        assert!(inv.commit_plain_window_throw(slot, false, one));
+        assert_eq!(inv.get(MAIN_START), Some(named("stone", 4)));
+        assert_ne!(inv.take_changes().unwrap().state_id, state);
+        assert_eq!(inv.plain_window_throw(slot, true), Some(named("stone", 4)));
+        assert!(inv.commit_plain_window_throw(slot, true, named("stone", 4)));
+        assert!(!inv.commit_plain_window_throw(slot, true, named("stone", 4)));
+        assert_eq!(inv.get(MAIN_START), None);
     }
 
     #[test]

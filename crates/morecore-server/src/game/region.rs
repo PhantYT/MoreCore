@@ -1221,6 +1221,21 @@ impl Region {
             {
                 usize::from(p.inventory.plain_cursor_drop(click.button == 0).is_some())
             }
+            Some(PlayPacket::ContainerClick(click))
+                if config.experimental_ground_drops
+                    && config.experimental_plain_inventory
+                    && p.open_chest.is_none()
+                    && matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
+                    && click.window == 0
+                    && click.mode == 4
+                    && matches!(click.button, 0 | 1) =>
+            {
+                usize::from(
+                    p.inventory
+                        .plain_window_throw(click.slot, click.button == 1)
+                        .is_some(),
+                )
+            }
             Some(PlayPacket::PlayerAction {
                 action: Action::DropItem | Action::DropAllItems,
                 ..
