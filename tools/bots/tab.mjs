@@ -370,6 +370,16 @@ try {
     await expectCommand(admin, '/execute unless block ~ 100 ~ air', /commands.execute.conditional.fail/)
     await expectCommand(admin, '/execute unless block 123456 100 123456 air', /requires loaded terrain/)
     await expectCommand(admin, '/execute if block ~ 100 ~ minecraft:not_a_block', /Expected a known block id/)
+    // Server canonical tags are the same regardless of the native client protocol.
+    await expectCommand(admin, '/execute if block ~ 3 ~ #minecraft:dirt', /commands.execute.conditional.pass/)
+    await expectCommand(admin, '/execute if block ~ 3 ~ #dirt', /commands.execute.conditional.pass/)
+    await expectCommand(admin, '/execute if block ~ 3 ~ #minecraft:logs', /commands.execute.conditional.fail/)
+    await expectCommand(admin, '/execute unless block ~ 3 ~ #minecraft:logs', /commands.execute.conditional.pass/)
+    await expectCommand(guest, '/execute if block ~ 3 ~ #dirt', /command.unknown.command/)
+    await expectCommand(admin, '/execute unless block 123456 3 123456 #dirt', /requires loaded terrain/)
+    for (const tag of ['#minecraft:missing_morecore_tag', '#dirt[]', '#dirt[snowy=false]', '#dirt{}']) {
+      await expectCommand(admin, '/execute unless block ~ 3 ~ ' + tag, /Expected a known block id/)
+    }
     // The loaded flat terrain is grass_block with snowy=false on all three protocols.
     const snowy = '/execute if block ~ 3 ~ minecraft:grass_block'
     await expectCommand(admin, snowy + '[snowy=false]', /commands.execute.conditional.pass/)

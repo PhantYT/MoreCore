@@ -1,4 +1,4 @@
-//! A small scheduled path-to-dirt update under exact solid stone.
+//! A small scheduled soil-to-dirt update under exact solid stone.
 
 use morecore_data::BlockState;
 
@@ -12,11 +12,33 @@ pub fn replacement(path: Option<BlockState>, cover: Option<BlockState>) -> Optio
         .flatten()
 }
 
+pub fn farmland_replacement(farm: BlockState, cover: Option<BlockState>) -> Option<BlockState> {
+    (farm.is_valid()
+        && farm.block().name == "farmland"
+        && cover.is_some_and(|s| s.is_valid() && s.block().name == "stone"))
+    .then(|| BlockState::default_of("dirt"))
+    .flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::game::button_queue::{ButtonQueue, ButtonRelease, ReleaseKind};
     use morecore_types::BlockPos;
+
+    #[test]
+    fn exact_stone_cover_converts_moist_or_dry_farmland_but_never_a_gate() {
+        let stone = BlockState::default_of("stone");
+        let gate = BlockState::default_of("oak_fence_gate");
+        for value in [0, 7] {
+            let farm = BlockState::parse(&format!("farmland[moisture={value}]")).unwrap();
+            assert_eq!(farmland_replacement(farm, stone), BlockState::default_of("dirt"));
+            assert_eq!(farmland_replacement(farm, gate), None);
+            assert_eq!(farmland_replacement(farm, Some(BlockState::AIR)), None);
+            assert_eq!(farmland_replacement(farm, None), None);
+        }
+        assert_eq!(farmland_replacement(BlockState::AIR, stone), None);
+    }
 
     #[test]
     fn exact_cover_and_lifecycle_refuse_unknown_gate_or_replaced_path() {

@@ -882,13 +882,9 @@ impl Region {
             }
             if entry.kind == ReleaseKind::DirtPathCover {
                 let current = self.chunks.loaded_terrain_block(entry.pos);
-                let cover = self
-                    .chunks
-                    .loaded_terrain_block(entry.pos.relative(morecore_types::Direction::Up));
-                if ctx.config.experimental_dirt_path_cover
-                    && self.may_use(entry.pos.chunk())
+                if self.may_use(entry.pos.chunk())
                     && current == Some(entry.expected)
-                    && super::block::dirt_path_cover::replacement(current, cover) == Some(entry.released)
+                    && self.covered_soil_replacement(ctx, entry.pos, entry.expected) == Some(entry.released)
                 {
                     self.change_blocks(ctx, &[(entry.pos, entry.released)], None);
                 }
@@ -1436,6 +1432,26 @@ impl Region {
                         }
                     })
                     .unwrap_or(0)
+            }
+            Some(PlayPacket::UseItemOn {
+                hand: morecore_protocol::packets::play::Hand::Main,
+                pos,
+                ..
+            }) if config.experimental_tall_flower_fertilization
+                && p.game_mode == GameMode::Survival
+                && p.vitals.is_alive()
+                && super::interact::survival_fertilizer(
+                    &p.inventory,
+                    morecore_protocol::packets::play::Hand::Main,
+                )
+                .is_some() =>
+            {
+                usize::from(
+                    chunks
+                        .loaded_terrain_block(*pos)
+                        .and_then(super::interact::tall_flower_drop)
+                        .is_some(),
+                )
             }
             Some(PlayPacket::UseItemOn {
                 hand: morecore_protocol::packets::play::Hand::Main,

@@ -156,6 +156,7 @@ pub struct ServerConfig {
     pub experimental_tall_flower_soil: bool,
     pub experimental_chorus_flower_support: bool,
     pub experimental_crop_fertilization: bool,
+    pub experimental_tall_flower_fertilization: bool,
     pub experimental_natural_crop_growth: bool,
     pub experimental_stem_fruit: bool,
     pub natural_crop_growth_chance_denominator: u32,
@@ -181,6 +182,7 @@ pub struct ServerConfig {
     pub experimental_campfire_hay_signal: bool,
     pub experimental_wet_campfire_placement: bool,
     pub experimental_dirt_path_cover: bool,
+    pub experimental_farmland_stone_cover: bool,
     pub experimental_single_soul_bubble: bool,
     pub experimental_single_magma_bubble: bool,
     pub experimental_ground_drops: bool,
@@ -599,6 +601,8 @@ impl ServerConfig {
                 && !core.world.persistent,
             experimental_dry_wall_coral_fan_decay: core.world.experimental_dry_wall_coral_fan_decay
                 && !core.world.persistent,
+            experimental_farmland_stone_cover: core.world.experimental_farmland_stone_cover
+                && !core.world.persistent,
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces
                 && core.world.experimental_neighbor_connections
                 && !core.world.persistent,
@@ -624,6 +628,10 @@ impl ServerConfig {
             experimental_bamboo_sapling_support: core.world.experimental_bamboo_sapling_support
                 && !core.world.persistent,
             experimental_crop_fertilization: core.world.experimental_crop_fertilization
+                && !core.world.persistent,
+            experimental_tall_flower_fertilization: core.world.experimental_tall_flower_fertilization
+                && core.world.experimental_crop_fertilization
+                && core.world.experimental_ground_items
                 && !core.world.persistent,
             experimental_natural_crop_growth: core.world.experimental_natural_crop_growth
                 && !core.world.persistent,

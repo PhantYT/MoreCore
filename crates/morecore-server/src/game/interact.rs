@@ -336,7 +336,7 @@ fn sea_pickle_drops(state: BlockState) -> Option<ItemStack> {
     Some(ItemStack::new(morecore_data::item_by_name("sea_pickle")?, count))
 }
 
-fn tall_flower_drop(lower: BlockState) -> Option<ItemStack> {
+pub(super) fn tall_flower_drop(lower: BlockState) -> Option<ItemStack> {
     if !lower.is_valid() || lower.get("half") != Some("lower") {
         return None;
     }
@@ -393,7 +393,10 @@ fn usable_creative_hoe(stack: ItemStack) -> bool {
 
 /// Survival growth requires an attested ordinary selected stack; a visible
 /// client-provided ItemStack is not sufficient proof of its components.
-fn survival_fertilizer(inventory: &inventory::Inventory, hand: Hand) -> Option<inventory::PlainDropPlan> {
+pub(super) fn survival_fertilizer(
+    inventory: &inventory::Inventory,
+    hand: Hand,
+) -> Option<inventory::PlainDropPlan> {
     if hand != Hand::Main {
         return None;
     }
@@ -2446,8 +2449,8 @@ impl Region {
         if ctx.config.experimental_single_soul_bubble || ctx.config.experimental_single_magma_bubble {
             self.refresh_single_bubble(ctx, changes);
         }
-        if ctx.config.experimental_dirt_path_cover {
-            self.refresh_dirt_path_cover(ctx, changes);
+        if ctx.config.experimental_dirt_path_cover || ctx.config.experimental_farmland_stone_cover {
+            self.refresh_soil_cover(ctx, changes);
         }
         if ctx.config.experimental_snowy_ground {
             self.refresh_snowy_ground(ctx, changes);
@@ -3470,9 +3473,34 @@ impl Region {
         }
     }
 
-    fn refresh_dirt_path_cover(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
+    pub(super) fn covered_soil_replacement(
+        &self,
+        ctx: &Shared<'_>,
+        pos: BlockPos,
+        state: BlockState,
+    ) -> Option<BlockState> {
+        let cover = self.chunks.loaded_terrain_block(pos.relative(Direction::Up));
+        if ctx.config.experimental_dirt_path_cover
+            && let Some(dirt) = block::dirt_path_cover::replacement(Some(state), cover)
+        {
+            return Some(dirt);
+        }
+        if ctx.config.experimental_farmland_stone_cover
+            && let Some(dirt) = block::dirt_path_cover::farmland_replacement(state, cover)
+            && self.players.len() <= 32
+            && !self
+                .players
+                .iter()
+                .any(|p| !p.removed && p.game_mode != GameMode::Spectator && overlaps(p, pos))
+        {
+            return Some(dirt);
+        }
+        None
+    }
+
+    fn refresh_soil_cover(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
         use super::button_queue::{ButtonRelease, ReleaseKind};
-        use block::dirt_path_cover::{CONVERSION_TICKS, replacement};
+        use block::dirt_path_cover::CONVERSION_TICKS;
 
         if changed.len() > 32 {
             return;
@@ -3489,11 +3517,12 @@ impl Region {
         candidates.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
         candidates.dedup();
         for pos in candidates {
-            let path = self.chunks.loaded_terrain_block(pos);
-            let above = pos.relative(Direction::Up);
-            let cover = self.chunks.loaded_terrain_block(above);
+            let plan = self.chunks.loaded_terrain_block(pos).and_then(|state| {
+                self.covered_soil_replacement(ctx, pos, state)
+                    .map(|dirt| (state, dirt))
+            });
             let pending = self.buttons.peek(pos);
-            if let Some((expected, released)) = path.zip(replacement(path, cover)) {
+            if let Some((expected, released)) = plan {
                 if pending.is_none() {
                     self.schedule_button(ButtonRelease {
                         pos,
@@ -6022,7 +6051,16 @@ impl Region {
         let till = ctx.config.experimental_farmland_tilling && held.is_some_and(is_hoe);
         if fertilize || till {
             let changed = if fertilize {
-                self.try_fertilize_crop(ctx, i, hand, pos, sequence)
+                if ctx.config.experimental_tall_flower_fertilization
+                    && let Some(lower) = self
+                        .chunks
+                        .loaded_terrain_block(pos)
+                        .filter(|&state| tall_flower_drop(state).is_some())
+                {
+                    self.try_fertilize_tall_flower(ctx, i, hand, (pos, face, sequence), lower)
+                } else {
+                    self.try_fertilize_crop(ctx, i, hand, pos, sequence)
+                }
             } else {
                 self.try_till_farmland(ctx, i, hand, pos, face)
             };
@@ -6291,6 +6329,82 @@ impl Region {
         }
         self.publish_block_change(ctx, pos, old, new, None);
         self.notify_block_changes(ctx, &change);
+        true
+    }
+
+    /// One trusted bone meal yields exactly one ordinary copy from an intact
+    /// lower tall-flower half. No terrain edit or duplicate entity on rejection.
+    fn try_fertilize_tall_flower(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        hand: Hand,
+        hit: (BlockPos, Direction, i32),
+        lower: BlockState,
+    ) -> bool {
+        let (pos, face, sequence) = hit;
+        let p = &self.players[player];
+        let legacy = p.version == ProtocolVersion::V1_16_5;
+        if hand != Hand::Main
+            || p.game_mode != GameMode::Survival
+            || !p.vitals.is_alive()
+            || (!legacy
+                && (sequence < 0 || p.last_crop_harvest_sequence.is_some_and(|last| sequence <= last)))
+            || !self.vetted_terrain_item_target(ctx, player, pos)
+            || !self
+                .chunks
+                .loaded_terrain_block(pos.relative(Direction::Up))
+                .is_some_and(|upper| matching_tall_flower_upper(lower, upper))
+            || !self
+                .chunks
+                .loaded_terrain_block(pos.relative(Direction::Down))
+                .is_some_and(block::crop_soil::tall_flower_floor)
+            || self.drop_slot_count() >= super::region::GROUND_ITEM_ADMISSION
+        {
+            return false;
+        }
+        let [x, y, z] = p.pos;
+        if !clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+            self.may_use(sample.chunk())
+                && self
+                    .chunks
+                    .loaded_terrain_block(sample)
+                    .is_some_and(BlockState::is_air)
+        }) {
+            return false;
+        }
+        let Some(payment) = survival_fertilizer(&p.inventory, hand) else {
+            return false;
+        };
+        let Some(stack) = tall_flower_drop(lower) else {
+            return false;
+        };
+        let Some(id) = ctx.ground_drop_id.and_then(|ids| ids.at(0)) else {
+            return false;
+        };
+        let [x, y, z] = [pos.x, pos.y, pos.z].map(f64::from);
+        let Some(drop) = super::ground_item::GroundItem::new(
+            id,
+            rand::random::<u128>().max(1),
+            [x + 0.5, y + 0.125, z + 0.5],
+            stack,
+            ctx.tick,
+            ctx.world.min_y(),
+            ctx.world.max_y(),
+        ) else {
+            return false;
+        };
+        if self.ground_items.try_reserve(1).is_err() {
+            return false;
+        }
+        let p = &mut self.players[player];
+        if !p.inventory.commit_plain_drop(payment) {
+            return false;
+        }
+        if !legacy {
+            p.last_crop_harvest_sequence = Some(sequence);
+        }
+        self.add_ground_item(drop);
         true
     }
 

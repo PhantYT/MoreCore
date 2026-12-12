@@ -35,12 +35,14 @@ const composterFixture = process.env.MC_PLAIN_COMPOSTERS === '1'
 const spongeFixture = process.env.MC_PLAIN_SPONGE_POCKETS === '1'
 const lilyFixture = process.env.MC_PLAIN_LILY_PADS === '1'
 const lilyFlowing = process.env.MC_PLAIN_LILY_FLOWING === '1'
+const tallFlowerFertilizer = process.env.MC_PLAIN_TALL_FLOWER_FERTILIZER === '1'
 const tallFlowerSoilFixture = process.env.MC_PLAIN_TALL_FLOWER_SOIL === '1'
 const spongeDryingFixture = process.env.MC_PLAIN_NETHER_SPONGE_DRYING === '1'
 const spongeDryingOverworld = process.env.MC_PLAIN_SPONGE_OVERWORLD === '1'
 const chorusFlowerFixture = process.env.MC_PLAIN_CHORUS_FLOWER === '1'
 const snowyGroundFixture = process.env.MC_PLAIN_SNOWY_GROUND === '1'
 const pathCoverFixture = process.env.MC_PLAIN_DIRT_PATH_COVER === '1'
+const farmlandCoverFixture = process.env.MC_PLAIN_FARMLAND_STONE_COVER === '1'
 const campfireHayFixture = process.env.MC_PLAIN_CAMPFIRE_HAY_SIGNAL === '1'
 const campfireWetFixture = process.env.MC_PLAIN_WET_CAMPFIRE_PLACEMENT === '1'
 const campfireFlowing = process.env.MC_PLAIN_CAMPFIRE_FLOWING === '1'
@@ -117,7 +119,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -138,10 +140,14 @@ async function launch (label, experimental) {
       (campfireWetFixture && experimental ? 'experimental-wet-campfire-placement = true\n' : '') +
       (campfireHayFixture && experimental ? 'experimental-campfire-hay-signal = true\n' : '') +
       (pathCoverFixture && experimental ? 'experimental-dirt-path-cover = true\n' : '') +
+      (farmlandCoverFixture ? 'experimental-farmland-tilling = true\n' : '') +
+      (farmlandCoverFixture && experimental ? 'experimental-farmland-stone-cover = true\n' : '') +
       (snowyGroundFixture && experimental ? 'experimental-snowy-ground = true\n' : '') +
       (chorusFlowerFixture && experimental ? 'experimental-chorus-flower-support = true\n' : '') +
       (spongeDryingFixture ? `dimension = "${spongeDryingOverworld ? 'overworld' : 'nether'}"\nflat-base-y = 0\nflat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block"\n` : '') +
       (spongeDryingFixture && experimental ? 'experimental-nether-sponge-drying = true\n' : '') +
+      (tallFlowerFertilizer ? 'experimental-tall-flower-soil = true\nexperimental-crop-fertilization = true\nexperimental-ground-items = true\n' : '') +
+      (tallFlowerFertilizer && experimental ? 'experimental-tall-flower-fertilization = true\n' : '') +
       (tallFlowerSoilFixture && experimental ? 'experimental-tall-flower-soil = true\n' : '') +
       (lilyFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${lilyFlowing ? 3 : 0}]"\n` : '') +
       (lilyFixture && experimental ? 'experimental-lily-pad-surface = true\n' : '') +
@@ -308,6 +314,79 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (tallFlowerFertilizer) {
+    const flower = at(0, 2)
+    const upper = flower.offset(0, 1, 0)
+    const intact = () => both(state => block(state, flower)?.name === 'sunflower' &&
+      block(state, upper)?.name === 'sunflower' &&
+      property(state, flower, 'half') === 'lower' && property(state, upper, 'half') === 'upper')
+    const drops = []
+    const stacks = new Map()
+    actor.bot._client.on('spawn_entity', p => {
+      if (p.type === actor.bot.registry.entitiesByName.item.id) drops.push(p)
+    })
+    actor.bot._client.on('entity_metadata', packet => {
+      const item = packet.metadata.find(entry => entry.key === (actor.legacy ? 7 : 8))?.value
+      if (item?.itemId !== undefined) stacks.set(packet.entityId, item)
+    })
+    const inventory = name => actor.bot.inventory.items().filter(item => item.name === name)
+      .reduce((n, item) => n + item.count, 0)
+    await place('sunflower', 0, flower, upper)
+    actor.bot._client.write('set_creative_slot', { slot: 36, item: Item.toNotch(null) })
+    actor.bot._client.write('set_creative_slot', { slot: 44,
+      item: Item.toNotch(new Item(actor.bot.registry.itemsByName.bone_meal.id, 1)) })
+    select(8)
+    actor.bot.chat('/gamemode survival')
+    await wait(() => actor.bot.game.gameMode === 'survival', 'could not enter Survival')
+    const useFace = (target, sequence = ++actor.sequence) => actor.bot._client.write('block_place', {
+      hand: 0, location: target, direction: 2, cursorX: 0.5, cursorY: 0.5, cursorZ: 0,
+      insideBlock: false, worldBorderHit: false, sequence
+    })
+    useFace(flower)
+    await sendFence()
+    assert.ok(intact() && drops.length === 0 && inventory('bone_meal') === 1,
+      'unattested fertilizer changed plant or inventory')
+    select(0)
+    actor.bot.chat('/morecore test-item bone_meal 2')
+    const source = () => drops.find(p => p.x === x + 2 && p.z === 5.5)
+    await wait(source, 'attested bone meal was not spawned')
+    positionPacket(actor, [x + 2, floorY, 5.5], true)
+    await wait(() => actor.bot.inventory.slots[36]?.name === 'bone_meal' &&
+      actor.bot.inventory.slots[36]?.count === 2, 'could not pick up two attested bone meal')
+    positionPacket(actor, anchor, true)
+    await sendFence()
+    useFace(upper)
+    await sendFence()
+    assert.ok(intact() && inventory('bone_meal') === 3 && inventory('sunflower') === 0,
+      'upper half is outside the bounded Survival use')
+    const expectedDrop = () => drops.find(p => p.x === flower.x + 0.5 && p.z === flower.z + 0.5 &&
+      stacks.get(p.entityId)?.itemId === actor.bot.registry.itemsByName.sunflower.id)
+    useFace(flower)
+    if (!enabled) {
+      await sendFence()
+      assert.ok(intact() && inventory('bone_meal') === 3 && !expectedDrop(),
+        'tall-flower fertilizer did not default off')
+      console.log(`PASS ${actor.version}: tall-flower fertilization is disabled without its own opt-in.`)
+      return
+    }
+    await wait(() => expectedDrop() && actor.bot.inventory.slots[36]?.count === 1,
+      'trusted lower sunflower did not make one new flower for one bone meal')
+    assert.ok(intact())
+    const drop = expectedDrop()
+    assert.equal(stacks.get(drop.entityId).itemCount, 1)
+    if (!actor.legacy) {
+      useFace(flower, actor.sequence)
+      await sendFence()
+      assert.equal(actor.bot.inventory.slots[36]?.count, 1, 'stale use consumed bone meal')
+    }
+    positionPacket(actor, [flower.x + 0.5, floorY, flower.z + 0.5], true)
+    await wait(() => inventory('sunflower') === 1, 'copied flower did not enter inventory')
+    await sendFence()
+    assert.equal(inventory('sunflower'), 1)
+    assert.ok(intact(), 'fertilization altered the original two tall-flower halves')
+    console.log(`PASS ${actor.version}: tall sunflower remains intact and one trusted bone meal yields one exact new flower.`)
+    return
   }
   if (redstoneOreStepFixture) {
     const positions = [at(0, 2), at(2, 0)]
@@ -1022,6 +1101,35 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(have(ordinary, 'campfire') && prop(ordinary, 'facing', facing) && prop(ordinary, 'lit', !enabled))
     assert.ok(have(soul, 'soul_campfire') && prop(soul, 'signal_fire', false) && prop(soul, 'lit', true))
     console.log(`PASS ${actor.version}: ${enabled ? 'dry signal smoke follows direct hay, not nearby hay, without changing flame or direction' : 'campfire hay signal remains disabled'}.`)
+    return
+  }
+  if (farmlandCoverFixture) {
+    const covered = at(0, 2)
+    const gated = at(0, -2)
+    const beside = at(-2, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const farmland = pos => have(pos, 'farmland') && both(state => property(state, pos, 'moisture') === '0')
+    const hoe = new Item(actor.bot.registry.itemsByName.wooden_hoe.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 38, item: Item.toNotch(hoe) })
+    select(2)
+    for (const pos of [covered, gated, beside]) {
+      use(pos.offset(0, -1, 0), 1, [0.5, 1, 0.5])
+      await wait(() => farmland(pos.offset(0, -1, 0)), 'hoe did not establish exact dry farmland')
+    }
+    await place('oak_fence_gate', 0, gated)
+    const lateral = beside.offset(0, -1, 1)
+    actor.bot._client.write('block_dig', { status: 0, location: lateral, face: 1, sequence: ++actor.sequence })
+    await wait(() => have(lateral, 'air'), 'same-height lateral fixture block did not clear')
+    await place('stone', 1, lateral)
+    await place('stone', 1, covered)
+    const under = p => p.offset(0, -1, 0)
+    await wait(() => enabled ? have(under(covered), 'dirt') : farmland(under(covered)),
+      'direct stone cover did not replace the exact farmland')
+    await sendFence()
+    assert.ok(have(covered, 'stone') && farmland(under(gated)) && farmland(under(beside)) &&
+      have(gated, 'oak_fence_gate'),
+    'lateral stone or gate incorrectly converted farmland')
+    console.log(`PASS ${actor.version}: ${enabled ? 'stone directly above converts farmland; gate and same-level side control remain' : 'farmland cover remains disabled'}.`)
     return
   }
   if (pathCoverFixture) {
