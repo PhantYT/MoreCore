@@ -104,6 +104,9 @@ pub fn is_supported_pickaxe_target(state: BlockState) -> bool {
                     | "blackstone"
                     | "nether_bricks"
                     | "red_nether_bricks"
+                    | "prismarine"
+                    | "prismarine_bricks"
+                    | "dark_prismarine"
                     | "chiseled_nether_bricks"
                     | "cracked_nether_bricks"
                     | "end_stone"
@@ -176,6 +179,19 @@ mod tests {
 
     fn rock(name: &str) -> BlockState {
         BlockState::default_of(name).unwrap()
+    }
+
+    #[test]
+    fn exact_prismarine_family_budgets_and_nonfamily_refusals() {
+        for name in ["prismarine", "prismarine_bricks", "dark_prismarine"] {
+            let block = rock(name);
+            assert_eq!(pickaxe_break_ticks(block, item("wooden_pickaxe")), Some(23));
+            assert_eq!(pickaxe_break_ticks(block, item("stone_pickaxe")), Some(12));
+            assert_eq!(pickaxe_break_ticks(block, item("golden_pickaxe")), Some(4));
+        }
+        for name in ["sea_lantern", "prismarine_slab", "prismarine_wall"] {
+            assert_eq!(pickaxe_break_ticks(rock(name), item("golden_pickaxe")), None);
+        }
     }
 
     #[test]

@@ -5010,6 +5010,14 @@ impl Region {
                 face,
                 hit_y,
             ),
+            Some("single_wall" | "double_wall") if ctx.config.experimental_wall_bell_ring => {
+                block::bell_ring::strike_wall(state, face, hit_y, |side| {
+                    let support = pos.relative(side);
+                    (support.chunk() == pos.chunk())
+                        .then(|| self.chunks.loaded_terrain_block(support))
+                        .flatten()
+                })
+            }
             _ => false,
         };
         if !valid {
@@ -5792,7 +5800,9 @@ impl Region {
             return;
         }
         if may_use_block
-            && (ctx.config.experimental_floor_bell_ring || ctx.config.experimental_ceiling_bell_ring)
+            && (ctx.config.experimental_floor_bell_ring
+                || ctx.config.experimental_ceiling_bell_ring
+                || ctx.config.experimental_wall_bell_ring)
             && hand == Hand::Main
             && self.try_ring_mounted_bell(ctx, i, pos, face, cursor[1])
         {

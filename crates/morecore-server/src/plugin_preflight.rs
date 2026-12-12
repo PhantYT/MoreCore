@@ -19,7 +19,7 @@ pub struct PluginMetadata<'a> {
     pub loadbefore: &'a [&'a str],
     pub paper_descriptor: bool,
     pub external_libraries: bool,
-    pub provides_aliases: bool,
+    pub provides: &'a [&'a str],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +36,8 @@ pub enum PluginPreflightError<'a> {
     InvalidName(&'a str),
     AmbiguousIdentity(&'a str),
     UnsupportedDescriptor(&'a str),
+    AmbiguousAlias(&'a str),
+    UnsupportedAliasOrdering { plugin: &'a str, alias: &'a str },
     MissingRequired { plugin: &'a str, dependency: &'a str },
     SelfReference(&'a str),
     RequiredCycle,
@@ -77,7 +79,7 @@ fn topological_order<'a>(edges: &Edges<'a>) -> Option<Vec<&'a str>> {
 }
 
 /// Validate and order exact identities without executing anything. Phase-specific Paper
-/// descriptors, alias resolution and library downloads are outside this first contract.
+/// descriptors, loadbefore-to-alias and library downloads are outside this contract.
 pub fn plan_plugins<'a>(
     metadata: &[PluginMetadata<'a>],
 ) -> Result<PluginPreflight<'a>, PluginPreflightError<'a>> {
@@ -95,17 +97,29 @@ pub fn plan_plugins<'a>(
         if !folded.insert(p.name.to_ascii_lowercase()) {
             return Err(AmbiguousIdentity(p.name));
         }
-        if p.paper_descriptor || p.external_libraries || p.provides_aliases {
+        if p.paper_descriptor || p.external_libraries {
             return Err(UnsupportedDescriptor(p.name));
         }
-        if [p.depend, p.softdepend, p.loadbefore]
+        if [p.depend, p.softdepend, p.loadbefore, p.provides]
             .iter()
             .any(|r| r.len() > MAX_REFERENCES)
-            || p.depend.len() + p.softdepend.len() + p.loadbefore.len() > MAX_REFERENCES
+            || p.depend.len() + p.softdepend.len() + p.loadbefore.len() + p.provides.len() > MAX_REFERENCES
         {
             return Err(TooManyReferences(p.name));
         }
         graph.insert(p.name, BTreeSet::new());
+    }
+    let mut aliases = BTreeMap::new();
+    for p in metadata {
+        for &alias in p.provides {
+            if !valid_name(alias) {
+                return Err(InvalidName(alias));
+            }
+            if !folded.insert(alias.to_ascii_lowercase()) {
+                return Err(AmbiguousAlias(alias));
+            }
+            aliases.insert(alias, p.name);
+        }
     }
     let mut extra = BTreeSet::new();
     let mut absent = BTreeSet::new();
@@ -122,7 +136,18 @@ pub fn plan_plugins<'a>(
                 if target.eq_ignore_ascii_case(p.name) {
                     return Err(SelfReference(p.name));
                 }
-                if !graph.contains_key(target) {
+                let alias = aliases.get(target).copied();
+                let dependency = alias.unwrap_or(target);
+                if dependency == p.name {
+                    return Err(SelfReference(p.name));
+                }
+                if reversed && alias.is_some() {
+                    return Err(UnsupportedAliasOrdering {
+                        plugin: p.name,
+                        alias: target,
+                    });
+                }
+                if !graph.contains_key(dependency) {
                     if required {
                         return Err(MissingRequired {
                             plugin: p.name,
@@ -133,12 +158,12 @@ pub fn plan_plugins<'a>(
                         absent.insert((p.name, target));
                     }
                 } else if required {
-                    graph.get_mut(target).expect("checked node").insert(p.name);
+                    graph.get_mut(dependency).expect("checked node").insert(p.name);
                 } else {
                     extra.insert(if reversed {
-                        (p.name, target)
+                        (p.name, dependency)
                     } else {
-                        (target, p.name)
+                        (dependency, p.name)
                     });
                 }
             }
@@ -248,6 +273,73 @@ mod tests {
     }
 
     #[test]
+    fn exact_aliases_resolve_to_one_canonical_node() {
+        use PluginPreflightError::*;
+        let provider = PluginMetadata {
+            provides: &["Compat", "Other"],
+            ..plugin("Provider")
+        };
+        let hard = PluginMetadata {
+            depend: &["Compat", "Other"],
+            ..plugin("Hard")
+        };
+        let soft = PluginMetadata {
+            softdepend: &["Other", "compat"],
+            ..plugin("Soft")
+        };
+        let plan = plan_plugins(&[soft, hard, provider]).unwrap();
+        assert_eq!(plan.order, ["Provider", "Hard", "Soft"]);
+        assert_eq!(plan.absent_soft, [("Soft", "compat")]);
+        assert_eq!(
+            plan_plugins(&[
+                PluginMetadata {
+                    depend: &["compat"],
+                    ..hard
+                },
+                provider
+            ]),
+            Err(MissingRequired {
+                plugin: "Hard",
+                dependency: "compat"
+            })
+        );
+        assert_eq!(
+            plan_plugins(&[provider, plugin("Compat")]),
+            Err(AmbiguousAlias("Compat"))
+        );
+        assert_eq!(
+            plan_plugins(&[
+                provider,
+                PluginMetadata {
+                    provides: &["cOmPaT"],
+                    ..plugin("Second")
+                }
+            ]),
+            Err(AmbiguousAlias("cOmPaT"))
+        );
+        assert_eq!(
+            plan_plugins(&[PluginMetadata {
+                depend: &["Compat"],
+                ..provider
+            }]),
+            Err(SelfReference("Provider"))
+        );
+        assert_eq!(
+            plan_plugins(&[
+                PluginMetadata {
+                    loadbefore: &["Compat"],
+                    ..hard
+                },
+                provider
+            ]),
+            Err(UnsupportedAliasOrdering {
+                plugin: "Hard",
+                alias: "Compat"
+            })
+        );
+    }
+
+    #[test]
     fn keeps_unsupported_descriptors_and_large_inputs_out_of_the_plan() {
         use PluginPreflightError::*;
         for descriptor in [
@@ -257,10 +349,6 @@ mod tests {
             },
             PluginMetadata {
                 external_libraries: true,
-                ..plugin("A")
-            },
-            PluginMetadata {
-                provides_aliases: true,
                 ..plugin("A")
             },
         ] {

@@ -38,6 +38,9 @@ pub fn resolve(
         | "blackstone"
         | "nether_bricks"
         | "red_nether_bricks"
+        | "prismarine"
+        | "prismarine_bricks"
+        | "dark_prismarine"
         | "chiseled_nether_bricks"
         | "cracked_nether_bricks"
         | "end_stone"
@@ -72,6 +75,18 @@ mod tests {
 
     fn state(name: &str) -> BlockState {
         BlockState::default_of(name).unwrap()
+    }
+
+    #[test]
+    fn each_prismarine_returns_itself_but_not_slab_wall_or_sea_lantern() {
+        let tool = Some(item("wooden_pickaxe", 1));
+        for name in ["prismarine", "prismarine_bricks", "dark_prismarine"] {
+            assert_eq!(resolve(state(name), tool, true), Some(item(name, 1)));
+            assert_eq!(resolve(state(name), tool, false), None);
+        }
+        for name in ["sea_lantern", "prismarine_slab", "prismarine_wall"] {
+            assert_eq!(resolve(state(name), tool, true), None);
+        }
     }
 
     #[test]

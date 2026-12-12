@@ -62,13 +62,27 @@ def run(binary, yaml, jdk):
         assert "AmbiguousIdentity" in execute(inputs + [logic]).stderr
         cycle_first, cycle_second = export("First", b"softdepend: [Second]\n"), export("Second", b"softdepend: [First]\n")
         assert "OrderingCycle" in execute([cycle_first, cycle_second]).stderr
-        for data in [b"\xff", logic.read_bytes().rstrip(), b"X" * 8193, b"\xff\xfeN\x00",
+        for data in [b"\xff", logic.read_bytes().rstrip(), b"X" * 16385, b"\xff\xfeN\x00",
                      logic.read_bytes().replace(b"loadbefore=After", b"loadbefore=After,")]:
             broken = root / "broken.txt"
             broken.write_bytes(data)
             execute(inputs + [broken])
         execute(inputs + [root / "absent.txt"])
         execute(inputs + [root])
+        provider = export("Provider", b"provides: [Compat,Other]\n")
+        hard = export("Hard", b"depend: [Compat,Other]\n")
+        soft = export("Soft", b"softdepend: [Other,compat]\n")
+        execute([soft, hard, provider], [
+            EXPECTED[0], "Provider", "Hard", "Soft", "Optional dependency absent: Soft -> compat",
+        ])
+        assert "AmbiguousAlias" in execute([provider, export("Compat")]).stderr
+        assert "AmbiguousAlias" in execute([provider, export("Competing", b"provides: [cOmPaT]\n")]).stderr
+        assert "MissingRequired" in execute([provider, export("WrongCase", b"depend: [compat]\n")]).stderr
+        self_alias = export("Loop", b"provides: [SelfAlias]\ndepend: [SelfAlias]\n")
+        assert "SelfReference" in execute([self_alias]).stderr
+        before_alias = export("BeforeAlias", b"loadbefore: [Compat]\n")
+        assert "UnsupportedAliasOrdering" in execute([provider, before_alias]).stderr
+        print("Offline plugin plan: exact alias resolution and rejection controls passed")
         print("Offline plugin plan: Java exports, two newline formats and rejection controls passed")
 
 

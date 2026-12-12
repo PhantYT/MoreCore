@@ -16,7 +16,7 @@ java -cp /trusted/snakeyaml-2.6.jar \
 ```
 
 Выводятся `name`, `main`, `version`, `api-version` и списки `depend`,
-`softdepend`, `loadbefore`. Успешная проверка не означает, что плагин
+`softdepend`, `loadbefore`. Непустой `provides` выводится восьмой строкой. Успешная проверка не означает, что плагин
 загрузится. Первый вариант намеренно отклоняет расширенные поля,
 `paper-plugin.yml`, дубли, якоря и противоречивые типы YAML. Проверяйте
 копию в стабильном локальном каталоге: это не наблюдатель за директориями
@@ -43,7 +43,7 @@ morecore plugin-plan fixture.txt other-fixture.txt
 ```
 
 Команда принимает только явно переданные обычные файлы. Каждый экспорт
-должен содержать семь полей из вывода инспектора без дополнительных строк
+должен содержать семь полей из вывода инспектора и необязательное последнее поле `provides`
 и заканчиваться переводом строки. Принимаются LF и CRLF, только ASCII; в
 старой версии Windows PowerShell для экспорта используйте
 `| Set-Content -Encoding ascii fixture.txt`. Если один файл неверен,
@@ -51,3 +51,10 @@ morecore plugin-plan fixture.txt other-fixture.txt
 
 [Описание полей plugin.yml](https://docs.papermc.io/paper/dev/plugin-yml/) ·
 [Отдельный формат Paper-плагинов](https://docs.papermc.io/paper/dev/getting-started/paper-plugins/)
+
+Уникальные псевдонимы из `provides` разрешаются с учётом регистра для
+`depend` и `softdepend`; сам плагин в результате перечисляется один раз.
+Совпадение псевдонима с настоящим именем или другим псевдонимом (даже при
+разнице регистра) отклоняет весь план. `loadbefore` с псевдонимом пока
+отклоняется явно, поскольку автономный план не копирует порядок загрузки Paper.
+[Описание provides для Paper 1.21.11](https://jd.papermc.io/paper/1.21.11/org/bukkit/plugin/PluginDescriptionFile.html#getProvides())

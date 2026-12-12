@@ -1,4 +1,4 @@
-//! Supported floor and ceiling bells accept distinct low horizontal strikes.
+//! Supported mounted bells accept distinct low horizontal strikes.
 
 use morecore_data::BlockState;
 use morecore_types::Direction;
@@ -25,9 +25,56 @@ pub fn strike_ceiling(state: BlockState, ceiling: Option<BlockState>, face: Dire
         })
 }
 
+/// Wall-mounted bells swing across their attachment axis. A double
+/// attachment needs both exact stone faces, not one guessed backing.
+pub fn strike_wall(
+    state: BlockState,
+    face: Direction,
+    height: f32,
+    mut loaded: impl FnMut(Direction) -> Option<BlockState>,
+) -> bool {
+    if !state.is_valid()
+        || state.block().name != "bell"
+        || !face.is_horizontal()
+        || !(0.0..=0.8124).contains(&height)
+    {
+        return false;
+    }
+    let Some(facing) = Direction::ALL
+        .into_iter()
+        .find(|side| side.is_horizontal() && state.get("facing") == Some(side.name()))
+    else {
+        return false;
+    };
+    if face.axis() == facing.axis() {
+        return false;
+    }
+    let mut stone = |side| loaded(side).is_some_and(|s| s.is_valid() && s.block().name == "stone");
+    match state.get("attachment") {
+        Some("single_wall") => stone(facing),
+        Some("double_wall") => stone(facing) && stone(facing.opposite()),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn known_wall_supports_ring_only_perpendicular_to_backing_axis() {
+        let single = BlockState::parse("bell[attachment=single_wall,facing=west,powered=false]").unwrap();
+        let double = single.with("attachment", "double_wall").unwrap();
+        let stone = BlockState::default_of("stone");
+        let west = |side| if side == Direction::West { stone } else { None };
+        assert!(strike_wall(single, Direction::North, 0.5, west));
+        assert!(strike_wall(single, Direction::South, 0.5, west));
+        assert!(!strike_wall(single, Direction::East, 0.5, west));
+        assert!(!strike_wall(single, Direction::North, 0.9, west));
+        assert!(!strike_wall(double, Direction::North, 0.5, west));
+        assert!(strike_wall(double, Direction::North, 0.5, |_| stone));
+        assert!(!strike_wall(single, Direction::North, 0.5, |_| None));
+    }
+
     #[test]
     fn supported_ceiling_bell_rings_low_from_either_horizontal_axis() {
         let bell = BlockState::parse("bell[attachment=ceiling,facing=north,powered=false]").unwrap();

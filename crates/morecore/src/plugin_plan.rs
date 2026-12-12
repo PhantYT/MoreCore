@@ -1,4 +1,4 @@
-//! Offline command adapter for the strict descriptor inspector's seven-line text export.
+//! Offline command adapter for the strict descriptor inspector's versioned seven/eight-line text export.
 //! Files contain only metadata, grant no permissions and are never interpreted as plugin code.
 
 use std::collections::BTreeSet;
@@ -9,7 +9,7 @@ use std::path::Path;
 
 use morecore_server::plugin_preflight::{PluginMetadata, plan_plugins};
 
-const MAX_EXPORT: u64 = 8192;
+const MAX_EXPORT: u64 = 16384;
 const MAX_INPUTS: usize = 256;
 const KEYS: [&str; 7] = [
     "name",
@@ -27,6 +27,7 @@ struct Export<'a> {
     hard: Vec<&'a str>,
     soft: Vec<&'a str>,
     before: Vec<&'a str>,
+    aliases: Vec<&'a str>,
 }
 
 impl<'a> Export<'a> {
@@ -36,6 +37,7 @@ impl<'a> Export<'a> {
             depend: &self.hard,
             softdepend: &self.soft,
             loadbefore: &self.before,
+            provides: &self.aliases,
             ..PluginMetadata::default()
         }
     }
@@ -115,6 +117,10 @@ fn parse(text: &str) -> Result<Export<'_>, &'static str> {
         }
         *out = value;
     }
+    let aliases = match lines.next() {
+        None => Vec::new(),
+        Some(line) => dependencies(line.strip_prefix("provides=").ok_or("unexpected trailing data")?)?,
+    };
     if lines.next().is_some() {
         return Err("unexpected trailing data");
     }
@@ -127,6 +133,7 @@ fn parse(text: &str) -> Result<Export<'_>, &'static str> {
         hard: dependencies(hard)?,
         soft: dependencies(soft)?,
         before: dependencies(before)?,
+        aliases,
     })
 }
 
@@ -190,6 +197,13 @@ mod tests {
         assert_eq!(data.hard, from_windows.hard);
         assert_eq!(data.soft, vec!["Reports"]);
         assert_eq!(data.before, vec!["After"]);
+        assert!(data.aliases.is_empty());
+        assert_eq!(
+            parse(&format!("{VALID}provides=Alias,Second\n")).unwrap().aliases,
+            ["Alias", "Second"]
+        );
+        assert!(parse(&format!("{VALID}provides=Alias,alias\n")).is_err());
+        assert!(parse(&format!("{VALID}provides=Alias\nprovides=Second\n")).is_err());
     }
 
     #[test]
