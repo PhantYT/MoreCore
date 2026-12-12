@@ -1401,7 +1401,7 @@ pub(in crate::game) fn simple_pressure_plate_uses_support(
 
 /// Sugar cane may stack on itself; a base needs a dirt/sand substrate and
 /// a wet horizontal neighbor at the substrate's height, not at cane height.
-fn sugar_cane_supported(world: &impl BlockGetter, target: BlockPos) -> bool {
+pub(in crate::game) fn sugar_cane_supported(world: &impl BlockGetter, target: BlockPos) -> bool {
     let base = target.relative(Down);
     let Some(soil) = world.loaded_block(base).filter(|s| s.is_valid()) else {
         return false;

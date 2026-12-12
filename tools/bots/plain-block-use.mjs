@@ -97,7 +97,8 @@ const ceilingChainBellFixture = process.env.MC_PLAIN_CEILING_CHAIN_BELL_RING ===
 const ceilingSlabBellFixture = process.env.MC_PLAIN_CEILING_SLAB_BELL_RING === '1'
 const ceilingBellFixture = ceilingSlabBellFixture || ceilingChainBellFixture || process.env.MC_PLAIN_CEILING_BELL_RING === '1'
 const bellAnimationFixture = process.env.MC_PLAIN_BELL_ANIMATION === '1'
-const wallBellFixture = bellAnimationFixture || process.env.MC_PLAIN_WALL_BELL_RING === '1'
+const wallBellSlabFixture = process.env.MC_PLAIN_WALL_SLAB_BELL_RING === '1'
+const wallBellFixture = wallBellSlabFixture || bellAnimationFixture || process.env.MC_PLAIN_WALL_BELL_RING === '1'
 const dragonEggFixture = process.env.MC_PLAIN_DRAGON_EGG_TELEPORT === '1'
 const soulFireChargeFixture = process.env.MC_PLAIN_SOUL_FIRE_CHARGE === '1'
 const soulFireFixture = soulFireChargeFixture || process.env.MC_PLAIN_SOUL_FIRE_IGNITION === '1'
@@ -820,7 +821,15 @@ async function check (server, actor, viewer, enabled) {
     }
     const westOf = pos => pos.offset(-1, 0, 0)
     const east = double.offset(1, 0, 0)
-    await write(westOf(single), 'stone')
+    if (wallBellSlabFixture) {
+      const wall = westOf(single)
+      await place('stone', 0, wall.offset(0, -1, 0))
+      await place('stone_slab', 0, wall)
+      use(wall, 1, [0.5, 0.5, 0.5])
+      await wait(() => prop(wall, 'type', 'double'), 'missing exact full wall slab')
+    } else {
+      await write(westOf(single), 'stone')
+    }
     await write(westOf(double), 'stone')
     await write(east, 'stone')
     const attach = async (pos, mode) => {
@@ -846,6 +855,7 @@ async function check (server, actor, viewer, enabled) {
       const face = index === 0 ? 2 : 3
       use(pos, face, [0.5, 0.5, index === 0 ? 0 : 1])
       use(pos, face, [0.5, 0.5, index === 0 ? 0 : 1])
+      if (wallBellSlabFixture && index === 0) console.log(`CONTROL ${actor.version}: genuine perpendicular strike on bell attached to exact double slab.`)
       if (enabled) {
         await wait(() => rings(index + 1), 'valid non-axial low wall strike did not emit exactly one native sound')
         if (bellAnimationFixture) {

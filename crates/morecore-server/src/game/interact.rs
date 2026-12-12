@@ -416,6 +416,7 @@ enum ManualPlant {
     MelonStem,
     PumpkinStem,
     SweetBerry,
+    SugarCane,
 }
 
 impl ManualPlant {
@@ -434,6 +435,8 @@ impl ManualPlant {
             Some(Self::Cocoa)
         } else if config.experimental_survival_berry_planting && Self::SweetBerry.matches(stack) {
             Some(Self::SweetBerry)
+        } else if config.experimental_survival_cane_planting && Self::SugarCane.matches(stack) {
+            Some(Self::SugarCane)
         } else if config.experimental_survival_stem_planting {
             [Self::MelonStem, Self::PumpkinStem]
                 .into_iter()
@@ -454,6 +457,7 @@ impl ManualPlant {
             Self::MelonStem => "melon_seeds",
             Self::PumpkinStem => "pumpkin_seeds",
             Self::SweetBerry => "sweet_berries",
+            Self::SugarCane => "sugar_cane",
         }
     }
 
@@ -504,7 +508,12 @@ impl ManualPlant {
             Self::MelonStem => "melon_stem[age=0]",
             Self::PumpkinStem => "pumpkin_stem[age=0]",
             Self::SweetBerry => "sweet_berry_bush[age=0]",
+            Self::SugarCane => "sugar_cane[age=0]",
         })?;
+        if matches!(self, Self::SugarCane) {
+            // Caller verifies the exact loaded lateral water or supporting cane.
+            return Some(crop);
+        }
         if matches!(self, Self::MelonStem | Self::PumpkinStem) {
             return (soil.block().name == "farmland").then_some(crop);
         }
@@ -6986,8 +6995,8 @@ impl Region {
         let (soil, face, sequence) = hit;
         let p = &self.players[player];
         let cocoa = matches!(plant, ManualPlant::Cocoa);
-        let sequence_guard =
-            matches!(plant, ManualPlant::SweetBerry) && p.version != ProtocolVersion::V1_16_5;
+        let sequence_guard = matches!(plant, ManualPlant::SweetBerry | ManualPlant::SugarCane)
+            && p.version != ProtocolVersion::V1_16_5;
         let target = soil.relative(if cocoa { face } else { Direction::Up });
         let (min_y, max_y) = self.build_limits(ctx, p);
         if p.game_mode != GameMode::Survival
@@ -7014,6 +7023,10 @@ impl Region {
         ) else {
             return false;
         };
+        if matches!(plant, ManualPlant::SugarCane) && !block::sugar_cane_supported(&self.blocks(ctx), target)
+        {
+            return false;
+        }
         let change = [(target, crop)];
         if !self.can_change_blocks_raw(ctx, &change) {
             return false;
@@ -8478,6 +8491,7 @@ mod tests {
             ManualPlant::MelonStem,
             ManualPlant::PumpkinStem,
             ManualPlant::SweetBerry,
+            ManualPlant::SugarCane,
         ] {
             let seed = named(plant.item_name());
             let mut inventory = inventory::Inventory::default();
@@ -8494,7 +8508,8 @@ mod tests {
                 ManualPlant::Cocoa
                 | ManualPlant::MelonStem
                 | ManualPlant::PumpkinStem
-                | ManualPlant::SweetBerry => ManualPlant::Wheat,
+                | ManualPlant::SweetBerry
+                | ManualPlant::SugarCane => ManualPlant::Wheat,
             };
             assert!(inventory.insert_plain(named(other.item_name())).is_none());
             assert!(plant.consume_plan(&inventory, Hand::Main).is_none());
@@ -8646,6 +8661,31 @@ mod tests {
             assert_eq!(power(region, upper), 15);
             assert_eq!(power(region, lower), if sloped { 14 } else { 0 });
         }
+    }
+
+    #[test]
+    fn exact_sugar_cane_planting_source_needs_attested_hand_and_empty_target() {
+        let cane = ItemStack::new(morecore_data::item_by_name("sugar_cane").unwrap(), 2);
+        let mut inventory = inventory::Inventory::default();
+        inventory.set(36, Some(cane));
+        let plant = ManualPlant::SugarCane;
+        assert!(plant.consume_plan(&inventory, Hand::Main).is_none());
+        inventory.set(36, None);
+        assert!(inventory.insert_plain(cane).is_none());
+        assert_eq!(
+            plant.consume_plan(&inventory, Hand::Main).unwrap().stack().count,
+            1
+        );
+        let sand = BlockState::default_of("sand").unwrap();
+        assert_eq!(
+            plant.state(Some(sand), Some(BlockState::AIR), Direction::Up),
+            BlockState::parse("sugar_cane[age=0]")
+        );
+        assert_eq!(plant.state(Some(sand), Some(sand), Direction::Up), None);
+        assert_eq!(
+            plant.state(Some(sand), Some(BlockState::AIR), Direction::East),
+            None
+        );
     }
 
     #[test]

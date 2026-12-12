@@ -1,5 +1,6 @@
 // Fixed repository-owned classloader proof; no plugin archives or variable class names.
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
 
 public final class J0ClassIsolationFixture {
     private static final String OWNED = "morecore.bridgefixture.FixedJniCallback";
@@ -29,6 +30,20 @@ public final class J0ClassIsolationFixture {
         return (int) type.getMethod("advance", int.class, int.class).invoke(null, expected, next);
     }
 
+    // Only the two exact owned callbacks are reachable. Give them their own
+    // context just for the call, never for a later callback or the host.
+    private static int scopedAdvance(Class<?> type, int expected, int next) throws ReflectiveOperationException {
+        Thread caller = Thread.currentThread();
+        ClassLoader saved = caller.getContextClassLoader();
+        try {
+            caller.setContextClassLoader(type.getClassLoader());
+            require((boolean) type.getMethod("ownsThreadContext").invoke(null));
+            return advance(type, expected, next);
+        } finally {
+            caller.setContextClassLoader(saved);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         require(args.length == 0);
         byte[] image;
@@ -50,6 +65,21 @@ public final class J0ClassIsolationFixture {
         require(advance(right, 0, 8) == 8);
         require(advance(left, 3, 5) == 5);
         require(advance(right, 8, 13) == 13);
+
+        Thread caller = Thread.currentThread();
+        ClassLoader original = caller.getContextClassLoader();
+        require(scopedAdvance(left, 5, 6) == 6);
+        require(caller.getContextClassLoader() == original);
+        try {
+            scopedAdvance(left, 0, 9);
+            throw new IllegalStateException("unexpected successful fixture transition");
+        } catch (InvocationTargetException expected) {
+            require(expected.getCause() instanceof IllegalStateException);
+        }
+        require(caller.getContextClassLoader() == original);
+        require(scopedAdvance(right, 13, 14) == 14);
+        require(caller.getContextClassLoader() == original);
+        System.out.println("J0 owned callback context: isolated on entry, restored after success and failure");
 
         try {
             a.loadClass("morecore.bridgefixture.NotOwned");

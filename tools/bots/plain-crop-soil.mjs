@@ -24,8 +24,9 @@ const caneColumn = caneColumnExhaustion || process.env.MC_PLAIN_SUGAR_CANE_COLUM
 const caneHarvest = caneColumn || process.env.MC_PLAIN_SUGAR_CANE_HARVEST === '1'
 const caneGrowth = process.env.MC_PLAIN_SUGAR_CANE_GROWTH === '1'
 const caneSupport = process.env.MC_PLAIN_CANE_SUPPORT_LOSS === '1'
+const canePlanting = process.env.MC_PLAIN_SURVIVAL_CANE_PLANTING === '1'
 const caneLateral = process.env.MC_PLAIN_CANE_LAST_SOURCE === '1'
-const cane = caneLateral || caneSupport || caneGrowth || caneHarvest || process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
+const cane = canePlanting || caneLateral || caneSupport || caneGrowth || caneHarvest || process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
 const cactusGrowth = process.env.MC_PLAIN_CACTUS_GROWTH === '1'
 const growth = caneGrowth || cactusGrowth
 const cactusLateral = process.env.MC_PLAIN_CACTUS_LATERAL_STONE === '1'
@@ -71,7 +72,9 @@ async function launch (label, experimental) {
     (cane ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water"\n' : '') +
     (growth ? 'natural-crop-growth-chance-denominator = 1\n' : '') +
     (experimental ? (growth ? 'experimental-natural-crop-growth = true\n' : 'experimental-crop-soil = true\n') : '') +
-    (caneHarvest ? 'experimental-ground-items = true\n' : '') +
+    ((caneHarvest || canePlanting) ? 'experimental-ground-items = true\n' : '') +
+    (canePlanting ? 'experimental-plain-inventory = true\nexperimental-plain-crafting = true\n' : '') +
+    (canePlanting && experimental ? 'experimental-survival-cane-planting = true\n' : '') +
     ((caneHarvest && experimental) || caneColumn ? 'experimental-sugar-cane-harvest = true\n' : '') +
     (caneColumnExhaustion ? 'experimental-vitals = true\n' : '') +
     (caneColumn && experimental ? 'experimental-sugar-cane-column-harvest = true\n' : ''))
@@ -443,6 +446,51 @@ async function check (server, actor, viewer, enabled) {
     await prepareSoil(dry, 'red_sand')
     await prepareSoil(wrong, 'stone')
     assert.ok(has(wet.offset(1, 0, 0), 'water'), 'seam neighbor was not wet')
+    if (canePlanting) {
+      const spawned = []
+      const removed = []
+      actor.bot._client.on('spawn_entity', packet => {
+        if (packet.type === actor.bot.registry.entitiesByName.item.id) spawned.push(packet)
+      })
+      actor.bot._client.on('entity_destroy', packet => removed.push(...packet.entityIds))
+      actor.bot.chat('/gamemode survival')
+      await wait(() => actor.bot.game.gameMode === 'survival', 'Survival planting fixture mode missing')
+      positionPacket(actor, [wet.x - 1.5, 4, wet.z + 0.5], true)
+      await sendFence()
+      actor.bot.chat('/morecore test-item sugar_cane 2')
+      const exact = () => spawned.find(p => p.x === wet.x + 0.5 && p.y === 4.125 && p.z === wet.z + 0.5)
+      await wait(exact, 'trusted sugar cane fixture missing')
+      positionPacket(actor, [wet.x + 0.5, 4, wet.z + 0.5], true)
+      const slot = () => actor.bot.inventory.slots.findIndex((item, index) =>
+        index >= 36 && index < 45 && item?.name === 'sugar_cane' && item.count === 2)
+      await wait(() => slot() >= 0 && removed.includes(exact().entityId), 'did not pick up two genuine canes')
+      const held = slot()
+      actor.bot.setQuickBarSlot(held - 36)
+      positionPacket(actor, anchor, true)
+      await sendFence()
+      const use = (location, sequence = ++actor.sequence) => actor.bot._client.write('block_place', {
+        direction: 1, hand: 0, location, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+        insideBlock: false, worldBorderHit: false, sequence
+      })
+      use(dry)
+      await sendFence()
+      if (!enabled) {
+        assert.ok(has(up(dry), 'sugar_cane'), 'default no longer permits its previous dry case')
+        console.log(`PASS ${actor.version}: Survival cane planting validation remains opt-in.`)
+        return
+      }
+      assert.ok(has(up(dry), 'air'), 'Survival cane accepted dry substrate')
+      assert.equal(actor.bot.inventory.slots[held]?.count, 2, 'rejecting dry ground spent cane')
+      use(wet)
+      await wait(() => has(up(wet), 'sugar_cane') && actor.bot.inventory.slots[held]?.count === 1,
+        'real wet seam planting did not debit exactly one cane')
+      use(wet, actor.sequence)
+      await sendFence()
+      assert.equal(actor.bot.inventory.slots[held]?.count, 1, 'repeating an occupied planting spent a second cane')
+      assert.ok(has(up(up(wet)), 'air'), 'replay placed an unrequested upper cane')
+      console.log(`PASS ${actor.version}: actual wet seam planting consumes one cane, rejects dry support, and rejects replay.`)
+      return
+    }
     if (caneGrowth) {
       const covered = wet.offset(-2, 0, 0)
       await prepareSoil(covered, 'sand')

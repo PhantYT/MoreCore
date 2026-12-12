@@ -23,7 +23,7 @@ pub fn strike_ceiling(state: BlockState, ceiling: Option<BlockState>, face: Dire
 }
 
 /// Wall-mounted bells swing across their attachment axis. A double
-/// attachment needs both exact stone faces, not one guessed backing.
+/// attachment needs both known full faces, not one guessed backing.
 pub fn strike_wall(
     state: BlockState,
     face: Direction,
@@ -46,10 +46,12 @@ pub fn strike_wall(
     if face.axis() == facing.axis() {
         return false;
     }
-    let mut stone = |side| loaded(side).is_some_and(|s| s.is_valid() && s.block().name == "stone");
+    let mut support = |side: Direction| {
+        loaded(side).is_some_and(|s| super::place::known_full_attachment_face(s, side.opposite()))
+    };
     match state.get("attachment") {
-        Some("single_wall") => stone(facing),
-        Some("double_wall") => stone(facing) && stone(facing.opposite()),
+        Some("single_wall") => support(facing),
+        Some("double_wall") => support(facing) && support(facing.opposite()),
         _ => false,
     }
 }
@@ -57,6 +59,20 @@ pub fn strike_wall(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn known_double_slab_wall_face_rings_but_half_and_unknown_do_not() {
+        let single = BlockState::parse("bell[attachment=single_wall,facing=west,powered=false]").unwrap();
+        let double = single.with("attachment", "double_wall").unwrap();
+        let solid = BlockState::parse("stone_slab[type=double]").unwrap();
+        let half = BlockState::parse("stone_slab[type=top]").unwrap();
+        let west = |state| move |side| (side == Direction::West).then_some(state);
+        assert!(strike_wall(single, Direction::North, 0.5, west(solid)));
+        assert!(!strike_wall(single, Direction::North, 0.5, west(half)));
+        assert!(!strike_wall(single, Direction::East, 0.5, west(solid)));
+        assert!(!strike_wall(double, Direction::North, 0.5, west(solid)));
+        assert!(strike_wall(double, Direction::North, 0.5, |_| Some(solid)));
+    }
+
     #[test]
     fn ceiling_strike_uses_the_same_exact_slab_underside_as_mounting() {
         let parse = |s: &str| BlockState::parse(s).unwrap();

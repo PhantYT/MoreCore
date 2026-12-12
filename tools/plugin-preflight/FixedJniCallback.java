@@ -12,6 +12,12 @@ public final class FixedJniCallback {
         return hostStep(code) + 64;
     }
 
+    public static boolean ownsThreadContext() throws ClassNotFoundException {
+        var type = FixedJniCallback.class;
+        var loader = Thread.currentThread().getContextClassLoader();
+        return loader == type.getClassLoader() && Class.forName(type.getName(), false, loader) == type;
+    }
+
     public static int advance(int expected, int next) {
         if (phase != expected || next <= phase) {
             throw new IllegalStateException("unexpected fixture transition");
