@@ -4215,6 +4215,24 @@ impl Region {
         }
     }
 
+    pub(super) fn tick_starvation(&mut self, tick: u64, difficulty: u8, can_die: bool) {
+        for p in &mut self.players {
+            if p.removed
+                || p.awaiting_teleport.is_some()
+                || p.dimension_switch_pending
+                || !matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
+            {
+                p.vitals.reset_starvation();
+                continue;
+            }
+            if p.vitals.starvation_due(tick, difficulty, can_die) {
+                // Easy/Normal threshold checks cannot make this one-point hit lethal.
+                // Hard only gets lethal damage when the existing death flow is enabled.
+                p.apply_hurt(1.0, difficulty != 3 || can_die, "You starved to death.");
+            }
+        }
+    }
+
     pub(super) fn handle_plain_inventory_click(
         &mut self,
         i: usize,
@@ -4743,14 +4761,14 @@ mod tests {
         assert_eq!(region.buttons.peek(pos).unwrap().due, 6);
         assert!(region.change_blocks(&tick(1), &[(back, BlockState::AIR)], None));
         assert_eq!(region.buttons.peek(pos).unwrap().due, 6);
-        region.tick(&tick(5));
+        region.tick(&tick(5), 2);
         assert_eq!(region.chunks.block(pos), Some(off));
-        region.tick(&tick(6));
+        region.tick(&tick(6), 2);
         assert_eq!(region.chunks.block(pos), Some(on));
         assert_eq!(region.buttons.peek(pos).unwrap().due, 12);
-        region.tick(&tick(11));
+        region.tick(&tick(11), 2);
         assert_eq!(region.chunks.block(pos), Some(on));
-        region.tick(&tick(12));
+        region.tick(&tick(12), 2);
         assert_eq!(region.chunks.block(pos), Some(off));
         assert!(region.buttons.peek(pos).is_none());
     }

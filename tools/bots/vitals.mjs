@@ -17,6 +17,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-vitals-'))
 const binary = process.env.MC_VITALS_BINARY
   ? resolve(process.env.MC_VITALS_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const testStarvation = process.env.MC_VITALS_STARVATION === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `Vitals${index}`, level: 3 }))
@@ -39,19 +40,21 @@ async function until (ready, message, fail = () => undefined, timeout = 15_000) 
   }
 }
 
-async function launch (label, experimental) {
+async function launch (label, experimental, starvation) {
   const cwd = join(root, label)
   await mkdir(cwd)
   await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
   await writeFile(join(cwd, 'server.properties'), [
     'online-mode=false', 'server-ip=127.0.0.1', 'server-port=0', 'view-distance=2',
-    'gamemode=survival', 'spawn-protection=0', ''
+    'gamemode=survival', 'spawn-protection=0', ...(starvation ? ['difficulty=' + starvation.difficulty] : []), ''
   ].join('\n'))
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   if (experimental) {
-    await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-vitals = true\n')
+    await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-vitals = true\n' +
+      (starvation?.enabled ? 'experimental-starvation = true\n' : '') +
+      (starvation?.death ? 'experimental-death = true\n' : ''))
   }
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -102,7 +105,7 @@ function enter (server, profile) {
   const state = { name, version, legacy: version === '1.16.5', positions: 0, health: [], messages: [], fence: 0 }
   const bot = state.bot = mineflayer.createBot({
     host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
-    logErrors: false, hideErrors: true, physicsEnabled: false
+    logErrors: false, hideErrors: true, physicsEnabled: false, ...(testStarvation ? { respawn: false } : {})
   })
   clients.add(bot)
   bot.once('end', reason => {
@@ -126,6 +129,44 @@ function positionPacket (state, at, onGround) {
   state.bot.entity.onGround = onGround
   const flags = state.legacy ? { onGround } : { flags: { onGround, hasHorizontalCollision: false } }
   state.bot._client.write('position', { x, y, z, ...flags })
+}
+
+async function checkStarvation (server, state, scenario) {
+  const wait = (ready, label) => until(ready, state.version + ': ' + scenario.difficulty + ': ' + label,
+    () => problem(server, state))
+  const last = () => state.health.at(-1)
+  await wait(() => last()?.[0] === 20 && last()?.[1] === 20, 'initial health not received')
+  const health = scenario.difficulty === 'easy' ? 11 : 2
+  state.bot.chat('/morecore test-vitals damage ' + (20 - health))
+  await wait(() => last()?.[0] === health, 'near-threshold starting health not observed')
+  state.bot.chat('/morecore test-vitals exhaust 20')
+  await wait(() => last()?.[2] === 0, 'not saturated')
+  for (let food = 15; food >= 0; food -= 5) {
+    state.bot.chat('/morecore test-vitals exhaust 20')
+    await wait(() => last()?.[0] === health && last()?.[1] === food, 'failed to drain food')
+  }
+  const cutoff = state.health.length
+  await sleep(2800)
+  assert.deepEqual(state.health.slice(cutoff), [], 'starvation fired too early')
+  if (scenario.enabled && scenario.difficulty !== 'peaceful') {
+    await wait(() => state.health.slice(cutoff).some(p => p[0] === health - 1 && p[1] === 0),
+      'missing first one-point starvation hit')
+    if (scenario.death) {
+      await wait(() => state.health.slice(cutoff).some(p => p[0] === 0 && p[1] === 0),
+        'hard starvation did not kill with the death opt-in')
+      assert.deepEqual(state.health.slice(cutoff), [[1, 0, 0], [0, 0, 0]], 'unexpected lethal starvation cadence')
+      state.bot.respawn()
+      await wait(() => last()?.[0] === 20 && last()?.[1] === 20, 'ordinary respawn did not reset starvation')
+      console.log(`PASS ${state.version}: hard starvation deals one point per step and respects the death flag.`)
+      return
+    }
+    await sleep(4400)
+    assert.deepEqual(state.health.slice(cutoff), [[health - 1, 0, 0]], 'difficulty floor failed')
+  } else {
+    await sleep(1700)
+    assert.deepEqual(state.health.slice(cutoff), [], 'starvation changed vitals while off or on Peaceful')
+  }
+  console.log(`PASS ${state.version}: ${scenario.difficulty} starvation ${scenario.enabled ? 'honors its difficulty floor' : 'is disabled by default'}.`)
 }
 
 async function check (server, state, index, enabled) {
@@ -231,10 +272,26 @@ async function check (server, state, index, enabled) {
 }
 
 try {
-  for (const enabled of [false, true]) {
-    const server = await launch(enabled ? 'opt-in' : 'default-off', enabled)
-    await Promise.all(profiles.map((profile, index) => check(server, enter(server, profile), index, enabled)))
-    await stop(server, true)
+  if (testStarvation) {
+    for (const scenario of [
+      { difficulty: 'normal', enabled: false },
+      { difficulty: 'peaceful', enabled: true },
+      { difficulty: 'easy', enabled: true },
+      { difficulty: 'normal', enabled: true },
+      { difficulty: 'hard', enabled: true },
+      { difficulty: 'hard', enabled: true, death: true }
+    ]) {
+      const server = await launch(`starve-${scenario.difficulty}-${scenario.enabled}-${Boolean(scenario.death)}`,
+        true, scenario)
+      await Promise.all(profiles.map(profile => checkStarvation(server, enter(server, profile), scenario)))
+      await stop(server, true)
+    }
+  } else {
+    for (const enabled of [false, true]) {
+      const server = await launch(enabled ? 'opt-in' : 'default-off', enabled)
+      await Promise.all(profiles.map((profile, index) => check(server, enter(server, profile), index, enabled)))
+      await stop(server, true)
+    }
   }
 } catch (error) {
   for (const server of servers) console.error(server.lines.slice(-18).join('\n'))

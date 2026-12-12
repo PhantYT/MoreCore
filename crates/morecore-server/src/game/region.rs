@@ -838,7 +838,7 @@ impl Region {
         }
     }
 
-    pub fn tick(&mut self, ctx: &Shared<'_>) {
+    pub fn tick(&mut self, ctx: &Shared<'_>, difficulty: u8) {
         let started = Instant::now();
         if ctx.config.experimental_block_use {
             self.release_due_buttons(ctx);
@@ -855,6 +855,9 @@ impl Region {
         }
         if ctx.config.experimental_food {
             self.tick_food(ctx.tick);
+        }
+        if ctx.config.experimental_starvation {
+            self.tick_starvation(ctx.tick, difficulty, ctx.config.experimental_death);
         }
         if ctx.config.experimental_survival_mining {
             self.validate_survival_mining(ctx);
@@ -1655,6 +1658,7 @@ impl Region {
         p.fall.reset();
         p.eating.cancel();
         p.regen.reset();
+        p.vitals.reset_starvation();
         p.pos = pos;
         p.yaw = yaw;
         p.pitch = pitch;

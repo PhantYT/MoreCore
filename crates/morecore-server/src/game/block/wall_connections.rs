@@ -1,8 +1,11 @@
 //! Loaded-neighbor shapes for a conservative subset of masonry walls.
-//! Perpendicular fence gates connect; partial caps and exact collision are outside this model.
+//! Perpendicular fence gates and pane/bar faces connect; partial caps and
+//! exact collision are outside this model.
 
 use morecore_data::{BlockState, block_has_tag};
 use morecore_types::Direction;
+
+use super::pane_connections::is_pane_or_iron_bars;
 
 const SIDES: [Direction; 4] = [
     Direction::North,
@@ -49,13 +52,6 @@ pub(in crate::game) fn connected_gate(
     }
 }
 
-fn masonry(name: &str) -> bool {
-    matches!(
-        name,
-        "cobblestone_wall" | "mossy_cobblestone_wall" | "stone_brick_wall" | "mossy_stone_brick_wall"
-    )
-}
-
 fn full_cube(name: &str) -> bool {
     matches!(
         name,
@@ -84,7 +80,7 @@ pub(in crate::game) fn connected_wall(
     neighbors: [Option<BlockState>; 4],
     above: Option<BlockState>,
 ) -> Option<BlockState> {
-    if !state.is_valid() || !masonry(state.block().name) {
+    if !state.is_valid() || !block_has_tag(state.block_id(), "walls") {
         return None;
     }
     let Some(above) = above.filter(|block| block.is_valid()) else {
@@ -100,7 +96,8 @@ pub(in crate::game) fn connected_wall(
             return Some(state);
         };
         let name = neighbor.block().name;
-        *arm = masonry(name)
+        *arm = block_has_tag(neighbor.block_id(), "walls")
+            || is_pane_or_iron_bars(name)
             || full_cube(name)
             || fence_gate_axis(neighbor).is_some_and(|axis| side.axis() != axis);
     }
@@ -204,7 +201,7 @@ mod tests {
     }
 
     #[test]
-    fn uncertain_shapes_are_unchanged_and_recognized_cross_types_do_not_connect() {
+    fn uncertain_shapes_unchanged_and_known_mixed_neighbors_connect() {
         let initial = BlockState::parse("cobblestone_wall[north=tall,east=low,up=false]").unwrap();
         for above in [None, Some(block("stone_slab")), Some(BlockState(u16::MAX))] {
             assert_eq!(connected_wall(initial, [AIR; 4], above), Some(initial));
@@ -223,9 +220,22 @@ mod tests {
         ];
         assert_eq!(
             shape(connected_wall(initial, cross, AIR).unwrap()),
-            ["none", "none", "none", "none", "true"]
+            ["low", "none", "low", "none", "false"]
         );
-        assert_eq!(connected_wall(block("brick_wall"), [AIR; 4], AIR), None);
+        let brick = block("brick_wall");
+        let with_panes = connected_wall(
+            brick,
+            [
+                AIR,
+                Some(block("glass_pane")),
+                AIR,
+                Some(block("blue_stained_glass_pane")),
+            ],
+            AIR,
+        )
+        .unwrap();
+        assert_eq!(shape(with_panes), ["none", "low", "none", "low", "false"]);
+        assert_eq!(with_panes.block_id(), brick.block_id());
         assert_eq!(connected_wall(BlockState(u16::MAX), [AIR; 4], AIR), None);
     }
 }

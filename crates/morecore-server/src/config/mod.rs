@@ -136,6 +136,7 @@ pub struct ServerConfig {
     pub experimental_plain_inventory: bool,
     pub experimental_plain_crafting: bool,
     pub experimental_vitals: bool,
+    pub experimental_starvation: bool,
     pub experimental_melee: bool,
     pub experimental_combat_gear: bool,
     pub experimental_persistent_vitals: bool,
@@ -494,6 +495,9 @@ impl ServerConfig {
             experimental_plain_inventory: core.world.experimental_plain_inventory && !core.world.persistent,
             experimental_vitals: core.world.experimental_vitals
                 && (!core.world.persistent || core.world.experimental_persistent_vitals),
+            experimental_starvation: core.world.experimental_starvation
+                && core.world.experimental_vitals
+                && !core.world.persistent,
             experimental_melee: core.world.experimental_melee
                 && core.world.experimental_vitals
                 && !core.world.persistent
@@ -1202,6 +1206,21 @@ mod tests {
             core.world.persistent = flags & 8 != 0;
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
             assert_eq!(config.experimental_ripe_fruit_harvest, flags == 7);
+        }
+    }
+
+    #[test]
+    fn starvation_is_independent_of_food_and_requires_volatile_vitals() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        for flags in 0..8 {
+            let mut core = CoreFile::default();
+            core.world.experimental_starvation = flags & 1 != 0;
+            core.world.experimental_vitals = flags & 2 != 0;
+            core.world.persistent = flags & 4 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_starvation, flags == 3);
+            assert!(!config.experimental_food);
         }
     }
 

@@ -9,6 +9,7 @@ const MAX_EXHAUSTION: f32 = 40.0;
 const REGEN_MIN_FOOD: i32 = 18;
 const REGEN_INTERVAL_TICKS: u64 = 80;
 const REGEN_EXHAUSTION: f32 = 6.0;
+const STARVATION_INTERVAL_TICKS: u64 = 80;
 
 /// The fields of the health packet. Exhaustion is deliberately not part of this snapshot.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,6 +23,8 @@ pub(super) struct VitalsSnapshot {
 pub(super) struct Vitals {
     wire: VitalsSnapshot,
     exhaustion: f32,
+    /// Volatile countdown only; it is deliberately not stored in player data.
+    starvation: Option<(u64, u64)>,
 }
 
 /// Result of a lethal-capable damage attempt, computed from wire-visible health.
@@ -41,6 +44,7 @@ impl Default for Vitals {
                 saturation: DEFAULT_SATURATION,
             },
             exhaustion: 0.0,
+            starvation: None,
         }
     }
 }
@@ -64,6 +68,7 @@ impl Vitals {
                 saturation,
             },
             exhaustion,
+            starvation: None,
         })
     }
 
@@ -93,9 +98,38 @@ impl Vitals {
         }
         let previous = self.wire;
         self.wire.food = (self.wire.food + nutrition.min(MAX_FOOD)).min(MAX_FOOD);
+        self.reset_starvation();
         let limit = self.wire.food as f32;
         self.wire.saturation = (self.wire.saturation + saturation.min(limit)).min(limit);
         self.wire != previous
+    }
+
+    pub fn reset_starvation(&mut self) {
+        self.starvation = None;
+    }
+
+    /// Check the zero-food timer. The caller applies exactly one point of damage
+    /// using the existing death/transmission path. Peaceful suppresses starvation
+    /// in this subset, including when a fixture creates an otherwise unusual zero-food state.
+    pub fn starvation_due(&mut self, now: u64, difficulty: u8, can_die: bool) -> bool {
+        if self.wire.food != 0 || !self.is_alive() || !(1..=3).contains(&difficulty) {
+            self.reset_starvation();
+            return false;
+        }
+        let (since, last) = self.starvation.unwrap_or((now, now));
+        let since = if now < last { now } else { since };
+        if now - since < STARVATION_INTERVAL_TICKS {
+            self.starvation = Some((since, now));
+            return false;
+        }
+        // At most one step even after a jump, and no debt at a difficulty's floor.
+        self.starvation = Some((now, now));
+        match difficulty {
+            1 => self.wire.health > 10.0,
+            2 => self.wire.health > 1.0,
+            3 => can_die || self.wire.health > 1.0,
+            _ => false,
+        }
     }
 
     /// Apply damage without entering a death state. Returns whether the health packet changed.
@@ -158,7 +192,7 @@ impl Vitals {
 
 /// A deterministic session timer for the gated 80-tick natural regeneration subset.
 /// Caller observes it once per eligible gameplay tick. No faster saturated-food branch,
-/// starvation or catch-up after a clock jump is modeled.
+/// or catch-up after a clock jump is modeled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct NaturalRegen {
     eligible_since: Option<u64>,
@@ -210,6 +244,44 @@ fn valid_amount(amount: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_food_timing_floors_and_session_resets() {
+        let mut empty = Vitals::from_saved(20.0, 0, 0.0, 0.0).unwrap();
+        assert!(!empty.starvation_due(10, 2, false));
+        assert!(!empty.starvation_due(89, 2, false));
+        assert!(empty.starvation_due(90, 2, false));
+        assert!(!empty.starvation_due(90, 2, false));
+        assert!(empty.starvation_due(900, 2, false));
+        assert!(!empty.starvation_due(900, 2, false));
+        assert!(!empty.starvation_due(890, 2, false));
+        assert!(!empty.starvation_due(969, 2, false));
+        assert!(empty.starvation_due(970, 2, false));
+        assert!(empty.feed(1, 0.2));
+        assert!(empty.exhaust(8.0));
+        assert!(!empty.starvation_due(1100, 2, false));
+        assert!(!empty.starvation_due(1179, 2, false));
+        assert!(empty.starvation_due(1180, 2, false));
+        empty.reset_starvation();
+        assert!(!empty.starvation_due(1400, 2, false));
+        assert!(!empty.starvation_due(1479, 2, false));
+        assert!(empty.starvation_due(1480, 2, false));
+
+        for (difficulty, health, can_die, expect) in [
+            (0, 20.0, true, false),
+            (1, 10.0, true, false),
+            (1, 10.5, false, true),
+            (2, 1.0, true, false),
+            (2, 1.5, false, true),
+            (3, 1.0, false, false),
+            (3, 1.0, true, true),
+            (4, 20.0, true, false),
+        ] {
+            let mut stats = Vitals::from_saved(health, 0, 0.0, 0.0).unwrap();
+            assert!(!stats.starvation_due(0, difficulty, can_die));
+            assert_eq!(stats.starvation_due(80, difficulty, can_die), expect);
+        }
+    }
 
     #[test]
     fn default_packet_values_and_independent_copy() {

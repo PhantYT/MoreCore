@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -12,6 +12,10 @@ import mineflayer from 'mineflayer'
 import prismarineItem from 'prismarine-item'
 import { Vec3 } from 'vec3'
 import { versions } from './local-client.mjs'
+
+// Optional M2 acceptance gate: save a cross-chunk roof with clients still online,
+// kill only the fixture process, and verify restored terrain and initial lighting.
+const restart = process.env.MC_SKY_LIGHT_RESTART === '1'
 
 const cwd = await mkdtemp(join(tmpdir(), 'mc-local-sky-light-'))
 const binary = process.env.MC_SKY_LIGHT_BINARY
@@ -78,9 +82,10 @@ function serverError (server) {
   return server.error ?? (server.done ? new Error('Skylight fixture stopped unexpectedly') : undefined)
 }
 
-async function stop (server, graceful = true) {
+async function stop (server, graceful = true, abrupt = false) {
   if (!server.done && !server.error) {
     if (graceful) server.proc.stdin.end('stop\n')
+    else if (abrupt) assert.equal(server.proc.kill('SIGKILL'), true, 'Could not stop the fixture process')
     else server.proc.kill()
   }
   const timer = setTimeout(() => server.proc.kill('SIGKILL'), 10_000)
@@ -88,6 +93,7 @@ async function stop (server, graceful = true) {
     const status = await server.closed
     if (running === server) running = undefined
     if (graceful) assert.deepEqual(status, { code: 0, signal: null })
+    if (abrupt) assert.deepEqual(status, { code: null, signal: 'SIGKILL' })
   } finally {
     clearTimeout(timer)
   }
@@ -239,7 +245,8 @@ async function expectUpdates (server, states, before, expected, requireUpdated =
 
 try {
   await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
-  await writeFile(join(cwd, 'morecore.toml'), '[threading]\ntick-threads = 2\n')
+  await writeFile(join(cwd, 'morecore.toml'), '[threading]\ntick-threads = 2\n' +
+    (restart ? '[world]\npersistent = true\nautosave-interval-seconds = 3600\n' : ''))
   await writeFile(join(cwd, 'server.properties'), [
     'online-mode=false', 'server-ip=127.0.0.1', 'server-port=0', 'view-distance=2',
     'gamemode=creative', 'spawn-protection=0', ''
@@ -247,14 +254,14 @@ try {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify([{
     name: 'SkyBuilder', uuid: offlineUuid('SkyBuilder'), level: 4, bypassesPlayerLimit: false
   }]))
-  const server = await start()
-  const watchers = []
+  let server = await start()
+  let watchers = []
   for (const [i, version] of versions.entries()) {
     watchers.push(await joinPlayer(server, version, i === 2 ? 'SkyBuilder' : `SkyWatch${i}`))
   }
   for (const s of watchers) assert.deepEqual(latestValues(s, s.initial), openSky, `${s.version}: initial open sky`)
 
-  const builder = watchers.at(-1).bot
+  let builder = watchers.at(-1).bot
   const stand = new Vec3(15.5, 4, 3.5)
   builder.chat('/tp 15.5 4 3.5')
   await until(() => builder.entity.position.distanceTo(stand) < 0.1 &&
@@ -299,6 +306,62 @@ try {
     }
   }
   await expectUpdates(server, watchers, beforeWiden, fullRoof)
+
+  if (restart) {
+    const seen = new Set()
+    const checkpointLine = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('save-all did not acknowledge the roof checkpoint')), 20_000)
+      const inspect = line => {
+        if (!/Save checkpoint completed: level, player and chunk writes acknowledged/i.test(line)) return
+        clearTimeout(timer)
+        resolve(line)
+      }
+      // Subscribe before issuing the command; the regular log ring can rotate
+      // while asynchronous checkpoint results are being acknowledged.
+      for (const stream of [server.proc.stdout, server.proc.stderr]) {
+        const input = createInterface({ input: stream })
+        seen.add(input)
+        input.on('line', inspect)
+      }
+    })
+    server.proc.stdin.write('save-all\n')
+    try {
+      await checkpointLine
+    } finally {
+      for (const input of seen) input.close()
+    }
+    await stop(server, false, true)
+    // Only the dead child above owns this marker inside our private fixture.
+    const staleLock = join(cwd, 'morecore-world', '.morecore-session.lock')
+    assert.ok((await lstat(staleLock)).isFile())
+    await unlink(staleLock)
+    server = await start()
+    watchers = []
+    for (const [i, version] of versions.entries()) {
+      watchers.push(await joinPlayer(server, version, i === 2 ? 'SkyBuilder' : `SkyWatch${i}`))
+    }
+    const restoredRoof = [-2, -1, 0, 1, 2].flatMap(x => [-2, -1, 0, 1, 2].map(z => roofCenter.offset(x, 0, z)))
+    for (const state of watchers) {
+      await until(() => restoredRoof.every(point => state.bot.blockAt(point)?.name === 'stone'),
+        `${state.version}: checkpoint roof blocks were not restored across both chunks`,
+        () => state.error ?? serverError(server))
+      const initialSky = latestValues(state, state.initial)
+      // Disk checkpoints intentionally omit stale light tables. The first
+      // chunk packet can contain only the provisional vertical sky, followed
+      // by the authoritative, asynchronously recomputed cross-chunk values.
+      await until(() => targetsEqual(state, fullRoof),
+        `${state.version}: skylight after checkpoint did not converge; initial=${initialSky} last=${latestValues(state)}`,
+        () => state.error ?? serverError(server), 10_000)
+      if (!initialSky.every((value, i) => value === fullRoof[i])) {
+        assert.ok(relevantKeys.some(key => (state.updates.get(key) ?? 0) > 0),
+          `${state.version}: provisional light never received a correction packet`)
+      }
+      console.log(`PASS ${state.version}: checkpoint roof survived SIGKILL; skylight renewed ${initialSky} → ${latestValues(state)}.`)
+    }
+    builder = watchers.at(-1).bot
+    await until(() => builder.entity.position.distanceTo(stand) < 0.1,
+      'Builder did not rejoin at the saved position', () => watchers.at(-1).error)
+  }
 
   const late = []
   for (const [i, version] of versions.entries()) {

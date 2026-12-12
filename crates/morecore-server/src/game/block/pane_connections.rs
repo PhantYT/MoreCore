@@ -1,22 +1,10 @@
-//! Bounded horizontal connections for panes and iron bars. This narrow slice
-//! recognizes only pane peers or a small set of ordinary full solid neighbors;
-//! other shapes and pane/bar cross-connections are deliberately not handled.
+//! Bounded horizontal connections for panes, iron bars and known wall
+//! neighbors. Copper bars and unknown solid geometry remain outside this slice.
 
-use morecore_data::BlockState;
+use morecore_data::{BlockState, block_has_tag};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Group {
-    GlassPane,
-    IronBars,
-}
-
-fn group(name: &str) -> Option<Group> {
-    match name {
-        "iron_bars" => Some(Group::IronBars),
-        "glass_pane" => Some(Group::GlassPane),
-        name if name.ends_with("_stained_glass_pane") => Some(Group::GlassPane),
-        _ => None,
-    }
+pub(in crate::game) fn is_pane_or_iron_bars(name: &str) -> bool {
+    matches!(name, "iron_bars" | "glass_pane") || name.ends_with("_stained_glass_pane")
 }
 
 fn ordinary_full_block(name: &str) -> bool {
@@ -45,16 +33,17 @@ pub(in crate::game) fn connected_pane(
     mut state: BlockState,
     neighbors: [Option<BlockState>; 4],
 ) -> Option<BlockState> {
-    if !state.is_valid() {
+    if !state.is_valid() || !is_pane_or_iron_bars(state.block().name) {
         return None;
     }
-    let own = group(state.block().name)?;
     for (side, neighbor) in ["north", "east", "south", "west"].into_iter().zip(neighbors) {
         let Some(neighbor) = neighbor.filter(|neighbor| neighbor.is_valid()) else {
             continue;
         };
         let name = neighbor.block().name;
-        let connect = group(name) == Some(own) || ordinary_full_block(name);
+        let connect = is_pane_or_iron_bars(name)
+            || block_has_tag(neighbor.block_id(), "walls")
+            || ordinary_full_block(name);
         let value = if connect { "true" } else { "false" };
         if state.get(side) != Some(value) {
             state = state.with(side, value)?;
@@ -126,22 +115,21 @@ mod tests {
     }
 
     #[test]
-    fn bars_connect_to_bars_and_whitelisted_solids_but_not_to_glass() {
-        let initial = block("iron_bars");
-        let connected = connected_pane(
-            initial,
-            [
-                Some(initial),
-                Some(block("red_stained_glass_pane")),
-                Some(block("dark_oak_planks")),
-                Some(block("glass")),
-            ],
-        )
-        .unwrap();
-        assert_eq!(connections(connected), [true, false, true, false]);
-        assert!(
-            !connections(connected_pane(block("glass_pane"), [Some(initial), None, None, None]).unwrap())[0]
-        );
+    fn panes_bars_and_walls_join_symmetrically_without_using_glass_cubes() {
+        for name in ["iron_bars", "glass_pane", "red_stained_glass_pane"] {
+            let initial = block(name);
+            let connected = connected_pane(
+                initial,
+                [
+                    Some(block("iron_bars")),
+                    Some(block("red_stained_glass_pane")),
+                    Some(block("brick_wall")),
+                    Some(block("glass")),
+                ],
+            )
+            .unwrap();
+            assert_eq!(connections(connected), [true, true, true, false]);
+        }
         assert_eq!(connected_pane(BlockState(u16::MAX), [None; 4]), None);
         assert_eq!(connected_pane(block("oak_fence"), [None; 4]), None);
     }

@@ -1690,6 +1690,7 @@ impl Game {
             self.encoder,
             self.net.access.has_operators(),
         );
+        let difficulty = self.difficulty;
         let tick_world = |world: &mut WorldRuntime, parallel| {
             let ctx = Shared {
                 config,
@@ -1705,10 +1706,10 @@ impl Game {
                     .slots_mut()
                     .par_iter_mut()
                     .flatten()
-                    .for_each(|r| r.tick(&ctx));
+                    .for_each(|r| r.tick(&ctx, difficulty));
             } else {
                 for (_, r) in world.regions.iter_mut() {
-                    r.tick(&ctx);
+                    r.tick(&ctx, difficulty);
                 }
             }
         };

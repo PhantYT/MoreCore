@@ -209,8 +209,23 @@ async function check (server, actor, viewer, enabled) {
   await connect(glass, enabled, false, 'removing stone should clear only the west arm')
   await dig(glass)
   await connect(colored, false, false, 'colored pane remains connected after removal')
+  await place('iron_bars', 1, glass)
+  await connect(glass, enabled, false, 'iron bars must join stained panes across a loaded chunk seam')
+  await connect(colored, false, enabled, 'stained pane must reciprocate the bar connection')
+  await place('brick_wall', 3, stone)
+  await connect(glass, enabled, enabled, 'iron bars must also join the brick wall')
+  await wait(() => both(state => property(state, stone, 'east') === (enabled ? 'low' : 'none')),
+    'brick wall must reciprocate its iron-bars connection')
+  await dig(glass)
+  await connect(colored, false, false, 'removing bars must clear the pane arm')
+  await wait(() => both(state => property(state, stone, 'east') === 'none'),
+    'removing bars must clear the brick wall arm')
+  await place('glass_pane', 1, glass)
+  await connect(glass, enabled, enabled, 'clear pane must join both brick wall and stained pane')
+  await wait(() => both(state => property(state, stone, 'east') === (enabled ? 'low' : 'none')),
+    'brick wall must join a clear pane too')
   console.log(`PASS ${actor.version}: ${enabled
-    ? 'fences, mixed panes and solid stone connect/disconnect across loaded chunks for actor and observer'
+    ? 'fences, panes, iron bars and masonry walls connect/disconnect across loaded chunks for both viewers'
     : 'disabled experiment leaves fence/pane defaults without neighbor updates'}.`)
 }
 
