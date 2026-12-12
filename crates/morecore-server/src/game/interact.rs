@@ -5668,7 +5668,6 @@ impl Region {
     ) -> bool {
         let p = &self.players[player];
         if p.game_mode != GameMode::Creative
-            || face != Direction::Up
             || !self.vetted_terrain_item_target(ctx, player, pos)
             || !p.inventory.main_hand().is_some_and(|held| {
                 held.count == 1
@@ -5679,18 +5678,30 @@ impl Region {
         {
             return false;
         }
-        let Some(support) = self.chunks.loaded_terrain_block(pos) else {
+        let Some((floor, target)) = block::soul_fire::cells(pos, face) else {
+            return false;
+        };
+        let (min_y, max_y) = self.build_limits(ctx, p);
+        if !(min_y..=max_y).contains(&floor.y)
+            || !(min_y..=max_y).contains(&target.y)
+            || (face.is_horizontal()
+                && !self
+                    .chunks
+                    .loaded_terrain_block(pos)
+                    .is_some_and(|s| s.is_valid() && s.block().name == "stone"))
+        {
+            return false;
+        }
+        let Some(support) = self.chunks.loaded_terrain_block(floor) else {
             return false;
         };
         if !block::soul_fire::supports(support) {
             return false;
         }
-        let above = pos.relative(Direction::Up);
-        let (min_y, max_y) = self.build_limits(ctx, p);
-        if !(min_y..=max_y).contains(&above.y) || !self.may_build_at(ctx, player, above) {
+        if !self.may_build_at(ctx, player, target) {
             return true;
         }
-        let Some(fire) = block::soul_fire::ignition(support, self.chunks.loaded_terrain_block(above)) else {
+        let Some(fire) = block::soul_fire::ignition(support, self.chunks.loaded_terrain_block(target)) else {
             return true;
         };
         let [x, y, z] = p.pos;
@@ -5701,7 +5712,7 @@ impl Region {
                     .loaded_terrain_block(sample)
                     .is_some_and(BlockState::is_air)
         }) {
-            self.change_blocks(ctx, &[(above, fire)], None);
+            self.change_blocks(ctx, &[(target, fire)], None);
         }
         true
     }

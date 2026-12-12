@@ -1,6 +1,17 @@
 //! One known soul-fire cell; no ordinary fire, spreading or portal behavior.
 
 use morecore_data::BlockState;
+use morecore_types::{BlockPos, Direction};
+
+/// The clicked face locates the fire; the block under that air cell
+/// determines its kind, not necessarily the block the player touched.
+pub fn cells(clicked: BlockPos, face: Direction) -> Option<(BlockPos, BlockPos)> {
+    if face == Direction::Down {
+        return None;
+    }
+    let fire = clicked.relative(face);
+    (fire.chunk() == clicked.chunk()).then(|| (fire.relative(Direction::Down), fire))
+}
 
 pub fn supports(state: BlockState) -> bool {
     state.is_valid() && matches!(state.block().name, "soul_sand" | "soul_soil")
@@ -15,6 +26,18 @@ pub fn ignition(support: BlockState, target: Option<BlockState>) -> Option<Block
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn side_ignition_uses_the_neighboring_floor_without_crossing_chunks() {
+        let p = BlockPos::new(4, 10, 4);
+        assert_eq!(cells(p, Direction::Up), Some((p, BlockPos::new(4, 11, 4))));
+        assert_eq!(
+            cells(p, Direction::East),
+            Some((BlockPos::new(5, 9, 4), BlockPos::new(5, 10, 4)))
+        );
+        assert_eq!(cells(p, Direction::Down), None);
+        assert_eq!(cells(BlockPos::new(15, 10, 4), Direction::East), None);
+    }
 
     #[test]
     fn known_air_over_soul_bases_ignites_only_soul_fire() {

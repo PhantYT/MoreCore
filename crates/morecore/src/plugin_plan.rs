@@ -11,8 +11,8 @@ use morecore_server::plugin_preflight::{
     PluginMetadata, PluginPhase, fixed_library_coordinate, plan_plugins,
 };
 
-const MAX_EXPORT: u64 = 16384;
-const MAX_INPUTS: usize = 256;
+pub(super) const MAX_EXPORT: u64 = 16384;
+pub(super) const MAX_INPUTS: usize = 256;
 const KEYS: [&str; 7] = [
     "name",
     "main",
@@ -50,7 +50,7 @@ impl<'a> Export<'a> {
     }
 }
 
-fn name_ok(s: &str) -> bool {
+pub(super) fn name_ok(s: &str) -> bool {
     let Some(first) = s.as_bytes().first() else {
         return false;
     };
@@ -60,7 +60,7 @@ fn name_ok(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
-fn class_ok(s: &str) -> bool {
+pub(super) fn class_ok(s: &str) -> bool {
     s.len() <= 256
         && s.contains('.')
         && s.split('.').all(|segment| {
@@ -74,7 +74,7 @@ fn class_ok(s: &str) -> bool {
         })
 }
 
-fn versions_ok(version: &str, api: &str) -> bool {
+pub(super) fn versions_ok(version: &str, api: &str) -> bool {
     let numbered_api = (2..=3).contains(&api.split('.').count())
         && api
             .split('.')
@@ -183,7 +183,7 @@ fn parse(text: &str) -> Result<Export<'_>, &'static str> {
     })
 }
 
-fn read_export(path: &Path) -> Result<String, &'static str> {
+pub(super) fn read_export(path: &Path) -> Result<String, &'static str> {
     let meta = fs::symlink_metadata(path).map_err(|_| "cannot inspect the supplied file")?;
     if !meta.is_file() || meta.len() > MAX_EXPORT {
         return Err("expected a bounded ordinary file, not a symlink");

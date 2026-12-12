@@ -30,6 +30,8 @@ enum Ingredient {
     Plank,
     Iron,
     Redstone,
+    Chest,
+    TripwireHook,
 }
 
 impl Ingredient {
@@ -40,6 +42,8 @@ impl Ingredient {
             "stick" => Some(Self::Stick),
             "iron_ingot" => Some(Self::Iron),
             "redstone" => Some(Self::Redstone),
+            "chest" => Some(Self::Chest),
+            "tripwire_hook" => Some(Self::TripwireHook),
             // These canonical plank blocks share names with the matching vanilla
             // item tag. The caller has already checked the client's real item IDs.
             name if name.ends_with("_planks")
@@ -132,6 +136,12 @@ impl Workbench {
                 } =>
             {
                 ("tripwire_hook", 2)
+            }
+            m if m.count_ones() == 2
+                && materials.contains(&Some(Ingredient::Chest))
+                && materials.contains(&Some(Ingredient::TripwireHook)) =>
+            {
+                ("trapped_chest", 1)
             }
             CELLS if materials == PISTON.map(Some) => ("piston", 1),
             _ => return None,
@@ -417,6 +427,27 @@ mod tests {
         assert_eq!(bench.backpack[28], Some(item("redstone", 1)));
         assert_eq!(bench.backpack[35], Some(item("compass", 1)));
         assert!(bench.craft_plan(true).is_none());
+    }
+
+    #[test]
+    fn workbench_trapped_chest_uses_any_two_cells_but_never_an_extra_ingredient() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("chest", 1));
+        backpack[28] = Some(item("tripwire_hook", 2));
+        backpack[29] = Some(item("stick", 1));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        for (source, cell) in [(37, 9), (38, 1), (39, 3)] {
+            assert!(bench.pickup(source, 0));
+            assert!(bench.pickup(cell, 0));
+        }
+        assert!(bench.craft_plan(false).is_none());
+        assert_eq!(bench.backpack, backpack);
+        assert!(bench.pickup(3, 0));
+        assert!(bench.pickup(39, 0));
+        let plan = bench.craft_plan(false).unwrap();
+        assert_eq!(plan.backpack[27], None);
+        assert_eq!(plan.backpack[28], Some(item("tripwire_hook", 1)));
+        assert_eq!(plan.backpack[35], Some(item("trapped_chest", 1)));
     }
 
     #[test]

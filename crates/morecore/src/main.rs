@@ -13,6 +13,7 @@ use morecore_server::net::{NetShared, listen};
 use tokio::sync::watch;
 
 mod chest_recover;
+mod paper_plan;
 mod plugin_plan;
 mod world_import;
 mod world_inspect;
@@ -44,6 +45,21 @@ fn main() {
                 return;
             }
             match plugin_plan::run(args) {
+                Ok(report) => print!("{report}"),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+        Some("paper-plan") => {
+            let mut args = args.peekable();
+            if args.len() == 1 && args.peek().is_some_and(|arg| arg == "--help") {
+                println!("{}", paper_plan::USAGE);
+                return;
+            }
+            match paper_plan::run(args) {
                 Ok(report) => print!("{report}"),
                 Err(error) => {
                     eprintln!("{error}");

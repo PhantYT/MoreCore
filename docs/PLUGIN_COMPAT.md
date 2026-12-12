@@ -98,4 +98,11 @@ morecore plugin-plan fixture.txt other-fixture.txt
 объявленным bootstrapper, в server все переданные Paper-плагины.
 Обязательная зависимость проверяется даже без порядка; необязательная
 отсутствующая выводится отдельно. Флаги classpath не применяются.
-Отчёт ещё не подключён к этому API как команда.
+Отчёты чистых Paper-описателей можно передать в `morecore paper-plan`:
+```sh
+java -cp /trusted/snakeyaml-2.6.jar tools/plugin-preflight/PluginDescriptorInspect.java --paper plugin.jar > paper.txt
+morecore paper-plan paper.txt other-paper.txt
+```
+Отчёт, в котором одновременно присутствует старый описатель, для этой
+команды не подходит. Порядок печатается только после проверки всех
+файлов и обеих стадий; настройки classpath лишь показываются.

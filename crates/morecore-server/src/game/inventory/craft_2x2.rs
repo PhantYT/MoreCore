@@ -68,6 +68,12 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         }
         0b0110 | 0b1001 if materials.iter().flatten().all(|&item| item == "iron_ingot") => ("shears", 1),
         m if m.count_ones() == 2
+            && materials.contains(&Some("chest"))
+            && materials.contains(&Some("tripwire_hook")) =>
+        {
+            ("trapped_chest", 1)
+        }
+        m if m.count_ones() == 2
             && materials.contains(&Some("iron_ingot"))
             && materials.contains(&Some("flint")) =>
         {
@@ -172,6 +178,25 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trapped_chest_is_shapeless_and_debits_one_of_each() {
+        for chest in 0..4 {
+            for hook in (0..4).filter(|&slot| slot != chest) {
+                let mut grid = [None; 4];
+                grid[chest] = Some(item("chest", 1));
+                grid[hook] = Some(item("tripwire_hook", 2));
+                let crafted = plan(grid).unwrap();
+                assert_eq!(crafted.output, item("trapped_chest", 1));
+                grid[chest] = None;
+                grid[hook] = Some(item("tripwire_hook", 1));
+                assert_eq!(crafted.remaining, grid);
+                grid[chest] = Some(item("chest", 1));
+                grid[(0..4).find(|&slot| slot != chest && slot != hook).unwrap()] = Some(item("stick", 1));
+                assert!(plan(grid).is_none());
+            }
+        }
+    }
 
     #[test]
     fn beetroot_and_bone_meal_make_one_dye_and_leave_the_rest_of_the_stack() {

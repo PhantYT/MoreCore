@@ -21,7 +21,8 @@ const binary = process.env.MC_PLAIN_CRAFTING_BINARY
 const testOutputThrow = process.env.MC_PLAIN_CRAFTING_OUTPUT_THROW === '1'
 const testWorkbenchMulti = process.env.MC_PLAIN_WORKBENCH_MULTI === '1'
 const testWorkbenchOutput = process.env.MC_PLAIN_WORKBENCH_OUTPUT_CURSOR === '1'
-const testWorkbenchChest = process.env.MC_PLAIN_WORKBENCH_CHEST === '1'
+const testTrappedChest = process.env.MC_PLAIN_WORKBENCH_TRAPPED_CHEST === '1'
+const testWorkbenchChest = testTrappedChest || process.env.MC_PLAIN_WORKBENCH_CHEST === '1'
 const testWorkbenchTripwire = process.env.MC_PLAIN_WORKBENCH_TRIPWIRE === '1'
 const testWorkbenchIronBars = process.env.MC_PLAIN_WORKBENCH_IRON_BARS === '1'
 const testWorkbenchCompass = process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -1031,6 +1032,41 @@ async function check (server, state, index, enabled, stems) {
       live = await action(live, 0, 0, 0, false)
       await close(live)
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 43: 'chest:1', 44: 'oak_planks:4' })
+      if (testTrappedChest) {
+        await receiveFurnaceMaterial('iron_ingot', 2, 37, true)
+        await receiveFurnaceMaterial('stick', 2, 38, true)
+        live = await open()
+        for (const [slot, cell] of [[38, 3], [39, 6], [45, 9]]) {
+          live = await action(live, slot, 0, 0)
+          live = await action(live, cell, 0, 1)
+          live = await action(live, slot, 0, 0)
+        }
+        assert.equal(itemName(live.items[0]), 'tripwire_hook:2')
+        live = await action(live, 0, 1, 0)
+        await close(live)
+        assert.deepEqual(liveState(), {
+          36: 'cobblestone:9', 37: 'iron_ingot:1', 38: 'stick:1',
+          42: 'tripwire_hook:2', 43: 'chest:1', 44: 'oak_planks:3'
+        })
+        await personal(43, {}, { 43: null, cursor: 'chest:1' }, 'lift the 3x3 chest')
+        await personal(4, {}, { 4: 'chest:1', cursor: null }, 'place chest in diagonal cell')
+        await personal(36, {}, { 36: null, cursor: 'cobblestone:9' }, 'lift wrong second material')
+        await personal(1, {}, { 1: 'cobblestone:9', cursor: null }, 'mixed wrong material must not preview')
+        await personal(1, {}, { 1: null, cursor: 'cobblestone:9' }, 'recover wrong material')
+        await personal(36, {}, { 36: 'cobblestone:9', cursor: null }, 'restore original cobblestone stack')
+        await personal(42, {}, { 42: null, cursor: 'tripwire_hook:2' }, 'lift the 3x3 hooks')
+        await personal(1, {}, { 0: 'trapped_chest:1', 1: 'tripwire_hook:2', cursor: null }, 'diagonal shapeless result')
+        await personal(0, { mode: 1 }, { 0: null, 1: 'tripwire_hook:1', 4: null, 43: 'trapped_chest:1' },
+          'craft one trapped chest and retain spare hook')
+        await perform(0, { mode: 1 }, false, liveState(), 'empty result replay must not craft')
+        await personal(1, {}, { 1: null, cursor: 'tripwire_hook:1' }, 'recover spare hook')
+        await personal(42, {}, { 42: 'tripwire_hook:1', cursor: null }, 'store spare hook')
+        assert.deepEqual(liveState(), {
+          36: 'cobblestone:9', 37: 'iron_ingot:1', 38: 'stick:1',
+          42: 'tripwire_hook:1', 43: 'trapped_chest:1', 44: 'oak_planks:3'
+        })
+        console.log(`PASS ${state.version}: genuine crafted chest and hook make one shapeless trapped chest; wrong input and replay preserve counts.`)
+      }
       assertFurnaceGround()
       console.log(`PASS ${state.version}: real 2x2 planks feed one 3x3 chest; mixed cobble, replay and cursor-close preserve every item.`)
       return

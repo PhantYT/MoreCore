@@ -60,6 +60,7 @@ const ceilingBellFixture = process.env.MC_PLAIN_CEILING_BELL_RING === '1'
 const wallBellFixture = process.env.MC_PLAIN_WALL_BELL_RING === '1'
 const dragonEggFixture = process.env.MC_PLAIN_DRAGON_EGG_TELEPORT === '1'
 const soulFireFixture = process.env.MC_PLAIN_SOUL_FIRE_IGNITION === '1'
+const soulFireSideFixture = process.env.MC_PLAIN_SOUL_FIRE_SIDE === '1'
 const setblockTorchFixture = process.env.MC_PLAIN_SETBLOCK_WALL_TORCH === '1'
 const redstoneOreTouchFixture = process.env.MC_PLAIN_REDSTONE_ORE_TOUCH === '1'
 const redstoneOreStepFixture = process.env.MC_PLAIN_REDSTONE_ORE_STEP === '1'
@@ -122,7 +123,7 @@ async function launch (label, experimental) {
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
       (wallBellFixture && experimental ? 'experimental-wall-bell-ring = true\n' : '') +
       (dragonEggFixture && experimental ? 'experimental-dragon-egg-teleport = true\n' : '') +
-      (soulFireFixture && experimental ? 'experimental-soul-fire-ignition = true\n' : '') +
+      ((soulFireFixture || soulFireSideFixture) && experimental ? 'experimental-soul-fire-ignition = true\n' : '') +
       (setblockTorchFixture && experimental ? 'experimental-setblock-wall-torch-loss = true\n' : '') +
       (redstoneOreTouchFixture && experimental ? 'experimental-redstone-ore-touch = true\n' : '') +
       (redstoneOreStepFixture && experimental ? 'experimental-redstone-ore-step = true\n' : '') +
@@ -427,6 +428,43 @@ async function check (server, actor, viewer, enabled) {
       have(east, enabled ? 'air' : 'soul_wall_torch'), 'plain backing removal did not detach both exact torches')
     assert.ok(have(separateTorch, 'wall_torch'), 'ordinary torch on another backing was incorrectly removed')
     console.log(`PASS ${actor.version}: ${enabled ? 'plain command detaches exact side torches from erased stone only' : 'command torch support update remains disabled'}.`)
+    return
+  }
+  if (soulFireSideFixture) {
+    const floor = at(0, 2)
+    const ordinary = at(0, -2)
+    const fire = floor.offset(0, 1, 0)
+    const normalFire = ordinary.offset(0, 1, 0)
+    const west = pos => pos.offset(-1, 0, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const mine = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'side soul-fire fixture block did not break')
+    }
+    const holder = async p => {
+      await place('stone', 0, west(p))
+      await place('stone', 0, west(p.offset(0, 1, 0)))
+    }
+    await place('soul_soil', 0, floor)
+    await place('stone', 0, ordinary)
+    await holder(floor)
+    await holder(ordinary)
+    await place('stone', 0, fire)
+    const tool = new Item(actor.bot.registry.itemsByName.flint_and_steel.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 37, item: Item.toNotch(tool) })
+    select(1)
+    use(west(fire), 5, [1, 0.5, 0.5])
+    use(west(normalFire), 5, [1, 0.5, 0.5])
+    await sendFence()
+    assert.ok(have(fire, 'stone') && have(normalFire, 'air'), 'side use overwrote valid occupied or non-soul target')
+    await mine(fire)
+    use(west(fire), 5, [1, 0.5, 0.5])
+    await wait(() => have(fire, enabled ? 'soul_fire' : 'air'), 'side click on backing did not ignite open air above soul soil')
+    await sendFence()
+    assert.ok(have(west(fire), 'stone') && have(floor, 'soul_soil') && have(normalFire, 'air'))
+    await mine(floor)
+    await wait(() => have(fire, 'air'), 'side-ignited fire did not follow its actual soul floor')
+    console.log(`PASS ${actor.version}: ${enabled ? 'stone side click ignites only neighboring air over soul soil' : 'soul-fire side ignition remains disabled'}.`)
     return
   }
   if (soulFireFixture) {

@@ -1,0 +1,230 @@
+//! Offline command adapter for the separate Paper descriptor inspector's report.
+
+use std::ffi::OsString;
+use std::path::Path;
+
+use morecore_server::paper_preflight::{
+    PaperDependency, PaperOrder, PaperPhase, PaperPlugin, plan_paper_plugins,
+};
+
+use crate::plugin_plan::{MAX_EXPORT, MAX_INPUTS, class_ok, name_ok, read_export, versions_ok};
+
+const HEADER: [&str; 8] = [
+    "format",
+    "legacy-descriptor-present",
+    "name",
+    "main",
+    "version",
+    "api-version",
+    "bootstrapper",
+    "loader",
+];
+pub const USAGE: &str = "Usage: morecore paper-plan <paper-report> [<paper-report> ...]";
+
+struct PaperExport<'a> {
+    identity: &'a str,
+    bootstrapper: bool,
+    bootstrap: Vec<PaperDependency<'a>>,
+    server: Vec<PaperDependency<'a>>,
+}
+
+impl<'a> PaperExport<'a> {
+    fn metadata(&'a self) -> PaperPlugin<'a> {
+        PaperPlugin {
+            name: self.identity,
+            declares_bootstrapper: self.bootstrapper,
+            bootstrap: &self.bootstrap,
+            server: &self.server,
+        }
+    }
+}
+
+fn parse_bool(value: &str) -> Option<bool> {
+    match value {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_dependency(line: &str) -> Result<(PaperPhase, PaperDependency<'_>), &'static str> {
+    let (key, value) = line.split_once('=').ok_or("missing dependency field")?;
+    let phase = match key {
+        "dependency.bootstrap" => PaperPhase::Bootstrap,
+        "dependency.server" => PaperPhase::Server,
+        _ => return Err("unsupported dependency phase"),
+    };
+    let mut fields = value.split(',');
+    let name = fields
+        .next()
+        .filter(|s| name_ok(s))
+        .ok_or("invalid dependency identity")?;
+    let order = match fields.next() {
+        Some("load:BEFORE") => PaperOrder::Before,
+        Some("load:AFTER") => PaperOrder::After,
+        Some("load:OMIT") => PaperOrder::Omit,
+        Some("load:UNSPECIFIED") => PaperOrder::Unspecified,
+        _ => return Err("invalid Paper order"),
+    };
+    let literal =
+        |field: Option<&str>, prefix| field.and_then(|s| s.strip_prefix(prefix)).and_then(parse_bool);
+    let required = literal(fields.next(), "required:").ok_or("invalid required flag")?;
+    let join_classpath = literal(fields.next(), "join-classpath:").ok_or("invalid join-classpath flag")?;
+    if fields.next().is_some() {
+        return Err("unexpected dependency suffix");
+    }
+    Ok((
+        phase,
+        PaperDependency {
+            name,
+            order,
+            required,
+            join_classpath,
+        },
+    ))
+}
+
+fn parse(text: &str) -> Result<PaperExport<'_>, &'static str> {
+    if !text.ends_with('\n') || text.len() as u64 > MAX_EXPORT {
+        return Err("incomplete or oversized report");
+    }
+    let windows = text.ends_with("\r\n");
+    if text
+        .split_inclusive('\n')
+        .any(|line| line.ends_with("\r\n") != windows)
+    {
+        return Err("mixed line endings");
+    }
+    let mut lines = text.lines();
+    let mut values = [""; 8];
+    for (out, expected) in values.iter_mut().zip(HEADER) {
+        let (key, value) = lines
+            .next()
+            .and_then(|l| l.split_once('='))
+            .ok_or("missing report field")?;
+        if key != expected {
+            return Err("unexpected header field or order");
+        }
+        *out = value;
+    }
+    let [format, dual, identity, main, version, api, bootstrapper, loader] = values;
+    if format != "paper-report" || dual != "false" {
+        return Err("expected a pure Paper report without a legacy descriptor");
+    }
+    if !name_ok(identity)
+        || !class_ok(main)
+        || !versions_ok(version, api)
+        || api == "LEGACY"
+        || ![bootstrapper, loader]
+            .into_iter()
+            .all(|c| c.is_empty() || class_ok(c))
+    {
+        return Err("invalid Paper identity, class or version");
+    }
+    let mut report = PaperExport {
+        identity,
+        bootstrapper: !bootstrapper.is_empty(),
+        bootstrap: Vec::new(),
+        server: Vec::new(),
+    };
+    for line in lines {
+        let (phase, dependency) = parse_dependency(line)?;
+        let phase = match phase {
+            PaperPhase::Bootstrap => &mut report.bootstrap,
+            PaperPhase::Server => &mut report.server,
+        };
+        if phase.len() == 32 {
+            return Err("too many dependencies in one phase");
+        }
+        phase.push(dependency);
+    }
+    Ok(report)
+}
+
+pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
+    let paths: Vec<_> = args.take(MAX_INPUTS + 1).collect();
+    if paths.is_empty() || paths.len() > MAX_INPUTS {
+        return Err(USAGE.to_owned());
+    }
+    let mut pages = Vec::with_capacity(paths.len());
+    for (i, path) in paths.iter().enumerate() {
+        pages.push(read_export(Path::new(path)).map_err(|e| format!("Paper report {}: {e}", i + 1))?);
+    }
+    let reports = pages
+        .iter()
+        .enumerate()
+        .map(|(i, s)| parse(s).map_err(|e| format!("Paper report {}: {e}", i + 1)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let metadata: Vec<_> = reports.iter().map(PaperExport::metadata).collect();
+    let plan = plan_paper_plugins(&metadata).map_err(|e| format!("Paper plan refused: {e:?}"))?;
+    let mut out = String::from("Offline Paper order (metadata only; no plugins loaded):\nBootstrap:\n");
+    for name in plan.bootstrap {
+        out.push_str(&format!("{name}\n"));
+    }
+    out.push_str("Server:\n");
+    for name in plan.server {
+        out.push_str(&format!("{name}\n"));
+    }
+    for (phase, owner, target) in plan.absent_optional {
+        out.push_str(&format!(
+            "Optional dependency absent ({phase:?}): {owner} -> {target}\n"
+        ));
+    }
+    // Preserve each declared join flag without claiming a classloader was configured.
+    let mut declared: Vec<_> = reports
+        .iter()
+        .flat_map(|p| {
+            p.bootstrap
+                .iter()
+                .map(|d| (PaperPhase::Bootstrap, p.identity, d.name, d.join_classpath))
+                .chain(
+                    p.server
+                        .iter()
+                        .map(|d| (PaperPhase::Server, p.identity, d.name, d.join_classpath)),
+                )
+        })
+        .collect();
+    declared.sort_unstable();
+    for (phase, owner, target, join) in declared {
+        out.push_str(&format!(
+            "Declared classpath ({phase:?}): {owner} -> {target} = {join}\n"
+        ));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const PAPER: &str = "format=paper-report\nlegacy-descriptor-present=false\nname=Test\nmain=org.example.Main\nversion=1.00\napi-version=1.21\nbootstrapper=org.example.Init\nloader=\ndependency.bootstrap=Other,load:BEFORE,required:true,join-classpath:false\n";
+
+    #[test]
+    fn report_accepts_exact_phase_fields_and_crlf() {
+        let parsed = parse(PAPER).unwrap();
+        assert!(parsed.bootstrapper);
+        assert!(parsed.server.is_empty());
+        assert_eq!(parsed.bootstrap[0].name, "Other");
+        assert_eq!(parsed.bootstrap[0].order, PaperOrder::Before);
+        assert!(parsed.bootstrap[0].required && !parsed.bootstrap[0].join_classpath);
+        assert!(parse(&PAPER.replace('\n', "\r\n")).is_ok());
+    }
+
+    #[test]
+    fn refuses_legacy_mixed_or_malformed_receipts() {
+        for raw in [
+            PAPER.trim_end().to_owned(),
+            format!("{PAPER}\n"),
+            PAPER.replace("present=false", "present=true"),
+            PAPER.replace("format=paper-report", "name=Legacy"),
+            PAPER.replace("load:BEFORE", "load:STARTUP"),
+            PAPER.replace("required:true", "required:yes"),
+            PAPER.replace("join-classpath:false", "join-classpath:FALSE"),
+            PAPER.replace("api-version=1.21", "api-version=LEGACY"),
+            PAPER.replace("org.example.Init", "Unqualified"),
+            PAPER.replace("dependency.bootstrap", "dependency.startup"),
+            PAPER.replacen('\n', "\r\n", 1),
+        ] {
+            assert!(parse(&raw).is_err(), "{raw:?}");
+        }
+    }
+}
