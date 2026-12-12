@@ -130,6 +130,7 @@ pub struct ServerConfig {
     pub experimental_lily_pad_surface: bool,
     pub experimental_weighted_plates: bool,
     pub experimental_direct_redstone: bool,
+    pub experimental_direct_iron_doors: bool,
     pub experimental_flat_wire: bool,
     pub experimental_sloped_wire: bool,
     pub experimental_crop_soil: bool,
@@ -526,6 +527,9 @@ impl ServerConfig {
             experimental_neighbor_connections: core.world.experimental_neighbor_connections
                 && !core.world.persistent,
             // The test cursor is session-only and is not included in playerdata.
+            experimental_direct_iron_doors: core.world.experimental_direct_iron_doors
+                && core.world.experimental_direct_redstone
+                && !core.world.persistent,
             experimental_flat_wire: core.world.experimental_flat_wire
                 && core.world.experimental_direct_redstone
                 && core.world.experimental_block_use

@@ -182,6 +182,7 @@ async function check (server, state, index, enabled) {
       { flags: { onGround: true, hasHorizontalCollision: false } })
   })
   await sleep(120)
+  const firstThrow = performance.now()
   drop(state, false)
   // The disabled implementation only updates its local slot prediction, not the wire.
   if (!enabled) {
@@ -192,9 +193,15 @@ async function check (server, state, index, enabled) {
   }
 
   await wait(() => inventoryCount(state) === 4 && state.drops.length === 2, 'Q did not release exactly one')
+  const secondThrow = performance.now()
   drop(state, true)
   await wait(() => inventoryCount(state) === 0 && state.drops.length === 3, 'Ctrl+Q did not release the remainder')
   drop(state, true) // Empty-hand replay must not duplicate either stack.
+  positionPacket(state, finish)
+  await sleep(650)
+  assert.equal(inventoryCount(state), 0, 'thrower immediately picked up a dropped stack')
+  assert.ok(state.drops.slice(1).every(p => !state.removals.includes(p.entityId)),
+    'thrown entities disappeared inside their pickup lockout')
   for (const [i, expectedCount] of [1, 4].entries()) {
     const packet = state.drops[i + 1]
     const id = packet.entityId
@@ -216,6 +223,8 @@ async function check (server, state, index, enabled) {
   positionPacket(state, finish)
   await wait(() => inventoryCount(state) === 5 &&
     state.drops.slice(1).every(p => state.removals.includes(p.entityId)), 'did not reclaim both stacks')
+  assert.ok(performance.now() - firstThrow >= 1750 && performance.now() - secondThrow >= 1750,
+    'raw throw was accepted before the forty-tick drop delay')
   await sleep(200)
   assert.equal(inventoryCount(state), 5, 'pickup duplicated or lost inventory')
   assert.equal(state.drops.length, 3, 'extra appearance after empty drop or pickup')
@@ -235,7 +244,7 @@ async function check (server, state, index, enabled) {
     p.item?.itemId === stone && p.item.itemCount === 7), 'refused creative item not reconciled')
   assert.equal(state.drops.length, 3, 'untrusted creative stack produced a ground entity')
   assert.equal(inventoryCount(state), 7, 'untrusted creative stack was removed')
-  console.log(`PASS ${state.version}: Q one, Ctrl+Q remainder, vertical fall, pickup without duplication, untrusted creative slot refused.`)
+  console.log(`PASS ${state.version}: Q one, Ctrl+Q remainder, vertical fall, forty-tick pickup protection, exact pickup without duplication, untrusted creative slot refused.`)
 }
 
 try {

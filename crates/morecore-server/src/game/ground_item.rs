@@ -13,6 +13,7 @@ use super::PlayerId;
 
 const WORLD_BORDER: f64 = 29_999_984.0;
 const PICKUP_DELAY: u64 = 10;
+const PLAYER_THROW_PICKUP_DELAY: u64 = 40;
 const LIFETIME: u64 = 6_000;
 const MAX_VIEWERS: usize = 1_024;
 
@@ -54,6 +55,7 @@ pub(super) struct GroundItem {
     uuid: u128,
     stack: ItemStack,
     born: u64,
+    pickup_delay: u64,
     min_y: i32,
     max_y: i32,
     fall: Option<FallMotion>,
@@ -94,11 +96,18 @@ impl GroundItem {
             uuid,
             stack,
             born: now,
+            pickup_delay: PICKUP_DELAY,
             min_y,
             max_y,
             fall: None,
             viewers: FxHashSet::default(),
         })
+    }
+
+    /// The player throw window lasts 40 ticks from original admission, not
+    /// from landing or visibility. Does not refresh the original drop age.
+    pub(super) fn set_player_throw_delay(&mut self) {
+        self.pickup_delay = PLAYER_THROW_PICKUP_DELAY;
     }
 
     /// Toggle on deterministic gravity. Repeating this does not reset a drop's speed or state.
@@ -202,7 +211,7 @@ impl GroundItem {
         self.stack.count > 0
             && now
                 .checked_sub(self.born)
-                .is_some_and(|age| (PICKUP_DELAY..LIFETIME).contains(&age))
+                .is_some_and(|age| (self.pickup_delay..LIFETIME).contains(&age))
     }
 
     /// Bit-exact XYZ and canonical item identity: no near-cell, moving or
@@ -218,7 +227,7 @@ impl GroundItem {
         let Some(key) = self.static_merge_key(now) else {
             return false;
         };
-        if donor.static_merge_key(now) != Some(key) {
+        if donor.static_merge_key(now) != Some(key) || donor.pickup_delay != self.pickup_delay {
             return false;
         }
         let max = i32::from(ITEMS[usize::from(self.stack.item)].max_stack);
@@ -283,6 +292,23 @@ mod tests {
 
     fn drop_at(tick: u64) -> GroundItem {
         GroundItem::new(42, 17, [-0.5, 65.25, -16.1], gold(5), tick, -64, 319).unwrap()
+    }
+
+    #[test]
+    fn player_throw_delay_is_exact_from_birth_and_does_not_change_other_items() {
+        let mut thrown = drop_at(100);
+        let mut normal = drop_at(100);
+        thrown.set_player_throw_delay();
+        assert_eq!(thrown.take(110, 1), None);
+        assert!(normal.take(110, 1).is_some());
+        thrown.enable_fall();
+        thrown.set_player_throw_delay();
+        assert_eq!(thrown.take(139, 5), None);
+        assert_eq!(thrown.take(140, 5), Some(gold(5)));
+        let mut old = drop_at(100);
+        old.set_player_throw_delay();
+        assert!(old.expired(6100));
+        assert_eq!(old.take(6100, 5), None);
     }
 
     #[test]

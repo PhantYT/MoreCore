@@ -709,6 +709,7 @@ impl Region {
             ctx.world.min_y(),
             ctx.world.max_y(),
         )?;
+        entity.set_player_throw_delay();
         entity.enable_fall();
         Some(entity)
     }
@@ -2007,6 +2008,12 @@ impl Region {
             let Some(state) = read(pos).filter(|s| s.is_valid()) else {
                 continue;
             };
+            if ctx.config.experimental_direct_iron_doors && state.block().name == "iron_door" {
+                if let Some(edits) = block::door_use::iron_door_direct_power(pos, state, read) {
+                    self.commit_direct_iron_pair(ctx, edits);
+                }
+                continue;
+            }
             let bulb = block::toggle_use::is_copper_bulb(state);
             if !bulb && !matches!(state.block().name, "note_block" | "iron_trapdoor") {
                 continue;
@@ -2034,6 +2041,25 @@ impl Region {
             self.refresh_direct_note_at(ctx, pos, state, neighbors);
         }
         bulbs
+    }
+
+    fn commit_direct_iron_pair(&mut self, ctx: &Shared<'_>, edits: [(BlockPos, BlockState); 2]) {
+        if !self.can_change_blocks_raw(ctx, &edits) {
+            return;
+        }
+        let [(lower, base), (upper, top)] = edits;
+        let Some(old_base) = self.set_block(lower, base, ctx) else {
+            return;
+        };
+        let Some(old_top) = self.set_block(upper, top, ctx) else {
+            // Both cells are in the same preflighted holder under the
+            // same owner; even unexpected refusal must not publish half.
+            let restored = self.set_block(lower, old_base, ctx);
+            debug_assert_eq!(restored, Some(base));
+            return;
+        };
+        self.publish_block_change(ctx, lower, old_base, base, None);
+        self.publish_block_change(ctx, upper, old_top, top, None);
     }
 
     fn refresh_direct_note_at(

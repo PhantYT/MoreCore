@@ -36,6 +36,7 @@ const pathCoverFixture = process.env.MC_PLAIN_DIRT_PATH_COVER === '1'
 const campfireHayFixture = process.env.MC_PLAIN_CAMPFIRE_HAY_SIGNAL === '1'
 const campfireWetFixture = process.env.MC_PLAIN_WET_CAMPFIRE_PLACEMENT === '1'
 const campfireFlowing = process.env.MC_PLAIN_CAMPFIRE_FLOWING === '1'
+const ironDoorPowerFixture = process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -89,8 +90,9 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || campfireWetFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || campfireWetFixture || ironDoorPowerFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+      (ironDoorPowerFixture && experimental ? 'experimental-direct-iron-doors = true\n' : '') +
       (campfireWetFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${campfireFlowing ? 3 : 0}]"\n` : '') +
       (campfireWetFixture && experimental ? 'experimental-wet-campfire-placement = true\n' : '') +
       (campfireHayFixture && experimental ? 'experimental-campfire-hay-signal = true\n' : '') +
@@ -116,8 +118,8 @@ async function launch (label, experimental) {
       (lavaFixture && experimental && lavaCobble ? 'experimental-flowing-lava-water-contact = true\n' : '') +
       (concreteFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       (concreteFixture && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
-      (experimental || pathCoverFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
-      (notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
+      (experimental || pathCoverFixture || ironDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
+      (notePowerFixture || trapdoorPowerFixture || ironDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (noteTorchFixture || noteRepeaterFixture ? 'experimental-flat-wire = true\n' : '') +
       (noteTorchFixture && experimental ? 'experimental-redstone-torches = true\n' : '') +
       (noteRepeaterFixture && experimental ? 'experimental-repeaters = true\n' : '') +
@@ -258,6 +260,46 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (ironDoorPowerFixture) {
+    const base = at(0, 2)
+    const top = base.offset(0, 1, 0)
+    const lowSource = base.offset(1, 0, 0)
+    const highSource = top.offset(-1, 0, 0)
+    const diagonal = lowSource.offset(0, 0, 1)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const pair = open => have(base, 'iron_door') && have(top, 'iron_door') &&
+      prop(base, 'half', 'lower') && prop(top, 'half', 'upper') &&
+      [base, top].every(p => prop(p, 'powered', open) && prop(p, 'open', open))
+    const clear = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'fixture source did not clear')
+    }
+    await place('iron_door', 0, base, top)
+    const facing = property(actor, base, 'facing')
+    const hinge = property(actor, base, 'hinge')
+    await place('redstone_block', 1, diagonal)
+    await sendFence()
+    assert.ok(pair(false), 'diagonal source powered an iron door')
+    await place('stone', 2, highSource.offset(0, -1, 0))
+    await place('redstone_block', 3, highSource)
+    await wait(() => pair(enabled), 'source by upper half did not set both exact iron-door halves')
+    await place('redstone_block', 3, lowSource)
+    await clear(highSource)
+    await sendFence()
+    assert.ok(pair(enabled), 'remaining lower source failed to hold the door')
+    await clear(lowSource)
+    await wait(() => pair(false), 'last direct source removal failed to close both halves')
+    actor.bot._client.write('set_creative_slot', { slot: 40, item: Item.toNotch(null) })
+    select(4)
+    use(base, 2, [0.5, 0.5, 0])
+    await sendFence()
+    assert.ok(pair(false) && [base, top].every(pos => prop(pos, 'facing', facing) && prop(pos, 'hinge', hinge)),
+      'iron door hand bypass or pair orientation changed')
+    assert.ok(have(diagonal, 'redstone_block'))
+    console.log(`PASS ${actor.version}: ${enabled ? 'either iron-door half responds to direct source and both close after the last source' : 'iron-door power disabled separately'}.`)
+    return
   }
   if (campfireWetFixture) {
     const ordinary = at(0, 2).offset(0, -1, 0)

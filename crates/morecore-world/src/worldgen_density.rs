@@ -377,26 +377,168 @@ impl LegacyNetherDensity {
         }
         Some(out)
     }
+
+    /// A fresh 16×16×128 pre-surface slab in [Y][Z][X] order. No placement or storage.
+    pub fn base_slab(&self, chunk: morecore_types::ChunkPos) -> Option<Vec<morecore_data::BlockState>> {
+        use morecore_data::BlockState;
+        let palette = [
+            BlockState::default_of("netherrack")?,
+            BlockState::parse("lava[level=0]")?,
+            BlockState::AIR,
+        ];
+        self.slab_densities(chunk, |at| self.corner(at))?
+            .into_iter()
+            .enumerate()
+            .map(|(i, d)| Some(palette[nether_base_code((i / 256) as i32, d)?]))
+            .collect()
+    }
+
+    fn slab_densities(
+        &self,
+        chunk: morecore_types::ChunkPos,
+        mut corner: impl FnMut([i32; 3]) -> Option<f64>,
+    ) -> Option<Vec<f64>> {
+        let x0 = chunk.x.checked_mul(16)?;
+        let z0 = chunk.z.checked_mul(16)?;
+        x0.checked_add(16)?;
+        z0.checked_add(16)?;
+        // Two shared 5-by-5 corner planes cover the whole slab, including both far edges.
+        let mut plane = |y| {
+            let mut plane = [0.0; 25];
+            for (i, d) in plane.iter_mut().enumerate() {
+                *d = corner([x0 + (i % 5 * 4) as i32, y, z0 + (i / 5 * 4) as i32])?;
+            }
+            Some(plane)
+        };
+        let mut lower = plane(0)?;
+        let mut densities = vec![0.0; 16 * 16 * 128];
+        for cy in 0..16 {
+            let y0 = cy * 8;
+            let upper = plane((y0 + 8) as i32)?;
+            for cz in 0..4 {
+                for cx in 0..4 {
+                    let i = cz * 5 + cx;
+                    let cell = DensityCell::new([
+                        lower[i],
+                        upper[i],
+                        lower[i + 1],
+                        upper[i + 1],
+                        lower[i + 5],
+                        upper[i + 5],
+                        lower[i + 6],
+                        upper[i + 6],
+                    ])?;
+                    for y in y0..y0 + 8 {
+                        for z in cz * 4..cz * 4 + 4 {
+                            for x in cx * 4..cx * 4 + 4 {
+                                let v =
+                                    cell.sample_block(self.size, [x0 + x as i32, y as i32, z0 + z as i32]);
+                                densities[(y * 16 + z) * 16 + x] = squeeze(0.64 * v)?;
+                            }
+                        }
+                    }
+                }
+            }
+            lower = upper;
+        }
+        Some(densities)
+    }
+}
+
+fn nether_base_code(y: i32, density: f64) -> Option<usize> {
+    if !(0..128).contains(&y) || !density.is_finite() {
+        return None;
+    }
+    Some(if density > 0.0 {
+        0
+    } else if y < 32 {
+        1
+    } else {
+        2
+    })
 }
 
 fn nether_base_material(y: i32, density: f64) -> Option<morecore_data::BlockState> {
     use morecore_data::BlockState;
-
-    if !(0..128).contains(&y) || !density.is_finite() {
-        return None;
-    }
-    if density > 0.0 {
-        BlockState::default_of("netherrack")
-    } else if y < 32 {
-        BlockState::parse("lava[level=0]")
-    } else {
-        Some(BlockState::AIR)
+    match nether_base_code(y, density)? {
+        0 => BlockState::default_of("netherrack"),
+        1 => BlockState::parse("lava[level=0]"),
+        _ => Some(BlockState::AIR),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_base_slab_reuses_a_single_corner_grid() {
+        use morecore_data::BlockState;
+        use morecore_types::ChunkPos;
+
+        let labels = [
+            BlockState::default_of("netherrack").unwrap(),
+            BlockState::parse("lava[level=0]").unwrap(),
+            BlockState::AIR,
+        ];
+        let rows = include_str!("../../../tools/datagen/worldgen-nether-base-slab-1.21.11.txt");
+        assert_eq!(rows.lines().count(), 3);
+        for row in rows.lines() {
+            let mut cells = row.split_ascii_whitespace();
+            assert_eq!(cells.next(), Some("nether-slab"));
+            let seed = cells.next().unwrap().parse().unwrap();
+            let x = cells.next().unwrap().parse().unwrap();
+            let z = cells.next().unwrap().parse().unwrap();
+            let expected_density = u64::from_str_radix(cells.next().unwrap(), 16).unwrap();
+            let expected_blocks = u64::from_str_radix(cells.next().unwrap(), 16).unwrap();
+            let expected_counts: [usize; 3] = std::array::from_fn(|_| cells.next().unwrap().parse().unwrap());
+            assert!(cells.next().is_none());
+            let chunk = ChunkPos::new(x, z);
+            let density = LegacyNetherDensity::from_seed(seed).unwrap();
+            let mut count = 0;
+            let samples = density
+                .slab_densities(chunk, |at| {
+                    count += 1;
+                    density.corner(at)
+                })
+                .unwrap();
+            assert_eq!(count, 425);
+            let blocks = density.base_slab(chunk).unwrap();
+            assert_eq!(samples.len(), 32768);
+            assert_eq!(blocks.len(), 32768);
+            let (mut digest_d, mut digest_b) = (0xcbf2_9ce4_8422_2325_u64, 0xcbf2_9ce4_8422_2325_u64);
+            let mut counts = [0; 3];
+            for (sample, block) in samples.into_iter().zip(blocks) {
+                digest_d = (digest_d ^ sample.to_bits()).wrapping_mul(0x0000_0100_0000_01b3);
+                let label = labels.iter().position(|&b| b == block).unwrap();
+                counts[label] += 1;
+                digest_b = (digest_b ^ label as u64).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            assert_eq!(
+                (digest_d, digest_b, counts),
+                (expected_density, expected_blocks, expected_counts),
+                "{row}"
+            );
+        }
+        let density = LegacyNetherDensity::from_seed(0).unwrap();
+        assert_eq!(
+            density.slab_densities(ChunkPos::new(i32::MAX, 0), |_| panic!("out of range sampled")),
+            None
+        );
+        let mut count = 0;
+        assert_eq!(
+            density.slab_densities(ChunkPos::new(0, 0), |at| {
+                count += 1;
+                if at == [16, 128, 16] {
+                    None
+                } else {
+                    density.corner(at)
+                }
+            }),
+            None
+        );
+        assert_eq!(count, 425);
+    }
 
     #[test]
     fn cached_columns_match_java_materials_and_exact_scalar_bits() {

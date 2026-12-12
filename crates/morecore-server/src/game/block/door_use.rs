@@ -3,7 +3,7 @@
 //! lookup, and must preflight and apply both edits atomically.
 
 use morecore_data::{BlockState, block_has_tag};
-use morecore_types::BlockPos;
+use morecore_types::{BlockPos, Direction};
 
 pub(in crate::game) fn toggle_door(
     clicked: BlockPos,
@@ -51,6 +51,54 @@ pub(in crate::game) fn toggle_door(
     let a = (clicked, state.with("open", open)?);
     let b = (other, expected.with("open", open)?);
     Some(if lower { [a, b] } else { [b, a] })
+}
+
+/// An exact iron pair responds to a direct redstone block next to either
+/// half. Both one-hop neighborhoods must be known, so a supported
+/// opening can also be closed. Never reads a different chunk.
+pub(in crate::game) fn iron_door_direct_power(
+    pos: BlockPos,
+    state: BlockState,
+    mut loaded: impl FnMut(BlockPos) -> Option<BlockState>,
+) -> Option<[(BlockPos, BlockState); 2]> {
+    if !state.is_valid() || state.block().name != "iron_door" {
+        return None;
+    }
+    let lower = match state.get("half")? {
+        "lower" => pos,
+        "upper" => BlockPos::new(pos.x, pos.y.checked_sub(1)?, pos.z),
+        _ => return None,
+    };
+    let upper = BlockPos::new(lower.x, lower.y.checked_add(1)?, lower.z);
+    let base = state.with("half", "lower")?;
+    let top = base.with("half", "upper")?;
+    if loaded(lower) != Some(base) || loaded(upper) != Some(top) {
+        return None;
+    }
+    let mut powered = false;
+    let mut complete = true;
+    for half in [lower, upper] {
+        for other in Direction::ALL.map(|face| half.relative(face)) {
+            if other == lower || other == upper {
+                continue;
+            }
+            if other.chunk() != lower.chunk() {
+                complete = false;
+                continue;
+            }
+            match loaded(other).filter(|state| state.is_valid()) {
+                Some(source) if source.block().name == "redstone_block" => powered = true,
+                Some(_) => (),
+                None => complete = false,
+            }
+        }
+    }
+    if !complete {
+        return None;
+    }
+    let power = if powered { "true" } else { "false" };
+    let replacement = base.with("powered", power)?.with("open", power)?;
+    (replacement != base).then_some([(lower, replacement), (upper, replacement.with("half", "upper")?)])
 }
 
 #[cfg(test)]
@@ -138,5 +186,72 @@ mod tests {
                 None
             );
         }
+    }
+    #[test]
+    fn iron_door_uses_both_validated_halves_and_refuses_unknown_falling_edge() {
+        let lower = BlockPos::new(4, 8, 4);
+        let upper = lower.relative(Direction::Up);
+        let side = upper.relative(Direction::East);
+        let door = BlockState::parse("iron_door[half=lower,facing=west,hinge=left,powered=false,open=false]")
+            .unwrap();
+        let top = door.with("half", "upper").unwrap();
+        let redstone = BlockState::default_of("redstone_block").unwrap();
+        let open = door
+            .with("powered", "true")
+            .unwrap()
+            .with("open", "true")
+            .unwrap();
+        let open_top = open.with("half", "upper").unwrap();
+        let read = |p| {
+            Some(if p == lower {
+                door
+            } else if p == upper {
+                top
+            } else if p == side {
+                redstone
+            } else {
+                BlockState::AIR
+            })
+        };
+        assert_eq!(
+            iron_door_direct_power(upper, top, read),
+            Some([(lower, open), (upper, open_top)])
+        );
+        assert_eq!(
+            iron_door_direct_power(lower, door, |p| if p == upper { None } else { read(p) }),
+            None
+        );
+        let off = |p| {
+            Some(if p == lower {
+                open
+            } else if p == upper {
+                open_top
+            } else {
+                BlockState::AIR
+            })
+        };
+        assert_eq!(
+            iron_door_direct_power(lower, open, off),
+            Some([(lower, door), (upper, top)])
+        );
+        assert_eq!(
+            iron_door_direct_power(lower, open, |p| (p != side).then(|| off(p)).flatten()),
+            None
+        );
+        let edge = BlockPos::new(0, 8, 4);
+        let edge_upper = edge.relative(Direction::Up);
+        assert!(
+            iron_door_direct_power(edge, door, |p| {
+                assert_eq!(p.chunk(), edge.chunk());
+                Some(if p == edge {
+                    door
+                } else if p == edge_upper {
+                    top
+                } else {
+                    BlockState::AIR
+                })
+            })
+            .is_none()
+        );
     }
 }
