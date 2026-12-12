@@ -9,11 +9,16 @@ public final class J0LifecycleWorker {
     private int due;
     private final FixtureHooks hooks = new FixtureHooks();
 
+    private static final class FixtureCallbackFailure extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+    }
+
     private static final class FixtureHooks {
         int loaded, enabled, commands, scheduled, disabled;
         void onLoad() { ++loaded; }
         void onEnable() { ++enabled; }
         String onCommand() { ++commands; return "pong"; }
+        void onFailedCommand() { throw new FixtureCallbackFailure(); }
         void onScheduledCallback() { ++scheduled; }
         void onDisable() { ++disabled; }
         String trace() {
@@ -43,6 +48,11 @@ public final class J0LifecycleWorker {
             case "COMMAND ping" -> {
                 if (state != State.ENABLED) yield "ERR STATE";
                 yield "OK COMMAND " + hooks.onCommand();
+            }
+            case "COMMAND fail" -> {
+                if (state != State.ENABLED) yield "ERR STATE";
+                hooks.onFailedCommand();
+                yield "OK UNEXPECTED";
             }
             case "SCHEDULE 2" -> {
                 if (state != State.ENABLED) yield "ERR STATE";
@@ -96,7 +106,16 @@ public final class J0LifecycleWorker {
     private int run() {
         try {
             for (int frames = 0; frames < 64; ++frames) {
-                String output = dispatch(request());
+                String command = request();
+                String output;
+                try {
+                    output = dispatch(command);
+                } catch (FixtureCallbackFailure ignored) {
+                    // This is the one owned failure probe, not arbitrary plugin handling.
+                    // Cancel scheduled fixture work and invoke disable once before replying.
+                    disable();
+                    output = "ERR CALLBACK";
+                }
                 System.out.println(output);
                 System.out.flush();
                 if (state == State.STOPPED) return 0;

@@ -1939,6 +1939,11 @@ impl Region {
                         && self.may_build_at(ctx, player, pos)
                     {
                         changes.push((pos, BlockState::AIR));
+                    } else if let Some(water) = block::wet_amethyst_after_stone_loss(attachment, before, face)
+                        && !changes.iter().any(|&(changed, _)| changed == pos)
+                        && self.may_build_at(ctx, player, pos)
+                    {
+                        changes.push((pos, water));
                     }
                 }
             }
@@ -1982,6 +1987,10 @@ impl Region {
                         .map(|_| BlockState::AIR)
                 } else if !full_backing {
                     None
+                } else if pos.chunk() == support.chunk()
+                    && let Some(water) = block::wet_amethyst_after_stone_loss(attachment, before, face)
+                {
+                    Some(water)
                 } else if block::wall_torch_uses_face(attachment, face)
                     || (ctx.config.experimental_redstone_torches
                         && block::torch_state::loses_stone_backing(attachment, before, face))

@@ -46,6 +46,7 @@ mod passive_fixture;
 mod persistent_chunks;
 pub mod persistent_level;
 pub mod persistent_player;
+mod pickup_range;
 pub mod player;
 mod player_io;
 mod player_tags;

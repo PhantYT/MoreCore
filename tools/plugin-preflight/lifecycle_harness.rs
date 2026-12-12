@@ -131,6 +131,14 @@ fn main() {
         false,
         "OK READY\nOK LOAD\nOK ENABLE\n",
     );
+    transcript(
+        &java,
+        &classes,
+        b"HELLO J0-1\nLOAD\nENABLE\nCOMMAND ping\nSCHEDULE 2\nCOMMAND fail\nTICK\nCOMMAND ping\nDISABLE\nTRACE\nSTOP\n",
+        true,
+        "OK READY\nOK LOAD\nOK ENABLE\nOK COMMAND pong\nOK SCHEDULE\nERR CALLBACK\nERR STATE\nERR STATE\nERR STATE\nOK TRACE 1 1 1 0 1\nOK STOP\n",
+    );
+    println!("J0 owned callback failure: pending callback cancelled, disable ran once and worker stopped");
     transcript(&java, &classes, b"HELLO J0-1\n\xff\n", false, "OK READY\n");
     let mut oversized = b"HELLO J0-1\n".to_vec();
     oversized.extend_from_slice(&[b'X'; 65]);

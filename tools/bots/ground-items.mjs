@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-ground-items-'))
 const binary = process.env.MC_GROUND_ITEMS_BINARY
   ? resolve(process.env.MC_GROUND_ITEMS_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const testPickupBounds = process.env.MC_GROUND_ITEM_PICKUP_BOUNDS === '1'
 const testCollect = process.env.MC_GROUND_ITEM_COLLECT === '1'
 const testStaticMerge = process.env.MC_STATIC_ITEM_MERGING === '1'
 const servers = []
@@ -326,6 +327,45 @@ async function checkEnabled () {
   await stop(server, true)
 }
 
+async function checkPickupBounds () {
+  const server = await launch('pickup-box', true)
+  const states = profiles.map(profile => enter(server, profile))
+  await Promise.all(states.map(async (state, index) => {
+    const x = anchor[0] + index * 160
+    const [y, z] = [anchor[1], anchor[2]]
+    const wait = (ready, message) => until(ready, state.version + ': ' + message, () => problem(server, state))
+    await teleport(server, state, [x, y, z])
+    state.bot.chat('/morecore test-item stone 3')
+    const drop = () => state.drops.find(p => p.x === x + 2 && p.y === y + 0.125 && p.z === z)
+    await wait(() => drop() && stackEntries(state, drop().entityId).at(-1)?.value?.itemCount === 3,
+      'the exact private fixture item did not arrive')
+    const id = drop().entityId
+    positionPacket(state, [x + 3.6, y, z + 1.2])
+    await sleep(650)
+    assert.equal(inventoryCount(state, 'stone'), 0, 'pickup reached beyond one horizontal box face')
+    assert.equal(removalCount(state, id), 0)
+    positionPacket(state, [x + 3.2, y, z + 1.2])
+    await wait(() => inventoryCount(state, 'stone') === 3 && removalCount(state, id) === 1,
+      'eligible pickup box corner did not transfer exactly three items')
+    await sleep(180)
+    assert.equal(inventoryCount(state, 'stone'), 3)
+    assert.equal(removalCount(state, id), 1)
+    positionPacket(state, [x, y, z])
+    // Use a fence so the second stack originates from the initial anchor.
+    state.bot.chat('/me mcbox_ready_' + index)
+    await wait(() => state.messages.some(m => m.includes('mcbox_ready_' + index)), 'second drop anchor not processed')
+    state.bot.chat('/morecore test-item cobblestone 2')
+    const second = () => state.drops.find(p => p.entityId !== id && p.x === x + 2 && p.z === z)
+    await wait(second, 'second stack did not spawn at the same item coordinates')
+    positionPacket(state, [x + 2, y + 0.9, z])
+    await sleep(700)
+    assert.equal(inventoryCount(state, 'cobblestone'), 0, 'pickup reached below the inflated player box')
+    assert.equal(removalCount(state, second().entityId), 0)
+    console.log(`PASS ${state.version}: one box-corner pickup consumes three exact items; outside face and lower floor remain untouched.`)
+  }))
+  await stop(server, true)
+}
+
 async function checkStaticMerge (enabled) {
   const server = await launch(enabled ? 'merge-opt-in' : 'merge-control', true, enabled)
   const states = profiles.map(profile => enter(server, profile))
@@ -427,7 +467,10 @@ async function checkCollect () {
 }
 
 try {
-  if (testCollect) {
+  if (testPickupBounds) {
+    await checkDefault()
+    await checkPickupBounds()
+  } else if (testCollect) {
     await checkDefault()
     await checkCollect()
   } else if (testStaticMerge) {

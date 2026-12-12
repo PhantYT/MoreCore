@@ -68,7 +68,6 @@ fn merge_static_drops(items: &mut [GroundItem], now: u64) -> FxHashSet<i32> {
 
 /// Ground items are visible only after a same-region viewer received their chunk.
 pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
-    const PICKUP_RADIUS_SQUARED: f64 = 1.25 * 1.25;
     let merged = if ctx.config.experimental_static_item_merging
         && region.ground_items.len() > 1
         && ctx.tick % 5 == 0
@@ -157,8 +156,7 @@ pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
                 {
                     continue;
                 }
-                let distance2: f64 = p.pos.iter().zip(item.pos).map(|(a, b)| (a - b).powi(2)).sum();
-                if distance2 > PICKUP_RADIUS_SQUARED {
+                if !super::pickup_range::touches(p.pos, p.sneaking, item.pos) {
                     continue;
                 }
                 let remaining = p.inventory.insert_plain(appearance.stack);

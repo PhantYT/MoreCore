@@ -1302,6 +1302,23 @@ pub(in crate::game) fn dry_amethyst_uses_face(crystal: BlockState, face: Directi
         && crystal.get("waterlogged") == Some("false")
 }
 
+/// A waterlogged amethyst bud or cluster resting on exact stone releases
+/// its existing source when that backing face is removed, not on side edits.
+pub(in crate::game) fn wet_amethyst_after_stone_loss(
+    crystal: BlockState,
+    backing: BlockState,
+    face: Direction,
+) -> Option<BlockState> {
+    (backing.is_valid()
+        && backing.block().name == "stone"
+        && crystal.is_valid()
+        && is_amethyst_growth(crystal.block().name)
+        && crystal.get("waterlogged") == Some("true")
+        && crystal.get("facing") == Some(face.name()))
+    .then(|| BlockState::parse("water[level=0]"))
+    .flatten()
+}
+
 /// A dry standing sign is supported from below. Keep this detachment
 /// subset on known full upper faces; wall and hanging signs differ.
 pub(in crate::game) fn dry_standing_sign_uses_support(
@@ -1800,6 +1817,48 @@ fn second_part(
 mod soil_tests {
     use super::*;
     use morecore_data::item_by_name;
+
+    #[test]
+    fn wet_amethyst_preserves_source_only_when_its_exact_stone_face_is_removed() {
+        let block = |s: &str| BlockState::parse(s).unwrap();
+        let water = block("water[level=0]");
+        for name in [
+            "small_amethyst_bud",
+            "medium_amethyst_bud",
+            "large_amethyst_bud",
+            "amethyst_cluster",
+        ] {
+            for face in Direction::ALL {
+                let crystal = block(&format!("{name}[facing={},waterlogged=true]", face.name()));
+                for cut in Direction::ALL {
+                    assert_eq!(
+                        wet_amethyst_after_stone_loss(crystal, block("stone"), cut),
+                        (cut == face).then_some(water)
+                    );
+                }
+                assert_eq!(
+                    wet_amethyst_after_stone_loss(
+                        crystal.with("waterlogged", "false").unwrap(),
+                        block("stone"),
+                        face
+                    ),
+                    None
+                );
+                assert_eq!(
+                    wet_amethyst_after_stone_loss(crystal, block("stone_slab[type=double]"), face),
+                    None
+                );
+            }
+        }
+        assert_eq!(
+            wet_amethyst_after_stone_loss(block("ladder[waterlogged=true]"), block("stone"), East),
+            None
+        );
+        assert_eq!(
+            wet_amethyst_after_stone_loss(BlockState(u16::MAX), block("stone"), Up),
+            None
+        );
+    }
 
     #[test]
     fn exact_stone_floor_supports_dust_at_any_legal_power() {
