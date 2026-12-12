@@ -119,6 +119,14 @@ impl Workbench {
         let (output, count) = match mask {
             HOLLOW_RING if uniform(Cobble) => ("furnace", 1),
             HOLLOW_RING if uniform(Plank) => ("chest", 1),
+            HOLLOW_RING
+                if materials[7] == Some(Redstone)
+                    && [0, 1, 2, 3, 5, 6, 8]
+                        .iter()
+                        .all(|&index| materials[index] == Some(Cobble)) =>
+            {
+                ("dropper", 1)
+            }
             LADDER_H if uniform(Stick) => ("ladder", 3),
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Iron) => ("iron_bars", 16),
             BUCKET_UPPER | BUCKET_LOWER if uniform(Iron) => ("bucket", 1),
@@ -848,6 +856,31 @@ mod tests {
         assert_eq!(next.backpack[27], Some(item("stick", 8)));
         assert_eq!(next.backpack[34], Some(item("ladder", 64)));
         assert_eq!(next.backpack[35], Some(item("ladder", 64)));
+        assert_eq!(bench.backpack, backpack);
+    }
+
+    #[test]
+    fn dropper_uses_seven_cobble_and_redstone_at_bottom_middle() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("cobblestone", 9));
+        backpack[28] = Some(item("redstone", 2));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        for cell in [1, 2, 3, 4, 6, 7, 9] {
+            assert!(bench.pickup(cell, 1));
+        }
+        assert!(bench.pickup(37, 0));
+        assert!(bench.pickup(38, 0));
+        assert!(bench.pickup(5, 1));
+        assert!(bench.pickup(38, 0));
+        assert!(bench.result().is_none());
+        assert!(bench.pickup(5, 0));
+        assert!(bench.pickup(8, 0));
+        assert_eq!(bench.result(), Some(item("dropper", 1)));
+        let plan = bench.craft_plan(false).unwrap();
+        assert_eq!(plan.backpack[27], Some(item("cobblestone", 2)));
+        assert_eq!(plan.backpack[28], Some(item("redstone", 1)));
+        assert_eq!(plan.backpack[35], Some(item("dropper", 1)));
         assert_eq!(bench.backpack, backpack);
     }
 

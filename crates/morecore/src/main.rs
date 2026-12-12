@@ -12,6 +12,7 @@ use morecore_server::net::status::{StatusStatic, load_favicon};
 use morecore_server::net::{NetShared, listen};
 use tokio::sync::watch;
 
+mod bridge_doctor;
 mod chest_recover;
 mod paper_plan;
 mod plugin_plan;
@@ -38,6 +39,24 @@ fn main() {
                 std::process::exit(2);
             }
         },
+        Some("bridge-doctor") => {
+            let (Some(home), None) = (args.next(), args.next()) else {
+                eprintln!("{}", bridge_doctor::USAGE);
+                std::process::exit(2);
+            };
+            if home == "--help" {
+                println!("{}", bridge_doctor::USAGE);
+                return;
+            }
+            match bridge_doctor::inspect(Path::new(&home)) {
+                Ok(report) => print!("{report}"),
+                Err(error) => {
+                    eprintln!("JDK layout check refused: {error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
         Some("plugin-plan") => {
             let mut args = args.peekable();
             if args.len() == 1 && args.peek().is_some_and(|arg| arg == "--help") {

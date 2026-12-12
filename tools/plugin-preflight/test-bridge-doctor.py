@@ -1,0 +1,67 @@
+"""Loopback-free CLI fixture for the JDK layout command; no launcher is executed."""
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+
+binary, real = map(lambda value: Path(value).resolve(), sys.argv[1:3])
+with tempfile.TemporaryDirectory(prefix="morecore-bridge-doctor-") as tmp:
+    root = Path(tmp)
+    home = root / "synthetic JDK"
+    for relative in ("bin", "lib/server"):
+        (home / relative).mkdir(parents=True)
+    (home / "lib/modules").write_bytes(b"fixture")
+    for launcher in ("java", "javac"):
+        # If accidentally executed in this working directory, the marker invalidates the run.
+        path = home / "bin" / launcher
+        path.write_text("#!/bin/sh\ntouch launched\n")
+        path.chmod(0o755)
+    release = home / "release"
+    template = (real / "release").read_text()
+    release.write_text(template)
+    native = home / "lib/server/libjvm.so"
+    header = bytearray((real / "lib/server/libjvm.so").open("rb").read(64))
+    native.write_bytes(header)
+
+    def invoke(*args):
+        return subprocess.run(
+            [binary, "bridge-doctor", *args], cwd=root,
+            env={**os.environ, "JAVA_HOME": str(root / "not-the-tested-home")},
+            capture_output=True, text=True, timeout=5,
+        )
+
+    for positive in (real, home):
+        run = invoke(positive)
+        assert run.returncode == 0, run.stderr
+        assert "static layout OK" in run.stdout and "No JVM was launched or loaded." in run.stdout
+    assert invoke("--help").returncode == 0
+    assert invoke().returncode == invoke(home, "extra").returncode == 2
+
+    for bad in (
+        template + 'JAVA_VERSION="25"\n',
+        'JAVA_VERSION="25-ea"\n' + '\n'.join(line for line in template.splitlines() if not line.startswith("JAVA_VERSION=")),
+        " " * 65537,
+    ):
+        release.write_text(bad)
+        assert invoke(home).returncode == 1
+    release.write_text(template)
+
+    struct.pack_into("<H", header, 18, 0)
+    native.write_bytes(header)
+    assert invoke(home).returncode == 1
+    native.write_bytes(header[:12])
+    assert invoke(home).returncode == 1
+    native.write_bytes((real / "lib/server/libjvm.so").open("rb").read(64))
+
+    javac = home / "bin/javac"
+    javac.chmod(0o644)
+    assert invoke(home).returncode == 1
+    javac.unlink()
+    assert invoke(home).returncode == 1
+    javac.symlink_to(real / "bin/javac")
+    assert invoke(home).returncode == 1
+    assert not (root / "launched").exists()
+
+print("Offline JDK doctor: real Linux JDK, bounded synthetic metadata and rejection cases passed")

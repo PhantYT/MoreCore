@@ -54,8 +54,9 @@ const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnace = testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceOakPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
+const testWorkbenchDropper = process.env.MC_PLAIN_WORKBENCH_DROPPER === '1'
 const testWorkbench = testWorkbenchChest || testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
-  testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || process.env.MC_PLAIN_WORKBENCH === '1'
+  testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || testWorkbenchDropper || process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainCraft${index}`, level: 3 }))
@@ -1298,6 +1299,39 @@ async function check (server, state, index, enabled, stems) {
       }
       assertFurnaceGround()
       console.log(`PASS ${state.version}: lower V crafts two real stackable buckets; a flat row and repeated result are refused with exact iron accounting.`)
+      return
+    }
+
+    if (testWorkbenchDropper) {
+      await teleport(server, state, [x, 4, 5.5])
+      const index = state.drops.length
+      state.bot.chat('/morecore test-item redstone 2')
+      await wait(() => state.drops.length === index + 1, 'trusted redstone must spawn')
+      positionPacket(state, [x + 2, 4, 5.5])
+      const source = () => state.slots.findIndex(stack => itemName(stack) === 'redstone:2')
+      await wait(() => state.removals.includes(state.drops[index].entityId) && source() >= 9,
+        'trusted redstone must be picked up')
+      const redstoneSlot = source()
+      let live = await open()
+      live = await action(live, 37, 0, 0)
+      for (const cell of [1, 2, 3, 4, 6, 7, 9]) live = await action(live, cell, 0, 1)
+      live = await action(live, 37, 0, 0)
+      live = await action(live, redstoneSlot + 1, 0, 0)
+      live = await action(live, 5, 0, 1)
+      live = await action(live, redstoneSlot + 1, 0, 0)
+      assert.equal(itemName(live.items[0]), null, 'center redstone cannot preview a dropper')
+      live = await action(live, 0, 1, 0, false)
+      live = await action(live, 5, 0, 0)
+      live = await action(live, 8, 0, 0)
+      assert.equal(itemName(live.items[0]), 'dropper:1', 'bottom-middle redstone must preview a dropper')
+      live = await action(live, 0, 1, 0)
+      assert.equal(itemName(live.items[0]), null)
+      await close(live)
+      assert.deepEqual(liveState(), {
+        36: 'cobblestone:2', [redstoneSlot]: 'redstone:1', 44: 'dropper:1'
+      })
+      assert.equal(state.drops.length, index + 1)
+      console.log(`PASS ${state.version}: true 3x3 dropper requires its hollow center and bottom redstone, then consumes exactly seven cobblestone and one redstone.`)
       return
     }
 

@@ -3,19 +3,46 @@
 use morecore_data::BlockState;
 use morecore_types::Direction;
 
+fn known_substrate(support: BlockState) -> bool {
+    support.is_valid()
+        && matches!(
+            support.block().name,
+            "netherrack" | "crimson_nylium" | "warped_nylium"
+        )
+}
+
+/// Directly adding one tip in its growth direction turns the old,
+/// independently rooted tip into the corresponding stem/body state.
+pub fn extension(
+    old_tip: BlockState,
+    new_tip: BlockState,
+    before_target: Option<BlockState>,
+    root: Option<BlockState>,
+    out: Direction,
+) -> Option<BlockState> {
+    if !old_tip.is_valid()
+        || !new_tip.is_valid()
+        || old_tip.block_id() != new_tip.block_id()
+        || !root.is_some_and(known_substrate)
+        || !before_target.is_some_and(|s| s.is_valid() && s.is_air())
+    {
+        return None;
+    }
+    let body = match (old_tip.block().name, out) {
+        ("weeping_vines", Direction::Down) => "weeping_vines_plant",
+        ("twisting_vines", Direction::Up) => "twisting_vines_plant",
+        _ => return None,
+    };
+    BlockState::default_of(body)
+}
+
 pub fn falls(
     support: BlockState,
     tip: Option<BlockState>,
     beyond: Option<BlockState>,
     out: Direction,
 ) -> bool {
-    if !support.is_valid()
-        || !matches!(
-            support.block().name,
-            "netherrack" | "crimson_nylium" | "warped_nylium"
-        )
-        || !beyond.is_some_and(|s| s.is_valid() && s.is_air())
-    {
+    if !known_substrate(support) || !beyond.is_some_and(|s| s.is_valid() && s.is_air()) {
         return false;
     }
     tip.is_some_and(|s| {
@@ -30,6 +57,26 @@ pub fn falls(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_matching_rooted_tip_can_turn_into_the_right_body() {
+        let support = BlockState::default_of("netherrack");
+        let air = Some(BlockState::AIR);
+        for (tip, body, dir) in [
+            ("weeping_vines", "weeping_vines_plant", Direction::Down),
+            ("twisting_vines", "twisting_vines_plant", Direction::Up),
+        ] {
+            let tip = BlockState::default_of(tip).unwrap();
+            assert_eq!(
+                extension(tip, tip, air, support, dir),
+                BlockState::default_of(body)
+            );
+            assert_eq!(extension(tip, tip, air, support, dir.opposite()), None);
+            assert_eq!(extension(tip, tip, air, None, dir), None);
+            assert_eq!(extension(tip, tip, support, support, dir), None);
+            assert_eq!(extension(tip, BlockState::AIR, air, support, dir), None);
+        }
+    }
+
     #[test]
     fn exact_tip_direction_substrate_and_clear_extent_are_required() {
         let rack = BlockState::default_of("netherrack").unwrap();

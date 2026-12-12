@@ -6927,6 +6927,29 @@ impl Region {
         if creative && ctx.config.experimental_lily_pad_surface {
             self.append_creative_pad_support_loss(ctx, i, &mut placement.parts);
         }
+        if creative
+            && ctx.config.experimental_nether_vine_extension
+            && placement.parts.len() == 1
+            && matches!(face, Direction::Up | Direction::Down)
+        {
+            let (new, tip) = placement.parts[0];
+            let stem = pos.relative(face);
+            if new == stem
+                && matches!(tip.block().name, "twisting_vines" | "weeping_vines")
+                && self.may_use(stem.chunk())
+                && self.may_build_at(ctx, i, pos)
+                && let Some(old) = self.chunks.loaded_terrain_block(pos)
+                && let Some(body) = block::nether_vine_tip::extension(
+                    old,
+                    tip,
+                    self.chunks.loaded_terrain_block(new),
+                    self.chunks.loaded_terrain_block(pos.relative(face.opposite())),
+                    face,
+                )
+            {
+                placement.parts.push((pos, body));
+            }
+        }
         self.append_creative_wall_bell_support_gain(ctx, i, &mut placement.parts);
         self.append_creative_crop_removals(ctx, i, &mut placement.parts);
         if !self.change_blocks(ctx, &placement.parts, None) {

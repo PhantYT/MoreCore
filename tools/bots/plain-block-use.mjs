@@ -52,7 +52,8 @@ const campfireWetFixture = process.env.MC_PLAIN_WET_CAMPFIRE_PLACEMENT === '1'
 const campfireFlowing = process.env.MC_PLAIN_CAMPFIRE_FLOWING === '1'
 const ironDoorPowerFixture = process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
 const vineSupportFixture = process.env.MC_PLAIN_VINE_SUPPORT_LOSS === '1'
-const netherVineTipFixture = process.env.MC_PLAIN_NETHER_VINE_TIP_SUPPORT === '1'
+const netherVineExtendFixture = process.env.MC_PLAIN_NETHER_VINE_EXTENSION === '1'
+const netherVineTipFixture = process.env.MC_PLAIN_NETHER_VINE_TIP_SUPPORT === '1' || netherVineExtendFixture
 const vineCappedSideFixture = process.env.MC_PLAIN_VINE_CAPPED_SIDE === '1'
 const vineCeilingFixture = process.env.MC_PLAIN_VINE_CEILING_LOSS === '1' || vineCappedSideFixture
 const magmaBubbleFixture = process.env.MC_PLAIN_MAGMA_BUBBLE === '1'
@@ -137,7 +138,7 @@ async function launch (label, experimental) {
       (soulBubbleFixture && experimental ? `experimental-single-${magmaBubbleFixture ? 'magma' : 'soul'}-bubble = true\n` : '') +
       (vineSupportFixture || vineCeilingFixture ? 'experimental-neighbor-connections = true\n' : '') +
       (vineSupportFixture && experimental ? 'experimental-vine-support-loss = true\n' : '') +
-      (netherVineTipFixture && experimental ? 'experimental-nether-vine-tip-support = true\n' : '') +
+      (netherVineTipFixture && experimental ? `experimental-nether-vine-${netherVineExtendFixture ? 'extension' : 'tip-support'} = true\n` : '') +
       (vineCeilingFixture && experimental ? 'experimental-vine-ceiling-loss = true\n' : '') +
       (ironDoorPowerFixture && experimental ? 'experimental-direct-iron-doors = true\n' : '') +
       (campfireWetFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${campfireFlowing ? 3 : 0}]"\n` : '') +
@@ -886,6 +887,22 @@ async function check (server, actor, viewer, enabled) {
       select(1)
       use(base, face, [0.5, face, 0.5])
       await wait(() => have(tip, name), 'isolated Nether vine tip was not placed')
+    }
+    if (netherVineExtendFixture) {
+      for (const { base, tip, floor, name, face } of cases) {
+        const newTip = tip.offset(0, face === 1 ? 1 : -1, 0)
+        const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
+        actor.bot._client.write('set_creative_slot', { slot: 37, item: Item.toNotch(item) })
+        select(1)
+        use(tip, face, [0.5, face, 0.5])
+        await wait(() => have(newTip, name), 'second native Nether vine tip was not placed')
+        await wait(() => have(tip, enabled && floor !== 'stone' ? `${name}_plant` : name),
+          'previous rooted tip did not become its exact stem body')
+        assert.ok(have(base, floor) && both(state => property(state, newTip, 'age') !== undefined),
+          'extension changed substrate or did not retain the new tip state')
+      }
+      console.log(`PASS ${actor.version}: ${enabled ? 'rooted growth-direction placement moves the tip and keeps the initial cell as the right body' : 'Nether vine manual stem updates remain disabled'}.`)
+      return
     }
     for (const [index, { base, tip, floor, name }] of cases.entries()) {
       actor.bot._client.write('block_dig', { status: 0, location: base, face: 1, sequence: ++actor.sequence })
