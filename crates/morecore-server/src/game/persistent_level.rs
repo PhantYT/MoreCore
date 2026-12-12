@@ -1575,7 +1575,17 @@ fn import_selected(
     })
 }
 
+fn seen_import_spawn_column(chunk: morecore_types::ChunkPos, min_y: i32, height: u32, p: BlockPos) -> bool {
+    let relative_y = i64::from(p.y) - i64::from(min_y);
+    chunk == p.chunk() && relative_y >= 1 && relative_y + 1 < i64::from(height)
+}
+
 fn safe_import_spawn(chunk: &morecore_world::Chunk, p: BlockPos) -> bool {
+    // Chunk::block returns synthetic air outside its vertical range and wraps
+    // local x/z. A checked import landing needs all three real cells.
+    if !seen_import_spawn_column(chunk.pos(), chunk.min_y(), chunk.height(), p) {
+        return false;
+    }
     let state = |y| chunk.block(p.x, y, p.z).block().name;
     let air = |y| matches!(state(y), "air" | "cave_air" | "void_air");
     air(p.y)
@@ -1970,6 +1980,29 @@ mod tests {
         fs::rename(&replacement, &path).unwrap();
         assert!(captured.verify(path.symlink_metadata().unwrap()).is_err());
         assert_eq!(fs::read(path).unwrap(), b"new");
+    }
+
+    #[test]
+    fn import_spawn_requires_real_floor_feet_and_head_cells_in_the_selected_chunk() {
+        use morecore_types::ChunkPos;
+        use morecore_world::Chunk;
+        let pos = ChunkPos::new(-1, 0);
+        let mut chunk = Chunk::new_in_dimension(pos, 0, 128, 0, Dimension::Nether);
+        let floor = BlockState::parse("netherrack").unwrap();
+        chunk.set_block(15, 125, 0, floor).unwrap();
+        assert!(safe_import_spawn(&chunk, BlockPos::new(-1, 126, 0)));
+        assert!(!safe_import_spawn(&chunk, BlockPos::new(15, 126, 0)));
+
+        chunk.set_block(15, 126, 0, floor).unwrap();
+        assert!(!safe_import_spawn(&chunk, BlockPos::new(-1, 127, 0)));
+        assert!(!safe_import_spawn(&chunk, BlockPos::new(-1, 0, 0)));
+        assert!(seen_import_spawn_column(pos, -64, 384, BlockPos::new(-1, -63, 0)));
+        assert!(!seen_import_spawn_column(
+            pos,
+            -64,
+            384,
+            BlockPos::new(-1, 319, 0)
+        ));
     }
 
     #[test]

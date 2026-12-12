@@ -52,8 +52,10 @@ assert.ok(variants.has(foodKind), 'unknown food fixture item')
 const [nutrition, saturation, remainder, useTicks = 32] = variants.get(foodKind)
 const testChorus = foodKind === 'chorus_fruit'
 const testHoney = foodKind === 'honey_bottle'
-const initialCount = remainder && !testHoney ? 1 : 2
+const testHoneyOffhandGlass = process.env.MC_PLAIN_FOOD_HONEY_OFFHAND_GLASS === '1'
+const initialCount = testHoneyOffhandGlass ? 3 : remainder && !testHoney ? 1 : 2
 const offhand = process.env.MC_PLAIN_FOOD_OFFHAND === '1'
+assert.ok(!testHoneyOffhandGlass || (testHoney && !offhand), 'offhand-glass fixture requires main-hand honey')
 const testHandLock = process.env.MC_PLAIN_FOOD_HAND_LOCK === '1'
 assert.ok(!testHandLock || (!offhand && foodKind === 'apple'), 'hand-lock fixture requires ordinary apples')
 const testMetadata = process.env.MC_PLAIN_FOOD_METADATA === '1'
@@ -422,6 +424,34 @@ async function check (server, state, index, enabled, chorus) {
       count + (item?.itemId === glass ? item.itemCount : 0), 0)
     await silent('releasing interrupted honey', release)
     assert.equal(bottles(), 0)
+    if (testHoneyOffhandGlass) {
+      const first = state.health.length
+      use(0)
+      await expect(first, [20, 20, 6.2], 'first honey drink must raise saturation')
+      await wait(() => bottles() === 1 && countAt(36) === 2 && state.completions === 1,
+        'first drink must produce one genuinely backed empty glass bottle')
+      release()
+      const bottleSlot = state.slots.findIndex(item => item?.itemId === glass)
+      assert.ok(bottleSlot > 36 && bottleSlot <= 44, 'first bottle must be in an ordinary hotbar slot')
+      select(bottleSlot - 36)
+      swap()
+      await wait(() => state.slots[45]?.itemId === glass && state.slots[45].itemCount === 1,
+        'first glass bottle did not move to offhand')
+      select(0)
+      await sendFence()
+      const second = state.health.length
+      use(0)
+      await expect(second, [20, 20, 7.4], 'second honey drink must finish normally')
+      await wait(() => bottles() === 2 && countAt(36) === 1 && state.completions === 2,
+        'second drink must consume one honey and produce only one more bottle')
+      assert.equal(state.slots[45]?.itemId, glass)
+      assert.equal(state.slots[45].itemCount, 2, 'new glass did not merge into the existing offhand stack')
+      release()
+      await sendFence()
+      assert.equal(state.completions, 2)
+      console.log(`PASS ${state.version}: stacked honey merges exact bottle count into genuinely backed offhand glass.`)
+      return
+    }
     for (const [drink, sat] of [[1, 6.2], [2, 7.4]]) {
       const before = state.health.length
       const started = performance.now()

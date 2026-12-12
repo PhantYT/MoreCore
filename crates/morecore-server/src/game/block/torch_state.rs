@@ -29,6 +29,12 @@ pub(in crate::game) fn support_direction(state: BlockState) -> Option<Direction>
     }
 }
 
+/// Exact removal of an ordinary stone floor or wall backing. Unlit torches
+/// use the same backing; side edits must not detach or change either state.
+pub(in crate::game) fn loses_stone_backing(state: BlockState, backing: BlockState, face: Direction) -> bool {
+    backing.is_valid() && backing.block().name == "stone" && support_direction(state) == Some(face.opposite())
+}
+
 /// Direct weak output: a lit torch does not emit toward its own mounting block.
 pub(in crate::game) fn emits_towards(state: BlockState, toward: Direction) -> bool {
     support_direction(state).is_some_and(|support| support != toward) && state.get("lit") == Some("true")
@@ -76,6 +82,38 @@ mod tests {
 
     fn block(name: &str) -> BlockState {
         BlockState::parse(name).unwrap()
+    }
+
+    #[test]
+    fn lit_and_unlit_redstone_torches_use_only_their_own_stone_attachment() {
+        let stone = block("stone");
+        for lit in [false, true] {
+            let floor = block(&format!("redstone_torch[lit={lit}]"));
+            for face in Direction::ALL {
+                assert_eq!(loses_stone_backing(floor, stone, face), face == Up);
+            }
+            for face in [North, South, East, West] {
+                let wall = block(&format!("redstone_wall_torch[facing={},lit={lit}]", face.name()));
+                for removed_face in Direction::ALL {
+                    assert_eq!(
+                        loses_stone_backing(wall, stone, removed_face),
+                        removed_face == face
+                    );
+                }
+                assert!(!loses_stone_backing(wall, block("stone_slab[type=double]"), face));
+            }
+        }
+        assert!(!loses_stone_backing(block("torch"), stone, Up));
+        assert!(!loses_stone_backing(
+            block("soul_wall_torch[facing=east]"),
+            stone,
+            East
+        ));
+        assert!(!loses_stone_backing(
+            block("redstone_torch"),
+            BlockState(u16::MAX),
+            Up
+        ));
     }
 
     #[test]

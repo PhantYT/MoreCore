@@ -17,6 +17,7 @@ import { versions } from './local-client.mjs'
 const repeaterFixture = process.env.MC_PLAIN_TORCH_REPEATER === '1'
 const plateFixture = process.env.MC_PLAIN_TORCH_PLATE === '1'
 const comparatorFixture = process.env.MC_PLAIN_TORCH_COMPARATOR === '1'
+const stoneBackingFixture = process.env.MC_PLAIN_TORCH_STONE_BACKING === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-torches-'))
 const binary = process.env.MC_PLAIN_TORCHES_BINARY
   ? resolve(process.env.MC_PLAIN_TORCHES_BINARY)
@@ -61,7 +62,8 @@ async function launch (label, experimental) {
     (comparatorFixture ? 'experimental-comparators = true\n' : '') +
     (plateFixture ? 'experimental-pressure-plates = true\n' : '') +
     (repeaterFixture ? 'experimental-repeaters = true\n' : '') +
-    (experimental ? 'experimental-redstone-torches = true\n' : ''))
+    ((experimental || stoneBackingFixture) ? 'experimental-redstone-torches = true\n' : '') +
+    (experimental && stoneBackingFixture ? 'experimental-neighbor-connections = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -188,6 +190,41 @@ async function check (server, actor, viewer, enabled) {
   const lamp = support.offset(2, 0, 0)
   await place('stone', 0, support)
   await place('redstone_torch', 1, torch, [support, 5, [1, 0.5, 0.5]])
+  if (stoneBackingFixture) {
+    const floorSupport = support.offset(0, 0, -4)
+    const floorTorch = floorSupport.offset(0, 1, 0)
+    const floorLampSupport = floorSupport.offset(-1, 0, 0)
+    const floorLamp = floorLampSupport.offset(0, 1, 0)
+    const side = torch.offset(0, 0, -1)
+    const have = (pos, expected) => both(state => block(state, pos)?.name === expected)
+    const remove = async pos => {
+      select(4)
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'actual Creative supporting stone was not removed')
+      await sendFence()
+    }
+    await place('redstone_lamp', 3, lamp)
+    await place('stone', 0, side)
+    await place('stone', 0, floorSupport)
+    await place('stone', 0, floorLampSupport)
+    await place('redstone_torch', 1, floorTorch)
+    await place('redstone_lamp', 3, floorLamp)
+    await wait(() => prop(lamp, 'lit', true) && prop(floorLamp, 'lit', true),
+      'both actually mounted torch circuits must power their lamps first')
+    await remove(side)
+    assert.ok(have(torch, 'redstone_wall_torch') && prop(torch, 'facing', 'east') && prop(lamp, 'lit', true),
+      'breaking a non-backing side stone removed the wall torch or changed its signal')
+    await remove(support)
+    console.log(`CONTROL ${actor.version}: actual east wall torch powered lamp; exact stone backing broken after independent side check.`)
+    await wait(() => have(torch, enabled ? 'air' : 'redstone_wall_torch') && prop(lamp, 'lit', !enabled),
+      'exact stone wall backing loss left unsupported torch or ghost lamp power')
+    assert.ok(have(floorTorch, 'redstone_torch') && prop(floorLamp, 'lit', true), 'wall edit affected independent floor circuit')
+    await remove(floorSupport)
+    await wait(() => have(floorTorch, enabled ? 'air' : 'redstone_torch') && prop(floorLamp, 'lit', !enabled),
+      'exact stone floor backing loss left unsupported torch or ghost lamp power')
+    console.log(`PASS ${actor.version}: both exact torch mounts obey Creative support loss flag ${enabled}; lamp follows.`)
+    return
+  }
   if (repeaterFixture) {
     const aimed = support.offset(0, 0, 1)
     const aimedSource = aimed.offset(0, 0, 1)

@@ -798,7 +798,15 @@ impl Inventory {
             // Reserve the entire bottle first; refusal must leave both the selected
             // stack and every unrelated slot untouched. The held stack cannot
             // receive its differently typed glass remainder.
-            if !self.insert_plain_exact(remainder) {
+            let max = i32::from(ITEMS[usize::from(remainder.item)].max_stack);
+            if plan.hand() == Hand::Main
+                && let Some((count, _)) = self.plain_merge_space(OFFHAND, remainder.item, max)
+            {
+                // Vanilla prefers a compatible nonempty offhand stack before
+                // searching the backpack. This never fills an empty offhand,
+                // moves an opaque item, or touches the held honey token.
+                self.set_plain(OFFHAND, ItemStack::new(remainder.item, count + 1));
+            } else if !self.insert_plain_exact(remainder) {
                 return false;
             }
             self.consume_planned_stack(plan);
@@ -1740,6 +1748,34 @@ mod tests {
         let diamond = morecore_data::item_by_name("diamond_helmet").unwrap();
         assert!(inventory.issue_combat_gear(diamond));
         assert!(inventory.has_known_unprotected_air_supply());
+    }
+
+    #[test]
+    fn stacked_honey_prefers_attested_offhand_glass_and_refuses_opaque_or_full_glass() {
+        let mut inventory = Inventory::default();
+        let honey = named("honey_bottle", 2);
+        let glass = named("glass_bottle", 1);
+        let dirt = named("dirt", 64);
+        let source = inventory.selected_slot();
+        for slot in search_order() {
+            inventory.set_plain(slot, if slot == source { honey } else { dirt });
+        }
+        let plan = inventory.plan_plain_food(Hand::Main).unwrap();
+        inventory.set(OFFHAND, Some(glass));
+        assert!(!inventory.commit_plain_consumption(plan, Some(glass)));
+        inventory.set_plain(OFFHAND, named("glass_bottle", 64));
+        assert!(!inventory.commit_plain_consumption(plan, Some(glass)));
+        assert_eq!(inventory.main_hand(), Some(honey));
+        inventory.set_plain(OFFHAND, glass);
+        assert!(inventory.commit_plain_consumption(plan, Some(glass)));
+        assert!(!inventory.commit_plain_consumption(plan, Some(glass)));
+        assert_eq!(inventory.main_hand(), Some(named("honey_bottle", 1)));
+        assert_eq!(inventory.off_hand(), Some(named("glass_bottle", 2)));
+        assert!(
+            search_order()
+                .filter(|&slot| slot != source)
+                .all(|slot| inventory.get(slot) == Some(dirt))
+        );
     }
 
     #[test]

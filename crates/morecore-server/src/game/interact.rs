@@ -1864,6 +1864,8 @@ impl Region {
                     if (block::dry_lantern_uses_support(attachment, before, face)
                         || block::dry_floor_candle_uses_support(attachment, before, face)
                         || block::standing_torch_uses_support(attachment, before, face)
+                        || (ctx.config.experimental_redstone_torches
+                            && block::torch_state::loses_stone_backing(attachment, before, face))
                         || block::dry_standing_sign_uses_support(attachment, before, face)
                         || block::wool_carpet_uses_support(attachment, before, face)
                         || block::moss_carpet_uses_support(attachment, before, face)
@@ -1959,6 +1961,8 @@ impl Region {
                 } else if !full_backing {
                     None
                 } else if block::wall_torch_uses_face(attachment, face)
+                    || (ctx.config.experimental_redstone_torches
+                        && block::torch_state::loses_stone_backing(attachment, before, face))
                     || block::dry_ladder_uses_face(attachment, face)
                     || block::banner_uses_stone_support(attachment, before, face)
                     || block::dry_wall_sign_uses_face(attachment, face)
