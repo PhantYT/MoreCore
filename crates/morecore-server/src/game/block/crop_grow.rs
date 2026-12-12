@@ -59,7 +59,7 @@ fn natural_next(state: BlockState) -> Option<(usize, NaturalCrop)> {
         return None;
     }
     let kind = match state.block().name {
-        "wheat" | "carrots" | "potatoes" => NaturalCrop::Farmland,
+        "wheat" | "carrots" | "potatoes" | "melon_stem" | "pumpkin_stem" => NaturalCrop::Farmland,
         "beetroots" => NaturalCrop::Beetroot,
         "nether_wart" => NaturalCrop::NetherWart,
         "cocoa" => NaturalCrop::Cocoa,
@@ -155,10 +155,6 @@ mod tests {
             for (age, age_name) in AGES.iter().enumerate() {
                 let state = block(stem).with("age", age_name).unwrap();
                 assert_eq!(can_fertilize(state), age < MAX_AGE);
-                assert!(
-                    !can_grow_naturally(state),
-                    "no fruit or natural growth in this slice"
-                );
                 for increase in 2u8..=5 {
                     let expected_age = (age + usize::from(increase)).min(MAX_AGE);
                     let expected = (age < MAX_AGE).then(|| state.with("age", AGES[expected_age]).unwrap());
@@ -366,6 +362,35 @@ mod tests {
         }
         assert_eq!(natural_roll_bound(wart, 0), None);
         assert_eq!(natural_roll_bound(wart, u32::MAX), None);
+    }
+
+    #[test]
+    fn both_stems_naturally_grow_one_stage_to_seven_without_replacing_the_block() {
+        let home = BlockPos::new(0, 3, 0);
+        let farmland = block("farmland");
+        for name in ["melon_stem", "pumpkin_stem"] {
+            for (age, &value) in AGES.iter().enumerate() {
+                let state = block(name).with("age", value).unwrap();
+                let next = AGES.get(age + 1).and_then(|next_age| state.with("age", next_age));
+                assert_eq!(can_grow_naturally(state), next.is_some());
+                assert!(!can_grow_without_daylight(state));
+                assert_eq!(
+                    natural_support(state, home),
+                    next.map(|_| home.relative(Direction::Down))
+                );
+                assert_eq!(natural_roll_bound(state, 4), next.map(|_| 4));
+                assert_eq!(grow_naturally(state, farmland, Some(9), 0, 4), next);
+                assert_eq!(grow_naturally(state, farmland, Some(8), 0, 4), None);
+                assert_eq!(grow_naturally(state, farmland, None, 0, 4), None);
+                assert_eq!(grow_naturally(state, farmland, Some(15), 1, 4), None);
+                assert_eq!(grow_naturally(state, block("dirt"), Some(15), 0, 4), None);
+            }
+        }
+        for id in ["attached_melon_stem", "attached_pumpkin_stem", "melon", "pumpkin"] {
+            let state = block(id);
+            assert!(!can_grow_naturally(state));
+            assert_eq!(grow_naturally(state, farmland, Some(15), 0, 1), None);
+        }
     }
 
     #[test]

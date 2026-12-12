@@ -1076,6 +1076,7 @@ impl Region {
                 let replacement = if block::wall_torch_uses_face(attachment, face)
                     || block::dry_ladder_uses_face(attachment, face)
                     || block::dry_wall_sign_uses_face(attachment, face)
+                    || block::isolated_tripwire_hook_uses_face(attachment, face)
                     || block::single_wall_bell_uses_support(attachment, before, face)
                     || block::inactive_switch_uses_face(attachment, face)
                 {

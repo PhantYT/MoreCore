@@ -759,6 +759,17 @@ pub(in crate::game) fn dry_wall_sign_uses_face(sign: BlockState, face: Direction
         && sign.get("waterlogged") == Some("false")
 }
 
+/// An isolated hook faces away from the support it needs. Hooks connected
+/// to an active line need wire/neighbor updates outside this direct edit.
+pub(in crate::game) fn isolated_tripwire_hook_uses_face(hook: BlockState, face: Direction) -> bool {
+    face.is_horizontal()
+        && hook.is_valid()
+        && hook.block().name == "tripwire_hook"
+        && hook.get("facing") == Some(face.name())
+        && hook.get("attached") == Some("false")
+        && hook.get("powered") == Some("false")
+}
+
 /// A dry standing sign is supported from below. Keep this detachment
 /// subset on known full upper faces; wall and hanging signs differ.
 pub(in crate::game) fn dry_standing_sign_uses_support(
@@ -1467,6 +1478,32 @@ mod soil_tests {
         for other in ["oak_sign", "oak_wall_hanging_sign[facing=east]", "air"] {
             assert!(!dry_wall_sign_uses_face(block(other), East));
         }
+    }
+
+    #[test]
+    fn only_isolated_unpowered_tripwire_hooks_follow_their_backing_face() {
+        let block = |name: &str| BlockState::parse(name).unwrap();
+        for facing in [North, South, East, West] {
+            for (attached, powered) in [
+                ("false", "false"),
+                ("true", "false"),
+                ("false", "true"),
+                ("true", "true"),
+            ] {
+                let hook = block(&format!(
+                    "tripwire_hook[facing={},attached={attached},powered={powered}]",
+                    facing.name()
+                ));
+                for face in Direction::ALL {
+                    assert_eq!(
+                        isolated_tripwire_hook_uses_face(hook, face),
+                        face == facing && attached == "false" && powered == "false"
+                    );
+                }
+            }
+        }
+        assert!(!isolated_tripwire_hook_uses_face(block("ladder"), East));
+        assert!(!isolated_tripwire_hook_uses_face(BlockState(u16::MAX), West));
     }
 
     #[test]

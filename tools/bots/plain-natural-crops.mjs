@@ -176,6 +176,13 @@ async function check (server, actor, viewer, enabled, dimension, night) {
   const cocoaLog = corner.offset(1, 0, 2)
   const cocoa = cocoaLog.offset(1, 0, 0)
   plots.push({ soilAt: cocoaLog, soil: 'jungle_log', item: 'cocoa_beans', crop: 'cocoa', pos: cocoa, direction: 5 })
+  const stems = [
+    { soilAt: corner.offset(-2, 0, 1), soil: 'farmland', item: 'melon_seeds', crop: 'melon_stem' },
+    { soilAt: corner.offset(-1, 0, 1), soil: 'farmland', item: 'pumpkin_seeds', crop: 'pumpkin_stem' },
+    { soilAt: corner.offset(0, 0, 1), soil: 'stone', item: 'melon_seeds', crop: 'melon_stem' }
+  ].map(plot => ({ ...plot, pos: plot.soilAt.offset(0, 1, 0) }))
+  const firstStem = plots.length
+  plots.push(...stems)
   const Item = prismarineItem(actor.bot.registry)
   const clients = [actor, viewer]
   const has = (pos, name) => clients.every(state => state.bot.blockAt(pos)?.name === name)
@@ -257,10 +264,13 @@ async function check (server, actor, viewer, enabled, dimension, night) {
     assert.ok(plots.slice(0, 7).every(({ pos }) => ageIs(pos, 0)),
       'ordinary crops grew outside supported daylight Overworld conditions')
     assert.ok(edges.every(history => history.slice(0, 7).every(list => list.length === 0)))
+    assert.ok(stems.every(({ pos }) => ageIs(pos, 0)))
+    assert.ok(edges.every(history => history.slice(firstStem).every(list => list.length === 0)))
     console.log(`PASS ${actor.version}: covered Nether wart matured in ${night ? 'Overworld night' : dimension}; soul soil and ordinary daylight crops stayed age 0.`)
     return
   }
-  await wait(() => ageIs(wheat.pos, 7) && ageIs(carrots.pos, 7) && ageIs(beetroot.pos, 3),
+  await wait(() => ageIs(wheat.pos, 7) && ageIs(carrots.pos, 7) && ageIs(beetroot.pos, 3) &&
+    ageIs(stems[0].pos, 7) && ageIs(stems[1].pos, 7),
     'open healthy crops did not mature in the deterministic test window', 20_000)
   const stages = Array.from({ length: 7 }, (_, age) => [age, age + 1])
   for (const history of edges) {
@@ -271,6 +281,9 @@ async function check (server, actor, viewer, enabled, dimension, night) {
     assert.deepEqual(history[4], stages.slice(0, 3), 'beetroot stages skipped, regressed, or duplicated')
     assert.deepEqual(history[5], [], 'covered beetroot grew')
     assert.deepEqual(history[6], [], 'wrong-soil beetroot grew')
+    assert.deepEqual(history[firstStem], stages, 'melon stem did not advance exactly one stage per success')
+    assert.deepEqual(history[firstStem + 1], stages, 'pumpkin stem did not advance exactly one stage per success')
+    assert.deepEqual(history[firstStem + 2], [], 'wrong-soil melon stem grew')
   }
   assert.ok(ageIs(covered.pos, 0) && ageIs(wrong.pos, 0) && ageIs(coveredBeet.pos, 0) && ageIs(wrongBeet.pos, 0))
 
@@ -288,6 +301,8 @@ async function check (server, actor, viewer, enabled, dimension, night) {
   assert.ok(edges.every(history => history[0].length === 7 && history[1].length === 7 && history[3].length === 0))
   assert.ok(ageIs(beetroot.pos, 3) && ageIs(wrongBeet.pos, 0))
   assert.ok(edges.every(history => history[4].length === 3 && history[5].length === 3 && history[6].length === 0))
+  assert.ok(ageIs(stems[0].pos, 7) && ageIs(stems[1].pos, 7) && ageIs(stems[2].pos, 0))
+  console.log(`PASS ${actor.version}: melon and pumpkin stems mature without fruit; wrong soil and attached conversion are absent.`)
   // Keep the chunk visible to both clients but remove its active players.
   // Replant under the cap, then take the cap off immediately before the
   // last Creative player switches to Spectator; there may be an initial tick.

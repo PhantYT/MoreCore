@@ -409,6 +409,36 @@ try {
   await expectCounts(fixedBase.map(([c, n]) => [c, n + 2]))
   for (const [c, n] of fixedBase) verifyFormat(c, c.scoreEvents[n + 1], 2, false)
   await expect(admin, '/scoreboard players get StyledSwap styled', 'Scoreboard score: -1')
+  const row = '/minecraft:scoreboard players numberformat StyledSwap styled'
+  const rowBase = fixedBase.map(([c, n]) => [c, n + 2])
+  await expect(first, row + ' blank', 'command.unknown.command')
+  await expect(ops[2], '/scoreboard players numberformat * styled blank', 'not a selector')
+  await expect(ops[2], '/scoreboard players numberformat Unknown styled blank', 'No such scoreboard score.')
+  await expect(ops[2], row + ' fixed "Ready"', 'Expected players numberformat')
+  await expect(ops[2], row, 'Scoreboard updated')
+  await expectCounts(rowBase)
+  await expect(ops[2], row + ' blank', 'Scoreboard updated')
+  await expect(ops[2], row + ' blank', 'Scoreboard updated')
+  await expect(ops[2], '/scoreboard players add StyledSwap styled 1', 'Scoreboard updated')
+  await expectCounts(rowBase.map(([c, n]) => [c, n + 2]))
+  function verifyRow (c, packet, value, blank) {
+    assert.deepEqual([packet.kind, packet.itemName, packet.scoreName, packet.value],
+      ['scoreboard_score', 'StyledSwap', 'styled', value])
+    assert.equal(packet.number_format, blank && c.version !== '1.16.5' ? 0 : undefined, c.version)
+  }
+  for (const [c, n] of rowBase) {
+    verifyRow(c, c.scoreEvents[n], -1, true)
+    verifyRow(c, c.scoreEvents[n + 1], 0, true)
+  }
+  const rowJoin = open('RowViewer', versions[2])
+  await until(() => rowJoin.joined && rowJoin.chunks > 0 &&
+    rowJoin.scoreEvents.some(p => p.kind === 'scoreboard_score' && p.itemName === 'StyledSwap'),
+  'Blank score-row snapshot not received')
+  verifyRow(rowJoin, rowJoin.scoreEvents.find(p => p.kind === 'scoreboard_score' && p.itemName === 'StyledSwap'), 0, true)
+  await expect(ops[2], row, 'Scoreboard updated')
+  await expectCounts(rowBase.map(([c, n]) => [c, n + 3]))
+  for (const [c, n] of rowBase) verifyRow(c, c.scoreEvents[n + 2], 0, false)
+  console.log('PASS native per-holder blank override, signed updates, reset, legacy fallback and join.')
   console.log('PASS native fixed scoreboard text on 1.21.4/1.21.11, legacy fallback, dedup and snapshot.')
   console.log('PASS native blank scoreboard number format in 1.21.4/1.21.11, legacy fallback, reset, ACL and snapshot.')
 

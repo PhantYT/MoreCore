@@ -560,6 +560,10 @@ pub fn tree_for(level: u8) -> CommandTree {
                             t.argument(objective, "score", Parser::Integer { min, max: None }, true);
                         }
                     }
+                    let format = t.literal(players, "numberformat", false);
+                    let holder = t.argument(format, "holder", word, false);
+                    let objective = t.argument(holder, "objective", word, true);
+                    t.literal(objective, "blank", true);
                     let operation = t.literal(players, "operation", false);
                     let holder = t.argument(operation, "target", word, false);
                     let objective = t.argument(holder, "targetObjective", word, false);
@@ -1039,7 +1043,17 @@ fn options<'a>(
                 .collect();
         }
         ("scoreboard", []) => &["objectives", "players"],
-        ("scoreboard", ["players"]) => &["set", "get", "reset", "add", "remove", "list", "operation"],
+        ("scoreboard", ["players"]) => &[
+            "set",
+            "get",
+            "reset",
+            "add",
+            "remove",
+            "list",
+            "operation",
+            "numberformat",
+        ],
+        ("scoreboard", ["players", "numberformat", _, _]) => &["blank"],
         ("scoreboard", ["objectives"]) => &["add", "remove", "list", "modify", "setdisplay"],
         ("scoreboard", ["objectives", "modify", _]) => &["displayname", "numberformat", "rendertype"],
         ("scoreboard", ["objectives", "modify", _, "numberformat"]) => &["blank", "fixed"],
@@ -1534,6 +1548,19 @@ fn scoreboard_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
             };
             g.scoreboard
                 .operate(target_objective, target, operation, source_objective, source)
+        }
+        ["players", "numberformat", holder, objective] => {
+            g.scoreboard.set_row_blank(objective, holder, false)
+        }
+        ["players", "numberformat", holder, objective, "blank"] => {
+            g.scoreboard.set_row_blank(objective, holder, true)
+        }
+        ["players", "numberformat", ..] => {
+            fail(
+                g,
+                "Expected players numberformat <holder> <objective> [blank]. Modern clients only render the override.",
+            );
+            return;
         }
         ["players", "reset", holder] => g.scoreboard.reset_holder(holder),
         ["players", "reset", holder, objective] => g.scoreboard.reset_score(objective, holder),

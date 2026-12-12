@@ -751,6 +751,23 @@ async function check (server, actor, viewer, enabled) {
   'single-wall fallback did not react correctly to loss of its remaining support')
   console.log(`PASS ${actor.version}: double-wall bell keeps remaining stone support (neighbor flag ${enabled}).`)
 
+  if (!enabled) await dig(wallLight)
+  await place('stone', 0, uprightChain)
+  await place('stone', 0, decoyWall)
+  ladder(uprightChain, 5, 'tripwire_hook')
+  await checkProps(wallLight, { facing: 'east', attached: false, powered: false },
+    'isolated tripwire hook case missing')
+  await dig(decoyWall)
+  await sendFence()
+  await checkProps(wallLight, { facing: 'east', attached: false, powered: false },
+    'unrelated north side changed isolated hook')
+  await dig(uprightChain)
+  await sendFence()
+  assert.ok(states.every(client =>
+    block(client, wallLight)?.name === (enabled ? 'air' : 'tripwire_hook')),
+  'isolated tripwire hook backing support opt-in/default mismatch')
+  console.log(`PASS ${actor.version}: direct stone support for isolated tripwire hook (neighbor flag ${enabled}).`)
+
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {
     east: arms, west: arms, north: 'none', south: 'none', up, waterlogged: false

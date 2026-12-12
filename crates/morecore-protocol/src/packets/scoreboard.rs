@@ -196,6 +196,7 @@ pub struct SetScore<'a> {
     pub holder: &'a str,
     pub objective: &'a str,
     pub value: i32,
+    pub blank_numbers: bool,
 }
 
 impl Clientbound for SetScore<'_> {
@@ -216,7 +217,10 @@ impl Clientbound for SetScore<'_> {
         out.write_varint(self.value);
         if v != V1_16_5 {
             out.write_bool(false); // optional display name absent
-            out.write_bool(false); // optional number format absent
+            out.write_bool(self.blank_numbers);
+            if self.blank_numbers {
+                out.write_varint(0); // minecraft:blank, no payload
+            }
         }
         Ok(())
     }
@@ -311,6 +315,36 @@ mod tests {
                 assert_eq!(r.u8(), Ok(1));
                 assert_eq!(r.varint(), Ok(2));
                 title(&mut r, v);
+            }
+            r.finish().unwrap();
+        }
+    }
+
+    #[test]
+    fn blank_score_row_formats_only_modern_clients() {
+        for (v, [_, _, score_id, _]) in LAYOUTS {
+            let frame = encode(
+                &SetScore {
+                    holder: "row",
+                    objective: "round",
+                    value: -7,
+                    blank_numbers: true,
+                },
+                v,
+            )
+            .unwrap();
+            let mut r = Reader::new(&frame);
+            assert_eq!(r.varint(), Ok(score_id));
+            assert_eq!(r.string(40).unwrap(), "row");
+            if v == V1_16_5 {
+                assert_eq!(r.varint(), Ok(0));
+            }
+            assert_eq!(r.string(16).unwrap(), "round");
+            assert_eq!(r.varint(), Ok(-7));
+            if v != V1_16_5 {
+                assert_eq!(r.u8(), Ok(0));
+                assert_eq!(r.u8(), Ok(1));
+                assert_eq!(r.varint(), Ok(0));
             }
             r.finish().unwrap();
         }
@@ -416,6 +450,7 @@ mod tests {
                 holder: "synthetic",
                 objective: "round",
                 value: -37,
+                blank_numbers: false,
             };
             let wire = encode(&score, v).unwrap();
             let mut r = Reader::new(&wire);
@@ -473,6 +508,7 @@ mod tests {
                 holder: &holder,
                 objective: "round",
                 value: 0,
+                blank_numbers: false,
             };
             assert_eq!(
                 encode(&score, v),
