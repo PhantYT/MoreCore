@@ -1883,7 +1883,48 @@ impl Region {
         }
     }
 
+    fn refresh_concrete_contact(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
+        use block::concrete_contact::{CONTACT_FACES, free_source, harden};
+
+        if changes.len() > 32 {
+            return;
+        }
+        let loaded = |pos: BlockPos| {
+            self.may_use(pos.chunk())
+                .then(|| self.chunks.loaded_terrain_block(pos))
+                .flatten()
+        };
+        let mut hardened = Vec::new();
+        for &(edited, new) in changes {
+            // Only contact created by this edit: no sweeping dormant terrain.
+            if loaded(edited) != Some(new) {
+                continue;
+            }
+            if free_source(new) {
+                for side in CONTACT_FACES {
+                    let pos = edited.relative(side.opposite());
+                    if pos.chunk() == edited.chunk()
+                        && let Some(powder) = loaded(pos)
+                        && let Some(concrete) = harden(pos, powder, None, loaded)
+                    {
+                        hardened.push((pos, concrete));
+                    }
+                }
+            } else if let Some(concrete) = harden(edited, new, None, loaded) {
+                hardened.push((edited, concrete));
+            }
+        }
+        hardened.sort_unstable_by_key(|(pos, _)| (pos.x, pos.y, pos.z));
+        hardened.dedup();
+        if !hardened.is_empty() {
+            self.change_blocks_raw(ctx, &hardened, None);
+        }
+    }
+
     fn notify_ordinary_block_changes(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
+        if ctx.config.experimental_concrete_water_contact {
+            self.refresh_concrete_contact(ctx, changes);
+        }
         if ctx.config.experimental_empty_pistons {
             self.refresh_empty_pistons(ctx, changes);
         }
@@ -5156,6 +5197,17 @@ impl Region {
                         placement.parts[0].1 = adjusted;
                     }
                 }
+            }
+        }
+        if ctx.config.experimental_concrete_water_contact {
+            let (pos, state) = placement.parts[0];
+            let loaded = |p: BlockPos| {
+                self.may_use(p.chunk())
+                    .then(|| self.chunks.loaded_terrain_block(p))
+                    .flatten()
+            };
+            if let Some(concrete) = block::concrete_contact::harden(pos, state, loaded(pos), loaded) {
+                placement.parts[0].1 = concrete;
             }
         }
         let (main_pos, main_state) = placement.parts[0];

@@ -14,6 +14,8 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const concreteFixture = process.env.MC_PLAIN_CONCRETE_WATER === '1'
+const concreteFlowing = process.env.MC_PLAIN_CONCRETE_FLOWING === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -67,8 +69,10 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || concreteFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+      (concreteFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
+      (concreteFixture && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
       (experimental || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
       (notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (noteTorchFixture || noteRepeaterFixture ? 'experimental-flat-wire = true\n' : '') +
@@ -171,7 +175,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === 'grass_block',
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (concreteFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -206,6 +210,62 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (concreteFixture) {
+    const red = at(0, 2).offset(0, -1, 0)
+    const wet = red.offset(-1, 0, 0)
+    const blue = at(0, -2).offset(0, -1, 0)
+    const white = at(2, 0)
+    const support = white.offset(1, 0, 0)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const set = async (pos, name) => {
+      actor.bot.chat(`/setblock ${pos.x} ${pos.y} ${pos.z} ${name}`)
+      await wait(() => have(pos, name), `fixture could not set ${name}`)
+    }
+    const hold = (name, slot) => {
+      const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
+      select(slot)
+    }
+    const dig = pos => actor.bot._client.write('block_dig', {
+      status: 0, location: pos, face: 1, sequence: ++actor.sequence
+    })
+    for (const pos of [red, red.offset(1, 0, 0), red.offset(0, 0, 1), red.offset(0, 0, -1)]) {
+      await place('stone', 0, pos)
+    }
+    // A real source can be contained by placing the slab, then freed by
+    // breaking it. In the flowing fixture, leave the original level-3 water.
+    if (!concreteFlowing) {
+      await place('oak_slab', 0, wet)
+      assert.ok(prop(wet, 'waterlogged', true), 'expected contained source fixture')
+    }
+    dig(red)
+    await wait(() => have(red, 'air'), 'could not expose isolated powder placement cell')
+    await place('red_concrete_powder', 1, red)
+    if (!concreteFlowing) {
+      dig(wet)
+      await wait(() => have(wet, 'water') && prop(wet, 'level', 0), 'breaking wet slab did not publish free source')
+      if (enabled) {
+        await wait(() => have(red, 'red_concrete'), 'committed adjacent source did not harden existing red powder')
+      } else {
+        await sendFence()
+        assert.ok(have(red, 'red_concrete_powder'), 'default off neighbor contact hardened red powder')
+      }
+    } else {
+      assert.ok(have(wet, 'water') && prop(wet, 'level', 3), 'expected flowing fixture')
+    }
+    hold('blue_concrete_powder', 2)
+    use(blue.offset(0, -1, 0), 1, [0.5, 1, 0.5])
+    const blueName = enabled && !concreteFlowing ? 'blue_concrete' : 'blue_concrete_powder'
+    await wait(() => have(blue, blueName), 'direct replacement of free source produced wrong blue state')
+    await set(support, 'stone')
+    hold('white_concrete_powder', 3)
+    use(support, 4, [0, 0.5, 0.5])
+    await wait(() => have(white, 'white_concrete_powder'), 'liquid only below unexpectedly hardened white powder')
+    assert.ok(have(white.offset(0, -1, 0), 'water'))
+    console.log(`PASS ${actor.version}: ${enabled ? 'opt-in' : 'default-off'} concrete water contact (${concreteFlowing ? 'flowing negative' : 'free source and contained/below controls'}).`)
+    return
   }
   if (pistonPushFixture) {
     const piston = at(0, 3)

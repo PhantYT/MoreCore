@@ -27,8 +27,9 @@ const testFurnaceReuse = process.env.MC_PLAIN_FURNACE_REUSE === '1'
 const testFurnaceOutput = process.env.MC_PLAIN_FURNACE_OUTPUT_CURSOR === '1'
 const testFurnaceStone = process.env.MC_PLAIN_FURNACE_STONE === '1'
 const testFurnaceShiftStage = process.env.MC_PLAIN_FURNACE_SHIFT_STAGE === '1'
+const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnace = testFurnaceReuse || testFurnaceOutput || testFurnaceStone ||
-  testFurnaceShiftStage || process.env.MC_PLAIN_FURNACE === '1'
+  testFurnaceShiftStage || testFurnaceCharcoal || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbench = testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
   testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || process.env.MC_PLAIN_WORKBENCH === '1'
@@ -355,7 +356,7 @@ async function check (server, state, index, enabled, stems) {
       await wait(() => since(first, 'window_items', 0), 'closing did not reconcile real inventory')
     }
     if (testFurnace) {
-      await receiveFurnaceMaterial('coal', 2, 37, true)
+      await receiveFurnaceMaterial(testFurnaceCharcoal ? 'charcoal' : 'coal', 2, 37, true)
       const stage = async () => {
         let view = await open()
         const returnBeef = count(view.items[30]) > 1
@@ -375,6 +376,54 @@ async function check (server, state, index, enabled, stems) {
       }
       const progressSeen = (view, atLeast) => state.packets.some(p => p.name === 'craft_progress_bar' &&
         p.windowId === view.windowId && p.property === 2 && p.value >= atLeast)
+      if (testFurnaceCharcoal) {
+        await receiveFurnaceMaterial('coal', 1, 38, true)
+        state.bot.chat('/give @s minecraft:stone 1')
+        await wait(() => itemName(state.slots[39]) === 'stone:1', 'non-fuel fixture missing')
+        const waitOutput = async (window, first) => {
+          const snapshot = () => state.packets.slice(first).find(p => p.name === 'window_items' &&
+            p.windowId === window.windowId && itemName(p.items[2]) === 'cooked_beef:1')
+          await wait(snapshot, 'charcoal furnace did not cook one portion')
+          return snapshot()
+        }
+        let live = await open()
+        await wait(() => state.packets.some(p => p.name === 'craft_progress_bar' &&
+          p.windowId === live.windowId && p.property === 1 && p.value === 1600), 'wrong Java fuel duration')
+        live = await action(live, 33, 1, 0, false)
+        assert.equal(itemName(live.items[1]), null, 'stone became fuel')
+        live = await action(live, 30, 1, 0)
+        const first = state.packets.length
+        const firstStarted = performance.now()
+        live = await action(live, 31, 1, 0)
+        live = await action(live, 32, 1, 0, false)
+        assert.equal(itemName(live.items[0]), 'beef:1')
+        assert.equal(itemName(live.items[1]), 'charcoal:1')
+        assert.equal(itemName(live.items[31]), 'charcoal:1')
+        assert.equal(itemName(live.items[32]), 'coal:1')
+        await verifyCursor(live, null)
+        live = await waitOutput(live, first)
+        assert.ok(performance.now() - firstStarted > 9000, 'first charcoal cook completed early')
+        const paidId = live.windowId
+        await wait(() => state.packets.slice(first).some(p => p.name === 'craft_progress_bar' &&
+          p.windowId === paidId && p.property === 0 && p.value === 1400), 'charcoal cook did not retain 1400 paid ticks')
+        live = await action(live, 2, 1, 0)
+        const second = state.packets.length
+        const secondStarted = performance.now()
+        live = await action(live, 30, 1, 0)
+        assert.equal(itemName(live.items[1]), null, 'second portion consumed unstaged fuel')
+        live = await waitOutput(live, second)
+        assert.ok(performance.now() - secondStarted > 9000, 'paid charcoal cook completed early')
+        await close(live)
+        assert.equal(itemName(state.slots[36]), null)
+        assert.equal(itemName(state.slots[37]), 'charcoal:1')
+        assert.equal(itemName(state.slots[38]), 'coal:1')
+        assert.equal(itemName(state.slots[39]), 'stone:1')
+        assert.equal(itemName(state.slots[44]), 'cooked_beef:2')
+        assertFurnaceGround()
+        console.log(`PASS ${state.version}: Shift-routed charcoal burns 1600 ticks, pays for two portions without using separate coal, arbitrary stone refused.`)
+        return
+      }
+
       if (testFurnaceShiftStage) {
         await receiveFurnaceMaterial('cobblestone', 2, 38, true)
         state.bot.chat('/give @s minecraft:dirt 1')

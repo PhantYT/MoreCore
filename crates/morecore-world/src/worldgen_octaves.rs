@@ -78,9 +78,98 @@ fn wrap(value: f64) -> f64 {
     value - (value / WRAP_PERIOD + 0.5).floor() * WRAP_PERIOD
 }
 
+/// Two independently seeded nonlegacy octave stacks, normalized as Java 1.21.11.
+#[derive(Clone, Debug)]
+pub struct NormalNoise {
+    first: PerlinOctaves,
+    second: PerlinOctaves,
+    value_factor: f64,
+}
+
+impl NormalNoise {
+    /// Requires at least one nonzero octave; rejected layouts leave the parent unchanged.
+    pub fn new(random: &mut XoroshiroRandom, first_octave: i32, amplitudes: &[f64]) -> Option<Self> {
+        if amplitudes.len() > MAX_OCTAVES {
+            return None;
+        }
+        let start = amplitudes.iter().position(|&a| a != 0.0)?;
+        let end = amplitudes.iter().rposition(|&a| a != 0.0)?;
+        let first = PerlinOctaves::new(random, first_octave, amplitudes)?;
+        let second = PerlinOctaves::new(random, first_octave, amplitudes)?;
+        let expected_deviation = 0.1 * (1.0 + 1.0 / (end - start + 1) as f64);
+        Some(Self {
+            first,
+            second,
+            value_factor: (1.0 / 6.0) / expected_deviation,
+        })
+    }
+
+    /// The second stack samples at Java's slightly larger spatial scale.
+    pub fn sample(&self, x: f64, y: f64, z: f64) -> Option<f64> {
+        const SCALE: f64 = 1.018_126_888_217_522_7;
+        let a = self.first.sample(x, y, z)?;
+        let b = self.second.sample(x * SCALE, y * SCALE, z * SCALE)?;
+        Some((a + b) * self.value_factor)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_1_21_11_normal_and_parent_stream() {
+        let vectors = include_str!("../../../tools/datagen/worldgen-normal-noise-1.21.11.txt");
+        assert_eq!(vectors.lines().count(), 16);
+        let layouts: [(i32, &[f64]); 4] = [
+            (-7, &[1.0]),
+            (-5, &[0.0, 0.75, 0.0, 1.0, 0.0]),
+            (-2, &[-0.25, 0.0, 0.5]),
+            (0, &[0.0, 1.0, 0.0, 0.0]),
+        ];
+        for row in vectors.lines() {
+            let mut numbers = row
+                .split_ascii_whitespace()
+                .map(|s| u64::from_str_radix(s, 16).unwrap());
+            let seed = numbers.next().unwrap() as i64;
+            let layout = numbers.next().unwrap() as usize;
+            let (first, weights) = layouts[layout];
+            let mut random = XoroshiroRandom::from_seed(seed);
+            let noise = NormalNoise::new(&mut random, first, weights).unwrap();
+            assert_eq!(
+                random.next_u64(),
+                numbers.next().unwrap(),
+                "parent seed {seed}, layout {layout}"
+            );
+            for [x, y, z] in [
+                [0.0, 0.0, 0.0],
+                [-31.25, -64.125, 16.75],
+                [4.25, -9.75, 0.125],
+                [-2.25, 9.0, -16.5],
+                [30_000_000.5, 319.125, -30_000_000.25],
+                [2_147_483_648.0, 2_147_483_647.0, -2_147_483_648.0],
+                [2_147_483_649.0, 2_147_483_648.0, -2_147_483_649.0],
+            ] {
+                assert_eq!(
+                    noise.sample(x, y, z).unwrap().to_bits(),
+                    numbers.next().unwrap(),
+                    "seed {seed}, layout {layout}, at {x},{y},{z}"
+                );
+            }
+            assert!(numbers.next().is_none());
+        }
+    }
+
+    #[test]
+    fn normal_rejects_all_zero_and_invalid_layouts_without_advancing() {
+        let mut random = XoroshiroRandom::from_seed(-73);
+        let mut same = random.clone();
+        assert!(NormalNoise::new(&mut random, -7, &[0.0, -0.0]).is_none());
+        assert!(NormalNoise::new(&mut random, -7, &[f64::NAN]).is_none());
+        assert_eq!(random.next_u64(), same.next_u64());
+        let valid = NormalNoise::new(&mut random, -7, &[1.0]).unwrap();
+        assert!(valid.sample(MAX_COORDINATE, 0.0, 0.0).is_none());
+    }
 
     #[test]
     fn java_1_21_11_octaves_and_parent_stream() {

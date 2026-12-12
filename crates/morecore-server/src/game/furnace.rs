@@ -1,5 +1,5 @@
 //! An opt-in volatile furnace session. The first 200-tick cook pays for one
-//! coal atomically; its remaining heat burns while the same window is open.
+//! coal or charcoal atomically; remaining heat burns in the same open window.
 //! Closing discards heat. There are no shared block contents or offline ticks.
 
 use morecore_data::{ITEMS, item_by_name};
@@ -9,7 +9,7 @@ use morecore_types::BlockPos;
 use super::workbench::Backpack;
 
 const COOK_TICKS: i16 = 200;
-const COAL_TICKS: i16 = 1600;
+const SUPPORTED_FUEL_TICKS: i16 = 1600;
 const FIRST_BACKPACK: usize = 3;
 pub(super) const SLOTS: usize = FIRST_BACKPACK + 36;
 const RECIPES: [(&str, &str); 2] = [("beef", "cooked_beef"), ("cobblestone", "stone")];
@@ -20,14 +20,16 @@ fn recipe_output(item: u16) -> Option<u16> {
     item_by_name(output)
 }
 
-fn coal(item: u16) -> bool {
-    item_by_name("coal") == Some(item)
+fn supported_fuel(item: u16) -> bool {
+    ITEMS
+        .get(usize::from(item))
+        .is_some_and(|info| matches!(info.name, "coal" | "charcoal"))
 }
 
 fn ingredient_for(slot: usize, item: u16) -> bool {
     match slot {
         0 => recipe_output(item).is_some(),
-        1 => coal(item),
+        1 => supported_fuel(item),
         _ => false,
     }
 }
@@ -46,7 +48,7 @@ pub(super) struct CookedResult {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Heat {
-    FreshCoal,
+    FreshFuel,
     Paid,
 }
 
@@ -191,7 +193,7 @@ impl Furnace {
                     let Some(stack) = self.source_visible(source) else {
                         return false;
                     };
-                    if recipe_output(stack.item).is_none() && !coal(stack.item) {
+                    if recipe_output(stack.item).is_none() && !supported_fuel(stack.item) {
                         return false;
                     }
                     self.cursor = Some((source, stack.count));
@@ -266,7 +268,7 @@ impl Furnace {
         }
         let mut backpack = self.backpack;
         let output = recipe_output(debit_one(&mut backpack, self.sources[0]?)?)?;
-        if heat == Heat::FreshCoal && !coal(debit_one(&mut backpack, self.sources[1]?)?) {
+        if heat == Heat::FreshFuel && !supported_fuel(debit_one(&mut backpack, self.sources[1]?)?) {
             return None;
         }
         let limit = i32::from(ITEMS.get(usize::from(output))?.max_stack);
@@ -279,8 +281,8 @@ impl Furnace {
             .or_else(|| backpack.iter().rposition(Option::is_none))?;
         let count = backpack[home].map_or(1, |stack| stack.count + 1);
         backpack[home] = Some(ItemStack::new(output, count));
-        let heat_after = if heat == Heat::FreshCoal {
-            COAL_TICKS - COOK_TICKS
+        let heat_after = if heat == Heat::FreshFuel {
+            SUPPORTED_FUEL_TICKS - COOK_TICKS
         } else {
             self.paid_heat
         };
@@ -292,7 +294,7 @@ impl Furnace {
     }
 
     /// Revalidated window and inventory. Paid heat burns once per consecutive
-    /// active window tick, even during idle; newly staged coal is not purchased
+    /// active window tick, even during idle; newly staged fuel is not purchased
     /// until a full first cook and its exact inventory change can commit.
     pub(super) fn tick(&mut self, tick: u64) -> Option<CookedResult> {
         if let Some(last) = self.last_tick {
@@ -321,8 +323,8 @@ impl Furnace {
         }
         let heat = match self.paid_heat {
             COOK_TICKS.. => Heat::Paid,
-            0 => Heat::FreshCoal,
-            _ => return None, // Keep burning the paid remainder; never buy coal early.
+            0 => Heat::FreshFuel,
+            _ => return None, // Keep burning the paid remainder; never buy fuel early.
         };
         self.plan(heat)?;
         self.timing = Some((tick, heat));
@@ -337,12 +339,12 @@ impl Furnace {
                 .saturating_sub(start)
                 .min(COOK_TICKS as u64) as i16
         });
-        let lit = if self.timing.is_some_and(|(_, heat)| heat == Heat::FreshCoal) {
-            COAL_TICKS - elapsed
+        let lit = if self.timing.is_some_and(|(_, heat)| heat == Heat::FreshFuel) {
+            SUPPORTED_FUEL_TICKS - elapsed
         } else {
             self.paid_heat
         };
-        [lit, COAL_TICKS, elapsed, COOK_TICKS]
+        [lit, SUPPORTED_FUEL_TICKS, elapsed, COOK_TICKS]
     }
 
     pub(super) fn adopt(&mut self, plan: CookedResult) {
@@ -508,6 +510,39 @@ mod tests {
         assert_eq!(f.backpack[29], Some(item("cobblestone", 1)));
         assert_eq!(f.backpack[30], Some(item("dirt", 1)));
         assert_eq!(f.backpack[31], Some(item("cooked_beef", 1)));
+    }
+
+    #[test]
+    fn charcoal_pays_once_and_its_heat_cooks_a_second_portion_without_separate_coal() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("beef", 2));
+        backpack[28] = Some(item("charcoal", 2));
+        backpack[29] = Some(item("coal", 1));
+        backpack[30] = Some(item("stone", 1));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(!f.click(33, 1, 0));
+        assert!(f.click(30, 1, 0));
+        assert!(f.click(31, 1, 0));
+        assert!(!f.click(32, 1, 0));
+        assert_eq!(f.contents().0[1], Some(item("charcoal", 1)));
+        for tick in 0..200 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(200).unwrap();
+        f.adopt(done);
+        assert_eq!(f.properties(200), [1400, 1600, 0, 200]);
+        assert!(f.click(2, 1, 0));
+        assert!(f.click(30, 1, 0));
+        for tick in 201..401 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(401).unwrap();
+        f.adopt(done);
+        assert_eq!(f.backpack[27], None);
+        assert_eq!(f.backpack[28], Some(item("charcoal", 1)));
+        assert_eq!(f.backpack[29], Some(item("coal", 1)));
+        assert_eq!(f.backpack[30], Some(item("stone", 1)));
+        assert_eq!(f.backpack[35], Some(item("cooked_beef", 2)));
     }
 
     #[test]

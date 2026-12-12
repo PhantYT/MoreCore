@@ -10,6 +10,7 @@ pub(super) mod beetroot_harvest;
 pub(super) mod carrot_harvest;
 pub(super) mod chest_pair;
 pub(super) mod comparator_state;
+pub(super) mod concrete_contact;
 pub(super) mod crop_grow;
 pub(super) mod crop_soil;
 pub(super) mod door_use;
