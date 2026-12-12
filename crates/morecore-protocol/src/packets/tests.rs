@@ -1096,6 +1096,17 @@ fn environmental_damage_event_uses_negotiated_registry_order_and_no_source_entit
 }
 
 #[test]
+fn starvation_damage_is_version_local_and_never_has_a_source_entity() {
+    let packet = EnvironmentalDamageEvent {
+        entity_id: 129,
+        source: "minecraft:starve",
+    };
+    assert_eq!(packet.id(V1_16_5), None);
+    assert_eq!(body(&packet, V1_21_4), [0x81, 1, 39, 0, 0, 0]);
+    assert_eq!(body(&packet, V1_21_11), [0x81, 1, 40, 0, 0, 0]);
+}
+
+#[test]
 fn item_pickup_animation_has_exact_ids_and_count_in_all_versions() {
     let packet = CollectItem {
         item_entity_id: 129,

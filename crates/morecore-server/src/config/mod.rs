@@ -148,6 +148,7 @@ pub struct ServerConfig {
     pub farmland_moisture_interval_ticks: u64,
     pub experimental_repeaters: bool,
     pub experimental_comparators: bool,
+    pub experimental_composter_comparator: bool,
     pub experimental_observer_pulses: bool,
     pub experimental_observer_lamps: bool,
     pub experimental_empty_pistons: bool,
@@ -592,6 +593,8 @@ impl ServerConfig {
             experimental_comparators: core.world.experimental_comparators
                 && core.world.experimental_direct_redstone
                 && core.world.experimental_block_use
+                && !core.world.persistent,
+            experimental_composter_comparator: core.world.experimental_composter_comparator
                 && !core.world.persistent,
             experimental_redstone_torches: core.world.experimental_redstone_torches
                 && core.world.experimental_flat_wire

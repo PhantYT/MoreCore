@@ -104,14 +104,19 @@ impl XoroshiroPositional {
     }
 
     pub fn at(&self, x: i32, y: i32, z: i32) -> XoroshiroRandom {
-        // Java sign-extends X *after* i32 wrapping, but Z *before* multiplication.
-        let linear = i64::from(x.wrapping_mul(3_129_871)) ^ (i64::from(z) * 116_129_781) ^ i64::from(y);
-        let mixed = linear
-            .wrapping_mul(linear)
-            .wrapping_mul(42_317_861)
-            .wrapping_add(linear.wrapping_mul(11));
-        XoroshiroRandom::from_words(self.lo ^ (mixed >> 16) as u64, self.hi)
+        XoroshiroRandom::from_words(self.lo ^ positional_seed(x, y, z) as u64, self.hi)
     }
+}
+
+/// Java's coordinate hash, shared by both positional random sources.
+pub(crate) fn positional_seed(x: i32, y: i32, z: i32) -> i64 {
+    // Java sign-extends X after i32 wrapping, but Z before multiplication.
+    let linear = i64::from(x.wrapping_mul(3_129_871)) ^ (i64::from(z) * 116_129_781) ^ i64::from(y);
+    let mixed = linear
+        .wrapping_mul(linear)
+        .wrapping_mul(42_317_861)
+        .wrapping_add(linear.wrapping_mul(11));
+    mixed >> 16
 }
 
 /// Java's legacy 48-bit LCG for deterministic world-generation sampling.

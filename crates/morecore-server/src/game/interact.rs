@@ -6367,8 +6367,10 @@ impl Region {
         }
     }
 
-    pub(super) fn tick_starvation(&mut self, tick: u64, difficulty: u8, can_die: bool) {
-        for p in &mut self.players {
+    pub(super) fn tick_starvation(&mut self, ctx: &Shared<'_>, difficulty: u8) {
+        let can_die = ctx.config.experimental_death;
+        let mut hurt = Vec::new();
+        for (index, p) in self.players.iter_mut().enumerate() {
             if p.removed
                 || p.awaiting_teleport.is_some()
                 || p.dimension_switch_pending
@@ -6377,11 +6379,16 @@ impl Region {
                 p.vitals.reset_starvation();
                 continue;
             }
-            if p.vitals.starvation_due(tick, difficulty, can_die) {
-                // Easy/Normal threshold checks cannot make this one-point hit lethal.
-                // Hard only gets lethal damage when the existing death flow is enabled.
-                p.apply_hurt(1.0, difficulty != 3 || can_die, "You starved to death.");
+            // Easy/Normal threshold checks cannot make this one-point hit lethal.
+            // Hard only gets lethal damage when the existing death flow is enabled.
+            if p.vitals.starvation_due(ctx.tick, difficulty, can_die)
+                && p.apply_hurt(1.0, difficulty != 3 || can_die, "You starved to death.")
+            {
+                hurt.push(index);
             }
+        }
+        for index in hurt {
+            super::tracker::broadcast_environmental_hurt(self, ctx, index, "minecraft:starve");
         }
     }
 

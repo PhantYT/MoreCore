@@ -1091,7 +1091,7 @@ impl Region {
             self.tick_food(ctx.tick, difficulty, ctx.config.experimental_saturated_regen);
         }
         if ctx.config.experimental_starvation {
-            self.tick_starvation(ctx.tick, difficulty, ctx.config.experimental_death);
+            self.tick_starvation(ctx, difficulty);
         }
         if ctx.config.experimental_survival_mining {
             self.validate_survival_mining(ctx);

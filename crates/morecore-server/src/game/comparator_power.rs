@@ -206,7 +206,7 @@ pub(super) struct ComparatorInputs {
 }
 
 /// Three adjacent horizontal neighbors. An unavailable relevant neighbor is
-/// not equivalent to air. Direct cake, cauldron and attested chest values are rear
+/// not equivalent to air. Direct cake, cauldron, composter and attested chest values are rear
 /// inputs only, and only an inward-facing comparator consults its exact
 /// analog output. This subset excludes conductor chains and distant override
 /// sources. Direct redstone blocks, aligned repeaters and level dust are read
@@ -215,7 +215,7 @@ pub(super) fn sample_inputs(
     state: BlockState,
     mut neighbor: impl FnMut(Direction) -> Option<BlockState>,
     mut analog: impl FnMut(Direction, BlockState) -> Option<u8>,
-    mut chest_signal: impl FnMut(Direction, BlockState) -> Option<u8>,
+    mut container_signal: impl FnMut(Direction, BlockState) -> Option<u8>,
 ) -> Option<ComparatorInputs> {
     let rear = comparator::input_direction(state)?;
     let left = rear.clockwise().opposite();
@@ -224,7 +224,7 @@ pub(super) fn sample_inputs(
         let source = neighbor(direction).filter(|s| s.is_valid())?;
         let toward = direction.opposite();
         let value = match source.block().name {
-            "chest" if direction == rear => chest_signal(direction, source)?,
+            "chest" | "composter" if direction == rear => container_signal(direction, source)?,
             "redstone_block" => 15,
             "redstone_wire" => source.get("power")?.parse().ok()?,
             "redstone_torch" | "redstone_wall_torch" if direction == rear => {
@@ -440,6 +440,32 @@ mod tests {
                 |_, _| None
             ),
             None
+        );
+    }
+    #[test]
+    fn composter_rear_signal_is_not_used_for_side_inputs() {
+        let cmp = block("comparator[facing=north,mode=compare,powered=false]");
+        let composter = block("composter[level=8]");
+        assert_eq!(
+            sample_inputs(
+                cmp,
+                |_| Some(composter),
+                |_, _| None,
+                |_, source| comparator::composter_signal(source)
+            ),
+            Some(ComparatorInputs {
+                rear: 8,
+                left: 0,
+                right: 0
+            })
+        );
+        assert_eq!(
+            sample_inputs(cmp, |_| Some(composter), |_, _| None, |_, _| Some(0)),
+            Some(ComparatorInputs {
+                rear: 0,
+                left: 0,
+                right: 0
+            })
         );
     }
 }

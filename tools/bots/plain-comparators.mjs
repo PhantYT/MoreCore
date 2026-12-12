@@ -17,6 +17,7 @@ import { versions } from './local-client.mjs'
 const bulbRepeaterFixture = process.env.MC_PLAIN_COPPER_BULB_REPEATER === '1'
 const bulbFixture = process.env.MC_PLAIN_COPPER_BULB === '1'
 const anchorFixture = process.env.MC_PLAIN_COMPARATORS_ANCHOR === '1'
+const composterSignalFixture = process.env.MC_PLAIN_COMPARATORS_COMPOSTER === '1'
 const bottleFixture = process.env.MC_PLAIN_CAULDRON_BOTTLE === '1'
 const bucketsFixture = process.env.MC_PLAIN_CAULDRON_BUCKETS === '1'
 const cauldronFixture = bottleFixture || bucketsFixture || process.env.MC_PLAIN_COMPARATORS_CAULDRON === '1'
@@ -62,10 +63,12 @@ async function launch (label, experimental) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\n' +
+    (composterSignalFixture ? 'experimental-plain-composters = true\n' : '') +
+    (composterSignalFixture && experimental ? 'experimental-composter-comparator = true\n' : '') +
     (!bulbFixture || experimental ? 'experimental-direct-redstone = true\n' : '') +
-    (experimental ? 'experimental-comparators = true\nexperimental-chests = true\n' +
+    (experimental || composterSignalFixture ? 'experimental-comparators = true\nexperimental-chests = true\n' +
       'experimental-chest-transfer = true\nexperimental-ground-items = true\n' : '') +
-    ((anchorFixture || cauldronFixture || bulbFixture || bulbRepeaterFixture) && !cakeFixture ? 'experimental-flat-wire = true\n' : '') +
+    ((anchorFixture || cauldronFixture || composterSignalFixture || bulbFixture || bulbRepeaterFixture) && !cakeFixture ? 'experimental-flat-wire = true\n' : '') +
     (bulbRepeaterFixture && experimental ? 'experimental-repeaters = true\n' : '') +
     (cakeFixture ? 'experimental-vitals = true\nexperimental-food = true\nexperimental-flat-wire = true\n' : ''))
   const proc = spawn(binary, [], {
@@ -212,6 +215,33 @@ async function check (server, actor, viewer, enabled) {
   await place('comparator', 0, comparator)
   assert.ok(prop(comparator, 'facing', 'north') && prop(comparator, 'mode', 'compare') &&
     powered(false), 'unexpected initial comparator geometry or mode')
+  if (composterSignalFixture) {
+    await place('redstone', 1, output, 'redstone_wire')
+    await place('composter', 2, side)
+    await place('composter', 2, input)
+    const feed = new Item(actor.bot.registry.itemsByName.pumpkin_pie.id, 8)
+    actor.bot._client.write('set_creative_slot', { slot: 39, item: Item.toNotch(feed) })
+    select(3)
+    const compost = position => use(position, 1, [0.5, 1, 0.5])
+    const strength = level => prop(output, 'power', enabled ? level : 0) && powered(enabled && level !== 0)
+    compost(side)
+    await wait(() => prop(side, 'level', 1), 'side composter fixture did not fill')
+    await sendFence()
+    assert.ok(strength(0), 'side composter incorrectly supplied analog strength')
+    for (let n = 1; n <= 7; ++n) {
+      compost(input)
+      await wait(() => prop(input, 'level', n), `rear composter did not reach level ${n}`)
+      await wait(() => strength(n), `rear composter did not emit exact strength ${n}`)
+    }
+    await wait(() => prop(input, 'level', 8) && strength(8),
+      'maturation did not publish composter level and wire strength eight', 8000)
+    select(4)
+    compost(input)
+    await wait(() => prop(input, 'level', 0) && strength(0), 'empty composter did not reset the rear strength')
+    assert.ok(prop(side, 'level', 1))
+    console.log(`PASS ${actor.version}: ${enabled ? 'rear composter emits exact levels 0 through 8; side is inert' : 'composter analog disabled even with working comparator and composter'}.`)
+    return
+  }
   if (bulbRepeaterFixture) {
     if (!actor.bot.registry.itemsByName.copper_bulb) {
       assert.equal(actor.version, '1.16.5', 'expected copper bulbs in both modern clients')

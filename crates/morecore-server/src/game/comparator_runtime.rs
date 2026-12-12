@@ -127,7 +127,21 @@ impl Region {
                 )
             },
             |side, source| self.comparator_strength_at(pos.relative(side), source, side.opposite()),
-            |side, source| self.sample_comparator_chest(config, pos.relative(side), source),
+            |side, source| {
+                let input = pos.relative(side);
+                if source.block().name == "composter" {
+                    if config.experimental_composter_comparator
+                        && input.chunk() == pos.chunk()
+                        && self.chunks.loaded_terrain_block(input) == Some(source)
+                    {
+                        comparator::composter_signal(source)
+                    } else {
+                        Some(0)
+                    }
+                } else {
+                    self.sample_comparator_chest(config, input, source)
+                }
+            },
         )?;
         Some(comparator::output(
             comparator::mode(state)?,

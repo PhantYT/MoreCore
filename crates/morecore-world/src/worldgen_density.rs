@@ -467,9 +467,122 @@ fn nether_base_material(y: i32, density: f64) -> Option<morecore_data::BlockStat
     }
 }
 
+/// The two Java 1.21.11 Nether bedrock rules only, not the remaining surface sequence.
+#[derive(Clone, Copy, Debug)]
+pub struct LegacyNetherBedrock {
+    floor: i64,
+    roof: i64,
+}
+
+impl LegacyNetherBedrock {
+    pub fn from_seed(seed: i64) -> Self {
+        use crate::worldgen_random::LegacyRandom;
+
+        let root = LegacyRandom::from_seed(seed).next_u64() as i64;
+        let named = |hash: i32| LegacyRandom::from_seed(root ^ i64::from(hash)).next_u64() as i64;
+        // Java String.hashCode for the two namespaced surface-rule random factories.
+        Self {
+            floor: named(0x79bd_6ae6),
+            roof: named(0x1476_f6ba),
+        }
+    }
+
+    fn positional_float(seed: i64, [x, y, z]: [i32; 3]) -> f32 {
+        use crate::worldgen_random::{LegacyRandom, positional_seed};
+        LegacyRandom::from_seed(seed ^ positional_seed(x, y, z)).next_f32()
+    }
+
+    /// The raw rule ignores underlying material; `mask` enforces the default-block predicate.
+    fn selects(&self, at @ [_, y, _]: [i32; 3]) -> bool {
+        match y {
+            0 | 127 => true,
+            1..=4 => f64::from(Self::positional_float(self.floor, at)) < 1.0 - f64::from(y) / 5.0,
+            123..=126 => f64::from(Self::positional_float(self.roof, at)) >= 1.0 - f64::from(y - 122) / 5.0,
+            _ => false,
+        }
+    }
+
+    /// Bedrock replacement decisions for a fresh Nether 16×16×128 pre-surface slab.
+    /// Input and output use [Y][Z][X] order. Neither a loaded chunk nor storage is changed.
+    pub fn mask(
+        &self,
+        chunk: morecore_types::ChunkPos,
+        base: &[morecore_data::BlockState],
+    ) -> Option<Vec<bool>> {
+        let x0 = chunk.x.checked_mul(16)?;
+        let z0 = chunk.z.checked_mul(16)?;
+        x0.checked_add(15)?;
+        z0.checked_add(15)?;
+        if base.len() != 32768 || base.iter().any(|b| !b.is_valid()) {
+            return None;
+        }
+        let default = morecore_data::BlockState::default_of("netherrack")?;
+        Some(
+            base.iter()
+                .enumerate()
+                .map(|(i, &b)| {
+                    b == default
+                        && self.selects([x0 + (i & 15) as i32, (i >> 8) as i32, z0 + ((i >> 4) & 15) as i32])
+                })
+                .collect(),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_nether_bedrock_mask_and_legacy_named_randomness() {
+        use morecore_data::BlockState;
+        use morecore_types::ChunkPos;
+        let slab = ChunkPos::new(-3, 3);
+        let reference = include_str!("../../../tools/datagen/worldgen-nether-bedrock-mask-1.21.11.txt");
+        assert_eq!(reference.lines().count(), 3);
+        for row in reference.lines() {
+            let mut cells = row.split_ascii_whitespace();
+            assert_eq!(cells.next(), Some("bedrock-mask"));
+            let seed = cells.next().unwrap().parse().unwrap();
+            let floor = cells.next().unwrap().parse::<usize>().unwrap();
+            let roof = cells.next().unwrap().parse::<usize>().unwrap();
+            let expected = u64::from_str_radix(cells.next().unwrap(), 16).unwrap();
+            assert!(cells.next().is_none());
+            let mut base = LegacyNetherDensity::from_seed(seed)
+                .unwrap()
+                .base_slab(slab)
+                .unwrap();
+            base[0] = BlockState::default_of("blackstone").unwrap();
+            base[127 * 256 + 1] = BlockState::AIR;
+            let mask = LegacyNetherBedrock::from_seed(seed).mask(slab, &base).unwrap();
+            assert!(!mask[0]);
+            assert!(!mask[127 * 256 + 1]);
+            assert!(!mask[5 * 256..123 * 256].contains(&true));
+            assert_eq!(mask[..5 * 256].iter().filter(|&&b| b).count(), floor, "{row}");
+            assert_eq!(mask[123 * 256..].iter().filter(|&&b| b).count(), roof, "{row}");
+            let digest = mask.into_iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+            });
+            assert_eq!(digest, expected, "{row}");
+        }
+        let bedrock = LegacyNetherBedrock::from_seed(0);
+        let positions = [
+            [0, 1, 0],
+            [-41, 4, 57],
+            [-41, 123, 57],
+            [-30_000_000, 125, 30_000_000],
+        ];
+        assert_eq!(
+            positions.map(|p| LegacyNetherBedrock::positional_float(bedrock.floor, p).to_bits()),
+            [0x3f2746f0, 0x3f501c73, 0x3e2e562c, 0x3db2fba8]
+        );
+        assert_eq!(
+            positions.map(|p| LegacyNetherBedrock::positional_float(bedrock.roof, p).to_bits()),
+            [0x3f507669, 0x3e2ddda8, 0x3f4558ab, 0x3d11b860]
+        );
+        assert!(bedrock.mask(slab, &[]).is_none());
+        assert!(bedrock.mask(ChunkPos::new(i32::MAX, 0), &[]).is_none());
+    }
 
     #[test]
     fn fresh_nether_palettes_and_heightmaps_match_java_base_heights() {

@@ -341,15 +341,30 @@ async function checkStarvation (server, state, scenario) {
     await wait(() => last()?.[0] === health && last()?.[1] === food, 'failed to drain food')
   }
   const cutoff = state.health.length
+  const damage = () => state.hurt.filter(p => p.entityId === state.bot.entity?.id)
+  const expectEvents = async count => {
+    if (count) await wait(() => damage().length >= count, 'missing native starvation notification')
+    assert.equal(damage().length, count, 'starvation notification count differs from real HP changes')
+    if (!state.legacy) {
+      for (const packet of damage()) {
+        assert.deepEqual([packet.sourceTypeId, packet.sourceCauseId, packet.sourceDirectId],
+          [state.version === '1.21.4' ? 39 : 40, 0, 0])
+        assert.equal(packet.sourcePosition ?? null, null)
+      }
+    }
+  }
   await sleep(2800)
   assert.deepEqual(state.health.slice(cutoff), [], 'starvation fired too early')
+  await expectEvents(0)
   if (scenario.enabled && scenario.difficulty !== 'peaceful') {
     await wait(() => state.health.slice(cutoff).some(p => p[0] === health - 1 && p[1] === 0),
       'missing first one-point starvation hit')
+    await expectEvents(1)
     if (scenario.death) {
       await wait(() => state.health.slice(cutoff).some(p => p[0] === 0 && p[1] === 0),
         'hard starvation did not kill with the death opt-in')
       assert.deepEqual(state.health.slice(cutoff), [[1, 0, 0], [0, 0, 0]], 'unexpected lethal starvation cadence')
+      await expectEvents(2)
       state.bot.respawn()
       await wait(() => last()?.[0] === 20 && last()?.[1] === 20, 'ordinary respawn did not reset starvation')
       console.log(`PASS ${state.version}: hard starvation deals one point per step and respects the death flag.`)
@@ -357,9 +372,11 @@ async function checkStarvation (server, state, scenario) {
     }
     await sleep(4400)
     assert.deepEqual(state.health.slice(cutoff), [[health - 1, 0, 0]], 'difficulty floor failed')
+    await expectEvents(1)
   } else {
     await sleep(1700)
     assert.deepEqual(state.health.slice(cutoff), [], 'starvation changed vitals while off or on Peaceful')
+    await expectEvents(0)
   }
   console.log(`PASS ${state.version}: ${scenario.difficulty} starvation ${scenario.enabled ? 'honors its difficulty floor' : 'is disabled by default'}.`)
 }

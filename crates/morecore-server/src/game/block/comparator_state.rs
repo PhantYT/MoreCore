@@ -132,6 +132,16 @@ pub(in crate::game) fn copper_bulb_signal(state: BlockState) -> Option<u8> {
     }
 }
 
+/// A composter emits its exact current level, including the mature
+/// level eight. This is a read of ordinary block state, not inventory.
+pub(in crate::game) fn composter_signal(state: BlockState) -> Option<u8> {
+    if !state.is_valid() || state.block().name != "composter" {
+        return None;
+    }
+    let level: u8 = state.get("level")?.parse().ok()?;
+    (level <= 8).then_some(level)
+}
+
 /// Direct analog strength of a contained cauldron, never a free fluid block.
 pub(in crate::game) fn cauldron_signal(state: BlockState) -> Option<u8> {
     if !state.is_valid() {
@@ -364,5 +374,14 @@ mod tests {
             chest[26] = Some(invalid);
             assert_eq!(chest_signal(&chest), None);
         }
+    }
+    #[test]
+    fn composter_signal_keeps_each_level_through_maturation() {
+        for level in 0..=8 {
+            let state = BlockState::parse(&format!("composter[level={level}]")).unwrap();
+            assert_eq!(composter_signal(state), Some(level));
+        }
+        assert_eq!(composter_signal(BlockState::AIR), None);
+        assert_eq!(composter_signal(BlockState(u16::MAX)), None);
     }
 }
