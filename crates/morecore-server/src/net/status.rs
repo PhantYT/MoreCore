@@ -2,6 +2,7 @@
 
 use std::{fs::File, io::Read, path::Path};
 
+use morecore_protocol::packets::status::MAX_STATUS_JSON_UNITS;
 use morecore_text::Text;
 use morecore_types::ProtocolVersion;
 
@@ -34,6 +35,13 @@ fn json_string(s: &str) -> String {
     serde_json::Value::String(s.to_owned()).to_string()
 }
 
+const STATUS_SUFFIX: &str = ",\"enforcesSecureChat\":false}";
+
+fn status_fits(json_without_suffix: &str) -> bool {
+    let budget = MAX_STATUS_JSON_UNITS - STATUS_SUFFIX.len();
+    json_without_suffix.len() <= budget || json_without_suffix.encode_utf16().count() <= budget
+}
+
 /// Status response JSON for a client announcing `protocol`.
 pub fn status_json(protocol: i32, st: &StatusStatic, info: &StatusInfo) -> String {
     let version = ProtocolVersion::from_protocol(protocol);
@@ -64,12 +72,25 @@ pub fn status_json(protocol: i32, st: &StatusStatic, info: &StatusInfo) -> Strin
         out.push(']');
     }
     out.push_str("},\"description\":");
+    let description = out.len();
     out.push_str(&st.motd.to_json(text_version));
+    if !status_fits(&out) {
+        // Keep the text readable even if an administrator supplied an oversized
+        // formatted MOTD. Cut on character boundaries before encoding JSON.
+        out.truncate(description);
+        let mut shortened: String = st.motd.to_plain().chars().take(1024).collect();
+        shortened.push('…');
+        out.push_str(&Text::literal(shortened).to_json(text_version));
+    }
     if let Some(icon) = st.favicon.as_ref().map(|f| &f.data_url) {
+        let without_icon = out.len();
         out.push_str(",\"favicon\":");
         out.push_str(&json_string(icon));
+        if !status_fits(&out) {
+            out.truncate(without_icon);
+        }
     }
-    out.push_str(",\"enforcesSecureChat\":false}");
+    out.push_str(STATUS_SUFFIX);
     out
 }
 
@@ -257,6 +278,47 @@ mod tests {
         hidden.hide_online_players = true;
         let json: serde_json::Value = serde_json::from_str(&status_json(754, &hidden, &info)).unwrap();
         assert!(json["players"].get("sample").is_none());
+    }
+
+    #[test]
+    fn status_keeps_description_and_drops_an_icon_that_exceeds_the_wire_budget() {
+        let mut server = st();
+        let info = StatusInfo {
+            online: 1,
+            sample: vec![("Steve".into(), 1)],
+        };
+        server.favicon = Some(Favicon {
+            png: Vec::new(),
+            data_url: format!("data:image/png;base64,{}", "A".repeat(26_000)),
+        });
+        let fits_alone = "🎄".repeat(4_000);
+        server.motd = Text::literal(fits_alone.clone());
+        for v in ProtocolVersion::ALL {
+            let response = status_json(v.protocol(), &server, &info);
+            assert!(response.encode_utf16().count() <= MAX_STATUS_JSON_UNITS);
+            let json: serde_json::Value = serde_json::from_str(&response).unwrap();
+            assert!(json.get("favicon").is_none());
+            assert_eq!(
+                Text::from_json(&json["description"].to_string())
+                    .unwrap()
+                    .to_plain(),
+                fits_alone
+            );
+            assert_eq!(json["players"]["sample"][0]["name"], "Steve");
+
+            let mut large = server.clone();
+            large.motd = Text::literal("🎄".repeat(20_000));
+            let response = status_json(v.protocol(), &large, &info);
+            assert!(response.encode_utf16().count() <= MAX_STATUS_JSON_UNITS);
+            let json: serde_json::Value = serde_json::from_str(&response).unwrap();
+            assert_eq!(
+                Text::from_json(&json["description"].to_string())
+                    .unwrap()
+                    .to_plain(),
+                format!("{}…", "🎄".repeat(1_024))
+            );
+            assert_eq!(json["players"]["online"], 1);
+        }
     }
 
     #[test]

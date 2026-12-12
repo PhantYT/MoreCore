@@ -35,7 +35,8 @@ const testWorkbenchPaper = process.env.MC_PLAIN_WORKBENCH_PAPER === '1'
 const testWorkbenchCoalBlock = process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchCompass = process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
 const testCauldronOffhand = process.env.MC_PLAIN_SURVIVAL_CAULDRON_OFFHAND === '1'
-const testCauldronRefill = testCauldronOffhand || process.env.MC_PLAIN_SURVIVAL_CAULDRON_REFILL === '1'
+const testCauldronTopup = process.env.MC_PLAIN_SURVIVAL_CAULDRON_TOPUP === '1'
+const testCauldronRefill = testCauldronTopup || testCauldronOffhand || process.env.MC_PLAIN_SURVIVAL_CAULDRON_REFILL === '1'
 const testCauldronWater = testCauldronRefill || process.env.MC_PLAIN_SURVIVAL_CAULDRON_WATER === '1'
 const testWorkbenchHotbarResult = process.env.MC_PLAIN_WORKBENCH_HOTBAR_RESULT === '1'
 const testWorkbenchBucket = testWorkbenchHotbarResult || testCauldronWater || process.env.MC_PLAIN_WORKBENCH_BUCKET === '1'
@@ -1745,6 +1746,22 @@ async function check (server, state, index, enabled, stems) {
         assert.equal(Number(block().getProperties()?.level ?? 0), 0)
         assert.deepEqual(liveState(), { 36: 'iron_ingot:1', [bucketSlot]: 'water_bucket:1', 44: 'bucket:1' })
         if (testCauldronRefill) {
+          if (testCauldronTopup) {
+            // Create the partial target using ordinary native Creative clicks;
+            // the genuine water bucket from the prior Survival draw stays put.
+            await mode('creative')
+            creativeItem('water_bucket')
+            use(target)
+            await wait(() => Number(block()?.getProperties()?.level) === 3, 'partial control could not seed a full cauldron')
+            creativeItem('glass_bottle')
+            use(target)
+            await wait(() => Number(block()?.getProperties()?.level) === 2, 'Creative bottle failed to leave exact level two')
+            creativeItem(null)
+            await mode('survival')
+            state.bot._client.write('held_item_slot', { slotId: 5 })
+            await packetFence()
+            assert.equal(itemName(state.slots[bucketSlot]), 'water_bucket:1')
+          }
           await sleep(550)
           use(target, ++state.action, hand)
           await wait(() => Number(block()?.getProperties()?.level) === 3 &&

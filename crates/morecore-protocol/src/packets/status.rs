@@ -7,6 +7,9 @@ use super::{Clientbound, Serverbound};
 use crate::codec::{Reader, Write};
 use crate::error::{DecodeError, EncodeError};
 
+/// Maximum length of the status response string in UTF-16 code units.
+pub const MAX_STATUS_JSON_UNITS: usize = 32_767;
+
 /// Status response JSON (built by the server: version, players, description, favicon).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusResponse {
@@ -21,7 +24,7 @@ impl Clientbound for StatusResponse {
     }
 
     fn encode_body(&self, out: &mut Vec<u8>, _: ProtocolVersion) -> Result<(), EncodeError> {
-        out.write_string_checked(&self.json, 32767)
+        out.write_string_checked(&self.json, MAX_STATUS_JSON_UNITS)
     }
 }
 

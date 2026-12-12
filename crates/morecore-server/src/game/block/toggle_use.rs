@@ -166,6 +166,13 @@ pub(in super::super) fn fill_water_cauldron(state: BlockState) -> Option<BlockSt
     BlockState::parse("water_cauldron[level=3]")
 }
 
+/// A held Survival bucket may fill an empty or partially filled water
+/// cauldron, but spending a bucket on unchanged/full terrain is refused.
+pub(in super::super) fn fill_survival_water_cauldron(state: BlockState) -> Option<BlockState> {
+    let full = fill_water_cauldron(state)?;
+    (full != state).then_some(full)
+}
+
 /// Placement into a known free water source produces a cold waterlogged
 /// campfire. Never repair arbitrary historic states or infer a fluid source.
 pub(in super::super) fn extinguish_placed_source_campfire(
@@ -957,6 +964,23 @@ mod tests {
             BlockState(u16::MAX),
         ] {
             assert_eq!(bottle_water_cauldron(state), None);
+        }
+    }
+
+    #[test]
+    fn survival_bucket_tops_up_partial_water_but_never_spends_on_full_or_other_fluids() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let full = block("water_cauldron[level=3]");
+        for name in ["cauldron", "water_cauldron[level=1]", "water_cauldron[level=2]"] {
+            assert_eq!(fill_survival_water_cauldron(block(name)), Some(full));
+        }
+        for name in [
+            "water_cauldron[level=3]",
+            "lava_cauldron",
+            "powder_snow_cauldron",
+            "air",
+        ] {
+            assert_eq!(fill_survival_water_cauldron(block(name)), None);
         }
     }
 

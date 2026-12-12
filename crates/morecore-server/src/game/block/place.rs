@@ -973,6 +973,16 @@ fn known_rail_floor(support: BlockState) -> Option<bool> {
     None
 }
 
+/// Only plain dust placed directly above a known full stone floor is
+/// included in this bounded support-loss rule, regardless of signal strength.
+pub(in crate::game) fn dust_uses_stone_floor(wire: BlockState, support: BlockState, face: Direction) -> bool {
+    face == Up
+        && wire.is_valid()
+        && support.is_valid()
+        && wire.block().name == "redstone_wire"
+        && support.block().name == "stone"
+}
+
 /// A known stone floor directly below a repeater or comparator supports
 /// either powered state. A side or ceiling never serves as its mount.
 pub(in crate::game) fn diode_uses_stone_floor(
@@ -1790,6 +1800,22 @@ fn second_part(
 mod soil_tests {
     use super::*;
     use morecore_data::item_by_name;
+
+    #[test]
+    fn exact_stone_floor_supports_dust_at_any_legal_power() {
+        let block = |s: &str| BlockState::parse(s).unwrap();
+        let floor = block("stone");
+        for power in 0..=15 {
+            let dust = block(&format!("redstone_wire[power={power},north=up,south=side]"));
+            for face in Direction::ALL {
+                assert_eq!(dust_uses_stone_floor(dust, floor, face), face == Up);
+            }
+            assert!(!dust_uses_stone_floor(dust, block("stone_slab[type=top]"), Up));
+            assert!(!dust_uses_stone_floor(dust, BlockState(u16::MAX), Up));
+        }
+        assert!(!dust_uses_stone_floor(block("repeater"), floor, Up));
+        assert!(!dust_uses_stone_floor(BlockState(u16::MAX), floor, Up));
+    }
 
     #[test]
     fn exact_stone_floor_supports_both_diode_modes_but_not_sides() {

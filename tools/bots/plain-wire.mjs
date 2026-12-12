@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const supportFixture = process.env.MC_PLAIN_WIRE_STONE_FLOOR === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-wire-'))
 const binary = process.env.MC_PLAIN_WIRE_BINARY
   ? resolve(process.env.MC_PLAIN_WIRE_BINARY)
@@ -55,7 +56,8 @@ async function launch (label, experimental) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\n' +
-    (experimental ? 'experimental-flat-wire = true\n' : ''))
+    (experimental || supportFixture ? 'experimental-flat-wire = true\n' : '') +
+    (supportFixture && experimental ? 'experimental-neighbor-connections = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -155,7 +157,7 @@ async function check (server, actor, viewer, enabled) {
     await sendFence(state)
   }
   await Promise.all([teleport(actor, anchor), teleport(viewer, [x + 5, 4, 9.5])])
-  const first = new Vec3(Math.floor(x), 4, 7)
+  const first = new Vec3(Math.floor(x), supportFixture ? 5 : 4, 7)
   const source = first.offset(-1, 0, 0)
   const middle = first.offset(1, 0, 0)
   const end = first.offset(2, 0, 0)
@@ -186,6 +188,36 @@ async function check (server, actor, viewer, enabled) {
     await wait(() => both(state => block(state, position)?.name === 'air'), 'wire removal missing on both clients')
   }
 
+  if (supportFixture) {
+    const below = pos => pos.offset(0, -1, 0)
+    const has = (pos, b) => both(state => block(state, pos)?.name === b)
+    const flank = below(middle).offset(0, 0, -1)
+    const fullSignal = () => powered(first, 15) && powered(middle, 14) && powered(end, 13)
+    for (const pos of [source, first, middle, end, lamp]) await place('stone', 0, below(pos))
+    await place('stone', 0, flank)
+    await place('redstone_block', 0, source)
+    for (const pos of [first, middle, end]) await wire(pos)
+    await place('redstone_lamp', 2, lamp)
+    await wait(() => fullSignal() && lit(true), 'missing energized 15→14→13 circuit on exact stone')
+    await dig(flank)
+    await sendFence()
+    assert.ok(fullSignal() && lit(true), 'side edit interrupted a circuit with all its floors')
+    await dig(below(middle))
+    console.log(`CONTROL ${actor.version}: actual middle stone floor broke in energized dust circuit.`)
+    await sendFence()
+    if (enabled) {
+      await wait(() => has(middle, 'air') && powered(first, 15) && powered(end, 0) && lit(false),
+        'middle floor loss left ghost dust or downstream power')
+      assert.ok(has(source, 'redstone_block') && has(below(first), 'stone') && has(below(end), 'stone'))
+      await place('stone', 0, below(middle))
+      await wire(middle)
+      await wait(() => fullSignal() && lit(true), 'restoring both floor and dust did not repair the circuit')
+    } else {
+      assert.ok(fullSignal() && lit(true), 'wire support rule unexpectedly active without its opt-in')
+    }
+    console.log(`PASS ${actor.version}: exact dust floor removal, circuit release and repair (support option ${enabled}).`)
+    return
+  }
   await place('redstone_block', 0, source)
   await wire(first)
   await wire(middle)
