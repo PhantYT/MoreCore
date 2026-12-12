@@ -950,6 +950,34 @@ fn pale_hanging_moss_ceiling(support: BlockState) -> bool {
         && (pale_hanging_moss(support) || button_or_lever_support(support, Down))
 }
 
+/// The directly preceding moss segment becomes the new end after removal.
+pub(in crate::game) fn pale_moss_tip_after_break(
+    upper: BlockState,
+    broken: BlockState,
+) -> Option<BlockState> {
+    (pale_hanging_moss(broken) && pale_hanging_moss(upper) && upper.get("tip") == Some("false"))
+        .then(|| upper.with("tip", "true"))
+        .flatten()
+}
+
+/// Prove the whole short contiguous strand before editing any dependent cell.
+pub(in crate::game) fn pale_moss_column_below_break(
+    support: BlockState,
+    mut read_below: impl FnMut(i32) -> Option<BlockState>,
+) -> Option<usize> {
+    const MAX_STRAND: i32 = 4;
+    if !pale_hanging_moss(support) && !known_full_attachment_face(support, Down) {
+        return None;
+    }
+    for depth in 1..=MAX_STRAND + 1 {
+        let below = read_below(depth).filter(|s| s.is_valid())?;
+        if !pale_hanging_moss(below) {
+            return (depth > 1).then_some((depth - 1) as usize);
+        }
+    }
+    None
+}
+
 /// A spore blossom hangs from the center of the ceiling face, excluding
 /// vanilla's unstable-bottom-center tag (notably fence gates).
 fn spore_blossom_ceiling(support: BlockState) -> bool {
@@ -2090,6 +2118,34 @@ mod soil_tests {
                 Some(BlockState::AIR)
             );
         }
+    }
+
+    #[test]
+    fn pale_hanging_moss_break_planner_is_bounded_and_fail_closed() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let base = block("oak_slab[type=bottom]");
+        let bad = block("oak_slab[type=top]");
+        let tip = block("pale_hanging_moss[tip=true]");
+        let middle = block("pale_hanging_moss[tip=false]");
+        assert_eq!(pale_moss_tip_after_break(middle, tip), Some(tip));
+        assert_eq!(pale_moss_tip_after_break(tip, tip), None);
+        assert_eq!(pale_moss_tip_after_break(middle, base), None);
+        for size in 0..=5 {
+            let read = |depth| Some(if depth <= size { middle } else { BlockState::AIR });
+            assert_eq!(
+                pale_moss_column_below_break(base, read),
+                (1..=4).contains(&size).then_some(size as usize)
+            );
+            assert_eq!(pale_moss_column_below_break(bad, read), None);
+        }
+        assert_eq!(
+            pale_moss_column_below_break(middle, |depth| (depth == 1).then_some(tip)),
+            None
+        );
+        assert_eq!(
+            pale_moss_column_below_break(middle, |depth| (depth != 2).then_some(tip)),
+            None
+        );
     }
 
     #[test]

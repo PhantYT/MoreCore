@@ -268,7 +268,7 @@ async function check (server, actor, viewer, enabled) {
   const actorData = []
   function catchBroadcast (body, meta) {
     if (['chat', 'system_chat'].includes(meta.name) &&
-        /commands\.data\.block\.(query|get)/.test(JSON.stringify(body))) actorData.push(body)
+        /commands\.(data\.block\.(query|get)|execute\.conditional)/.test(JSON.stringify(body))) actorData.push(body)
   }
   actor.bot._client.on('packet', catchBroadcast)
   try {
@@ -282,6 +282,11 @@ async function check (server, actor, viewer, enabled) {
     await itemCondition('/data get block 123456 4 123456 x', /requires a loaded ordinary single chest/)
     await itemCondition('/data get block ' + [chest.x, chest.y - 1, chest.z].join(' ') + ' x',
       /requires a loaded ordinary single chest/)
+    const conditional = (mode, path, coords = chestCoords) => `/minecraft:execute ${mode} data block ${coords} ${path}`
+    await itemCondition(conditional('if', 'x'), /commands\.execute\.conditional\.pass_count/)
+    await itemCondition(conditional('unless', 'z', '~-3 ~ ~'), /commands\.execute\.conditional\.fail_count/)
+    await itemCondition(conditional('unless', 'Items[]'), /Unsupported block data condition path/)
+    await itemCondition(conditional('unless', 'x', '123456 4 123456'), /requires a loaded ordinary single chest/)
     await sendFence(viewer)
     assert.deepEqual(actorData, [], 'block data result leaked to another connected player')
   } finally {

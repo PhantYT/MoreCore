@@ -22,7 +22,8 @@ const torchHarvest = process.env.MC_PLAIN_TORCH_HARVEST === '1'
 const flowerHarvest = process.env.MC_PLAIN_FLOWER_HARVEST === '1'
 const fungusHarvest = process.env.MC_PLAIN_FUNGUS_HARVEST === '1'
 const rootsHarvest = process.env.MC_PLAIN_NETHER_ROOTS_HARVEST === '1'
-const selectedHarvests = [torchHarvest, flowerHarvest, fungusHarvest, rootsHarvest].filter(Boolean).length
+const pickleHarvest = process.env.MC_PLAIN_SEA_PICKLE_HARVEST === '1'
+const selectedHarvests = [torchHarvest, flowerHarvest, fungusHarvest, rootsHarvest, pickleHarvest].filter(Boolean).length
 if (selectedHarvests > 1) throw new Error('select one harvest fixture at a time')
 const servers = []
 const clients = new Set()
@@ -60,13 +61,15 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || torchHarvest) await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+  if (experimental || torchHarvest || pickleHarvest) await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
     (experimental ? 'experimental-neighbor-connections = true\nexperimental-crop-soil = true\n' : '') +
     (selectedHarvests ? 'experimental-ground-items = true\n' : '') +
     (torchHarvest && experimental ? 'experimental-torch-harvest = true\n' : '') +
     (flowerHarvest && experimental ? 'experimental-small-flower-harvest = true\n' : '') +
     (fungusHarvest && experimental ? 'experimental-fungus-harvest = true\n' : '') +
-    (rootsHarvest && experimental ? 'experimental-nether-roots-harvest = true\n' : ''))
+    (rootsHarvest && experimental ? 'experimental-nether-roots-harvest = true\n' : '') +
+    (pickleHarvest ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water"\n' : '') +
+    (pickleHarvest && experimental ? 'experimental-sea-pickle-harvest = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -160,7 +163,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === 'grass_block',
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (pickleHarvest ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -212,18 +215,20 @@ async function check (server, actor, viewer, enabled) {
     facing: 'south', half: 'bottom', shape, waterlogged: false
   }, label)
 
-  await place('oak_stairs', 0, steps)
-  await stairShape('straight', 'isolated stairs should be straight along yaw')
-  await place('oak_stairs', 0, front, 90)
-  await checkProps(front, { facing: 'west', half: 'bottom' }, 'front perpendicular stair wrong geometry')
-  await stairShape(enabled ? 'outer_right' : 'straight', 'front stair did not produce expected outer corner')
-  await dig(front)
-  await stairShape('straight', 'removing front stair did not restore straight shape')
-  await place('oak_stairs', 0, back, -90)
-  await checkProps(back, { facing: 'east', half: 'bottom' }, 'back perpendicular stair wrong geometry')
-  await stairShape(enabled ? 'inner_left' : 'straight', 'back stair did not produce expected inner corner')
-  await dig(back)
-  await stairShape('straight', 'removing back stair did not restore straight shape')
+  if (!pickleHarvest) {
+    await place('oak_stairs', 0, steps)
+    await stairShape('straight', 'isolated stairs should be straight along yaw')
+    await place('oak_stairs', 0, front, 90)
+    await checkProps(front, { facing: 'west', half: 'bottom' }, 'front perpendicular stair wrong geometry')
+    await stairShape(enabled ? 'outer_right' : 'straight', 'front stair did not produce expected outer corner')
+    await dig(front)
+    await stairShape('straight', 'removing front stair did not restore straight shape')
+    await place('oak_stairs', 0, back, -90)
+    await checkProps(back, { facing: 'east', half: 'bottom' }, 'back perpendicular stair wrong geometry')
+    await stairShape(enabled ? 'inner_left' : 'straight', 'back stair did not produce expected inner corner')
+    await dig(back)
+    await stairShape('straight', 'removing back stair did not restore straight shape')
+  }
 
   const ladder = (support, direction, name = 'ladder') => {
     const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
@@ -234,6 +239,79 @@ async function check (server, actor, viewer, enabled) {
       cursorZ: direction === 3 ? 1 : direction === 2 ? 0 : 0.5,
       insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
     })
+  }
+  if (pickleHarvest) {
+    const dry = at(-2, 2)
+    const wet = at(2, 2).offset(0, -1, 0)
+    await place('stone', 0, dry.offset(0, -1, 0))
+    const scenarios = [[dry, 4, 'air', 'stone'], [wet, 2, 'water', 'dirt']]
+    for (const [pos, count, remains] of scenarios) {
+      ladder(pos.offset(0, -1, 0), 1, 'sea_pickle')
+      await checkProps(pos, { pickles: 1, waterlogged: remains === 'water' }, 'initial sea pickle')
+      for (let n = 2; n <= count; n++) {
+        ladder(pos, 1, 'sea_pickle')
+        await checkProps(pos, { pickles: n, waterlogged: remains === 'water' }, 'stacked sea pickle')
+      }
+    }
+    const observed = states.map(state => {
+      const drops = new Map()
+      const loot = new Map()
+      state.bot._client.on('spawn_entity', packet => {
+        if (packet.type === state.bot.registry.entitiesByName.item.id) drops.set(packet.entityId, packet)
+      })
+      state.bot._client.on('entity_metadata', packet => {
+        const key = state.legacy ? 7 : 8
+        const stack = packet.metadata.find(entry => entry.key === key && entry.value?.itemCount)?.value
+        if (stack) loot.set(packet.entityId, [state.bot.registry.items[stack.itemId]?.name, stack.itemCount])
+      })
+      return { drops, loot }
+    })
+    const matchingLoot = ({ drops, loot }, pos) => [...drops]
+      .filter(([, p]) => Math.floor(p.x) === pos.x && Math.floor(p.z) === pos.z && Math.floor(p.y) === pos.y)
+      .map(([id]) => loot.get(id))
+    const select = slotId => actor.bot._client.write('held_item_slot', { slotId })
+    const digPickle = (pos, sequence = ++actor.sequence) => actor.bot._client.write('block_dig', {
+      status: 0, location: pos, face: 1, sequence
+    })
+    actor.bot.chat('/gamemode survival')
+    await wait(() => actor.bot.game.gameMode === 'survival', 'could not enter Survival for pickle harvesting')
+    let collected = 0
+    const trustedTotal = () => actor.bot.inventory.items()
+      .filter(item => item.name === 'sea_pickle' && item.slot !== 39)
+      .reduce((n, item) => n + item.count, 0)
+    for (const [pos, count, remains, support] of scenarios) {
+      positionPacket(actor, [pos.x + 0.5, 4, pos.z - 1.5], true)
+      select(3)
+      await sendFence()
+      digPickle(pos)
+      await sendFence()
+      assert.ok(states.every(state => block(state, pos)?.name === 'sea_pickle'),
+        'held item entered empty-hand harvest path')
+      select(8)
+      await sendFence()
+      digPickle(pos)
+      const sequence = actor.sequence
+      if (enabled) {
+        await wait(() => states.every(state => block(state, pos)?.name === remains) &&
+          observed.every(state => matchingLoot(state, pos).length === 1 && matchingLoot(state, pos)[0]),
+        'sea pickle harvest failed to remove its pile and spawn one stack')
+        for (const state of observed) assert.deepEqual(matchingLoot(state, pos), [['sea_pickle', count]])
+        if (remains === 'water') await checkProps(pos, { level: 0 }, 'wet pickle must retain a real source')
+        digPickle(pos, sequence)
+        await sendFence()
+        assert.ok(observed.every(state => matchingLoot(state, pos).length === 1), 'same dig duplicated a pickle stack')
+        positionPacket(actor, [pos.x + 0.5, pos.y, pos.z + 0.5], true)
+        collected += count
+        await wait(() => trustedTotal() === collected, 'harvested pickle stack not collectible')
+      } else {
+        await sendFence()
+        assert.ok(states.every(state => block(state, pos)?.name === 'sea_pickle') &&
+          observed.every(state => matchingLoot(state, pos).length === 0), 'harvest enabled without the opt-in')
+      }
+      assert.ok(states.every(state => block(state, pos.offset(0, -1, 0))?.name === support), 'harvest changed support')
+    }
+    console.log(`PASS ${actor.version}: sea pickle piles, exact dry and wet drops, source water and replay protection (harvest flag ${enabled}).`)
+    return
   }
   if (selectedHarvests) {
     const ordinaryPlants = rootsHarvest ? [['crimson_roots', 'crimson_nylium'],
@@ -1054,9 +1132,20 @@ async function check (server, actor, viewer, enabled) {
     await checkProps(cakePos, { tip: false }, 'extended strand should replace the previous tip')
     await checkProps(cakeFloor, { tip: true }, 'new moss tip')
     await dig(cakeFloor)
-    await dig(cakePos)
+    await checkProps(cakePos, { tip: enabled }, 'removing the lower strand restores the preceding tip only when opted in')
+    ladder(cakePos, 0, 'pale_hanging_moss')
+    await checkProps(cakeFloor, { tip: true }, 'replacement moss tip before ceiling removal')
     await dig(mossCeiling)
-    console.log(`PASS ${actor.version}: pale hanging moss requires a full underside and updates the previous tip on extension.`)
+    await sendFence()
+    const expected = enabled ? 'air' : 'pale_hanging_moss'
+    assert.ok(states.every(client =>
+      block(client, cakePos)?.name === expected && block(client, cakeFloor)?.name === expected),
+    'short pale moss strand did not follow opt-in behavior on ceiling loss')
+    if (!enabled) {
+      await dig(cakeFloor)
+      await dig(cakePos)
+    }
+    console.log(`PASS ${actor.version}: pale hanging moss support, end changes and bounded dependent removal (neighbor flag ${enabled}).`)
   }
 
   if (actor.bot.registry.itemsByName.glow_lichen) {

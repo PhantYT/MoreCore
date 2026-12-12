@@ -56,6 +56,8 @@ experimental-ripe-fruit-harvest = false
 experimental-survival-berry-planting = false
 # Sugar cane base/center harvest with at most three exposed segments.
 experimental-sugar-cane-column-harvest = false
+# Empty-hand sea pickle harvest; requires volatile world and ground drops.
+experimental-sea-pickle-harvest = false
 # Initial dimension: overworld, nether, or end.
 dimension = "overworld"
 # flat generates missing terrain; pregen-only keeps missing chunks read-only in an imported persistent world or group.
@@ -170,6 +172,7 @@ pub struct WorldSection {
     pub experimental_small_flower_harvest: bool,
     pub experimental_fungus_harvest: bool,
     pub experimental_nether_roots_harvest: bool,
+    pub experimental_sea_pickle_harvest: bool,
     pub experimental_survival_wheat_planting: bool,
     pub experimental_survival_carrot_planting: bool,
     pub experimental_survival_beetroot_planting: bool,
@@ -248,6 +251,7 @@ impl Default for WorldSection {
             experimental_small_flower_harvest: false,
             experimental_fungus_harvest: false,
             experimental_nether_roots_harvest: false,
+            experimental_sea_pickle_harvest: false,
             experimental_survival_wheat_planting: false,
             experimental_survival_carrot_planting: false,
             experimental_survival_beetroot_planting: false,

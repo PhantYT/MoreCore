@@ -142,7 +142,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["execute"],
         level: 2,
-        usage: "/execute <if|unless> <block x y z id|blocks x1 y1 z1 x2 y2 z2 x y z all|masked|biome x y z id|dimension id|loaded x y z|entity player|items entity player slot id|items block x y z slot id|score holder objective ...>",
+        usage: "/execute <if|unless> <block x y z id|blocks x1 y1 z1 x2 y2 z2 x y z all|masked|biome x y z id|dimension id|loaded x y z|entity player|data entity player path|data block x y z path|items entity player slot id|items block x y z slot id|score holder objective ...>",
     },
     Command {
         names: &["weather"],
@@ -450,6 +450,13 @@ pub fn tree_for(level: u8) -> CommandTree {
                             },
                             true,
                         );
+                        let data = t.literal(branch, "data", false);
+                        let entity_data = t.literal(data, "entity", false);
+                        let target = t.server_argument(entity_data, "target", word, false);
+                        t.server_argument(target, "path", word, true);
+                        let block_data = t.literal(data, "block", false);
+                        let pos = t.argument(block_data, "pos", Parser::BlockPos, false);
+                        t.server_argument(pos, "path", word, true);
                         let items = t.literal(branch, "items", false);
                         let block = t.literal(items, "block", false);
                         let pos = t.argument(block, "pos", Parser::BlockPos, false);
@@ -1100,6 +1107,7 @@ fn options<'a>(
             "biome",
             "block",
             "blocks",
+            "data",
             "dimension",
             "entity",
             "items",
@@ -1107,7 +1115,23 @@ fn options<'a>(
             "score",
         ],
         ("execute", ["if" | "unless", "score", _, _]) => &["<", "<=", "=", ">", ">=", "matches"],
-        ("execute", ["if" | "unless", "items"]) => &["block", "entity"],
+        ("execute", ["if" | "unless", "data" | "items"]) => &["block", "entity"],
+        ("execute", ["if" | "unless", "data", "entity"]) => {
+            return player_names()
+                .into_iter()
+                .chain(["@s"])
+                .map(str::to_owned)
+                .collect();
+        }
+        ("execute", ["if" | "unless", "data", "entity", _]) => {
+            return DATA_GET_FIELDS
+                .iter()
+                .copied()
+                .chain(["Pos[]", "Rotation[]", "Tags", "Tags[]"])
+                .map(str::to_owned)
+                .collect();
+        }
+        ("execute", ["if" | "unless", "data", "block", _, _, _]) => BLOCK_DATA_GET_FIELDS,
         ("execute", ["if" | "unless", "items", "block", _, _, _]) => {
             return (0..super::chest_storage::CHEST_SLOTS)
                 .map(|slot| format!("container.{slot}"))
@@ -3703,6 +3727,84 @@ fn item_condition_container_slot(name: &str) -> Option<usize> {
     (slot < super::chest_storage::CHEST_SLOTS).then_some(slot)
 }
 
+/// Count matches in known in-memory scalar/list fields only. An out-of-range list
+/// index is a valid probe with zero matches, unlike arbitrary unsupported paths.
+fn player_data_path_matches(path: &str, tag_count: usize) -> Option<i32> {
+    let list_len = |name| match name {
+        "Pos" => Some(3),
+        "Rotation" => Some(2),
+        "Tags" => i32::try_from(tag_count).ok(),
+        _ => None,
+    };
+    if let Some((name, suffix)) = path.split_once('[') {
+        let len = list_len(name)?;
+        let index = suffix.strip_suffix(']')?;
+        if index.is_empty() {
+            return Some(len);
+        }
+        let digits = index.strip_prefix('-').unwrap_or(index);
+        if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let index = index.parse::<i32>().ok()?;
+        return Some(i32::from((-len..len).contains(&index)));
+    }
+    if path == "Tags" {
+        return Some(i32::from(tag_count != 0));
+    }
+    PlayerDataField::parse(path).map(|_| 1)
+}
+
+fn execute_data(g: &mut Game, src: Source, args: &[&str]) {
+    let (condition, count) = match *args {
+        [condition @ ("if" | "unless"), "data", "entity", target, path] => {
+            let Some(id) = exact_player_target(g, src, target).filter(|&id| !g.player(id).removed) else {
+                error(g, src, Text::literal("Expected one online player or @s."));
+                return;
+            };
+            let Some(count) = player_data_path_matches(path, g.player(id).tags.values().len()) else {
+                error(g, src, Text::literal("Unsupported player data condition path."));
+                return;
+            };
+            (condition, count)
+        }
+        [condition @ ("if" | "unless"), "data", "block", x, y, z, path] => {
+            if block_data_axis(path).is_none() {
+                error(
+                    g,
+                    src,
+                    Text::literal("Unsupported block data condition path; choose x, y, or z."),
+                );
+                return;
+            }
+            let (dimension, origin) = command_source_position(g, src);
+            let Some(pos) = command_block_position([x, y, z], origin).filter(|&p| command_block_in_border(p))
+            else {
+                error(g, src, Text::literal("Invalid block data coordinates."));
+                return;
+            };
+            if loaded_single_chest(g, dimension, pos).is_none() {
+                error(
+                    g,
+                    src,
+                    Text::literal("Block data condition requires a loaded ordinary single chest."),
+                );
+                return;
+            }
+            (condition, 1)
+        }
+        _ => {
+            error(
+                g,
+                src,
+                Text::literal("Expected if/unless data <entity <player|@s> <path>|block x y z <x|y|z>>."),
+            );
+            return;
+        }
+    };
+    reply_counted_condition(g, src, condition, count);
+}
+
 fn execute_items_block(g: &mut Game, src: Source, args: &[&str]) {
     let [
         condition @ ("if" | "unless"),
@@ -3766,7 +3868,7 @@ fn execute_items_block(g: &mut Game, src: Source, args: &[&str]) {
     };
     // An empty experimental chest deliberately has no entry in the storage map.
     let count = item_condition_count(region.chests.get(&pos).and_then(|chest| chest.get(slot)), item);
-    reply_item_condition(g, src, condition, count);
+    reply_counted_condition(g, src, condition, count);
 }
 
 fn execute_items(g: &mut Game, src: Source, args: &[&str]) {
@@ -3805,10 +3907,10 @@ fn execute_items(g: &mut Game, src: Source, args: &[&str]) {
         return;
     };
     let count = item_condition_count(g.player(target).inventory.equipment(slot), item);
-    reply_item_condition(g, src, condition, count);
+    reply_counted_condition(g, src, condition, count);
 }
 
-fn reply_item_condition(g: &mut Game, src: Source, condition: &str, count: i32) {
+fn reply_counted_condition(g: &mut Game, src: Source, condition: &str, count: i32) {
     match (condition, count) {
         ("if", 0) => error(g, src, tr("commands.execute.conditional.fail", Vec::new())),
         ("unless", 0) => reply(g, src, tr("commands.execute.conditional.pass", Vec::new())),
@@ -5191,6 +5293,7 @@ pub(super) fn run_measured(
         "execute" => match args.get(1).copied() {
             Some("biome") => execute_biome(g, src, &args),
             Some("blocks") => execute_blocks(g, src, &args),
+            Some("data") => execute_data(g, src, &args),
             Some("dimension") => execute_dimension(g, src, &args),
             Some("entity") => execute_online_player(g, src, &args),
             Some("items") => execute_items(g, src, &args),
@@ -6609,6 +6712,35 @@ mod tests {
         }
         for path in ["", "X", "Items", "Items[0]", "x.foo", "x[0]", "id", "{}"] {
             assert_eq!(block_data_axis(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn data_conditions_count_only_bounded_runtime_scalar_or_list_paths() {
+        for (path, tags, expected) in [
+            ("Health", 0, Some(1)),
+            ("SelectedItemSlot", 0, Some(1)),
+            ("playerGameType", 0, Some(1)),
+            ("Pos", 0, Some(1)),
+            ("Pos[]", 0, Some(3)),
+            ("Pos[-3]", 0, Some(1)),
+            ("Pos[3]", 0, Some(0)),
+            ("Pos[-4]", 0, Some(0)),
+            ("Rotation[]", 0, Some(2)),
+            ("Rotation[-2147483648]", 0, Some(0)),
+            ("Tags", 0, Some(0)),
+            ("Tags", 2, Some(1)),
+            ("Tags[]", 2, Some(2)),
+            ("Tags[-1]", 2, Some(1)),
+            ("Tags[2]", 2, Some(0)),
+            ("Inventory[]", 0, None),
+            ("Pos[2147483648]", 0, None),
+            ("Pos[1][0]", 0, None),
+            ("Tags[+1]", 0, None),
+            ("Tags[{name:example}]", 0, None),
+            ("Health[]", 0, None),
+        ] {
+            assert_eq!(player_data_path_matches(path, tags), expected, "{path}");
         }
     }
 

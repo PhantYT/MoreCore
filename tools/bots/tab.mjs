@@ -381,7 +381,7 @@ try {
     }
     await expectCommand(admin, '/execute unless block 123456 3 123456 grass_block[snowy=false]', /requires loaded terrain/)
     await expectCommand(admin, '/execute if block ~ 100 ~ air run list', /Expected if\/unless block/)
-    await complete(admin, '/execute unless ', 16, 0, ['biome', 'block', 'blocks', 'dimension', 'entity', 'items', 'loaded', 'score'])
+    await complete(admin, '/execute unless ', 16, 0, ['biome', 'block', 'blocks', 'data', 'dimension', 'entity', 'items', 'loaded', 'score'])
     const blocksPrefix = '/execute if blocks ~ 100 ~ ~ 100 ~ ~ 100 ~ '
     await complete(admin, blocksPrefix, blocksPrefix.length, 0, ['all', 'masked'])
     await complete(guest, blocksPrefix, blocksPrefix.length, 0, [])
@@ -453,6 +453,35 @@ try {
       ['sidebar.team.dark_aqua', 'sidebar.team.dark_blue', 'sidebar.team.dark_gray',
         'sidebar.team.dark_green', 'sidebar.team.dark_purple', 'sidebar.team.dark_red'])
     await complete(guest, colorSlot, colorSlotStart, colorSlot.length - colorSlotStart, [])
+    const dataBranch = '/execute if '
+    await complete(admin, dataBranch + 'da', dataBranch.length, 2, ['data'])
+    await complete(guest, dataBranch + 'da', dataBranch.length, 2, [])
+    const dataMode = dataBranch + 'data '
+    await complete(admin, dataMode, dataMode.length, 0, ['block', 'entity'])
+    const entityData = 'data entity ' + guest.username + ' '
+    const dataPath = dataBranch + entityData
+    await complete(admin, dataPath + 'Ta', dataPath.length, 2, ['Tags', 'Tags[]'])
+    await expectCommand(guest, dataPath + 'Health', /command.unknown.command/)
+    const positionMatches = await expectCommand(admin, dataPath + 'Pos[]', /commands.execute.conditional.pass_count/)
+    assert.ok(positionMatches.replaceAll('\\', '').includes('"3"'), positionMatches)
+    const rotationMatches = await expectCommand(admin, '/minecraft:execute if data entity @s Rotation[]',
+      /commands.execute.conditional.pass_count/)
+    assert.ok(rotationMatches.replaceAll('\\', '').includes('"2"'), rotationMatches)
+    await expectCommand(admin, dataPath + 'Pos[3]', /commands.execute.conditional.fail\b/)
+    await expectCommand(admin, '/execute unless ' + entityData + 'Pos[3]', /commands.execute.conditional.pass\b/)
+    await expectCommand(admin, '/execute unless ' + entityData + 'Rotation[-1]', /commands.execute.conditional.fail_count/)
+    await expectCommand(admin, '/execute unless ' + entityData + 'Inventory[]', /Unsupported player data condition path/)
+    await expectCommand(admin, '/execute unless data entity NobodyHere Health', /Expected one online player/)
+    await expectCommand(admin, '/execute if data entity @a Health', /Expected one online player/)
+    await expectCommand(admin, dataPath + 'Health run list', /Expected if\/unless data/)
+    await expectCommand(admin, '/execute unless ' + entityData + 'Tags', /commands.execute.conditional.pass\b/)
+    await expectCommand(admin, '/tag ' + guest.username + ' add query_probeA', /Tag added/)
+    await expectCommand(admin, '/tag ' + guest.username + ' add query_probeB', /Tag added/)
+    const tagMatches = await expectCommand(admin, dataPath + 'Tags[]', /commands.execute.conditional.pass_count/)
+    assert.ok(tagMatches.replaceAll('\\', '').includes('"2"'), tagMatches)
+    await expectCommand(admin, dataPath + 'Tags[-1]', /commands.execute.conditional.pass_count/)
+    await expectCommand(admin, '/tag ' + guest.username + ' remove query_probeA', /Tag removed/)
+    await expectCommand(admin, '/tag ' + guest.username + ' remove query_probeB', /Tag removed/)
     const itemsModes = '/execute if items '
     await complete(admin, itemsModes, itemsModes.length, 0, ['block', 'entity'])
     const chestSlotPrefix = itemsModes + 'block ~ ~ ~ '

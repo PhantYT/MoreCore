@@ -122,6 +122,29 @@ mod cocoa_harvest_tests {
     }
 
     #[test]
+    fn sea_pickle_harvest_drops_its_count_in_one_stack_and_retains_source() {
+        let crop = ManualHarvest::SeaPickle;
+        for count in 1..=4 {
+            for wet in [false, true] {
+                let state =
+                    BlockState::parse(&format!("sea_pickle[pickles={count},waterlogged={wet}]")).unwrap();
+                assert_eq!(crop.required_ground_ids(state), 1);
+                let stack = ItemStack::new(morecore_data::item_by_name("sea_pickle").unwrap(), count);
+                assert_eq!(crop.drops(state, [0; 3], 99), Some([Some(stack), None]));
+                assert_eq!(
+                    block::remains_of(state),
+                    if wet {
+                        BlockState::parse("water[level=0]").unwrap()
+                    } else {
+                        BlockState::AIR
+                    }
+                );
+            }
+        }
+        assert_eq!(crop.drops(BlockState::AIR, [0; 3], 99), None);
+    }
+
+    #[test]
     fn cocoa_manual_harvest_has_one_exact_stack_and_one_reserved_entity() {
         let crop = ManualHarvest::Cocoa;
         let bean = morecore_data::item_by_name("cocoa_beans").unwrap();
@@ -151,6 +174,7 @@ pub(super) enum ManualHarvest {
     SmallFlower,
     Fungus,
     NetherRoots,
+    SeaPickle,
 }
 
 impl ManualHarvest {
@@ -167,6 +191,7 @@ impl ManualHarvest {
             || config.experimental_small_flower_harvest
             || config.experimental_fungus_harvest
             || config.experimental_nether_roots_harvest
+            || config.experimental_sea_pickle_harvest
     }
 
     pub(super) fn enabled(config: &crate::config::ServerConfig, state: BlockState) -> Option<Self> {
@@ -194,6 +219,8 @@ impl ManualHarvest {
             Some(Self::Fungus)
         } else if config.experimental_nether_roots_harvest && block::nether_roots_harvest::is_roots(state) {
             Some(Self::NetherRoots)
+        } else if config.experimental_sea_pickle_harvest && is_sea_pickle(state) {
+            Some(Self::SeaPickle)
         } else {
             None
         }
@@ -204,7 +231,12 @@ impl ManualHarvest {
             Self::Wheat | Self::Carrot | Self::Potato => "7",
             Self::Beetroot | Self::NetherWart => "3",
             Self::Cocoa => "2",
-            Self::SugarCane | Self::Torch | Self::SmallFlower | Self::Fungus | Self::NetherRoots => {
+            Self::SugarCane
+            | Self::Torch
+            | Self::SmallFlower
+            | Self::Fungus
+            | Self::NetherRoots
+            | Self::SeaPickle => {
                 return false;
             }
             Self::Stem => "7",
@@ -224,7 +256,8 @@ impl ManualHarvest {
             | Self::Torch
             | Self::SmallFlower
             | Self::Fungus
-            | Self::NetherRoots => 1,
+            | Self::NetherRoots
+            | Self::SeaPickle => 1,
         }
     }
 
@@ -245,8 +278,25 @@ impl ManualHarvest {
             Self::SmallFlower => Some([Some(block::small_flower_harvest::drop(state)?), None]),
             Self::Fungus => Some([Some(block::fungus_harvest::drop(state)?), None]),
             Self::NetherRoots => Some([Some(block::nether_roots_harvest::drop(state)?), None]),
+            Self::SeaPickle => Some([Some(sea_pickle_drops(state)?), None]),
         }
     }
+}
+
+fn is_sea_pickle(state: BlockState) -> bool {
+    state.is_valid() && state.block().name == "sea_pickle"
+}
+
+fn sea_pickle_drops(state: BlockState) -> Option<ItemStack> {
+    if !is_sea_pickle(state) {
+        return None;
+    }
+    let count = state
+        .get("pickles")?
+        .parse()
+        .ok()
+        .filter(|n| (1..=4).contains(n))?;
+    Some(ItemStack::new(morecore_data::item_by_name("sea_pickle")?, count))
 }
 
 fn is_cocoa(state: BlockState) -> bool {
@@ -756,11 +806,18 @@ impl Region {
             staged[index] = Some(item);
         }
 
-        let change = [(pos, BlockState::AIR)];
+        // A waterlogged cluster leaves its source behind; other manual crops
+        // preserve their existing removal behavior.
+        let replacement = if matches!(crop, ManualHarvest::SeaPickle) {
+            block::remains_of(state)
+        } else {
+            BlockState::AIR
+        };
+        let change = [(pos, replacement)];
         if !self.can_change_blocks_raw(ctx, &change) {
             return false;
         }
-        let Some(old) = self.set_block(pos, BlockState::AIR, ctx) else {
+        let Some(old) = self.set_block(pos, replacement, ctx) else {
             return false;
         };
         debug_assert_eq!(old, state);
@@ -772,7 +829,7 @@ impl Region {
         if !legacy {
             self.players[player].last_crop_harvest_sequence = Some(sequence);
         }
-        self.publish_block_change(ctx, pos, old, BlockState::AIR, Some(actor));
+        self.publish_block_change(ctx, pos, old, replacement, Some(actor));
         self.notify_block_changes(ctx, &change);
         true
     }
@@ -1177,6 +1234,35 @@ impl Region {
             let Some(before) = self.chunks.loaded_terrain_block(support) else {
                 continue;
             };
+            // Pale moss updates only complete short strands of known cells.
+            if let Some(y) = support.y.checked_add(1).filter(|y| *y <= max_y) {
+                let pos = BlockPos::new(support.x, y, support.z);
+                if let Some(upper) = self.chunks.loaded_terrain_block(pos) {
+                    if let Some(tip) = block::pale_moss_tip_after_break(upper, before) {
+                        if !changes.iter().any(|&(p, _)| p == pos) && self.may_build_at(ctx, player, pos) {
+                            changes.push((pos, tip));
+                        }
+                    }
+                }
+            }
+            if let Some(len) = block::pale_moss_column_below_break(before, |depth| {
+                let y = support.y.checked_sub(depth)?;
+                if y < min_y {
+                    return Some(BlockState::AIR);
+                }
+                let pos = BlockPos::new(support.x, y, support.z);
+                if changes.iter().any(|&(p, _)| p == pos) || !self.may_build_at(ctx, player, pos) {
+                    return None;
+                }
+                self.chunks.loaded_terrain_block(pos)
+            }) {
+                changes.extend((1..=len as i32).map(|d| {
+                    (
+                        BlockPos::new(support.x, support.y - d, support.z),
+                        BlockState::AIR,
+                    )
+                }));
+            }
             // Merge multiple backing removals into the same staged face state,
             // without altering a primary edit or reading unavailable terrain.
             for face in Direction::ALL {
