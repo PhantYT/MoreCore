@@ -141,6 +141,7 @@ pub struct ServerConfig {
     pub experimental_sponge_source_pockets: bool,
     pub experimental_nether_sponge_drying: bool,
     pub experimental_lily_pad_surface: bool,
+    pub experimental_lily_pad_ice: bool,
     pub experimental_weighted_plates: bool,
     pub experimental_direct_redstone: bool,
     pub experimental_direct_iron_doors: bool,
@@ -615,6 +616,9 @@ impl ServerConfig {
             experimental_wet_ladder_support: core.world.experimental_wet_ladder_support
                 && !core.world.persistent,
             experimental_scaffolding_stone_pillar: core.world.experimental_scaffolding_stone_pillar
+                && !core.world.persistent,
+            experimental_lily_pad_ice: core.world.experimental_lily_pad_ice
+                && core.world.experimental_lily_pad_surface
                 && !core.world.persistent,
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces
                 && core.world.experimental_neighbor_connections

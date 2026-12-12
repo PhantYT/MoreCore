@@ -348,6 +348,30 @@ impl Workbench {
         })
     }
 
+    /// One numbered-hotbar pickup from the derived result. This window
+    /// does not project the offhand and cannot swap into an occupied endpoint.
+    pub(super) fn craft_into_hotbar(&self, key: i8) -> Option<WorkbenchEdit> {
+        if self.cursor.is_some() || self.output_home.is_some() || !(0..=8).contains(&key) {
+            return None;
+        }
+        let target = 27 + usize::try_from(key).ok()?;
+        if self.backpack[target].is_some() {
+            return None;
+        }
+        let result = self.result()?;
+        let limit = i32::from(ITEMS.get(usize::from(result.item))?.max_stack);
+        if !(1..=limit).contains(&result.count) {
+            return None;
+        }
+        let mut next = self.backpack;
+        self.consume_one(&mut next)?;
+        next[target] = Some(result);
+        Some(WorkbenchEdit {
+            backpack: next,
+            output_home: None,
+        })
+    }
+
     pub(super) fn has_output_cursor(&self) -> bool {
         self.output_home.is_some()
     }
@@ -377,6 +401,22 @@ impl Workbench {
             backpack: next,
             output_home: (count < held).then_some((home, held - count)),
         })
+    }
+
+    /// The numbered result consumes one from each grid cell, but leaves the
+    /// remaining units staged. Each retained reservation was backed before
+    /// the debit and both real source and reservation shrink together.
+    pub(super) fn adopt_hotbar_craft(&mut self, edit: WorkbenchEdit) {
+        let remaining = self.grid.map(|cell| {
+            cell.and_then(|cell| {
+                (cell.count > 1).then_some(IngredientCell {
+                    source: cell.source,
+                    count: cell.count - 1,
+                })
+            })
+        });
+        self.adopt(edit);
+        self.grid = remaining;
     }
 
     pub(super) fn adopt(&mut self, edit: WorkbenchEdit) {
@@ -558,6 +598,35 @@ mod tests {
             assert_eq!(bench.contents().0[0], None);
             assert!(bench.craft_plan(false).is_none());
         }
+    }
+
+    #[test]
+    fn numbered_hotbar_crafting_debits_one_batch_into_only_the_requested_empty_slot() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("iron_ingot", 7));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        for slot in [4, 6, 8] {
+            assert!(bench.pickup(slot, 1));
+            assert!(bench.pickup(slot, 1));
+        }
+        assert!(bench.craft_into_hotbar(3).is_none());
+        assert!(bench.pickup(37, 0));
+        assert!(bench.craft_into_hotbar(0).is_none());
+        assert!(bench.craft_into_hotbar(40).is_none());
+        assert_eq!(bench.backpack, backpack);
+        let plan = bench.craft_into_hotbar(3).unwrap();
+        assert_eq!(plan.backpack[27], Some(item("iron_ingot", 4)));
+        assert_eq!(plan.backpack[30], Some(item("bucket", 1)));
+        bench.adopt_hotbar_craft(plan);
+        assert_eq!(bench.contents().1, None);
+        assert_eq!(bench.contents().0[0], Some(item("bucket", 1)));
+        assert!(bench.craft_into_hotbar(3).is_none());
+        let next = bench.craft_into_hotbar(5).unwrap();
+        bench.adopt_hotbar_craft(next);
+        assert_eq!(bench.backpack[27], Some(item("iron_ingot", 1)));
+        assert_eq!(bench.backpack[32], Some(item("bucket", 1)));
+        assert!(bench.craft_into_hotbar(6).is_none());
     }
 
     #[test]

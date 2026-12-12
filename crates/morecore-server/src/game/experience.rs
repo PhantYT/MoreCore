@@ -9,6 +9,20 @@ pub(super) struct Experience {
 
 impl Experience {
     pub(super) fn packet(&self) -> SetExperience {
+        self.snapshot().0
+    }
+
+    /// The Java command uses the displayed fraction, not the exact earned remainder.
+    pub(super) fn query_points(&self) -> i32 {
+        let (packet, span) = self.snapshot();
+        (packet.progress * span as f32).floor() as i32
+    }
+
+    pub(super) fn query_level(&self) -> i32 {
+        self.snapshot().0.level
+    }
+
+    fn snapshot(&self) -> (SetExperience, u64) {
         // Bound to the largest positive vanilla totalExperience VarInt. Binary search
         // finds the greatest level attained, without a per-level or per-point loop.
         let total = self.total_points.min(i32::MAX as u32);
@@ -24,11 +38,14 @@ impl Experience {
         }
         let start = level_start(attained);
         let span = level_start(attained + 1) - start;
-        SetExperience {
-            progress: (u64::from(total) - start) as f32 / span as f32,
-            level: attained as i32,
-            total: total as i32,
-        }
+        (
+            SetExperience {
+                progress: (u64::from(total) - start) as f32 / span as f32,
+                level: attained as i32,
+                total: total as i32,
+            },
+            span,
+        )
     }
 }
 
@@ -64,6 +81,23 @@ mod tests {
                 15..=29 => 5 * n - 38,
                 _ => 9 * n - 158,
             };
+        }
+    }
+
+    #[test]
+    fn read_only_query_uses_java_float_then_floor() {
+        for (total_points, level, points) in [
+            (0, 0, 0),
+            (6, 0, 6),
+            (7, 1, 0),
+            (119, 8, 6),
+            (315, 15, 0),
+            (1395, 30, 0),
+        ] {
+            let experience = Experience { total_points };
+            assert_eq!(experience.query_level(), level, "total {total_points}");
+            assert_eq!(experience.query_points(), points, "total {total_points}");
+            assert_eq!(experience.packet().total, total_points as i32);
         }
     }
 

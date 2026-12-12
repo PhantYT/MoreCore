@@ -8,10 +8,15 @@ use super::concrete_contact::free_source;
 const REACH: f64 = 5.0;
 const WATER_SURFACE: f64 = 8.0 / 9.0;
 
+pub fn accepted_surface(state: BlockState, allow_ice: bool) -> bool {
+    state.is_valid() && (free_source(state) || (allow_ice && state.block().name == "ice"))
+}
+
 pub fn aimed_air_above_source(
     eye: [f64; 3],
     yaw: f32,
     pitch: f32,
+    allow_ice: bool,
     mut loaded: impl FnMut(BlockPos) -> Option<BlockState>,
 ) -> Option<BlockPos> {
     if !eye.iter().all(|v| v.is_finite() && v.abs() < 3.0e7)
@@ -31,15 +36,22 @@ pub fn aimed_air_above_source(
     {
         return None;
     }
-    let last_y = (y - REACH * vertical).floor() as i32;
+    // A ray ending exactly on the full-height ice face still hits the
+    // block beneath that boundary; source-water height is fractional.
+    let last_y = (y - REACH * vertical - if allow_ice { 1e-9 } else { 0.0 }).floor() as i32;
     for cy in (last_y..=y.floor() as i32).rev() {
         let pos = BlockPos::new(cx, cy, cz);
         let state = loaded(pos).filter(|s| s.is_valid())?;
         if state.is_air() {
             continue;
         }
-        let distance = (y - (f64::from(cy) + WATER_SURFACE)) / vertical;
-        if free_source(state) && (0.0..=REACH).contains(&distance) {
+        let surface = if state.block().name == "ice" {
+            1.0
+        } else {
+            WATER_SURFACE
+        };
+        let distance = (y - (f64::from(cy) + surface)) / vertical;
+        if accepted_surface(state, allow_ice) && (0.0..=REACH).contains(&distance) {
             let at = BlockPos::new(cx, cy.checked_add(1)?, cz);
             return loaded(at)
                 .is_some_and(|s| s.is_valid() && s.is_air())
@@ -55,6 +67,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exact_ordinary_ice_has_a_full_height_top_but_packed_ice_is_not_admitted() {
+        let below = BlockPos::new(4, 3, 5);
+        let target = BlockPos::new(4, 4, 5);
+        let eye = [4.5, 9.0, 5.5];
+        let ice = |p| {
+            Some(if p == below {
+                BlockState::default_of("ice").unwrap()
+            } else {
+                BlockState::AIR
+            })
+        };
+        assert_eq!(aimed_air_above_source(eye, 0.0, 90.0, true, ice), Some(target));
+        assert_eq!(aimed_air_above_source(eye, 0.0, 90.0, false, ice), None);
+        let packed = BlockState::default_of("packed_ice").unwrap();
+        assert!(!accepted_surface(packed, true));
+    }
+
+    #[test]
     fn exact_water_source_clear_column_and_reach_are_required() {
         let water = BlockState::parse("water[level=0]").unwrap();
         let flowing = BlockState::parse("water[level=3]").unwrap();
@@ -63,16 +93,21 @@ mod tests {
         let target = BlockPos::new(4, 4, 5);
         let eye = [4.5, 7.62, 5.5];
         let read = |p| Some(if p == source { water } else { BlockState::AIR });
-        assert_eq!(aimed_air_above_source(eye, 0.0, 90.0, read), Some(target));
-        assert_eq!(aimed_air_above_source(eye, 0.0, 0.0, read), None);
-        assert_eq!(aimed_air_above_source(eye, 0.0, 75.0, read), None);
-        assert_eq!(aimed_air_above_source([4.5, 9.0, 5.5], 0.0, 90.0, read), None);
+        assert_eq!(aimed_air_above_source(eye, 0.0, 90.0, false, read), Some(target));
+        assert_eq!(aimed_air_above_source(eye, 0.0, 0.0, false, read), None);
+        assert_eq!(aimed_air_above_source(eye, 0.0, 75.0, false, read), None);
         assert_eq!(
-            aimed_air_above_source(eye, 0.0, 90.0, |p| (p != target).then(|| read(p)).flatten()),
+            aimed_air_above_source([4.5, 9.0, 5.5], 0.0, 90.0, false, read),
             None
         );
         assert_eq!(
-            aimed_air_above_source(eye, 0.0, 90.0, |p| Some(if p == target {
+            aimed_air_above_source(eye, 0.0, 90.0, false, |p| (p != target)
+                .then(|| read(p))
+                .flatten()),
+            None
+        );
+        assert_eq!(
+            aimed_air_above_source(eye, 0.0, 90.0, false, |p| Some(if p == target {
                 stone
             } else if p == source {
                 water
@@ -82,7 +117,7 @@ mod tests {
             None
         );
         assert_eq!(
-            aimed_air_above_source(eye, 0.0, 90.0, |p| Some(if p == source {
+            aimed_air_above_source(eye, 0.0, 90.0, false, |p| Some(if p == source {
                 flowing
             } else {
                 BlockState::AIR

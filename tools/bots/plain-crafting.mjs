@@ -28,7 +28,8 @@ const testWorkbenchIronBars = process.env.MC_PLAIN_WORKBENCH_IRON_BARS === '1'
 const testWorkbenchCompass = process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
 const testCauldronRefill = process.env.MC_PLAIN_SURVIVAL_CAULDRON_REFILL === '1'
 const testCauldronWater = testCauldronRefill || process.env.MC_PLAIN_SURVIVAL_CAULDRON_WATER === '1'
-const testWorkbenchBucket = testCauldronWater || process.env.MC_PLAIN_WORKBENCH_BUCKET === '1'
+const testWorkbenchHotbarResult = process.env.MC_PLAIN_WORKBENCH_HOTBAR_RESULT === '1'
+const testWorkbenchBucket = testWorkbenchHotbarResult || testCauldronWater || process.env.MC_PLAIN_WORKBENCH_BUCKET === '1'
 const testWorkbenchLadder = process.env.MC_PLAIN_WORKBENCH_LADDERS === '1'
 const testWorkbenchGridStack = process.env.MC_PLAIN_WORKBENCH_GRID_STACK === '1'
 const testWorkbenchShiftStack = process.env.MC_PLAIN_WORKBENCH_SHIFT_STACK === '1'
@@ -1197,6 +1198,27 @@ async function check (server, state, index, enabled, stems) {
       assert.equal(itemName(state.slots[36]), 'iron_ingot:7')
       live = await stage(await open(), [4, 6, 8], 2)
       assert.equal(itemName(live.items[0]), 'bucket:1')
+      if (testWorkbenchHotbarResult) {
+        live = await action(live, 0, 2, 0, false)
+        live = await action(live, 0, 2, 40, false)
+        assert.equal(itemName(live.items[0]), 'bucket:1')
+        live = await action(live, 0, 2, 3)
+        await verifyCursor(live, null)
+        assert.equal(itemName(live.items[40]), 'bucket:1')
+        assert.equal(itemName(live.items[0]), 'bucket:1')
+        live = await action(live, 0, 2, 3, false)
+        assert.equal(itemName(live.items[0]), 'bucket:1')
+        live = await action(live, 0, 2, 5)
+        await verifyCursor(live, null)
+        assert.equal(itemName(live.items[42]), 'bucket:1')
+        assert.equal(itemName(live.items[0]), null)
+        live = await action(live, 0, 2, 6, false)
+        await close(live)
+        assert.deepEqual(liveState(), { 36: 'iron_ingot:1', 39: 'bucket:1', 41: 'bucket:1' })
+        assertFurnaceGround()
+        console.log(`PASS ${state.version}: two numbered workbench results debit one exact recipe each; occupied, F and replay are refused.`)
+        return
+      }
       live = await action(live, 0, 1, 0)
       assert.equal(itemName(live.items[0]), null)
       assert.equal(itemName(live.items[45]), 'bucket:2')

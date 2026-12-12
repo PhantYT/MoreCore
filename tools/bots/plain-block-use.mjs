@@ -37,6 +37,7 @@ const flowerPotFixture = process.env.MC_PLAIN_FLOWER_POTS === '1'
 const composterFixture = process.env.MC_PLAIN_COMPOSTERS === '1'
 const spongeFixture = process.env.MC_PLAIN_SPONGE_POCKETS === '1'
 const lilyFixture = process.env.MC_PLAIN_LILY_PADS === '1'
+const lilyIceFixture = process.env.MC_PLAIN_LILY_PADS_ICE === '1'
 const lilyFlowing = process.env.MC_PLAIN_LILY_FLOWING === '1'
 const tallFlowerFertilizer = process.env.MC_PLAIN_TALL_FLOWER_FERTILIZER === '1'
 const tallFlowerSoilFixture = process.env.MC_PLAIN_TALL_FLOWER_SOIL === '1'
@@ -153,7 +154,8 @@ async function launch (label, experimental) {
       (tallFlowerFertilizer && experimental ? 'experimental-tall-flower-fertilization = true\n' : '') +
       (tallFlowerSoilFixture && experimental ? 'experimental-tall-flower-soil = true\n' : '') +
       (lilyFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${lilyFlowing ? 3 : 0}]"\n` : '') +
-      (lilyFixture && experimental ? 'experimental-lily-pad-surface = true\n' : '') +
+      ((lilyFixture || lilyIceFixture) && experimental ? 'experimental-lily-pad-surface = true\n' : '') +
+      (lilyIceFixture && experimental ? 'experimental-lily-pad-ice = true\n' : '') +
       (spongeFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
       (spongeFixture && experimental ? 'experimental-sponge-source-pockets = true\n' : '') +
       (composterFixture && experimental ? 'experimental-plain-composters = true\nexperimental-ground-items = true\n' : '') +
@@ -1317,6 +1319,50 @@ async function check (server, actor, viewer, enabled) {
     }
     assert.ok(pair(rose, 'rose_bush'), 'unrelated intact flower pair changed')
     console.log(`PASS ${actor.version}: ${enabled ? 'tall flowers validate both cells and remove only the matching pair on direct soil loss' : 'legacy tall-flower behavior unchanged'}.`)
+    return
+  }
+  if (lilyIceFixture) {
+    const ice = at(0, 2)
+    const packed = at(0, -2)
+    const above = p => p.offset(0, 1, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    await place('ice', 0, ice)
+    await place('packed_ice', 0, packed)
+    actor.bot._client.write('set_creative_slot', {
+      slot: 37, item: Item.toNotch(new Item(actor.bot.registry.itemsByName.lily_pad.id, 1))
+    })
+    select(1)
+    const flags = actor.legacy ? { onGround: false } :
+      { flags: { onGround: false, hasHorizontalCollision: false } }
+    const look = pitch => actor.bot._client.write('look', { yaw: 0, pitch, ...flags })
+    const trigger = () => actor.bot._client.write('use_item', {
+      hand: 0, sequence: ++actor.sequence, rotation: { x: 0, y: 90 }
+    })
+    const moveHigh = async support => {
+      const sky = [support.x + 0.5, 7, support.z + 0.5]
+      const before = actor.positions
+      actor.bot.chat('/tp ' + sky.join(' '))
+      await wait(() => actor.positions > before && equal(actor.position, sky), 'missing ice eye-column teleport')
+      positionPacket(actor, sky, false)
+    }
+    await moveHigh(packed)
+    look(90)
+    trigger()
+    await sendFence()
+    assert.ok(have(above(packed), 'air') && have(packed, 'packed_ice'), 'packed ice incorrectly accepted a lily pad')
+    await moveHigh(ice)
+    look(0)
+    trigger()
+    await sendFence()
+    assert.ok(have(above(ice), 'air'), 'horizontal look incorrectly placed lily pad')
+    look(90)
+    trigger()
+    await wait(() => have(above(ice), enabled ? 'lily_pad' : 'air') && have(ice, 'ice'),
+      'downward real use did not place lily pad on ordinary ice')
+    await teleport(actor, anchor)
+    actor.bot._client.write('block_dig', { status: 0, location: ice, face: 1, sequence: ++actor.sequence })
+    await wait(() => have(ice, 'air') && have(above(ice), 'air'), 'lily pad or ice remained after its direct Creative break')
+    console.log(`PASS ${actor.version}: ${enabled ? 'ordinary ice supports downward lily placement and direct breakup; packed ice does not' : 'ordinary-ice lily mode remains disabled'}.`)
     return
   }
   if (lilyFixture) {

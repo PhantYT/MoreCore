@@ -235,6 +235,11 @@ const COMMANDS: &[Command] = &[
         usage: "/seed",
     },
     Command {
+        names: &["experience", "xp"],
+        level: 2,
+        usage: "/experience query <player|@s> <points|levels>",
+    },
+    Command {
         names: &["difficulty"],
         level: 2,
         usage: "/difficulty [peaceful|easy|normal|hard]",
@@ -538,6 +543,14 @@ pub fn tree_for(level: u8) -> CommandTree {
                     }
                     let any = t.literal(target, "*", false);
                     t.argument(any, "sound", greedy, true);
+                }
+                "experience" => {
+                    let root = t.literal(0, name, false);
+                    let query = t.literal(root, "query", false);
+                    let target = t.server_argument(query, "target", word, false);
+                    for kind in ["points", "levels"] {
+                        t.literal(target, kind, true);
+                    }
                 }
                 "difficulty" => {
                     let root = t.literal(0, name, true);
@@ -1116,6 +1129,15 @@ fn options<'a>(
             return player_names().into_iter().map(str::to_owned).collect();
         }
         ("random", []) => &["roll", "value"],
+        ("experience", []) => &["query"],
+        ("experience", ["query"]) => {
+            return player_names()
+                .into_iter()
+                .chain(["@s"])
+                .map(str::to_owned)
+                .collect();
+        }
+        ("experience", ["query", _]) => &["points", "levels"],
         ("difficulty", []) => DIFFICULTIES,
         ("gamerule", []) => {
             return DAY_RULES
@@ -5577,6 +5599,35 @@ pub(super) fn run_measured(
             } else {
                 error(g, src, Text::literal("World seed is not available."));
             }
+        }
+        "experience" => {
+            let ["query", target, kind @ ("points" | "levels")] = args.as_slice() else {
+                error(g, src, Text::literal(cmd.usage));
+                return;
+            };
+            let Some(id) = exact_player_target(g, src, target).filter(|&id| !g.player(id).removed) else {
+                error(g, src, tr("argument.entity.notfound.player", Vec::new()));
+                return;
+            };
+            let player = g.player(id);
+            let (key, value) = match *kind {
+                "points" => (
+                    "commands.experience.query.points",
+                    player.experience.query_points(),
+                ),
+                _ => (
+                    "commands.experience.query.levels",
+                    player.experience.query_level(),
+                ),
+            };
+            reply(
+                g,
+                src,
+                tr(
+                    key,
+                    vec![Text::literal(player.name()), Text::literal(value.to_string())],
+                ),
+            );
         }
         "difficulty" if args.is_empty() => reply(g, src, difficulty_query(g.difficulty)),
         "difficulty" if args.len() == 1 => {

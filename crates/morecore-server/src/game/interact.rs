@@ -1563,6 +1563,9 @@ impl Region {
                 }
             }
         }
+        if ctx.config.experimental_lily_pad_ice && state.block().name == "ice" {
+            self.append_creative_pad_support_loss(ctx, i, &mut changes);
+        }
         self.append_creative_attachment_updates(ctx, i, &mut changes);
         self.append_creative_crop_removals(ctx, i, &mut changes);
         let actor = self.players[i].id;
@@ -4219,6 +4222,7 @@ impl Region {
             } else {
                 let edit = match (click.mode, click.button, click.slot) {
                     (0 | 1, 0 | 1, 0) => view.craft_plan(click.mode == 0),
+                    (2, 0..=8, 0) => view.craft_into_hotbar(click.button),
                     (0, 0 | 1, slot) => view.place_output_plan(slot, click.button == 1),
                     _ => None,
                 };
@@ -4226,7 +4230,11 @@ impl Region {
                     if p.inventory
                         .apply_workbench_backpack(&view.backpack, &edit.backpack)
                     {
-                        view.adopt(edit);
+                        if click.mode == 2 && click.slot == 0 {
+                            view.adopt_hotbar_craft(edit);
+                        } else {
+                            view.adopt(edit);
+                        }
                         let _ = p.inventory.take_changes();
                         true
                     } else {
@@ -5017,13 +5025,19 @@ impl Region {
             return false;
         }
         let eye = [p.pos[0], p.pos[1] + eye_height(p), p.pos[2]];
-        let Some(target) = block::lily_pad::aimed_air_above_source(eye, p.yaw, p.pitch, |pos| {
-            ((ctx.world.min_y()..=ctx.world.max_y()).contains(&pos.y)
-                && self.may_use(pos.chunk())
-                && p.view.sent.contains(&pos.chunk()))
-            .then(|| self.chunks.loaded_terrain_block(pos))
-            .flatten()
-        }) else {
+        let Some(target) = block::lily_pad::aimed_air_above_source(
+            eye,
+            p.yaw,
+            p.pitch,
+            ctx.config.experimental_lily_pad_ice,
+            |pos| {
+                ((ctx.world.min_y()..=ctx.world.max_y()).contains(&pos.y)
+                    && self.may_use(pos.chunk())
+                    && p.view.sent.contains(&pos.chunk()))
+                .then(|| self.chunks.loaded_terrain_block(pos))
+                .flatten()
+            },
+        ) else {
             return true;
         };
         let below = target.relative(Direction::Down);
@@ -5048,16 +5062,16 @@ impl Region {
         player: usize,
         changes: &mut Vec<(BlockPos, BlockState)>,
     ) {
-        use block::concrete_contact::free_source;
+        let accepted = |s| block::lily_pad::accepted_surface(s, ctx.config.experimental_lily_pad_ice);
         let original = changes.len();
         if original > 16 {
             return;
         }
         for i in 0..original {
             let (support, after) = changes[i];
-            if free_source(after)
+            if accepted(after)
                 || !self.may_use(support.chunk())
-                || !self.chunks.loaded_terrain_block(support).is_some_and(free_source)
+                || !self.chunks.loaded_terrain_block(support).is_some_and(accepted)
             {
                 continue;
             }
