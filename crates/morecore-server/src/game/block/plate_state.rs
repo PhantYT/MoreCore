@@ -31,6 +31,25 @@ pub(in crate::game) fn powered(state: BlockState) -> Option<bool> {
     }
 }
 
+/// The conservative contact path accepts only known full dry supports.
+pub(in crate::game) fn supports_contact(state: BlockState) -> bool {
+    if !state.is_valid() {
+        return false;
+    }
+    let info = morecore_world::state::StateInfo::of(state.0);
+    info.blocks_motion() && info.light_filter() == 15 && !info.has_fluid()
+}
+
+/// A direct support edit can only affect the plate immediately above it.
+pub(in crate::game) fn contact_above_support(
+    pos: BlockPos,
+    support: BlockState,
+    max_y: i32,
+) -> Option<BlockPos> {
+    let y = pos.y.checked_add(1).filter(|&y| y <= max_y)?;
+    supports_contact(support).then_some(BlockPos::new(pos.x, y, pos.z))
+}
+
 /// Strong power reaches only the block directly under a pressed plate.
 pub(in crate::game) fn powers_mount(state: BlockState, toward_mount: Direction) -> bool {
     toward_mount == Direction::Down && powered(state) == Some(true)
@@ -94,6 +113,28 @@ mod tests {
             assert!(!is_plate(state));
             assert_eq!(powered(state), None);
             assert_eq!(set_pressed(state, true), None);
+        }
+    }
+
+    #[test]
+    fn only_known_full_dry_support_edits_probe_the_cell_above() {
+        let p = BlockPos::new(-16, 5, 15);
+        let stone = BlockState::default_of("stone").unwrap();
+        assert_eq!(
+            contact_above_support(p, stone, 6),
+            Some(BlockPos::new(-16, 6, 15))
+        );
+        assert_eq!(contact_above_support(p, stone, 5), None);
+        assert_eq!(
+            contact_above_support(BlockPos::new(0, i32::MAX, 0), stone, i32::MAX),
+            None
+        );
+        for support in [
+            BlockState::AIR,
+            BlockState::default_of("water").unwrap(),
+            BlockState(u16::MAX),
+        ] {
+            assert_eq!(contact_above_support(p, support, 6), None);
         }
     }
 

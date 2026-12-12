@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const supportFixture = process.env.MC_PLAIN_PLATE_SUPPORT_RESTORE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-plates-'))
 const binary = process.env.MC_PLAIN_PLATES_BINARY
   ? resolve(process.env.MC_PLAIN_PLATES_BINARY)
@@ -185,6 +186,37 @@ async function check (server, actor, viewer, enabled) {
   const foot = [plate.x + 0.5, plate.y + 0.0625, plate.z + 0.5]
   const plateOn = expected => prop(plate, 'powered', expected)
   const lampOn = expected => prop(lamp, 'lit', expected)
+  if (supportFixture) {
+    const support = plate
+    const mounted = support.offset(0, 1, 0)
+    const indicator = mounted.offset(1, 0, 0)
+    const indicatorBase = indicator.offset(0, -1, 0)
+    const planted = [mounted.x + 0.5, mounted.y + 0.0625, mounted.z + 0.5]
+    await place('stone', 0, support)
+    await place('stone', 0, indicatorBase)
+    await place('stone_pressure_plate', 0, mounted)
+    await place('redstone_lamp', 1, indicator)
+    select(2)
+    actor.bot._client.write('block_dig', { status: 0, location: support, face: 1, sequence: ++actor.sequence })
+    await wait(() => both(state => block(state, support)?.name === 'air'), 'support removal was not visible')
+    positionPacket(viewer, planted, true)
+    await sendFence(viewer)
+    assert.ok(prop(mounted, 'powered', false) && prop(indicator, 'lit', false),
+      'unsupported occupied plate already emitted power')
+    // No viewer movement packets after this fence until the release check.
+    await place('stone', 0, support)
+    await sendFence(actor)
+    assert.ok(prop(mounted, 'powered', enabled) && prop(indicator, 'lit', enabled),
+      'support restoration did not reconsider stationary occupied plate')
+    await sleep(1100)
+    assert.ok(prop(mounted, 'powered', enabled) && prop(indicator, 'lit', enabled),
+      'scheduled recheck did not hold occupied restored plate')
+    positionPacket(viewer, observer, true)
+    await wait(() => prop(mounted, 'powered', false) && prop(indicator, 'lit', false),
+      'restored plate did not release and downstream lamp did not go dark')
+    console.log(`PASS ${actor.version}: direct support restoration presses stationary occupant plate, then releases normally (flag ${enabled}).`)
+    return
+  }
   await place('stone_pressure_plate', 0, plate)
   await place('redstone_lamp', 1, lamp)
   assert.ok(plateOn(false) && lampOn(false), 'empty floor fixture was unexpectedly powered')

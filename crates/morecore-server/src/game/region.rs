@@ -647,32 +647,69 @@ impl Region {
     }
 
     fn activate_plate(&mut self, ctx: &Shared<'_>, i: usize) {
-        use morecore_types::Direction;
         let p = &self.players[i];
         let [x, y, z] = p.pos;
         let pos = BlockPos::new(x.floor() as i32, y.floor() as i32, z.floor() as i32);
-        if !self.may_use(pos.chunk()) || !Self::plate_occupant(p, pos) || !self.buttons.can_schedule(pos) {
-            return;
+        if Self::plate_occupant(p, pos) {
+            if let Some(pressed) = self.press_loaded_plate(ctx, pos) {
+                self.notify_block_changes(ctx, &[(pos, pressed)]);
+            }
         }
-        let Some(state) = self.chunks.block(pos) else {
-            return;
-        };
-        if super::block::plate_state::powered(state) != Some(false) {
-            return;
+    }
+
+    fn press_loaded_plate(&mut self, ctx: &Shared<'_>, pos: BlockPos) -> Option<BlockState> {
+        use super::block::plate_state::{powered, set_pressed, supports_contact};
+        use morecore_types::Direction;
+        if !self.may_use(pos.chunk()) || !self.buttons.can_schedule(pos) {
+            return None;
         }
-        let Some(support) = self.chunks.block(pos.relative(Direction::Down)) else {
-            return;
-        };
-        let info = morecore_world::state::StateInfo::of(support.0);
-        if !info.blocks_motion() || info.light_filter() != 15 || info.has_fluid() {
-            return;
+        ctx.tick.checked_add(20)?;
+        let state = self.chunks.loaded_terrain_block(pos)?;
+        if powered(state) != Some(false) {
+            return None;
         }
-        let Some(pressed) = super::block::plate_state::set_pressed(state, true) else {
-            return;
-        };
-        if ctx.tick.checked_add(20).is_some() && self.change_blocks(ctx, &[(pos, pressed)], None) {
-            self.schedule_plate_release(pos, pressed, state, ctx.tick);
+        let support = self.chunks.loaded_terrain_block(pos.relative(Direction::Down))?;
+        if !supports_contact(support) {
+            return None;
         }
+        let pressed = set_pressed(state, true)?;
+        if !self.change_blocks_raw(ctx, &[(pos, pressed)], None) {
+            return None;
+        }
+        // Block publication cannot insert a button event; the checked slot
+        // is still available. Own the release before downstream propagation.
+        self.schedule_plate_release(pos, pressed, state, ctx.tick);
+        Some(pressed)
+    }
+
+    pub(super) fn press_plates_over_support_edits(
+        &mut self,
+        ctx: &Shared<'_>,
+        changes: &[(BlockPos, BlockState)],
+    ) -> Vec<(BlockPos, BlockState)> {
+        use super::block::plate_state::{contact_above_support, powered};
+        if changes.len() > 32 {
+            return Vec::new();
+        }
+        let mut candidates: Vec<_> = changes
+            .iter()
+            .filter_map(|&(pos, support)| contact_above_support(pos, support, ctx.world.max_y()))
+            .collect();
+        candidates.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
+        candidates.dedup();
+        let mut pressed = Vec::new();
+        for pos in candidates {
+            if !self.may_use(pos.chunk())
+                || self.chunks.loaded_terrain_block(pos).and_then(powered) != Some(false)
+                || !self.players.iter().any(|p| Self::plate_occupant(p, pos))
+            {
+                continue;
+            }
+            if let Some(state) = self.press_loaded_plate(ctx, pos) {
+                pressed.push((pos, state));
+            }
+        }
+        pressed
     }
 
     pub(super) fn cancel_button(&mut self, pos: BlockPos) {

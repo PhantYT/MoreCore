@@ -1870,7 +1870,20 @@ impl Region {
         }
     }
 
-    fn notify_block_changes(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
+    pub(super) fn notify_block_changes(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
+        let pressed = if ctx.config.experimental_pressure_plates {
+            self.press_plates_over_support_edits(ctx, changes)
+        } else {
+            Vec::new()
+        };
+        self.notify_ordinary_block_changes(ctx, changes);
+        if !pressed.is_empty() {
+            // Keep each downstream batch within its existing admission limit.
+            self.notify_ordinary_block_changes(ctx, &pressed);
+        }
+    }
+
+    fn notify_ordinary_block_changes(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
         if ctx.config.experimental_stem_fruit {
             self.repair_attached_stems(ctx, changes);
         }
@@ -3353,7 +3366,14 @@ impl Region {
             return;
         };
         let properties = view.properties(tick);
-        if properties[2] % 5 != 0 || view.last_properties == Some(properties) {
+        let last = view.last_properties;
+        if properties[2] % 5 != 0
+            || last == Some(properties)
+            || (properties[2] == 0
+                && properties[0] > 0
+                && properties[0] % 5 != 0
+                && last.is_some_and(|old| old[0] > 0 && old[2] == 0))
+        {
             return;
         }
         for (index, value) in properties.into_iter().enumerate() {

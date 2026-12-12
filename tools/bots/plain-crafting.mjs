@@ -23,7 +23,8 @@ const testWorkbenchOutput = process.env.MC_PLAIN_WORKBENCH_OUTPUT_CURSOR === '1'
 const testWorkbenchLadder = process.env.MC_PLAIN_WORKBENCH_LADDERS === '1'
 const testWorkbenchGridStack = process.env.MC_PLAIN_WORKBENCH_GRID_STACK === '1'
 const testWorkbenchShiftStack = process.env.MC_PLAIN_WORKBENCH_SHIFT_STACK === '1'
-const testFurnace = process.env.MC_PLAIN_FURNACE === '1'
+const testFurnaceReuse = process.env.MC_PLAIN_FURNACE_REUSE === '1'
+const testFurnace = testFurnaceReuse || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbench = testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
   testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || process.env.MC_PLAIN_WORKBENCH === '1'
@@ -257,7 +258,7 @@ async function check (server, state, index, enabled, stems) {
 
   if (testWorkbench || testFurnace) {
     const stacked = testWorkbenchOutput || testWorkbenchGridStack || testWorkbenchShiftStack
-    const initial = testFurnace ? 2 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
+    const initial = testFurnaceReuse ? 3 : testFurnace ? 2 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
     const input = testFurnace && enabled ? 'beef' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
     await receive(input, initial)
     const table = { x: Math.floor(x + 2), y: 3, z: 5 }
@@ -344,6 +345,58 @@ async function check (server, state, index, enabled, stems) {
       }
       const progressSeen = (view, atLeast) => state.packets.some(p => p.name === 'craft_progress_bar' &&
         p.windowId === view.windowId && p.property === 2 && p.value >= atLeast)
+      if (testFurnaceReuse) {
+        const awaitCook = async (window, first) => {
+          const snapshot = () => state.packets.slice(first).find(p => p.name === 'window_items' &&
+            p.windowId === window.windowId && itemName(p.items[2]) === 'cooked_beef:1')
+          await wait(snapshot, 'paid heat did not produce the expected real portion')
+          return snapshot()
+        }
+        const addBeefOnly = async window => {
+          const needsReturn = count(window.items[30]) > 1
+          window = await action(window, 30, 0, 0)
+          window = await action(window, 0, 0, 1)
+          if (needsReturn) window = await action(window, 30, 0, 0)
+          assert.equal(itemName(window.items[0]), 'beef:1')
+          assert.equal(itemName(window.items[1]), null, 'second portion must have no newly staged coal')
+          return window
+        }
+        const first = state.packets.length
+        let live = await stage()
+        live = await awaitCook(live, first)
+        assert.equal(itemName(live.items[31]), 'coal:1')
+        const paid = () => state.packets.slice(first).filter(p => p.name === 'craft_progress_bar' &&
+          p.windowId === live.windowId && p.property === 0)
+        await wait(() => paid().some(p => p.value === 1400), 'first cook did not leave its paid heat')
+        const idle = paid().length
+        await wait(() => paid().slice(idle).some(p => p.value > 0 && p.value < 1400),
+          'paid heat did not burn while the output was waiting')
+        live = await action(live, 2, 1, 0)
+        const second = state.packets.length
+        live = await addBeefOnly(live)
+        live = await awaitCook(live, second)
+        assert.equal(itemName(live.items[31]), 'coal:1')
+        assert.equal(itemName(live.items[38]), 'cooked_beef:1')
+        await close(live)
+        assert.equal(itemName(state.slots[36]), 'beef:1')
+        assert.equal(itemName(state.slots[37]), 'coal:1')
+        assert.equal(itemName(state.slots[44]), 'cooked_beef:2')
+
+        live = await open()
+        const reopened = state.packets.length
+        live = await addBeefOnly(live)
+        await sleep(1200)
+        assert.ok(!state.packets.slice(reopened).some(p => p.name === 'craft_progress_bar' &&
+          p.windowId === live.windowId && p.property === 2 && p.value > 0),
+        'a new window incorrectly inherited paid heat')
+        await close(live)
+        assert.equal(itemName(state.slots[36]), 'beef:1')
+        assert.equal(itemName(state.slots[37]), 'coal:1')
+        assert.equal(itemName(state.slots[44]), 'cooked_beef:2')
+        assert.equal(state.drops.length, 2)
+        console.log(`PASS ${state.version}: two portions spend only one coal in the same live furnace; idle heat decays and close clears it.`)
+        return
+      }
       let view = await stage()
       await wait(() => progressSeen(view, 20), 'furnace did not start server-side cooking')
       const first = state.packets.length
