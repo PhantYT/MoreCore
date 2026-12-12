@@ -1408,6 +1408,36 @@ impl Region {
                 }
             }
         }
+        if ctx.config.experimental_nether_vine_tip_reform
+            && changes[0].1.is_air()
+            && self.may_use(pos.chunk())
+        {
+            use rand::Rng;
+            let out = match state.block().name {
+                "twisting_vines" => Some(Direction::Up),
+                "weeping_vines" => Some(Direction::Down),
+                _ => None,
+            };
+            if let Some(out) = out {
+                let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
+                let body = pos.relative(out.opposite());
+                let root = body.relative(out.opposite());
+                if (min_y..=max_y).contains(&body.y)
+                    && (min_y..=max_y).contains(&root.y)
+                    && self.may_build_at(ctx, i, body)
+                    && !changes.iter().any(|&(p, _)| p == body)
+                    && let Some(tip) = block::nether_vine_tip::reform_tip(
+                        state,
+                        self.chunks.loaded_terrain_block(body),
+                        self.chunks.loaded_terrain_block(root),
+                        out,
+                        rand::thread_rng().gen_range(0..25),
+                    )
+                {
+                    changes.push((body, tip));
+                }
+            }
+        }
         if ctx.config.experimental_nether_vine_tip_support
             && changes[0].1.is_air()
             && matches!(

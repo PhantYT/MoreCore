@@ -798,7 +798,39 @@ try {
     assert.ok(xpLevels.replaceAll('\\', '').includes('"0"'), xpLevels)
     await expectCommand(admin, '/xp query @a points', /argument.entity.notfound.player/)
     await expectCommand(admin, '/xp query Missing_XP points', /argument.entity.notfound.player/)
-    await expectCommand(admin, '/xp add @s 7 points', /experience query/)
+    const xpEvents = clients.map(() => [])
+    const xpHandlers = xpEvents.map((list, j) => {
+      const read = packet => list.push(packet)
+      clients[j].client.on('experience', read)
+      return read
+    })
+    await expectCommand(guest, '/xp add @s 7 points', /command.unknown.command/)
+    await expectCommand(admin, '/xp add @s 7 levels', /experience query/)
+    if (volatile) {
+      await expectCommand(admin, '/xp add @a 9 points', /argument.entity.notfound.player/)
+      await expectCommand(admin, '/xp add @s 65 points', /Expected 1–64 experience points/)
+      assert.ok(xpEvents.every(list => list.length === 0))
+      const addReply = await expectCommand(admin, `/minecraft:experience add ${guest.username} 9 points`, /commands.experience.add.points.success.single/)
+      assert.ok(addReply.includes(guest.username) && addReply.replaceAll('\\', '').includes('"9"'))
+      await until(() => xpEvents[i * 2 + 1].length === 1, 'Target did not receive authoritative experience bar')
+      const gained = xpEvents[i * 2 + 1][0]
+      assert.deepEqual([gained.experienceBar, gained.level, gained.totalExperience],
+        [0.2222222089767456, 1, 9], version)
+      const now = await expectCommand(admin, `/experience query ${guest.username} points`, /commands.experience.query.points/)
+      assert.ok(now.replaceAll('\\', '').includes('"1"'), now)
+      await expectCommand(admin, '/xp add @s 7', /commands.experience.add.points.success.single/)
+      await until(() => xpEvents[i * 2].length === 1, 'Issuer as @s did not receive experience')
+      const exact = xpEvents[i * 2][0]
+      assert.deepEqual([exact.experienceBar, exact.level, exact.totalExperience], [0, 1, 7], version)
+      await sleep(100)
+      assert.deepEqual(xpEvents.map(list => list.length),
+        clients.map((_, j) => (j === i * 2 || j === i * 2 + 1) ? 1 : 0))
+    } else {
+      await expectCommand(admin, '/xp add @s 7 points', /require a volatile world/)
+      assert.ok(xpEvents.every(list => list.length === 0))
+    }
+    xpHandlers.forEach((handler, j) => clients[j].client.off('experience', handler))
+    console.log(`PASS ${version}: bounded experience award ${volatile ? 'uses native float progress, recipient-only HUD and exact query' : 'refuses a managed world'}.`)
     await expectCommand(guest, '/difficulty', /command.unknown.command/)
     const difficultyReply = await expectCommand(admin, '/difficulty', /commands.difficulty.query/)
     assert.ok(difficultyReply.includes(`options.difficulty.${admin.difficulty}`))

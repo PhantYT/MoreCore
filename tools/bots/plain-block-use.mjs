@@ -53,6 +53,7 @@ const campfireFlowing = process.env.MC_PLAIN_CAMPFIRE_FLOWING === '1'
 const ironDoorPowerFixture = process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
 const vineSupportFixture = process.env.MC_PLAIN_VINE_SUPPORT_LOSS === '1'
 const netherVineExtendFixture = process.env.MC_PLAIN_NETHER_VINE_EXTENSION === '1'
+const netherVineReformFixture = process.env.MC_PLAIN_NETHER_VINE_TIP_REFORM === '1'
 const netherVineTipFixture = process.env.MC_PLAIN_NETHER_VINE_TIP_SUPPORT === '1' || netherVineExtendFixture
 const vineCappedSideFixture = process.env.MC_PLAIN_VINE_CAPPED_SIDE === '1'
 const vineCeilingFixture = process.env.MC_PLAIN_VINE_CEILING_LOSS === '1' || vineCappedSideFixture
@@ -126,7 +127,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || netherVineReformFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -141,6 +142,8 @@ async function launch (label, experimental) {
       (vineSupportFixture || vineCeilingFixture ? 'experimental-neighbor-connections = true\n' : '') +
       (vineSupportFixture && experimental ? 'experimental-vine-support-loss = true\n' : '') +
       (netherVineTipFixture && experimental ? `experimental-nether-vine-${netherVineExtendFixture ? 'extension' : 'tip-support'} = true\n` : '') +
+      (netherVineReformFixture ? 'flat-layers = "minecraft:bedrock,minecraft:netherrack,minecraft:twisting_vines_plant,minecraft:twisting_vines,minecraft:air,minecraft:weeping_vines,minecraft:weeping_vines_plant,minecraft:netherrack"\n' : '') +
+      (netherVineReformFixture && experimental ? 'experimental-nether-vine-tip-reform = true\n' : '') +
       (vineCeilingFixture && experimental ? 'experimental-vine-ceiling-loss = true\n' : '') +
       (ironDoorPowerFixture && experimental ? 'experimental-direct-iron-doors = true\n' : '') +
       (campfireWetFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${campfireFlowing ? 3 : 0}]"\n` : '') +
@@ -290,7 +293,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : netherVineReformFixture ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -857,6 +860,35 @@ async function check (server, actor, viewer, enabled) {
         'disabled or flowing source entered the single-cell bubble path')
     }
     console.log(`PASS ${actor.version}: ${enabled && !soulBubbleFlowing ? `known one-cell ${bubbleDirection} bubble after delay; direct support loss restores source` : 'bubble guard leaves water unchanged'}.`)
+    return
+  }
+  if (netherVineReformFixture) {
+    const twist = at(0, 2).offset(0, -1, 0)
+    const weep = at(0, -2).offset(0, 1, 0)
+    const noRoot = at(2, 0).offset(0, -1, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const mine = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'seeded native vine fixture did not break')
+    }
+    await mine(noRoot.offset(0, -2, 0))
+    await mine(noRoot)
+    await sendFence()
+    assert.ok(have(noRoot.offset(0, -1, 0), 'twisting_vines_plant'),
+      'no-root control incorrectly reformed a disconnected stem')
+    for (const [pos, grow, stem] of [
+      [twist, 'twisting_vines', twist.offset(0, -1, 0)],
+      [weep, 'weeping_vines', weep.offset(0, 1, 0)]
+    ]) {
+      assert.ok(have(pos, grow) && have(stem, `${grow}_plant`), 'canonical rooted head/body fixture was not replicated')
+      await mine(pos)
+      await wait(() => have(stem, enabled ? grow : `${grow}_plant`), 'direct native tip break did not reform its rooted body')
+      if (enabled) assert.ok(both(state => {
+        const age = Number(property(state, stem, 'age'))
+        return Number.isInteger(age) && 0 <= age && age < 25
+      }), 'reformed canonical tip age was outside the supported range')
+    }
+    console.log(`PASS ${actor.version}: ${enabled ? 'rooted upward/downward vines reform their tips; disconnected control remains body' : 'vine tip reformation remains disabled'}.`)
     return
   }
   if (netherVineTipFixture) {

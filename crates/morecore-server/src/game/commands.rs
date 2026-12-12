@@ -237,7 +237,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["experience", "xp"],
         level: 2,
-        usage: "/experience query <player|@s> <points|levels>",
+        usage: "/experience query <player|@s> <points|levels> | /experience add <player|@s> <1–64> [points]",
     },
     Command {
         names: &["difficulty"],
@@ -551,6 +551,18 @@ pub fn tree_for(level: u8) -> CommandTree {
                     for kind in ["points", "levels"] {
                         t.literal(target, kind, true);
                     }
+                    let add = t.literal(root, "add", false);
+                    let target = t.server_argument(add, "target", word, false);
+                    let amount = t.argument(
+                        target,
+                        "amount",
+                        Parser::Integer {
+                            min: Some(1),
+                            max: Some(64),
+                        },
+                        true,
+                    );
+                    t.literal(amount, "points", true);
                 }
                 "difficulty" => {
                     let root = t.literal(0, name, true);
@@ -1133,8 +1145,8 @@ fn options<'a>(
             return player_names().into_iter().map(str::to_owned).collect();
         }
         ("random", []) => &["roll", "value"],
-        ("experience", []) => &["query"],
-        ("experience", ["query"]) => {
+        ("experience", []) => &["add", "query"],
+        ("experience", ["query" | "add"]) => {
             return player_names()
                 .into_iter()
                 .chain(["@s"])
@@ -1142,6 +1154,7 @@ fn options<'a>(
                 .collect();
         }
         ("experience", ["query", _]) => &["points", "levels"],
+        ("experience", ["add", _, _]) => &["points"],
         ("difficulty", []) => DIFFICULTIES,
         ("gamerule", []) => {
             return DAY_RULES
@@ -5605,6 +5618,41 @@ pub(super) fn run_measured(
             }
         }
         "experience" => {
+            if let ["add", target, amount] | ["add", target, amount, "points"] = args.as_slice() {
+                if g.config.persistent_world || g.config.pregen_only {
+                    error(
+                        g,
+                        src,
+                        Text::literal("Experience awards require a volatile world."),
+                    );
+                    return;
+                }
+                let Ok(amount) = amount.parse::<u32>() else {
+                    error(g, src, Text::literal("Expected 1–64 experience points."));
+                    return;
+                };
+                let Some(id) = exact_player_target(g, src, target).filter(|&id| !g.player(id).removed) else {
+                    error(g, src, tr("argument.entity.notfound.player", Vec::new()));
+                    return;
+                };
+                let selected = g.player_mut(id);
+                match selected.experience.add_points(amount) {
+                    Ok(update) => {
+                        selected.conn.send(&update);
+                        let name = selected.name().to_owned();
+                        reply(
+                            g,
+                            src,
+                            tr(
+                                "commands.experience.add.points.success.single",
+                                vec![Text::literal(amount.to_string()), Text::literal(name)],
+                            ),
+                        );
+                    }
+                    Err(reason) => error(g, src, Text::literal(reason)),
+                }
+                return;
+            }
             let ["query", target, kind @ ("points" | "levels")] = args.as_slice() else {
                 error(g, src, Text::literal(cmd.usage));
                 return;

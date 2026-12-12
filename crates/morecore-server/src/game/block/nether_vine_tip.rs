@@ -36,6 +36,26 @@ pub fn extension(
     BlockState::default_of(body)
 }
 
+/// When a rooted body's only outer tip is directly broken, the remaining
+/// body becomes the growing head. Body states do not retain an old age.
+pub fn reform_tip(
+    old_tip: BlockState,
+    body: Option<BlockState>,
+    root: Option<BlockState>,
+    out: Direction,
+    age: u8,
+) -> Option<BlockState> {
+    let body = body.filter(|s| s.is_valid())?;
+    if !old_tip.is_valid() || !root.is_some_and(known_substrate) || age >= 25 {
+        return None;
+    }
+    match (old_tip.block().name, body.block().name, out) {
+        ("weeping_vines", "weeping_vines_plant", Direction::Down)
+        | ("twisting_vines", "twisting_vines_plant", Direction::Up) => old_tip.with("age", &age.to_string()),
+        _ => None,
+    }
+}
+
 pub fn falls(
     support: BlockState,
     tip: Option<BlockState>,
@@ -74,6 +94,23 @@ mod tests {
             assert_eq!(extension(tip, tip, air, None, dir), None);
             assert_eq!(extension(tip, tip, support, support, dir), None);
             assert_eq!(extension(tip, BlockState::AIR, air, support, dir), None);
+        }
+    }
+
+    #[test]
+    fn direct_outer_tip_break_reforms_only_matching_known_rooted_body() {
+        let support = BlockState::default_of("netherrack");
+        for (tip, body, dir) in [
+            ("weeping_vines", "weeping_vines_plant", Direction::Down),
+            ("twisting_vines", "twisting_vines_plant", Direction::Up),
+        ] {
+            let tip = BlockState::default_of(tip).unwrap();
+            let body = BlockState::default_of(body);
+            assert_eq!(reform_tip(tip, body, support, dir, 7), tip.with("age", "7"));
+            assert_eq!(reform_tip(tip, body, support, dir.opposite(), 0), None);
+            assert_eq!(reform_tip(tip, body, None, dir, 0), None);
+            assert_eq!(reform_tip(tip, Some(tip), support, dir, 0), None);
+            assert_eq!(reform_tip(tip, body, support, dir, 25), None);
         }
     }
 

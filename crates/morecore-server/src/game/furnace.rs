@@ -13,9 +13,10 @@ const COAL_TICKS: i16 = 1600;
 const OAK_PLANKS_TICKS: i16 = 300;
 const FIRST_BACKPACK: usize = 3;
 pub(super) const SLOTS: usize = FIRST_BACKPACK + 36;
-const RECIPES: [(&str, &str); 8] = [
+const RECIPES: &[(&str, &str)] = &[
     ("beef", "cooked_beef"),
     ("cobblestone", "stone"),
+    ("stone", "smooth_stone"),
     ("sand", "glass"),
     ("potato", "baked_potato"),
     ("oak_log", "charcoal"),
@@ -563,6 +564,35 @@ mod tests {
     }
 
     #[test]
+    fn smelted_stone_can_be_refired_without_charging_the_spare_coal() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("cobblestone", 2));
+        backpack[28] = Some(item("coal", 2));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(f.click(30, 1, 0));
+        assert!(f.click(31, 1, 0));
+        for tick in 0..200 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(200).unwrap();
+        f.adopt(done);
+        assert_eq!(f.contents().0[2], Some(item("stone", 1)));
+        assert!(f.click(2, 1, 0));
+        assert!(f.click(38, 1, 0));
+        assert_eq!(f.contents().0[1], None);
+        for tick in 201..401 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(401).unwrap();
+        f.adopt(done);
+        assert_eq!(f.contents().0[2], Some(item("smooth_stone", 1)));
+        assert_eq!(f.backpack[27], Some(item("cobblestone", 1)));
+        assert_eq!(f.backpack[28], Some(item("coal", 1)));
+        assert_eq!(f.backpack[35], Some(item("smooth_stone", 1)));
+        assert_eq!(recipe_output(item("smooth_stone", 1).item), None);
+    }
+
+    #[test]
     fn actual_ticks_and_once_only_authoritative_commit_with_reserved_output() {
         let mut backpack = [None; 36];
         backpack[27] = Some(item("beef", 2));
@@ -1014,7 +1044,7 @@ mod tests {
         backpack[27] = Some(item("beef", 2));
         backpack[28] = Some(item("charcoal", 2));
         backpack[29] = Some(item("coal", 1));
-        backpack[30] = Some(item("stone", 1));
+        backpack[30] = Some(item("dirt", 1));
         let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
         assert!(!f.click(33, 1, 0));
         assert!(f.click(30, 1, 0));
@@ -1037,7 +1067,7 @@ mod tests {
         assert_eq!(f.backpack[27], None);
         assert_eq!(f.backpack[28], Some(item("charcoal", 1)));
         assert_eq!(f.backpack[29], Some(item("coal", 1)));
-        assert_eq!(f.backpack[30], Some(item("stone", 1)));
+        assert_eq!(f.backpack[30], Some(item("dirt", 1)));
         assert_eq!(f.backpack[35], Some(item("cooked_beef", 2)));
     }
 

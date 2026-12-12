@@ -1,10 +1,15 @@
-//! Volatile, earned-points-only experience baseline. No award producer or persistence yet.
+//! Volatile player experience. No orb producer or persistence yet.
 
 use morecore_protocol::packets::play::SetExperience;
+
+const MAX_GRANT_POINTS: u32 = 64;
+const MAX_VOLATILE_POINTS: u32 = 10_000;
 
 #[derive(Default)]
 pub(super) struct Experience {
     total_points: u32,
+    /// Present after a native-style award, whose float rounding is not recoverable from the total.
+    displayed: Option<(u32, f32)>,
 }
 
 impl Experience {
@@ -22,7 +27,44 @@ impl Experience {
         self.snapshot().0.level
     }
 
+    /// Bounded positive awards preserve Java's sequence of float operations.
+    pub(super) fn add_points(&mut self, amount: u32) -> Result<SetExperience, &'static str> {
+        if !(1..=MAX_GRANT_POINTS).contains(&amount) {
+            return Err("Expected 1–64 experience points.");
+        }
+        let total = self
+            .total_points
+            .checked_add(amount)
+            .filter(|&n| n <= MAX_VOLATILE_POINTS)
+            .ok_or("Volatile experience limit of 10000 points reached.")?;
+        let (old, span) = self.snapshot();
+        let mut level = old.level as u32;
+        let mut progress = old.progress + amount as f32 / span as f32;
+        while progress >= 1.0 {
+            progress = (progress - 1.0) * level_span(level) as f32;
+            level += 1;
+            progress /= level_span(level) as f32;
+        }
+        self.total_points = total;
+        self.displayed = Some((level, progress));
+        Ok(SetExperience {
+            progress,
+            level: level as i32,
+            total: total as i32,
+        })
+    }
+
     fn snapshot(&self) -> (SetExperience, u64) {
+        if let Some((level, progress)) = self.displayed {
+            return (
+                SetExperience {
+                    progress,
+                    level: level as i32,
+                    total: self.total_points as i32,
+                },
+                level_span(level),
+            );
+        }
         // Bound to the largest positive vanilla totalExperience VarInt. Binary search
         // finds the greatest level attained, without a per-level or per-point loop.
         let total = self.total_points.min(i32::MAX as u32);
@@ -47,6 +89,10 @@ impl Experience {
             span,
         )
     }
+}
+
+fn level_span(level: u32) -> u64 {
+    level_start(level + 1) - level_start(level)
 }
 
 /// Sum the Java next-level costs: 2L+7 below 15, 5L−38 until 30, then 9L−158.
@@ -85,6 +131,37 @@ mod tests {
     }
 
     #[test]
+    fn positive_awards_preserve_native_rounding_and_reject_bounds_without_mutation() {
+        let mut nine = Experience::default();
+        let first = nine.add_points(9).unwrap();
+        assert_eq!(
+            (first.level, first.total, first.progress.to_bits()),
+            (1, 9, 0x3e63_8e38)
+        );
+        assert_eq!(nine.query_points(), 1);
+        assert!(nine.add_points(0).is_err());
+        assert!(nine.add_points(65).is_err());
+        assert_eq!(nine.packet(), first);
+
+        let mut stepped = Experience::default();
+        stepped.add_points(1).unwrap();
+        let second = stepped.add_points(14).unwrap();
+        assert_eq!(
+            (second.level, second.total, second.progress.to_bits()),
+            (1, 15, 0x3f63_8e38)
+        );
+        assert_eq!(stepped.query_points(), 7);
+
+        let mut full = Experience {
+            total_points: MAX_VOLATILE_POINTS,
+            ..Default::default()
+        };
+        let before = full.packet();
+        assert!(full.add_points(1).is_err());
+        assert_eq!(full.packet(), before);
+    }
+
+    #[test]
     fn read_only_query_uses_java_float_then_floor() {
         for (total_points, level, points) in [
             (0, 0, 0),
@@ -94,7 +171,10 @@ mod tests {
             (315, 15, 0),
             (1395, 30, 0),
         ] {
-            let experience = Experience { total_points };
+            let experience = Experience {
+                total_points,
+                ..Default::default()
+            };
             assert_eq!(experience.query_level(), level, "total {total_points}");
             assert_eq!(experience.query_points(), points, "total {total_points}");
             assert_eq!(experience.packet().total, total_points as i32);
@@ -116,13 +196,18 @@ mod tests {
             (1506, 30, 111, 112),
             (1507, 31, 0, 121),
         ] {
-            let update = Experience { total_points }.packet();
+            let update = Experience {
+                total_points,
+                ..Default::default()
+            }
+            .packet();
             assert_eq!(update.level, level, "total {total_points}");
             assert_eq!(update.total, total_points as i32);
             assert_eq!(update.progress, since as f32 / span as f32);
         }
         let capped = Experience {
             total_points: u32::MAX,
+            ..Default::default()
         }
         .packet();
         assert_eq!(capped.total, i32::MAX);
