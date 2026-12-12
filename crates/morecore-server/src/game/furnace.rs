@@ -285,21 +285,27 @@ impl Furnace {
         true
     }
 
-    /// Number keys may stage from exactly one authoritative hotbar slot (0–8).
-    /// No arbitrary swap, offhand swap, occupied destination, or busy cursor.
+    /// Number keys stage from a canonical hotbar slot or return the ingredient
+    /// to its own now-empty hotbar source. No occupied-to-occupied swaps.
     fn stage_hotbar(&mut self, slot: i16, button: i8) -> bool {
         let (Ok(target), Ok(key)) = (usize::try_from(slot), usize::try_from(button)) else {
             return false;
         };
-        if target >= self.sources.len()
-            || key >= 9
-            || self.sources[target].is_some()
-            || self.cursor.is_some()
-            || self.output.is_some()
-        {
+        if target >= self.sources.len() || key >= 9 || self.cursor.is_some() || self.output.is_some() {
             return false;
         }
         let source = 27 + key;
+        if let Some(home) = self.sources[target] {
+            if home != source || self.source_visible(source).is_some() {
+                return false;
+            }
+            self.sources[target] = None;
+            if target == 0 {
+                self.input_count = 0;
+            }
+            self.timing = None;
+            return true;
+        }
         let Some(stack) = self.source_visible(source) else {
             return false;
         };
@@ -832,6 +838,29 @@ mod tests {
         assert_eq!(f.backpack[29], Some(item("cooked_beef", 64)));
         assert_eq!(f.backpack[30], Some(item("cooked_beef", 3)));
         assert_eq!(f.backpack[35], Some(item("cooked_beef", 1)));
+    }
+
+    #[test]
+    fn numbered_furnace_return_cancels_progress_and_only_reveals_its_exact_home() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("beef", 2));
+        backpack[28] = Some(item("coal", 1));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(f.click(0, 2, 0));
+        assert!(f.click(1, 2, 1));
+        for tick in 0..50 {
+            assert!(f.tick(tick).is_none());
+        }
+        assert!(f.properties(49)[2] > 0);
+        assert!(!f.click(0, 2, 8));
+        assert!(f.click(0, 2, 0));
+        assert_eq!(f.properties(49)[2], 0);
+        assert_eq!(f.contents().0[0], None);
+        assert_eq!(f.contents().0[30], Some(item("beef", 2)));
+        assert!(f.click(1, 2, 1));
+        assert_eq!(f.contents().0[1], None);
+        assert_eq!(f.contents().0[31], Some(item("coal", 1)));
+        assert_eq!(f.backpack, backpack);
     }
 
     #[test]

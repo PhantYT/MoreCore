@@ -51,6 +51,7 @@ const campfireHayFixture = process.env.MC_PLAIN_CAMPFIRE_HAY_SIGNAL === '1'
 const campfireWetFixture = process.env.MC_PLAIN_WET_CAMPFIRE_PLACEMENT === '1'
 const campfireFlowing = process.env.MC_PLAIN_CAMPFIRE_FLOWING === '1'
 const ironDoorPowerFixture = process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
+const woodenDoorPowerFixture = process.env.MC_PLAIN_WOOD_DOOR_POWER === '1'
 const vineSupportFixture = process.env.MC_PLAIN_VINE_SUPPORT_LOSS === '1'
 const netherVineExtendFixture = process.env.MC_PLAIN_NETHER_VINE_EXTENSION === '1'
 const netherVineReformFixture = process.env.MC_PLAIN_NETHER_VINE_TIP_REFORM === '1'
@@ -129,7 +130,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || gatePowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || gatePowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -149,6 +150,7 @@ async function launch (label, experimental) {
       (netherVineChainFixture && experimental ? 'experimental-nether-vine-short-chain = true\n' : '') +
       (vineCeilingFixture && experimental ? 'experimental-vine-ceiling-loss = true\n' : '') +
       (ironDoorPowerFixture && experimental ? 'experimental-direct-iron-doors = true\n' : '') +
+      (woodenDoorPowerFixture && experimental ? 'experimental-direct-wooden-doors = true\n' : '') +
       (campfireWetFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${campfireFlowing ? 3 : 0}]"\n` : '') +
       (campfireWetFixture && experimental ? 'experimental-wet-campfire-placement = true\n' : '') +
       (campfireHayFixture && experimental ? 'experimental-campfire-hay-signal = true\n' : '') +
@@ -189,8 +191,8 @@ async function launch (label, experimental) {
       (lavaFixture && experimental && lavaCobble ? 'experimental-flowing-lava-water-contact = true\n' : '') +
       (concreteFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       (concreteFixture && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
-      (experimental || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
-      (notePowerFixture || trapdoorPowerFixture || gatePowerFixture || ironDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
+      (experimental || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
+      (notePowerFixture || trapdoorPowerFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
       (noteTorchFixture || noteRepeaterFixture ? 'experimental-flat-wire = true\n' : '') +
       (noteTorchFixture && experimental ? 'experimental-redstone-torches = true\n' : '') +
@@ -1083,6 +1085,49 @@ async function check (server, actor, viewer, enabled) {
     assert.ok([covered, crown].every(p => have(p, 'vine') && prop(p, 'west', true)),
       'vine with proved overhead support was incorrectly peeled')
     console.log(`PASS ${actor.version}: ${enabled ? 'known vine face peels independently, last face disappears, overhead control survives' : 'vine support edits remain disabled'}.`)
+    return
+  }
+  if (woodenDoorPowerFixture) {
+    const low = at(0, 1)
+    const high = low.offset(0, 1, 0)
+    const first = high.offset(1, 0, 0)
+    const redundant = low.offset(-1, 0, 0)
+    const remote = at(0, 3)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const exact = (open, powered) => [low, high].every(pos => have(pos, 'oak_door') &&
+      prop(pos, 'open', open) && prop(pos, 'powered', powered))
+    const remove = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'native door source did not break')
+      await sendFence()
+    }
+    const toggle = () => {
+      select(4)
+      use(low, 2, [0.5, 0.5, 0])
+    }
+    await place('oak_door', 0, low, high)
+    toggle()
+    await wait(() => exact(true, false), 'manual operation did not open both unpowered wooden halves')
+    await place('stone', 1, first.offset(0, -1, 0))
+    await sendFence()
+    assert.ok(exact(true, false), 'stone edit closed a manually opened wooden door without power edge')
+    toggle()
+    await wait(() => exact(false, false), 'wooden door did not manually close before power test')
+    const geometry = [low, high].map(pos => [property(actor, pos, 'facing'), property(actor, pos, 'hinge')])
+    await place('redstone_block', 1, remote)
+    await sendFence()
+    assert.ok(exact(false, false), 'nonadjacent redstone incorrectly opened the wooden door')
+    await place('redstone_block', 1, first)
+    await wait(() => exact(enabled, enabled), 'adjacent upper redstone did not change both exact wooden halves')
+    await place('redstone_block', 1, redundant)
+    await remove(first)
+    assert.ok(exact(enabled, enabled), 'redundant lower source did not hold both wooden halves')
+    await remove(redundant)
+    await wait(() => exact(false, false), 'last direct source loss did not close the wooden door')
+    assert.ok([low, high].every((pos, i) => prop(pos, 'facing', geometry[i][0]) && prop(pos, 'hinge', geometry[i][1])),
+      'direct edges incorrectly changed door facing/hinge')
+    console.log(`PASS ${actor.version}: ${enabled ? 'paired wooden door follows direct power edges while manual open is preserved between edges' : 'direct wooden door power remains disabled'}.`)
     return
   }
   if (ironDoorPowerFixture) {

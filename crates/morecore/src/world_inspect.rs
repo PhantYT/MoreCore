@@ -12,6 +12,7 @@ use libdeflater::{DecompressionError, Decompressor};
 use morecore_nbt::{ReadLimits, Tag, read_named_with_duplicates};
 use morecore_server::game::{
     level_data::{DATA_VERSION_1_16_5, DATA_VERSION_1_21_4, DATA_VERSION_1_21_11, LevelData},
+    persistent_level::check_pregen_source_level,
     playerdata::{Error as PlayerError, PlayerData},
     world_disk::{MAX_COMPRESSED as MAX_SIDECAR_BYTES, WorldDiskError, decode_java_lz4},
 };
@@ -371,6 +372,17 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
         .unwrap();
     }
 
+    let pregen_level_ready = deep
+        && match check_pregen_source_level(&level) {
+            Ok(()) => {
+                writeln!(&mut report, "Pregen-only level metadata: prerequisite passed (terrain, spawn landing and destination not validated).").unwrap();
+                true
+            }
+            Err(error) => {
+                writeln!(&mut report, "Pregen-only level metadata blocker: {error}.").unwrap();
+                false
+            }
+        };
     let mut total_versions = BTreeMap::new();
     let mut incomplete = false;
     for (name, subdir) in DIMENSIONS {
@@ -398,7 +410,7 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
                 if let Some(deep) = &stats.deep {
                     write_edit_estimate(&mut report, name, &stats, deep);
                     if name != "minecraft:overworld" {
-                        write_alt_readiness(&mut report, name, version, generation, &stats, deep);
+                        write_alt_readiness(&mut report, name, version, pregen_level_ready, &stats, deep);
                     }
                 }
                 Ok::<(), fmt::Error>(())
@@ -554,34 +566,10 @@ fn write_alt_readiness(
     report: &mut String,
     name: &str,
     version: Option<i32>,
-    generation: Option<&morecore_nbt::Compound>,
+    pregen_level_ready: bool,
     region: &RegionStats,
     deep: &DeepStats,
 ) {
-    let (settings, source, preset) = if name == "minecraft:the_nether" {
-        (
-            "minecraft:nether",
-            "minecraft:multi_noise",
-            Some("minecraft:nether"),
-        )
-    } else {
-        ("minecraft:end", "minecraft:the_end", None)
-    };
-    let canonical_generator = generation
-        .and_then(|g| g.get_compound(name))
-        .filter(|stem| stem.len() == 2 && stem.get_str("type") == Some(name))
-        .and_then(|stem| stem.get_compound("generator"))
-        .filter(|g| {
-            g.len() == 3
-                && g.get_str("type") == Some("minecraft:noise")
-                && g.get_str("settings") == Some(settings)
-        })
-        .and_then(|g| g.get_compound("biome_source"))
-        .is_some_and(|b| {
-            b.len() == 1 + usize::from(preset.is_some())
-                && b.get_str("type") == Some(source)
-                && b.get_str("preset") == preset
-        });
     let status = if region.records == 0 && !region.truncated {
         "no chunk records"
     } else if deep.examined != region.records || region.truncated || deep.skipped != 0 {
@@ -590,8 +578,10 @@ fn write_alt_readiness(
         || deep.versions.keys().any(|&v| v != DATA_VERSION_1_21_11)
     {
         "noncanonical DataVersion; conversion or review required"
-    } else if !canonical_generator || deep.noncanonical != 0 || deep.alternate_geometry != deep.examined {
-        "generator/status/section-origin review required"
+    } else if !pregen_level_ready {
+        "source level metadata blocked"
+    } else if deep.noncanonical != 0 || deep.alternate_geometry != deep.examined {
+        "status/section-origin review required"
     } else if deep.full == 0 {
         "no canonical finished chunks"
     } else {
@@ -1640,7 +1630,61 @@ mod tests {
         let mut partial = good.clone();
         set_record(&mut partial, 1, 3, 0x82, &[]);
         fs::write(&end, &partial).unwrap();
+        let import_check = morecore_server::game::persistent_level::import_pregen_dimension;
+        let output = Temp::new();
+        let rejected = output.0.join("rejected");
+        let first = inspect_deep(&root.0).unwrap();
+        let noise =
+            "only the three canonical vanilla dimensions with default noise and biome presets are supported";
+        assert!(first.contains(&format!("Pregen-only level metadata blocker: {noise}.")));
+        assert!(first.contains(
+            "minecraft:the_nether readiness: source level metadata blocked; canonical FULL 1, known proto 1"
+        ));
+        assert!(!first.contains("canonical finished metadata found"));
+        assert_eq!(
+            import_check(&root.0, &rejected, "nether", [0, 70, 0]).unwrap_err(),
+            noise
+        );
+        assert!(!rejected.exists());
+        assert_eq!(fs::read(root.0.join("level.dat")).unwrap(), level_bytes);
+
+        let mut canonical = level.data().clone();
+        let mut worldgen = canonical.get_compound("WorldGenSettings").unwrap().clone();
+        let mut stems = worldgen.get_compound("dimensions").unwrap().clone();
+        stems.insert(
+            "minecraft:overworld",
+            stem(
+                "minecraft:overworld",
+                "minecraft:overworld",
+                Compound::new()
+                    .with("type", "minecraft:multi_noise")
+                    .with("preset", "minecraft:overworld"),
+            ),
+        );
+        worldgen.insert("dimensions", stems);
+        worldgen.insert("seed", -42i64);
+        canonical.insert("WorldGenSettings", worldgen);
+        canonical.insert("Time", 1i64);
+        canonical.insert("DayTime", 1i64);
+        canonical.insert("GameType", 0i32);
+        canonical.insert(
+            "spawn",
+            Compound::new()
+                .with("dimension", "minecraft:overworld")
+                .with("pos", Tag::IntArray(vec![0, 64, 0]))
+                .with("yaw", 0f32)
+                .with("pitch", 0f32),
+        );
+        let encode = |data: Compound| {
+            LevelData::from_root(String::new(), Compound::new().with("Data", data))
+                .unwrap()
+                .encode_gzip()
+                .unwrap()
+        };
+        let level_bytes = encode(canonical.clone());
+        fs::write(root.0.join("level.dat"), &level_bytes).unwrap();
         let report = inspect_deep(&root.0).unwrap();
+        assert!(report.contains("Pregen-only level metadata: prerequisite passed"));
         assert!(report.contains("minecraft:the_nether readiness: canonical finished metadata found; canonical FULL 1, known proto 1"));
         assert!(report.contains("minecraft:the_end readiness: partial sample; readiness unknown"));
         assert!(report.contains("metadata check only"));
@@ -1648,6 +1692,25 @@ mod tests {
         assert_eq!(fs::read(nether).unwrap(), good);
         assert_eq!(fs::read(end).unwrap(), partial);
         assert_eq!(fs::read(root.0.join("level.dat")).unwrap(), level_bytes);
+
+        let denied_bytes = encode(canonical.with(
+            "DataPacks",
+            Compound::new().with(
+                "Enabled",
+                morecore_nbt::List::String(vec!["vanilla".into(), "file/test".into()]),
+            ),
+        ));
+        fs::write(root.0.join("level.dat"), &denied_bytes).unwrap();
+        let denied = inspect_deep(&root.0).unwrap();
+        let datapacks = "enabled non-vanilla datapacks are not supported by pregen-only import";
+        assert!(denied.contains(&format!("Pregen-only level metadata blocker: {datapacks}.")));
+        assert!(!denied.contains("canonical finished metadata found"));
+        assert_eq!(
+            import_check(&root.0, &rejected, "nether", [0, 70, 0]).unwrap_err(),
+            datapacks
+        );
+        assert!(!rejected.exists());
+        assert_eq!(fs::read(root.0.join("level.dat")).unwrap(), denied_bytes);
     }
 
     #[test]

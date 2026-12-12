@@ -41,7 +41,8 @@ const testFurnaceStone = process.env.MC_PLAIN_FURNACE_STONE === '1'
 const testFurnaceSmoothStone = process.env.MC_PLAIN_FURNACE_SMOOTH_STONE === '1'
 const testFurnaceShiftStage = process.env.MC_PLAIN_FURNACE_SHIFT_STAGE === '1'
 const testFurnaceOutputHotbar = process.env.MC_PLAIN_FURNACE_OUTPUT_HOTBAR === '1'
-const testFurnaceHotbar = testFurnaceOutputHotbar || process.env.MC_PLAIN_FURNACE_HOTBAR === '1'
+const testFurnaceHotbarReturn = process.env.MC_PLAIN_FURNACE_HOTBAR_RETURN === '1'
+const testFurnaceHotbar = testFurnaceHotbarReturn || testFurnaceOutputHotbar || process.env.MC_PLAIN_FURNACE_HOTBAR === '1'
 const testFurnaceRetainHeat = process.env.MC_PLAIN_FURNACE_RETAIN_HEAT === '1'
 const testFurnaceCharcoalRecipe = testFurnaceRetainHeat || process.env.MC_PLAIN_FURNACE_CHARCOAL_RECIPE === '1'
 const testFurnacePotato = process.env.MC_PLAIN_FURNACE_POTATO === '1'
@@ -432,7 +433,27 @@ async function check (server, state, index, enabled, stems) {
         await verifyCursor(live, 'beef:2')
         live = await action(live, 30, 0, 0)
         live = await action(live, 0, 2, 0)
-        live = await action(live, 0, 2, 0, false)
+        live = await action(live, 0, 2, 8, false)
+        if (testFurnaceHotbarReturn) {
+          live = await action(live, 1, 2, 1)
+          const starting = state.packets.length
+          const id = live.windowId
+          await wait(() => state.packets.slice(starting).some(p => p.name === 'craft_progress_bar' &&
+            p.windowId === id && p.property === 2 && p.value >= 20), 'numbered input did not start cooking')
+          live = await action(live, 1, 2, 1, false)
+          assert.equal(itemName(live.items[31]), 'coal:1', 'occupied fuel home must still refuse')
+          const cancel = state.packets.length
+          live = await action(live, 0, 2, 0)
+          assert.equal(itemName(live.items[0]), null)
+          assert.equal(itemName(live.items[30]), 'beef:2')
+          await verifyCursor(live, null)
+          await wait(() => state.packets.slice(cancel).some(p => p.name === 'craft_progress_bar' &&
+            p.windowId === id && p.property === 2 && p.value === 0), 'numbered return did not reset progress')
+          await close(live)
+          assert.deepEqual(liveState(), { 36: 'beef:2', 37: 'coal:2', 38: 'dirt:1' })
+          live = await open()
+          live = await action(live, 0, 2, 0)
+        }
         assert.equal(itemName(live.items[0]), 'beef:2')
         assert.equal(itemName(live.items[30]), null)
         assert.equal(itemName(live.items[32]), 'dirt:1')

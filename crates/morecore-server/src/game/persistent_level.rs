@@ -959,6 +959,25 @@ fn only_vanilla_datapacks(level: &LevelData) -> bool {
     }
 }
 
+/// Reads only source level metadata. This does not check terrain, landing or destination.
+pub fn check_pregen_source_level(level: &LevelData) -> Result<(), String> {
+    pregen_source_level(level).map(|_| ())
+}
+
+fn pregen_source_level(level: &LevelData) -> Result<(&Compound, WorldMetadata), String> {
+    if level.data_version() != Some(DATA_VERSION_1_21_11) || level.data().get(META_TAG).is_some() {
+        return Err("only a vanilla Java 1.21.11 source is supported".into());
+    }
+    if !only_vanilla_datapacks(level) {
+        return Err("enabled non-vanilla datapacks are not supported by pregen-only import".into());
+    }
+    let worldgen = canonical_noise(level).ok_or(
+        "only the three canonical vanilla dimensions with default noise and biome presets are supported",
+    )?;
+    let metadata = extract(level, Dimension::Overworld).map_err(|error| error.to_string())?;
+    Ok((worldgen, metadata))
+}
+
 fn worldgen_hash(worldgen: &Compound) -> Result<String, PersistentLevelError> {
     use sha2::{Digest, Sha256};
     let mut raw = Vec::new();
@@ -1172,16 +1191,7 @@ fn import_selected(
     require_file(&level_path).map_err(|e| fmt(&e))?;
     let original = LevelData::read(&level_path).map_err(|e| fmt(&e))?;
     let (flat, mut metadata, worldgen) = if pregen_only {
-        if original.data_version() != Some(DATA_VERSION_1_21_11) || original.data().get(META_TAG).is_some() {
-            return Err("only a vanilla Java 1.21.11 source is supported".into());
-        }
-        if !only_vanilla_datapacks(&original) {
-            return Err("enabled non-vanilla datapacks are not supported by pregen-only import".into());
-        }
-        let worldgen = canonical_noise(&original).ok_or(
-            "only the three canonical vanilla dimensions with default noise and biome presets are supported",
-        )?;
-        let metadata = extract(&original, Dimension::Overworld).map_err(|e| fmt(&e))?;
+        let (worldgen, metadata) = pregen_source_level(&original)?;
         (FlatSettings::default(), metadata, Some(worldgen))
     } else {
         let (flat, metadata) = vanilla_flat_profile(&original)?;

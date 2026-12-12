@@ -59,11 +59,31 @@ pub(in crate::game) fn toggle_door(
 pub(in crate::game) fn iron_door_direct_power(
     pos: BlockPos,
     state: BlockState,
-    mut loaded: impl FnMut(BlockPos) -> Option<BlockState>,
+    loaded: impl FnMut(BlockPos) -> Option<BlockState>,
 ) -> Option<[(BlockPos, BlockState); 2]> {
     if !state.is_valid() || state.block().name != "iron_door" {
         return None;
     }
+    door_pair_direct_power(pos, state, false, loaded)
+}
+
+pub(in crate::game) fn wooden_door_direct_power(
+    pos: BlockPos,
+    state: BlockState,
+    loaded: impl FnMut(BlockPos) -> Option<BlockState>,
+) -> Option<[(BlockPos, BlockState); 2]> {
+    if !state.is_valid() || !block_has_tag(state.block_id(), "wooden_doors") {
+        return None;
+    }
+    door_pair_direct_power(pos, state, true, loaded)
+}
+
+fn door_pair_direct_power(
+    pos: BlockPos,
+    state: BlockState,
+    edge_only: bool,
+    mut loaded: impl FnMut(BlockPos) -> Option<BlockState>,
+) -> Option<[(BlockPos, BlockState); 2]> {
     let lower = match state.get("half")? {
         "lower" => pos,
         "upper" => BlockPos::new(pos.x, pos.y.checked_sub(1)?, pos.z),
@@ -97,6 +117,9 @@ pub(in crate::game) fn iron_door_direct_power(
         return None;
     }
     let power = if powered { "true" } else { "false" };
+    if edge_only && base.get("powered")? == power {
+        return None;
+    }
     let replacement = base.with("powered", power)?.with("open", power)?;
     (replacement != base).then_some([(lower, replacement), (upper, replacement.with("half", "upper")?)])
 }
@@ -187,6 +210,57 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn wooden_door_preserves_manual_open_on_no_edge_and_updates_both_halves_on_real_edge() {
+        let lower = BlockPos::new(4, 8, 4);
+        let upper = lower.relative(Direction::Up);
+        let source_pos = upper.relative(Direction::East);
+        let base = BlockState::parse("oak_door[half=lower,facing=west,hinge=right,powered=false,open=true]")
+            .unwrap();
+        let top = base.with("half", "upper").unwrap();
+        let lookup = |p, source| {
+            Some(if p == lower {
+                base
+            } else if p == upper {
+                top
+            } else if p == source_pos && source {
+                BlockState::default_of("redstone_block").unwrap()
+            } else {
+                BlockState::AIR
+            })
+        };
+        assert_eq!(wooden_door_direct_power(lower, base, |p| lookup(p, false)), None);
+        let edits = wooden_door_direct_power(upper, top, |p| lookup(p, true)).unwrap();
+        assert_eq!(
+            edits,
+            [
+                (lower, base.with("powered", "true").unwrap()),
+                (upper, top.with("powered", "true").unwrap())
+            ]
+        );
+        assert_eq!(
+            wooden_door_direct_power(lower, base, |p| if p == upper { None } else { lookup(p, true) }),
+            None
+        );
+        let down = wooden_door_direct_power(lower, edits[0].1, |p| {
+            if p == lower {
+                Some(edits[0].1)
+            } else if p == upper {
+                Some(edits[1].1)
+            } else {
+                lookup(p, false)
+            }
+        })
+        .unwrap();
+        assert_eq!(
+            down,
+            [
+                (lower, base.with("open", "false").unwrap()),
+                (upper, top.with("open", "false").unwrap())
+            ]
+        );
+    }
+
     #[test]
     fn iron_door_uses_both_validated_halves_and_refuses_unknown_falling_edge() {
         let lower = BlockPos::new(4, 8, 4);

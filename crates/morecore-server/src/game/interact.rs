@@ -2314,7 +2314,15 @@ impl Region {
             };
             if ctx.config.experimental_direct_iron_doors && state.block().name == "iron_door" {
                 if let Some(edits) = block::door_use::iron_door_direct_power(pos, state, read) {
-                    self.commit_direct_iron_pair(ctx, edits);
+                    self.commit_direct_door_pair(ctx, edits);
+                }
+                continue;
+            }
+            if ctx.config.experimental_direct_wooden_doors
+                && morecore_data::block_has_tag(state.block_id(), "wooden_doors")
+            {
+                if let Some(edits) = block::door_use::wooden_door_direct_power(pos, state, read) {
+                    self.commit_direct_door_pair(ctx, edits);
                 }
                 continue;
             }
@@ -2361,7 +2369,7 @@ impl Region {
         bulbs
     }
 
-    fn commit_direct_iron_pair(&mut self, ctx: &Shared<'_>, edits: [(BlockPos, BlockState); 2]) {
+    fn commit_direct_door_pair(&mut self, ctx: &Shared<'_>, edits: [(BlockPos, BlockState); 2]) {
         if !self.can_change_blocks_raw(ctx, &edits) {
             return;
         }

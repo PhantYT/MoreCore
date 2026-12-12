@@ -146,6 +146,7 @@ pub struct ServerConfig {
     pub experimental_direct_redstone: bool,
     pub experimental_direct_iron_doors: bool,
     pub experimental_direct_fence_gates: bool,
+    pub experimental_direct_wooden_doors: bool,
     pub experimental_flat_wire: bool,
     pub experimental_sloped_wire: bool,
     pub experimental_crop_soil: bool,
@@ -631,6 +632,9 @@ impl ServerConfig {
             experimental_nether_vine_short_chain: core.world.experimental_nether_vine_short_chain
                 && !core.world.persistent,
             experimental_direct_fence_gates: core.world.experimental_direct_fence_gates
+                && core.world.experimental_direct_redstone
+                && !core.world.persistent,
+            experimental_direct_wooden_doors: core.world.experimental_direct_wooden_doors
                 && core.world.experimental_direct_redstone
                 && !core.world.persistent,
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces
