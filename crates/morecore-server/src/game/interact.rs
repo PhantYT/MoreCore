@@ -3238,6 +3238,55 @@ impl Region {
         true
     }
 
+    /// Recognized Creative cake/candle clicks are consumed, even when a
+    /// bitten cake or blocked face refuses direct decoration.
+    fn try_decorate_plain_cake(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        pos: BlockPos,
+        face: Direction,
+    ) -> bool {
+        let p = &self.players[player];
+        if p.game_mode != GameMode::Creative || !self.vetted_terrain_item_target(ctx, player, pos) {
+            return false;
+        }
+        let Some(held) = p.inventory.main_hand() else {
+            return false;
+        };
+        let Some(item) = morecore_data::ITEMS.get(usize::from(held.item)) else {
+            return false;
+        };
+        if held.damage != 0 || !(1..=i32::from(item.max_stack)).contains(&held.count) {
+            return false;
+        }
+        let Some(decorated) = block::toggle_use::candle_cake_variant(item.name) else {
+            return false;
+        };
+        let Some(cake) = self
+            .chunks
+            .loaded_terrain_block(pos)
+            .filter(|s| s.is_valid() && s.block().name == "cake")
+        else {
+            return false;
+        };
+        let [x, y, z] = p.pos;
+        let visible = clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+            self.may_use(sample.chunk())
+                && self
+                    .chunks
+                    .loaded_terrain_block(sample)
+                    .is_some_and(BlockState::is_air)
+        });
+        if !block::toggle_use::can_decorate_cake(cake)
+            || !visible
+            || !self.change_blocks(ctx, &[(pos, decorated)], None)
+        {
+            self.resend_block(ctx, player, pos);
+        }
+        true
+    }
+
     fn try_bite_plain_cake(
         &mut self,
         ctx: &Shared<'_>,
@@ -3402,6 +3451,13 @@ impl Region {
             && ctx.config.experimental_sweet_berry_harvest
             && hand == Hand::Main
             && self.try_pick_sweet_berries(ctx, i, pos, face, sequence)
+        {
+            return;
+        }
+        if may_use_block
+            && ctx.config.experimental_block_use
+            && hand == Hand::Main
+            && self.try_decorate_plain_cake(ctx, i, pos, face)
         {
             return;
         }
@@ -4321,6 +4377,7 @@ impl Region {
                 }
                 (0, 0) => p.inventory.click_plain_left(click.slot),
                 (0, 1) => p.inventory.click_plain_right(click.slot),
+                (1, 0 | 1) if crafting && click.slot == 0 => p.inventory.shift_crafting_result(),
                 (1, 0 | 1) => p.inventory.click_plain_shift(click.slot),
                 (2, 0..=8) => p.inventory.click_plain_hotbar_swap(click.slot, click.button),
                 (6, 0 | 1) => p.inventory.click_plain_collect(click.slot, click.button),

@@ -103,13 +103,21 @@ pub(in crate::game) fn output(mode: ComparatorMode, rear: u8, left: u8, right: u
     }
 }
 
-/// The direct rear comparator signal of a plain placed cake.
+/// The direct rear comparator signal of a plain or candle-decorated cake.
 pub(in crate::game) fn cake_signal(state: BlockState) -> Option<u8> {
-    if !state.is_valid() || state.block().name != "cake" {
+    if !state.is_valid() {
         return None;
     }
-    let bites: u8 = state.get("bites")?.parse().ok()?;
-    (bites <= 6).then(|| (7 - bites) * 2)
+    match state.block().name {
+        "cake" => {
+            let bites: u8 = state.get("bites")?.parse().ok()?;
+            (bites <= 6).then(|| (7 - bites) * 2)
+        }
+        name if name == "candle_cake" || name.ends_with("_candle_cake") => {
+            matches!(state.get("lit"), Some("true" | "false")).then_some(14)
+        }
+        _ => None,
+    }
 }
 
 /// Signal from a plain, ordinary chest: zero when empty, otherwise one plus
@@ -158,7 +166,10 @@ mod tests {
         }
         assert_eq!(cake_signal(BlockState::AIR), None);
         assert_eq!(cake_signal(BlockState(u16::MAX)), None);
-        assert_eq!(cake_signal(BlockState::default_of("candle_cake").unwrap()), None);
+        for name in ["candle_cake[lit=false]", "red_candle_cake[lit=true]"] {
+            assert_eq!(cake_signal(BlockState::parse(name).unwrap()), Some(14));
+        }
+        assert_eq!(cake_signal(BlockState::default_of("candle").unwrap()), None);
     }
 
     #[test]

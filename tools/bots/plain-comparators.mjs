@@ -235,7 +235,18 @@ async function check (server, actor, viewer, enabled) {
         powered(enabled && bites < 7), 'comparator strength did not follow remaining cake')
       assert.ok(prop(side, 'bites', 0))
     }
-    console.log(`PASS ${actor.version}: direct rear cake strength reads 14…0 step by step (comparator flag ${enabled}), never side cake.`)
+    if (actor.bot.registry.itemsByName.red_candle) {
+      actor.bot.chat('/gamemode creative')
+      await wait(() => actor.bot.game.gameMode === 'creative', 'could not decorate plain cake for comparator')
+      await place('cake', 2, input)
+      const candle = new Item(actor.bot.registry.itemsByName.red_candle.id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 41, item: Item.toNotch(candle) })
+      select(5)
+      use(input, 1)
+      await wait(() => both(state => block(state, input)?.name === 'red_candle_cake') &&
+        prop(output, 'power', enabled ? 14 : 0), 'candle cake must still emit 14 at the comparator rear')
+    }
+    console.log(`PASS ${actor.version}: direct rear cake strength reads 14…0 step by step, candle cakes 14 (comparator flag ${enabled}), never side cake.`)
     return
   }
   await place('redstone_lamp', 1, output)

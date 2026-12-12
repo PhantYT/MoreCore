@@ -157,6 +157,18 @@ pub(in crate::game) fn learn_plain_note_base(state: BlockState, base: BlockState
     state.with("instrument", plain_note_instrument(base)?)
 }
 
+/// Resolve an ordinary candle item to its exact, initially unlit cake variant.
+pub(in crate::game) fn candle_cake_variant(candle: &str) -> Option<BlockState> {
+    if candle != "candle" && !candle.ends_with("_candle") {
+        return None;
+    }
+    BlockState::default_of(&format!("{candle}_cake")).filter(|s| s.get("lit") == Some("false"))
+}
+
+pub(in crate::game) fn can_decorate_cake(cake: BlockState) -> bool {
+    cake.is_valid() && cake.block().name == "cake" && cake.get("bites") == Some("0")
+}
+
 /// Take exactly one of the seven slices of a plain placed cake.
 pub(in crate::game) fn bite_plain_cake(state: BlockState) -> Option<BlockState> {
     if !state.is_valid() || state.block().name != "cake" {
@@ -174,6 +186,24 @@ pub(in crate::game) fn bite_plain_cake(state: BlockState) -> Option<BlockState> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoration_requires_a_whole_cake_and_matches_the_exact_candle_color() {
+        let block = |name| BlockState::parse(name).unwrap();
+        assert!(can_decorate_cake(block("cake[bites=0]")));
+        assert!(!can_decorate_cake(block("cake[bites=1]")));
+        assert!(!can_decorate_cake(block("candle_cake[lit=false]")));
+        assert!(!can_decorate_cake(BlockState(u16::MAX)));
+        for (candle, cake) in [
+            ("candle", "candle_cake[lit=false]"),
+            ("red_candle", "red_candle_cake[lit=false]"),
+            ("cyan_candle", "cyan_candle_cake[lit=false]"),
+        ] {
+            assert_eq!(candle_cake_variant(candle), Some(block(cake)));
+        }
+        assert_eq!(candle_cake_variant("not_a_candle"), None);
+        assert_eq!(candle_cake_variant("red_torch"), None);
+    }
 
     #[test]
     fn plain_cake_has_exactly_seven_slices_and_excludes_candle_cakes() {

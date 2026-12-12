@@ -261,6 +261,26 @@ async function check (server, state, index, enabled, stems) {
     return
   }
 
+  if (process.env.MC_PLAIN_SHIFT_CRAFTING === '1') {
+    const source = await receiveMaterial('oak_log', 3)
+    await act(source, { [source]: null, cursor: 'oak_log:3' }, 'take trusted logs')
+    await act(1, { 0: 'oak_planks:4', 1: 'oak_log:3', cursor: null }, 'set up three vanilla crafts')
+    const blocker = await receiveMaterial('stone', 1)
+    await act(blocker, { [blocker]: null, cursor: 'stone:1' }, 'take unrelated stack')
+    await act(0, {}, 'cursor occupied shift result must be refused', { mode: 1, forged: true }, false)
+    await act(blocker, { [blocker]: 'stone:1', cursor: null }, 'free the cursor')
+    if (!state.legacy) {
+      await act(0, {}, 'stale shift result must be refused',
+        { mode: 1, stateId: (state.stateId + 1) & 32767, forged: true }, false)
+    }
+    await act(0, { 0: null, 1: null, 44: 'oak_planks:12' }, 'shift-take all three results',
+      { mode: 1, forged: true })
+    await act(0, {}, 'empty result cannot be taken twice', { mode: 1, forged: true }, false)
+    assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, 2, 'shift crafting spawned extra entities')
+    console.log(`PASS ${state.version}: shift-crafts exactly three results into descending inventory order without populating cursor.`)
+    return
+  }
+
   if (process.env.MC_PLAIN_NETHER_MASONRY === '1') {
     const takeIngredients = async (item, qty) => {
       const source = await receiveMaterial(item, qty)

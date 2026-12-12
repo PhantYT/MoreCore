@@ -22,13 +22,30 @@ fn plain_max(stack: ItemStack) -> Option<i32> {
 /// first eligible empty slot. The cap must agree with the canonical source item's maximum.
 /// Empty, malformed, contradictory or no-op plans return `None` with no slot changes.
 pub(super) fn plan(source: ItemStack, destinations: &[Slot], max: i32) -> Option<Plan> {
-    if plain_max(source)? != max || destinations.len() > HOTBAR_START - MAIN_START {
+    plan_slots(source, destinations, max, false)
+}
+
+/// Crafting outputs use all ordinary slots; refuse even a valid partial plan.
+pub(super) fn plan_craft_result(
+    source: ItemStack,
+    destinations: &[Slot],
+    max: i32,
+) -> Option<Vec<(usize, ItemStack)>> {
+    let (edits, remaining) = plan_slots(source, destinations, max, true)?;
+    remaining.is_none().then_some(edits)
+}
+
+fn plan_slots(source: ItemStack, destinations: &[Slot], max: i32, both_bands: bool) -> Option<Plan> {
+    let limit = if both_bands { OFFHAND } else { HOTBAR_START } - MAIN_START;
+    if plain_max(source)? != max || destinations.len() > limit {
         return None;
     }
     let destination_hotbar = destinations.first()?.0 >= HOTBAR_START;
     let mut seen: u64 = 0;
     for &(slot, stack, attested) in destinations {
-        if !(MAIN_START..OFFHAND).contains(&slot) || (slot >= HOTBAR_START) != destination_hotbar {
+        if !(MAIN_START..OFFHAND).contains(&slot)
+            || (!both_bands && (slot >= HOTBAR_START) != destination_hotbar)
+        {
             return None;
         }
         let bit = 1u64 << slot;

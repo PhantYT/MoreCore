@@ -836,7 +836,59 @@ impl Inventory {
             return false;
         };
 
-        for (slot, remaining) in (CRAFT_START..CRAFT_END).zip(plan.remaining) {
+        self.apply_crafting_grid(plan.remaining);
+        self.plain_cursor = Some(PlainCursor {
+            stack: plan.output,
+            source,
+        });
+        true
+    }
+
+    /// Recompute and shift-take each whole recipe, until the same result stops fitting.
+    /// No partial output, item spill, or consumption on an unsuccessful iteration.
+    pub(super) fn shift_crafting_result(&mut self) -> bool {
+        if self.plain_cursor.is_some() {
+            return false;
+        }
+        let mut previous_output = None;
+        // A 2x2 recipe consumes at least one unit of an input stack (at most 64).
+        for _ in 0..64 {
+            let Some(plan) = self.craft_plan() else {
+                break;
+            };
+            let output = plan.output;
+            if previous_output.is_some_and(|item| item != output.item) {
+                break;
+            }
+            let Some(limit) = Self::window_stack_limit(output) else {
+                break;
+            };
+            // Vanilla InventoryMenu reverse move, across both bands, with
+            // merges before empties. Opaque slots never merge.
+            let destinations: Vec<_> = (MAIN_START..OFFHAND)
+                .rev()
+                .map(|slot| {
+                    (
+                        slot,
+                        self.get(slot),
+                        self.same_window_count(slot, output.item).is_some(),
+                    )
+                })
+                .collect();
+            let Some(edits) = quick_move::plan_craft_result(output, &destinations, limit) else {
+                break;
+            };
+            for (slot, stack) in edits {
+                self.set_plain(slot, stack);
+            }
+            self.apply_crafting_grid(plan.remaining);
+            previous_output = Some(output.item);
+        }
+        previous_output.is_some()
+    }
+
+    fn apply_crafting_grid(&mut self, remaining: [Option<ItemStack>; 4]) {
+        for (slot, remaining) in (CRAFT_START..CRAFT_END).zip(remaining) {
             if self.get(slot) == remaining {
                 continue;
             }
@@ -846,11 +898,6 @@ impl Inventory {
                 self.set(slot, None);
             }
         }
-        self.plain_cursor = Some(PlainCursor {
-            stack: plan.output,
-            source,
-        });
-        true
     }
 
     /// Close/transition only after every cursor/grid stack fits into the ordinary inventory.
@@ -1320,6 +1367,36 @@ mod tests {
 
     fn named(name: &str, count: i32) -> ItemStack {
         ItemStack::new(morecore_data::item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn shift_crafting_repeats_into_reverse_empty_slot_and_never_uses_cursor() {
+        let mut inv = Inventory::default();
+        inv.set_plain(CRAFT_START, named("oak_log", 3));
+        assert!(inv.shift_crafting_result());
+        assert_eq!(inv.get(OFFHAND - 1), Some(named("oak_planks", 12)));
+        assert_eq!(inv.get(CRAFT_START), None);
+        assert!(inv.cursor().is_none());
+        assert!(!inv.shift_crafting_result());
+    }
+
+    #[test]
+    fn shift_crafting_only_consumes_recipes_with_whole_output_capacity() {
+        let mut inv = Inventory::default();
+        for slot in MAIN_START..OFFHAND {
+            inv.set_plain(slot, named("stone", 64));
+        }
+        inv.set_plain(MAIN_START, named("oak_planks", 61));
+        inv.set_plain(CRAFT_START, named("oak_log", 2));
+        assert!(!inv.shift_crafting_result());
+        assert_eq!(inv.get(MAIN_START), Some(named("oak_planks", 61)));
+        assert_eq!(inv.get(CRAFT_START), Some(named("oak_log", 2)));
+        inv.set_plain(HOTBAR_START, named("oak_planks", 62));
+        assert!(inv.shift_crafting_result());
+        assert_eq!(inv.get(HOTBAR_START), Some(named("oak_planks", 64)));
+        assert_eq!(inv.get(MAIN_START), Some(named("oak_planks", 63)));
+        assert_eq!(inv.get(CRAFT_START), Some(named("oak_log", 1)));
+        assert!(!inv.shift_crafting_result());
     }
 
     #[test]

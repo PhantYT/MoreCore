@@ -205,6 +205,38 @@ async function boundaryStorage () {
   console.log('PASS Anvil boundary rewrite: all three clients read four signed region/slot combinations and both sections; only the edited region changed.')
 }
 
+async function verticalStorage () {
+  const cwd = await setup('vertical', true)
+  let server = await start(cwd)
+  await joinPlayer(server, '1.21.11', 'HeightWriter')
+  const x = spot.x
+  const z = spot.z
+  const edited = [[-64, 'andesite'], [254, 'diorite'], [255, 'granite'], [256, 'glass'], [319, 'stone']]
+  for (const [y, name] of [[-65, 'glass'], [320, 'glass'], ...edited]) {
+    server.proc.stdin.write(`setblock ${x} ${y} ${z} ${name}\n`)
+  }
+  await until(() => server.lines.filter(line => line.includes("outside this world's build height")).length === 2,
+    'Commands at both out-of-bounds heights must be refused', () => server.error)
+  await stop(server)
+
+  server = await start(cwd)
+  for (const [i, version] of versions.entries()) {
+    const bot = await joinPlayer(server, version, `Height${i}`)
+    const cases = version === '1.16.5' ? edited.filter(([y]) => y >= 0 && y <= 255) : edited
+    for (const [y, name] of cases) {
+      assert.equal(bot.blockAt(new Vec3(x, y, z))?.name, name,
+        `${version}: edited world height ${y} was omitted or shifted after disk reload`)
+    }
+    for (const [y, expected] of [[0, 'bedrock'], [252, 'air'], [253, 'air']]) {
+      assert.equal(bot.blockAt(new Vec3(x, y, z))?.name, expected,
+        `${version}: invisible/out-of-range states aliased into untouched height ${y}`)
+    }
+    bot.quit()
+  }
+  await stop(server)
+  console.log('PASS height bounds: modern clients restore both legal extremes, legacy sees its unshifted 0–255 slice and out-of-bounds writes are rejected.')
+}
+
 try {
   const cwd = await setup('persistent', true)
   let server = await start(cwd)
@@ -269,6 +301,7 @@ try {
   console.log('PASS protection: corrupt region stopped the server and its bytes stayed unchanged.')
 
   if (process.env.MC_STORAGE_BOUNDARIES === '1') await boundaryStorage()
+  if (process.env.MC_STORAGE_VERTICAL_BOUNDS === '1') await verticalStorage()
 } catch (error) {
   if (running) console.error(running.lines.slice(-18).join('\n'))
   throw error

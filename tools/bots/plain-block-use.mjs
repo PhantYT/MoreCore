@@ -192,6 +192,25 @@ async function check (server, actor, viewer, enabled) {
   if (cakeFixture) {
     const cake = at(-1, 1)
     await place('cake', 0, cake)
+    const equip = (name, slot) => {
+      const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
+      select(slot)
+    }
+    if (actor.bot.registry.itemsByName.candle) {
+      for (const [pos, item] of [[at(-1, 2), 'candle'], [at(1, 1), 'red_candle']]) {
+        await place('cake', 0, pos)
+        equip(item, 5)
+        use(pos, 1)
+        if (enabled) {
+          await wait(() => both(state => block(state, pos)?.name === item + '_cake' &&
+            String(property(state, pos, 'lit')) === 'false'), 'whole cake did not take the exact unlit candle')
+        } else {
+          await sendFence()
+          assert.ok(both(state => block(state, pos)?.name === 'cake'), 'disabled opt-in unexpectedly transformed a cake')
+        }
+      }
+    }
     select(4)
     const vitals = []
     actor.bot._client.on('update_health', packet => vitals.push([packet.food, packet.foodSaturation]))
@@ -240,7 +259,27 @@ async function check (server, actor, viewer, enabled) {
     await sendFence()
     assert.equal(vitals.length, first + 7, 'extra click after last slice must not change vitals')
     assert.ok(both(state => block(state, cake)?.name === 'air'))
-    console.log(`PASS ${actor.version}: placed cake has exactly seven atomic slices, each restoring 2 hunger and 0.4 saturation.`)
+    if (actor.bot.registry.itemsByName.red_candle) {
+      // Separate this setup from the exact seven-slice vitals packet assertions.
+      actor.bot.chat('/gamemode creative')
+      await wait(() => actor.bot.game.gameMode === 'creative', 'could not replace first cake')
+      await place('cake', 0, cake)
+      select(4)
+      actor.bot.chat('/gamemode survival')
+      await wait(() => actor.bot.game.gameMode === 'survival', 'could not test partial cake')
+      actor.bot.chat('/morecore test-vitals exhaust 20')
+      await wait(() => observed(18, 0), 'could not prepare hunger for partial cake')
+      bite()
+      await wait(() => hasBites(1), 'partial cake fixture did not take one bite')
+      actor.bot.chat('/gamemode creative')
+      await wait(() => actor.bot.game.gameMode === 'creative', 'could not test decoration of bitten cake')
+      equip('red_candle', 5)
+      use(cake, 1)
+      await sendFence()
+      assert.ok(hasBites(1) && both(state => block(state, cake.offset(0, 1, 0))?.name === 'air'),
+        'a partially eaten cake should not take a candle')
+    }
+    console.log(`PASS ${actor.version}: placed cake has exactly seven atomic slices, each restoring 2 hunger and 0.4 saturation; supported whole cakes take the correct candle.`)
     return
   }
   await place('oak_door', 0, door, doorTop)

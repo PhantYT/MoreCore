@@ -225,7 +225,6 @@ pub(super) fn sample_inputs(
         let toward = direction.opposite();
         let value = match source.block().name {
             "chest" if direction == rear => chest_signal(direction, source)?,
-            "cake" if direction == rear => comparator::cake_signal(source)?,
             "redstone_block" => 15,
             "redstone_wire" => source.get("power")?.parse().ok()?,
             "repeater" if repeater::output_direction(source) == Some(toward) => {
@@ -238,6 +237,7 @@ pub(super) fn sample_inputs(
             "comparator" if comparator::output_direction(source) == Some(toward) => {
                 analog(direction, source)?
             }
+            _ if direction == rear => comparator::cake_signal(source).unwrap_or(0),
             _ => 0,
         };
         (value <= 15).then_some(value)
