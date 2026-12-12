@@ -12,7 +12,7 @@ use morecore_protocol::packets::encode;
 use morecore_protocol::packets::play::{KeepAliveS2C, PlayDisconnect, PlayPacket};
 use morecore_text::Text;
 use morecore_types::ProtocolVersion;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
@@ -156,6 +156,23 @@ enum After {
     Close,
 }
 
+/// A slow socket write must not postpone an already-requested connection close.
+/// A partially written frame is never resumed: the caller drops the connection.
+async fn write_while_open(
+    wr: &mut (impl AsyncWrite + Unpin),
+    bytes: &[u8],
+    state: &ConnState,
+) -> std::io::Result<()> {
+    tokio::select! {
+        biased;
+        () = state.writer_closed() => Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "connection closed while writing",
+        )),
+        written = wr.write_all(bytes) => written,
+    }
+}
+
 struct Writer {
     buf: Vec<u8>,
     charged: usize,
@@ -195,7 +212,7 @@ impl Writer {
             if let Some(c) = cipher {
                 c.apply(&mut self.buf);
             }
-            wr.write_all(&self.buf).await?;
+            write_while_open(wr, &self.buf, state).await?;
             self.buf.clear();
             // Keep a moderate buffer, release the rest after a burst of chunks.
             if self.buf.capacity() > 4 * WRITE_THRESHOLD {
@@ -293,6 +310,35 @@ mod tests {
     use super::super::outbound::PlayerConn;
     use super::*;
     use morecore_protocol::packets::play::RemoveEntities;
+
+    #[tokio::test]
+    async fn closing_connection_cancels_a_backpressured_play_write() {
+        let state = ConnState::new();
+        let (mut writer, mut reader) = tokio::io::duplex(16);
+        let mut received = [0; 8];
+        let (sent, read) = tokio::join!(
+            write_while_open(&mut writer, b"ordinary", &state),
+            reader.read_exact(&mut received)
+        );
+        sent.unwrap();
+        read.unwrap();
+        assert_eq!(&received, b"ordinary");
+
+        let (mut writer, mut reader) = tokio::io::duplex(1);
+        let mut prefix = [0; 1];
+        // Once one byte reaches the peer, the remainder cannot fit. Keep the
+        // peer open and ask for a close while the write is still waiting.
+        let outcome = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(write_while_open(&mut writer, b"blocked", &state), async {
+                reader.read_exact(&mut prefix).await.unwrap();
+                state.close();
+            })
+        })
+        .await
+        .expect("closure woke the saturated writer");
+        assert_eq!(&prefix, b"b");
+        assert_eq!(outcome.0.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+    }
 
     #[test]
     fn shared_unframed_bytes_pass_through_each_writers_original_framing() {

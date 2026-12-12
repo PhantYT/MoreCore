@@ -18,7 +18,8 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-crop-soil-'))
 const binary = process.env.MC_PLAIN_CROP_SOIL_BINARY
   ? resolve(process.env.MC_PLAIN_CROP_SOIL_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
-const caneColumn = process.env.MC_PLAIN_SUGAR_CANE_COLUMN_HARVEST === '1'
+const caneColumnExhaustion = process.env.MC_PLAIN_CANE_COLUMN_EXHAUSTION === '1'
+const caneColumn = caneColumnExhaustion || process.env.MC_PLAIN_SUGAR_CANE_COLUMN_HARVEST === '1'
 const caneHarvest = caneColumn || process.env.MC_PLAIN_SUGAR_CANE_HARVEST === '1'
 const caneGrowth = process.env.MC_PLAIN_SUGAR_CANE_GROWTH === '1'
 const caneSupport = process.env.MC_PLAIN_CANE_SUPPORT_LOSS === '1'
@@ -69,6 +70,7 @@ async function launch (label, experimental) {
     (experimental ? (growth ? 'experimental-natural-crop-growth = true\n' : 'experimental-crop-soil = true\n') : '') +
     (caneHarvest ? 'experimental-ground-items = true\n' : '') +
     ((caneHarvest && experimental) || caneColumn ? 'experimental-sugar-cane-harvest = true\n' : '') +
+    (caneColumnExhaustion ? 'experimental-vitals = true\n' : '') +
     (caneColumn && experimental ? 'experimental-sugar-cane-column-harvest = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -458,12 +460,24 @@ async function check (server, actor, viewer, enabled) {
       actor.bot.chat('/gamemode survival')
       await wait(() => actor.bot.game.gameMode === 'survival', 'could not test column harvest in Survival')
       actor.bot._client.write('held_item_slot', { slotId: 8 })
+      const trackedVitals = []
+      const arm = async amount => {
+        const before = actor.messages.length
+        actor.bot.chat('/morecore test-vitals exhaust ' + amount)
+        await wait(() => actor.messages.slice(before).some(text => text.includes('No visible vitals change.')),
+          'could not seed exact pending harvest exhaustion')
+      }
+      if (caneColumnExhaustion) {
+        actor.bot._client.on('update_health', packet => trackedVitals.push([packet.health, packet.food, packet.foodSaturation]))
+        await arm(3.991)
+      }
       await stage(tall)
       dig(up(tall))
       await sendFence()
       assert.ok([1, 2, 3, 4].every(n => has(tall.offset(0, n, 0), 'sugar_cane')) &&
         recordings.every(observer => lootIds(observer, tall).length === 0),
       'unsupported tall harvest changed blocks or released items')
+      if (caneColumnExhaustion) assert.deepEqual(trackedVitals, [], 'refused tall harvest cost saturation')
       for (const [soil, first, amount] of [[wet, 2, 2], [second, 1, 3]]) {
         await stage(soil)
         const start = soil.offset(0, first, 0)
@@ -491,6 +505,26 @@ async function check (server, actor, viewer, enabled) {
         assert.ok(recordings.every(record => lootIds(record, soil).length === amount), 'repeat dig produced extra ground items')
         positionPacket(actor, [soil.x + 0.375, start.y + 0.125, soil.z + 0.5], true)
         await wait(() => count() === before + amount, 'column items were not collected exactly once')
+        if (caneColumnExhaustion) {
+          if (first === 2) {
+            assert.deepEqual(trackedVitals, [], 'two released segments charged more than one direct harvest')
+          } else {
+            await wait(() => trackedVitals.length > 0, 'two direct harvests did not charge saturation')
+            assert.deepEqual(trackedVitals, [[20, 20, 4]], 'repeat or cascade spent extra saturation')
+          }
+        }
+      }
+      if (caneColumnExhaustion) {
+        if (enabled) {
+          await arm(3.995)
+          assert.deepEqual(trackedVitals, [[20, 20, 4]], 'cascade left excess hidden exhaustion')
+          actor.bot.chat('/morecore test-vitals exhaust 0.005')
+          await wait(() => trackedVitals.length === 2, 'expected residual exhaustion did not cross the marker')
+          assert.deepEqual(trackedVitals, [[20, 20, 4], [20, 20, 3]])
+        } else {
+          assert.deepEqual(trackedVitals, [], 'disabled column path cost saturation')
+        }
+        console.log(`PASS ${actor.version}: direct cane harvest exhaustion is ${enabled ? 'charged once, not for cascading drops or replay' : 'inert with column mode disabled'}.`)
       }
       console.log(`PASS ${actor.version}: bounded cane column harvest ${enabled ? 'breaks middle/base, preserves supported cane and yields one collectible item per segment' : 'stays tip-only'}.`)
       return

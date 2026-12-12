@@ -593,6 +593,20 @@ mod tests {
     }
 
     #[test]
+    fn two_direct_harvest_costs_cross_once_and_leave_the_exact_residual_exhaustion() {
+        let mut vitals = Vitals::default();
+        assert!(!vitals.exhaust(3.991));
+        assert!(!vitals.exhaust_for_mined_block());
+        assert_eq!(vitals.snapshot().saturation, 5.0);
+        assert!(vitals.exhaust_for_mined_block());
+        assert_eq!(vitals.snapshot().saturation, 4.0);
+        assert!((vitals.saved_exhaustion() - 0.001).abs() < 0.000_001);
+        assert!(!vitals.exhaust(3.995));
+        assert!(vitals.exhaust(0.005));
+        assert_eq!(vitals.snapshot().saturation, 3.0);
+    }
+
+    #[test]
     fn exact_source_water_eye_height_requires_known_cap_for_edge_cases() {
         let surface = f64::from(8.0_f32 / 9.0);
         assert!(matches!(

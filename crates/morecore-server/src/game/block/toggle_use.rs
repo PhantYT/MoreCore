@@ -439,15 +439,15 @@ pub(in crate::game) fn direct_fence_gate_power(
     state.with("powered", input)?.with("open", input)
 }
 
-/// A dry Wooden TrapDoorBlock changes open only on a real power edge,
-/// retaining its manually chosen state while the input is unchanged.
+/// Wooden trapdoors change open only on a real power edge. Manual choices
+/// survive while the input is unchanged, as do mounting and contained water.
 pub(in crate::game) fn direct_wooden_trapdoor_power(
     state: BlockState,
     neighbors: [Option<BlockState>; 6],
 ) -> Option<BlockState> {
     if !state.is_valid()
         || !block_has_tag(state.block_id(), "wooden_trapdoors")
-        || state.get("waterlogged") != Some("false")
+        || !matches!(state.get("waterlogged"), Some("true" | "false"))
         || !neighbors.iter().all(|n| n.is_some_and(BlockState::is_valid))
     {
         return None;
@@ -1001,26 +1001,29 @@ mod tests {
     }
 
     #[test]
-    fn dry_wooden_trapdoor_power_edge_preserves_manual_no_edge_and_other_shape_fields() {
-        let open =
-            BlockState::parse("oak_trapdoor[facing=west,half=top,open=true,powered=false,waterlogged=false]")
-                .unwrap();
+    fn wooden_trapdoor_power_edges_retain_manual_no_edge_and_contained_water() {
         let air = [Some(BlockState::AIR); 6];
         let mut power = air;
         power[3] = BlockState::default_of("redstone_block");
-        assert_eq!(direct_wooden_trapdoor_power(open, air), None);
-        let raised = direct_wooden_trapdoor_power(open, power).unwrap();
-        assert_eq!(raised, open.with("powered", "true").unwrap());
-        assert_eq!(
-            direct_wooden_trapdoor_power(raised, air),
-            open.with("open", "false")
-        );
-        assert_eq!(
-            direct_wooden_trapdoor_power(open.with("waterlogged", "true").unwrap(), power),
-            None
-        );
-        power[0] = None;
-        assert_eq!(direct_wooden_trapdoor_power(open, power), None);
+        for wet in ["true", "false"] {
+            let open = BlockState::parse(&format!(
+                "oak_trapdoor[facing=west,half=top,open=true,powered=false,waterlogged={wet}]"
+            ))
+            .unwrap();
+            let closed = open.with("open", "false").unwrap();
+            let raised = open.with("powered", "true").unwrap();
+            let manual_closed = raised.with("open", "false").unwrap();
+            assert_eq!(direct_wooden_trapdoor_power(open, air), None);
+            assert_eq!(direct_wooden_trapdoor_power(closed, power), Some(raised));
+            assert_eq!(direct_wooden_trapdoor_power(manual_closed, power), None);
+            assert_eq!(direct_wooden_trapdoor_power(raised, air), Some(closed));
+            assert_eq!(direct_wooden_trapdoor_power(manual_closed, air), Some(closed));
+            let mut unknown = power;
+            unknown[0] = None;
+            assert_eq!(direct_wooden_trapdoor_power(closed, unknown), None);
+            unknown[3] = Some(BlockState::AIR);
+            assert_eq!(direct_wooden_trapdoor_power(raised, unknown), None);
+        }
     }
 
     #[test]

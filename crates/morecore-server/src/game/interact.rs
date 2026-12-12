@@ -1029,6 +1029,12 @@ impl Region {
             self.players[player].last_crop_harvest_sequence = Some(sequence);
         }
         self.notify_block_changes(ctx, changes);
+        // Only the directly harvested block is playerDestroy. Cascading
+        // upper segments yield loot but do not charge extra exhaustion.
+        let player = &mut self.players[player];
+        if ctx.config.experimental_vitals && player.vitals.exhaust_for_mined_block() {
+            player.send_vitals();
+        }
         true
     }
 

@@ -3291,6 +3291,7 @@ async function check (server, actor, viewer, enabled) {
     const first = at(0, 2)
     const redundant = at(-1, 1)
     const wetInput = wet.offset(-1, 0, 0)
+    const wetRedundant = wet.offset(1, 0, 0)
     const remote = at(0, 3)
     const below = p => p.offset(0, -1, 0)
     const have = (pos, b) => both(state => block(state, pos)?.name === b)
@@ -3306,6 +3307,10 @@ async function check (server, actor, viewer, enabled) {
       select(4)
       use(dry, 2, [0.5, 0.5, 0])
     }
+    const toggleWet = () => {
+      select(4)
+      use(wet, 1, [0.5, 1, 0.5])
+    }
     await place('stone', 0, below(dry))
     await place('oak_trapdoor', 1, dry)
     await place('oak_trapdoor', 1, wet)
@@ -3320,11 +3325,27 @@ async function check (server, actor, viewer, enabled) {
     toggle()
     await wait(() => exact(dry, false, false, false), 'manual close failed before rising edge')
     const geometry = [property(actor, dry, 'facing'), property(actor, dry, 'half')]
+    const wetGeometry = [property(actor, wet, 'facing'), property(actor, wet, 'half')]
     await place('redstone_block', 1, wetInput)
+    console.log(`CONTROL ${actor.version}: direct source committed beside an actual waterlogged oak trapdoor.`)
+    await sendFence()
+    await wait(() => exact(wet, enabled, enabled, true),
+      'known direct source did not set both wet wooden trapdoor flags')
+    toggleWet()
+    await wait(() => exact(wet, !enabled, enabled, true), 'waterlogged trapdoor manual use failed')
+    await place('redstone_block', 1, wetRedundant)
+    await remove(wetInput)
+    assert.ok(exact(wet, !enabled, enabled, true), 'redundant input discarded manual waterlogged trapdoor state')
+    toggleWet()
+    await wait(() => exact(wet, enabled, enabled, true), 'manual wet trapdoor toggle before falling edge failed')
+    await remove(wetRedundant)
+    await wait(() => exact(wet, false, false, true), 'last direct source loss did not close the wet trapdoor')
+    assert.ok(prop(wet, 'facing', wetGeometry[0]) && prop(wet, 'half', wetGeometry[1]),
+      'wet power edge changed hinge geometry')
     await place('redstone_block', 1, remote)
     await sendFence()
     assert.ok(exact(dry, false, false, false) && exact(wet, false, false, true),
-      'nonadjacent or wet redstone input incorrectly changed trapdoor')
+      'nonadjacent redstone input incorrectly changed trapdoor')
     await place('redstone_block', 1, first)
     await wait(() => exact(dry, enabled, enabled, false), 'direct redstone did not change both dry wooden trapdoor flags')
     await place('redstone_block', 1, redundant)
@@ -3334,7 +3355,10 @@ async function check (server, actor, viewer, enabled) {
     await wait(() => exact(dry, false, false, false), 'last direct source loss did not close the dry trapdoor')
     assert.ok(prop(dry, 'facing', geometry[0]) && prop(dry, 'half', geometry[1]) &&
       exact(wet, false, false, true), 'input edge changed the hinge geometry or wet control')
-    console.log(`PASS ${actor.version}: ${enabled ? 'dry wooden trapdoor follows direct power edges while wet and manual no-edge controls remain' : 'direct wooden trapdoor power remains disabled'}.`)
+    select(4)
+    actor.bot._client.write('block_dig', { status: 0, location: wet, face: 1, sequence: ++actor.sequence })
+    await wait(() => have(wet, 'water') && prop(wet, 'level', 0), 'breaking the wet trapdoor did not release its source')
+    console.log(`PASS ${actor.version}: ${enabled ? 'dry and wet wooden trapdoors follow actual power edges, preserving manual state and contained water' : 'direct wooden trapdoor power remains disabled'}.`)
     return
   }
   if (wetIronTrapdoorFixture) {
