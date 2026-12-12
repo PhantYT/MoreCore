@@ -45,6 +45,8 @@ const foodKind = process.env.MC_PLAIN_FOOD_ITEM ?? 'apple'
 assert.ok(variants.has(foodKind), 'unknown food fixture item')
 const [nutrition, saturation, remainder, useTicks = 32] = variants.get(foodKind)
 const initialCount = remainder ? 1 : 2
+const offhand = process.env.MC_PLAIN_FOOD_OFFHAND === '1'
+const foodSlot = offhand ? 45 : 36
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainFood${index}`, level: 3 }))
@@ -257,22 +259,32 @@ async function check (server, state, index, enabled) {
   await wait(() => state.drops.length === 1, 'source food not spawned')
   positionPacket(state, [x + 2, 4, z], true)
   const foodId = state.bot.registry.itemsByName[foodKind].id
-  const heldCount = () => state.slots[36]?.itemId === foodId ? state.slots[36].itemCount : 0
+  const countAt = slot => state.slots[slot]?.itemId === foodId ? state.slots[slot].itemCount : 0
+  const heldCount = () => countAt(foodSlot)
   const finalItem = () => remainder
-    ? state.slots[36]?.itemId === state.bot.registry.itemsByName[remainder].id && state.slots[36].itemCount === 1
+    ? state.slots[foodSlot]?.itemId === state.bot.registry.itemsByName[remainder].id && state.slots[foodSlot].itemCount === 1
     : heldCount() === initialCount - 1
-  await wait(() => heldCount() === initialCount && state.removals.includes(state.drops[0].entityId),
+  await wait(() => countAt(36) === initialCount && state.removals.includes(state.drops[0].entityId),
     'cannot pick up server-known food items')
-  const use = (hand = 0) => state.bot._client.write('use_item', {
+  const swap = () => state.bot._client.write('block_dig', {
+    status: 6, location: { x: 0, y: 0, z: 0 }, face: 0, sequence: ++state.sequence
+  })
+  const swapTo = async (slot) => {
+    swap()
+    const other = slot === 36 ? 45 : 36
+    await wait(() => countAt(slot) === initialCount && countAt(other) === 0, 'food hand swap missing')
+  }
+  if (offhand) await swapTo(45)
+  const use = (hand = offhand ? 1 : 0) => state.bot._client.write('use_item', {
     hand, sequence: ++state.sequence, rotation: { x: 0, y: 0 }
   })
   const release = () => state.bot._client.write('block_dig', {
     status: 5, location: { x: 0, y: 0, z: 0 }, face: 0, sequence: ++state.sequence
   })
   const select = slotId => state.bot._client.write('held_item_slot', { slotId })
-  const silent = async (label, interrupt = null) => {
+  const silent = async (label, interrupt = null, hand = undefined) => {
     const before = state.health.length
-    use()
+    use(hand)
     if (interrupt) {
       // The action reaches the server, but stops before even the 16-tick finish.
       await sleep(250)
@@ -295,11 +307,19 @@ async function check (server, state, index, enabled) {
     await command('exhaust ' + (next * 4), [20, 20 - lost, 0])
   }
   await silent('releasing use early cancels consumption', release)
-  await silent('switching hotbar slots cancels consumption', async () => {
-    select(1)
-    await sendFence()
-    select(0)
-  })
+  if (offhand) {
+    await silent('main-hand request cannot consume offhand food', null, 0)
+    await silent('removing and restoring the offhand stack cancels its original timer', async () => {
+      await swapTo(36)
+      await swapTo(45)
+    })
+  } else {
+    await silent('switching hotbar slots cancels consumption', async () => {
+      select(1)
+      await sendFence()
+      select(0)
+    })
+  }
 
   const before = state.health.length
   const started = performance.now()
@@ -316,6 +336,7 @@ async function check (server, state, index, enabled) {
   assert.equal(state.health.length, before + 1, 'the same use action changed vitals again')
   assert.equal(state.completions, 1, 'one native use completion event')
   assert.equal(state.drops.length, 1, 'finished food use must not release a ghost drop')
+  if (offhand) assert.equal(state.slots[36]?.itemCount ?? 0, 0, 'offhand consumption changed the main hand')
   release()
 
   await command('damage 5', [15, 20, saturation])
@@ -325,7 +346,7 @@ async function check (server, state, index, enabled) {
   assert.deepEqual(state.health.slice(afterDamage), [], 'no fast saturation regeneration before the 80-tick period')
   await expect(afterDamage, [16, 20, Math.max(0, saturation - 1)], 'slow regeneration restores one point and charges exhaustion')
   assert.ok(performance.now() - wounded >= 3650, 'regeneration finished before its 80-tick period')
-  console.log(`PASS ${state.version}: timed ${foodKind} consumption (${useTicks} ticks)${remainder ? ' with selected-slot bowl return' : ''}, full-hunger refusal, release/hotbar cancellation, no duplicate and slow regeneration.`)
+  console.log(`PASS ${state.version}: timed ${foodKind} consumption (${useTicks} ticks)${remainder ? ' with a bowl returned to the same slot' : ''} in ${offhand ? 'the offhand' : 'the main hand'}, full-hunger refusal and cancellation, no duplicate and slow regeneration.`)
 }
 
 try {

@@ -4321,7 +4321,7 @@ impl Region {
         super::tracker::broadcast_hurt(self, ctx, j, hit_angle);
     }
 
-    pub(super) fn start_food(&mut self, i: usize, tick: u64) {
+    pub(super) fn start_food(&mut self, i: usize, tick: u64, hand: Hand) {
         let p = &mut self.players[i];
         if p.removed
             || p.awaiting_teleport.is_some()
@@ -4332,7 +4332,7 @@ impl Region {
         {
             return;
         }
-        if let Some(plan) = p.inventory.plan_plain_drop(false) {
+        if let Some(plan) = p.inventory.plan_plain_food(hand) {
             if p.eating.start(plan, tick) {
                 p.cancel_mining();
             }
@@ -4351,9 +4351,11 @@ impl Region {
                 p.regen.reset();
                 continue;
             }
-            let candidate = (p.eating.is_active() && p.inventory.cursor().is_none() && p.vitals.can_eat())
-                .then(|| p.inventory.plan_plain_drop(false))
-                .flatten();
+            let candidate = p
+                .eating
+                .hand()
+                .filter(|_| p.inventory.cursor().is_none() && p.vitals.can_eat())
+                .and_then(|hand| p.inventory.plan_plain_food(hand));
             let mut changed = false;
             if let Some((plan, food)) = p.eating.observe(candidate, tick) {
                 // Compute stats first; neither hunger nor item count changes if the

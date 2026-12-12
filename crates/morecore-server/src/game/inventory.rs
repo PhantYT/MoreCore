@@ -79,13 +79,21 @@ pub struct SlotChanges {
 pub(super) struct PlainDropPlan {
     stack: ItemStack,
     held: ItemStack,
-    selected: u8,
+    slot: usize,
     generation: u64,
 }
 
 impl PlainDropPlan {
     pub(super) fn stack(self) -> ItemStack {
         self.stack
+    }
+
+    pub(super) fn hand(self) -> Hand {
+        if self.slot == OFFHAND {
+            Hand::Off
+        } else {
+            Hand::Main
+        }
     }
 }
 
@@ -122,6 +130,8 @@ pub struct Inventory {
     trusted_combat: u64,
     /// Fresh process-wide identity for the selected plain stack or trusted tool, or zero.
     selected_generation: u64,
+    /// Independent identity of a known-plain offhand stack.
+    offhand_generation: u64,
     /// Slots whose content the client does not know yet (bit per slot).
     unsent: u64,
     state_id: i32,
@@ -138,6 +148,7 @@ impl Default for Inventory {
             trusted_hoes: 0,
             trusted_combat: 0,
             selected_generation: 0,
+            offhand_generation: 0,
             unsent: 0,
             // The join sends the empty inventory with state 1.
             state_id: 1,
@@ -156,10 +167,12 @@ impl Clone for Inventory {
             trusted_hoes: self.trusted_hoes,
             trusted_combat: self.trusted_combat,
             selected_generation: 0,
+            offhand_generation: 0,
             unsent: self.unsent,
             state_id: self.state_id,
         };
         copy.refresh_selected_generation();
+        copy.refresh_offhand_generation();
         copy
     }
 }
@@ -223,6 +236,8 @@ impl Inventory {
         self.trusted_combat &= !bit;
         if slot == self.selected_slot() {
             self.selected_generation = 0;
+        } else if slot == OFFHAND {
+            self.offhand_generation = 0;
         }
     }
 
@@ -233,6 +248,14 @@ impl Inventory {
             } else {
                 next_selected_generation()
             };
+    }
+
+    fn refresh_offhand_generation(&mut self) {
+        self.offhand_generation = if self.plain & (1 << OFFHAND) == 0 {
+            0
+        } else {
+            next_selected_generation()
+        };
     }
 
     fn set_trusted_pickaxe(&mut self, slot: usize, stack: ItemStack) {
@@ -609,20 +632,35 @@ impl Inventory {
         }
         if slot == self.selected_slot() {
             self.refresh_selected_generation();
+        } else if slot == OFFHAND {
+            self.refresh_offhand_generation();
         }
     }
 
     /// Validate a plain selected-stack drop without changing the slots or pending updates.
     pub(super) fn plan_plain_drop(&self, whole_stack: bool) -> Option<PlainDropPlan> {
-        let bit = 1 << self.selected_slot();
-        if self.slot_reserved(self.selected_slot())
-            || self.selected_generation == 0
+        self.plan_plain_hand(Hand::Main, whole_stack)
+    }
+
+    pub(super) fn plan_plain_food(&self, hand: Hand) -> Option<PlainDropPlan> {
+        self.plan_plain_hand(hand, false)
+    }
+
+    fn plan_plain_hand(&self, hand: Hand, whole_stack: bool) -> Option<PlainDropPlan> {
+        let slot = self.hand_slot(hand);
+        let generation = match hand {
+            Hand::Main => self.selected_generation,
+            Hand::Off => self.offhand_generation,
+        };
+        let bit = 1 << slot;
+        if self.slot_reserved(slot)
+            || generation == 0
             || self.plain & bit == 0
             || self.trusted_pickaxes & bit != 0
         {
             return None;
         }
-        let held = self.main_hand()?;
+        let held = self.get(slot)?;
         let max = i32::from(ITEMS.get(usize::from(held.item))?.max_stack);
         if held.item == AIR_ITEM || held.damage != 0 || !(1..=max).contains(&held.count) {
             return None;
@@ -631,8 +669,8 @@ impl Inventory {
         Some(PlainDropPlan {
             stack: ItemStack { count, ..held },
             held,
-            selected: self.selected,
-            generation: self.selected_generation,
+            slot,
+            generation,
         })
     }
 
@@ -640,11 +678,16 @@ impl Inventory {
     /// A valid commit consumes the identity, even when a partial stack remains plain.
     pub(super) fn commit_plain_drop(&mut self, plan: PlainDropPlan) -> bool {
         let whole_stack = plan.stack.count == plan.held.count;
-        if self.plan_plain_drop(whole_stack) != Some(plan) {
+        if plan.hand() != Hand::Main || self.plan_plain_drop(whole_stack) != Some(plan) {
             return false;
         }
+        self.consume_planned_stack(plan);
+        true
+    }
+
+    fn consume_planned_stack(&mut self, plan: PlainDropPlan) {
         let remaining = plan.held.count - plan.stack.count;
-        let slot = self.selected_slot();
+        let slot = plan.slot;
         if remaining == 0 {
             self.set(slot, None);
         } else {
@@ -656,28 +699,30 @@ impl Inventory {
                 },
             );
         }
-        true
     }
 
     /// Consuming a trusted non-stackable food with a remainder replaces only
-    /// that exact selected item. Unsupported inputs cannot insert or drop the remainder.
+    /// that exact held item. Unsupported inputs cannot insert or drop the remainder.
     pub(super) fn commit_plain_consumption(
         &mut self,
         plan: PlainDropPlan,
         remainder: Option<ItemStack>,
     ) -> bool {
+        if plan.stack.count != 1 || self.plan_plain_food(plan.hand()) != Some(plan) {
+            return false;
+        }
         let Some(remainder) = remainder else {
-            return plan.stack.count == 1 && self.commit_plain_drop(plan);
+            self.consume_planned_stack(plan);
+            return true;
         };
         if plan.held.count != 1
-            || self.plan_plain_drop(false) != Some(plan)
             || ITEMS.get(usize::from(plan.held.item)).map(|item| item.max_stack) != Some(1)
             || remainder.count != 1
             || Self::window_stack_limit(remainder).is_none()
         {
             return false;
         }
-        self.set_plain(self.selected_slot(), remainder);
+        self.set_plain(plan.slot, remainder);
         true
     }
 
@@ -1492,6 +1537,43 @@ mod tests {
         assert_eq!(inv.get(MAIN_START), Some(named("oak_planks", 63)));
         assert_eq!(inv.get(CRAFT_START), Some(named("oak_log", 1)));
         assert!(!inv.shift_crafting_result());
+    }
+
+    #[test]
+    fn offhand_food_tokens_are_slot_bound_single_use_and_reject_untrusted_restores() {
+        let mut inv = Inventory::default();
+        inv.set_plain(HOTBAR_START, named("apple", 2));
+        inv.set_plain(OFFHAND, named("mushroom_stew", 1));
+        let stew = inv.plan_plain_food(Hand::Off).unwrap();
+        assert_eq!(stew.stack(), named("mushroom_stew", 1));
+        assert!(!inv.commit_plain_drop(stew));
+        assert!(!inv.clone().commit_plain_consumption(stew, Some(named("bowl", 1))));
+        inv.swap_hands();
+        inv.swap_hands();
+        assert!(!inv.commit_plain_consumption(stew, Some(named("bowl", 1))));
+
+        let stew = inv.plan_plain_food(Hand::Off).unwrap();
+        let apple = inv.plan_plain_food(Hand::Main).unwrap();
+        assert!(inv.commit_plain_consumption(stew, Some(named("bowl", 1))));
+        assert_eq!(inv.off_hand(), Some(named("bowl", 1)));
+        assert_eq!(inv.plan_plain_food(Hand::Main), Some(apple));
+        assert!(!inv.commit_plain_consumption(stew, None));
+
+        inv.set(OFFHAND, Some(named("mushroom_stew", 1)));
+        assert!(inv.plan_plain_food(Hand::Off).is_none());
+    }
+
+    #[test]
+    fn offhand_food_decrements_one_attested_item_in_place() {
+        let mut inv = Inventory::default();
+        inv.set_plain(OFFHAND, named("apple", 2));
+        let apple = inv.plan_plain_food(Hand::Off).unwrap();
+        assert!(inv.commit_plain_consumption(apple, None));
+        assert_eq!(inv.off_hand(), Some(named("apple", 1)));
+        assert!(!inv.commit_plain_consumption(apple, None));
+        assert!(inv.commit_plain_consumption(inv.plan_plain_food(Hand::Off).unwrap(), None));
+        assert_eq!(inv.off_hand(), None);
+        assert!(inv.plan_plain_food(Hand::Off).is_none());
     }
 
     #[test]

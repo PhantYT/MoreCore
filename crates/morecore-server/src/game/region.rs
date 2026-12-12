@@ -1458,8 +1458,8 @@ impl Region {
                 sequence,
             } => self.handle_use_item_on(ctx, i, hand, (pos, face, cursor), sequence),
             PlayPacket::UseItem { hand, sequence } => {
-                if ctx.config.experimental_food && hand == morecore_protocol::packets::play::Hand::Main {
-                    self.start_food(i, ctx.tick);
+                if ctx.config.experimental_food {
+                    self.start_food(i, ctx.tick, hand);
                 }
                 self.ack_block_changes(i, sequence);
             }

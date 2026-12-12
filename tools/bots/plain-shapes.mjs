@@ -1242,6 +1242,19 @@ async function check (server, actor, viewer, enabled) {
   assert.ok(states.every(client => block(client, rail)?.name === (enabled ? 'air' : 'rail')),
     'isolated rail floor support opt-in/default mismatch')
   console.log(`PASS ${actor.version}: direct stone floor for isolated dry straight rail (neighbor flag ${enabled}).`)
+  if (!enabled) await dig(rail)
+  for (const name of ['powered_rail', 'detector_rail', 'activator_rail']) {
+    await place('stone', 0, railFloor)
+    await place(name, 0, rail, 90)
+    await checkProps(rail, { shape: 'east_west', powered: false, ...(!actor.legacy && { waterlogged: false }) },
+      `unpowered ${name} fixture missing`)
+    await dig(railFloor)
+    await sendFence()
+    assert.ok(states.every(client => block(client, rail)?.name === (enabled ? 'air' : name)),
+      `unpowered ${name} floor loss did not follow neighbor opt-in`)
+    if (!enabled) await dig(rail)
+  }
+  console.log(`PASS ${actor.version}: isolated unpowered powered/detector/activator rails detach from known floor (neighbor flag ${enabled}).`)
 
   if (!actor.legacy) {
     const signWall = at(2, 0)

@@ -3,7 +3,7 @@
 //! this timer never mutates inventory or hunger.
 
 use morecore_data::{ITEMS, item_by_name};
-use morecore_protocol::packets::play::ItemStack;
+use morecore_protocol::packets::play::{Hand, ItemStack};
 
 use super::inventory::PlainDropPlan;
 
@@ -75,8 +75,8 @@ pub(super) struct EatState {
 }
 
 impl EatState {
-    pub(super) fn is_active(&self) -> bool {
-        self.attempt.is_some()
+    pub(super) fn hand(&self) -> Option<Hand> {
+        self.attempt.as_ref().map(|attempt| attempt.plan.hand())
     }
 
     pub(super) fn cancel(&mut self) {
@@ -318,16 +318,16 @@ mod tests {
         let mut inventory = apple_inventory();
         let token = inventory.plan_plain_drop(false).unwrap();
         let mut eat = EatState::default();
-        assert!(!eat.is_active());
+        assert!(eat.hand().is_none());
         assert!(eat.start(token, 100));
-        assert!(eat.is_active());
+        assert!(eat.hand().is_some());
         assert_eq!(eat.observe(Some(token), 101), None);
         assert!(eat.start(token, 124));
         assert_eq!(eat.observe(Some(token), 131), None);
         assert_eq!(inventory.main_hand(), Some(stack("apple", 3)));
         let (due, _) = eat.observe(Some(token), 132).unwrap();
         assert_eq!(due, token);
-        assert!(!eat.is_active());
+        assert!(eat.hand().is_none());
         assert_eq!(eat.observe(Some(token), 133), None);
         assert!(inventory.commit_plain_drop(due));
         assert_eq!(inventory.main_hand(), Some(stack("apple", 2)));

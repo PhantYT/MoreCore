@@ -887,8 +887,9 @@ fn known_rail_floor(support: BlockState) -> Option<bool> {
     None
 }
 
-/// An isolated dry straight plain rail uses a known rigid floor. The
-/// adjacent positions at three heights must be known not to be rails.
+/// A dry flat rail uses a known rigid floor. No adjacent track may exist at
+/// any of the three connection heights. Powered specialized rails, slopes,
+/// and liquids are left to their own update rules.
 pub(in crate::game) fn isolated_rail_uses_floor(
     rail: BlockState,
     support: BlockState,
@@ -897,9 +898,13 @@ pub(in crate::game) fn isolated_rail_uses_floor(
 ) -> bool {
     face == Up
         && rail.is_valid()
-        && rail.block().name == "rail"
+        && is_rail_name(rail.block().name)
+        && (rail.block().name == "rail" || rail.get("powered") == Some("false"))
         && known_rail_floor(support) == Some(true)
-        && matches!(rail.get("shape"), Some("north_south" | "east_west"))
+        && matches!(
+            rail.get("shape"),
+            Some("north_south" | "east_west" | "north_east" | "north_west" | "south_east" | "south_west")
+        )
         && rail.get("waterlogged") == Some("false")
         && [North, South, East, West].into_iter().all(|side| {
             (-1..=1).all(|dy| {
@@ -2019,18 +2024,28 @@ mod soil_tests {
     }
 
     #[test]
-    fn only_dry_straight_plain_rail_without_known_connections_uses_rigid_floor() {
+    fn only_dry_flat_inactive_rail_without_known_connections_uses_rigid_floor() {
         let block = |name| BlockState::parse(name).unwrap();
         let support = block("stone");
         let rail = block("rail[shape=east_west,waterlogged=false]");
         let clear = |_, _| Some(BlockState::AIR);
         assert!(isolated_rail_uses_floor(rail, support, Up, clear));
         assert!(!isolated_rail_uses_floor(rail, support, North, clear));
-        for other in [
+        for eligible in [
             "rail[shape=north_west,waterlogged=false]",
+            "powered_rail[shape=east_west,powered=false,waterlogged=false]",
+            "detector_rail[shape=north_south,powered=false,waterlogged=false]",
+            "activator_rail[shape=north_south,powered=false,waterlogged=false]",
+        ] {
+            assert!(isolated_rail_uses_floor(block(eligible), support, Up, clear));
+        }
+        for other in [
             "rail[shape=ascending_east,waterlogged=false]",
             "rail[shape=north_south,waterlogged=true]",
-            "powered_rail[shape=east_west,waterlogged=false]",
+            "powered_rail[shape=east_west,powered=true,waterlogged=false]",
+            "detector_rail[shape=north_south,powered=true,waterlogged=false]",
+            "activator_rail[shape=north_south,powered=false,waterlogged=true]",
+            "powered_rail[shape=ascending_west,powered=false,waterlogged=false]",
         ] {
             assert!(!isolated_rail_uses_floor(block(other), support, Up, clear));
         }
@@ -2087,7 +2102,7 @@ mod soil_tests {
                 let rail = block(name);
                 assert_eq!(
                     isolated_rail_uses_floor(rail, floor, Up, |_, _| Some(BlockState::AIR)),
-                    valid && name == "rail"
+                    valid
                 );
             }
         }

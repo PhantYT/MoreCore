@@ -556,11 +556,12 @@ impl WorldDisk {
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |time| u32::try_from(time.as_secs()).unwrap_or(u32::MAX));
-        if !region_file_exists(&path)? && stored.revision.is_some() {
+        let existing_region = region_file_exists(&path)?;
+        if !existing_region && stored.revision.is_some() {
             return Err(WorldDiskError::StaleChunk(pos));
         }
         self.region_dir(true)?;
-        let mut region = RegionFile::open_or_create(path, region_pos)?;
+        let mut region = RegionFile::open_or_create(&path, region_pos)?;
         let on_disk = match region.read_chunk(pos)? {
             Some(record) => match record.payload {
                 ChunkPayload::Inline(data) => Some(RecordRevision::new(
@@ -578,8 +579,27 @@ impl WorldDisk {
         }
         region.write_chunk(pos, Compression::Zlib, timestamp, &encoded)?;
         stored.revision = Some(RecordRevision::new(Compression::Zlib, timestamp, &encoded, false));
+        // sync_data on the region does not persist its new directory entry. Flush the
+        // directory chain bottom-up, including the world's root for a new DIM folder.
+        // On failure the Anvil publication has already happened, so report uncertainty
+        // without dropping the new revision or retrying as if the old record remained.
+        #[cfg(unix)]
+        if !existing_region {
+            for dir in new_region_parent_dirs(&path, &self.root) {
+                if let Err(error) = File::open(dir).and_then(|directory| directory.sync_all()) {
+                    tracing::warn!(path = %dir.display(), %error, "new Anvil region directory could not be flushed");
+                }
+            }
+        }
         Ok(())
     }
+}
+
+#[cfg(unix)]
+fn new_region_parent_dirs<'a>(path: &'a Path, root: &'a Path) -> impl Iterator<Item = &'a Path> {
+    path.ancestors()
+        .skip(1)
+        .take_while(move |dir| dir.starts_with(root))
 }
 
 fn require_region_directory(path: &Path, create: bool) -> Result<(), WorldDiskError> {
@@ -1288,6 +1308,25 @@ mod tests {
             Err(WorldDiskError::InvalidRetainedChestImage(p)) if p == pos
         ));
         assert_eq!(fs::read(&path).unwrap(), before_file);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_region_flush_chain_covers_dimension_and_stops_at_world_root() {
+        let root = Path::new("/var/test/world");
+        for (relative, parents) in [
+            ("region/r.-1.0.mca", vec!["region", ""]),
+            ("DIM-1/region/r.-1.0.mca", vec!["DIM-1/region", "DIM-1", ""]),
+            ("DIM1/region/r.-1.0.mca", vec!["DIM1/region", "DIM1", ""]),
+        ] {
+            let path = root.join(relative);
+            assert_eq!(
+                new_region_parent_dirs(&path, root)
+                    .map(|dir| dir.strip_prefix(root).unwrap())
+                    .collect::<Vec<_>>(),
+                parents.into_iter().map(Path::new).collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]
