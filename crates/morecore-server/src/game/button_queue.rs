@@ -22,6 +22,7 @@ pub(super) enum ReleaseKind {
     Torch,
     Plate,
     WeightedPlate,
+    Composter,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

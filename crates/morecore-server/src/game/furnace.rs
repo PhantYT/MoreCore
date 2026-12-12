@@ -232,8 +232,12 @@ impl Furnace {
                     let Some(source) = self.sources[slot] else {
                         return false;
                     };
-                    let moved = if slot == 0 && button == 0 {
-                        self.input_count
+                    let moved = if slot == 0 {
+                        if button == 0 {
+                            self.input_count
+                        } else {
+                            self.input_count - self.input_count / 2
+                        }
                     } else {
                         1
                     };
@@ -246,13 +250,14 @@ impl Furnace {
                     self.cursor = Some((source, moved));
                 }
             }
-            FIRST_BACKPACK..=38 if button == 0 => {
+            FIRST_BACKPACK..=38 => {
                 let source = slot - FIRST_BACKPACK;
-                if let Some((home, _)) = self.cursor {
+                if let Some((home, count)) = self.cursor {
                     if home != source {
                         return false;
                     }
-                    self.cursor = None;
+                    // Return a single projected unit on right click, the whole cursor on left.
+                    self.cursor = (button == 1 && count > 1).then_some((home, count - 1));
                 } else {
                     let Some(stack) = self.source_visible(source) else {
                         return false;
@@ -260,7 +265,12 @@ impl Furnace {
                     if recipe_output(stack.item).is_none() && fuel_ticks(stack.item).is_none() {
                         return false;
                     }
-                    self.cursor = Some((source, stack.count));
+                    let lifted = if button == 0 {
+                        stack.count
+                    } else {
+                        stack.count - stack.count / 2
+                    };
+                    self.cursor = Some((source, lifted));
                 }
             }
             _ => return false,
@@ -648,7 +658,8 @@ mod tests {
         assert!(f.click(0, 0, 0));
         assert_eq!(f.contents().0[0], Some(item("beef", 3)));
         assert!(f.click(0, 0, 1));
-        assert_eq!(f.contents().0[0], Some(item("beef", 2)));
+        assert_eq!(f.contents().0[0], Some(item("beef", 1)));
+        assert_eq!(f.contents().1, Some(item("beef", 2)));
         assert!(f.click(0, 0, 0));
         assert!(f.click(32, 0, 0));
         assert!(!f.click(0, 0, 0));
@@ -679,6 +690,30 @@ mod tests {
         assert_eq!(reopened.contents().0[2], None);
         assert_eq!(reopened.contents().0[30], Some(item("beef", 1)));
         assert_eq!(reopened.contents().0[38], Some(item("cooked_beef", 2)));
+    }
+
+    #[test]
+    fn right_click_projects_rounded_half_and_returns_one_only_to_its_source() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("beef", 5));
+        backpack[28] = Some(item("coal", 4));
+        backpack[29] = Some(item("beef", 1));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(f.click(30, 0, 1));
+        assert_eq!(f.contents().1, Some(item("beef", 3)));
+        assert_eq!(f.contents().0[30], Some(item("beef", 2)));
+        assert!(!f.click(32, 0, 1));
+        assert!(f.click(30, 0, 1));
+        assert_eq!(f.contents().1, Some(item("beef", 2)));
+        assert_eq!(f.contents().0[30], Some(item("beef", 3)));
+        assert!(f.click(0, 0, 0));
+        assert!(f.click(0, 0, 1));
+        assert_eq!(f.contents().1, Some(item("beef", 1)));
+        assert_eq!(f.contents().0[0], Some(item("beef", 1)));
+        assert!(f.click(30, 0, 1));
+        assert_eq!(f.contents().1, None);
+        assert_eq!(f.contents().0[30], Some(item("beef", 4)));
+        assert_eq!(f.backpack, backpack);
     }
 
     #[test]

@@ -4401,6 +4401,132 @@ impl Region {
         self.change_blocks(ctx, &[(pos, next)], None)
     }
 
+    fn try_use_plain_composter(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        pos: BlockPos,
+        face: Direction,
+    ) -> bool {
+        use super::button_queue::{ButtonRelease, ReleaseKind};
+        use block::composter::{MATURATION_TICKS, Use};
+
+        let p = &self.players[player];
+        if p.game_mode != GameMode::Creative
+            || !self.vetted_terrain_item_target(ctx, player, pos)
+            || p.inventory.off_hand().is_some()
+        {
+            return false;
+        }
+        let held = match p.inventory.main_hand() {
+            None => None,
+            Some(stack) => {
+                let Some(item) = morecore_data::ITEMS.get(usize::from(stack.item)) else {
+                    return false;
+                };
+                if stack.damage != 0 || !(1..=i32::from(item.max_stack)).contains(&stack.count) {
+                    return false;
+                }
+                Some(item.name)
+            }
+        };
+        let Some(old) = self.chunks.loaded_terrain_block(pos) else {
+            return false;
+        };
+        let Some(plan) = block::composter::plan(old, held) else {
+            return false;
+        };
+        let (replacement, entry, reward) = match plan {
+            Use::Fill {
+                replacement,
+                maturation,
+            } => {
+                let entry = if let Some(released) = maturation {
+                    let Some(due) = ctx.tick.checked_add(MATURATION_TICKS) else {
+                        return true;
+                    };
+                    if !self.buttons.can_schedule(pos) {
+                        return true;
+                    }
+                    Some(ButtonRelease {
+                        kind: ReleaseKind::Composter,
+                        pos,
+                        expected: replacement,
+                        released,
+                        due,
+                    })
+                } else {
+                    None
+                };
+                (replacement, entry, None)
+            }
+            Use::Extract { replacement } => {
+                let Some(bone_meal) = morecore_data::item_by_name("bone_meal") else {
+                    return true;
+                };
+                let Some(id) = ctx.ground_drop_id.and_then(|ids| ids.at(0)) else {
+                    return true;
+                };
+                if self.drop_slot_count() >= super::region::GROUND_ITEM_ADMISSION
+                    || self.ground_items.try_reserve(1).is_err()
+                {
+                    return true;
+                }
+                let Some(above) = pos.y.checked_add(1).filter(|&y| y <= ctx.world.max_y()) else {
+                    return true;
+                };
+                if !self
+                    .chunks
+                    .loaded_terrain_block(BlockPos::new(pos.x, above, pos.z))
+                    .is_some_and(BlockState::is_air)
+                {
+                    return true;
+                }
+                let Some(item) = super::ground_item::GroundItem::new(
+                    id,
+                    rand::random::<u128>().max(1),
+                    [
+                        f64::from(pos.x) + 0.5,
+                        f64::from(above) + 0.125,
+                        f64::from(pos.z) + 0.5,
+                    ],
+                    ItemStack::new(bone_meal, 1),
+                    ctx.tick,
+                    ctx.world.min_y(),
+                    ctx.world.max_y(),
+                ) else {
+                    return true;
+                };
+                (replacement, None, Some(item))
+            }
+            Use::Unchanged => return true,
+        };
+        let [x, y, z] = p.pos;
+        let change = [(pos, replacement)];
+        if !clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+            self.may_use(sample.chunk())
+                && self
+                    .chunks
+                    .loaded_terrain_block(sample)
+                    .is_some_and(BlockState::is_air)
+        }) || !self.can_change_blocks_raw(ctx, &change)
+            || self.set_block(pos, replacement, ctx) != Some(old)
+        {
+            self.resend_block(ctx, player, pos);
+            return true;
+        }
+        if let Some(reward) = reward {
+            self.add_ground_item(reward);
+        }
+        self.publish_block_change(ctx, pos, old, replacement, None);
+        if let Some(entry) = entry {
+            let scheduled = self.schedule_button(entry);
+            debug_assert!(scheduled); // The same owner reserved this key before the edit.
+        }
+        self.notify_block_changes(ctx, &change);
+        true
+    }
+
     fn try_use_plain_flower_pot(
         &mut self,
         ctx: &Shared<'_>,
@@ -4815,6 +4941,13 @@ impl Region {
             && ctx.config.experimental_sweet_berry_harvest
             && hand == Hand::Main
             && self.try_pick_sweet_berries(ctx, i, pos, face, sequence)
+        {
+            return;
+        }
+        if may_use_block
+            && ctx.config.experimental_plain_composters
+            && hand == Hand::Main
+            && self.try_use_plain_composter(ctx, i, pos, face)
         {
             return;
         }

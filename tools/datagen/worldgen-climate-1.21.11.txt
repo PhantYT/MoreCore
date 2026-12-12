@@ -1,0 +1,31 @@
+quant bf7fff58 -9999 bf7ff972
+quant bf0cd014 -5500 bf0ccccd
+quant b8d1bc76 -1 b8d1b717
+quant b8d1b717 -1 b8d1b717
+quant b8d1b1b9 0 00000000
+quant 80000000 0 00000000
+quant 38d1b1b9 0 00000000
+quant 38d1b717 1 38d1b717
+quant 3dfcd6de 1234 3dfcb924
+quant 3f0cd014 5500 3f0ccccd
+quant 3f7fff58 9999 3f7ff972
+quant 41000000 80000 41000000
+band -10000 6500
+band -3501 1
+band -3500 0
+band -3499 0
+band 0 0
+band 1999 0
+band 2000 0
+band 2001 1
+band 10000 8000
+rank -.5 .2 0 0 0 0 0
+rank .4 0 .4 0 0 0 1
+rank 0 0 0 0 0 0 2
+rank -.2 .2 .22 0 0 0 2
+rank -.201 .2 .22 0 0 0 2
+rank .2 0 .3 0 0 0 2
+rank -.5 .5 .409 -.521 1.2 .8 0
+rank .4 -.1 -.4 .2 .1 .1 2
+rank -.5 -.25 .01 0 -.8 -.1 0
+rank .6 .2 .35 0 .95 .95 1

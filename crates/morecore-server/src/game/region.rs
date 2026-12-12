@@ -862,6 +862,15 @@ impl Region {
                 self.sample_due_weighted_plate(ctx, entry);
                 continue;
             }
+            if entry.kind == ReleaseKind::Composter {
+                if ctx.config.experimental_plain_composters
+                    && self.may_use(entry.pos.chunk())
+                    && self.chunks.loaded_terrain_block(entry.pos) == Some(entry.expected)
+                {
+                    self.change_blocks(ctx, &[(entry.pos, entry.released)], None);
+                }
+                continue;
+            }
             // The release belongs only to the exact original powered state, never a new block.
             if self.chunks.block(entry.pos) != Some(entry.expected) {
                 continue;
@@ -1387,6 +1396,21 @@ impl Region {
                         }
                     })
                     .unwrap_or(0)
+            }
+            Some(PlayPacket::UseItemOn {
+                hand: morecore_protocol::packets::play::Hand::Main,
+                pos,
+                ..
+            }) if config.experimental_plain_composters
+                && p.game_mode == GameMode::Creative
+                && p.inventory.main_hand().is_none()
+                && p.inventory.off_hand().is_none() =>
+            {
+                usize::from(
+                    chunks
+                        .loaded_terrain_block(*pos)
+                        .is_some_and(super::block::composter::ready),
+                )
             }
             Some(PlayPacket::UseItemOn {
                 hand: morecore_protocol::packets::play::Hand::Main,

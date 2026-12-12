@@ -23,6 +23,7 @@ const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1'
 const farmlandWaterFixture = process.env.MC_PLAIN_FARMLAND_WATER_EDITS === '1'
 const bambooFixture = process.env.MC_PLAIN_BAMBOO_SAPLING === '1'
 const flowerPotFixture = process.env.MC_PLAIN_FLOWER_POTS === '1'
+const composterFixture = process.env.MC_PLAIN_COMPOSTERS === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -78,6 +79,7 @@ async function launch (label, experimental) {
   }))))
   if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+      (composterFixture && experimental ? 'experimental-plain-composters = true\nexperimental-ground-items = true\n' : '') +
       (flowerPotFixture && experimental ? 'experimental-plain-flower-pots = true\n' : '') +
       (bambooFixture && experimental ? 'experimental-bamboo-sapling-support = true\n' : '') +
       (farmlandWaterFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\nexperimental-farmland-tilling = true\n' : '') +
@@ -226,6 +228,78 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (composterFixture) {
+    const pot = at(0, 2)
+    const stale = at(2, 0)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const level = (pos, n) => have(pos, 'composter') && both(state => property(state, pos, 'level') === String(n))
+    const clicks = pos => use(pos, 1, [0.5, 1, 0.5])
+    const hold = (name, slot, count = 1) => {
+      const item = name ? new Item(actor.bot.registry.itemsByName[name].id, count) : null
+      actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
+      select(slot)
+    }
+    const rewards = new Map(states.map(state => [state, { items: [], metadata: [] }]))
+    for (const state of states) {
+      const seen = rewards.get(state)
+      state.bot._client.on('spawn_entity', packet => {
+        if (packet.type === state.bot.registry.entitiesByName.item.id && packet.x === pot.x + 0.5 && packet.z === pot.z + 0.5) {
+          seen.items.push(packet)
+        }
+      })
+      state.bot._client.on('entity_metadata', packet => seen.metadata.push(packet))
+    }
+    const boneMeal = state => {
+      const seen = rewards.get(state)
+      if (seen.items.length !== 1) return false
+      const [{ entityId }] = seen.items
+      const key = state.legacy ? 7 : 8
+      const stack = seen.metadata.find(p => p.entityId === entityId &&
+        p.metadata?.some(m => m.key === key && m.value?.itemCount === 1))?.metadata.find(m => m.key === key)?.value
+      return state.bot.registry.items[stack?.itemId]?.name === 'bone_meal'
+    }
+    await place('composter', 0, pot)
+    hold('pumpkin_pie', 1, 7)
+    clicks(pot)
+    if (!enabled) {
+      await sendFence()
+      assert.ok(level(pot, 0), 'default off unexpectedly filled composter')
+      console.log(`PASS ${actor.version}: composter filling and maturation disabled by default.`)
+      return
+    }
+    await wait(() => level(pot, 1), 'first guaranteed composter input did not advance one level')
+    for (let n = 2; n <= 7; ++n) {
+      clicks(pot)
+      await wait(() => level(pot, n), `guaranteed input did not publish composter level ${n}`)
+    }
+    hold(null, 2)
+    clicks(pot)
+    await sleep(120)
+    assert.ok(level(pot, 7) && states.every(state => rewards.get(state).items.length === 0), 'maturation or extraction was immediate')
+    await wait(() => level(pot, 8), 'maturation did not publish level 8')
+    clicks(pot)
+    await wait(() => level(pot, 0) && states.every(boneMeal),
+      'ready composter did not reset and award bone meal')
+    hold(null, 3)
+    clicks(pot)
+    clicks(pot)
+    await sendFence()
+    assert.ok(states.every(boneMeal), 'extra composter reward or wrong count')
+
+    await place('composter', 0, stale)
+    hold('cake', 1)
+    for (let n = 1; n <= 7; ++n) {
+      clicks(stale)
+      await wait(() => level(stale, n), 'cake control did not fill composter')
+    }
+    actor.bot._client.write('block_dig', { status: 0, location: stale, face: 1, sequence: ++actor.sequence })
+    await wait(() => have(stale, 'air'), 'pending composter could not be broken')
+    await place('composter', 0, stale)
+    await sleep(1100)
+    assert.ok(level(stale, 0), 'stale maturation changed a replacement composter')
+    console.log(`PASS ${actor.version}: guaranteed composter inputs mature after a delay, award one bone meal, and cancel stale work.`)
+    return
   }
   if (flowerPotFixture) {
     const pot = at(0, 2)

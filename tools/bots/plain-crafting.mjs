@@ -34,7 +34,8 @@ const testFurnaceHotbar = testFurnaceOutputHotbar || process.env.MC_PLAIN_FURNAC
 const testFurnaceRetainHeat = process.env.MC_PLAIN_FURNACE_RETAIN_HEAT === '1'
 const testFurnaceCharcoalRecipe = testFurnaceRetainHeat || process.env.MC_PLAIN_FURNACE_CHARCOAL_RECIPE === '1'
 const testFurnacePotato = process.env.MC_PLAIN_FURNACE_POTATO === '1'
-const testFurnaceStack = testFurnacePotato || process.env.MC_PLAIN_FURNACE_STACK === '1'
+const testFurnaceRightSplit = process.env.MC_PLAIN_FURNACE_RIGHT_SPLIT === '1'
+const testFurnaceStack = testFurnaceRightSplit || testFurnacePotato || process.env.MC_PLAIN_FURNACE_STACK === '1'
 const testFurnaceOakPlanks = process.env.MC_PLAIN_FURNACE_OAK_PLANKS === '1'
 const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnace = testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass ||
@@ -555,13 +556,25 @@ async function check (server, state, index, enabled, stems) {
       if (testFurnaceStack) {
         const cooked = testFurnacePotato ? 'baked_potato' : 'cooked_beef'
         let live = await open()
+        if (testFurnaceRightSplit) {
+          live = await action(live, 30, 0, 1)
+          await verifyCursor(live, `${input}:2`)
+          assert.equal(itemName(live.items[30]), `${input}:1`)
+          live = await action(live, 33, 0, 1, false)
+          live = await action(live, 30, 0, 1)
+          await verifyCursor(live, `${input}:1`)
+          assert.equal(itemName(live.items[30]), `${input}:2`)
+          live = await action(live, 0, 0, 1)
+          await verifyCursor(live, null)
+          assert.equal(itemName(live.items[0]), `${input}:1`)
+        }
         live = await action(live, 30, 0, 0)
         live = await action(live, 0, 0, 0)
         assert.equal(itemName(live.items[0]), `${input}:3`)
         assert.equal(itemName(live.items[30]), null)
         live = await action(live, 0, 0, 1)
-        await verifyCursor(live, `${input}:1`)
-        assert.equal(itemName(live.items[0]), `${input}:2`)
+        await verifyCursor(live, `${input}:2`)
+        assert.equal(itemName(live.items[0]), `${input}:1`)
         live = await action(live, 0, 0, 0)
         await verifyCursor(live, null)
         assert.equal(itemName(live.items[0]), `${input}:3`)
@@ -598,7 +611,7 @@ async function check (server, state, index, enabled, stems) {
         assert.equal(itemName(live.items[38]), `${cooked}:2`)
         await close(live)
         assertFurnaceGround()
-        console.log(`PASS ${state.version}: backed stacked ${input} cooks twice from one coal without restaging, unspent input and reserved result reconcile exactly on close.`)
+        console.log(`PASS ${state.version}: backed stacked ${input} cooks twice from one coal without restaging, unspent input and reserved result reconcile exactly on close; right split=${testFurnaceRightSplit}.`)
         return
       }
       if (testFurnaceOakPlanks) {
