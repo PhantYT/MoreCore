@@ -1031,13 +1031,13 @@ impl Inventory {
     fn throw_slot(slot: i16, crafting: bool) -> Option<usize> {
         Self::window_click_slot(slot).or_else(|| {
             let slot = usize::try_from(slot).ok()?;
-            (crafting && (CRAFT_START..CRAFT_END).contains(&slot)).then_some(slot)
+            (slot == OFFHAND || (crafting && (CRAFT_START..CRAFT_END).contains(&slot))).then_some(slot)
         })
     }
 
     /// Q/Ctrl+Q while hovering an ordinary window-0 slot. The cursor must be
-    /// empty; crafting inputs are only eligible with the separate crafting flag.
-    /// Equipment, derived output and stacks with other provenance stay excluded.
+    /// empty; the offhand is ordinary, and crafting inputs require the separate
+    /// crafting flag. Armor, derived output and special provenance stay excluded.
     pub(super) fn plain_window_throw(&self, slot: i16, all: bool, crafting: bool) -> Option<ItemStack> {
         let slot = Self::throw_slot(slot, crafting)?;
         let special = self.trusted_hoes | self.trusted_combat;
@@ -2013,7 +2013,7 @@ mod tests {
         inv.set_plain(CRAFT_START, named("stone", 5));
         inv.set_plain(OFFHAND, named("stone", 5));
         inv.set(MAIN_START + 1, Some(named("stone", 5)));
-        for excluded in [CRAFT_START, OFFHAND, MAIN_START + 1] {
+        for excluded in [CRAFT_START, HEAD, MAIN_START + 1] {
             assert_eq!(inv.plain_window_throw(excluded as i16, false, false), None);
         }
 
@@ -2037,6 +2037,25 @@ mod tests {
     }
 
     #[test]
+    fn offhand_window_throw_keeps_the_selected_stack_and_revokes_old_hand_tokens() {
+        let mut inv = Inventory::default();
+        inv.set_plain(HOTBAR_START, named("stone", 5));
+        inv.set_plain(OFFHAND, named("stone", 3));
+        let old_hand = inv.plan_plain_hand(Hand::Off, false).unwrap();
+        let slot = OFFHAND as i16;
+        let one = named("stone", 1);
+        assert!(inv.commit_plain_window_throw(slot, false, false, one));
+        assert_ne!(inv.plan_plain_hand(Hand::Off, false), Some(old_hand));
+        assert_eq!(inv.get(OFFHAND), Some(named("stone", 2)));
+        assert_eq!(inv.get(HOTBAR_START), Some(named("stone", 5)));
+        assert!(inv.commit_plain_window_throw(slot, true, false, named("stone", 2)));
+        assert!(inv.plan_plain_hand(Hand::Off, false).is_none());
+        assert!(!inv.commit_plain_window_throw(slot, true, false, named("stone", 2)));
+        inv.set(OFFHAND, Some(one));
+        assert_eq!(inv.plain_window_throw(slot, false, false), None);
+    }
+
+    #[test]
     fn crafting_input_throw_only_debits_the_authoritative_ingredient_and_updates_preview() {
         let mut inv = Inventory::default();
         inv.set_plain(CRAFT_START, named("oak_log", 3));
@@ -2046,7 +2065,7 @@ mod tests {
         assert_eq!(inv.get(CRAFT_RESULT), Some(named("oak_planks", 4)));
         assert_eq!(inv.plain_window_throw(slot, false, false), None);
         assert_eq!(inv.plain_window_throw(CRAFT_RESULT as i16, false, true), None);
-        assert_eq!(inv.plain_window_throw(OFFHAND as i16, false, true), None);
+        assert_eq!(inv.plain_window_throw(HEAD as i16, false, true), None);
         assert_eq!(inv.plain_window_throw(slot, false, true), Some(one));
         assert!(!inv.commit_plain_window_throw(slot, false, true, named("oak_log", 2)));
         assert!(inv.commit_plain_window_throw(slot, false, true, one));

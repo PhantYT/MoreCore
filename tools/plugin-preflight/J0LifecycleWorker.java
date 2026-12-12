@@ -8,6 +8,7 @@ public final class J0LifecycleWorker {
     private State state = State.NEW;
     private int due;
     private int period;
+    private boolean failScheduled;
     private final FixtureHooks hooks = new FixtureHooks();
 
     private static final class FixtureCallbackFailure extends RuntimeException {
@@ -30,7 +31,10 @@ public final class J0LifecycleWorker {
             return "ping".startsWith(prefix) ? " ping" : "";
         }
         void onFailedCommand() { throw new FixtureCallbackFailure(); }
-        void onScheduledCallback() { ++scheduled; }
+        void onScheduledCallback(boolean fail) {
+            ++scheduled;
+            if (fail) throw new FixtureCallbackFailure();
+        }
         void onDisable(boolean fail) {
             ++disabled;
             if (fail) throw new FixtureCallbackFailure();
@@ -74,11 +78,12 @@ public final class J0LifecycleWorker {
                 hooks.onFailedCommand();
                 yield "OK UNEXPECTED";
             }
-            case "SCHEDULE 2", "SCHEDULE repeat" -> {
+            case "SCHEDULE 2", "SCHEDULE repeat", "SCHEDULE repeat-fail" -> {
                 if (state != State.ENABLED) yield "ERR STATE";
                 if (due != 0) yield "ERR PENDING";
                 due = 2;
-                period = command.equals("SCHEDULE repeat") ? 3 : 0;
+                period = command.equals("SCHEDULE 2") ? 0 : 3;
+                failScheduled = command.equals("SCHEDULE repeat-fail");
                 yield "OK SCHEDULE";
             }
             case "CANCEL" -> {
@@ -90,7 +95,7 @@ public final class J0LifecycleWorker {
             case "TICK" -> {
                 if (state != State.ENABLED) yield "ERR STATE";
                 if (due > 0 && --due == 0) {
-                    hooks.onScheduledCallback();
+                    hooks.onScheduledCallback(failScheduled);
                     due = period;
                     yield "OK TICK callback";
                 }
@@ -121,6 +126,7 @@ public final class J0LifecycleWorker {
     private void clearSchedule() {
         due = 0;
         period = 0;
+        failScheduled = false;
     }
 
     private void disable(boolean fail) {

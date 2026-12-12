@@ -484,7 +484,7 @@ pub(in crate::game) fn direct_powered_rail(
 }
 
 /// A hopper stores an inverted lock bit. Only a complete known neighborhood
-/// and exact direct redstone blocks or powered levers are read; no items move.
+/// and exact direct redstone blocks, powered levers and pressed buttons are read; no items move.
 pub(in crate::game) fn direct_hopper_lock(
     state: BlockState,
     neighbors: [Option<BlockState>; 6],
@@ -497,11 +497,11 @@ pub(in crate::game) fn direct_hopper_lock(
     {
         return None;
     }
-    let powered_lever = neighbors
-        .iter()
-        .flatten()
-        .any(|source| source.block().name == "lever" && source.get("powered") == Some("true"));
-    let enabled = if powered_lever || adjacent_redstone_block(neighbors)? {
+    let powered_switch = neighbors.iter().flatten().copied().any(|source| {
+        (source.block().name == "lever" && source.get("powered") == Some("true"))
+            || press_button(source) == Some(ButtonPress::AlreadyPowered)
+    });
+    let enabled = if powered_switch || adjacent_redstone_block(neighbors)? {
         "false"
     } else {
         "true"
@@ -843,7 +843,7 @@ mod tests {
     }
 
     #[test]
-    fn hopper_lock_accepts_only_powered_direct_lever_in_known_neighborhood() {
+    fn hopper_lock_accepts_levers_and_pressed_buttons_only_in_known_neighborhood() {
         let parse = |s: &str| BlockState::parse(s).unwrap();
         let ready = parse("hopper[facing=west,enabled=true]");
         let locked = ready.with("enabled", "false").unwrap();
@@ -855,7 +855,13 @@ mod tests {
             assert_eq!(direct_hopper_lock(locked, cells), None);
             cells[at] = cells[at].unwrap().with("powered", "false");
             assert_eq!(direct_hopper_lock(locked, cells), Some(ready));
-            cells[at] = Some(parse("stone_button[powered=true]"));
+            for name in ["stone_button", "spruce_button", "cherry_button"] {
+                cells[at] = Some(parse(&format!("{name}[powered=true]")));
+                assert_eq!(direct_hopper_lock(ready, cells), Some(locked));
+                cells[at] = cells[at].unwrap().with("powered", "false");
+                assert_eq!(direct_hopper_lock(locked, cells), Some(ready));
+            }
+            cells[at] = Some(parse("tripwire_hook[powered=true]"));
             assert_eq!(direct_hopper_lock(ready, cells), None);
             assert_eq!(direct_hopper_lock(locked, cells), Some(ready));
             cells[at] = None;

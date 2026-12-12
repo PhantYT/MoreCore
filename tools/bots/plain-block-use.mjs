@@ -128,7 +128,8 @@ const diodeFloorFixture = diodeSlabFloorFixture || process.env.MC_PLAIN_DIODE_ST
 const gateLeverFixture = process.env.MC_PLAIN_FENCE_GATE_LEVER === '1'
 const gatePowerFixture = gateLeverFixture || gateRepeaterFixture || process.env.MC_PLAIN_FENCE_GATE_POWER === '1'
 const hopperLeverFixture = process.env.MC_PLAIN_HOPPER_SIDE_LEVER === '1'
-const hopperLockFixture = hopperLeverFixture || process.env.MC_PLAIN_HOPPER_DIRECT_LOCK === '1'
+const hopperButtonFixture = process.env.MC_PLAIN_HOPPER_SIDE_BUTTON === '1'
+const hopperLockFixture = hopperButtonFixture || hopperLeverFixture || process.env.MC_PLAIN_HOPPER_DIRECT_LOCK === '1'
 const railPowerPairFixture = process.env.MC_PLAIN_DIRECT_RAIL_PAIR === '1'
 const railPowerFixture = railPowerPairFixture || process.env.MC_PLAIN_DIRECT_POWERED_RAILS === '1'
 const poweredLeverSupportFixture = process.env.MC_PLAIN_POWERED_LEVER_SUPPORT === '1'
@@ -268,7 +269,7 @@ async function launch (label, experimental) {
       (concreteWetSlabFixture ? 'experimental-water-bucket-slab = true\n' : '') +
       (concreteFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       ((concreteFixture || concreteWetSlabFixture) && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
-      (experimental || hopperLeverFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
+      (experimental || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
       (liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
       (hopperLockFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
@@ -3958,6 +3959,21 @@ async function check (server, actor, viewer, enabled) {
       await mine(lever)
       await wait(() => exact(true), 'breaking the powered lever left stale hopper lock')
       console.log(`PASS ${actor.version}: exact hopper side lever and redundant input handling (opt-in ${enabled}).`)
+    }
+    if (hopperButtonFixture) {
+      const item = actor.legacy ? 'spruce_button' : 'cherry_button'
+      const pressed = value => have(source, item) && both(state =>
+        property(state, source, 'face') === 'floor' && property(state, source, 'powered') === String(value))
+      await place(item, 0, source)
+      assert.ok(pressed(false) && exact(true), 'native floor button must start released beside enabled hopper')
+      select(4)
+      use(source, 1, [0.5, 1, 0.5])
+      await wait(() => pressed(true), 'actual attached hopper-side button never pressed')
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: actual adjacent ${item} pressed beside a west-facing hopper.`)
+      await wait(() => exact(!enabled), 'known pressed adjacent button did not lock actual hopper')
+      await wait(() => pressed(false) && exact(true), 'button pulse expiry did not unlock hopper')
+      await mine(source)
     }
     await place('redstone_block', 0, diagonal)
     await sendFence()

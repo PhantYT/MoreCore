@@ -21,7 +21,8 @@ const testHotbarSwap = process.env.MC_PLAIN_HOTBAR_SWAP === '1'
 const testCursorSwap = process.env.MC_PLAIN_CURSOR_SWAP === '1'
 const testCollect = process.env.MC_PLAIN_DOUBLE_CLICK === '1'
 const testOffhand = process.env.MC_PLAIN_OFFHAND_SWAP === '1'
-const testSlotThrow = process.env.MC_PLAIN_SLOT_THROW === '1'
+const testOffhandThrow = process.env.MC_PLAIN_OFFHAND_THROW === '1'
+const testSlotThrow = testOffhandThrow || process.env.MC_PLAIN_SLOT_THROW === '1'
 const testCursorDrop = process.env.MC_PLAIN_CURSOR_DROP === '1'
 const servers = []
 const clients = new Set()
@@ -247,11 +248,19 @@ async function check (server, state, index, enabled) {
     return action
   }
 
+  if (testOffhandThrow) {
+    state.bot._client.write('block_dig', {
+      status: 6, location: { x: 0, y: 0, z: 0 }, face: 0, sequence: 1
+    })
+    await wait(() => count(state.slots[45]) === 5 && count(state.slots[36]) === 0,
+      'server did not switch the original trusted stack to offhand')
+  }
+
   if (!enabled) {
     if (testCursorDrop) {
       click(state, 36, { forged: true })
       click(state, -999, { forged: true })
-    } else if (testSlotThrow) click(state, 36, { mode: 4, forged: true })
+    } else if (testSlotThrow) click(state, testOffhandThrow ? 45 : 36, { mode: 4, forged: true })
     else if (testOffhand) click(state, 36, { mode: 2, mouseButton: 40, forged: true })
     else if (testCollect) click(state, 9, { mode: 6, forged: true })
     else if (testHotbarSwap) click(state, 9, { mode: 2, mouseButton: 0, forged: true })
@@ -259,13 +268,18 @@ async function check (server, state, index, enabled) {
     // A following command on the same connection proves the ignored click has
     // had a chance to run; default vanilla compatibility sends no new ACK.
     await teleport(server, state, [x, 4, 7.5])
-    inventory(5, 0, 0, 'feature off')
+    if (testOffhandThrow) {
+      assert.equal(count(state.slots[45]), 5, 'default-off Q debited offhand')
+      assert.equal(count(state.slots[36]), 0, 'default-off Q moved the original stack')
+      assert.equal(state.drops.length, 1, 'default-off Q created a drop')
+    } else inventory(5, 0, 0, 'feature off')
     console.log(`PASS ${state.version}: no inventory movement without opt-in.`)
     return
   }
 
   if (testSlotThrow) {
-    await perform(36, { mode: 1 }, true, [0, 5, 0], 'shift trusted stack to backpack')
+    const source = testOffhandThrow ? 45 : 9
+    if (!testOffhandThrow) await perform(36, { mode: 1 }, true, [0, 5, 0], 'shift trusted stack to backpack')
     const direct = async (slot, mouseButton, expected, message, accepted = true, stateId = state.stateId) => {
       const first = state.packets.length
       const action = click(state, slot, { mode: 4, mouseButton, stateId, forged: true })
@@ -276,7 +290,7 @@ async function check (server, state, index, enabled) {
         if (!accepted) state.bot._client.write('transaction', { windowId: 0, action, accepted: true })
       }
       await wait(() => state.packets.slice(first).some(p => p.name === 'window_items') &&
-        count(state.slots[9]) === expected, 'no throw reconciliation: ' + message)
+        count(state.slots[source]) === expected, 'no throw reconciliation: ' + message)
       assert.equal(count(state.cursor), 0)
       assert.equal(count(state.slots[36]), 0)
     }
@@ -287,20 +301,20 @@ async function check (server, state, index, enabled) {
     }
     const original = state.stateId
     look(0)
-    await direct(9, 0, 4, 'Q throws precisely one from unselected backpack slot')
+    await direct(source, 0, 4, 'Q throws precisely one from the selected inventory source')
     if (!state.legacy) {
       assert.notEqual(state.stateId, original, 'window throw must advance state id')
-      await direct(9, 0, 4, 'stale Q changes nothing', false, original)
+      await direct(source, 0, 4, 'stale Q changes nothing', false, original)
     }
     look(180)
-    await direct(9, 1, 0, 'Ctrl+Q throws the remaining stack')
-    await direct(9, 1, 0, 'empty slot cannot throw', false)
+    await direct(source, 1, 0, 'Ctrl+Q throws the remaining stack')
+    await direct(source, 1, 0, 'empty slot cannot throw', false)
     const drops = () => state.drops.slice(1).map(p => state.dropItems.get(p.entityId)).filter(Boolean)
     await wait(() => drops().length === 2, 'missing exact thrown stacks')
     const stone = state.bot.registry.itemsByName.stone.id
     assert.deepEqual(drops().map(item => [item.itemId, count(item)]), [[stone, 1], [stone, 4]])
     assert.ok(state.slots.every(slot => count(slot) === 0), 'forged click created an inventory stack')
-    console.log(`PASS ${state.version}: Q and Ctrl+Q throw one and then the remaining stack from the backpack; stale and empty clicks yield no item.`)
+    console.log(`PASS ${state.version}: Q and Ctrl+Q throw one and then the remaining stack from ${testOffhandThrow ? 'offhand' : 'the backpack'}; stale and empty clicks yield no item.`)
     return
   }
 

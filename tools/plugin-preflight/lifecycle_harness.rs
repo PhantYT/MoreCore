@@ -187,6 +187,14 @@ fn main() {
         "OK READY\nERR STATE\nOK LOAD\nERR STATE\nOK ENABLE\nOK COMPLETE ping\nOK COMPLETE ping\nOK COMPLETE ping\nOK COMPLETE\nOK COMMAND pong\nOK DISABLE\nERR STATE\nOK TRACE 1 1 1 0 1\nOK STOP\n",
     );
     println!("J0 owned completion: fixed prefix matches only while enabled, never executes a command");
+    transcript(
+        &java,
+        &classes,
+        b"HELLO J0-1\nLOAD\nENABLE\nSCHEDULE repeat-fail\nTICK\nTRACE\nTICK\nTICK\nTICK\nTICK\nCOMMAND ping\nSCHEDULE 2\nDISABLE\nTRACE\nSTOP\n",
+        true,
+        "OK READY\nOK LOAD\nOK ENABLE\nOK SCHEDULE\nOK TICK idle\nOK TRACE 1 1 0 0 0\nERR CALLBACK\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nOK TRACE 1 1 0 1 1\nOK STOP\n",
+    );
+    println!("J0 owned scheduler failure: callback attempted once, no repeat, teardown completed");
     transcript(&java, &classes, b"HELLO J0-1\n\xff\n", false, "OK READY\n");
     let mut oversized = b"HELLO J0-1\n".to_vec();
     oversized.extend_from_slice(&[b'X'; 65]);
