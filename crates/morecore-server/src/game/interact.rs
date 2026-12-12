@@ -1406,6 +1406,7 @@ impl Region {
                 let pos = BlockPos::new(support.x, y, support.z);
                 if let Some(attachment) = self.chunks.loaded_terrain_block(pos) {
                     if (block::dry_lantern_uses_support(attachment, before, face)
+                        || block::dry_floor_candle_uses_support(attachment, before, face)
                         || block::standing_torch_uses_support(attachment, before, face)
                         || block::dry_standing_sign_uses_support(attachment, before, face)
                         || block::wool_carpet_uses_support(attachment, before, face)

@@ -705,6 +705,23 @@ pub(in crate::game) fn dry_lantern_uses_support(
         && lantern_support(support, face)
 }
 
+/// A dry floor candle only depends on the centered face immediately below.
+pub(in crate::game) fn dry_floor_candle_uses_support(
+    candle: BlockState,
+    support: BlockState,
+    face: Direction,
+) -> bool {
+    if face != Up || !candle.is_valid() || !support.is_valid() {
+        return false;
+    }
+    let name = candle.block().name;
+    let base = support.block().name;
+    (name == "candle" || name.ends_with("_candle"))
+        && candle.get("waterlogged") == Some("false")
+        && (matches!(base, "stone" | "chain" | "iron_chain") || is_slab(support) || base.ends_with("_stairs"))
+        && lantern_support(support, face)
+}
+
 /// A floor bell needs a full top face. For ceiling bells, a known
 /// centered support also accepts a vertical chain.
 pub(in crate::game) fn vertical_bell_uses_support(
@@ -2377,6 +2394,41 @@ mod soil_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn dry_candles_depend_only_on_known_centered_floor_support() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let candle = block("light_blue_candle[candles=4,lit=true,waterlogged=false]");
+        for (floor, valid) in [
+            ("stone", true),
+            ("oak_slab[type=top]", true),
+            ("oak_slab[type=bottom]", false),
+            ("oak_stairs[half=top]", true),
+            ("oak_stairs[half=bottom]", false),
+            ("iron_chain[axis=y]", true),
+            ("iron_chain[axis=x]", false),
+            ("air", false),
+        ] {
+            assert_eq!(
+                dry_floor_candle_uses_support(candle, block(floor), Up),
+                valid,
+                "{floor}"
+            );
+        }
+        let stone = block("stone");
+        assert!(dry_floor_candle_uses_support(block("candle"), stone, Up));
+        for face in [Down, East, West, North, South] {
+            assert!(!dry_floor_candle_uses_support(candle, stone, face));
+        }
+        for unrelated in [
+            block("light_blue_candle[candles=1,lit=false,waterlogged=true]"),
+            block("candle_cake"),
+            BlockState(u16::MAX),
+        ] {
+            assert!(!dry_floor_candle_uses_support(unrelated, stone, Up));
+        }
+        assert!(!dry_floor_candle_uses_support(candle, BlockState(u16::MAX), Up));
     }
 
     #[test]

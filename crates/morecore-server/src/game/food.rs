@@ -36,6 +36,9 @@ pub(super) fn food(stack: ItemStack) -> Option<Food> {
         "potato" | "dried_kelp" => (1, 0.6),
         "pumpkin_pie" => (8, 4.8),
         "cooked_chicken" => (6, 7.200_000_3),
+        "cooked_rabbit" => (5, 6.0),
+        "cod" | "salmon" => (2, 0.4),
+        "tropical_fish" => (1, 0.2),
         "cooked_mutton" => (6, 9.6),
         "cooked_cod" => (5, 6.0),
         "cooked_salmon" => (6, 9.6),
@@ -183,6 +186,7 @@ mod tests {
             stack("melon", 1),
             stack("poisonous_potato", 1),
             stack("chicken", 1),
+            stack("pufferfish", 1),
             stack("apple", 65),
             stack("apple", 0),
             stack("apple", 1).with_damage(1),
@@ -293,6 +297,32 @@ mod tests {
             assert_eq!(inventory.main_hand(), Some(stack(name, 2)));
             assert!(!inventory.commit_plain_consumption(due, meat.remainder));
             assert_eq!(eat.observe(Some(token), 133), None);
+        }
+    }
+
+    #[test]
+    fn plain_fish_and_cooked_rabbit_finish_once_from_a_stack() {
+        for (name, nutrition, saturation) in [
+            ("cod", 2, 0.4),
+            ("salmon", 2, 0.4),
+            ("tropical_fish", 1, 0.2),
+            ("cooked_rabbit", 5, 6.0),
+        ] {
+            let mut inventory = Inventory::default();
+            assert_eq!(inventory.insert_plain(stack(name, 2)), None);
+            let plan = inventory.plan_plain_drop(false).unwrap();
+            let mut eat = EatState::default();
+            assert!(eat.start(plan, 100));
+            assert_eq!(eat.observe(Some(plan), 131), None);
+            let (due, meal) = eat.observe(Some(plan), 132).unwrap();
+            assert_eq!(
+                (meal.nutrition, meal.saturation, meal.remainder),
+                (nutrition, saturation, None)
+            );
+            assert!(inventory.commit_plain_consumption(due, meal.remainder));
+            assert_eq!(inventory.main_hand(), Some(stack(name, 1)));
+            assert!(!inventory.commit_plain_consumption(due, meal.remainder));
+            assert_eq!(eat.observe(Some(plan), 133), None);
         }
     }
 

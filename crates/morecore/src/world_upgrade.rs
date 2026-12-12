@@ -71,14 +71,14 @@ pub fn prepare(source: &Path, dest: &Path) -> Result<String, String> {
     let world = dest.join("world");
     let copy_result = (|| {
         fs::create_dir(&world)?;
-        for (rel, entry) in plan.entries {
-            let from = source.join(&rel);
-            let to = world.join(&rel);
+        for (rel, entry) in &plan.entries {
+            let from = source.join(rel);
+            let to = world.join(rel);
             let result = match entry {
                 Entry::Directory => {
                     plain_directory(&fs::symlink_metadata(&from)?).and_then(|()| fs::create_dir(&to))
                 }
-                Entry::File(size) => copy_file(&from, &to, size),
+                Entry::File(size) => copy_file(&from, &to, *size),
             };
             result.map_err(|error| invalid(format!("{rel:?}: {error}")))?;
         }
@@ -88,6 +88,10 @@ pub fn prepare(source: &Path, dest: &Path) -> Result<String, String> {
                 "source level.dat changed after preflight; use an offline snapshot",
             ));
         }
+        // File contents are already synced. On Unix, also publish their directory
+        // entries bottom-up before reporting that the staging world is ready.
+        #[cfg(unix)]
+        plan.sync_destination(&world, &dest, &parent, |path| File::open(path)?.sync_all())?;
         Ok::<(), io::Error>(())
     })();
     copy_result.map_err(|error| {
@@ -112,6 +116,28 @@ pub fn prepare(source: &Path, dest: &Path) -> Result<String, String> {
 }
 
 impl Plan {
+    #[cfg(unix)]
+    fn sync_destination(
+        &self,
+        world: &Path,
+        dest: &Path,
+        parent: &Path,
+        mut sync: impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        // visit records every parent before its descendants. Reverse that list so
+        // each nested directory is durable before its entry in its parent.
+        for (rel, entry) in self.entries.iter().rev() {
+            if matches!(entry, Entry::Directory) {
+                let path = world.join(rel);
+                sync(&path).map_err(|error| invalid(format!("cannot sync {path:?}: {error}")))?;
+            }
+        }
+        for path in [world, dest, parent] {
+            sync(path).map_err(|error| invalid(format!("cannot sync {path:?}: {error}")))?;
+        }
+        Ok(())
+    }
+
     fn visit(&mut self, root: &Path, rel: &Path, depth: usize) -> io::Result<()> {
         if depth > MAX_DEPTH {
             return Err(invalid("source exceeds directory depth 32"));
@@ -357,6 +383,52 @@ mod tests {
             assert_eq!(fs::read_dir(&dest).unwrap().count(), 1);
             assert!(prepare(&source, &dest).unwrap_err().contains("already exists"));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_directories_sync_children_first_and_errors_stop_publication() {
+        let plan = Plan {
+            entries: vec![
+                ("DIM-1".into(), Entry::Directory),
+                ("DIM-1/region".into(), Entry::Directory),
+                ("DIM-1/region/r.-1.2.mca".into(), Entry::File(3)),
+                ("empty".into(), Entry::Directory),
+            ],
+            ..Plan::default()
+        };
+        let parent = Path::new("base");
+        let dest = parent.join("staging");
+        let world = dest.join("world");
+        let mut synced = Vec::new();
+        plan.sync_destination(&world, &dest, parent, |path| {
+            synced.push(path.to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            synced,
+            [
+                world.join("empty"),
+                world.join("DIM-1/region"),
+                world.join("DIM-1"),
+                world.clone(),
+                dest.clone(),
+                parent.to_path_buf(),
+            ]
+        );
+        let mut attempts = Vec::new();
+        let err = plan
+            .sync_destination(&world, &dest, parent, |path| {
+                attempts.push(path.to_path_buf());
+                if path == world {
+                    return Err(io::Error::other("could not flush world entries"));
+                }
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("could not flush world entries"));
+        assert_eq!(attempts, synced[..4]);
     }
 
     #[test]

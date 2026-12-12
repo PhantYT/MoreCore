@@ -398,6 +398,39 @@ async function importPlaceholderStorage () {
   console.log('PASS flat import: one real record is readable and the copied empty placeholder stays byte-identical through import and play.')
 }
 
+async function legacyUpgradeStaging () {
+  const cmd = promisify(execFile)
+  for (const [version, dataVersion] of [['1.16.5', 2586], ['1.21.4', 4189]]) {
+    const source = join(root, `upgrade-source-${version}`)
+    const dest = join(root, `upgrade-staging-${version}`)
+    const nested = join(source, 'DIM-1', 'region')
+    await mkdir(nested, { recursive: true })
+    await mkdir(join(source, 'empty'))
+    const level = gzipSync(nbt.writeUncompressed({
+      type: 'compound',
+      name: '',
+      value: { Data: { type: 'compound', value: { DataVersion: { type: 'int', value: dataVersion } } } }
+    }))
+    const lock = Buffer.from('source only')
+    const region = Buffer.alloc(8192)
+    await writeFile(join(source, 'level.dat'), level)
+    await writeFile(join(source, 'session.lock'), lock)
+    await writeFile(join(nested, 'r.-1.2.mca'), region)
+    const { stdout } = await cmd(binary, ['world-upgrade-prepare', source, dest], { timeout: 15_000 })
+    assert.ok(stdout.includes(`Copied Java ${version} world`))
+    const world = join(dest, 'world')
+    assert.deepEqual(await readdir(dest), ['world'])
+    assert.deepEqual(await readdir(join(world, 'empty')), [])
+    assert.deepEqual(await readFile(join(world, 'level.dat')), level)
+    assert.deepEqual(await readFile(join(world, 'DIM-1', 'region', 'r.-1.2.mca')), region)
+    await assert.rejects(stat(join(world, 'session.lock')), { code: 'ENOENT' })
+    assert.deepEqual(await readFile(join(source, 'session.lock')), lock)
+    assert.deepEqual(await readFile(join(source, 'level.dat')), level)
+    assert.deepEqual(await readFile(join(nested, 'r.-1.2.mca')), region)
+  }
+  console.log('PASS legacy upgrade staging: CLI copied both synthetic legacy worlds, including nested and empty directories, without modifying the source or starting Java.')
+}
+
 async function verticalStorage () {
   const cwd = await setup('vertical', true)
   let server = await start(cwd)
@@ -499,6 +532,7 @@ try {
   if (process.env.MC_STORAGE_VERTICAL_BOUNDS === '1') await verticalStorage()
   if (process.env.MC_STORAGE_EMPTY_REGION === '1') await emptyRegionStorage()
   if (process.env.MC_STORAGE_IMPORT_PLACEHOLDER === '1') await importPlaceholderStorage()
+  if (process.env.MC_STORAGE_UPGRADE_STAGING === '1') await legacyUpgradeStaging()
 } catch (error) {
   if (running) console.error(running.lines.slice(-18).join('\n'))
   throw error

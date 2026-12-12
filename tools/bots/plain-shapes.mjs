@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-shapes-'))
 const binary = process.env.MC_PLAIN_SHAPES_BINARY
   ? resolve(process.env.MC_PLAIN_SHAPES_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const candleSupport = process.env.MC_PLAIN_CANDLE_SUPPORT === '1'
 const torchHarvest = process.env.MC_PLAIN_TORCH_HARVEST === '1'
 const flowerHarvest = process.env.MC_PLAIN_FLOWER_HARVEST === '1'
 const fungusHarvest = process.env.MC_PLAIN_FUNGUS_HARVEST === '1'
@@ -25,7 +26,7 @@ const rootsHarvest = process.env.MC_PLAIN_NETHER_ROOTS_HARVEST === '1'
 const pickleHarvest = process.env.MC_PLAIN_SEA_PICKLE_HARVEST === '1'
 const tallFlowerHarvest = process.env.MC_PLAIN_TALL_FLOWER_HARVEST === '1'
 const selectedHarvests = [torchHarvest, flowerHarvest, fungusHarvest, rootsHarvest, pickleHarvest, tallFlowerHarvest].filter(Boolean).length
-if (selectedHarvests > 1) throw new Error('select one harvest fixture at a time')
+if (selectedHarvests + Number(candleSupport) > 1) throw new Error('select one special fixture at a time')
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -217,6 +218,62 @@ async function check (server, actor, viewer, enabled) {
     facing: 'south', half: 'bottom', shape, waterlogged: false
   }, label)
 
+  const ladder = (support, direction, name = 'ladder') => {
+    const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 39, item: Item.toNotch(item) })
+    actor.bot._client.write('held_item_slot', { slotId: 3 })
+    actor.bot._client.write('block_place', {
+      hand: 0, location: support, direction, cursorX: 0.5, cursorY: 0.5,
+      cursorZ: direction === 3 ? 1 : direction === 2 ? 0 : 0.5,
+      insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
+    })
+  }
+  const chainItem = actor.bot.registry.itemsByName.iron_chain ? 'iron_chain' : 'chain'
+  const checkCandles = async (floor, decoy) => {
+    if (!actor.bot.registry.itemsByName.light_blue_candle) {
+      assert.equal(actor.version, '1.16.5', 'expected candles in both modern clients')
+      return
+    }
+    const candle = floor.offset(0, 1, 0)
+    await place('oak_slab', 0, floor)
+    await checkProps(floor, { type: 'bottom' }, 'partial candle floor fixture')
+    ladder(floor, 1, 'light_blue_candle')
+    await sendFence()
+    assert.ok(states.every(client => block(client, candle)?.name === 'air'),
+      'bottom slab incorrectly supported a candle')
+    await dig(floor)
+    await place(chainItem, 0, floor)
+    await checkProps(floor, { axis: 'y' }, 'vertical candle support fixture')
+    ladder(floor, 1, 'light_blue_candle')
+    await wait(() => states.every(client => block(client, candle)?.name === 'light_blue_candle'),
+      'vertical chain center did not support a candle')
+    await checkProps(candle, { candles: 1, lit: false, waterlogged: false }, 'initial candle')
+    ladder(candle, 1, 'light_blue_candle')
+    await checkProps(candle, { candles: 2, lit: false, waterlogged: false }, 'second candle on a live support')
+    await place('stone', 0, decoy)
+    await dig(decoy)
+    await sendFence()
+    await checkProps(candle, { candles: 2, lit: false, waterlogged: false }, 'wrong support changed candle')
+    await dig(floor)
+    await sendFence()
+    if (enabled) {
+      assert.ok(states.every(client => block(client, candle)?.name === 'air'),
+        'direct centered support break did not remove the dry candles for both clients')
+    } else {
+      ladder(candle, 1, 'light_blue_candle')
+      await sendFence()
+      await checkProps(candle, { candles: 2, lit: false, waterlogged: false },
+        'default support break changed existing candles or allowed unsupported stacking')
+      await dig(candle)
+    }
+    console.log(`PASS ${actor.version}: direct candle support break (opt-in ${enabled}), side break ignored.`)
+  }
+  if (candleSupport) {
+    await place('stone', 0, at(-3, 1))
+    await checkCandles(at(-3, 0), at(-3, 1).offset(0, 1, 0))
+    return
+  }
+
   if (!pickleHarvest) {
     await place('oak_stairs', 0, steps)
     await stairShape('straight', 'isolated stairs should be straight along yaw')
@@ -232,16 +289,6 @@ async function check (server, actor, viewer, enabled) {
     await stairShape('straight', 'removing back stair did not restore straight shape')
   }
 
-  const ladder = (support, direction, name = 'ladder') => {
-    const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
-    actor.bot._client.write('set_creative_slot', { slot: 39, item: Item.toNotch(item) })
-    actor.bot._client.write('held_item_slot', { slotId: 3 })
-    actor.bot._client.write('block_place', {
-      hand: 0, location: support, direction, cursorX: 0.5, cursorY: 0.5,
-      cursorZ: direction === 3 ? 1 : direction === 2 ? 0 : 0.5,
-      insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
-    })
-  }
   if (pickleHarvest) {
     const dry = at(-2, 2)
     const wet = at(2, 2).offset(0, -1, 0)
@@ -531,7 +578,6 @@ async function check (server, actor, viewer, enabled) {
   console.log(`PASS ${actor.version}: standing torch centered support on slab/stair geometry.`)
 
 
-  const chainItem = actor.bot.registry.itemsByName.iron_chain ? 'iron_chain' : 'chain'
   const uprightChain = at(2, 1)
   await place(chainItem, 1, uprightChain)
   await checkProps(uprightChain, { axis: 'y' }, 'vertical chain fixture')
@@ -1066,33 +1112,7 @@ async function check (server, actor, viewer, enabled) {
   }
   console.log(`PASS ${actor.version}: stone supports for standing and wall banners (neighbor flag ${enabled}).`)
 
-  if (actor.bot.registry.itemsByName.light_blue_candle) {
-    await place('oak_slab', 0, cakeFloor)
-    await checkProps(cakeFloor, { type: 'bottom' }, 'partial candle floor fixture')
-    ladder(cakeFloor, 1, 'light_blue_candle')
-    await sendFence()
-    assert.ok(states.every(client => block(client, cakePos)?.name === 'air'),
-      'bottom slab incorrectly supported a candle')
-    await dig(cakeFloor)
-    await place(chainItem, 0, cakeFloor)
-    await checkProps(cakeFloor, { axis: 'y' }, 'vertical candle support fixture')
-    ladder(cakeFloor, 1, 'light_blue_candle')
-    await wait(() => states.every(client => block(client, cakePos)?.name === 'light_blue_candle'),
-      'vertical chain center did not support a candle')
-    await checkProps(cakePos, { candles: 1, lit: false, waterlogged: false }, 'initial candle')
-    ladder(cakePos, 1, 'light_blue_candle')
-    await checkProps(cakePos, { candles: 2, lit: false, waterlogged: false }, 'second candle on a live support')
-    await dig(cakeFloor)
-    await sendFence()
-    ladder(cakePos, 1, 'light_blue_candle')
-    await sendFence()
-    await checkProps(cakePos, { candles: 2, lit: false, waterlogged: false },
-      'losing the base must not delete existing candles or permit unsupported stacking')
-    await dig(cakePos)
-    console.log(`PASS ${actor.version}: candle placement and stacking require floor center without new detachment.`)
-  } else {
-    assert.equal(actor.version, '1.16.5', 'expected candles in both modern clients')
-  }
+  await checkCandles(cakeFloor, cakeDecoy)
 
   await place('oak_slab', 0, cakeFloor)
   await checkProps(cakeFloor, { type: 'bottom' }, 'partial sea pickle floor fixture')
