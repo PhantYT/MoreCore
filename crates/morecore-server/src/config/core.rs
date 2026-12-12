@@ -48,6 +48,8 @@ experimental-placement-sound = false
 experimental-comparators = false
 # Operator test fixtures for static server-created ground items (no drops/physics).
 experimental-ground-items = false
+# Merge eligible exact-position static item drops within a volatile region.
+experimental-static-item-merging = false
 # 3x3 workbench furnace slice. Requires volatile experimental plain inventory.
 experimental-workbench = false
 # Session-only native furnace: beef with coal, requires volatile plain inventory.
@@ -173,6 +175,7 @@ pub struct WorldSection {
     pub experimental_falling_concrete_powder: bool,
     pub experimental_falling_powder_water_contact: bool,
     pub experimental_ground_items: bool,
+    pub experimental_static_item_merging: bool,
     pub experimental_wheat_harvest: bool,
     pub experimental_carrot_harvest: bool,
     pub experimental_beetroot_harvest: bool,
@@ -241,6 +244,7 @@ pub struct WorldSection {
     pub experimental_redstone_torches: bool,
     pub experimental_neighbor_connections: bool,
     pub experimental_pane_slab_faces: bool,
+    pub experimental_snowy_ground: bool,
     pub experimental_ground_drops: bool,
     pub experimental_plain_inventory: bool,
     pub experimental_plain_crafting: bool,
@@ -279,6 +283,7 @@ impl Default for WorldSection {
             experimental_survival_mining: false,
             experimental_ripe_fruit_harvest: false,
             experimental_ground_items: false,
+            experimental_static_item_merging: false,
             experimental_wheat_harvest: false,
             experimental_carrot_harvest: false,
             experimental_beetroot_harvest: false,
@@ -347,6 +352,7 @@ impl Default for WorldSection {
             experimental_redstone_torches: false,
             experimental_neighbor_connections: false,
             experimental_pane_slab_faces: false,
+            experimental_snowy_ground: false,
             experimental_ground_drops: false,
             experimental_plain_inventory: false,
             experimental_plain_crafting: false,

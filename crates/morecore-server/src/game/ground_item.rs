@@ -2,7 +2,7 @@
 //!
 //! The region owns this object. Its caller checks world/region membership, sent chunks, range,
 //! client representability and inventory admission before showing an item or consuming its stack.
-//! No horizontal motion, fluid physics, merging or persistence is modeled here.
+//! No horizontal motion, fluid physics or persistence is modeled here.
 
 use morecore_data::{AIR_ITEM, ITEMS};
 use morecore_protocol::packets::play::{ItemEntityAppearance, ItemStack};
@@ -205,6 +205,37 @@ impl GroundItem {
                 .is_some_and(|age| (PICKUP_DELAY..LIFETIME).contains(&age))
     }
 
+    /// Bit-exact XYZ and canonical item identity: no near-cell, moving or
+    /// still-delayed drops join a static merge pass.
+    pub(super) fn static_merge_key(&self, now: u64) -> Option<([u64; 3], u16)> {
+        (self.fall.is_none() && self.ready_for_pickup(now))
+            .then(|| (self.pos.map(f64::to_bits), self.stack.item))
+    }
+
+    /// Take a complete compatible donor only when both whole counts fit.
+    /// Keep the oldest expiry, so merging cannot refresh item lifetime.
+    pub(super) fn merge_static_from(&mut self, donor: &mut Self, now: u64) -> bool {
+        let Some(key) = self.static_merge_key(now) else {
+            return false;
+        };
+        if donor.static_merge_key(now) != Some(key) {
+            return false;
+        }
+        let max = i32::from(ITEMS[usize::from(self.stack.item)].max_stack);
+        let Some(count) = self
+            .stack
+            .count
+            .checked_add(donor.stack.count)
+            .filter(|count| *count <= max)
+        else {
+            return false;
+        };
+        self.stack.count = count;
+        self.born = self.born.min(donor.born);
+        donor.stack.count = 0;
+        true
+    }
+
     /// Consume up to the accepted inventory amount; caller checks range and room first.
     pub fn take(&mut self, now: u64, amount: i32) -> Option<ItemStack> {
         if amount <= 0 || !self.ready_for_pickup(now) {
@@ -252,6 +283,39 @@ mod tests {
 
     fn drop_at(tick: u64) -> GroundItem {
         GroundItem::new(42, 17, [-0.5, 65.25, -16.1], gold(5), tick, -64, 319).unwrap()
+    }
+
+    #[test]
+    fn exact_static_merge_moves_whole_stack_once_without_refreshing_expiry() {
+        let mut dst = drop_at(10);
+        let mut src = drop_at(0);
+        src.entity_id = 43;
+        assert!(!dst.merge_static_from(&mut src, 19));
+        assert!(dst.merge_static_from(&mut src, 20));
+        assert_eq!(dst.entity_id, 42);
+        assert_eq!(dst.stack(), Some(gold(10)));
+        assert_eq!(src.stack(), None);
+        assert!(!dst.merge_static_from(&mut src, 20));
+        assert!(dst.expired(6000));
+    }
+
+    #[test]
+    fn static_merge_refuses_moving_different_half_capacity_and_nearby_items() {
+        let mut dst = drop_at(0);
+        dst.stack = gold(60);
+        let mut src = drop_at(0);
+        assert!(!dst.merge_static_from(&mut src, 10));
+        assert_eq!(dst.stack(), Some(gold(60)));
+        assert_eq!(src.stack(), Some(gold(5)));
+        src.pos[0] += 0.001;
+        src.stack = gold(1);
+        assert!(!dst.merge_static_from(&mut src, 10));
+        src.pos = dst.pos;
+        src.stack = ItemStack::new(item_by_name("stone").unwrap(), 1);
+        assert!(!dst.merge_static_from(&mut src, 10));
+        src.stack = gold(1);
+        src.enable_fall();
+        assert!(!dst.merge_static_from(&mut src, 10));
     }
 
     #[test]

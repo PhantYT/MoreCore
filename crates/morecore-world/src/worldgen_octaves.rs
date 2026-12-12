@@ -173,6 +173,12 @@ pub struct BlendedNoise {
 }
 
 impl BlendedNoise {
+    /// The official Java 1.21.11 Nether base_3d_noise seeded by the world legacy stream.
+    /// This does not apply the registered final-density graph or its interpolation.
+    pub fn legacy_nether_base(seed: i64) -> Option<Self> {
+        Self::from_legacy(&mut LegacyRandom::from_seed(seed), 0.25, 0.375, 80.0, 60.0, 8.0)
+    }
+
     /// Builds the stacks in Java order; invalid parameters consume no random draws.
     pub fn from_legacy(
         rng: &mut LegacyRandom,
@@ -251,6 +257,25 @@ fn blended_stack(stack: &[ImprovedNoise], [x, y, z]: [f64; 3], smear: f64) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seeded_nether_base_matches_official_java_density_holder() {
+        let rows = include_str!("../../../tools/datagen/worldgen-nether-base-noise-1.21.11.txt");
+        assert_eq!(rows.lines().count(), 35);
+        for row in rows.lines() {
+            let mut cells = row.split_ascii_whitespace();
+            assert_eq!(cells.next(), Some("nether-base"));
+            let seed = cells.next().unwrap().parse().unwrap();
+            let [x, y, z] = std::array::from_fn(|_| cells.next().unwrap().parse().unwrap());
+            let bits = u64::from_str_radix(cells.next().unwrap(), 16).unwrap();
+            assert!(cells.next().is_none());
+            let raw = BlendedNoise::legacy_nether_base(seed)
+                .unwrap()
+                .sample(x, y, z)
+                .unwrap();
+            assert_eq!(raw.to_bits(), bits, "{row}");
+        }
+    }
 
     #[test]
     fn java_1_21_11_blended_samples_and_parent_stream() {

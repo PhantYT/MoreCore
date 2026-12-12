@@ -31,6 +31,7 @@ const tallFlowerSoilFixture = process.env.MC_PLAIN_TALL_FLOWER_SOIL === '1'
 const spongeDryingFixture = process.env.MC_PLAIN_NETHER_SPONGE_DRYING === '1'
 const spongeDryingOverworld = process.env.MC_PLAIN_SPONGE_OVERWORLD === '1'
 const chorusFlowerFixture = process.env.MC_PLAIN_CHORUS_FLOWER === '1'
+const snowyGroundFixture = process.env.MC_PLAIN_SNOWY_GROUND === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -86,6 +87,7 @@ async function launch (label, experimental) {
   }))))
   if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+      (snowyGroundFixture && experimental ? 'experimental-snowy-ground = true\n' : '') +
       (chorusFlowerFixture && experimental ? 'experimental-chorus-flower-support = true\n' : '') +
       (spongeDryingFixture ? `dimension = "${spongeDryingOverworld ? 'overworld' : 'nether'}"\nflat-base-y = 0\nflat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block"\n` : '') +
       (spongeDryingFixture && experimental ? 'experimental-nether-sponge-drying = true\n' : '') +
@@ -248,6 +250,43 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (snowyGroundFixture) {
+    const grass = at(0, 2).offset(0, -1, 0)
+    const podzol = at(2, 0)
+    const mycelium = at(-2, 0)
+    const dirt = at(0, -2)
+    const above = p => p.offset(0, 1, 0)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const snowy = (pos, value) => both(state => property(state, pos, 'snowy') === String(value))
+    const clear = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'snow-cover break did not clear the block')
+    }
+    await place('podzol', 0, podzol)
+    await place('mycelium', 1, mycelium)
+    await place('dirt', 2, dirt)
+    assert.ok([grass, podzol, mycelium].every(pos => snowy(pos, false)))
+    await place('snow', 0, above(grass))
+    await place('snow_block', 1, above(podzol))
+    await place('snow', 2, above(mycelium))
+    await place('snow_block', 3, above(dirt))
+    if (enabled) {
+      await wait(() => [grass, podzol, mycelium].every(pos => snowy(pos, true)),
+        'known snow layers/full cubes did not mark all three ground states snowy')
+    } else {
+      await sendFence()
+      assert.ok([grass, podzol, mycelium].every(pos => snowy(pos, false)),
+        'default off unexpectedly rewrote snowy ground states')
+    }
+    await clear(above(podzol))
+    await wait(() => snowy(podzol, false), 'removing full snow did not clear its exact soil side')
+    assert.ok(have(dirt, 'dirt') && snowy(grass, enabled) && snowy(mycelium, enabled))
+    await clear(above(grass))
+    await wait(() => snowy(grass, false), 'removing snow layer did not clear the matching grass state')
+    assert.ok(snowy(mycelium, enabled) && have(above(mycelium), 'snow'))
+    console.log(`PASS ${actor.version}: ${enabled ? 'known snowy grass, podzol and mycelium update locally on cover edits' : 'snowy ground updates disabled'}.`)
+    return
   }
   if (chorusFlowerFixture) {
     const soil = at(0, 2)

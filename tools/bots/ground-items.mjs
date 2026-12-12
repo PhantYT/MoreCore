@@ -17,6 +17,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-ground-items-'))
 const binary = process.env.MC_GROUND_ITEMS_BINARY
   ? resolve(process.env.MC_GROUND_ITEMS_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const testStaticMerge = process.env.MC_STATIC_ITEM_MERGING === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `Ground${index}`, level: 3 }))
@@ -45,7 +46,7 @@ async function until (ready, message, fail = () => undefined, timeout = 15_000) 
   }
 }
 
-async function launch (label, experimental) {
+async function launch (label, experimental, merging = false) {
   const cwd = join(root, label)
   await mkdir(cwd)
   await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
@@ -58,7 +59,8 @@ async function launch (label, experimental) {
   }))))
   // No key at all in the default fixture: this verifies the actual default.
   if (experimental) {
-    await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-ground-items = true\n')
+    await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-ground-items = true\n' +
+      (merging ? 'experimental-static-item-merging = true\n' : ''))
   }
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -319,9 +321,61 @@ async function checkEnabled () {
   await stop(server, true)
 }
 
+async function checkStaticMerge (enabled) {
+  const server = await launch(enabled ? 'merge-opt-in' : 'merge-control', true, enabled)
+  const states = profiles.map(profile => enter(server, profile))
+  const actor = states[0]
+  await Promise.all(states.map(state => teleport(server, state, anchor)))
+  const check = (ready, message) => until(ready, message, () => problem(server))
+  const spawn = async (item, count) => {
+    const floor = actor.drops.length
+    actor.bot.chat('/morecore test-item ' + item + ' ' + count)
+    await check(() => actor.drops.length === floor + 1, 'drop did not appear')
+    const { entityId: id, x, y, z } = actor.drops[floor]
+    assert.deepEqual([x, y, z], itemCoords)
+    await check(() => states.every(state => stackEntries(state, id)[0]?.value?.itemCount === count),
+      'at least one watcher missed unmerged authoritative initial count')
+    return id
+  }
+  const first = await spawn('stone', 30)
+  const second = await spawn('stone', 30)
+  if (enabled) {
+    await check(() => states.every(state => stackEntries(state, first).at(-1)?.value?.itemCount === 60 &&
+      removalCount(state, second) === 1), 'merged survivor metadata and donor removal not visible')
+  } else {
+    await sleep(900)
+    assert.ok(states.every(state => removalCount(state, second) === 0 &&
+      stackEntries(state, first).at(-1)?.value?.itemCount === 30))
+  }
+  const excess = await spawn('stone', 10)
+  const unrelated = await spawn('cobblestone', 3)
+  await sleep(900)
+  for (const state of states) {
+    assert.equal(removalCount(state, first), 0)
+    assert.equal(removalCount(state, excess), 0)
+    assert.equal(removalCount(state, unrelated), 0)
+    assert.equal(stackEntries(state, first).at(-1)?.value?.itemCount, enabled ? 60 : 30)
+    assert.equal(stackEntries(state, excess).at(-1)?.value?.itemCount, 10)
+    assert.equal(stackEntries(state, unrelated).at(-1)?.value?.itemCount, 3)
+  }
+  positionPacket(actor, pickup)
+  await check(() => states.every(state => [first, second, excess, unrelated]
+    .every(id => removalCount(state, id) === 1)) &&
+    inventoryCount(actor, 'stone') === 70 && inventoryCount(actor, 'cobblestone') === 3,
+  'merged or ordinary pickup failed exact total/once-only removal')
+  assert.deepEqual(states.slice(1).map(state => inventoryCount(state, 'stone')), [0, 0])
+  console.log(`PASS all three native watchers (merge=${enabled}): exact initial metadata, legal cap and material separation, conserved one-time pickup.`)
+  await stop(server, true)
+}
+
 try {
-  await checkDefault()
-  await checkEnabled()
+  if (testStaticMerge) {
+    await checkStaticMerge(false)
+    await checkStaticMerge(true)
+  } else {
+    await checkDefault()
+    await checkEnabled()
+  }
 } catch (error) {
   for (const server of servers) console.error(server.lines.slice(-18).join('\n'))
   throw error

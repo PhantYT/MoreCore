@@ -2149,6 +2149,9 @@ impl Region {
         if ctx.config.experimental_double_chests {
             self.refresh_chest_pairs(ctx, changes);
         }
+        if ctx.config.experimental_snowy_ground {
+            self.refresh_snowy_ground(ctx, changes);
+        }
         if ctx.config.experimental_neighbor_connections {
             self.refresh_neighbor_connections(ctx, changes);
         }
@@ -3086,6 +3089,37 @@ impl Region {
             }
         }
         Some(edits)
+    }
+
+    fn refresh_snowy_ground(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
+        if changed.len() > 32 {
+            return;
+        }
+        let loaded = |p: BlockPos| {
+            (self.may_use(p.chunk()) && (ctx.world.min_y()..=ctx.world.max_y()).contains(&p.y))
+                .then(|| self.chunks.loaded_terrain_block(p))
+                .flatten()
+        };
+        let mut edits = Vec::new();
+        for &(pos, current) in changed {
+            if loaded(pos) != Some(current) {
+                continue;
+            }
+            // Direct replacement of the soil or of its cover, no fanout.
+            for floor in [pos, pos.relative(Direction::Down)] {
+                if let Some(state) = loaded(floor)
+                    && let Some(snowy) =
+                        block::snowy_ground::updated(state, loaded(floor.relative(Direction::Up)))
+                {
+                    edits.push((floor, snowy));
+                }
+            }
+        }
+        edits.sort_unstable_by_key(|(pos, _)| (pos.x, pos.y, pos.z));
+        edits.dedup();
+        if !edits.is_empty() {
+            self.change_blocks_raw(ctx, &edits, None);
+        }
     }
 
     fn refresh_neighbor_connections(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {

@@ -85,6 +85,7 @@ pub struct ServerConfig {
     pub experimental_survival_mining: bool,
     pub experimental_ripe_fruit_harvest: bool,
     pub experimental_ground_items: bool,
+    pub experimental_static_item_merging: bool,
     pub experimental_wheat_harvest: bool,
     pub experimental_carrot_harvest: bool,
     pub experimental_beetroot_harvest: bool,
@@ -153,6 +154,7 @@ pub struct ServerConfig {
     pub experimental_redstone_torches: bool,
     pub experimental_neighbor_connections: bool,
     pub experimental_pane_slab_faces: bool,
+    pub experimental_snowy_ground: bool,
     pub experimental_ground_drops: bool,
     pub experimental_plain_inventory: bool,
     pub experimental_plain_crafting: bool,
@@ -456,6 +458,8 @@ impl ServerConfig {
             experimental_survival_berry_planting: core.world.experimental_survival_berry_planting
                 && !core.world.persistent,
             experimental_ground_items: core.world.experimental_ground_items,
+            experimental_static_item_merging: core.world.experimental_static_item_merging
+                && !core.world.persistent,
             experimental_survival_cauldron_water: core.world.experimental_survival_cauldron_water
                 && core.world.experimental_block_use
                 && !core.world.persistent,
@@ -505,6 +509,7 @@ impl ServerConfig {
             experimental_direct_redstone: core.world.experimental_direct_redstone
                 && core.world.experimental_block_use
                 && !core.world.persistent,
+            experimental_snowy_ground: core.world.experimental_snowy_ground && !core.world.persistent,
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces
                 && core.world.experimental_neighbor_connections
                 && !core.world.persistent,

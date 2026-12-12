@@ -7,7 +7,7 @@ use morecore_protocol::packets::play::{
     SetEntityData, SetEquipment, SpawnEntity, SpawnKind, TeleportEntity,
 };
 use morecore_types::{ChunkPos, GameMode, ProtocolVersion};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::broadcast::Frames;
 use super::ground_item::{FallCell, FallStep, GroundItem};
@@ -45,9 +45,38 @@ fn reserve_ground_view(
     item.add_viewer(viewer).then_some(packets)
 }
 
+/// A linear coalescing pass bounded by the existing regional item limit.
+fn merge_static_drops(items: &mut [GroundItem], now: u64) -> FxHashSet<i32> {
+    let mut candidates = FxHashMap::default();
+    let mut changed = FxHashSet::default();
+    for index in 0..items.len() {
+        let Some(key) = items[index].static_merge_key(now) else {
+            continue;
+        };
+        if let Some(&survivor) = candidates.get(&key) {
+            let (before, live) = items.split_at_mut(index);
+            let dst: &mut GroundItem = &mut before[survivor];
+            if dst.merge_static_from(&mut live[0], now) {
+                changed.insert(dst.entity_id);
+                continue;
+            }
+        }
+        candidates.insert(key, index);
+    }
+    changed
+}
+
 /// Ground items are visible only after a same-region viewer received their chunk.
 pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
     const PICKUP_RADIUS_SQUARED: f64 = 1.25 * 1.25;
+    let merged = if ctx.config.experimental_static_item_merging
+        && region.ground_items.len() > 1
+        && ctx.tick % 5 == 0
+    {
+        merge_static_drops(&mut region.ground_items, ctx.tick)
+    } else {
+        FxHashSet::default()
+    };
     let mut index = 0;
     while index < region.ground_items.len() {
         let item = &mut region.ground_items[index];
@@ -100,6 +129,11 @@ pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
                 && (p.version != ProtocolVersion::V1_16_5 || (0.0..256.0).contains(&item.pos[1]));
             if visible {
                 if item.has_viewer(p.id) {
+                    if merged.contains(&item.entity_id) {
+                        if let Ok(metadata) = appearance.stack_metadata(p.version) {
+                            p.conn.send(&metadata);
+                        }
+                    }
                     if let Some(frame) = moves.as_mut().and_then(|packets| packets.get(p.version)) {
                         p.conn.send_frame(frame);
                     }
