@@ -157,9 +157,36 @@ pub(in crate::game) fn learn_plain_note_base(state: BlockState, base: BlockState
     state.with("instrument", plain_note_instrument(base)?)
 }
 
+/// Take exactly one of the seven slices of a plain placed cake.
+pub(in crate::game) fn bite_plain_cake(state: BlockState) -> Option<BlockState> {
+    if !state.is_valid() || state.block().name != "cake" {
+        return None;
+    }
+    const NEXT_BITES: [&str; 6] = ["1", "2", "3", "4", "5", "6"];
+    let bites: usize = state.get("bites")?.parse().ok()?;
+    match NEXT_BITES.get(bites) {
+        Some(next) => state.with("bites", next),
+        None if bites == NEXT_BITES.len() => Some(BlockState::AIR),
+        None => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_cake_has_exactly_seven_slices_and_excludes_candle_cakes() {
+        let mut cake = BlockState::default_of("cake").unwrap();
+        for bites in ["0", "1", "2", "3", "4", "5", "6"] {
+            assert_eq!(cake.get("bites"), Some(bites));
+            cake = bite_plain_cake(cake).unwrap();
+        }
+        assert_eq!(cake, BlockState::AIR);
+        assert!(bite_plain_cake(cake).is_none());
+        assert!(bite_plain_cake(BlockState::default_of("candle_cake").unwrap()).is_none());
+        assert!(bite_plain_cake(BlockState(u16::MAX)).is_none());
+    }
 
     #[test]
     fn note_base_edit_is_silent_and_preserves_note_and_power() {

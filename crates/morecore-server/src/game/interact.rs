@@ -3238,6 +3238,56 @@ impl Region {
         true
     }
 
+    fn try_bite_plain_cake(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        pos: BlockPos,
+        face: Direction,
+        sequence: i32,
+    ) -> bool {
+        let p = &self.players[player];
+        let legacy = p.version == ProtocolVersion::V1_16_5;
+        if p.game_mode != GameMode::Survival
+            || !p.vitals.can_eat()
+            || p.inventory.main_hand().is_some()
+            || p.inventory.off_hand().is_some()
+            || (!legacy && (sequence < 0 || p.last_cake_bite_sequence.is_some_and(|last| sequence <= last)))
+            || !self.vetted_terrain_item_target(ctx, player, pos)
+        {
+            return false;
+        }
+        let Some(next) = self
+            .chunks
+            .loaded_terrain_block(pos)
+            .and_then(block::toggle_use::bite_plain_cake)
+        else {
+            return false;
+        };
+        let [x, y, z] = p.pos;
+        if !clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+            self.may_use(sample.chunk())
+                && self
+                    .chunks
+                    .loaded_terrain_block(sample)
+                    .is_some_and(BlockState::is_air)
+        }) {
+            return false;
+        }
+        let mut after = p.vitals;
+        // Vanilla cake's food modifier is 0.1: 2 × 2 × 0.1 = 0.4 added saturation.
+        if !after.feed(2, 0.4) || !self.change_blocks(ctx, &[(pos, next)], None) {
+            return false;
+        }
+        let p = &mut self.players[player];
+        if !legacy {
+            p.last_cake_bite_sequence = Some(sequence);
+        }
+        p.vitals = after;
+        p.send_vitals();
+        true
+    }
+
     fn try_toggle_block(&mut self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
         let p = &self.players[i];
         let (min, max) = self.build_limits(ctx, p);
@@ -3352,6 +3402,14 @@ impl Region {
             && ctx.config.experimental_sweet_berry_harvest
             && hand == Hand::Main
             && self.try_pick_sweet_berries(ctx, i, pos, face, sequence)
+        {
+            return;
+        }
+        if may_use_block
+            && ctx.config.experimental_block_use
+            && ctx.config.experimental_food
+            && hand == Hand::Main
+            && self.try_bite_plain_cake(ctx, i, pos, face, sequence)
         {
             return;
         }

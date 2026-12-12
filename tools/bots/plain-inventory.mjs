@@ -18,6 +18,7 @@ const binary = process.env.MC_PLAIN_INVENTORY_BINARY
   ? resolve(process.env.MC_PLAIN_INVENTORY_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const testHotbarSwap = process.env.MC_PLAIN_HOTBAR_SWAP === '1'
+const testCursorSwap = process.env.MC_PLAIN_CURSOR_SWAP === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainInv${index}`, level: 3 }))
@@ -245,7 +246,7 @@ async function check (server, state, index, enabled) {
     return
   }
 
-  if (testHotbarSwap) {
+  if (testHotbarSwap || testCursorSwap) {
     await perform(36, {}, true, [0, 0, 5], 'pick up trusted stone for the main slot')
     await perform(9, {}, true, [0, 5, 0], 'park trusted stone in main inventory')
     await teleport(server, state, [x, 4, 5.5])
@@ -256,6 +257,50 @@ async function check (server, state, index, enabled) {
     const cobble = state.bot.registry.itemsByName.cobblestone.id
     const at = slot => { const item = state.slots[slot]; return count(item) ? [item.itemId, count(item)] : null }
     await wait(() => at(36)?.[0] === cobble && at(36)?.[1] === 3, 'could not collect cobblestone into the hotbar')
+    if (testCursorSwap) {
+      const cursorState = () => count(state.cursor) ? [state.cursor.itemId, count(state.cursor)] : null
+      const exact = (main, hotbar, cursor) => {
+        assert.deepEqual([at(9), at(36), cursorState()], [main, hotbar, cursor])
+        assert.equal(state.slots.reduce((sum, item) => sum + count(item), count(state.cursor)), 8,
+          'cursor swap changed the total inventory count')
+      }
+      const cursorClick = async (target, options, accepted, expected) => {
+        const first = state.packets.length
+        const action = click(state, target, { ...options, forged: true })
+        await wait(() => state.packets.slice(first).some(packet => packet.name === 'window_items'),
+          'no authoritative inventory after cursor click')
+        if (state.legacy) {
+          const ack = state.packets.slice(first).find(packet => packet.name === 'transaction' && packet.action === action)
+          assert.equal(ack?.accepted, accepted, 'legacy exact cursor acknowledgement')
+          if (!accepted) state.bot._client.write('transaction', { windowId: 0, action, accepted: true })
+          await wait(() => state.packets.slice(first).some(packet =>
+            packet.name === 'set_slot' && packet.windowId === -1 && packet.slot === -1), 'no legacy carried item')
+        }
+        exact(...expected)
+      }
+      const close = async (expected) => {
+        const first = state.packets.length
+        state.bot._client.write('close_window', { windowId: 0 })
+        await wait(() => state.packets.slice(first).some(packet => packet.name === 'window_items') &&
+          count(state.cursor) === 0, 'close did not refund the displaced item')
+        exact(...expected)
+      }
+      await cursorClick(36, { mouseButton: 1 }, true, [[stone, 5], [cobble, 1], [cobble, 2]])
+      await cursorClick(9, {}, false, [[stone, 5], [cobble, 1], [cobble, 2]])
+      await close([[stone, 5], [cobble, 3], null])
+      const before = state.stateId
+      await cursorClick(36, {}, true, [[stone, 5], null, [cobble, 3]])
+      if (!state.legacy) {
+        assert.notEqual(state.stateId, before, 'pickup did not advance the state id')
+        await cursorClick(9, { stateId: before }, false, [[stone, 5], null, [cobble, 3]])
+      }
+      await cursorClick(9, { mouseButton: 1 }, false, [[stone, 5], null, [cobble, 3]])
+      await cursorClick(9, {}, true, [[cobble, 3], null, [stone, 5]])
+      await close([[cobble, 3], [stone, 5], null])
+      assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, 2, 'swap spawned a ghost ground stack')
+      console.log(`PASS ${state.version}: left cursor swap uses the reserved return slot; refuses split/right/stale attempts and ignores forged counts.`)
+      return
+    }
     const before = state.stateId
     const checkSwap = async (target, key, accepted, expected, stateId = state.stateId) => {
       const first = state.packets.length

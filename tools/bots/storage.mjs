@@ -137,6 +137,74 @@ function inFixtureTime (bot) {
   return bot.time.timeOfDay >= fixtureTime && bot.time.timeOfDay < fixtureTime + 700
 }
 
+// Each pair straddles both region axes and the boundary between two vertical sections.
+const boundaryColumns = [
+  { x: -1, z: -1, blocks: ['andesite', 'glass'], file: 'r.-1.-1.mca', slot: 1023 },
+  { x: 0, z: -1, blocks: ['diorite', 'stone'], file: 'r.0.-1.mca', slot: 992 },
+  { x: -1, z: 0, blocks: ['granite', 'cobblestone'], file: 'r.-1.0.mca', slot: 31 },
+  { x: 0, z: 0, blocks: ['glass', 'dirt'], file: 'r.0.0.mca', slot: 0 }
+]
+
+async function boundaryStorage () {
+  const cwd = await setup('boundaries', true)
+  let server = await start(cwd)
+  await joinPlayer(server, '1.21.11', 'Bounds')
+  for (const { x, z, blocks } of boundaryColumns) {
+    for (const [dy, block] of blocks.entries()) {
+      server.proc.stdin.write(`setblock ${x} ${15 + dy} ${z} ${block}\n`)
+    }
+  }
+  await stop(server)
+
+  const regions = join(cwd, worldDir, 'region')
+  const baseline = new Map()
+  for (const { file, slot } of boundaryColumns) {
+    const bytes = await readFile(join(regions, file))
+    const location = bytes.readUInt32BE(slot * 4)
+    assert.ok((location >>> 8) >= 2 && (location & 255) > 0,
+      `${file}: expected non-empty Anvil slot ${slot}`)
+    baseline.set(file, bytes)
+  }
+
+  async function checkClients (server, replaced) {
+    for (const [i, version] of versions.entries()) {
+      const bot = await joinPlayer(server, version, `Edge${i}`)
+      await until(() => boundaryColumns.every(({ x, z }) => bot.blockAt(new Vec3(x, 15, z))),
+        `${version}: did not receive all four boundary chunks`, () => bot.storageError)
+      for (const [j, { x, z, blocks }] of boundaryColumns.entries()) {
+        for (const [dy, original] of blocks.entries()) {
+          const expected = replaced && j === 0 && dy === 1 ? 'air' : original
+          assert.equal(bot.blockAt(new Vec3(x, 15 + dy, z))?.name, expected,
+            `${version}: wrong state at ${x},${15 + dy},${z}`)
+        }
+        for (const y of [14, 17]) {
+          assert.equal(bot.blockAt(new Vec3(x, y, z))?.name, 'air',
+            `${version}: an edit crossed into an untouched cell at ${x},${y},${z}`)
+        }
+      }
+      bot.quit()
+    }
+  }
+
+  server = await start(cwd)
+  const editor = await joinPlayer(server, '1.21.11', 'Bounds')
+  await checkClients(server, false)
+  server.proc.stdin.write('setblock -1 16 -1 air\n')
+  await until(() => editor.blockAt(new Vec3(-1, 16, -1))?.name === 'air',
+    'Server did not accept replacement of an existing section palette cell', () => editor.storageError)
+  await stop(server)
+  for (const { file } of boundaryColumns.slice(1)) {
+    assert.deepEqual(await readFile(join(regions, file)), baseline.get(file),
+      `${file}: editing another region rewrote this region`)
+  }
+  assert.notDeepEqual(await readFile(join(regions, boundaryColumns[0].file)),
+    baseline.get(boundaryColumns[0].file), 'Replaced palette cell was not written')
+  server = await start(cwd)
+  await checkClients(server, true)
+  await stop(server)
+  console.log('PASS Anvil boundary rewrite: all three clients read four signed region/slot combinations and both sections; only the edited region changed.')
+}
+
 try {
   const cwd = await setup('persistent', true)
   let server = await start(cwd)
@@ -199,6 +267,8 @@ try {
     if (!visitor.ended) visitor.client.end('storage test finished')
   }
   console.log('PASS protection: corrupt region stopped the server and its bytes stayed unchanged.')
+
+  if (process.env.MC_STORAGE_BOUNDARIES === '1') await boundaryStorage()
 } catch (error) {
   if (running) console.error(running.lines.slice(-18).join('\n'))
   throw error

@@ -892,7 +892,8 @@ impl Inventory {
     }
 
     /// Session-only, authoritative window 0 left click: take all, or place as many as
-    /// fit in an empty/matching ordinary slot, with no unlike swap or client slot diff.
+    /// fit in an empty/matching ordinary slot, or exchange it with another attested stack
+    /// provided an empty ordinary slot remains reserved for cursor restitution.
     pub(super) fn click_plain_left(&mut self, slot: i16) -> bool {
         Self::window_click_slot(slot).is_some_and(|slot| self.click_plain(slot, true))
     }
@@ -908,7 +909,24 @@ impl Inventory {
                 return false;
             };
             let Some(occupied) = self.same_window_count(slot, cursor.stack.item) else {
-                return false;
+                if !whole_stack
+                    || !(MAIN_START..OFFHAND).contains(&slot)
+                    || !(MAIN_START..OFFHAND).contains(&cursor.source)
+                    || self.get(cursor.source).is_some()
+                {
+                    return false;
+                }
+                let Some((displaced, _)) = self.known_window_stack(slot) else {
+                    return false;
+                };
+                // The current reserved slot stays empty and can hold this whole
+                // displaced stack if the window closes before it gets placed.
+                self.set_plain(slot, cursor.stack);
+                self.plain_cursor = Some(PlainCursor {
+                    stack: displaced,
+                    source: cursor.source,
+                });
+                return true;
             };
             let requested = if whole_stack { cursor.stack.count } else { 1 };
             let moved = requested.min(limit - occupied);
@@ -1917,7 +1935,7 @@ mod tests {
     }
 
     #[test]
-    fn cursor_rejects_nonordinary_slots_unknown_items_pickaxes_and_unlike_or_unknown_targets() {
+    fn cursor_rejects_nonordinary_slots_unknown_items_pickaxes_and_right_click_unlike_targets() {
         let mut inv = Inventory::default();
         for bad in [i16::MIN, -1, 0, 1, 5, 8, 45, 46, i16::MAX] {
             assert!(!inv.click_plain_left(bad), "bad slot {bad}");
@@ -1944,13 +1962,69 @@ mod tests {
         inv.take_changes();
         assert!(inv.click_plain_left(HOTBAR_START as i16));
         inv.take_changes();
-        assert!(!inv.click_plain_left(MAIN_START as i16));
+        assert!(!inv.click_plain_right(MAIN_START as i16));
+        assert!(!inv.click_plain_left((MAIN_START + 1) as i16));
         assert!(!inv.click_plain_left(OFFHAND as i16));
         assert_eq!(inv.cursor(), Some(named("stone", 8)));
         assert!(!inv.click_plain_right((MAIN_START + 1) as i16));
         assert_eq!(inv.get(MAIN_START), Some(named("dirt", 16)));
         assert_eq!(inv.get(MAIN_START + 1), Some(named("stone", 3)));
         assert!(inv.take_changes().is_none());
+    }
+
+    #[test]
+    fn unlike_left_cursor_swap_keeps_full_inventory_safe_return_slot() {
+        let mut inv = Inventory::default();
+        for slot in search_order() {
+            inv.set_plain(slot, named("stone", 64));
+        }
+        let dirt = named("dirt", 16);
+        let cobble = named("cobblestone", 3);
+        inv.set_plain(MAIN_START, dirt);
+        inv.set_plain(MAIN_START + 1, cobble);
+        assert!(inv.click_plain_left(HOTBAR_START as i16));
+        assert!(inv.click_plain_left(MAIN_START as i16));
+        assert_eq!(inv.cursor(), Some(dirt));
+        assert_eq!(inv.get(HOTBAR_START), None);
+        assert!(inv.click_plain_left((MAIN_START + 1) as i16));
+        assert_eq!(inv.cursor(), Some(cobble));
+        assert_eq!(inv.get(MAIN_START), Some(named("stone", 64)));
+        assert_eq!(inv.get(MAIN_START + 1), Some(dirt));
+        inv.set(HOTBAR_START, Some(named("bread", 1)));
+        assert_eq!(
+            inv.get(HOTBAR_START),
+            None,
+            "foreign write cannot steal reserved return slot"
+        );
+        assert!(inv.close_plain_cursor());
+        assert_eq!(inv.main_hand(), Some(cobble));
+        assert_eq!(inv.cursor(), None);
+        assert!(inv.plan_plain_drop(true).is_some());
+    }
+
+    #[test]
+    fn unlike_swap_refuses_split_or_crafting_source_and_never_uses_special_slot() {
+        let mut inv = Inventory::default();
+        let stone = named("stone", 10);
+        let dirt = named("dirt", 16);
+        inv.set_plain(HOTBAR_START, stone);
+        inv.set_plain(MAIN_START, dirt);
+        inv.set_plain(CRAFT_START, dirt);
+        assert!(inv.click_plain_right(HOTBAR_START as i16));
+        assert!(!inv.click_plain_left(MAIN_START as i16));
+        assert_eq!(inv.get(MAIN_START), Some(dirt));
+        assert_eq!(inv.cursor(), Some(named("stone", 5)));
+        assert!(inv.close_plain_cursor());
+        assert_eq!(inv.main_hand(), Some(stone));
+        assert!(inv.click_plain_crafting(CRAFT_START as i16, true));
+        assert!(!inv.click_plain_left(HOTBAR_START as i16));
+        assert!(inv.close_plain_crafting());
+        assert!(inv.click_plain_left(HOTBAR_START as i16));
+        inv.set_plain(CRAFT_START, dirt);
+        assert!(!inv.click_plain_crafting(CRAFT_START as i16, true));
+        assert!(!inv.click_plain_left(OFFHAND as i16));
+        assert!(inv.close_plain_cursor());
+        assert_eq!(inv.main_hand(), Some(stone));
     }
 
     #[test]

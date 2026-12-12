@@ -2523,6 +2523,7 @@ impl Game {
             equipment_sent: Default::default(),
             block_ack: None,
             last_crop_harvest_sequence: None,
+            last_cake_bite_sequence: None,
             last_beetroot_fertilize_sequence: None,
             joined_tick: self.tick,
             last_activity: Instant::now(),

@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const cakeFixture = process.env.MC_PLAIN_CAKE_USE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-block-use-'))
 const binary = process.env.MC_PLAIN_BLOCK_USE_BINARY
   ? resolve(process.env.MC_PLAIN_BLOCK_USE_BINARY)
@@ -54,7 +55,11 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental) await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\n')
+  if (experimental || cakeFixture) {
+    await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+      (experimental ? 'experimental-block-use = true\n' : '') +
+      (cakeFixture ? 'experimental-vitals = true\nexperimental-food = true\n' : ''))
+  }
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -183,6 +188,60 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (cakeFixture) {
+    const cake = at(-1, 1)
+    await place('cake', 0, cake)
+    select(4)
+    const vitals = []
+    actor.bot._client.on('update_health', packet => vitals.push([packet.food, packet.foodSaturation]))
+    const observed = (food, saturation) => vitals.at(-1)?.[0] === food &&
+      Math.abs(vitals.at(-1)?.[1] - saturation) < 0.00001
+    const hasBites = bites => both(state => property(state, cake, 'bites') === String(bites))
+    const bite = (direction = 1, hand = 0, sequence = ++actor.sequence) => actor.bot._client.write('block_place', {
+      hand, location: cake, direction, cursorX: 0.5, cursorY: 0.5, cursorZ: 0.5,
+      insideBlock: false, worldBorderHit: false, sequence
+    })
+    actor.bot.chat('/gamemode survival')
+    await wait(() => actor.bot.game.gameMode === 'survival', 'cake eater did not enter Survival')
+    await sendFence()
+    bite()
+    await sendFence()
+    assert.ok(hasBites(0), 'full player should not consume cake')
+    for (const [amount, food] of [[20, 20], [20, 15], [20, 10], [16, 6]]) {
+      actor.bot.chat('/morecore test-vitals exhaust ' + amount)
+      await wait(() => observed(food, 0), 'failed to prepare hungry cake eater')
+    }
+    const first = vitals.length
+    bite(0)
+    bite(1, 1)
+    await sendFence()
+    assert.ok(hasBites(0) && vitals.length === first, 'unreachable face or offhand should not eat cake')
+    if (!enabled) {
+      bite()
+      await sendFence()
+      assert.ok(hasBites(0) && vitals.length === first, 'food flag alone should not enable cake use')
+      console.log(`PASS ${actor.version}: cake stays unchanged when the block-use flag is disabled.`)
+      return
+    }
+    for (let count = 1; count <= 7; count++) {
+      const sequence = ++actor.sequence
+      bite(1, 0, sequence)
+      await wait(() => observed(6 + count * 2, count * 0.4) &&
+        (count === 7 ? both(state => block(state, cake)?.name === 'air') : hasBites(count)),
+      'cake bite did not change hunger and the block exactly once')
+      if (!actor.legacy && count === 1) {
+        bite(1, 0, sequence)
+        await sendFence()
+        assert.ok(hasBites(1) && vitals.length === first + 1, 'modern replay consumed a second slice')
+      }
+    }
+    bite()
+    await sendFence()
+    assert.equal(vitals.length, first + 7, 'extra click after last slice must not change vitals')
+    assert.ok(both(state => block(state, cake)?.name === 'air'))
+    console.log(`PASS ${actor.version}: placed cake has exactly seven atomic slices, each restoring 2 hunger and 0.4 saturation.`)
+    return
   }
   await place('oak_door', 0, door, doorTop)
   await place('oak_trapdoor', 1, trapdoor)

@@ -93,6 +93,8 @@ pub struct Player {
     pub block_ack: Option<i32>,
     /// Last accepted modern instant crop harvest for replay rejection.
     pub(super) last_crop_harvest_sequence: Option<i32>,
+    /// Last accepted modern cake bite, not persisted across sessions.
+    pub(super) last_cake_bite_sequence: Option<i32>,
     pub(super) last_beetroot_fertilize_sequence: Option<i32>,
     pub joined_tick: u64,
     pub(super) last_activity: Instant,
