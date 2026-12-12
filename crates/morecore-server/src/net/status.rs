@@ -1,6 +1,6 @@
 //! Server list: status JSON (modern ping) and the pre-1.7 legacy ping (`0xFE`).
 
-use std::path::Path;
+use std::{fs::File, io::Read, path::Path};
 
 use morecore_text::Text;
 use morecore_types::ProtocolVersion;
@@ -126,18 +126,63 @@ pub struct Favicon {
     pub data_url: String,
 }
 
-/// Loads `server-icon.png` (64×64 PNG); a wrong size or format is ignored with a warning.
+// A standard 64x64 8-bit RGBA image contains about 16 KiB of pixel rows.
+// Leave room for its envelope without allowing the base64 icon alone to exhaust
+// older clients' status JSON string budget.
+const MAX_FAVICON_BYTES: usize = 20 * 1024;
+
+fn has_favicon_envelope(bytes: &[u8]) -> bool {
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x40\x00\x00\x00\x40") {
+        return false;
+    }
+    let Some(mut chunks) = bytes.get(33..) else {
+        return false;
+    };
+    let mut has_image_data = false;
+    while let Some(header) = chunks.get(..8) {
+        let length = u32::from_be_bytes(header[..4].try_into().expect("checked chunk header"));
+        let kind = &header[4..];
+        // 8 header bytes, the bounded chunk payload, then the 4-byte CRC.
+        let Some(next) = (length as usize)
+            .checked_add(12)
+            .and_then(|end| chunks.get(end..))
+        else {
+            return false;
+        };
+        match kind {
+            b"IHDR" => return false,
+            b"IDAT" if length != 0 => has_image_data = true,
+            b"IEND" => return length == 0 && has_image_data && next.is_empty(),
+            _ => {}
+        }
+        chunks = next;
+    }
+    false
+}
+
+/// Loads a small `server-icon.png` with a 64×64 PNG envelope.
+/// This checks framing, not the image pixels or the chunk CRCs.
 pub fn load_favicon(dir: &Path) -> Option<Favicon> {
     let path = dir.join("server-icon.png");
-    let bytes = std::fs::read(&path).ok()?;
-    let is_png = bytes.len() > 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n");
-    let size = is_png.then(|| {
-        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
-        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
-        (w, h)
-    });
-    if size != Some((64, 64)) {
-        tracing::warn!("{} must be a 64x64 PNG image; ignoring it", path.display());
+    let metadata = path.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_FAVICON_BYTES as u64 {
+        tracing::warn!(
+            "{} must be a regular PNG file under 20 KiB; ignoring it",
+            path.display()
+        );
+        return None;
+    }
+    let mut bytes = Vec::new();
+    File::open(&path)
+        .ok()?
+        .take(MAX_FAVICON_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_FAVICON_BYTES || !has_favicon_envelope(&bytes) {
+        tracing::warn!(
+            "{} must be a 64x64 PNG image under 20 KiB; ignoring it",
+            path.display()
+        );
         return None;
     }
     let data_url = format!("data:image/png;base64,{}", base64(&bytes));
@@ -217,6 +262,51 @@ mod tests {
         let text = String::from_utf16(&units).unwrap();
         assert_eq!(text, "§1\u{0}127\u{0}1.21.11\u{0}§aHello\u{0}3\u{0}20");
         assert_eq!(usize::from(u16::from_be_bytes([r[1], r[2]])), units.len());
+    }
+
+    #[test]
+    fn favicon_keeps_status_available_with_missing_truncated_or_oversized_icon() {
+        let dir = std::env::temp_dir().join(format!("morecore-favicon-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("server-icon.png");
+        assert!(load_favicon(&dir).is_none());
+        // Valid 64×64 RGBA PNG of a solid orange tile, with all CRCs and zlib data.
+        let hex = concat!(
+            "89504e470d0a1a0a0000000d4948445200000040000000400806000000",
+            "aa6971de000000634944415478daedd0411100000803a0c5b7f5cce1c98302a4937e1601",
+            "020408102040800001020408102040800001020408102040800001020408102040800001",
+            "0204081020408000010204081020408000010204081020408000010204081020e0be0584",
+            "a4625921601c690000000049454e44ae426082",
+        );
+        let png = hex
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect::<Vec<_>>();
+        let mut status = st();
+        std::fs::write(&path, &png).unwrap();
+        status.favicon = load_favicon(&dir);
+        assert_eq!(status.favicon.as_ref().unwrap().png, png);
+        for version in ProtocolVersion::ALL {
+            let json: serde_json::Value =
+                serde_json::from_str(&status_json(version.protocol(), &status, &StatusInfo::default()))
+                    .unwrap();
+            assert_eq!(json["favicon"], format!("data:image/png;base64,{}", base64(&png)));
+        }
+
+        for bytes in [&png[..25], &png[..png.len() - 1]] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(load_favicon(&dir).is_none());
+        }
+        let mut oversized = png;
+        oversized.resize(MAX_FAVICON_BYTES + 1, 0);
+        std::fs::write(&path, oversized).unwrap();
+        status.favicon = load_favicon(&dir);
+        let json: serde_json::Value =
+            serde_json::from_str(&status_json(754, &status, &StatusInfo::default())).unwrap();
+        assert!(json.get("favicon").is_none());
+        assert_eq!(json["version"]["protocol"], 754);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

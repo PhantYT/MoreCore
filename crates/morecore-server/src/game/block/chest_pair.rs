@@ -92,6 +92,12 @@ pub(in crate::game) fn reset_single(state: BlockState) -> Option<BlockState> {
     state.with("type", "single")
 }
 
+/// Admit only the known transparent full cube explicitly supported by this
+/// chest path, continuing to refuse unknown blocks and other covers.
+pub(in crate::game) fn clear_lid(above: BlockState) -> bool {
+    above.is_valid() && (above.is_air() || above.block().name == "glass")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,6 +113,23 @@ mod tests {
             ],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn exact_plain_glass_does_not_obstruct_a_known_chest_lid() {
+        let block = |s: &str| BlockState::parse(s).unwrap();
+        assert!(clear_lid(BlockState::AIR));
+        assert!(clear_lid(block("glass")));
+        for cover in [
+            "stone",
+            "dirt",
+            "oak_slab[type=top]",
+            "tinted_glass",
+            "red_stained_glass",
+        ] {
+            assert!(!clear_lid(block(cover)), "{cover} not in the supported subset");
+        }
+        assert!(!clear_lid(BlockState(u16::MAX)));
     }
 
     #[test]

@@ -54,6 +54,8 @@ const testChorus = foodKind === 'chorus_fruit'
 const testHoney = foodKind === 'honey_bottle'
 const initialCount = remainder && !testHoney ? 1 : 2
 const offhand = process.env.MC_PLAIN_FOOD_OFFHAND === '1'
+const testHandLock = process.env.MC_PLAIN_FOOD_HAND_LOCK === '1'
+assert.ok(!testHandLock || (!offhand && foodKind === 'apple'), 'hand-lock fixture requires ordinary apples')
 const testMetadata = process.env.MC_PLAIN_FOOD_METADATA === '1'
 const testFoodMenu = process.env.MC_PLAIN_FOOD_MENU === '1'
 const testFoodSound = process.env.MC_PLAIN_FOOD_SOUND === '1'
@@ -186,7 +188,7 @@ function enter (server, profile) {
       })
     }
   }
-  if (testMetadata || testFoodSound || testFoodMenu) {
+  if (testMetadata || testFoodSound || testFoodMenu || testHandLock) {
     bot._client.on('entity_metadata', packet => {
       const flags = packet.metadata.find(entry => entry.key === (state.legacy ? 7 : 8))
       if (flags && typeof flags.value === 'number') state.livingFlags.push([packet.entityId, flags.value])
@@ -308,7 +310,20 @@ async function check (server, state, index, enabled, chorus) {
     const other = slot === 36 ? 45 : 36
     await wait(() => countAt(slot) === initialCount && countAt(other) === 0, 'food hand swap missing')
   }
-  if (offhand) await swapTo(45)
+  if (offhand || testHandLock) await swapTo(45)
+  if (testHandLock) {
+    positionPacket(state, anchor, true)
+    await sendFence()
+    const before = state.drops.length
+    state.bot.chat('/morecore test-item apple ' + initialCount)
+    const source = () => state.drops.slice(before).find(drop =>
+      drop.x === x + 2 && drop.y === 4.125 && drop.z === z)
+    await wait(source, 'second canonical apple stack was not spawned')
+    positionPacket(state, [x + 2, 4, z], true)
+    await wait(() => countAt(36) === initialCount && state.removals.includes(source().entityId),
+      'second canonical apple stack was not picked up')
+    assert.equal(countAt(45), initialCount)
+  }
   let observer
   const readFlags = viewer => viewer.livingFlags
     .filter(([id]) => id === state.bot.entity.id)
@@ -441,6 +456,30 @@ async function check (server, state, index, enabled, chorus) {
     const next = Math.min(5, nutrition - lost)
     lost += next
     await command('exhaust ' + (next * 4), [20, 20 - lost, 0])
+  }
+  if (testHandLock) {
+    const marks = flagMark()
+    const before = state.health.length
+    use(0)
+    await waitFlags(marks, [1], 'watchers did not see the main hand start')
+    use(1)
+    await sendFence()
+    for (const [i, viewer] of sources.entries()) assert.ok(
+      !readFlags(viewer).slice(marks[i]).includes(3), 'opposite hand stole the active timer')
+    assert.equal(countAt(36), initialCount)
+    assert.equal(countAt(45), initialCount)
+    await expect(before, [20, 20, saturation], 'the original main hand alone should finish')
+    await wait(() => countAt(36) === initialCount - 1 && state.completions === 1,
+      'main hand did not spend exactly one apple')
+    await waitFlags(marks, [1, 0], 'watchers did not see original active use end')
+    await sleep(1750)
+    await sendFence()
+    assert.equal(countAt(45), initialCount, 'opposite hand consumed despite being ignored')
+    assert.equal(state.completions, 1)
+    assert.equal(state.health.length, before + 1)
+    assert.equal(state.drops.length, 2)
+    console.log(`PASS ${state.version}: opposite hand did not replace or enqueue a native timed use.`)
+    return
   }
   const releaseMarks = flagMark()
   await silent('releasing use early cancels consumption', async () => {

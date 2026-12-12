@@ -106,6 +106,12 @@ impl EatState {
     /// The plan must remove precisely one item from an attested held stack. Repeated
     /// start packets for the same held token do not extend the consumption time.
     pub(super) fn start(&mut self, plan: PlainDropPlan, tick: u64) -> bool {
+        // A second use request from the other hand must not steal an
+        // in-progress use or restart its deadline. Release and normal token
+        // invalidation still clear the active attempt.
+        if self.hand().is_some_and(|active| active != plan.hand()) {
+            return false;
+        }
         let stack = plan.stack();
         let Some(food) = food(stack).filter(|_| stack.count == 1) else {
             self.cancel();
@@ -408,6 +414,30 @@ mod tests {
         assert_eq!(eat.observe(Some(token), 133), None);
         assert!(inventory.commit_plain_drop(due));
         assert_eq!(inventory.main_hand(), Some(stack("apple", 2)));
+    }
+
+    #[test]
+    fn opposite_hand_cannot_steal_an_active_use_and_release_allows_a_fresh_one() {
+        let mut inventory = apple_inventory();
+        inventory.swap_hands();
+        assert_eq!(inventory.insert_plain(stack("apple", 2)), None);
+        let main = inventory.plan_plain_food(Hand::Main).unwrap();
+        let off = inventory.plan_plain_food(Hand::Off).unwrap();
+        let mut eat = EatState::default();
+        assert!(eat.start(main, 100));
+        assert!(!eat.start(off, 101));
+        assert_eq!(eat.hand(), Some(Hand::Main));
+        assert!(eat.observe(Some(main), 131).is_none());
+        let (due, _) = eat.observe(Some(main), 132).unwrap();
+        assert_eq!(due, main);
+        assert!(inventory.commit_plain_consumption(due, None));
+        assert_eq!(inventory.main_hand(), Some(stack("apple", 1)));
+        assert_eq!(inventory.off_hand(), Some(stack("apple", 3)));
+        assert!(eat.start(off, 133));
+        assert!(!eat.start(inventory.plan_plain_food(Hand::Main).unwrap(), 134));
+        eat.cancel();
+        assert!(eat.start(inventory.plan_plain_food(Hand::Main).unwrap(), 134));
+        assert_eq!(eat.hand(), Some(Hand::Main));
     }
 
     #[test]

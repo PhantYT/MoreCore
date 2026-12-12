@@ -15,6 +15,12 @@ import prismarineItem from 'prismarine-item'
 import nbt from 'prismarine-nbt'
 import { versions } from './local-client.mjs'
 
+const glassCoverFixture = process.env.MC_PLAIN_CHEST_GLASS_COVER === '1'
+const coverMode = process.env.MC_PLAIN_CHEST_GLASS_ONLY
+if (coverMode && (!glassCoverFixture || !['single', 'double'].includes(coverMode))) {
+  throw new Error('MC_PLAIN_CHEST_GLASS_ONLY requires the glass fixture and single or double')
+}
+
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-double-chest-'))
 const binary = process.env.MC_PLAIN_DOUBLE_CHEST_BINARY
   ? resolve(process.env.MC_PLAIN_DOUBLE_CHEST_BINARY)
@@ -244,6 +250,58 @@ async function check (server, actor, viewer, enabled) {
     assert.equal(p.items[0]?.itemCount || 0, chestCount, role + ': stone not in first chest slot')
     assert.ok(!p.carriedItem?.itemCount, role + ': shift click left an item on cursor')
   }
+  if (glassCoverFixture) {
+    const cap = partner.offset(0, 1, 0)
+    const covered = enabled ? chest : partner
+    const cover = async name => {
+      actor.bot.chat(`/setblock ${cap.x} ${cap.y} ${cap.z} ${name}`)
+      await wait(() => [actor, viewer].every(state => state.bot.blockAt(cap)?.name === name),
+        'exact cover placement did not replicate')
+      await sendFence()
+    }
+    const interact = (state, pos) => use(state, pos, 2, [0.5, 0.5, 0])
+    const close = async (state, window) => {
+      state.bot._client.write('close_window', { windowId: window.windowId })
+      await sendFence(state)
+    }
+    const blockedClick = async (state, pos) => {
+      const before = state.packets.length
+      interact(state, pos)
+      await sendFence(state)
+      assert.ok(!state.packets.slice(before).some(p => p.name === 'open_window'), 'stone cap allowed a chest to open')
+    }
+    const normal = await open(actor, covered)
+    snapshot(normal, 0, 5, 'before lid coverage')
+    await close(actor, normal)
+    await cover('stone')
+    await blockedClick(actor, covered)
+    if (enabled) {
+      // The stone is above the other half, which must also be refused if clicked.
+      await blockedClick(viewer, partner)
+    } else {
+      const untouched = await open(actor, chest, false)
+      snapshot(untouched, 0, 5, 'uncovered independent chest')
+      await close(actor, untouched)
+    }
+    await cover('glass')
+    console.log(`CONTROL ${actor.version}: installed plain glass above the real ${enabled ? 'double' : 'single'} chest.`)
+    const passed = await open(actor, covered)
+    snapshot(passed, 0, 5, 'plain glass-cap chest')
+    await close(actor, passed)
+    const other = await open(viewer, partner)
+    snapshot(other, 0, 0, 'same glass-cap chest from the other viewer')
+    // Changing to a stone cap must also close an active exact window.
+    const since = viewer.packets.length
+    await cover('stone')
+    await wait(() => viewer.packets.slice(since).some(p => p.name === 'close_window' && p.windowId === other.windowId),
+      'new opaque cap did not close the active chest view')
+    await cover('air')
+    const reopened = await open(actor, covered)
+    snapshot(reopened, 0, 5, 'reopened after clearing the cap')
+    await close(actor, reopened)
+    console.log(`PASS ${actor.version}: ${enabled ? 'both joined lids' : 'single lid'} recognize plain glass, refuse stone and reopen after clearing.`)
+    return
+  }
   const shift = (state, window, slot) => {
     const action = ++state.action
     const base = { windowId: window.windowId, slot, mouseButton: 0, mode: 1 }
@@ -348,7 +406,7 @@ async function check (server, actor, viewer, enabled) {
 }
 
 try {
-  for (const experimental of [false, true]) {
+  for (const experimental of coverMode ? [coverMode === 'double'] : [false, true]) {
     const server = await launch(experimental ? 'opt-in' : 'independent-singles', experimental)
     await Promise.all(versions.map((_, i) => check(server,
       enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), experimental)))

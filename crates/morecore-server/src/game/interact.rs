@@ -4253,7 +4253,7 @@ impl Region {
     }
 
     fn chest_layout(&self, p: &Player, pos: BlockPos, allow_double: bool) -> Option<Option<[BlockPos; 2]>> {
-        use block::chest_pair::{adjacent_half, verify_pair};
+        use block::chest_pair::{adjacent_half, clear_lid, verify_pair};
         if p.removed
             || !p.vitals.is_alive()
             || p.game_mode == GameMode::Spectator
@@ -4265,7 +4265,7 @@ impl Region {
             || !self
                 .chunks
                 .block(pos.relative(Direction::Up))
-                .is_some_and(BlockState::is_air)
+                .is_some_and(clear_lid)
         {
             return None;
         }
@@ -4285,7 +4285,7 @@ impl Region {
             || !self
                 .chunks
                 .block(other_pos.relative(Direction::Up))
-                .is_some_and(BlockState::is_air)
+                .is_some_and(clear_lid)
         {
             return None;
         }
