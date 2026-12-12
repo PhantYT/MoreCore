@@ -20,6 +20,7 @@ pub(super) mod farmland_till;
 pub(super) mod fence_connections;
 pub(super) mod fungus_harvest;
 pub(super) mod lamp_power;
+pub(super) mod lava_contact;
 pub(super) mod nether_frame;
 pub(super) mod nether_roots_harvest;
 pub(super) mod nether_wart_harvest;

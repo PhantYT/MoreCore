@@ -1687,11 +1687,68 @@ impl Region {
         changes: &[(BlockPos, BlockState)],
         broken_by: Option<PlayerId>,
     ) -> bool {
+        let contact_edits = if ctx.config.experimental_lava_water_contact && changes.len() <= 32 {
+            changes
+                .iter()
+                .copied()
+                .filter(|&(pos, new)| {
+                    (block::concrete_contact::free_source(new) || block::lava_contact::lava_source(new))
+                        && self.may_use(pos.chunk())
+                        && self
+                            .chunks
+                            .loaded_terrain_block(pos)
+                            .is_some_and(|old| old != new)
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         if !self.change_blocks_raw(ctx, changes, broken_by) {
             return false;
         }
+        if !contact_edits.is_empty() {
+            self.cool_contact_lava(ctx, &contact_edits);
+        }
         self.notify_block_changes(ctx, changes);
         true
+    }
+
+    /// Reconcile only the immediate loaded cells touched by a real source edit.
+    fn cool_contact_lava(&mut self, ctx: &Shared<'_>, edits: &[(BlockPos, BlockState)]) {
+        use block::concrete_contact::{CONTACT_FACES, free_source};
+        use block::lava_contact::contact;
+
+        let loaded = |pos: BlockPos| {
+            self.may_use(pos.chunk())
+                .then(|| self.chunks.loaded_terrain_block(pos))
+                .flatten()
+        };
+        let mut cooled = Vec::new();
+        for &(pos, new) in edits {
+            if loaded(pos) != Some(new) {
+                continue;
+            }
+            if free_source(new) {
+                for side in CONTACT_FACES {
+                    let lava = pos.relative(side.opposite());
+                    if lava.chunk() == pos.chunk()
+                        && let Some(old) = loaded(lava)
+                        && let Some(obsidian) = contact(lava, old, loaded)
+                    {
+                        cooled.push((lava, obsidian));
+                    }
+                }
+            } else if let Some(obsidian) = contact(pos, new, loaded) {
+                cooled.push((pos, obsidian));
+            }
+        }
+        cooled.sort_unstable_by_key(|(pos, _)| (pos.x, pos.y, pos.z));
+        cooled.dedup();
+        if !cooled.is_empty() {
+            // Publish ordinary block updates, without re-entering the
+            // source edit hook or admitting fluid/neighbor propagation.
+            self.change_blocks_raw(ctx, &cooled, None);
+        }
     }
 
     /// Supported note instruments follow authoritative base edits, without

@@ -1,7 +1,7 @@
 //! One improved gradient-noise octave for the Java 1.21.11 generation model.
 //! This is an offline building block, not a terrain generator or a density router.
 
-use crate::worldgen_random::XoroshiroRandom;
+use crate::worldgen_random::{LegacyRandom, XoroshiroRandom};
 
 // The 12 edge directions of a cube plus four repeated directions to use four hash bits.
 const GRADIENTS: [[f64; 3]; 16] = [
@@ -32,12 +32,22 @@ pub struct ImprovedNoise {
 
 impl ImprovedNoise {
     pub fn new(random: &mut XoroshiroRandom) -> Self {
-        let offset = std::array::from_fn(|_| random.next_f64() * 256.0);
+        Self::from_draws(random, XoroshiroRandom::next_f64, XoroshiroRandom::next_bounded)
+    }
+
+    pub fn from_legacy(random: &mut LegacyRandom) -> Self {
+        Self::from_draws(random, LegacyRandom::next_f64, LegacyRandom::next_bounded)
+    }
+
+    fn from_draws<R>(
+        random: &mut R,
+        next_fraction: impl Fn(&mut R) -> f64,
+        next_bounded: impl Fn(&mut R, i32) -> Option<i32>,
+    ) -> Self {
+        let offset = std::array::from_fn(|_| next_fraction(random) * 256.0);
         let mut permutation = std::array::from_fn(|i| i as u8);
         for i in 0..256 {
-            let swap = random
-                .next_bounded(256 - i as i32)
-                .expect("positive shuffle bound");
+            let swap = next_bounded(random, 256 - i as i32).expect("positive shuffle bound");
             permutation.swap(i, i + swap as usize);
         }
         Self { offset, permutation }

@@ -12,7 +12,11 @@ const COOK_TICKS: i16 = 200;
 const SUPPORTED_FUEL_TICKS: i16 = 1600;
 const FIRST_BACKPACK: usize = 3;
 pub(super) const SLOTS: usize = FIRST_BACKPACK + 36;
-const RECIPES: [(&str, &str); 2] = [("beef", "cooked_beef"), ("cobblestone", "stone")];
+const RECIPES: [(&str, &str); 3] = [
+    ("beef", "cooked_beef"),
+    ("cobblestone", "stone"),
+    ("sand", "glass"),
+];
 
 fn recipe_output(item: u16) -> Option<u16> {
     let name = ITEMS.get(usize::from(item))?.name;
@@ -510,6 +514,42 @@ mod tests {
         assert_eq!(f.backpack[29], Some(item("cobblestone", 1)));
         assert_eq!(f.backpack[30], Some(item("dirt", 1)));
         assert_eq!(f.backpack[31], Some(item("cooked_beef", 1)));
+    }
+
+    #[test]
+    fn sand_uses_paid_heat_to_make_one_glass_without_spending_another_fuel() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("beef", 2));
+        backpack[28] = Some(item("coal", 2));
+        backpack[29] = Some(item("sand", 2));
+        backpack[30] = Some(item("dirt", 1));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(f.click(30, 1, 0));
+        assert!(f.click(31, 1, 0));
+        for tick in 0..200 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(200).unwrap();
+        f.adopt(done);
+        assert!(f.click(2, 1, 0));
+        assert!(!f.click(33, 1, 0));
+        assert!(f.click(32, 1, 0));
+        assert_eq!(f.contents().0[0], Some(item("sand", 1)));
+        assert_eq!(f.contents().0[1], None);
+        for tick in 201..401 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(401).unwrap();
+        f.adopt(done);
+        assert_eq!(f.contents().0[2], Some(item("glass", 1)));
+        assert!(f.click(2, 1, 0));
+        assert!(!f.click(2, 1, 0));
+        assert_eq!(f.backpack[27], Some(item("beef", 1)));
+        assert_eq!(f.backpack[28], Some(item("coal", 1)));
+        assert_eq!(f.backpack[29], Some(item("sand", 1)));
+        assert_eq!(f.backpack[30], Some(item("dirt", 1)));
+        assert_eq!(f.backpack[34], Some(item("glass", 1)));
+        assert_eq!(f.backpack[35], Some(item("cooked_beef", 1)));
     }
 
     #[test]

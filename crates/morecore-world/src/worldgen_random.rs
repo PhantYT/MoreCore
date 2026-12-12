@@ -114,9 +114,121 @@ impl XoroshiroPositional {
     }
 }
 
+/// Java's legacy 48-bit LCG for deterministic world-generation sampling.
+#[derive(Clone, Debug)]
+pub struct LegacyRandom {
+    state: u64,
+}
+
+impl LegacyRandom {
+    const MULTIPLIER: u64 = 0x0005_deec_e66d;
+    const MASK: u64 = (1_u64 << 48) - 1;
+
+    pub fn from_seed(seed: i64) -> Self {
+        Self {
+            state: (seed as u64 ^ Self::MULTIPLIER) & Self::MASK,
+        }
+    }
+
+    fn next_bits(&mut self, bits: u32) -> u32 {
+        self.state = self.state.wrapping_mul(Self::MULTIPLIER).wrapping_add(11) & Self::MASK;
+        (self.state >> (48 - bits)) as u32
+    }
+
+    /// Returns exact Java nextLong bits; its low draw is sign-extended before addition.
+    pub fn next_u64(&mut self) -> u64 {
+        let hi = i64::from(self.next_bits(32) as i32) << 32;
+        let lo = i64::from(self.next_bits(32) as i32);
+        hi.wrapping_add(lo) as u64
+    }
+
+    pub fn next_bounded(&mut self, bound: i32) -> Option<i32> {
+        if bound <= 0 {
+            return None;
+        }
+        let limit = bound - 1;
+        if bound & limit == 0 {
+            return Some(((i64::from(bound) * i64::from(self.next_bits(31))) >> 31) as i32);
+        }
+        loop {
+            let bits = self.next_bits(31) as i32;
+            let value = bits % bound;
+            if (bits - value).wrapping_add(limit) >= 0 {
+                return Some(value);
+            }
+        }
+    }
+
+    pub fn next_f32(&mut self) -> f32 {
+        self.next_bits(24) as f32 * (1.0 / (1_u32 << 24) as f32)
+    }
+
+    pub fn next_f64(&mut self) -> f64 {
+        let high = u64::from(self.next_bits(26)) << 27;
+        let low = u64::from(self.next_bits(27));
+        (high | low) as f64 * (1.0 / (1_u64 << 53) as f64)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_1_21_11_legacy_stream_and_noise_vectors() {
+        let vectors = include_str!("../../../tools/datagen/worldgen-legacy-random-1.21.11.txt");
+        assert_eq!(vectors.lines().count(), 21);
+        for row in vectors.lines() {
+            let mut fields = row.split_ascii_whitespace();
+            let kind = fields.next().unwrap();
+            let mut words = fields.map(|word| u64::from_str_radix(word, 16).unwrap());
+            let mut random = LegacyRandom::from_seed(words.next().unwrap() as i64);
+            match kind {
+                "stream" => {
+                    for _ in 0..6 {
+                        assert_eq!(random.next_u64(), words.next().unwrap(), "{row}");
+                    }
+                }
+                "mixed" => {
+                    assert_eq!(random.next_bounded(0), None);
+                    assert_eq!(random.next_bounded(-1), None);
+                    for bound in [1, 16, 255, 17, 1_073_741_825, 1_073_741_825, i32::MAX] {
+                        assert_eq!(
+                            random.next_bounded(bound).unwrap() as u64,
+                            words.next().unwrap(),
+                            "{row}"
+                        );
+                    }
+                    assert_eq!(
+                        u64::from(random.next_f32().to_bits()),
+                        words.next().unwrap(),
+                        "{row}"
+                    );
+                    assert_eq!(random.next_f64().to_bits(), words.next().unwrap(), "{row}");
+                    assert_eq!(random.next_u64(), words.next().unwrap(), "{row}");
+                }
+                "noise" => {
+                    let noise = crate::worldgen_noise::ImprovedNoise::from_legacy(&mut random);
+                    assert_eq!(random.next_u64(), words.next().unwrap(), "{row}");
+                    for [x, y, z] in [
+                        [0.0, 0.0, 0.0],
+                        [-31.25, -64.125, 16.75],
+                        [4.25, -9.75, 0.125],
+                        [30_000_000.5, 319.125, -30_000_000.25],
+                        [2.0_f64.powi(-20), -0.5, -12.125],
+                    ] {
+                        assert_eq!(
+                            noise.sample(x, y, z).unwrap().to_bits(),
+                            words.next().unwrap(),
+                            "{row}"
+                        );
+                    }
+                }
+                _ => panic!("unknown vector kind {kind}"),
+            }
+            assert!(words.next().is_none());
+        }
+    }
 
     #[test]
     fn java_1_21_11_vectors() {

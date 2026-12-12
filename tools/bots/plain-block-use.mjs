@@ -16,6 +16,8 @@ import { versions } from './local-client.mjs'
 
 const concreteFixture = process.env.MC_PLAIN_CONCRETE_WATER === '1'
 const concreteFlowing = process.env.MC_PLAIN_CONCRETE_FLOWING === '1'
+const lavaFixture = process.env.MC_PLAIN_LAVA_WATER === '1'
+const lavaFlowing = process.env.MC_PLAIN_LAVA_FLOWING === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -69,8 +71,10 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || concreteFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || concreteFixture || lavaFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+      (lavaFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:lava[level=${lavaFlowing ? 3 : 0}],minecraft:water[level=0]"\n` : '') +
+      (lavaFixture && experimental ? 'experimental-lava-water-contact = true\n' : '') +
       (concreteFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       (concreteFixture && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
       (experimental || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
@@ -175,7 +179,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (concreteFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (concreteFixture || lavaFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -210,6 +214,41 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (lavaFixture) {
+    const wet = at(0, 1).offset(0, -1, 0)
+    const source = wet.offset(0, -1, 0)
+    const side = wet.offset(1, 0, 0)
+    const untouched = source.offset(0, 0, 1)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const hold = (name, slot) => {
+      const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
+      select(slot)
+    }
+    await wait(() => have(source, 'lava') && prop(source, 'level', lavaFlowing ? 3 : 0) &&
+      have(wet, 'water') && prop(wet, 'level', 0), 'lava and water did not load at exact fixture levels')
+    hold('stone', 0)
+    use(side, 1, [0.5, 1, 0.5])
+    await wait(() => have(side, 'stone'), 'could not place a side support without editing lava')
+    hold('oak_slab', 1)
+    use(side, 4, [0, 0.5, 0.5])
+    await wait(() => have(wet, 'oak_slab') && prop(wet, 'waterlogged', true), 'expected a contained water source')
+    await sendFence()
+    assert.ok(have(source, 'lava'), 'contained water cooled lava')
+    actor.bot._client.write('block_dig', { status: 0, location: wet, face: 1, sequence: ++actor.sequence })
+    await wait(() => have(wet, 'water') && prop(wet, 'level', 0), 'breaking wet slab did not publish free source')
+    if (enabled && !lavaFlowing) {
+      await wait(() => have(source, 'obsidian'), 'committed free source above did not cool lava source')
+    } else {
+      await sendFence()
+      assert.ok(have(source, 'lava') && prop(source, 'level', lavaFlowing ? 3 : 0),
+        'disabled or flowing-lava fixture unexpectedly transformed')
+    }
+    assert.ok(have(untouched, 'lava'), 'unrelated generated contact was activated')
+    console.log(`PASS ${actor.version}: ${enabled ? 'opt-in' : 'default-off'} direct lava/water contact (${lavaFlowing ? 'flowing lava negative' : 'source, contained, untouched controls'}).`)
+    return
   }
   if (concreteFixture) {
     const red = at(0, 2).offset(0, -1, 0)

@@ -25,10 +25,11 @@ const testWorkbenchGridStack = process.env.MC_PLAIN_WORKBENCH_GRID_STACK === '1'
 const testWorkbenchShiftStack = process.env.MC_PLAIN_WORKBENCH_SHIFT_STACK === '1'
 const testFurnaceReuse = process.env.MC_PLAIN_FURNACE_REUSE === '1'
 const testFurnaceOutput = process.env.MC_PLAIN_FURNACE_OUTPUT_CURSOR === '1'
+const testFurnaceGlass = process.env.MC_PLAIN_FURNACE_GLASS === '1'
 const testFurnaceStone = process.env.MC_PLAIN_FURNACE_STONE === '1'
 const testFurnaceShiftStage = process.env.MC_PLAIN_FURNACE_SHIFT_STAGE === '1'
 const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
-const testFurnace = testFurnaceReuse || testFurnaceOutput || testFurnaceStone ||
+const testFurnace = testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass ||
   testFurnaceShiftStage || testFurnaceCharcoal || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbench = testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
@@ -480,8 +481,10 @@ async function check (server, state, index, enabled, stems) {
         return
       }
 
-      if (testFurnaceStone) {
-        await receiveFurnaceMaterial('cobblestone', 2, 38, true)
+      if (testFurnaceStone || testFurnaceGlass) {
+        const ingredient = testFurnaceGlass ? 'sand' : 'cobblestone'
+        const smelted = testFurnaceGlass ? 'glass' : 'stone'
+        await receiveFurnaceMaterial(ingredient, 2, 38, true)
         state.bot.chat('/give @s minecraft:dirt 1')
         await wait(() => itemName(state.slots[39]) === 'dirt:1', 'non-recipe fixture did not reach backpack')
         const waitOutput = async (window, first, item) => {
@@ -504,26 +507,29 @@ async function check (server, state, index, enabled, stems) {
         assert.equal(itemName(live.items[33]), 'dirt:1')
         assert.equal(itemName(live.items[0]), null)
         first = state.packets.length
+        const secondStarted = performance.now()
         live = await action(live, 32, 0, 0)
         live = await action(live, 1, 0, 1, false)
         live = await action(live, 0, 0, 1)
         live = await action(live, 32, 0, 0)
-        assert.equal(itemName(live.items[0]), 'cobblestone:1')
+        assert.equal(itemName(live.items[0]), `${ingredient}:1`)
         assert.equal(itemName(live.items[1]), null, 'second recipe needs no newly staged coal')
-        live = await waitOutput(live, first, 'stone:1')
+        live = await waitOutput(live, first, `${smelted}:1`)
+        assert.ok(performance.now() - secondStarted > 9000, 'second 200-tick recipe completed early')
         assert.equal(itemName(live.items[31]), 'coal:1')
         live = await action(live, 2, 1, 0)
-        assert.equal(itemName(live.items[38]), 'stone:1')
+        assert.equal(itemName(live.items[38]), `${smelted}:1`)
         assert.equal(itemName(live.items[2]), null)
+        live = await action(live, 2, 1, 0, false)
         await close(live)
         assert.equal(itemName(state.slots[36]), 'beef:1')
         assert.equal(itemName(state.slots[37]), 'coal:1')
-        assert.equal(itemName(state.slots[38]), 'cobblestone:1')
+        assert.equal(itemName(state.slots[38]), `${ingredient}:1`)
         assert.equal(itemName(state.slots[39]), 'dirt:1')
         assert.equal(itemName(state.slots[40]), 'cooked_beef:1')
-        assert.equal(itemName(state.slots[44]), 'stone:1')
+        assert.equal(itemName(state.slots[44]), `${smelted}:1`)
         assertFurnaceGround()
-        console.log(`PASS ${state.version}: beef then cobblestone on one coal, non-recipe dirt refused, exact cooked cursor and stone Shift output.`)
+        console.log(`PASS ${state.version}: beef then ${ingredient} on one coal, non-recipe dirt refused, exact cooked cursor and ${smelted} Shift output.`)
         return
       }
 
