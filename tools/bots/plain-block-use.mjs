@@ -61,6 +61,7 @@ const campfireFlowing = process.env.MC_PLAIN_CAMPFIRE_FLOWING === '1'
 const ironDoorPowerFixture = process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
 const woodenDoorPowerFixture = process.env.MC_PLAIN_WOOD_DOOR_POWER === '1'
 const doorFloorFixture = process.env.MC_PLAIN_DOOR_FLOOR_LOSS === '1'
+const flatRailFixture = process.env.MC_PLAIN_FLAT_ORDINARY_RAILS === '1'
 const vineSupportFixture = process.env.MC_PLAIN_VINE_SUPPORT_LOSS === '1'
 const netherVineExtendFixture = process.env.MC_PLAIN_NETHER_VINE_EXTENSION === '1'
 const netherVineReformFixture = process.env.MC_PLAIN_NETHER_VINE_TIP_REFORM === '1'
@@ -153,6 +154,7 @@ async function launch (label, experimental) {
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
       (wallBellFixture && experimental ? 'experimental-wall-bell-ring = true\n' : '') +
       (doorFloorFixture && experimental ? 'experimental-door-floor-loss = true\n' : '') +
+      (flatRailFixture && experimental ? 'experimental-flat-plain-rails = true\n' : '') +
       (dragonEggFixture && experimental ? 'experimental-dragon-egg-teleport = true\n' : '') +
       ((soulFireFixture || soulFireSideFixture) && experimental ? 'experimental-soul-fire-ignition = true\n' : '') +
       (setblockTorchFixture && experimental ? 'experimental-setblock-wall-torch-loss = true\n' : '') +
@@ -3114,6 +3116,52 @@ async function check (server, actor, viewer, enabled) {
       await wait(() => prop(button, 'powered', false), 'default-off button did not retain its regular release')
     }
     console.log(`PASS ${actor.version}: ${enabled ? 'actual mount break removes pressed button and leaves the replacement after original deadline' : 'active button support patch remains disabled'}.`)
+    return
+  }
+  if (flatRailFixture) {
+    const first = at(0, 3).offset(0, 1, 0)
+    const center = first.offset(1, 0, 0)
+    const tip = center.offset(0, 0, -1)
+    const fourth = first.offset(-1, 0, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const shape = (pos, value) => have(pos, 'rail') &&
+      both(state => property(state, pos, 'shape') === value)
+    const ground = actor.legacy ? { onGround: true } :
+      { flags: { onGround: true, hasHorizontalCollision: false } }
+    const rail = async pos => {
+      actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
+      await place('rail', 1, pos)
+    }
+    const mine = async pos => {
+      select(4)
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'ordinary rail was not removed')
+    }
+    for (const pos of [first, center, tip, fourth]) {
+      await place('stone', 0, pos.offset(0, -1, 0))
+    }
+    await rail(first)
+    assert.ok(shape(first, 'north_south'), 'lone rail did not use player orientation')
+    await rail(center)
+    console.log(`CONTROL ${actor.version}: two real adjacent dry rails placed with forward yaw.`)
+    await sendFence()
+    const pair = enabled ? 'east_west' : 'north_south'
+    await wait(() => shape(first, pair) && shape(center, pair),
+      'same-height adjacent rails did not align both ends')
+    await rail(tip)
+    await sendFence()
+    await wait(() => shape(first, pair) && shape(center, enabled ? 'north_west' : pair) && shape(tip, 'north_south'),
+      'isolated L did not acquire its exact corner and reciprocal ends')
+    await rail(fourth)
+    await sendFence()
+    assert.ok(shape(fourth, 'north_south') && shape(center, enabled ? 'north_west' : pair),
+      'an oversized rail group was partly reshaped')
+    await mine(fourth)
+    await mine(tip)
+    await sendFence()
+    assert.ok(shape(first, pair) && shape(center, enabled ? 'north_west' : pair),
+      'removal unexpectedly reconciled survivors outside the placement-only option')
+    console.log(`PASS ${actor.version}: bounded rail placement pair/corner, isolated yaw and oversized-group controls (opt-in ${enabled}).`)
     return
   }
   if (doorFloorFixture) {

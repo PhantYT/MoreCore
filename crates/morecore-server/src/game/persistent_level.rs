@@ -856,29 +856,49 @@ fn publish_import_config(path: &Path, contents: &[u8]) -> io::Result<()> {
     })
 }
 
-fn fence_import_destination(dir: &Path) -> io::Result<()> {
+fn sync_import_directory(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        let dir = if dir.as_os_str().is_empty() {
+        let path = if path.as_os_str().is_empty() {
             Path::new(".")
         } else {
-            dir
+            path
         };
-        // Flush the complete staging directory and then the entry naming this
-        // new instance. A failure at either step must not enable an import.
-        File::open(dir)?.sync_all()?;
-        if let Some(parent) = dir.parent() {
-            let parent = if parent.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                parent
-            };
-            File::open(parent)?.sync_all()?;
-        }
+        File::open(path)?.sync_all()?;
     }
     #[cfg(not(unix))]
-    let _ = dir;
+    let _ = path;
     Ok(())
+}
+
+fn fence_import_destination(dir: &Path) -> io::Result<()> {
+    // Flush the complete staging directory and then the entry naming this
+    // new instance. A failure at either step must not enable an import.
+    sync_import_directory(dir)?;
+    if let Some(parent) = dir.parent() {
+        sync_import_directory(parent)?;
+    }
+    Ok(())
+}
+
+fn finish_imported_terrain(
+    root: &Path,
+    dimension: Dimension,
+    mut sync: impl FnMut(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    // Config publication is the readiness signal. A failed cleanup must never
+    // present a copied world as startable while its import session lock remains.
+    match root.join(SESSION_FILE).symlink_metadata() {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+        Ok(_) => return Err(io::Error::other("unfinished import session lock")),
+    }
+    let terrain = dimension_terrain_root(root, dimension);
+    sync(&terrain.join("region"))?;
+    if terrain != root {
+        sync(&terrain)?;
+    }
+    sync(root)
 }
 
 fn publish_import_config_with(
@@ -1186,7 +1206,7 @@ pub fn import_pregen_group(
         fs::remove_dir(&staging).map_err(|e| fmt(&e))?;
         let manifest = pregen_group_manifest(&group).map_err(|e| fmt(&e))?;
         create_owned_file(&group.join(PREGEN_GROUP_MARKER), manifest.as_bytes()).map_err(|e| fmt(&e))?;
-        sync_dir(&group);
+        sync_import_directory(&group).map_err(|e| fmt(&e))?;
         publish_import_config(&destination.join("morecore.toml"),
             b"[world]\ndimension = \"overworld\"\nmultiworld = true\npersistent = true\ngenerator = \"pregen-only\"\n",
         ).map_err(|e| fmt(&e))?;
@@ -1448,10 +1468,6 @@ fn import_selected(
         {
             return Err("source level.dat changed; stop vanilla before importing".into());
         }
-        sync_dir(&region_dir);
-        if dimension != Dimension::Overworld {
-            sync_dir(&dimension_terrain_root(&root, dimension));
-        }
         let config = if let Some(worldgen) = worldgen {
             if !have_spawn_chunk {
                 return Err(
@@ -1476,13 +1492,14 @@ fn import_selected(
                 flat.base_y, layers, biome,
             )
         };
+        drop(managed_flat);
+        drop(pregen_session);
+        finish_imported_terrain(&root, dimension, sync_import_directory).map_err(|e| fmt(&e))?;
         if publish_config {
             publish_import_config(&destination.join("morecore.toml"), config.as_bytes())
                 .map_err(|e| fmt(&e))?;
         }
         sync_dir(&destination);
-        drop(managed_flat);
-        drop(pregen_session);
         if !publish_config {
             return Ok(format!(
                 "{}: {chunks} finished chunks, {protochunks} known incomplete protochunks omitted.\n",
@@ -1803,6 +1820,44 @@ mod tests {
         publish_import_config(&final_path, body).unwrap();
         assert_eq!(fs::read(&final_path).unwrap(), body);
         assert_eq!(fs::read_dir(&f.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn copied_terrain_must_release_session_and_sync_children_before_activation() {
+        let f = Fixture::new();
+        let root = f.0.join("managed");
+        let terrain = dimension_terrain_root(&root, Dimension::Nether);
+        let region = terrain.join("region");
+        std::fs::create_dir_all(&region).unwrap();
+        let mut synced = Vec::new();
+        let lock = root.join(SESSION_FILE);
+        create_owned_file(&lock, b"still importing").unwrap();
+        assert!(matches!(
+            finish_imported_terrain(&root, Dimension::Nether, |_| panic!("still locked")),
+            Err(error) if error.to_string() == "unfinished import session lock"
+        ));
+        assert_eq!(fs::read(&lock).unwrap(), b"still importing");
+        fs::remove_file(lock).unwrap();
+
+        let error = finish_imported_terrain(&root, Dimension::Nether, |dir| {
+            synced.push(dir.to_owned());
+            if dir == terrain {
+                Err(io::Error::other("injected nested directory sync failure"))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "injected nested directory sync failure");
+        assert_eq!(synced, [region.clone(), terrain.clone()]);
+
+        synced.clear();
+        finish_imported_terrain(&root, Dimension::Nether, |dir| {
+            synced.push(dir.to_owned());
+            sync_import_directory(dir)
+        })
+        .unwrap();
+        assert_eq!(synced, [region, terrain, root]);
     }
 
     #[test]

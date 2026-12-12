@@ -193,6 +193,7 @@ pub struct ServerConfig {
     pub experimental_piston_single_push: bool,
     pub experimental_redstone_torches: bool,
     pub experimental_neighbor_connections: bool,
+    pub experimental_flat_plain_rails: bool,
     pub experimental_vine_support_loss: bool,
     pub experimental_vine_ceiling_loss: bool,
     pub experimental_nether_vine_tip_support: bool,
@@ -677,6 +678,7 @@ impl ServerConfig {
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces
                 && core.world.experimental_neighbor_connections
                 && !core.world.persistent,
+            experimental_flat_plain_rails: core.world.experimental_flat_plain_rails && !core.world.persistent,
             experimental_neighbor_connections: core.world.experimental_neighbor_connections
                 && !core.world.persistent,
             // The test cursor is session-only and is not included in playerdata.

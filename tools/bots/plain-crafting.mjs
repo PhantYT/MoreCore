@@ -21,6 +21,7 @@ const binary = process.env.MC_PLAIN_CRAFTING_BINARY
 const testOutputThrow = process.env.MC_PLAIN_CRAFTING_OUTPUT_THROW === '1'
 const testWorkbenchMulti = process.env.MC_PLAIN_WORKBENCH_MULTI === '1'
 const testWorkbenchOutput = process.env.MC_PLAIN_WORKBENCH_OUTPUT_CURSOR === '1'
+const testWorkbenchCursorRemainder = process.env.MC_PLAIN_WORKBENCH_CURSOR_REMAINDER === '1'
 const testTrappedChest = process.env.MC_PLAIN_WORKBENCH_TRAPPED_CHEST === '1'
 const testWorkbenchChest = testTrappedChest || process.env.MC_PLAIN_WORKBENCH_CHEST === '1'
 const testWorkbenchTripwire = process.env.MC_PLAIN_WORKBENCH_TRIPWIRE === '1'
@@ -72,7 +73,7 @@ const testWorkbenchHotbarGrid = process.env.MC_PLAIN_WORKBENCH_HOTBAR_GRID === '
 const testWorkbenchBackpackSplit = process.env.MC_PLAIN_WORKBENCH_BACKPACK_SPLIT === '1'
 const testWorkbenchShiftReturn = process.env.MC_PLAIN_WORKBENCH_SHIFT_RETURN === '1'
 const testWorkbenchShiftStage = process.env.MC_PLAIN_WORKBENCH_SHIFT_STAGE === '1'
-const testWorkbench = testWorkbenchCoalBlock || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchGlassPane || testWorkbenchShiftStage || testWorkbenchShiftReturn || testWorkbenchBackpackSplit || testWorkbenchNoteBlock || testWorkbenchRepeater || testWorkbenchChest || testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
+const testWorkbench = testWorkbenchCoalBlock || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchGlassPane || testWorkbenchShiftStage || testWorkbenchShiftReturn || testWorkbenchBackpackSplit || testWorkbenchNoteBlock || testWorkbenchRepeater || testWorkbenchChest || testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchCursorRemainder || testWorkbenchOutput ||
   testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || testWorkbenchDropper || testWorkbenchHotbarGrid || process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
@@ -307,7 +308,7 @@ async function check (server, state, index, enabled, stems) {
   }
 
   if (testWorkbench || testFurnace) {
-    const stacked = testWorkbenchOutput || testWorkbenchGridStack || testWorkbenchShiftStack
+    const stacked = testWorkbenchCursorRemainder || testWorkbenchOutput || testWorkbenchGridStack || testWorkbenchShiftStack
     const initial = (testFurnaceReuse || testFurnaceOutput || testFurnaceStack) ? 3 : testFurnace ? 2 : testWorkbenchPaper ? 7 : testWorkbenchRepeater ? 4 : testWorkbenchTripwire ? 3 : testWorkbenchIronBars ? 13 : testWorkbenchCompass ? 5 : testWorkbenchBucket ? 7 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
     const input = testFurnace && enabled ? (testFurnaceSmoothStone ? 'cobblestone' : testFurnaceCharcoalRecipe ? 'oak_log' : testFurnacePotato ? 'potato' : testFurnaceKelp ? 'kelp' : testFurnaceSalmon ? 'salmon' : testFurnaceCod ? 'cod' : testFurnacePork ? 'porkchop' : 'beef') : testWorkbenchPaper && enabled ? 'sugar_cane' : testWorkbenchRepeater && enabled ? 'stone' : (testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire) && enabled ? 'iron_ingot' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
     // Other bots' fixtures can be visible at shared login spawn. Entering the
@@ -2017,6 +2018,40 @@ async function check (server, state, index, enabled, stems) {
       assert.equal(itemName(state.cursor), null)
       assert.equal(state.drops.length, 1, 'recipe spawned an unexpected ground item')
       console.log(`PASS ${state.version}: seven sticks in an H yield three ladders; split pickup and Shift both conserve exact counts.`)
+      return
+    }
+
+    if (testWorkbenchCursorRemainder) {
+      const ring = [1, 2, 3, 4, 6, 7, 8, 9]
+      let live = await open()
+      live = await action(live, 37, 0, 0)
+      for (const cell of ring) {
+        live = await action(live, cell, 0, 1)
+        live = await action(live, cell, 0, 1)
+      }
+      live = await action(live, 37, 0, 0)
+      assert.equal(itemName(live.items[0]), 'furnace:1')
+      live = await action(live, 0, 0, 0)
+      await verifyCursor(live, 'furnace:1')
+      assert.equal(itemName(live.items[0]), 'furnace:1', 'first cursor pickup lost the remaining recipe')
+      for (const cell of ring) assert.equal(itemName(live.items[cell]), 'cobblestone:1')
+      assert.equal(itemName(live.items[37]), 'cobblestone:1')
+      live = await action(live, 0, 0, 0, false)
+      live = await action(live, 37, 0, 0, false)
+      await verifyCursor(live, 'furnace:1')
+      live = await action(live, 38, 0, 0)
+      await verifyCursor(live, null)
+      assert.equal(itemName(live.items[0]), 'furnace:1', 'placing paid output lost the remaining recipe')
+      assert.equal(itemName(live.items[38]), 'furnace:1')
+      live = await action(live, 0, 0, 1)
+      await verifyCursor(live, 'furnace:1')
+      assert.equal(itemName(live.items[0]), null)
+      assert.ok(ring.every(cell => itemName(live.items[cell]) === null))
+      await close(live)
+      assert.deepEqual(liveState(), { 36: 'cobblestone:1', 37: 'furnace:2' })
+      assert.equal(itemName(state.cursor), null)
+      assert.equal(state.drops.length, 1)
+      console.log(`PASS ${state.version}: two backed cursor recipes retain grid counts across pickup and placement; no extra result.`)
       return
     }
 

@@ -39,6 +39,7 @@ pub(super) mod pane_connections;
 pub(super) mod piston_stroke;
 mod place;
 pub(super) mod place_sound;
+pub(super) mod plain_rails;
 pub(super) mod plate_state;
 pub(super) mod potato_harvest;
 pub(super) mod redstone_ore_touch;

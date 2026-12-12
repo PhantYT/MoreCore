@@ -2185,6 +2185,22 @@ impl Region {
         } else {
             Vec::new()
         };
+        let track_edits = if ctx.config.experimental_flat_plain_rails && changes.len() <= 8 {
+            changes
+                .iter()
+                .copied()
+                .filter(|&(pos, new)| {
+                    self.may_use(pos.chunk())
+                        && block::plain_rails::plain_track(new)
+                        && self
+                            .chunks
+                            .loaded_terrain_block(pos)
+                            .is_some_and(|old| old.block().name != "rail")
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         if !self.change_blocks_raw(ctx, changes, broken_by) {
             return false;
         }
@@ -2199,8 +2215,34 @@ impl Region {
                 self.form_contact_basalt(ctx, &contact_edits);
             }
         }
+        if !track_edits.is_empty() {
+            self.reconcile_plain_rails(ctx, &track_edits);
+        }
         self.notify_block_changes(ctx, changes);
         true
+    }
+
+    fn reconcile_plain_rails(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
+        use block::plain_rails::reconcile;
+        let loaded = |pos: BlockPos| {
+            self.may_use(pos.chunk())
+                .then(|| self.chunks.loaded_terrain_block(pos))
+                .flatten()
+        };
+        let mut next = Vec::new();
+        for &(pos, new) in changes {
+            if loaded(pos) != Some(new) {
+                continue;
+            }
+            if let Some(edits) = reconcile(pos, loaded) {
+                next.extend(edits);
+            }
+        }
+        next.sort_unstable_by_key(|&(pos, _)| (pos.x, pos.y, pos.z));
+        next.dedup();
+        if !next.is_empty() {
+            self.change_blocks_raw(ctx, &next, None);
+        }
     }
 
     /// Reconcile only the immediate loaded cells touched by a real source edit.
@@ -4526,8 +4568,10 @@ impl Region {
                     if p.inventory
                         .apply_workbench_backpack(&view.backpack, &edit.backpack)
                     {
-                        if click.mode == 2 && click.slot == 0 {
-                            view.adopt_hotbar_craft(edit);
+                        if click.slot == 0 && matches!(click.mode, 0 | 2) {
+                            view.adopt_single_craft(edit);
+                        } else if click.mode == 0 {
+                            view.adopt_cursor_placement(edit);
                         } else {
                             view.adopt(edit);
                         }

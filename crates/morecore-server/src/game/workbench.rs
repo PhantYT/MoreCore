@@ -541,10 +541,10 @@ impl Workbench {
         })
     }
 
-    /// The numbered result consumes one from each grid cell, but leaves the
+    /// Taking one result on the cursor or hotbar consumes one per cell, leaving
     /// remaining units staged. Each retained reservation was backed before
     /// the debit and both real source and reservation shrink together.
-    pub(super) fn adopt_hotbar_craft(&mut self, edit: WorkbenchEdit) {
+    pub(super) fn adopt_single_craft(&mut self, edit: WorkbenchEdit) {
         let remaining = self.grid.map(|cell| {
             cell.and_then(|cell| {
                 (cell.count > 1).then_some(IngredientCell {
@@ -555,6 +555,12 @@ impl Workbench {
         });
         self.adopt(edit);
         self.grid = remaining;
+    }
+
+    /// Relocation of an already-paid cursor output never changes grid claims.
+    pub(super) fn adopt_cursor_placement(&mut self, edit: WorkbenchEdit) {
+        self.backpack = edit.backpack;
+        self.output_home = edit.output_home;
     }
 
     pub(super) fn adopt(&mut self, edit: WorkbenchEdit) {
@@ -756,12 +762,12 @@ mod tests {
         let plan = bench.craft_into_hotbar(3).unwrap();
         assert_eq!(plan.backpack[27], Some(item("iron_ingot", 4)));
         assert_eq!(plan.backpack[30], Some(item("bucket", 1)));
-        bench.adopt_hotbar_craft(plan);
+        bench.adopt_single_craft(plan);
         assert_eq!(bench.contents().1, None);
         assert_eq!(bench.contents().0[0], Some(item("bucket", 1)));
         assert!(bench.craft_into_hotbar(3).is_none());
         let next = bench.craft_into_hotbar(5).unwrap();
-        bench.adopt_hotbar_craft(next);
+        bench.adopt_single_craft(next);
         assert_eq!(bench.backpack[27], Some(item("iron_ingot", 1)));
         assert_eq!(bench.backpack[32], Some(item("bucket", 1)));
         assert!(bench.craft_into_hotbar(6).is_none());
@@ -951,6 +957,41 @@ mod tests {
     }
 
     #[test]
+    fn cursor_recipe_shrinks_claims_once_and_relocating_output_keeps_the_next_recipe() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("cobblestone", 17));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        let ring = [1, 2, 3, 4, 6, 7, 8, 9];
+        assert!(bench.pickup(37, 0));
+        for cell in ring {
+            assert!(bench.pickup(cell, 1));
+            assert!(bench.pickup(cell, 1));
+        }
+        assert!(bench.pickup(37, 0));
+
+        bench.adopt_single_craft(bench.craft_plan(true).unwrap());
+        assert_eq!(bench.contents().1, Some(item("furnace", 1)));
+        for cell in ring {
+            assert_eq!(bench.contents().0[cell as usize], Some(item("cobblestone", 1)));
+        }
+        assert_eq!(bench.result(), Some(item("furnace", 1)));
+        assert_eq!(bench.backpack[27], Some(item("cobblestone", 9)));
+        assert!(bench.craft_plan(true).is_none());
+        assert!(bench.place_output_plan(37, false).is_none());
+
+        bench.adopt_cursor_placement(bench.place_output_plan(38, false).unwrap());
+        assert_eq!(bench.contents().1, None);
+        assert_eq!(bench.contents().0[38], Some(item("furnace", 1)));
+        assert_eq!(bench.result(), Some(item("furnace", 1)));
+        bench.adopt_single_craft(bench.craft_plan(true).unwrap());
+        assert_eq!(bench.contents().1, Some(item("furnace", 1)));
+        assert_eq!(bench.result(), None);
+        assert_eq!(bench.backpack[27], Some(item("cobblestone", 1)));
+        assert_eq!(bench.backpack[28], Some(item("furnace", 2)));
+        assert!(bench.craft_plan(true).is_none());
+    }
+
+    #[test]
     fn stacked_shift_stops_at_the_smallest_occupied_cell() {
         let mut backpack = [None; BACKPACK];
         backpack[27] = Some(item("cobblestone", 17));
@@ -1014,7 +1055,7 @@ mod tests {
         assert!(bench.pickup(6, 0));
         assert_eq!(bench.result(), Some(item("note_block", 1)));
         let plan = bench.craft_into_hotbar(4).unwrap();
-        bench.adopt_hotbar_craft(plan);
+        bench.adopt_single_craft(plan);
         assert_eq!(bench.backpack[27], None);
         assert_eq!(bench.backpack[28], None);
         assert_eq!(bench.backpack[29], Some(item("redstone", 1)));
