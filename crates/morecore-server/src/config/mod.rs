@@ -158,6 +158,7 @@ pub struct ServerConfig {
     pub experimental_wet_lantern_support: bool,
     pub experimental_wet_ladder_support: bool,
     pub experimental_scaffolding_stone_pillar: bool,
+    pub experimental_scaffolding_stone_cantilever: bool,
     pub experimental_dry_coral_decay: bool,
     pub experimental_dry_coral_fan_decay: bool,
     pub experimental_dry_wall_coral_fan_decay: bool,
@@ -640,6 +641,9 @@ impl ServerConfig {
                 && !core.world.persistent,
             experimental_direct_wooden_trapdoors: core.world.experimental_direct_wooden_trapdoors
                 && core.world.experimental_direct_redstone
+                && !core.world.persistent,
+            experimental_scaffolding_stone_cantilever: core.world.experimental_scaffolding_stone_cantilever
+                && core.world.experimental_scaffolding_stone_pillar
                 && !core.world.persistent,
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces
                 && core.world.experimental_neighbor_connections

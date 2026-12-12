@@ -31,9 +31,50 @@ pub fn stable(
     }
 }
 
+/// The first horizontal step out from a stone-rooted anchor has distance
+/// one and the bottom brace, provided its own cell below is known air.
+pub fn cantilever(
+    new: BlockState,
+    anchor: Option<BlockState>,
+    root: Option<BlockState>,
+    below: Option<BlockState>,
+) -> Option<BlockState> {
+    let anchor = anchor?;
+    if !dry_scaffold(new)
+        || !dry_scaffold(anchor)
+        || anchor.get("bottom") != Some("false")
+        || anchor.get("distance") != Some("0")
+        || !root.is_some_and(stone)
+        || !below.is_some_and(|s| s.is_valid() && s.is_air())
+    {
+        return None;
+    }
+    new.with("distance", "1")?.with("bottom", "true")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_braced_horizontal_step_needs_a_grounded_anchor_and_open_below() {
+        let new = BlockState::parse("scaffolding[bottom=false,distance=7,waterlogged=false]").unwrap();
+        let anchor = new.with("distance", "0");
+        let stone = BlockState::default_of("stone");
+        let air = Some(BlockState::AIR);
+        assert_eq!(
+            cantilever(new, anchor, stone, air),
+            BlockState::parse("scaffolding[bottom=true,distance=1,waterlogged=false]")
+        );
+        assert_eq!(cantilever(new, Some(new), stone, air), None);
+        assert_eq!(cantilever(new, anchor, None, air), None);
+        assert_eq!(cantilever(new, anchor, stone, None), None);
+        assert_eq!(cantilever(new, anchor, stone, stone), None);
+        assert_eq!(
+            cantilever(new.with("waterlogged", "true").unwrap(), anchor, stone, air),
+            None
+        );
+    }
+
     #[test]
     fn known_stone_and_one_proved_vertical_neighbor_are_the_only_admitted_base() {
         let stone = BlockState::default_of("stone");

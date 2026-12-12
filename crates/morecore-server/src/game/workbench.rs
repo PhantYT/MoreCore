@@ -301,6 +301,15 @@ impl Workbench {
         true
     }
 
+    /// Quick-move one grid cell back into its exact original backpack source,
+    /// not into an unrelated stack. The projection still owns nothing.
+    pub(super) fn shift_return_grid(&mut self, slot: i16) -> bool {
+        if self.cursor.is_some() || self.output_home.is_some() || !(1..=GRID as i16).contains(&slot) {
+            return false;
+        }
+        self.grid[slot as usize - 1].take().is_some()
+    }
+
     /// Native number-key movement between a grid cell and an empty endpoint.
     /// Returned ingredients go only to their own original numbered slot.
     pub(super) fn hotbar_grid(&mut self, slot: i16, key: i8) -> bool {
@@ -1004,6 +1013,28 @@ mod tests {
         assert_eq!(bench.contents().1, Some(item("cobblestone", 4)));
         assert_eq!(bench.contents().0[1], Some(item("cobblestone", 1)));
         assert_eq!(bench.contents().0[37], Some(item("cobblestone", 4)));
+        assert_eq!(bench.backpack, backpack);
+    }
+
+    #[test]
+    fn shift_return_only_clears_one_grid_cell_and_refunds_its_exact_backing() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("cobblestone", 9));
+        backpack[28] = Some(item("cobblestone", 2));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        assert!(bench.pickup(1, 1));
+        assert!(bench.pickup(2, 1));
+        assert!(!bench.shift_return_grid(1)); // Cursor busy.
+        assert!(bench.pickup(37, 0));
+        assert!(!bench.shift_return_grid(0));
+        assert!(!bench.shift_return_grid(38));
+        assert!(bench.shift_return_grid(1));
+        assert!(!bench.shift_return_grid(1));
+        assert_eq!(bench.contents().0[1], None);
+        assert_eq!(bench.contents().0[2], Some(item("cobblestone", 1)));
+        assert_eq!(bench.contents().0[37], Some(item("cobblestone", 8)));
+        assert_eq!(bench.contents().0[38], Some(item("cobblestone", 2)));
         assert_eq!(bench.backpack, backpack);
     }
 

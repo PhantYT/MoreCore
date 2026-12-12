@@ -542,6 +542,14 @@ impl WorldDisk {
     }
 
     pub fn save_chunk(&mut self, stored: &mut StoredChunk) -> Result<(), WorldDiskError> {
+        self.save_chunk_with_parent_fence(stored, |dir| File::open(dir)?.sync_all())
+    }
+
+    fn save_chunk_with_parent_fence(
+        &mut self,
+        stored: &mut StoredChunk,
+        sync_directory: impl FnMut(&Path) -> io::Result<()>,
+    ) -> Result<(), WorldDiskError> {
         let actual = stored.chunk().dimension();
         if actual != self.dimension {
             return Err(WorldDiskError::WrongDimension {
@@ -599,23 +607,23 @@ impl WorldDisk {
         if identical {
             return Ok(());
         }
+        // A region's sync_data cannot persist its directory entry. Fence the
+        // parent chain before publishing an absent record, including retried
+        // saves after open_or_create left only a durable empty header.
+        #[cfg(unix)]
+        if stored.revision.is_none() {
+            let mut sync_directory = sync_directory;
+            for dir in new_region_parent_dirs(&path, &self.root) {
+                sync_directory(dir)?;
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = sync_directory;
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |time| u32::try_from(time.as_secs()).unwrap_or(u32::MAX));
         region.write_chunk(pos, Compression::Zlib, timestamp, &encoded)?;
         stored.revision = Some(RecordRevision::new(Compression::Zlib, timestamp, &encoded, false));
-        // sync_data on the region does not persist its new directory entry. Flush the
-        // directory chain bottom-up, including the world's root for a new DIM folder.
-        // On failure the Anvil publication has already happened, so report uncertainty
-        // without dropping the new revision or retrying as if the old record remained.
-        #[cfg(unix)]
-        if !existing_region {
-            for dir in new_region_parent_dirs(&path, &self.root) {
-                if let Err(error) = File::open(dir).and_then(|directory| directory.sync_all()) {
-                    tracing::warn!(path = %dir.display(), %error, "new Anvil region directory could not be flushed");
-                }
-            }
-        }
         Ok(())
     }
 }
@@ -966,6 +974,72 @@ mod tests {
 
     fn load(disk: &mut WorldDisk) -> Result<Option<StoredChunk>, WorldDiskError> {
         disk.load_chunk(POS, MIN_Y, HEIGHT, biome())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_region_slot_stays_unpublished_when_parent_fence_fails() {
+        let f = Fixture::new();
+        let dim = Dimension::Nether;
+        let mut disk = WorldDisk::open_in_dimension(&f.0, dim).unwrap();
+        let root = disk.root().to_owned();
+        let dimension_dir = root.join("DIM-1");
+        let region_dir = dimension_dir.join("region");
+        let path = region_dir.join(RegionPos::from_chunk(POS).file_name());
+        let parents = [region_dir, dimension_dir, root];
+        let b = biome_by_name("nether_wastes").unwrap();
+        let make = |pos| StoredChunk::new(Chunk::new_in_dimension(pos, dim.min_y(), dim.height(), b, dim));
+        let reread = |disk: &mut WorldDisk, pos| disk.load_chunk(pos, dim.min_y(), dim.height(), b).unwrap();
+        let mut first = make(POS);
+        assert!(
+            first
+                .edit_block(BlockPos::new(POS.x * 16, 8, POS.z * 16), stone())
+                .is_some()
+        );
+        // The second failure must run even though the first open already created the filename.
+        for fail in [0, 2] {
+            let mut dirs = Vec::new();
+            let result = disk.save_chunk_with_parent_fence(&mut first, |dir| {
+                dirs.push(dir.to_owned());
+                if dirs.len() - 1 == fail {
+                    Err(io::Error::other("injected directory sync failure"))
+                } else {
+                    Ok(())
+                }
+            });
+            assert!(
+                matches!(result, Err(WorldDiskError::Io(e)) if e.to_string() == "injected directory sync failure")
+            );
+            assert_eq!(dirs, parents[..=fail]);
+            assert!(first.revision.is_none() && reread(&mut disk, POS).is_none());
+        }
+        disk.save_chunk(&mut first).unwrap();
+        let first_revision = first.revision;
+        assert!(first_revision.is_some());
+        let reopened = reread(&mut disk, POS).unwrap();
+        assert_eq!(reopened.revision, first_revision);
+        assert_eq!(reopened.chunk().block(0, 8, 0), stone());
+        let before = fs::read(&path).unwrap();
+
+        let next = ChunkPos { z: POS.z + 1, ..POS };
+        assert_eq!(RegionPos::from_chunk(POS), RegionPos::from_chunk(next));
+        let mut pending = make(next);
+        assert!(
+            disk.save_chunk_with_parent_fence(&mut pending, |_| Err(io::Error::other(
+                "injected neighbor fence failure"
+            )))
+            .is_err()
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(reread(&mut disk, POS).unwrap().revision, first_revision);
+        assert!(pending.revision.is_none() && reread(&mut disk, next).is_none());
+
+        // An identical committed revision bypasses the fence, without rewriting the file.
+        disk.save_chunk_with_parent_fence(&mut first, |_| {
+            panic!("no directory fence for an unchanged record")
+        })
+        .unwrap();
+        assert_eq!(fs::read(path).unwrap(), before);
     }
 
     #[cfg(unix)]

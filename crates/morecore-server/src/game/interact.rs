@@ -4317,6 +4317,8 @@ impl Region {
             && view.legacy_rejection.is_none()
             && if click.mode == 0 && click.slot != 0 && !view.has_output_cursor() {
                 matches!(click.button, 0 | 1) && view.pickup(click.slot, click.button)
+            } else if click.mode == 1 && click.slot != 0 {
+                matches!(click.button, 0 | 1) && view.shift_return_grid(click.slot)
             } else if click.mode == 2 && click.slot != 0 {
                 view.hotbar_grid(click.slot, click.button)
             } else {
@@ -6869,6 +6871,30 @@ impl Region {
                     })
             {
                 placement.parts[0].1 = stable;
+            }
+        }
+        if creative
+            && ctx.config.experimental_scaffolding_stone_cantilever
+            && placement_ctx.sneaking
+            && face.is_horizontal()
+            && placement.parts[0].1.block().name == "scaffolding"
+        {
+            let (target, placed) = placement.parts[0];
+            if target == pos.relative(face)
+                && target.chunk() == pos.chunk()
+                && self.may_use(pos.chunk())
+                && self
+                    .chunks
+                    .loaded_terrain_block(target)
+                    .is_some_and(BlockState::is_air)
+                && let Some(braced) = block::scaffolding_pillar::cantilever(
+                    placed,
+                    self.chunks.loaded_terrain_block(pos),
+                    self.chunks.loaded_terrain_block(pos.relative(Direction::Down)),
+                    self.chunks.loaded_terrain_block(target.relative(Direction::Down)),
+                )
+            {
+                placement.parts[0].1 = braced;
             }
         }
         if creative

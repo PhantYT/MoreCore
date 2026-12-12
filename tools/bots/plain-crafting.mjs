@@ -62,7 +62,8 @@ const testWorkbenchDropper = process.env.MC_PLAIN_WORKBENCH_DROPPER === '1'
 const testWorkbenchNoteBlock = process.env.MC_PLAIN_WORKBENCH_NOTE_BLOCK === '1'
 const testWorkbenchHotbarGrid = process.env.MC_PLAIN_WORKBENCH_HOTBAR_GRID === '1'
 const testWorkbenchBackpackSplit = process.env.MC_PLAIN_WORKBENCH_BACKPACK_SPLIT === '1'
-const testWorkbench = testWorkbenchBackpackSplit || testWorkbenchNoteBlock || testWorkbenchRepeater || testWorkbenchChest || testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
+const testWorkbenchShiftReturn = process.env.MC_PLAIN_WORKBENCH_SHIFT_RETURN === '1'
+const testWorkbench = testWorkbenchShiftReturn || testWorkbenchBackpackSplit || testWorkbenchNoteBlock || testWorkbenchRepeater || testWorkbenchChest || testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
   testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || testWorkbenchDropper || testWorkbenchHotbarGrid || process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
@@ -178,7 +179,7 @@ function enter (server, profile) {
     if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
   })
   bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
-  if (testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit) {
+  if (testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn) {
     state.dropItems = new Map()
     bot._client.on('entity_metadata', p => {
       const item = p.metadata?.find(entry => entry.key === (state.legacy ? 7 : 8))?.value
@@ -329,7 +330,7 @@ async function check (server, state, index, enabled, stems) {
       })), [], 'unexpected ground item in isolated furnace plot')
       assert.deepEqual(new Set(observed.map(drop => drop.entityId)), furnaceFixtureIds)
     }
-    if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit) await receiveFurnaceMaterial(input, initial, 36)
+    if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn) await receiveFurnaceMaterial(input, initial, 36)
     else await receive(input, initial)
     const table = { x: Math.floor(x + 2), y: 3, z: 5 }
     const interact = () => state.bot._client.write('block_place', {
@@ -344,7 +345,7 @@ async function check (server, state, index, enabled, stems) {
       await teleport(server, state, [x + 2, 4, 5.5])
       assert.equal(since(first, 'open_window'), undefined, 'menu opt-in must default to off')
       assert.equal(itemName(state.slots[36]), `cobblestone:${initial}`)
-      if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit) assertFurnaceGround()
+      if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn) assertFurnaceGround()
       console.log(`PASS ${state.version}: no ${testFurnace ? 'furnace' : 'crafting-table'} screen without explicit opt-in.`)
       return
     }
@@ -1439,6 +1440,35 @@ async function check (server, state, index, enabled, stems) {
       }
       assertFurnaceGround()
       console.log(`PASS ${state.version}: lower V crafts two real stackable buckets; a flat row and repeated result are refused with exact iron accounting.`)
+      return
+    }
+
+    if (testWorkbenchShiftReturn) {
+      let live = await open()
+      live = await action(live, 37, 0, 0)
+      for (const cell of [1, 2, 3, 4, 6, 7, 8, 9]) live = await action(live, cell, 0, 1)
+      live = await action(live, 9, 1, 0, false)
+      await verifyCursor(live, 'cobblestone:1')
+      live = await action(live, 37, 0, 0)
+      assert.equal(itemName(live.items[0]), 'furnace:1')
+      live = await action(live, 9, 1, 0)
+      assert.equal(itemName(live.items[0]), null)
+      assert.equal(itemName(live.items[9]), null)
+      for (const cell of [1, 2, 3, 4, 6, 7, 8]) {
+        assert.equal(itemName(live.items[cell]), 'cobblestone:1')
+      }
+      assert.equal(itemName(live.items[37]), 'cobblestone:2')
+      await verifyCursor(live, null)
+      live = await action(live, 9, 1, 0, false)
+      live = await action(live, 37, 0, 0)
+      live = await action(live, 9, 0, 1)
+      live = await action(live, 37, 0, 0)
+      assert.equal(itemName(live.items[0]), 'furnace:1')
+      live = await action(live, 0, 1, 0)
+      await close(live)
+      assert.deepEqual(liveState(), { 36: 'cobblestone:1', 44: 'furnace:1' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: grid Shift-return refunds only the chosen cell, invalidates the result, and permits one exact recraft without loss.`)
       return
     }
 
