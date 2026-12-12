@@ -40,7 +40,8 @@ const survivalPotFixture = process.env.MC_PLAIN_SURVIVAL_FLOWER_POT === '1'
 const expandedPotFixture = process.env.MC_PLAIN_EXPANDED_FLOWER_POTS === '1'
 const foliagePotFixture = process.env.MC_PLAIN_FOLIAGE_FLOWER_POTS === '1'
 const flowerPotFixture = process.env.MC_PLAIN_FLOWER_POTS === '1'
-const composterFixture = process.env.MC_PLAIN_COMPOSTERS === '1'
+const firstCompostFixture = process.env.MC_PLAIN_COMPOSTER_FIRST_SEEDS === '1'
+const composterFixture = firstCompostFixture || process.env.MC_PLAIN_COMPOSTERS === '1'
 const spongeFixture = process.env.MC_PLAIN_SPONGE_POCKETS === '1'
 const lilyFixture = process.env.MC_PLAIN_LILY_PADS === '1'
 const lilyIceFixture = process.env.MC_PLAIN_LILY_PADS_ICE === '1'
@@ -1860,16 +1861,53 @@ async function check (server, actor, viewer, enabled) {
         p.metadata?.some(m => m.key === key && m.value?.itemCount === 1))?.metadata.find(m => m.key === key)?.value
       return state.bot.registry.items[stack?.itemId]?.name === 'bone_meal'
     }
-    await place('composter', 0, pot)
-    hold('pumpkin_pie', 1, 7)
-    clicks(pot)
-    if (!enabled) {
+    if (firstCompostFixture) {
+      await place('composter', 0, stale)
+      hold('pumpkin_pie', 1)
+      clicks(stale)
       await sendFence()
-      assert.ok(level(pot, 0), 'default off unexpectedly filled composter')
-      console.log(`PASS ${actor.version}: composter filling and maturation disabled by default.`)
-      return
+      await wait(() => level(stale, enabled ? 1 : 0), 'ordinary pie control did not match composter setting')
+      actor.bot._client.write('block_dig', { status: 0, location: stale, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(stale, 'air'), 'ordinary pie control composter did not break')
+      const firstSeeds = ['wheat_seeds', 'beetroot_seeds', 'melon_seeds', 'pumpkin_seeds']
+      for (const [i, seeds] of firstSeeds.entries()) {
+        await place('composter', 0, pot)
+        assert.ok(level(pot, 0), 'first-layer scenario was not an empty composter')
+        hold('stick', 1)
+        clicks(pot)
+        await sendFence()
+        assert.ok(level(pot, 0), 'non-compostable stick filled empty composter')
+        hold(seeds, 1, 2)
+        clicks(pot)
+        await sendFence()
+        if (i === 0) console.log(`CONTROL ${actor.version}: actual Creative wheat-seed use on empty composter; pie control matched flag.`)
+        await wait(() => level(pot, enabled ? 1 : 0), `${seeds} did not fill exactly the first composter layer`)
+        if (enabled) assert.ok(have(pot.offset(0, 1, 0), 'air'), 'first-layer use placed an unexpected crop')
+        clicks(pot)
+        await sendFence()
+        assert.ok(level(pot, enabled ? 1 : 0), 'unsupported random second layer was added')
+        if (enabled) assert.ok(have(pot.offset(0, 1, 0), 'air'),
+          'recognized second-layer seed leaked into ordinary crop placement above the composter')
+        if (i < firstSeeds.length - 1) {
+          actor.bot._client.write('block_dig', { status: 0, location: pot, face: 1, sequence: ++actor.sequence })
+          await wait(() => have(pot, 'air'), 'composter did not break for the next exact seed')
+        }
+      }
+      console.log(`PASS ${actor.version}: all four seeds obey the guaranteed first layer only (flag ${enabled}).`)
+      if (!enabled) return
+      hold('pumpkin_pie', 1, 6)
+    } else {
+      await place('composter', 0, pot)
+      hold('pumpkin_pie', 1, 7)
+      clicks(pot)
+      if (!enabled) {
+        await sendFence()
+        assert.ok(level(pot, 0), 'default off unexpectedly filled composter')
+        console.log(`PASS ${actor.version}: composter filling and maturation disabled by default.`)
+        return
+      }
+      await wait(() => level(pot, 1), 'first guaranteed composter input did not advance one level')
     }
-    await wait(() => level(pot, 1), 'first guaranteed composter input did not advance one level')
     for (let n = 2; n <= 7; ++n) {
       clicks(pot)
       await wait(() => level(pot, n), `guaranteed input did not publish composter level ${n}`)

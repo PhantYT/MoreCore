@@ -19,6 +19,7 @@ const binary = process.env.MC_PLAIN_WHEAT_HARVEST_BINARY
   ? resolve(process.env.MC_PLAIN_WHEAT_HARVEST_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const testHarvestExhaustion = process.env.MC_PLAIN_WHEAT_HARVEST_EXHAUSTION === '1'
+const testOffhandPlant = process.env.MC_PLAIN_WHEAT_OFFHAND_PLANTING === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -763,19 +764,42 @@ async function check (server, actor, viewer, wheatEnabled, carrotEnabled, carrot
   assert.ok(seedHand && seedHand.slot >= 36 && seedHand.slot < 45)
   select(seedHand.slot - 36)
   const totalSeeds = matureSeeds + immatureSeeds
-  use(mature.soilAt, 0.5, 2) // wrong face
-  use(corner.offset(0, -1, -1)) // grass, not farmland
-  use(occupied.soilAt) // occupied with a carrot
+  if (testOffhandPlant) {
+    actor.bot._client.write('block_dig', {
+      status: 6, location: { x: 0, y: 0, z: 0 }, face: 0, sequence: ++actor.sequence
+    })
+    await wait(() => actor.bot.inventory.slots[45]?.name === 'wheat_seeds' &&
+      actor.bot.inventory.slots[45]?.count === totalSeeds && !actor.bot.inventory.slots[seedHand.slot],
+    'trusted seed was not equipped in offhand')
+    select(wheatHand.slot - 36)
+    use(mature.soilAt, 1, 1, 1)
+    await sendFence()
+    assert.ok(has(mature.pos, 'air'), 'competing main hand did not refuse offhand planting')
+    select(seedHand.slot - 36)
+    use(mature.soilAt, 1, 1, 0)
+    await sendFence()
+    assert.ok(has(mature.pos, 'air'), 'empty main-hand packet consumed offhand seed')
+  }
+  const plantHand = testOffhandPlant ? 1 : 0
+  const remainingSeeds = () => testOffhandPlant ? actor.bot.inventory.slots[45]?.count ?? 0 : inventory('wheat_seeds')
+  use(mature.soilAt, 0.5, 2, plantHand) // wrong face
+  use(corner.offset(0, -1, -1), 1, 1, plantHand) // grass, not farmland
+  use(occupied.soilAt, 1, 1, plantHand) // occupied with a carrot
   await sendFence()
-  assert.equal(inventory('wheat_seeds'), totalSeeds)
+  assert.equal(remainingSeeds(), totalSeeds)
   assert.ok(has(mature.pos, 'air') && has(occupied.pos, occupied.crop))
-  use(mature.soilAt)
+  use(mature.soilAt, 1, 1, plantHand)
   await wait(() => has(mature.pos, 'wheat') && ageIs(mature.pos, 0) &&
-    inventory('wheat_seeds') === totalSeeds - 1, 'trusted picked-up seed did not plant exactly one crop')
-  use(mature.soilAt) // occupied/replayed click
+    remainingSeeds() === totalSeeds - 1, 'trusted picked-up seed did not plant exactly one crop')
+  use(mature.soilAt, 1, 1, plantHand) // occupied/replayed click
   await sendFence()
-  assert.equal(inventory('wheat_seeds'), totalSeeds - 1)
+  assert.equal(remainingSeeds(), totalSeeds - 1)
   assert.ok(has(mature.soilAt, 'farmland'))
+  if (testOffhandPlant) {
+    assert.equal(actor.bot.inventory.slots[45]?.count, totalSeeds - 1)
+    assert.ok(!actor.bot.inventory.slots[seedHand.slot])
+    console.log(`PASS ${actor.version}: only the attested offhand seed was spent once on valid empty farmland.`)
+  }
 
   // A client-populated Creative stack is visible but is not server-attested.
   await prepareUntrusted('wheat_seeds')
@@ -803,7 +827,7 @@ try {
     ['nether-wart-planting-only', false, false, false, false, false, false, false, false, true],
     ['all-enabled', true, true, true, true, true, true, true, true, true]
   ]
-  const cases = testHarvestExhaustion ? vanillaCases.slice(0, 2) : process.env.MC_PLAIN_COCOA_HARVEST === '1' ? [
+  const cases = (testHarvestExhaustion || testOffhandPlant) ? vanillaCases.slice(0, 2) : process.env.MC_PLAIN_COCOA_HARVEST === '1' ? [
     ['cocoa-off', ...Array(9).fill(false), false],
     ['cocoa-on', ...Array(9).fill(false), true]
   ] : vanillaCases

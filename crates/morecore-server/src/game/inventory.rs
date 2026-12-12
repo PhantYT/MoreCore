@@ -681,6 +681,20 @@ impl Inventory {
         self.plan_plain_hand(hand, false)
     }
 
+    /// One exact ordinary held item, for a single world edit such as planting.
+    /// This does not authorize an offhand ground-drop packet.
+    pub(super) fn plan_plain_hand_unit(&self, hand: Hand) -> Option<PlainDropPlan> {
+        self.plan_plain_hand(hand, false)
+    }
+
+    pub(super) fn commit_plain_hand_unit(&mut self, plan: PlainDropPlan) -> bool {
+        if self.plan_plain_hand_unit(plan.hand()) != Some(plan) {
+            return false;
+        }
+        self.consume_planned_stack(plan);
+        true
+    }
+
     fn plan_plain_hand(&self, hand: Hand, whole_stack: bool) -> Option<PlainDropPlan> {
         let slot = self.hand_slot(hand);
         let generation = match hand {

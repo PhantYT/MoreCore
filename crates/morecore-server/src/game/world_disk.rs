@@ -374,9 +374,14 @@ impl WorldDisk {
         }
     }
 
-    /// Update a retained level document; refuse to overwrite corrupt existing metadata.
+    /// Update retained level metadata without replacing corrupt or unchanged documents.
     pub fn save_level(&self, level: &LevelData) -> Result<(), WorldDiskError> {
-        self.load_level()?;
+        if self
+            .load_level()?
+            .is_some_and(|existing| existing.same_nbt(level))
+        {
+            return Ok(());
+        }
         level.write_atomic(&self.root.join("level.dat"))?;
         Ok(())
     }
@@ -2017,6 +2022,39 @@ mod tests {
         fs::write(&path, b"intentionally corrupt").unwrap();
         assert!(disk.save_player(&player).is_err());
         assert_eq!(fs::read(path).unwrap(), b"intentionally corrupt");
+    }
+
+    #[test]
+    fn exact_level_disk_checkpoint_keeps_gzip_header_and_preserves_a_real_edit() {
+        let f = Fixture::new();
+        let disk = f.open();
+        let path = disk.root().join("level.dat");
+        let fixture = |zero: f64| {
+            LevelData::from_root(
+                "test level".into(),
+                Compound::new().with(
+                    "Data",
+                    Compound::new()
+                        .with("Time", 123i64)
+                        .with("FixtureNaN", f32::from_bits(0x7fc0_0002))
+                        .with("FixtureZero", zero),
+                ),
+            )
+            .unwrap()
+        };
+        let unchanged = fixture(0.0);
+        disk.save_level(&unchanged).unwrap();
+        let mut original = fs::read(&path).unwrap();
+        // Gzip's header mtime is external to the NBT document and payload CRC.
+        original[4..8].copy_from_slice(&0x0102_0304u32.to_le_bytes());
+        fs::write(&path, &original).unwrap();
+        disk.save_level(&unchanged).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+
+        let changed = fixture(-0.0);
+        disk.save_level(&changed).unwrap();
+        assert_ne!(fs::read(&path).unwrap(), original);
+        assert!(disk.load_level().unwrap().unwrap().same_nbt(&changed));
     }
 
     #[test]

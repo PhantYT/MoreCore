@@ -464,11 +464,11 @@ impl ManualPlant {
     }
 
     fn consume_plan(self, inventory: &inventory::Inventory, hand: Hand) -> Option<inventory::PlainDropPlan> {
-        if hand != Hand::Main {
+        if hand == Hand::Off && inventory.main_hand().is_some() {
             return None;
         }
         inventory
-            .plan_plain_drop(false)
+            .plan_plain_hand_unit(hand)
             .filter(|plan| self.matches(plan.stack()))
     }
 
@@ -6812,9 +6812,9 @@ impl Region {
         let Some(old) = self.set_block(target, crop, ctx).filter(|old| *old != crop) else {
             return false;
         };
-        // This synchronous write cannot change the selected slot. Publish only
+        // This synchronous write cannot change either held slot. Publish only
         // after committing the exact authoritative inventory plan.
-        if !self.players[player].inventory.commit_plain_drop(plan) {
+        if !self.players[player].inventory.commit_plain_hand_unit(plan) {
             let restored = self.set_block(target, old, ctx);
             debug_assert_eq!(restored, Some(crop));
             return false;
@@ -8239,6 +8239,33 @@ mod tests {
             assert!(inventory.commit_plain_drop(last));
             assert!(inventory.main_hand().is_none());
         }
+    }
+
+    #[test]
+    fn exact_offhand_planting_requires_empty_main_and_never_reuses_a_seed_token() {
+        let mut inventory = inventory::Inventory::default();
+        let seed = ItemStack::new(morecore_data::item_by_name("wheat_seeds").unwrap(), 2);
+        let stone = ItemStack::new(morecore_data::item_by_name("stone").unwrap(), 1);
+        inventory.set(inventory::OFFHAND, Some(seed));
+        assert!(ManualPlant::Wheat.consume_plan(&inventory, Hand::Off).is_none());
+        inventory.set(inventory::OFFHAND, None);
+        assert!(inventory.insert_plain(seed).is_none());
+        inventory.swap_hands();
+        assert!(inventory.main_hand().is_none());
+        assert!(ManualPlant::Wheat.consume_plan(&inventory, Hand::Main).is_none());
+        assert!(ManualPlant::Potato.consume_plan(&inventory, Hand::Off).is_none());
+        let plan = ManualPlant::Wheat.consume_plan(&inventory, Hand::Off).unwrap();
+        assert_eq!(plan.stack().count, 1);
+        assert!(!inventory.commit_plain_drop(plan));
+        inventory.set(inventory::HOTBAR_START, Some(stone));
+        assert!(ManualPlant::Wheat.consume_plan(&inventory, Hand::Off).is_none());
+        inventory.select(1);
+        let plan = ManualPlant::Wheat.consume_plan(&inventory, Hand::Off).unwrap();
+        assert!(inventory.commit_plain_hand_unit(plan));
+        assert!(!inventory.commit_plain_hand_unit(plan));
+        assert_eq!(inventory.off_hand().unwrap().count, 1);
+        assert_eq!(inventory.get(inventory::HOTBAR_START), Some(stone));
+        assert!(inventory.main_hand().is_none());
     }
 
     #[test]
