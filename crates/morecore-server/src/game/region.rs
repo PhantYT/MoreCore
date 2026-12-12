@@ -1933,12 +1933,11 @@ impl Region {
         }
     }
 
-    /// Bounded no-helmet drowning for fresh positions in source water or
+    /// Bounded no-Respiration drowning for fresh positions in source water or
     /// known dry air. Publish the exact reducer's air supply only to its
     /// owner, without loading terrain or simulating fluids.
     fn tick_drowning(&mut self, ctx: &Shared<'_>) {
         use super::vitals::AirMedium;
-        use morecore_protocol::packets::play::EquipmentSlot;
 
         let source_water =
             |block: BlockState| block.block().name == "water" && block.get("level") == Some("0");
@@ -1947,7 +1946,7 @@ impl Region {
                 && p.awaiting_teleport.is_none()
                 && !p.dimension_switch_pending
                 && matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
-                && p.inventory.equipment(EquipmentSlot::Head).is_none()
+                && p.inventory.has_known_unprotected_air_supply()
                 && p.vitals.has_recent_water_position(ctx.tick)
             {
                 let [x, y, z] = p.pos;

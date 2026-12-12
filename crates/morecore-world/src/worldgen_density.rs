@@ -322,11 +322,73 @@ impl LegacyNetherDensity {
         let interpolated = DensityCell::new(corners)?.sample_block(self.size, block);
         squeeze(0.64 * interpolated)
     }
+
+    /// Default block before surfaces, carvers, and features in the bounded Nether model.
+    pub fn base_material(&self, block: [i32; 3]) -> Option<morecore_data::BlockState> {
+        nether_base_material(block[1], self.sample(block)?)
+    }
+}
+
+fn nether_base_material(y: i32, density: f64) -> Option<morecore_data::BlockState> {
+    use morecore_data::BlockState;
+
+    if !(0..128).contains(&y) || !density.is_finite() {
+        return None;
+    }
+    if density > 0.0 {
+        BlockState::default_of("netherrack")
+    } else if y < 32 {
+        BlockState::parse("lava[level=0]")
+    } else {
+        Some(BlockState::AIR)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_nether_default_base_column_material() {
+        let rows = include_str!("../../../tools/datagen/worldgen-nether-base-material-1.21.11.txt");
+        assert_eq!(rows.lines().count(), 9);
+        for row in rows.lines() {
+            let mut cells = row.split_ascii_whitespace();
+            assert_eq!(cells.next(), Some("nether-material"));
+            let seed = cells.next().unwrap().parse().unwrap();
+            let block = std::array::from_fn(|_| cells.next().unwrap().parse().unwrap());
+            let expected = u64::from_str_radix(cells.next().unwrap(), 16).unwrap();
+            let expected_block = morecore_data::BlockState::parse(cells.next().unwrap()).unwrap();
+            assert!(cells.next().is_none());
+            let density = LegacyNetherDensity::from_seed(seed).unwrap();
+            assert_eq!(density.sample(block).unwrap().to_bits(), expected, "{row}");
+            assert_eq!(density.base_material(block), Some(expected_block), "{row}");
+        }
+    }
+
+    #[test]
+    fn nether_base_material_uses_strict_sign_and_sea_level() {
+        use morecore_data::BlockState;
+        let rock = BlockState::default_of("netherrack");
+        let lava = BlockState::parse("lava[level=0]");
+        for y in [0, 30, 31, 32, 33, 63, 127] {
+            for density in [1.0e-12, 0.125] {
+                assert_eq!(nether_base_material(y, density), rock);
+            }
+            for density in [-0.125, -1.0e-12, -0.0, 0.0] {
+                assert_eq!(
+                    nether_base_material(y, density),
+                    if y < 32 { lava } else { Some(BlockState::AIR) }
+                );
+            }
+        }
+        for y in [-1, 128] {
+            assert_eq!(nether_base_material(y, 1.0), None);
+        }
+        for density in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(nether_base_material(31, density), None);
+        }
+    }
 
     #[test]
     fn java_noise_chunk_matches_nether_final_density() {

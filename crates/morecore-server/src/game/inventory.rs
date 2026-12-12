@@ -393,6 +393,16 @@ impl Inventory {
         (self.trusted_combat & (1 << slot) != 0 && sword(stack).is_some()).then_some(stack)
     }
 
+    /// Unknown head equipment could include Respiration or an air-related item.
+    /// Only the server-issued ordinary iron/diamond helmet, or no helmet, is
+    /// eligible for the bounded no-Respiration water model.
+    pub(super) fn has_known_unprotected_air_supply(&self) -> bool {
+        self.get(HEAD).is_none_or(|stack| {
+            self.trusted_combat & (1 << HEAD) != 0
+                && armor(stack).is_some_and(|piece| piece.slot == EquipmentSlot::Head)
+        })
+    }
+
     /// The entire armor loadout must be attested, including any occupied slot.
     /// Empty slots are valid; the array is ordered from head to feet.
     pub(super) fn combat_armor(&self) -> Option<[Option<ItemStack>; 4]> {
@@ -1647,6 +1657,24 @@ mod tests {
 
     fn named(name: &str, count: i32) -> ItemStack {
         ItemStack::new(morecore_data::item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn only_empty_or_server_attested_ordinary_headgear_uses_plain_breath_model() {
+        let mut inventory = Inventory::default();
+        assert!(inventory.has_known_unprotected_air_supply());
+        let helmet = morecore_data::item_by_name("iron_helmet").unwrap();
+        assert!(inventory.issue_combat_gear(helmet));
+        assert!(inventory.has_known_unprotected_air_supply());
+        inventory.set(HEAD, Some(ItemStack::new(helmet, 1)));
+        assert!(!inventory.has_known_unprotected_air_supply());
+        let turtle = morecore_data::item_by_name("turtle_helmet").unwrap();
+        inventory.set(HEAD, Some(ItemStack::new(turtle, 1)));
+        assert!(!inventory.has_known_unprotected_air_supply());
+        inventory.set(HEAD, None);
+        let diamond = morecore_data::item_by_name("diamond_helmet").unwrap();
+        assert!(inventory.issue_combat_gear(diamond));
+        assert!(inventory.has_known_unprotected_air_supply());
     }
 
     #[test]

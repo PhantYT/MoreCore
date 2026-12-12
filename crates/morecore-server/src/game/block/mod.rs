@@ -7,6 +7,7 @@
 //! shapes), block interactions (doors opening, containers), sounds.
 
 pub(super) mod beetroot_harvest;
+pub(super) mod campfire_signal;
 pub(super) mod carrot_harvest;
 pub(super) mod chest_pair;
 pub(super) mod chorus_flower;

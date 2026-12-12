@@ -2149,6 +2149,9 @@ impl Region {
         if ctx.config.experimental_double_chests {
             self.refresh_chest_pairs(ctx, changes);
         }
+        if ctx.config.experimental_campfire_hay_signal {
+            self.refresh_campfire_hay_signal(ctx, changes);
+        }
         if ctx.config.experimental_dirt_path_cover {
             self.refresh_dirt_path_cover(ctx, changes);
         }
@@ -3092,6 +3095,33 @@ impl Region {
             }
         }
         Some(edits)
+    }
+
+    fn refresh_campfire_hay_signal(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
+        const MAX_DIRECT_EDITS: usize = 32;
+        if changed.len() > MAX_DIRECT_EDITS {
+            return;
+        }
+        let mut edits = Vec::new();
+        for &(floor, current) in changed {
+            if !self.may_use(floor.chunk()) || self.chunks.loaded_terrain_block(floor) != Some(current) {
+                continue;
+            }
+            let Some(y) = floor.y.checked_add(1).filter(|&y| y <= ctx.world.max_y()) else {
+                continue;
+            };
+            let pos = BlockPos::new(floor.x, y, floor.z);
+            if let Some(state) = self.chunks.loaded_terrain_block(pos)
+                && let Some(next) = block::campfire_signal::update(state, Some(current))
+            {
+                edits.push((pos, next));
+            }
+        }
+        edits.sort_unstable_by_key(|(pos, _)| (pos.x, pos.y, pos.z));
+        edits.dedup();
+        if !edits.is_empty() {
+            self.change_blocks_raw(ctx, &edits, None);
+        }
     }
 
     fn refresh_dirt_path_cover(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
@@ -5942,6 +5972,18 @@ impl Region {
                 || block::chorus_flower::supported(at, loaded) != Some(true)
             {
                 return false;
+            }
+        }
+        if creative && ctx.config.experimental_campfire_hay_signal {
+            let (at, state) = placement.parts[0];
+            if block::campfire_signal::is_dry_campfire(state)
+                && self.may_use(at.chunk())
+                && let Some(signaled) = block::campfire_signal::update(
+                    state,
+                    self.chunks.loaded_terrain_block(at.relative(Direction::Down)),
+                )
+            {
+                placement.parts[0].1 = signaled;
             }
         }
         let (main_pos, main_state) = placement.parts[0];

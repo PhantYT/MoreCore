@@ -33,6 +33,7 @@ const spongeDryingOverworld = process.env.MC_PLAIN_SPONGE_OVERWORLD === '1'
 const chorusFlowerFixture = process.env.MC_PLAIN_CHORUS_FLOWER === '1'
 const snowyGroundFixture = process.env.MC_PLAIN_SNOWY_GROUND === '1'
 const pathCoverFixture = process.env.MC_PLAIN_DIRT_PATH_COVER === '1'
+const campfireHayFixture = process.env.MC_PLAIN_CAMPFIRE_HAY_SIGNAL === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
@@ -88,6 +89,7 @@ async function launch (label, experimental) {
   }))))
   if (experimental || concreteFixture || lavaFixture || seagrassFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+      (campfireHayFixture && experimental ? 'experimental-campfire-hay-signal = true\n' : '') +
       (pathCoverFixture && experimental ? 'experimental-dirt-path-cover = true\n' : '') +
       (snowyGroundFixture && experimental ? 'experimental-snowy-ground = true\n' : '') +
       (chorusFlowerFixture && experimental ? 'experimental-chorus-flower-support = true\n' : '') +
@@ -252,6 +254,43 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (campfireHayFixture) {
+    const hay = at(0, 2)
+    const stone = at(2, 0)
+    const aside = stone.offset(1, 0, 0)
+    const ordinary = hay.offset(0, 1, 0)
+    const soul = stone.offset(0, 1, 0)
+    const have = (pos, name) => both(state => block(state, pos)?.name === name)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const clear = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'could not clear the campfire support')
+    }
+    await place('hay_block', 0, hay)
+    await place('stone', 1, stone)
+    await place('hay_block', 2, aside)
+    await place('campfire', 3, ordinary)
+    await place('soul_campfire', 4, soul)
+    const facing = property(actor, ordinary, 'facing')
+    await wait(() => prop(ordinary, 'signal_fire', enabled), 'campfire over hay did not publish signal state')
+    assert.ok(prop(ordinary, 'lit', true) && prop(ordinary, 'waterlogged', false))
+    assert.ok(prop(soul, 'signal_fire', false), 'lateral hay incorrectly changed soul campfire smoke')
+    if (enabled) {
+      const shovel = new Item(actor.bot.registry.itemsByName.wooden_shovel.id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 41, item: Item.toNotch(shovel) })
+      select(5)
+      use(ordinary, 2, [0.5, 0.5, 0])
+      await wait(() => prop(ordinary, 'lit', false), 'fixture did not extinguish the ordinary campfire')
+    }
+    await clear(hay)
+    await wait(() => prop(ordinary, 'signal_fire', false), 'direct hay removal did not clear smoke state')
+    await place('hay_block', 0, hay)
+    await wait(() => prop(ordinary, 'signal_fire', enabled), 'direct hay replacement did not restore smoke state')
+    assert.ok(have(ordinary, 'campfire') && prop(ordinary, 'facing', facing) && prop(ordinary, 'lit', !enabled))
+    assert.ok(have(soul, 'soul_campfire') && prop(soul, 'signal_fire', false) && prop(soul, 'lit', true))
+    console.log(`PASS ${actor.version}: ${enabled ? 'dry signal smoke follows direct hay, not nearby hay, without changing flame or direction' : 'campfire hay signal remains disabled'}.`)
+    return
   }
   if (pathCoverFixture) {
     const target = at(0, 2).offset(0, -1, 0)

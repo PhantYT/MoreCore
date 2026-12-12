@@ -1,0 +1,9 @@
+nether-material 0 -41 31 57 bfa166da049475b9 lava[level=0]
+nether-material 0 -41 32 57 bfa248d317454d03 air
+nether-material -1 -41 31 57 3f98c7d7b4caf603 netherrack
+nether-material -1 -41 32 57 3f9dadd66fce1c3f netherrack
+nether-material 0 -43 24 53 bf8da72cf488b171 lava[level=0]
+nether-material 0 -40 64 56 bfa38c67c90de5b2 air
+nether-material -1 4 23 4 bf8a9e1579b98f7c lava[level=0]
+nether-material -1 -37 103 58 bf993945533a61a9 air
+nether-material 0 0 0 0 3fdd555555555555 netherrack

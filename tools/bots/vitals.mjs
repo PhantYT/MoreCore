@@ -24,8 +24,9 @@ const testHayFall = process.env.MC_VITALS_HAY_FALL === '1'
 const testJumpCost = process.env.MC_VITALS_JUMP_COST === '1'
 const testHotFloor = process.env.MC_VITALS_HOT_FLOOR === '1'
 const testAirRecovery = process.env.MC_VITALS_AIR_RECOVERY === '1'
+const testPlainHelmetAir = process.env.MC_VITALS_PLAIN_HELMET_AIR === '1'
 const testAirProtocol = process.env.MC_VITALS_AIR_PROTOCOL === '1'
-const testDrowning = testAirProtocol || testAirRecovery || process.env.MC_VITALS_DROWNING === '1'
+const testDrowning = testPlainHelmetAir || testAirProtocol || testAirRecovery || process.env.MC_VITALS_DROWNING === '1'
 const testSprintFood = process.env.MC_VITALS_SPRINT_FOOD === '1'
 const servers = []
 const clients = new Set()
@@ -63,6 +64,7 @@ async function launch (label, experimental, starvation) {
   if (experimental || testDrowning) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (experimental ? 'experimental-vitals = true\n' : '') +
+      (experimental && testPlainHelmetAir ? 'experimental-melee = true\nexperimental-combat-gear = true\n' : '') +
       (testDrowning ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block,3*minecraft:water"\n' : '') +
       (starvation?.enabled ? 'experimental-starvation = true\n' : '') +
       (starvation?.death ? 'experimental-death = true\n' : '') +
@@ -212,6 +214,12 @@ async function checkDrowning (server, state, index, enabled) {
     'fixture teleport missing')
   await wait(() => [4, 5, 6].every(y => state.bot.blockAt(new Vec3(Math.floor(x), y, 5))?.name === 'water'),
     'flat source water not received')
+  if (enabled && testPlainHelmetAir) {
+    const name = index === 1 ? 'diamond_helmet' : 'iron_helmet'
+    state.bot.chat('/morecore test-gear ' + name)
+    await wait(() => state.bot.inventory.slots[5]?.name === name,
+      'server-attested plain helmet did not occupy the head slot')
+  }
   const sustain = async (position, millis, healthBefore = null) => {
     const end = performance.now() + millis
     while (performance.now() < end) {
@@ -253,6 +261,19 @@ async function checkDrowning (server, state, index, enabled) {
   assert.equal(hp(), 20, 'submerged air budget ended too soon')
   await sustain(wet, enabled ? 6500 : 3600, enabled ? 20 : null)
   assert.equal(hp(), enabled ? 18 : 20, 'expected exact first drowning damage only when enabled')
+  if (testPlainHelmetAir && enabled) {
+    const helmet = state.bot.inventory.slots[5]
+    assert.equal(helmet?.name, index === 1 ? 'diamond_helmet' : 'iron_helmet')
+    assert.equal(helmet?.durabilityUsed ?? 0, 0)
+    assert.ok(state.air.some(air => air > 0 && air < 300) && state.air.includes(0),
+      'a plain equipped helmet must not suppress the authoritative air countdown')
+    const mark = state.air.length
+    await sustain(dry, 1150)
+    assert.ok(state.air.slice(mark).some(air => air > 0), 'plain helmet suppressed air recovery')
+    assert.equal(hp(), 18, 'surfacing with a plain helmet must stop underwater damage')
+    console.log(`PASS ${state.version}: server-attested ${helmet.name} does not grant breathing; exact damage, air and armor conserved.`)
+    return
+  }
   if (enabled && testAirRecovery) {
     await sustain(dry, 650)
     assert.equal(hp(), 18, 'surfacing must stop underwater damage')

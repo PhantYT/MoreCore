@@ -155,6 +155,7 @@ pub struct ServerConfig {
     pub experimental_neighbor_connections: bool,
     pub experimental_pane_slab_faces: bool,
     pub experimental_snowy_ground: bool,
+    pub experimental_campfire_hay_signal: bool,
     pub experimental_dirt_path_cover: bool,
     pub experimental_ground_drops: bool,
     pub experimental_plain_inventory: bool,
@@ -511,6 +512,8 @@ impl ServerConfig {
                 && core.world.experimental_block_use
                 && !core.world.persistent,
             experimental_snowy_ground: core.world.experimental_snowy_ground && !core.world.persistent,
+            experimental_campfire_hay_signal: core.world.experimental_campfire_hay_signal
+                && !core.world.persistent,
             experimental_dirt_path_cover: core.world.experimental_dirt_path_cover
                 && core.world.experimental_block_use
                 && !core.world.persistent,
