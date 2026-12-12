@@ -1,4 +1,4 @@
-//! A narrowly authenticated vertical bucket hit on one stone slab.
+//! A narrowly authenticated vertical bucket hit on one supported waterlogged block.
 
 use morecore_data::BlockState;
 use morecore_types::BlockPos;
@@ -8,21 +8,23 @@ pub fn aimed_dry_slab(
     pitch: f32,
     loaded: impl FnMut(BlockPos) -> Option<BlockState>,
 ) -> Option<(BlockPos, BlockState)> {
-    aimed_slab_transition(eye, pitch, true, loaded)
+    aimed_transition(eye, pitch, true, false, loaded)
 }
 
-pub fn aimed_wet_slab(
+pub fn aimed_wet_block(
     eye: [f64; 3],
     pitch: f32,
+    allow_campfire: bool,
     loaded: impl FnMut(BlockPos) -> Option<BlockState>,
 ) -> Option<(BlockPos, BlockState)> {
-    aimed_slab_transition(eye, pitch, false, loaded)
+    aimed_transition(eye, pitch, false, allow_campfire, loaded)
 }
 
-fn aimed_slab_transition(
+fn aimed_transition(
     eye: [f64; 3],
     pitch: f32,
     fill: bool,
+    allow_campfire: bool,
     mut loaded: impl FnMut(BlockPos) -> Option<BlockState>,
 ) -> Option<(BlockPos, BlockState)> {
     if pitch != 90.0
@@ -42,14 +44,16 @@ fn aimed_slab_transition(
         if slab.is_air() {
             continue;
         }
-        if slab.block().name != "stone_slab"
-            || slab.get("waterlogged") != Some(if fill { "false" } else { "true" })
-        {
+        if slab.get("waterlogged") != Some(if fill { "false" } else { "true" }) {
             return None;
         }
-        let top = match slab.get("type") {
-            Some("top") => 1.0,
-            Some("bottom") => 0.5,
+        let top = match slab.block().name {
+            "stone_slab" => match slab.get("type") {
+                Some("top") => 1.0,
+                Some("bottom") => 0.5,
+                _ => return None,
+            },
+            "campfire" | "soul_campfire" if allow_campfire && !fill => 7.0 / 16.0,
             _ => return None,
         };
         let distance = y - (f64::from(cy) + top);
@@ -68,6 +72,31 @@ fn aimed_slab_transition(
 mod tests {
     use super::*;
     #[test]
+    fn contained_campfire_drain_keeps_exact_facing_signal_and_extinguished_state() {
+        let p = BlockPos::new(0, 3, 0);
+        let eye = [0.5, 8.4375, 0.5];
+        for name in ["campfire", "soul_campfire"] {
+            let wet = BlockState::parse(&format!(
+                "{name}[facing=east,signal_fire=true,lit=false,waterlogged=true]"
+            ))
+            .unwrap();
+            let dry = wet.with("waterlogged", "false").unwrap();
+            let loaded = |q| Some(if q == p { wet } else { BlockState::AIR });
+            assert_eq!(aimed_wet_block(eye, 90.0, true, loaded), Some((p, dry)));
+            assert_eq!(aimed_wet_block(eye, 90.0, false, loaded), None);
+            assert_eq!(aimed_wet_block([0.5, 8.4376, 0.5], 90.0, true, loaded), None);
+            assert_eq!(
+                aimed_wet_block(eye, 90.0, true, |q| Some(if q == p {
+                    dry
+                } else {
+                    BlockState::AIR
+                })),
+                None
+            );
+        }
+    }
+
+    #[test]
     fn extracting_contained_water_keeps_the_exact_slab_half() {
         let p = BlockPos::new(4, 3, 5);
         let eye = [4.5, 6.0, 5.5];
@@ -75,15 +104,27 @@ mod tests {
             let wet = BlockState::parse(&format!("stone_slab[type={half},waterlogged=true]")).unwrap();
             let dry = wet.with("waterlogged", "false").unwrap();
             assert_eq!(
-                aimed_wet_slab(eye, 90.0, |q| Some(if q == p { wet } else { BlockState::AIR })),
+                aimed_wet_block(eye, 90.0, false, |q| Some(if q == p {
+                    wet
+                } else {
+                    BlockState::AIR
+                })),
                 Some((p, dry))
             );
             assert_eq!(
-                aimed_wet_slab(eye, 90.0, |q| Some(if q == p { dry } else { BlockState::AIR })),
+                aimed_wet_block(eye, 90.0, false, |q| Some(if q == p {
+                    dry
+                } else {
+                    BlockState::AIR
+                })),
                 None
             );
             assert_eq!(
-                aimed_wet_slab(eye, 0.0, |q| Some(if q == p { wet } else { BlockState::AIR })),
+                aimed_wet_block(eye, 0.0, false, |q| Some(if q == p {
+                    wet
+                } else {
+                    BlockState::AIR
+                })),
                 None
             );
         }

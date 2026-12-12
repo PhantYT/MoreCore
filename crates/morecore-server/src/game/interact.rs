@@ -5488,7 +5488,12 @@ impl Region {
         self.change_blocks(ctx, &[(pos, next)], None)
     }
 
-    pub(super) fn try_drain_plain_stone_slab(&mut self, ctx: &Shared<'_>, player: usize, hand: Hand) -> bool {
+    pub(super) fn try_drain_plain_contained_water(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        hand: Hand,
+    ) -> bool {
         let p = &self.players[player];
         if hand != Hand::Main
             || p.game_mode != GameMode::Creative
@@ -5508,13 +5513,18 @@ impl Region {
             return false;
         }
         let eye = [p.pos[0], p.pos[1] + eye_height(p), p.pos[2]];
-        let Some((pos, dry)) = block::bucket_slab::aimed_wet_slab(eye, p.pitch, |pos| {
-            ((ctx.world.min_y()..=ctx.world.max_y()).contains(&pos.y)
-                && self.may_use(pos.chunk())
-                && p.view.sent.contains(&pos.chunk()))
-            .then(|| self.chunks.loaded_terrain_block(pos))
-            .flatten()
-        }) else {
+        let Some((pos, dry)) = block::bucket_slab::aimed_wet_block(
+            eye,
+            p.pitch,
+            ctx.config.experimental_wet_campfire_placement,
+            |pos| {
+                ((ctx.world.min_y()..=ctx.world.max_y()).contains(&pos.y)
+                    && self.may_use(pos.chunk())
+                    && p.view.sent.contains(&pos.chunk()))
+                .then(|| self.chunks.loaded_terrain_block(pos))
+                .flatten()
+            },
+        ) else {
             return true;
         };
         let Some(water_bucket) = morecore_data::item_by_name("water_bucket") else {

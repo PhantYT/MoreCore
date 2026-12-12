@@ -151,50 +151,52 @@ pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
             }
         }
 
-        let mut collected = None;
+        let mut collected_any = false;
         if item.ready_for_pickup(ctx.tick) {
-            for (index, p) in region.players.iter_mut().enumerate() {
+            for index in 0..region.players.len() {
+                let Some(stack) = item.stack() else { break };
+                let p = &mut region.players[index];
                 if p.game_mode == GameMode::Spectator
                     || p.conn.is_closed()
                     || !p.vitals.is_alive()
                     || !item.has_viewer(p.id)
+                    || !super::pickup_range::touches(p.pos, p.sneaking, item.pos)
                 {
                     continue;
                 }
-                if !super::pickup_range::touches(p.pos, p.sneaking, item.pos) {
+                let remaining = p.inventory.insert_plain(stack);
+                let accepted = stack.count - remaining.map_or(0, |stack| stack.count);
+                if accepted <= 0 {
                     continue;
                 }
-                let remaining = p.inventory.insert_plain(appearance.stack);
-                let accepted = appearance.stack.count - remaining.map_or(0, |stack| stack.count);
-                if accepted > 0 {
-                    // Ready, unexpired and single-owned here; checked inventory insertion is
-                    // followed immediately by deducting exactly that count once.
-                    let removed = item.take(ctx.tick, accepted);
-                    debug_assert_eq!(removed.map(|stack| stack.count), Some(accepted));
-                    collected = Some((index, p.entity_id, accepted));
-                    break;
+                // Each collector can spend only the current remainder. Debit
+                // immediately before moving to the next player.
+                let removed = item.take(ctx.tick, accepted);
+                debug_assert_eq!(removed.map(|stack| stack.count), Some(accepted));
+                collected_any = true;
+
+                let packet = CollectItem {
+                    item_entity_id: item.entity_id,
+                    collector_entity_id: p.entity_id,
+                    count: accepted,
+                };
+                let mut frames = Frames::new(&packet, ctx.encoder);
+                let (before, collector_and_after) = region.players.split_at_mut(index);
+                let (collector, after) = collector_and_after.split_first_mut().expect("existing collector");
+                if let Some(frame) = frames.get(collector.version) {
+                    collector.conn.send_frame(frame);
                 }
-            }
-        }
-        if let Some((collector_index, collector_entity_id, count)) = collected {
-            let packet = CollectItem {
-                item_entity_id: item.entity_id,
-                collector_entity_id,
-                count,
-            };
-            let mut frames = Frames::new(&packet, ctx.encoder);
-            let (before, collector_and_after) = region.players.split_at_mut(collector_index);
-            let (collector, after) = collector_and_after.split_first_mut().expect("existing collector");
-            if let Some(frame) = frames.get(collector.version) {
-                collector.conn.send_frame(frame);
-            }
-            for viewer in before.iter_mut().chain(after) {
-                if item.has_viewer(viewer.id) && collector.viewers.contains(&viewer.id) {
-                    if let Some(frame) = frames.get(viewer.version) {
-                        viewer.conn.send_frame(frame);
+                for viewer in before.iter_mut().chain(after) {
+                    if item.has_viewer(viewer.id) && collector.viewers.contains(&viewer.id) {
+                        if let Some(frame) = frames.get(viewer.version) {
+                            viewer.conn.send_frame(frame);
+                        }
                     }
                 }
             }
+        }
+        // Interim remainders between same-tick collectors are not observable.
+        if collected_any {
             let Some(remainder) = item.appearance() else {
                 region.remove_ground_item(index);
                 continue;

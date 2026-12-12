@@ -533,6 +533,17 @@ mod tests {
     }
 
     #[test]
+    fn same_tick_pickups_cannot_each_spend_the_original_stack() {
+        let mut item = GroundItem::new(1, 1, [0.5, 64.125, 0.5], gold(3), 30, -64, 319).unwrap();
+        assert_eq!(item.take(39, 1), None);
+        assert_eq!(item.take(40, 1), Some(gold(1)));
+        assert_eq!(item.stack(), Some(gold(2)));
+        assert_eq!(item.take(40, 2), Some(gold(2)));
+        assert_eq!(item.take(40, 1), None);
+        assert!(item.appearance().is_none());
+    }
+
+    #[test]
     fn delay_expiry_and_partial_pickup_are_authoritative() {
         let mut item = drop_at(25);
         assert!(!item.ready_for_pickup(24));

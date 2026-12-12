@@ -52,6 +52,13 @@ impl Ops {
     }
 
     pub fn set(&mut self, uuid: u128, name: &str, level: Option<u8>) {
+        // A level edit should not reset independent metadata loaded from ops.json.
+        // Match the same first row as the operator-level index if duplicates exist.
+        let bypasses_player_limit = self
+            .entries
+            .iter()
+            .find(|e| parse_uuid(&e.uuid) == Some(uuid))
+            .is_some_and(|e| e.bypasses_player_limit);
         self.entries.retain(|e| parse_uuid(&e.uuid) != Some(uuid));
         if let Some(level) = level {
             self.levels.insert(uuid, level.min(4));
@@ -59,7 +66,7 @@ impl Ops {
                 uuid: uuid_string(uuid),
                 name: name.to_owned(),
                 level,
-                bypasses_player_limit: false,
+                bypasses_player_limit,
             });
         } else {
             self.levels.remove(&uuid);
@@ -69,5 +76,39 @@ impl Ops {
     /// Encodes the vanilla row format on the access writer thread.
     pub fn encode(&self) -> Result<Vec<u8>, serde_json::Error> {
         serde_json::to_vec_pretty(&self.entries)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operator_level_edits_preserve_existing_slot_metadata() {
+        let dir = std::env::temp_dir().join(format!("morecore-op-slot-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("ops.json");
+        let uuid = uuid_string(17);
+        std::fs::write(
+            &file,
+            format!(
+                r#"[{{"uuid":"{uuid}","name":"Existing","level":4,"bypassesPlayerLimit":true}},{{"uuid":"{uuid}","name":"Duplicate","level":1,"bypassesPlayerLimit":false}}]"#
+            ),
+        )
+        .unwrap();
+        let mut ops = Ops::load(&dir);
+        assert_eq!(ops.level(17), 4);
+        ops.set(17, "Renamed", Some(2));
+        let changed: Vec<OpEntry> = serde_json::from_slice(&ops.encode().unwrap()).unwrap();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].name, "Renamed");
+        assert_eq!(changed[0].level, 2);
+        assert!(changed[0].bypasses_player_limit);
+        ops.set(17, "Renamed", None);
+        ops.set(17, "Renamed", Some(3));
+        let restored: Vec<OpEntry> = serde_json::from_slice(&ops.encode().unwrap()).unwrap();
+        assert_eq!(restored.len(), 1);
+        assert!(!restored[0].bypasses_player_limit);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

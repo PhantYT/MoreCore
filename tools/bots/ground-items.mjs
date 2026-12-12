@@ -20,6 +20,7 @@ const binary = process.env.MC_GROUND_ITEMS_BINARY
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const testSelectedStack = process.env.MC_GROUND_ITEM_SELECTED_STACK === '1'
 const testPickupBounds = process.env.MC_GROUND_ITEM_PICKUP_BOUNDS === '1'
+const testSharedPickup = process.env.MC_GROUND_ITEM_SHARED_PICKUP === '1'
 const testCollect = process.env.MC_GROUND_ITEM_COLLECT === '1'
 const testStaticMerge = process.env.MC_STATIC_ITEM_MERGING === '1'
 const servers = []
@@ -467,6 +468,44 @@ async function checkCollect () {
   await check(() => near.every(state => near.filter(other => other !== state)
     .every(other => state.bot.entities[other.bot.entity.id])), 'near players did not track each other')
 
+  if (testSharedPickup) {
+    const fill = async (state, existing) => {
+      state.bot.chat('/give @s minecraft:stone ' + existing)
+      await check(() => state.bot.inventory.slots[36]?.count === existing, 'backed merge pocket did not arrive')
+      await mode(server, state, 'creative')
+      const Item = prismarineItem(state.bot.registry)
+      const dirt = new Item(state.bot.registry.itemsByName.dirt.id, 64)
+      for (let slot = 9; slot < 45; slot++) {
+        if (slot !== 36) state.bot._client.write('set_creative_slot', { slot, item: Item.toNotch(dirt) })
+      }
+      await mode(server, state, 'survival')
+      positionPacket(state, pickup)
+      const fence = 'mcshared_atpickup_' + state.name
+      state.bot.chat('/me ' + fence)
+      await check(() => state.messages.some(m => m.includes(fence)), 'collector position was not fenced')
+    }
+    await Promise.all([fill(actor, 63), fill(receiver, 62)])
+    watcher.bot.chat('/morecore test-item stone 3')
+    await check(() => watcher.drops.length === 1, 'source stack not spawned')
+    const id = watcher.drops[0].entityId
+    const allocated = (observer, player, amount) => observer.collects.filter(p =>
+      p.collectedEntityId === id && p.collectorEntityId === player.bot.entity.id &&
+      p.pickupItemCount === amount).length
+    await check(() => near.every(s => allocated(s, actor, 1) === 1 &&
+      allocated(s, receiver, 2) === 1 && removalCount(s, id) === 1) &&
+      inventoryCount(actor, 'stone') === 64 && inventoryCount(receiver, 'stone') === 64,
+    'shared pickup did not produce both backed amounts and one final removal')
+    for (const state of near) {
+      assert.deepEqual(stackEntries(state, id).map(row => row.value.itemCount), [3],
+        'observers saw an intermediate remainder even though both collectors were already eligible')
+    }
+    assert.equal(inventoryCount(watcher, 'stone'), 0)
+    assert.equal(removalCount(far, id), 0)
+    console.log('PASS 1.16.5/1.21.4/1.21.11: two simultaneous backed pickups debit 1+2, observers receive exact counts and one final removal.')
+    await stop(server, true)
+    return
+  }
+
   actor.bot.chat('/give @s minecraft:stone 63')
   await check(() => inventoryCount(actor, 'stone') === 63, 'trusted 63-item receptacle was not created')
   assert.equal(actor.bot.inventory.slots[36]?.count, 63)
@@ -517,7 +556,7 @@ try {
   } else if (testPickupBounds) {
     await checkDefault()
     await checkPickupBounds()
-  } else if (testCollect) {
+  } else if (testCollect || testSharedPickup) {
     await checkDefault()
     await checkCollect()
   } else if (testStaticMerge) {

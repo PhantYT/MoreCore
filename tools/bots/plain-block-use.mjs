@@ -60,7 +60,8 @@ const pathCoverFixture = process.env.MC_PLAIN_DIRT_PATH_COVER === '1'
 const farmlandCoverFixture = process.env.MC_PLAIN_FARMLAND_STONE_COVER === '1'
 const campfireHayFixture = process.env.MC_PLAIN_CAMPFIRE_HAY_SIGNAL === '1'
 const wetCampfireHayFixture = process.env.MC_PLAIN_WET_CAMPFIRE_HAY_SIGNAL === '1'
-const campfireWetFixture = wetCampfireHayFixture || process.env.MC_PLAIN_WET_CAMPFIRE_PLACEMENT === '1'
+const campfireDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_CAMPFIRE === '1'
+const campfireWetFixture = campfireDrainFixture || wetCampfireHayFixture || process.env.MC_PLAIN_WET_CAMPFIRE_PLACEMENT === '1'
 const campfireFlowing = process.env.MC_PLAIN_CAMPFIRE_FLOWING === '1'
 const ironDoorPowerFixture = process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
 const woodenDoorPowerFixture = process.env.MC_PLAIN_WOOD_DOOR_POWER === '1'
@@ -188,7 +189,7 @@ async function launch (label, experimental) {
       (ironDoorPowerFixture && experimental ? 'experimental-direct-iron-doors = true\n' : '') +
       (woodenDoorPowerFixture && experimental ? 'experimental-direct-wooden-doors = true\n' : '') +
       (campfireWetFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${campfireFlowing ? 3 : 0}]"\n` : '') +
-      ((campfireWetFixture && experimental) || wetCampfireHayFixture ? 'experimental-wet-campfire-placement = true\n' : '') +
+      ((campfireWetFixture && experimental) || wetCampfireHayFixture || campfireDrainFixture ? 'experimental-wet-campfire-placement = true\n' : '') +
       ((campfireHayFixture || wetCampfireHayFixture) && experimental ? 'experimental-campfire-hay-signal = true\n' : '') +
       (pathCoverFixture && experimental ? 'experimental-dirt-path-cover = true\n' : '') +
       (farmlandCoverFixture ? 'experimental-farmland-tilling = true\n' : '') +
@@ -205,7 +206,7 @@ async function launch (label, experimental) {
       (lilyIceFixture && experimental ? 'experimental-lily-pad-ice = true\n' : '') +
       (stoneSlabBucketFixture && experimental ? 'experimental-water-bucket-slab = true\n' : '') +
       (slabDrainFixture ? 'flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:stone,minecraft:stone_slab[waterlogged=true]"\n' : '') +
-      (slabDrainFixture && experimental ? 'experimental-empty-bucket-slab = true\n' : '') +
+      ((slabDrainFixture || campfireDrainFixture) && experimental ? 'experimental-empty-bucket-slab = true\n' : '') +
       (spongeFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
       (spongeFixture && experimental ? 'experimental-sponge-source-pockets = true\n' : '') +
       (composterFixture && experimental ? 'experimental-plain-composters = true\nexperimental-ground-items = true\n' : '') +
@@ -1337,12 +1338,46 @@ async function check (server, actor, viewer, enabled) {
     await place('campfire', 1, dry)
     await place('campfire', 2, ordinary)
     await place('soul_campfire', 3, soul)
-    const cold = enabled && !campfireFlowing
+    const cold = (enabled || campfireDrainFixture) && !campfireFlowing
     await wait(() => [ordinary, soul].every(pos =>
       prop(pos, 'waterlogged', !campfireFlowing) && prop(pos, 'lit', !cold)),
       'free-source campfire placement did not publish the exact wet/flame state')
     assert.ok([ordinary, soul, dry].every(pos => prop(pos, 'facing', 'west') && prop(pos, 'signal_fire', false)))
     assert.ok(prop(dry, 'lit', true) && prop(dry, 'waterlogged', false))
+    if (campfireDrainFixture) {
+      const bucket = new Item(actor.bot.registry.itemsByName.bucket.id, 1)
+      actor.bot.inventory.updateSlot(40, bucket)
+      actor.bot._client.write('set_creative_slot', { slot: 40, item: Item.toNotch(bucket) })
+      select(4)
+      const filled = () => actor.bot.inventory.slots.slice(5, 46)
+        .reduce((n, item) => n + (item?.name === 'water_bucket' ? item.count : 0), 0)
+      for (const [pos, name] of [[ordinary, 'campfire'], [soul, 'soul_campfire']]) {
+        const eyeColumn = [pos.x + 0.5, 6, pos.z + 0.5]
+        const before = actor.positions
+        actor.bot.chat('/tp ' + eyeColumn.join(' '))
+        await wait(() => actor.positions > before && equal(actor.position, eyeColumn), 'campfire eye-column teleport failed')
+        positionPacket(actor, eyeColumn, false)
+        const look = pitch => actor.bot._client.write('look', { yaw: 0, pitch, ...ground })
+        const trigger = () => actor.bot._client.write('use_item', {
+          hand: 0, sequence: ++actor.sequence, rotation: { x: 0, y: 90 }
+        })
+        const seenFilled = filled()
+        look(0)
+        trigger()
+        await sendFence()
+        assert.ok(prop(pos, 'waterlogged', true) && filled() === seenFilled, 'horizontal bucket drained campfire')
+        console.log(`CONTROL ${actor.version}: actual wet unlit ${name} stays wet with horizontal bucket.`)
+        look(90)
+        trigger()
+        await sendFence()
+        assert.ok(have(pos, name) && prop(pos, 'waterlogged', !enabled) && prop(pos, 'lit', false) &&
+          prop(pos, 'signal_fire', false) && prop(pos, 'facing', 'west') &&
+          filled() === Number(enabled) && actor.bot.inventory.slots[40]?.name === 'bucket',
+        `real downward empty bucket failed exact ${name} transition (flag ${enabled})`)
+      }
+      console.log(`PASS ${actor.version}: contained campfire drain preserves the block, extinguished state, and bucket counts (flag ${enabled}).`)
+      return
+    }
     if (cold) {
       const flint = new Item(actor.bot.registry.itemsByName.flint_and_steel.id, 1)
       actor.bot._client.write('set_creative_slot', { slot: 40, item: Item.toNotch(flint) })
