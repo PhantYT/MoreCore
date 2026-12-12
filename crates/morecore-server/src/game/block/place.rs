@@ -705,6 +705,22 @@ pub(in crate::game) fn dry_lantern_uses_support(
         && lantern_support(support, face)
 }
 
+/// Release the contained source only along the lantern's real mounting
+/// face. Wet and dry lanterns use the same known centered support shapes.
+pub(in crate::game) fn wet_lantern_after_support_loss(
+    lantern: BlockState,
+    support: BlockState,
+    face: Direction,
+) -> Option<BlockState> {
+    if !lantern.is_valid()
+        || lantern.get("waterlogged") != Some("true")
+        || !dry_lantern_uses_support(lantern.with("waterlogged", "false")?, support, face)
+    {
+        return None;
+    }
+    BlockState::default_of("water").filter(|water| water.get("level") == Some("0"))
+}
+
 /// A dry floor candle only depends on the centered face immediately below.
 pub(in crate::game) fn dry_floor_candle_uses_support(
     candle: BlockState,
@@ -1666,6 +1682,26 @@ fn second_part(
 mod soil_tests {
     use super::*;
     use morecore_data::item_by_name;
+
+    #[test]
+    fn wet_lantern_support_release_keeps_source_only_on_its_own_mounting_face() {
+        let stone = BlockState::default_of("stone").unwrap();
+        let wet_floor = BlockState::parse("lantern[hanging=false,waterlogged=true]").unwrap();
+        let wet_ceil = BlockState::parse("soul_lantern[hanging=true,waterlogged=true]").unwrap();
+        let water = BlockState::parse("water[level=0]");
+        assert_eq!(wet_lantern_after_support_loss(wet_floor, stone, Up), water);
+        assert_eq!(wet_lantern_after_support_loss(wet_ceil, stone, Down), water);
+        assert_eq!(wet_lantern_after_support_loss(wet_floor, stone, Down), None);
+        assert_eq!(wet_lantern_after_support_loss(wet_ceil, stone, Up), None);
+        assert_eq!(
+            wet_lantern_after_support_loss(wet_ceil, BlockState::AIR, Down),
+            None
+        );
+        assert_eq!(
+            wet_lantern_after_support_loss(wet_floor.with("waterlogged", "false").unwrap(), stone, Up),
+            None
+        );
+    }
 
     #[test]
     fn wet_sea_pickle_restores_source_only_after_its_qualified_floor() {

@@ -1575,8 +1575,14 @@ impl Inventory {
         })
     }
 
-    /// Uses up one item of a hand's stack (the client did the same).
+    /// One accepted placement uses one item. The remaining ordinary item
+    /// keeps its provenance, but any pre-placement hand identity is revoked.
     pub fn consume(&mut self, hand: Hand) {
+        if let Some(plan) = self.plan_plain_hand(hand, false) {
+            self.consume_planned_stack(plan);
+            return;
+        }
+        // Keep legacy client prediction for opaque stacks; never promote them.
         let slot = self.hand_slot(hand);
         if let Some(stack) = self.get(slot) {
             self.set_known(
@@ -2711,6 +2717,31 @@ mod tests {
         assert_eq!(inv.get(HEAD), Some(named("stone", 9)));
         assert_eq!(inv.get(2), Some(named("dirt", 5)));
         assert!(inv.plan_plain_drop(false).is_none());
+    }
+
+    #[test]
+    fn placement_consumes_one_but_preserves_the_attested_remainder_in_either_hand() {
+        for hand in [Hand::Main, Hand::Off] {
+            let mut inv = Inventory::default();
+            let stone = named("stone", 2);
+            assert!(inv.insert_plain_exact(stone));
+            if hand == Hand::Off {
+                inv.swap_hands();
+            }
+            let slot = inv.hand_slot(hand);
+            let original = inv.plan_plain_hand(hand, false).unwrap();
+            inv.consume(hand);
+            assert_eq!(inv.get(slot), Some(named("stone", 1)));
+            let current = inv.plan_plain_hand(hand, false).unwrap();
+            assert_ne!(current, original);
+            inv.consume(hand);
+            assert!(inv.get(slot).is_none());
+            assert!(inv.plan_plain_hand(hand, false).is_none());
+            inv.set(slot, Some(stone));
+            inv.consume(hand);
+            assert_eq!(inv.get(slot), Some(named("stone", 1)));
+            assert!(inv.plan_plain_hand(hand, false).is_none());
+        }
     }
 
     #[test]

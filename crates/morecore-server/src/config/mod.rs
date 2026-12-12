@@ -150,6 +150,7 @@ pub struct ServerConfig {
     pub experimental_mushroom_special_floor: bool,
     pub experimental_dead_bush_soil: bool,
     pub experimental_wet_sea_pickle_support: bool,
+    pub experimental_wet_lantern_support: bool,
     pub experimental_dry_coral_decay: bool,
     pub experimental_dry_coral_fan_decay: bool,
     pub experimental_dry_wall_coral_fan_decay: bool,
@@ -602,6 +603,8 @@ impl ServerConfig {
             experimental_dry_wall_coral_fan_decay: core.world.experimental_dry_wall_coral_fan_decay
                 && !core.world.persistent,
             experimental_farmland_stone_cover: core.world.experimental_farmland_stone_cover
+                && !core.world.persistent,
+            experimental_wet_lantern_support: core.world.experimental_wet_lantern_support
                 && !core.world.persistent,
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces
                 && core.world.experimental_neighbor_connections

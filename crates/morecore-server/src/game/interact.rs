@@ -1456,6 +1456,25 @@ impl Region {
                 }
             }
         }
+        if ctx.config.experimental_wet_lantern_support && changes[0].1.is_air() && self.may_use(pos.chunk()) {
+            let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
+            for face in [Direction::Up, Direction::Down] {
+                let [_, dy, _] = face.normal();
+                let Some(y) = pos.y.checked_add(dy).filter(|y| (min_y..=max_y).contains(y)) else {
+                    continue;
+                };
+                let mount = BlockPos::new(pos.x, y, pos.z);
+                if self.may_build_at(ctx, i, mount)
+                    && !changes.iter().any(|&(p, _)| p == mount)
+                    && let Some(water) = self
+                        .chunks
+                        .loaded_terrain_block(mount)
+                        .and_then(|lantern| block::wet_lantern_after_support_loss(lantern, state, face))
+                {
+                    changes.push((mount, water));
+                }
+            }
+        }
         if ctx.config.experimental_wet_sea_pickle_support
             && changes[0].1.is_air()
             && self.may_use(pos.chunk())

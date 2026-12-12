@@ -1,0 +1,121 @@
+// Fixed repository-owned Java callback fixture. Not a Bukkit plugin or a runtime loader.
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+
+public final class J0LifecycleWorker {
+    private enum State { NEW, READY, LOADED, ENABLED, DISABLED, STOPPED }
+    private State state = State.NEW;
+    private int due;
+    private final FixtureHooks hooks = new FixtureHooks();
+
+    private static final class FixtureHooks {
+        int loaded, enabled, commands, scheduled, disabled;
+        void onLoad() { ++loaded; }
+        void onEnable() { ++enabled; }
+        String onCommand() { ++commands; return "pong"; }
+        void onScheduledCallback() { ++scheduled; }
+        void onDisable() { ++disabled; }
+        String trace() {
+            return "OK TRACE " + loaded + " " + enabled + " " + commands + " " + scheduled + " " + disabled;
+        }
+    }
+
+    private String dispatch(String command) {
+        return switch (command) {
+            case "HELLO J0-1" -> {
+                if (state != State.NEW) yield "ERR STATE";
+                state = State.READY;
+                yield "OK READY";
+            }
+            case "LOAD" -> {
+                if (state != State.READY) yield "ERR STATE";
+                hooks.onLoad();
+                state = State.LOADED;
+                yield "OK LOAD";
+            }
+            case "ENABLE" -> {
+                if (state != State.LOADED) yield "ERR STATE";
+                hooks.onEnable();
+                state = State.ENABLED;
+                yield "OK ENABLE";
+            }
+            case "COMMAND ping" -> {
+                if (state != State.ENABLED) yield "ERR STATE";
+                yield "OK COMMAND " + hooks.onCommand();
+            }
+            case "SCHEDULE 2" -> {
+                if (state != State.ENABLED) yield "ERR STATE";
+                if (due != 0) yield "ERR PENDING";
+                due = 2;
+                yield "OK SCHEDULE";
+            }
+            case "TICK" -> {
+                if (state != State.ENABLED) yield "ERR STATE";
+                if (due > 0 && --due == 0) {
+                    hooks.onScheduledCallback();
+                    yield "OK TICK callback";
+                }
+                yield "OK TICK idle";
+            }
+            case "DISABLE" -> {
+                if (state != State.ENABLED) yield "ERR STATE";
+                disable();
+                yield "OK DISABLE";
+            }
+            case "TRACE" -> {
+                if (state == State.NEW || state == State.STOPPED) yield "ERR STATE";
+                yield hooks.trace();
+            }
+            case "STOP" -> {
+                if (state != State.DISABLED && state != State.READY) yield "ERR STATE";
+                state = State.STOPPED;
+                yield "OK STOP";
+            }
+            default -> "ERR OPCODE";
+        };
+    }
+
+    private void disable() {
+        due = 0;
+        hooks.onDisable();
+        state = State.DISABLED;
+    }
+
+    private static String request() throws IOException {
+        var line = new ByteArrayOutputStream(64);
+        for (;;) {
+            int b = System.in.read();
+            if (b < 0) throw new IOException("unexpected EOF");
+            if (b == '\n') return line.toString(StandardCharsets.US_ASCII);
+            if (b < 0x20 || b > 0x7e || line.size() == 64) throw new IOException("invalid frame");
+            line.write(b);
+        }
+    }
+
+    private int run() {
+        try {
+            for (int frames = 0; frames < 64; ++frames) {
+                String output = dispatch(request());
+                System.out.println(output);
+                System.out.flush();
+                if (state == State.STOPPED) return 0;
+            }
+        } catch (IOException ignored) {
+            // Fixed error status only; never echo input bytes.
+        } finally {
+            if (state == State.ENABLED) disable();
+        }
+        return 2;
+    }
+
+    public static void main(String[] args) throws InterruptedException {
+        // Used only by the trusted transport test to prove deadline cleanup.
+        if (args.length == 1 && args[0].equals("--fixture-hang")) {
+            Thread.sleep(60_000);
+            return;
+        }
+        if (args.length != 0) System.exit(2);
+        System.exit(new J0LifecycleWorker().run());
+    }
+}

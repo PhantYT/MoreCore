@@ -1,0 +1,145 @@
+//! Offline stdio probe for the fixed repository Java worker; not linked into MoreCore.
+
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const CAP: u64 = 4096;
+
+fn run_worker(
+    java: &Path,
+    class_dir: &Path,
+    frames: &[u8],
+    timeout: Duration,
+    hang_fixture: bool,
+) -> Result<Option<(bool, Vec<u8>)>, String> {
+    if frames.len() as u64 > CAP {
+        return Err("fixture input bound".to_owned());
+    }
+    let mut command = Command::new(java);
+    command
+        .arg("-cp")
+        .arg(class_dir)
+        .arg("J0LifecycleWorker")
+        .current_dir(class_dir)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Windows may need the OS directory for process startup. No application secrets are inherited.
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", root);
+    }
+    if hang_fixture {
+        command.arg("--fixture-hang");
+    }
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    let out = child.stdout.take().expect("piped");
+    let err = child.stderr.take().expect("piped");
+    let bounded = |input: Box<dyn Read + Send>| {
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            input.take(CAP + 1).read_to_end(&mut bytes).map(|_| bytes)
+        })
+    };
+    let stdout = bounded(Box::new(out));
+    let stderr = bounded(Box::new(err));
+    let input = child.stdin.take().expect("piped");
+    let started = Instant::now();
+    let frames = frames.to_vec();
+    let writer = thread::spawn(move || {
+        let mut input = input;
+        input.write_all(&frames)
+    });
+    let polled = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(Some(status.success())),
+            Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(10)),
+            Ok(None) => break Ok(None),
+            Err(error) => break Err(error.to_string()),
+        }
+    };
+    if !matches!(polled, Ok(Some(_))) {
+        let _ = child.kill();
+        child.wait().map_err(|e| e.to_string())?;
+    }
+    let collect = |t: thread::JoinHandle<std::io::Result<Vec<u8>>>| {
+        t.join()
+            .map_err(|_| "worker pipe thread failed".to_owned())?
+            .map_err(|e| e.to_string())
+    };
+    // BrokenPipe is allowed on refused frames or a deadline; the transcript is checked below.
+    let input_result = writer
+        .join()
+        .map_err(|_| "worker input thread failed".to_owned())?;
+    let stdout = collect(stdout)?;
+    let stderr = collect(stderr)?;
+    if stdout.len() as u64 > CAP || !stderr.is_empty() {
+        return Err("worker emitted unexpected output".to_owned());
+    }
+    let status = polled?;
+    if status == Some(true) {
+        input_result.map_err(|e| e.to_string())?;
+    }
+    Ok(status.map(|ok| (ok, stdout)))
+}
+
+fn transcript(java: &Path, classes: &Path, frames: &[u8], success: bool, expect: &str) {
+    let (ok, stdout) = run_worker(java, classes, frames, Duration::from_secs(8), false)
+        .expect("worker I/O")
+        .expect("normal fixture timed out");
+    assert_eq!(ok, success);
+    let normalized = String::from_utf8(stdout).unwrap().replace("\r\n", "\n");
+    assert_eq!(normalized, expect);
+}
+
+fn main() {
+    let mut args = std::env::args_os().skip(1);
+    let java = args.next().expect("trusted JDK java path");
+    let classes = args.next().expect("directory of trusted fixture class files");
+    assert!(args.next().is_none());
+    let (java, classes) = (
+        Path::new(&java).canonicalize().unwrap(),
+        Path::new(&classes).canonicalize().unwrap(),
+    );
+    transcript(
+        &java, &classes,
+        b"ENABLE\nHELLO J0-1\nCOMMAND ping\nLOAD\nLOAD\nTICK\nENABLE\nENABLE\nCOMMAND ping\nSCHEDULE 2\nSCHEDULE 2\nTICK\nTICK\nTICK\nTRACE\nDISABLE\nDISABLE\nCOMMAND ping\nTRACE\nSTOP\n",
+        true,
+        "ERR STATE\nOK READY\nERR STATE\nOK LOAD\nERR STATE\nERR STATE\nOK ENABLE\nERR STATE\nOK COMMAND pong\nOK SCHEDULE\nERR PENDING\nOK TICK idle\nOK TICK callback\nOK TICK idle\nOK TRACE 1 1 1 1 0\nOK DISABLE\nERR STATE\nERR STATE\nOK TRACE 1 1 1 1 1\nOK STOP\n",
+    );
+    transcript(
+        &java,
+        &classes,
+        b"HELLO J0-1\nTRACE\nLOAD\nENABLE\nSCHEDULE 2\nDISABLE\nTICK\nTRACE\nSTOP\n",
+        true,
+        "OK READY\nOK TRACE 0 0 0 0 0\nOK LOAD\nOK ENABLE\nOK SCHEDULE\nOK DISABLE\nERR STATE\nOK TRACE 1 1 0 0 1\nOK STOP\n",
+    );
+    transcript(
+        &java,
+        &classes,
+        b"HELLO J0-1\nCOMMAND other\nTRACE\nSTOP\n",
+        true,
+        "OK READY\nERR OPCODE\nOK TRACE 0 0 0 0 0\nOK STOP\n",
+    );
+    transcript(
+        &java,
+        &classes,
+        b"HELLO J0-1\nLOAD\nENABLE\n",
+        false,
+        "OK READY\nOK LOAD\nOK ENABLE\n",
+    );
+    transcript(&java, &classes, b"HELLO J0-1\n\xff\n", false, "OK READY\n");
+    let mut oversized = b"HELLO J0-1\n".to_vec();
+    oversized.extend_from_slice(&[b'X'; 65]);
+    oversized.push(b'\n');
+    transcript(&java, &classes, &oversized, false, "OK READY\n");
+    assert!(
+        run_worker(&java, &classes, b"", Duration::from_millis(400), true)
+            .unwrap()
+            .is_none()
+    );
+    println!("J0 lifecycle fixture: callbacks, scheduler, refusal and worker deadline passed");
+}

@@ -21,6 +21,7 @@ const lavaCobble = process.env.MC_PLAIN_LAVA_COBBLE === '1'
 const lavaFlowing = lavaCobble || process.env.MC_PLAIN_LAVA_FLOWING === '1'
 const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1'
 const seaPickleWetFixture = process.env.MC_PLAIN_WET_SEA_PICKLE_SUPPORT === '1'
+const wetLanternFixture = process.env.MC_PLAIN_WET_LANTERN_SUPPORT === '1'
 const coralFanFixture = process.env.MC_PLAIN_DRY_CORAL_FAN_DECAY === '1'
 const coralWallFanFixture = process.env.MC_PLAIN_DRY_WALL_CORAL_FAN_DECAY === '1'
 const coralDecayFixture = process.env.MC_PLAIN_DRY_CORAL_DECAY === '1' || coralFanFixture || coralWallFanFixture
@@ -119,7 +120,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -163,9 +164,10 @@ async function launch (label, experimental) {
       (deadBushSoilFixture && experimental ? 'experimental-dead-bush-soil = true\n' : '') +
       (farmlandWaterFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\nexperimental-farmland-tilling = true\n' : '') +
       (farmlandWaterFixture && experimental ? 'experimental-farmland-water-edits = true\n' : '') +
-      (seagrassFixture || seaPickleWetFixture || coralDecayFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
+      (seagrassFixture || seaPickleWetFixture || wetLanternFixture || coralDecayFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
       (seagrassFixture && experimental ? 'experimental-seagrass-support = true\n' : '') +
       (seaPickleWetFixture && experimental ? 'experimental-wet-sea-pickle-support = true\n' : '') +
+      (wetLanternFixture && experimental ? 'experimental-wet-lantern-support = true\n' : '') +
       (coralDecayFixture && experimental ? `experimental-dry-${coralWallFanFixture ? 'wall-' : ''}coral${coralFanFixture || coralWallFanFixture ? '-fan' : ''}-decay = true\n` : '') +
       (lavaFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:lava[level=${lavaFlowing ? 3 : 0}],minecraft:water[level=0]"\n` : '') +
       (lavaFixture && experimental ? 'experimental-lava-water-contact = true\n' : '') +
@@ -279,7 +281,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -1835,6 +1837,46 @@ async function check (server, actor, viewer, enabled) {
       have(dry, enabled ? `dead_${dryName}` : dryName),
     'wet coral, replaced coral, or default-off control changed')
     console.log(`PASS ${actor.version}: ${enabled ? 'dry coral dies after delay; wet contact and replaced timers stay correct' : 'dry-coral timer remains disabled'}.`)
+    return
+  }
+  if (wetLanternFixture) {
+    const standing = at(0, 2).offset(0, -1, 0)
+    const hanging = at(0, -2).offset(0, -1, 0)
+    const dry = at(2, 0)
+    const ground = standing.offset(0, -1, 0)
+    const ceil = hanging.offset(0, 1, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const mine = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'lantern support fixture did not break')
+    }
+    await mine(ground)
+    await place('stone', 0, ground)
+    await place('lantern', 1, standing)
+    await wait(() => prop(standing, 'waterlogged', true) && prop(standing, 'hanging', false),
+      'real standing wet lantern did not appear')
+    actor.bot.chat(`/setblock ${ceil.x} ${ceil.y} ${ceil.z} stone`)
+    await wait(() => have(ceil, 'stone'), 'wet lantern stone ceiling did not appear')
+    actor.bot._client.write('set_creative_slot', {
+      slot: 37, item: Item.toNotch(new Item(actor.bot.registry.itemsByName.soul_lantern.id, 1))
+    })
+    select(1)
+    use(ceil, 0, [0.5, 0, 0.5])
+    await wait(() => have(hanging, 'soul_lantern') && prop(hanging, 'waterlogged', true) &&
+      prop(hanging, 'hanging', true), 'real hanging wet soul lantern did not appear')
+    await place('stone', 0, dry.offset(0, -1, 0))
+    await place('lantern', 1, dry)
+    await mine(dry.offset(0, -1, 0))
+    assert.ok(have(dry, 'lantern') && prop(dry, 'waterlogged', false), 'wet experiment changed the dry input')
+    await mine(ground)
+    await wait(() => enabled ? have(standing, 'water') && prop(standing, 'level', 0) : have(standing, 'lantern'),
+      'standing waterlogged lantern did not restore one exact water source')
+    assert.ok(have(hanging, 'soul_lantern') && prop(hanging, 'hanging', true), 'standing support edit also touched hanging lantern')
+    await mine(ceil)
+    await wait(() => enabled ? have(hanging, 'water') && prop(hanging, 'level', 0) : have(hanging, 'soul_lantern'),
+      'hanging waterlogged lantern did not restore one exact water source')
+    console.log(`PASS ${actor.version}: ${enabled ? 'standing and hanging wet lanterns restore source only when their actual mounting block breaks' : 'wet lantern support changes remain disabled'}.`)
     return
   }
   if (seaPickleWetFixture) {

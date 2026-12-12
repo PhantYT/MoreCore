@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-drop-'))
 const binary = process.env.MC_PLAIN_DROP_BINARY
   ? resolve(process.env.MC_PLAIN_DROP_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const testPlacement = process.env.MC_PLAIN_PLACEMENT_PROVENANCE === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainDrop${index}`, level: 3 }))
@@ -182,6 +183,43 @@ async function check (server, state, index, enabled) {
       { flags: { onGround: true, hasHorizontalCollision: false } })
   })
   await sleep(120)
+  if (testPlacement) {
+    const target = new Vec3(Math.floor(x) + 1, 4, 5)
+    const blocks = () => state.bot.blockAt(target)?.name
+    const mark = state.slots.length
+    state.bot._client.write('block_place', {
+      hand: 0, location: target.offset(0, -1, 0), direction: 1,
+      cursorX: 0.5, cursorY: 1, cursorZ: 0.5, insideBlock: false, worldBorderHit: false,
+      sequence: ++state.sequence
+    })
+    await wait(() => blocks() === 'stone', 'trusted Survival placement did not change the terrain')
+    drop(state, false)
+    if (!enabled) {
+      await sleep(500)
+      assert.equal(state.drops.length, 1, 'placement must not enable thrown entities by default')
+      console.log(`PASS ${state.version}: successful Survival placement does not enable ground drops by default.`)
+      return
+    }
+    await wait(() => inventoryCount(state) === 3 && state.drops.length === 2,
+      'known stone remainder lost its provenance after placing exactly one')
+    const getCount = slot => slot.item?.itemId === state.bot.registry.itemsByName.stone.id ? slot.item.itemCount : 0
+    assert.deepEqual(state.slots.slice(mark).filter(packet => packet.slot === 36).map(getCount), [4, 3])
+    drop(state, true)
+    await wait(() => inventoryCount(state) === 0 && state.drops.length === 3, 'trusted remainder cannot be reclaimed')
+    const counts = () => state.drops.slice(1).map(({ entityId }) =>
+      state.metadata.find(packet => packet.entityId === entityId &&
+        packet.metadata.some(entry => entry.key === (state.legacy ? 7 : 8) &&
+          entry.value?.itemId === state.bot.registry.itemsByName.stone.id))
+        ?.metadata.find(entry => entry.key === (state.legacy ? 7 : 8))?.value.itemCount)
+    await wait(() => counts().every(count => count !== undefined), 'real remaining stone metadata missing')
+    assert.deepEqual(counts(), [1, 3])
+    positionPacket(state, finish)
+    await wait(() => inventoryCount(state) === 4 && state.drops.slice(1).every(p => state.removals.includes(p.entityId)),
+      'four remaining stones did not round-trip through real ground pickups')
+    assert.equal(blocks(), 'stone')
+    console.log(`PASS ${state.version}: five trusted stones become one placed block and four still-trusted dropped/reclaimed stones.`)
+    return
+  }
   const firstThrow = performance.now()
   drop(state, false)
   // The disabled implementation only updates its local slot prediction, not the wire.
