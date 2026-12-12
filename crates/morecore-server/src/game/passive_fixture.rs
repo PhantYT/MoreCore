@@ -3,7 +3,9 @@
 //! so it cannot be duplicated by region changes. No pathfinding or player interaction.
 
 use morecore_protocol::codec::angle_byte;
-use morecore_protocol::packets::play::{MoveEntity, RotateHead, SpawnEntity, SpawnKind, TeleportEntity};
+use morecore_protocol::packets::play::{
+    EntityEvent, MoveEntity, RotateHead, SpawnEntity, SpawnKind, TeleportEntity,
+};
 use morecore_types::{BlockPos, ProtocolVersion};
 use rustc_hash::FxHashSet;
 
@@ -75,10 +77,13 @@ pub(super) enum ViewUpdate {
     Unchanged,
     Step,
     Look,
+    Fed,
 }
 
 pub(super) struct Chicken {
     pub id: i32,
+    creator: PlayerId,
+    fed: bool,
     origin: BlockPos,
     feet: BlockPos,
     pos: [f64; 3],
@@ -94,9 +99,11 @@ pub(super) struct Chicken {
 }
 
 impl Chicken {
-    pub fn new(id: i32, feet: BlockPos, start: u64, canonical: u16) -> Self {
+    pub fn new(id: i32, creator: PlayerId, feet: BlockPos, start: u64, canonical: u16) -> Self {
         Self {
             id,
+            creator,
+            fed: false,
             origin: feet,
             feet,
             pos: center(feet),
@@ -189,6 +196,17 @@ impl Chicken {
         true
     }
 
+    /// Only the creating connection may feed this fixture, once during its lifetime.
+    /// The caller still checks current OP level, inventory provenance and eye ray.
+    pub fn may_feed(&self, actor: PlayerId) -> bool {
+        self.creator == actor && !self.fed
+    }
+
+    pub fn mark_fed(&mut self, now: u64) {
+        self.fed = true;
+        self.next_contact = now.saturating_add(10);
+    }
+
     pub fn face_actor(&mut self, [x, _, z]: [f64; 3], now: u64) -> bool {
         self.next_contact = now.saturating_add(10);
         let (dx, dz) = (x - self.pos[0], z - self.pos[2]);
@@ -244,6 +262,14 @@ impl Chicken {
         } else if self.viewers.contains(&player.id) {
             match update {
                 ViewUpdate::Unchanged => return,
+                ViewUpdate::Fed => {
+                    // Vanilla animal feedback only; no love timer or reproduction exists.
+                    player.conn.send(&EntityEvent {
+                        entity_id: self.id,
+                        event: 18,
+                    });
+                    return;
+                }
                 ViewUpdate::Step => player.conn.send(&TeleportEntity {
                     entity_id: self.id,
                     pos: self.pos,
@@ -280,9 +306,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_creator_connection_can_feed_once() {
+        let chicken = morecore_data::entity_type_by_name("chicken").unwrap();
+        let mut entity = Chicken::new(1, 21, BlockPos::new(0, 4, 0), 0, chicken);
+        assert!(entity.may_feed(21));
+        assert!(!entity.may_feed(22));
+        entity.mark_fed(20);
+        assert!(!entity.may_feed(21));
+        assert!(!entity.may_feed(22));
+        assert_eq!(entity.next_contact, 30);
+    }
+
+    #[test]
     fn wander_is_opt_in_spaced_and_does_not_replay_missed_attempts() {
         let feet = BlockPos::new(0, 4, 0);
-        let mut chicken = Chicken::new(1, feet, 0, morecore_data::entity_type_by_name("chicken").unwrap());
+        let mut chicken = Chicken::new(
+            1,
+            21,
+            feet,
+            0,
+            morecore_data::entity_type_by_name("chicken").unwrap(),
+        );
         assert_eq!(chicken.due_wander_step(100), None);
         chicken.set_wandering(true, 100);
         chicken.set_wandering(true, 110);
@@ -304,7 +348,7 @@ mod tests {
     fn steps_respect_cooldown_anchor_and_angle_without_mutating_when_planned() {
         let feet = BlockPos::new(-1, 4, 2);
         let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
-        let mut chicken = Chicken::new(72, feet, 20, canonical);
+        let mut chicken = Chicken::new(72, 1, feet, 20, canonical);
         assert!(Step::parse("up").is_none());
         let (from, to) = chicken.plan_step(Step::West, 20).unwrap();
         assert_eq!((from, to), (feet, BlockPos::new(-2, 4, 2)));
@@ -345,7 +389,7 @@ mod tests {
     fn one_fixed_chicken_has_versioned_type_range_and_bounded_lifetime() {
         let feet = BlockPos::new(-1, 4, 2);
         let canonical = morecore_data::entity_type_by_name("chicken").unwrap();
-        let chicken = Chicken::new(72, feet, 20, canonical);
+        let chicken = Chicken::new(72, 1, feet, 20, canonical);
         assert!(chicken.in_range([31.5, 4.0, 2.5]));
         assert!(!chicken.in_range([31.501, 4.0, 2.5]));
         assert!(!chicken.in_range([-0.5, f64::NAN, 2.5]));

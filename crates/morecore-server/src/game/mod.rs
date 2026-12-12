@@ -1320,7 +1320,9 @@ impl Game {
         let canonical =
             morecore_data::entity_type_by_name("chicken").ok_or("Chicken registry unavailable.")?;
         let id = self.allocate_entity_id().ok_or("Entity id space is exhausted.")?;
-        self.passive_chicken = Some(passive_fixture::Chicken::new(id, feet, self.tick, canonical));
+        self.passive_chicken = Some(passive_fixture::Chicken::new(
+            id, player, feet, self.tick, canonical,
+        ));
         self.net.set_passive_target(Some(id));
         Ok(id)
     }
@@ -1396,12 +1398,27 @@ impl Game {
             || p.game_mode == morecore_types::GameMode::Spectator
             || p.awaiting_teleport.is_some()
             || p.dimension_switch_pending
-            || p.inventory.main_hand().is_some()
             || p.inventory.cursor().is_some()
             || !p.view.sent.contains(&target_chunk)
         {
             return;
         }
+        let seeds = if p.inventory.main_hand().is_none() {
+            None
+        } else {
+            if p.op_level < 3
+                || p.game_mode != morecore_types::GameMode::Survival
+                || p.open_chest.is_some()
+                || p.open_workbench.is_some()
+                || !entity.may_feed(actor)
+            {
+                return;
+            }
+            let Some(seeds) = p.inventory.plan_chicken_feed() else {
+                return;
+            };
+            Some(seeds)
+        };
         let [x, y, z] = p.pos;
         let eyes = [x, y + interact::eye_height(p), z];
         if !entity.begin_contact(actor, eyes, self.tick) {
@@ -1414,13 +1431,27 @@ impl Game {
                     .chunks
                     .loaded_terrain_block(pos)
                     .is_some_and(morecore_data::BlockState::is_air)
-        }) || !entity.face_actor(p.pos, self.tick)
-        {
+        }) {
             return;
         }
+        let update = if let Some(seeds) = seeds {
+            if !self.player_mut(actor).inventory.commit_chicken_feed(seeds) {
+                return;
+            }
+            self.passive_chicken
+                .as_mut()
+                .expect("validated passive target")
+                .mark_fed(self.tick);
+            passive_fixture::ViewUpdate::Fed
+        } else {
+            if !entity.face_actor(p.pos, self.tick) {
+                return;
+            }
+            passive_fixture::ViewUpdate::Look
+        };
         self.player_mut(actor).last_activity = Instant::now();
         let mut entity = self.passive_chicken.take().expect("validated passive target");
-        self.sync_chicken(&mut entity, true, passive_fixture::ViewUpdate::Look);
+        self.sync_chicken(&mut entity, true, update);
         self.passive_chicken = Some(entity);
     }
 

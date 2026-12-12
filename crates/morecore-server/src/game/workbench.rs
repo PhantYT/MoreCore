@@ -1,7 +1,7 @@
 //! A bounded 3×3 recipe window in volatile worlds. The cursor and cells are a
 //! projection of attested ingredient stacks until a whole craft commits.
 
-use morecore_data::{ITEMS, item_by_name};
+use morecore_data::{ITEMS, block::block_by_name, block_has_tag, item_by_name};
 use morecore_protocol::packets::play::ItemStack;
 use morecore_types::BlockPos;
 
@@ -14,6 +14,35 @@ const FURNACE_RING: u16 = CELLS ^ (1 << 4);
 const LADDER_H: u16 = CELLS ^ ((1 << 1) | (1 << 7));
 pub(super) const WORKBENCH_SLOTS: usize = FIRST_BACKPACK + BACKPACK;
 pub(super) type Backpack = [Option<ItemStack>; BACKPACK];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ingredient {
+    Cobble,
+    Stick,
+    Plank,
+    Iron,
+    Redstone,
+}
+
+impl Ingredient {
+    fn from_item(item: u16) -> Option<Self> {
+        let name = ITEMS.get(usize::from(item))?.name;
+        match name {
+            "cobblestone" => Some(Self::Cobble),
+            "stick" => Some(Self::Stick),
+            "iron_ingot" => Some(Self::Iron),
+            "redstone" => Some(Self::Redstone),
+            // These canonical plank blocks share names with the matching vanilla
+            // item tag. The caller has already checked the client's real item IDs.
+            name if name.ends_with("_planks")
+                && block_by_name(name).is_some_and(|id| block_has_tag(id, "planks")) =>
+            {
+                Some(Self::Plank)
+            }
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct IngredientCell {
@@ -60,20 +89,27 @@ impl Workbench {
         let mask = self.grid.iter().enumerate().fold(0, |mask, (cell, source)| {
             mask | (u16::from(source.is_some()) << cell)
         });
-        let (ingredient, output, count) = match mask {
-            FURNACE_RING => ("cobblestone", "furnace", 1),
-            LADDER_H => ("stick", "ladder", 3),
+        use Ingredient::{Cobble, Iron, Plank, Redstone, Stick};
+        const PISTON: [Ingredient; GRID] = [
+            Plank, Plank, Plank, Cobble, Iron, Cobble, Cobble, Redstone, Cobble,
+        ];
+
+        let materials = self.grid.map(|cell| {
+            cell.and_then(|cell| self.backpack[cell.source])
+                .and_then(|stack| Ingredient::from_item(stack.item))
+        });
+        let uniform = |ingredient| {
+            self.grid
+                .iter()
+                .zip(&materials)
+                .all(|(cell, material)| cell.is_none() || *material == Some(ingredient))
+        };
+        let (output, count) = match mask {
+            FURNACE_RING if uniform(Cobble) => ("furnace", 1),
+            LADDER_H if uniform(Stick) => ("ladder", 3),
+            CELLS if materials == PISTON.map(Some) => ("piston", 1),
             _ => return None,
         };
-        let ingredient = item_by_name(ingredient)?;
-        if self
-            .grid
-            .iter()
-            .flatten()
-            .any(|cell| self.backpack[cell.source].is_none_or(|stack| stack.item != ingredient))
-        {
-            return None;
-        }
         Some(ItemStack::new(item_by_name(output)?, count))
     }
 
@@ -177,10 +213,7 @@ impl Workbench {
                     let Some(stack) = self.source_visible(source) else {
                         return false;
                     };
-                    if !["cobblestone", "stick"]
-                        .into_iter()
-                        .any(|name| item_by_name(name) == Some(stack.item))
-                    {
+                    if Ingredient::from_item(stack.item).is_none() {
                         return false;
                     }
                     self.cursor = Some((source, stack.count));
@@ -518,6 +551,58 @@ mod tests {
         assert_eq!(next.backpack[34], Some(item("ladder", 64)));
         assert_eq!(next.backpack[35], Some(item("ladder", 64)));
         assert_eq!(bench.backpack, backpack);
+    }
+
+    #[test]
+    fn piston_matches_all_four_materials_and_exact_cell_order() {
+        let mut backpack = [Some(item("stone", 64)); BACKPACK];
+        backpack[27] = Some(item("oak_planks", 3));
+        backpack[28] = Some(item("spruce_planks", 2));
+        backpack[29] = Some(item("cobblestone", 5));
+        backpack[30] = Some(item("iron_ingot", 2));
+        backpack[31] = Some(item("redstone", 2));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        for (slot, cells) in [
+            (37, &[1, 2][..]),
+            (38, &[3][..]),
+            (39, &[4, 6, 7, 9][..]),
+            (40, &[8][..]),
+            (41, &[5][..]),
+        ] {
+            assert!(bench.pickup(slot, 0));
+            for &cell in cells {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(slot, 0));
+        }
+        assert!(bench.result().is_none()); // Redstone and iron interchanged.
+        assert!(bench.pickup(8, 0));
+        assert!(bench.pickup(40, 0));
+        assert!(bench.pickup(5, 0));
+        assert!(bench.pickup(8, 0));
+        assert!(bench.pickup(40, 0));
+        assert!(bench.pickup(5, 1));
+        assert!(bench.pickup(40, 0));
+        assert_eq!(bench.result(), Some(item("piston", 1)));
+        assert!(bench.craft_plan(true).is_none());
+        assert!(bench.craft_plan(false).is_none());
+        assert_eq!(bench.backpack, backpack);
+        // Same exact projection may now commit after starting with a genuinely free destination.
+        let mut free = backpack;
+        free[35] = None;
+        let mut bench2 = Workbench::new(1, BlockPos::new(0, 0, 0), free);
+        bench2.grid = bench.grid;
+        let next = bench2.craft_plan(false).unwrap();
+        for (slot, name) in [
+            (27, "oak_planks"),
+            (28, "spruce_planks"),
+            (29, "cobblestone"),
+            (30, "iron_ingot"),
+            (31, "redstone"),
+        ] {
+            assert_eq!(next.backpack[slot], Some(item(name, 1)));
+        }
+        assert_eq!(next.backpack[35], Some(item("piston", 1)));
     }
 
     #[test]

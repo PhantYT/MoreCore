@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const lampHandoffFixture = process.env.MC_PLAIN_OBSERVER_LAMP_HANDOFF === '1'
 const lampFixture = process.env.MC_PLAIN_OBSERVER_LAMP === '1'
 const noteFixture = process.env.MC_PLAIN_OBSERVER_NOTE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-observers-'))
@@ -58,7 +59,7 @@ async function launch (label, experimental, persistent) {
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\n' +
     (experimental ? 'experimental-observer-pulses = true\n' : '') +
-    (lampFixture ? 'experimental-observer-lamps = true\n' : '') +
+    (lampFixture || lampHandoffFixture ? 'experimental-observer-lamps = true\n' : '') +
     (persistent ? 'persistent = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -137,7 +138,7 @@ function positionPacket (state, at, onGround) {
 const equal = (a, b) => a?.length === b.length && b.every((value, i) => value === a[i])
 
 
-async function check (server, actor, viewer, enabled) {
+async function check (server, actor, viewer, enabled, persistent) {
   const x = 5.5 + Number(actor.name.at(-1)) * 160
   const states = [actor, viewer]
   const wait = (ready, message, timeout) => until(ready, actor.version + ': ' + message,
@@ -186,6 +187,48 @@ async function check (server, actor, viewer, enabled) {
   const ground = actor.legacy ? { onGround: true } :
     { flags: { onGround: true, hasHorizontalCollision: false } }
   actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
+  if (lampHandoffFixture) {
+    await place('redstone_lamp', back)
+    await place('redstone_lamp', side)
+    await place('observer', observer)
+    assert.ok(prop(observer, 'facing', 'south') && prop(observer, 'powered', false))
+    // Use a western source so there is no redstone-block adjacent to the
+    // observer itself or to the side lamp.
+    const source = back.offset(-1, 0, 0)
+    await place('redstone_block', source)
+    if (persistent) {
+      // The persistent control disables ordinary power as well.
+      await sleep(350)
+      assert.ok(prop(back, 'lit', false) && prop(side, 'lit', false))
+      return
+    }
+    await wait(() => prop(back, 'lit', true), 'direct source did not light lamp')
+    const seen = states.map(() => [])
+    for (const [i, state] of states.entries()) {
+      state.bot.on('blockUpdate', (_old, next) => {
+        if (!next) return
+        const part = next.position.equals(observer) && next.name === 'observer' ? 'observer'
+          : next.position.equals(back) && next.name === 'redstone_lamp' ? 'rear'
+          : next.position.equals(side) && next.name === 'redstone_lamp' ? 'side' : undefined
+        if (part) seen[i].push([part, String(next.getProperties()[part === 'observer' ? 'powered' : 'lit'])])
+      })
+    }
+    // Same actor, ordered edits. The replacement front edge rises two ticks
+    // into the ordinary lamp's four-tick off timer.
+    dig(source)
+    use('stone', front)
+    await wait(() => has(source, 'air') && has(front, 'stone'), 'handoff edits missing')
+    await wait(() => prop(back, 'lit', false), 'handoff did not release its lamp')
+    await sleep(350)
+    const expected = enabled
+      ? [['observer', 'true'], ['observer', 'false'], ['rear', 'false']]
+      : [['rear', 'false']]
+    for (const events of seen) assert.deepEqual(events, expected,
+      'ordinary off must hand over before fall without a light rewrite or premature darkness')
+    assert.ok(prop(side, 'lit', false))
+    console.log(`PASS ${actor.version}: pending ordinary lamp off transfers to observer when admitted (flag ${enabled}).`)
+    return
+  }
   if (lampFixture) {
     await place('redstone_lamp', back)
     await place('redstone_lamp', side)
@@ -424,7 +467,7 @@ try {
   ]) {
     const server = await launch(label, feature, persistent)
     await Promise.all(versions.map((_, i) => check(server,
-      enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), feature && !persistent)))
+      enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), feature && !persistent, persistent)))
     await stop(server, true)
   }
 } catch (error) {

@@ -90,7 +90,7 @@ impl<P> Holds<P> {
                 .collect(),
         )
     }
-    /// Reserve a distinct lease before any observer-driven unlit→lit write.
+    /// Reserve a distinct lease before an observer-driven light write or timer handoff.
     /// Caller must already own all lamp neighbors inside one pinned chunk and
     /// have exact loaded snapshots proving actual directional observer power.
     /// If that write fails, invalidate this provisional lease immediately.
@@ -98,15 +98,15 @@ impl<P> Holds<P> {
         &mut self,
         budget: &PulseBudget,
         pos: BlockPos,
-        unlit: BlockState,
+        lamp: BlockState,
         now: u64,
         pin: impl FnOnce() -> Option<P>,
     ) -> Option<BlockState> {
         if self.0.len() >= CAPACITY
             || self.0.contains_key(&key(pos))
-            || !unlit.is_valid()
-            || unlit.block().name != "redstone_lamp"
-            || unlit.get("lit") != Some("false")
+            || !lamp.is_valid()
+            || lamp.block().name != "redstone_lamp"
+            || !matches!(lamp.get("lit"), Some("true" | "false"))
         {
             return None;
         }
@@ -114,7 +114,7 @@ impl<P> Holds<P> {
         // both observer edges and the lamp delayed fall. Clock overflow never
         // starts new holds, and an existing unpowered hold can always retire.
         now.checked_add(OFF_DELAY)?;
-        let lit = unlit.with("lit", "true")?;
+        let lit = lamp.with("lit", "true")?;
         let ticket = budget.acquire()?;
         let pin = pin()?;
         self.0.insert(

@@ -701,6 +701,20 @@ impl Inventory {
         }
     }
 
+    /// This fixture accepts only a server-attested, selected wheat seed.
+    pub(super) fn plan_chicken_feed(&self) -> Option<PlainDropPlan> {
+        let plan = self.plan_plain_drop(false)?;
+        (ITEMS[usize::from(plan.stack.item)].name == "wheat_seeds").then_some(plan)
+    }
+
+    pub(super) fn commit_chicken_feed(&mut self, plan: PlainDropPlan) -> bool {
+        if self.plan_chicken_feed() != Some(plan) {
+            return false;
+        }
+        self.consume_planned_stack(plan);
+        true
+    }
+
     /// Consuming a trusted non-stackable food with a remainder replaces only
     /// that exact held item. Unsupported inputs cannot insert or drop the remainder.
     pub(super) fn commit_plain_consumption(
@@ -2268,6 +2282,27 @@ mod tests {
         assert_eq!(inventory.get(HOTBAR_START), None);
         assert_eq!(inventory.get(OFFHAND), Some(ItemStack::new(cobble, 1)));
         assert_eq!(inventory.get(MAIN_START), Some(ItemStack::new(stone, 10)));
+    }
+
+    #[test]
+    fn chicken_feed_consumes_one_exact_attested_selected_seed_only() {
+        let mut inv = Inventory::default();
+        inv.set_known(HOTBAR_START, Some(named("wheat_seeds", 2)));
+        assert!(inv.plan_chicken_feed().is_none());
+        inv.set_plain(HOTBAR_START, named("wheat_seeds", 2));
+        inv.set_plain(HOTBAR_START + 1, named("wheat_seeds", 2));
+        let plan = inv.plan_chicken_feed().unwrap();
+        inv.select(1);
+        assert!(!inv.commit_chicken_feed(plan));
+        inv.select(0);
+        assert!(!inv.commit_chicken_feed(plan));
+        let current = inv.plan_chicken_feed().unwrap();
+        assert!(inv.commit_chicken_feed(current));
+        assert_eq!(inv.main_hand(), Some(named("wheat_seeds", 1)));
+        assert_eq!(inv.get(HOTBAR_START + 1), Some(named("wheat_seeds", 2)));
+        assert!(!inv.commit_chicken_feed(current));
+        inv.set_plain(HOTBAR_START, named("carrot", 1));
+        assert!(inv.plan_chicken_feed().is_none());
     }
 
     #[test]

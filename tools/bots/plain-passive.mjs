@@ -9,6 +9,7 @@ import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import mcData from 'minecraft-data'
+import prismarineItem from 'prismarine-item'
 import { openClient, versions } from './local-client.mjs'
 
 const root = await mkdtemp(join(tmpdir(), 'mc-local-passive-'))
@@ -18,7 +19,8 @@ const binary = process.env.MC_PASSIVE_BINARY
 const stepping = process.env.MC_PASSIVE_STEP === '1'
 const wandering = process.env.MC_PASSIVE_WANDER === '1'
 const touching = process.env.MC_PASSIVE_TOUCH === '1'
-assert.ok(Number(stepping) + Number(wandering) + Number(touching) <= 1, 'Run passive features separately')
+const feeding = process.env.MC_PASSIVE_FEED === '1'
+assert.ok(Number(stepping) + Number(wandering) + Number(touching) + Number(feeding) <= 1, 'Run passive features separately')
 const clients = []
 const lines = []
 let proc, serverError, exit, port
@@ -48,6 +50,8 @@ function enter (version, username) {
   const type = mcData(version).entitiesByName.chicken.id
   viewer.events = []
   viewer.responses = []
+  viewer.blocks = new Map()
+  viewer.slots = Array(46).fill(null)
   viewer.client.on('packet', (packet, meta) => {
     if (meta.name === kind && packet.type === type) {
       viewer.events.push({ event: 'chicken', id: packet.entityId, uuid: packet.objectUUID ?? packet.entityUUID,
@@ -64,8 +68,19 @@ function enter (version, username) {
       for (const id of packet.entityIds) viewer.events.push({ event: 'remove', id })
     } else if (meta.name === 'map_chunk') {
       viewer.events.push({ event: 'chunk', x: packet.x, z: packet.z })
+    } else if (meta.name === 'unload_chunk') {
+      viewer.events.push({ event: 'forget', x: packet.chunkX, z: packet.chunkZ })
     } else if (meta.name === 'respawn') {
       viewer.events.push({ event: 'respawn' })
+    } else if (meta.name === 'entity_status' && packet.entityStatus === 18) {
+      viewer.events.push({ event: 'fed', id: packet.entityId })
+    } else if (meta.name === 'set_slot' && packet.windowId === 0) {
+      viewer.slots[packet.slot] = packet.item
+    } else if (meta.name === 'window_items' && packet.windowId === 0) {
+      viewer.slots = packet.items.slice()
+    } else if (meta.name === 'block_change') {
+      const { x, y, z } = packet.location
+      viewer.blocks.set(`${x},${y},${z}`, packet.type)
     } else if (['chat', 'system_chat'].includes(meta.name)) {
       viewer.responses.push(JSON.stringify(packet))
     }
@@ -94,7 +109,8 @@ try {
   // The plain-block fixture command may edit dirt but deliberately cannot edit grass
   // blocks with their own state. Keep the same four-layer spawn height.
   const floor = stepping ? 'flat-layers = "minecraft:bedrock,3*minecraft:dirt"\n' : ''
-  await writeFile(join(root, 'morecore.toml'), `[world]\nmultiworld = true\n${floor}[threading]\ntick-threads = 2\n`)
+  const harvest = feeding ? 'experimental-crop-soil = true\nexperimental-ground-items = true\nexperimental-wheat-harvest = true\n' : ''
+  await writeFile(join(root, 'morecore.toml'), `[world]\nmultiworld = true\n${floor}${harvest}[threading]\ntick-threads = 2\n`)
   await writeFile(join(root, 'ops.json'), JSON.stringify([operator('PassiveOp')]))
   proc = spawn(binary, [], { cwd: root, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' } })
   proc.once('error', error => { serverError = error })
@@ -250,18 +266,122 @@ try {
     expectedPose = { ...first, yaw: 64, head: 64 }
   }
 
+  if (feeding) {
+    const watchers = [admin, ...near]
+    const Registry = mcData(admin.version)
+    const Item = prismarineItem(admin.version)
+    const blockName = ({ x, y, z }) => Registry.blocksByStateId[admin.blocks.get(`${x},${y},${z}`)]?.name
+    const seedsIn = slot => {
+      const item = admin.slots[slot] && Item.fromNotch(admin.slots[slot])
+      return item?.name === 'wheat_seeds' ? item.count : 0
+    }
+    const select = slotId => admin.client.write('held_item_slot', { slotId })
+    const creativeSlot = (name, count = 1) => {
+      const stack = name && new Item(Registry.itemsByName[name].id, count)
+      admin.client.write('set_creative_slot', { slot: 44, item: Item.toNotch(stack) })
+    }
+    const aimAtChicken = () => admin.client.write('look', {
+      yaw: -90, pitch: 32.4, flags: { onGround: true, hasHorizontalCollision: false }
+    })
+    const feed = hand => admin.client.write('use_entity', { target: first.id, mouse: 0, hand, sneaking: false })
+    async function ownCommand (line, match) {
+      const from = admin.responses.length
+      admin.client.chat(line)
+      await until(() => admin.responses.slice(from).some(p => p.includes(match)),
+        `Expected fixture command reply: ${line}`, [admin])
+    }
+    const mode = value => ownCommand(`/gamemode ${value}`, 'commands.gamemode.success.self')
+    const fence = () => ownCommand('/list', 'commands.list.players')
+    let sequence = 0
+    const dig = location => admin.client.write('block_dig', { status: 0, location, face: 1, sequence: ++sequence })
+    const place = location => admin.client.write('block_place', {
+      hand: 0, location, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+      insideBlock: false, worldBorderHit: false, sequence: ++sequence
+    })
+
+    // Start with an untrusted, client-authored seed in Creative. Transitioning to
+    // Survival does not attest it, and clicking must produce no feedback.
+    await mode('creative')
+    creativeSlot('wheat_seeds', 2)
+    select(8)
+    await mode('survival')
+    aimAtChicken()
+    feed(0)
+    await fence()
+    assert.ok(watchers.every(c => count(c, 'fed', first.id) === 0))
+
+    // Naturally earned, exact one-seed harvests. Move only the other players
+    // out of pickup range, keeping every observer within the chicken view.
+    for (const spectator of near) consoleCommand(`tp ${spectator.username} 8.5 4 0.5`)
+    await until(() => near.every(c => c.x === 8.5 && ready(c)), 'Observers still overlap the pickup plots', near)
+    await mode('creative')
+    const plots = [{ x: -1, z: 0 }, { x: 0, z: -1 }]
+    for (const { x, z } of plots) {
+      const soil = { x, y: 3, z }
+      const plant = { x, y: 4, z }
+      dig(soil)
+      await until(() => blockName(soil) === 'air', 'Creative fixture cleared no grass', [admin])
+      creativeSlot('farmland')
+      place({ x, y: 2, z })
+      await until(() => blockName(soil) === 'farmland', 'Creative fixture failed to place farmland', [admin])
+      creativeSlot('wheat_seeds')
+      place(soil)
+      await until(() => blockName(plant) === 'wheat', 'Creative fixture failed to sow wheat', [admin])
+    }
+    creativeSlot(null)
+    select(0)
+    await mode('survival')
+    for (const { x, z } of plots) {
+      const plant = { x, y: 4, z }
+      dig(plant)
+      await until(() => blockName(plant) === 'air', 'Survival fixture failed to harvest wheat', [admin])
+    }
+    await until(() => seedsIn(36) === 2, 'The owner did not pick up two trusted seeds', [admin])
+    console.log('PASS passive feed setup: two genuine trusted seeds in the selected hotbar slot.')
+
+    aimAtChicken()
+    feed(1)
+    await fence()
+    assert.equal(seedsIn(36), 2)
+    assert.ok(watchers.every(c => count(c, 'fed', first.id) === 0))
+    feed(0)
+    await until(() => seedsIn(36) === 1 && watchers.every(c => count(c, 'fed', first.id) === 1),
+      'A valid owner feed did not commit one seed and emit one event to all clients', watchers)
+    // Wait beyond the contact cooldown to prove the lifetime feed cap, not
+    // just rejection in the same tick.
+    await sleep(600)
+    feed(0)
+    await fence()
+    assert.equal(seedsIn(36), 1)
+    assert.ok(watchers.every(c => count(c, 'fed', first.id) === 1 && count(c, 'move', first.id) === 0))
+    assert.equal(count(far, 'fed', first.id), 0)
+  }
+
   const legacy = near[0]
+  // Earlier setup can cause a legitimate remove/retrack. Assert only the packets
+  // caused by this trip, not the first matching ID over the entire connection.
+  const exitCut = legacy.events.length
   consoleCommand('tp PassiveNear0 256.5 4 0.5')
-  await until(() => count(legacy, 'remove', first.id) === 1, 'Legacy viewer got no removal on exit', [legacy])
-  const exitAt = legacy.events.findIndex(e => e.event === 'remove' && e.id === first.id)
+  await until(() => {
+    const leaving = legacy.events.slice(exitCut)
+    return legacy.x === 256.5 && ready(legacy)
+      && leaving.some(e => e.event === 'remove' && e.id === first.id)
+      && leaving.some(e => e.event === 'forget' && e.x === 0 && e.z === 0)
+  }, 'Legacy viewer did not leave its original terrain and load the destination', [legacy])
+  const legacyReply = legacy.responses.length
+  legacy.client.chat('/list')
+  await until(() => legacy.responses.slice(legacyReply).some(reply => reply.includes('commands.list.players')),
+    'The distant legacy viewer did not cross the teleport confirmation fence', [legacy])
+  const returnCut = legacy.events.length
   consoleCommand('tp PassiveNear0 0.5 4 0.5')
-  await until(() => count(legacy, 'chicken', first.id) === 2, 'Legacy viewer got no spawn on re-entry', [legacy])
-  const returned = legacy.events.slice(exitAt + 1)
-  assert.ok(returned.findIndex(e => e.event === 'chunk' && e.x === 0 && e.z === 0)
-    < returned.findIndex(e => e.event === 'chicken' && e.id === first.id))
-  assert.ok(returned.some(e => e.event === 'chunk' && e.x === 0 && e.z === 0))
-  assert.equal(count(legacy, 'remove', first.id), 1)
-  assert.deepEqual(returned.find(e => e.event === 'chicken' && e.id === first.id), expectedPose)
+  await until(() => legacy.events.slice(returnCut).some(e => e.event === 'chicken' && e.id === first.id),
+    'Legacy viewer got no spawn on re-entry', [legacy])
+  const returned = legacy.events.slice(returnCut)
+  const resentAt = returned.findIndex(e => e.event === 'chunk' && e.x === 0 && e.z === 0)
+  const spawnAt = returned.findIndex(e => e.event === 'chicken' && e.id === first.id)
+  assert.ok(resentAt !== -1 && resentAt < spawnAt, 'Legacy chicken returned before its terrain')
+  assert.equal(legacy.events.slice(exitCut).filter(e => e.event === 'remove' && e.id === first.id).length, 1)
+  assert.deepEqual(returned[spawnAt], expectedPose)
 
   const cross = near[1]
   const cut = cross.events.length
@@ -275,7 +395,7 @@ try {
     'Source chicken was not removed before the dimension respawn packet')
   await until(() => netherPositionReceived && cross.events.slice(respawnAt + 1).some(e => e.event === 'chunk'),
     'Nether position and terrain did not arrive', [cross])
-  assert.equal(count(cross, 'chicken', first.id), 1)
+  assert.equal(cross.events.slice(cut).filter(e => e.event === 'chicken' && e.id === first.id).length, 0)
   // Seeing a chunk does not prove that the queued confirmation has been processed.
   // A response to an ordered command on the same connection is a server-side fence.
   const replyCut = cross.responses.length
@@ -283,8 +403,9 @@ try {
   await until(() => cross.responses.slice(replyCut).some(reply => reply.includes('commands.list.players')),
     'The Nether viewer did not cross the teleport confirmation fence', [cross])
   consoleCommand('morecore dimension overworld PassiveNear1')
-  await until(() => count(cross, 'chicken', first.id) === 2, 'Returning Overworld viewer got no chicken', [cross])
-  assert.equal(count(cross, 'remove', first.id), 1)
+  await until(() => cross.events.slice(cut).some(e => e.event === 'chicken' && e.id === first.id),
+    'Returning Overworld viewer got no chicken', [cross])
+  assert.equal(cross.events.slice(cut).filter(e => e.event === 'remove' && e.id === first.id).length, 1)
 
   const old = near[2]
   old.client.end('reconnect fixture')
@@ -310,6 +431,7 @@ try {
   console.log('PASS passive chicken: native spawn after chunk (three versions), isolation, cap, matched removal/re-entry/dimension/reconnect, explicit despawn.')
   if (stepping) console.log('PASS passive step: obstacle and missing floor reject; one valid step and east-facing angle observed across all three versions; re-entry keeps the new pose.')
   if (wandering) console.log('PASS passive wander: starts disabled, skips blocked east, moves south with wire updates across three versions, stops when disabled, persists pose only in the current session.')
+  if (feeding) console.log('PASS passive feed: one server-attested owner wheat seed spent, one native animal feedback for each tracked client, no repeat/offhand/far effects.')
   if (touching) {
     assert.equal(count(admin, 'look', first.id), 1)
     assert.equal(count(admin, 'head', first.id), 1)

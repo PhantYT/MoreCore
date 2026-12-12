@@ -1998,7 +1998,7 @@ impl Region {
             if state.block().name != "redstone_lamp" {
                 continue;
             }
-            if self.observer_lamps.contains(pos) || self.try_light_observer_lamp(ctx, pos, state) {
+            if self.observer_lamps.contains(pos) || self.try_hold_observer_lamp(ctx, pos, state) {
                 continue;
             }
             match self.lamp_action_at(ctx.config, pos, state) {
@@ -2030,13 +2030,12 @@ impl Region {
 
     /// The observer and all inputs must share one existing owned, retained
     /// chunk. Never promise a future off that would need loading terrain.
-    fn try_light_observer_lamp(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) -> bool {
+    fn try_hold_observer_lamp(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) -> bool {
         use block::lamp_power::LampAction;
         if !ctx.config.experimental_observer_lamps
             || ctx.world.dimension != morecore_types::Dimension::Overworld
             || !state.is_valid()
             || state.block().name != "redstone_lamp"
-            || state.get("lit") != Some("false")
             || !block::observer_state::interior_receiver(pos)
             || !self.may_use(pos.chunk())
             || pos.y <= ctx.world.min_y()
@@ -2052,8 +2051,18 @@ impl Region {
                 self.lamp_action_at(ctx.config, pos, state),
                 Some(LampAction::Unpowered(_))
             )
-            || self.buttons.peek(pos).is_some()
         {
+            return false;
+        }
+        let old_timer = self.buttons.peek(pos);
+        let already_lit = state.get("lit") == Some("true");
+        if old_timer.is_some_and(|timer| {
+            !already_lit
+                || timer.kind != super::button_queue::ReleaseKind::Lamp
+                || timer.expected != state
+                || Some(timer.released) != state.with("lit", "false")
+                || timer.due <= ctx.tick
+        }) {
             return false;
         }
         let Some(lit) =
@@ -2064,6 +2073,14 @@ impl Region {
         else {
             return false;
         };
+        // A lit lamp may be held by the ordinary off timer. Only move that
+        // obligation after the observer pin and budget ticket are admitted.
+        if already_lit {
+            if old_timer.is_some() {
+                self.cancel_button(pos);
+            }
+            return true;
+        }
         if !self.can_change_blocks_raw(ctx, &[(pos, lit)]) || self.set_block(pos, lit, ctx) != Some(state) {
             self.retire_observer_lamp(pos);
             return false;
@@ -2844,7 +2861,7 @@ impl Region {
                 continue;
             };
             if state.block().name == "redstone_lamp" {
-                self.try_light_observer_lamp(ctx, pos, state);
+                self.try_hold_observer_lamp(ctx, pos, state);
                 continue;
             }
             if state.block().name != "note_block" {
@@ -5611,6 +5628,40 @@ mod tests {
         run(region, 23);
         assert_eq!(region.chunks.block(lamp), Some(stone));
         assert!(region.observer_lamp_retirements.is_empty());
+
+        // An ordinary source puts the lamp on its normal off timer. An
+        // observer rise before that timer expires takes over without a write.
+        assert!(region.change_blocks(&tick(24), &[(lamp, off), (backup, redstone)], None));
+        assert_eq!(region.chunks.block(lamp), on);
+        assert!(region.change_blocks(&tick(26), &[(backup, BlockState::AIR), (front, stone)], None));
+        assert_eq!(region.buttons.peek(lamp).unwrap().due, 30);
+        run(region, 28);
+        assert!(region.observer_lamps.contains(lamp));
+        assert!(region.buttons.peek(lamp).is_none());
+        run(region, 30);
+        run(region, 33);
+        assert_eq!(region.chunks.block(lamp), on);
+        run(region, 34);
+        assert_eq!(region.chunks.block(lamp), Some(off));
+        assert!(region.observer_lamps.is_empty());
+
+        // No ticket means no cancellation of the already-admitted normal fall.
+        let occupied: Vec<_> = (0..64)
+            .filter_map(|_| world.observer_lamp_budget.acquire())
+            .collect();
+        assert_eq!(occupied.len(), 64);
+        assert!(region.change_blocks(&tick(35), &[(backup, redstone)], None));
+        assert!(region.change_blocks(
+            &tick(36),
+            &[(backup, BlockState::AIR), (front, BlockState::AIR)],
+            None
+        ));
+        let ordinary = region.buttons.peek(lamp).expect("pending ordinary off");
+        run(region, 38);
+        assert!(!region.observer_lamps.contains(lamp));
+        assert_eq!(region.buttons.peek(lamp), Some(ordinary));
+        run(region, 40);
+        drop(occupied);
         let tickets: Vec<_> = (0..64)
             .filter_map(|_| world.observer_lamp_budget.acquire())
             .collect();

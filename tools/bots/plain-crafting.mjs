@@ -23,8 +23,9 @@ const testWorkbenchOutput = process.env.MC_PLAIN_WORKBENCH_OUTPUT_CURSOR === '1'
 const testWorkbenchLadder = process.env.MC_PLAIN_WORKBENCH_LADDERS === '1'
 const testWorkbenchGridStack = process.env.MC_PLAIN_WORKBENCH_GRID_STACK === '1'
 const testWorkbenchShiftStack = process.env.MC_PLAIN_WORKBENCH_SHIFT_STACK === '1'
+const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbench = testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
-  testWorkbenchGridStack || testWorkbenchShiftStack || process.env.MC_PLAIN_WORKBENCH === '1'
+  testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainCraft${index}`, level: 3 }))
@@ -312,6 +313,68 @@ async function check (server, state, index, enabled, stems) {
       state.bot._client.write('close_window', { windowId: window.windowId })
       await wait(() => since(first, 'window_items', 0), 'closing did not reconcile real inventory')
     }
+    if (testWorkbenchPiston) {
+      const receiveExtra = async (item, quantity) => {
+        await teleport(server, state, [x, 4, 5.5])
+        const index = state.drops.length
+        state.bot.chat(`/morecore test-item ${item} ${quantity}`)
+        await wait(() => state.drops.length === index + 1, 'recipe fixture did not spawn ' + item)
+        positionPacket(state, [x + 2, 4, 5.5])
+        const slot = () => state.slots.findIndex(stack => itemName(stack) === `${item}:${quantity}`)
+        await wait(() => state.removals.includes(state.drops[index].entityId) && slot() >= 9,
+          'recipe fixture did not pick up ' + item)
+        return slot()
+      }
+      const logSlot = await receiveExtra('oak_log', 2)
+      const personal = async (slot, options, changes, label) => {
+        const expected = { ...liveState(), ...changes }
+        for (const [key, value] of Object.entries(expected)) if (value === null) delete expected[key]
+        await perform(slot, options, true, expected, label)
+      }
+      await personal(logSlot, {}, { [logSlot]: null, cursor: 'oak_log:2' }, 'lift two logs in player inventory')
+      await personal(1, {}, { 0: 'oak_planks:4', 1: 'oak_log:2', cursor: null }, 'make ordinary plank preview')
+      await personal(0, { mode: 1 }, { 0: null, 1: null, 44: 'oak_planks:8' }, 'craft eight trusted planks')
+      const ironSlot = await receiveExtra('iron_ingot', 3)
+      const redstoneSlot = await receiveExtra('redstone', 3)
+      const stage = async (view, correct) => {
+        const rows = [[45, [1, 2, 3]], [37, [4, 6, 7, 9]],
+          [ironSlot + 1, [correct ? 5 : 8]], [redstoneSlot + 1, [correct ? 8 : 5]]]
+        for (const [slot, cells] of rows) {
+          view = await action(view, slot, 0, 0)
+          for (const cell of cells) view = await action(view, cell, 0, 1)
+          view = await action(view, slot, 0, 0)
+        }
+        return view
+      }
+      let live = await stage(await open(), false)
+      assert.equal(itemName(live.items[0]), null, 'swapped iron/redstone must not preview')
+      live = await action(live, 0, 1, 0, false)
+      await close(live)
+      assert.equal(itemName(state.slots[44]), 'oak_planks:8')
+      assert.equal(itemName(state.slots[36]), 'cobblestone:9')
+      assert.equal(itemName(state.slots[ironSlot]), 'iron_ingot:3')
+      assert.equal(itemName(state.slots[redstoneSlot]), 'redstone:3')
+
+      live = await stage(await open(), true)
+      assert.equal(itemName(live.items[0]), 'piston:1')
+      live = await action(live, 0, 0, 0)
+      await verifyCursor(live, 'piston:1')
+      live = await action(live, 40, 0, 0)
+      await verifyCursor(live, null)
+      live = await stage(live, true)
+      live = await action(live, 0, 1, 0)
+      assert.equal(itemName(live.items[0]), null)
+      await close(live)
+      assert.equal(itemName(state.slots[44]), 'oak_planks:2')
+      assert.equal(itemName(state.slots[36]), 'cobblestone:1')
+      assert.equal(itemName(state.slots[ironSlot]), 'iron_ingot:1')
+      assert.equal(itemName(state.slots[redstoneSlot]), 'redstone:1')
+      assert.equal(itemName(state.slots[39]), 'piston:2')
+      assert.equal(state.drops.length, 4)
+      console.log(`PASS ${state.version}: 2×2 planks feed the true 3×3 piston recipe, which rejects swapped materials and debits its four sources exactly.`)
+      return
+    }
+
     if (testWorkbenchShiftStack) {
       const stoneStacks = () => state.slots.slice(9, 45).filter(item => itemName(item) === 'stone:64').length
       for (let count = 1; count <= 35; count++) {
