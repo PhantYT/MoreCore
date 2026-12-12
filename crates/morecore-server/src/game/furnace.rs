@@ -13,13 +13,14 @@ const COAL_TICKS: i16 = 1600;
 const OAK_PLANKS_TICKS: i16 = 300;
 const FIRST_BACKPACK: usize = 3;
 pub(super) const SLOTS: usize = FIRST_BACKPACK + 36;
-const RECIPES: [(&str, &str); 6] = [
+const RECIPES: [(&str, &str); 7] = [
     ("beef", "cooked_beef"),
     ("cobblestone", "stone"),
     ("sand", "glass"),
     ("potato", "baked_potato"),
     ("oak_log", "charcoal"),
     ("porkchop", "cooked_porkchop"),
+    ("cod", "cooked_cod"),
 ];
 
 fn recipe_output(item: u16) -> Option<u16> {
@@ -512,6 +513,25 @@ mod tests {
         assert!(f.click(31, 0, 0));
         assert!(f.click(1, 0, 1));
         assert!(f.click(31, 0, 0));
+    }
+
+    #[test]
+    fn exact_cod_recipe_requires_full_ticks_and_preserves_a_second_raw_fish() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("cod", 2));
+        backpack[28] = Some(item("coal", 2));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        stage(&mut f);
+        for tick in 10..210 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(210).unwrap();
+        f.adopt(done);
+        assert!(f.tick(211).is_none());
+        assert_eq!(f.contents().0[2], Some(item("cooked_cod", 1)));
+        assert_eq!(f.backpack[27], Some(item("cod", 1)));
+        assert_eq!(f.backpack[28], Some(item("coal", 1)));
+        assert_eq!(recipe_output(item("salmon", 1).item), None);
     }
 
     #[test]

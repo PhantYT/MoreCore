@@ -4087,19 +4087,25 @@ struct BlockTest<'a> {
 }
 
 fn parse_block_test(input: &str) -> Option<BlockTest<'_>> {
-    if let Some(tag) = input.strip_prefix('#') {
-        // This subset accepts exact canonical tag membership only, not tag state predicates.
-        return morecore_data::block_tag(tag).map(|ids| BlockTest {
-            kind: BlockTestKind::Tag(ids),
-            properties: [None; MAX_BLOCK_TEST_PROPERTIES],
-        });
-    }
     let (name, props) = if let Some((name, tail)) = input.split_once('[') {
         (name, Some(tail.strip_suffix(']')?))
     } else {
         (input, None)
     };
-    let base = morecore_data::BlockState::default_of(name.strip_prefix("minecraft:").unwrap_or(name))?;
+    let kind = if let Some(tag) = name.strip_prefix('#') {
+        BlockTestKind::Tag(morecore_data::block_tag(tag)?)
+    } else {
+        BlockTestKind::State(morecore_data::BlockState::default_of(
+            name.strip_prefix("minecraft:").unwrap_or(name),
+        )?)
+    };
+    let token = |value: &str| {
+        !value.is_empty()
+            && value.len() <= 64
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    };
     let mut properties = [None; MAX_BLOCK_TEST_PROPERTIES];
     if let Some(props) = props.filter(|props| !props.is_empty()) {
         for (i, prop) in props.split(',').enumerate() {
@@ -4107,21 +4113,22 @@ fn parse_block_test(input: &str) -> Option<BlockTest<'_>> {
                 return None;
             }
             let (key, value) = prop.split_once('=')?;
-            if properties[..i]
-                .iter()
-                .flatten()
-                .any(|&(existing, _)| existing == key)
-                || base.with(key, value).is_none()
+            let valid = match kind {
+                BlockTestKind::Tag(_) => token(key) && token(value),
+                BlockTestKind::State(base) => base.with(key, value).is_some(),
+            };
+            if !valid
+                || properties[..i]
+                    .iter()
+                    .flatten()
+                    .any(|&(existing, _)| existing == key)
             {
                 return None;
             }
             properties[i] = Some((key, value));
         }
     }
-    Some(BlockTest {
-        kind: BlockTestKind::State(base),
-        properties,
-    })
+    Some(BlockTest { kind, properties })
 }
 
 impl BlockTest<'_> {
@@ -4129,17 +4136,16 @@ impl BlockTest<'_> {
         if !observed.is_valid() {
             return false;
         }
-        match self.kind {
+        let member = match self.kind {
             BlockTestKind::Tag(ids) => ids.binary_search(&observed.block_id()).is_ok(),
-            BlockTestKind::State(base) => {
-                observed.block_id() == base.block_id()
-                    && self
-                        .properties
-                        .iter()
-                        .flatten()
-                        .all(|&(key, value)| observed.get(key) == Some(value))
-            }
-        }
+            BlockTestKind::State(base) => observed.block_id() == base.block_id(),
+        };
+        member
+            && self
+                .properties
+                .iter()
+                .flatten()
+                .all(|&(key, value)| observed.get(key) == Some(value))
     }
 }
 
@@ -4169,7 +4175,7 @@ fn execute_block(g: &mut Game, src: Source, args: &[&str]) {
             g,
             src,
             Text::literal(
-                "Expected a known block id with up to eight exact properties, or a known bare #tag. NBT is not supported.",
+                "Expected a known block id or #tag with up to eight exact properties. NBT is not supported.",
             ),
         );
         return;
@@ -6647,7 +6653,6 @@ mod tests {
         assert!(!probe("spruce_stairs[half=top]").matches(top));
         assert!(!probe("air").matches(morecore_data::BlockState(u16::MAX)));
         for input in [
-            "#minecraft:stairs[half=top]",
             "#minecraft:stairs{}",
             "#not_a_known_tag",
             "oak_stairs{}",
@@ -6665,11 +6670,19 @@ mod tests {
     }
 
     #[test]
-    fn block_condition_reads_bare_canonical_tags_without_ignoring_absent_tags() {
+    fn block_condition_reads_canonical_tags_and_matches_properties_on_the_observed_member() {
         let dirt = morecore_data::BlockState::default_of("grass_block").unwrap();
         let log = morecore_data::BlockState::parse("oak_log[axis=x]").unwrap();
         assert!(parse_block_test("#minecraft:dirt").unwrap().matches(dirt));
         assert!(parse_block_test("#logs").unwrap().matches(log));
+        assert!(parse_block_test("#logs[]").unwrap().matches(log));
+        assert!(parse_block_test("#logs[axis=x]").unwrap().matches(log));
+        assert!(!parse_block_test("#logs[axis=z]").unwrap().matches(log));
+        assert!(!parse_block_test("#logs[waterlogged=false]").unwrap().matches(log));
+        assert!(!parse_block_test("#logs[axis=not_an_axis]").unwrap().matches(log));
+        assert!(parse_block_test("#dirt[snowy=false]").unwrap().matches(dirt));
+        assert!(!parse_block_test("#dirt[snowy=true]").unwrap().matches(dirt));
+        assert!(parse_block_test("#logs[axis=x,axis=z]").is_none());
         assert!(!parse_block_test("#minecraft:logs").unwrap().matches(dirt));
         assert!(
             !parse_block_test("#logs")
@@ -6680,8 +6693,8 @@ mod tests {
             "#",
             "#other:dirt",
             "#minecraft:not_a_tag",
-            "#logs[]",
-            "#logs[axis=x]",
+            "#logs[axis=]",
+            "#logs[axis=x,]",
             "#logs{}",
         ] {
             assert!(parse_block_test(input).is_none(), "{input}");

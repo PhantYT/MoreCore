@@ -377,7 +377,12 @@ try {
     await expectCommand(admin, '/execute unless block ~ 3 ~ #minecraft:logs', /commands.execute.conditional.pass/)
     await expectCommand(guest, '/execute if block ~ 3 ~ #dirt', /command.unknown.command/)
     await expectCommand(admin, '/execute unless block 123456 3 123456 #dirt', /requires loaded terrain/)
-    for (const tag of ['#minecraft:missing_morecore_tag', '#dirt[]', '#dirt[snowy=false]', '#dirt{}']) {
+    await expectCommand(admin, '/execute if block ~ 3 ~ #dirt[]', /commands.execute.conditional.pass/)
+    await expectCommand(admin, '/execute if block ~ 3 ~ #dirt[snowy=false]', /commands.execute.conditional.pass/)
+    await expectCommand(admin, '/execute if block ~ 3 ~ #dirt[snowy=true]', /commands.execute.conditional.fail/)
+    await expectCommand(admin, '/execute if block ~ 3 ~ #dirt[axis=x]', /commands.execute.conditional.fail/)
+    await expectCommand(admin, '/execute unless block ~ 3 ~ #dirt[snowy=not_a_boolean]', /commands.execute.conditional.pass/)
+    for (const tag of ['#minecraft:missing_morecore_tag', '#dirt[snowy=]', '#dirt[snowy=false,snowy=true]', '#dirt{}']) {
       await expectCommand(admin, '/execute unless block ~ 3 ~ ' + tag, /Expected a known block id/)
     }
     // The loaded flat terrain is grass_block with snowy=false on all three protocols.

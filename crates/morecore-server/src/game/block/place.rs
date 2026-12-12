@@ -879,6 +879,24 @@ pub(in crate::game) fn dry_ladder_uses_face(ladder: BlockState, face: Direction)
         && ladder.get("waterlogged") == Some("false")
 }
 
+/// A waterlogged ladder on a known stone face leaves its contained
+/// source behind. Facing must match the direction from the broken stone.
+pub(in crate::game) fn wet_ladder_after_support_loss(
+    ladder: BlockState,
+    support: BlockState,
+    out: Direction,
+) -> Option<BlockState> {
+    if !ladder.is_valid()
+        || ladder.get("waterlogged") != Some("true")
+        || !support.is_valid()
+        || support.block().name != "stone"
+        || !dry_ladder_uses_face(ladder.with("waterlogged", "false")?, out)
+    {
+        return None;
+    }
+    BlockState::default_of("water").filter(|water| water.get("level") == Some("0"))
+}
+
 /// A dry wall sign points away from its backing block. Hanging signs
 /// have separate orientation rules and are intentionally excluded.
 pub(in crate::game) fn dry_wall_sign_uses_face(sign: BlockState, face: Direction) -> bool {
@@ -1682,6 +1700,22 @@ fn second_part(
 mod soil_tests {
     use super::*;
     use morecore_data::item_by_name;
+
+    #[test]
+    fn wet_ladder_restores_source_only_from_its_exact_stone_face() {
+        let stone = BlockState::default_of("stone").unwrap();
+        let wet = BlockState::parse("ladder[facing=east,waterlogged=true]").unwrap();
+        let dry = wet.with("waterlogged", "false").unwrap();
+        assert_eq!(
+            wet_ladder_after_support_loss(wet, stone, East),
+            BlockState::parse("water[level=0]")
+        );
+        for face in [North, South, West, Up, Down] {
+            assert_eq!(wet_ladder_after_support_loss(wet, stone, face), None);
+        }
+        assert_eq!(wet_ladder_after_support_loss(dry, stone, East), None);
+        assert_eq!(wet_ladder_after_support_loss(wet, BlockState::AIR, East), None);
+    }
 
     #[test]
     fn wet_lantern_support_release_keeps_source_only_on_its_own_mounting_face() {
