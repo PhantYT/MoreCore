@@ -40,6 +40,7 @@ const variants = new Map([
   ['mutton', [2, 1.2]],
   ['rabbit', [3, 1.8000001]]
 ])
+const testSaturatedRegen = process.env.MC_PLAIN_SATURATED_REGEN === '1'
 const foodKind = process.env.MC_PLAIN_FOOD_ITEM ?? 'apple'
 assert.ok(variants.has(foodKind), 'unknown food fixture item')
 const [nutrition, saturation, remainder, useTicks = 32] = variants.get(foodKind)
@@ -66,7 +67,7 @@ async function until (ready, message, fail = () => undefined, timeout = 15_000) 
   }
 }
 
-async function launch (label, experimental) {
+async function launch (label, experimental, saturated = false) {
   const cwd = join(root, label)
   await mkdir(cwd)
   await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
@@ -79,7 +80,8 @@ async function launch (label, experimental) {
   }))))
   await writeFile(join(cwd, 'morecore.toml'),
     '[world]\nexperimental-vitals = true\nexperimental-ground-items = true\n' +
-    (experimental ? 'experimental-food = true\n' : ''))
+    (experimental ? 'experimental-food = true\n' : '') +
+    (saturated ? 'experimental-saturated-regen = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -170,6 +172,41 @@ function positionPacket (state, at, onGround) {
 
 const same = (values, expected) => values?.length === expected.length &&
   expected.every((value, i) => Math.abs(value - values[i]) < 0.00001)
+
+async function checkSaturated (server, state, enabled) {
+  const wait = (ready, message) => until(ready, state.version + ': ' + message, () => problem(server, state))
+  const last = () => state.health.at(-1)
+  await wait(() => last()?.[0] === 20 && last()?.[1] === 20 && last()?.[2] === 5, 'initial full-food vitals')
+  state.bot.chat('/morecore test-vitals damage 2')
+  await wait(() => last()?.[0] === 18, 'damage fixture did not apply')
+  let baseline = state.health.length
+  await sleep(270)
+  assert.deepEqual(state.health.slice(baseline), [], 'fast regen fired before 10 active ticks')
+  if (!enabled) {
+    await sleep(1300)
+    assert.deepEqual(state.health.slice(baseline), [], 'fast regen enabled without its own flag')
+    console.log(`PASS ${state.version}: saturated regeneration is disabled with the normal food flag alone.`)
+    return
+  }
+  await wait(() => state.health.slice(baseline).some(row => row[0] === 20), 'fast regeneration did not finish in three steps')
+  const h1 = Math.fround(18 + Math.fround(5 / 6))
+  const h2 = Math.fround(h1 + Math.fround(4 / 6))
+  assert.deepEqual(state.health.slice(baseline), [[h1, 20, 4], [h2, 20, 3], [20, 20, 2]],
+    'fractional health and saturation steps must be exact')
+  await sleep(750)
+  assert.equal(state.health.length, baseline + 3, 'fast regeneration at full health produced an extra step')
+
+  state.bot.chat('/morecore test-vitals exhaust 12')
+  await wait(() => last()?.[1] === 19 && last()?.[2] === 0, 'could not test sub-full food')
+  state.bot.chat('/morecore test-vitals damage 1')
+  await wait(() => last()?.[0] === 19, 'second damage fixture did not apply')
+  baseline = state.health.length
+  await sleep(1350)
+  assert.deepEqual(state.health.slice(baseline), [], 'lower food must not use the fast timer')
+  await wait(() => last()?.[0] === 20, 'slow regeneration should still work below full food')
+  assert.deepEqual(state.health.slice(baseline), [[20, 18, 0]], 'slow regeneration changed under fast opt-in')
+  console.log(`PASS ${state.version}: exact three fast saturation steps, no healing at full health, slow fallback below full food.`)
+}
 
 async function check (server, state, index, enabled) {
   const x = 5.5 + index * 160
@@ -293,8 +330,12 @@ async function check (server, state, index, enabled) {
 
 try {
   for (const enabled of [false, true]) {
-    const server = await launch(enabled ? 'opt-in' : 'default-off', enabled)
-    await Promise.all(profiles.map((profile, index) => check(server, enter(server, profile), index, enabled)))
+    const server = await launch(enabled ? 'opt-in' : 'default-off', testSaturatedRegen || enabled,
+      testSaturatedRegen && enabled)
+    await Promise.all(profiles.map((profile, index) => {
+      const state = enter(server, profile)
+      return testSaturatedRegen ? checkSaturated(server, state, enabled) : check(server, state, index, enabled)
+    }))
     await stop(server, true)
   }
 } catch (error) {

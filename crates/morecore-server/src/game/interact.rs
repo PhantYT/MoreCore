@@ -4177,7 +4177,7 @@ impl Region {
         }
     }
 
-    pub(super) fn tick_food(&mut self, tick: u64) {
+    pub(super) fn tick_food(&mut self, tick: u64, saturated_regen: bool) {
         use morecore_protocol::packets::play::EntityEvent;
         for p in &mut self.players {
             if p.removed
@@ -4208,7 +4208,7 @@ impl Region {
                     changed = true;
                 }
             }
-            changed |= p.regen.tick(tick, &mut p.vitals);
+            changed |= p.regen.tick(tick, &mut p.vitals, saturated_regen);
             if changed {
                 p.send_vitals();
             }

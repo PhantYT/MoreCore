@@ -1,6 +1,6 @@
 //! Loaded-neighbor shapes for a conservative subset of masonry walls.
-//! Perpendicular fence gates and pane/bar faces connect; partial caps and
-//! exact collision are outside this model.
+//! Perpendicular fence gates and pane/bar faces connect. Of the partial
+//! caps, only the explicitly known slab underside shapes are recognized.
 
 use morecore_data::{BlockState, block_has_tag};
 use morecore_types::Direction;
@@ -72,9 +72,30 @@ fn full_cube(name: &str) -> bool {
     )
 }
 
-/// Neighbors are North, East, South, West. If any observation is unknown, or
-/// the cap isn't recognized as air or a full cube, keep the full shape tuple:
-/// the shared post depends on all four arms. Retain all other properties.
+/// A full lower-face slice covers every wall arm test; an empty slice
+/// covers none. A slab's mirrored half is not the relevant face here.
+fn full_underside(above: BlockState) -> Option<bool> {
+    if !above.is_valid() {
+        return None;
+    }
+    let name = above.block().name;
+    if full_cube(name) {
+        Some(true)
+    } else if above.is_air() {
+        Some(false)
+    } else if name.ends_with("_slab") {
+        match above.get("type") {
+            Some("bottom" | "double") => Some(true),
+            Some("top") => Some(false),
+            _ => None,
+        }
+    } else {
+        None
+    }
+}
+
+/// Neighbors are North, East, South, West. Unknown neighbors or cap geometry
+/// preserve the whole tuple: the shared post depends on all four arms.
 pub(in crate::game) fn connected_wall(
     mut state: BlockState,
     neighbors: [Option<BlockState>; 4],
@@ -83,13 +104,9 @@ pub(in crate::game) fn connected_wall(
     if !state.is_valid() || !block_has_tag(state.block_id(), "walls") {
         return None;
     }
-    let Some(above) = above.filter(|block| block.is_valid()) else {
+    let Some(capped) = above.and_then(full_underside) else {
         return Some(state);
     };
-    let capped = full_cube(above.block().name);
-    if !capped && !above.is_air() {
-        return Some(state);
-    }
     let mut arms = [false; 4];
     for ((arm, side), neighbor) in arms.iter_mut().zip(SIDES).zip(neighbors) {
         let Some(neighbor) = neighbor.filter(|block| block.is_valid()) else {
@@ -101,7 +118,11 @@ pub(in crate::game) fn connected_wall(
             || full_cube(name)
             || fence_gate_axis(neighbor).is_some_and(|axis| side.axis() != axis);
     }
-    let straight = matches!(arms, [true, false, true, false] | [false, true, false, true]);
+    // Vanilla raises a post for no arms or an asymmetric outline.
+    // Symmetric tall pairs suppress it; symmetric low arms above an empty
+    // slice (which cannot override the post) do too.
+    let [north, east, south, west] = arms;
+    let raise_post = !(north || east || south || west) || north != south || east != west;
     for (side, connected) in ["north", "east", "south", "west"].into_iter().zip(arms) {
         let value = match (connected, capped) {
             (false, _) => "none",
@@ -112,7 +133,7 @@ pub(in crate::game) fn connected_wall(
             state = state.with(side, value)?;
         }
     }
-    let post = if capped || !straight { "true" } else { "false" };
+    let post = if raise_post { "true" } else { "false" };
     if state.get("up") != Some(post) {
         state = state.with("up", post)?;
     }
@@ -151,17 +172,35 @@ mod tests {
     }
 
     #[test]
-    fn cap_raises_arms_and_post_and_removal_restores_straight_arms_without_draining() {
+    fn slab_underside_raises_only_arms_on_a_straight_wall_without_draining() {
         let initial = block("mossy_stone_brick_wall")
             .with("waterlogged", "true")
             .unwrap();
         let beside = [Some(initial), AIR, Some(block("oak_planks")), AIR];
-        let raised = connected_wall(initial, beside, Some(block("bedrock"))).unwrap();
-        assert_eq!(shape(raised), ["tall", "none", "tall", "none", "true"]);
-        let lowered = connected_wall(raised, beside, Some(block("cave_air"))).unwrap();
-        assert_eq!(shape(lowered), ["low", "none", "low", "none", "false"]);
-        assert_eq!(lowered.get("waterlogged"), Some("true"));
-        assert_eq!(lowered.block_id(), initial.block_id());
+        for (cap, arm) in [
+            ("bedrock", "tall"),
+            ("oak_slab[type=bottom]", "tall"),
+            ("oak_slab[type=double]", "tall"),
+            ("oak_slab[type=top]", "low"),
+            ("cave_air", "low"),
+        ] {
+            let above = Some(BlockState::parse(cap).unwrap());
+            let shaped = connected_wall(initial, beside, above).unwrap();
+            assert_eq!(shape(shaped), [arm, "none", arm, "none", "false"], "{cap}");
+            assert_eq!(shaped.get("waterlogged"), Some("true"));
+            assert_eq!(shaped.block_id(), initial.block_id());
+        }
+    }
+
+    #[test]
+    fn symmetric_cross_does_not_get_a_post_but_an_asymmetric_corner_does() {
+        let wall = block("cobblestone_wall");
+        for (above, arm) in [(AIR, "low"), (Some(block("stone")), "tall")] {
+            let cross = connected_wall(wall, [Some(wall); 4], above).unwrap();
+            assert_eq!(shape(cross), [arm, arm, arm, arm, "false"]);
+            let corner = connected_wall(wall, [AIR, Some(wall), Some(wall), AIR], above).unwrap();
+            assert_eq!(shape(corner), ["none", arm, arm, "none", "true"]);
+        }
     }
 
     #[test]
@@ -203,7 +242,7 @@ mod tests {
     #[test]
     fn uncertain_shapes_unchanged_and_known_mixed_neighbors_connect() {
         let initial = BlockState::parse("cobblestone_wall[north=tall,east=low,up=false]").unwrap();
-        for above in [None, Some(block("stone_slab")), Some(BlockState(u16::MAX))] {
+        for above in [None, Some(block("oak_stairs")), Some(BlockState(u16::MAX))] {
             assert_eq!(connected_wall(initial, [AIR; 4], above), Some(initial));
         }
         for unavailable in [None, Some(BlockState(u16::MAX))] {

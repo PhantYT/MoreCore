@@ -17,6 +17,7 @@ const binary = process.env.MC_PREGEN_BINARY
   ? resolve(process.env.MC_PREGEN_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const world = 'morecore-world'
+const overlap = process.env.MC_PREGEN_OVERLAP === '1'
 const clients = new Set()
 let running
 
@@ -109,7 +110,7 @@ function hash (bytes) {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
-async function terrain (cwd) {
+async function terrain (cwd, inspect) {
   const regionDir = join(cwd, world, 'region')
   let files
   try { files = await readdir(regionDir) } catch (error) {
@@ -144,6 +145,11 @@ async function terrain (cwd) {
       assert.match(chunk.Status, /^(minecraft:)?full$/)
       assert.ok(chunk.sections.length > 0, 'Generated flat chunk is empty')
       positions.push(`${x},${z}`)
+      inspect?.({
+        x, z, chunk, location,
+        timestamp: bytes.readUInt32BE(4096 + i * 4),
+        recordHash: hash(bytes.subarray(offset, offset + 4 + len))
+      })
     }
   }
   return { digest, positions: positions.sort() }
@@ -153,6 +159,76 @@ function totals (line, created, existing, skipped) {
   for (const [label, expected] of Object.entries({ created, existing, skipped })) {
     assert.match(line, new RegExp(`\\b${label}\\s*[:=]?\\s*${expected}\\b`, 'i'))
   }
+}
+
+// Read the exact block index using Java's unsigned least-significant-first
+// section palette packing. Minecraft 1.21.11 entries never straddle a long.
+function blockFromRecord (chunk, x, y, z) {
+  const section = chunk.sections.find(entry => entry.Y === Math.floor(y / 16))
+  const states = section?.block_states
+  assert.ok(states?.palette.length, 'Block section has no palette')
+  if (states.palette.length === 1) return states.palette[0].Name
+  const bits = Math.max(4, Math.ceil(Math.log2(states.palette.length)))
+  const valuesPerLong = Math.floor(64 / bits)
+  const cell = ((y & 15) << 8) | ((z & 15) << 4) | (x & 15)
+  const raw = states.data[Math.floor(cell / valuesPerLong)]
+  const word = typeof raw === 'bigint'
+    ? BigInt.asUintN(64, raw)
+    : (BigInt(raw[0] >>> 0) << 32n) | BigInt(raw[1] >>> 0)
+  const index = Number((word >> BigInt((cell % valuesPerLong) * bits)) & ((1n << BigInt(bits)) - 1n))
+  assert.ok(index < states.palette.length, 'Block palette index is out of bounds')
+  return states.palette[index].Name
+}
+
+async function verifyOverlap () {
+  const cwd = await fixture('overlap')
+  const s = await start(cwd)
+  const response = await lineAfter(s, command(s, 'morecore pregen 1'), /Pregen complete/i)
+  totals(response, 9, 0, 0)
+  const observer = openClient(s.port, '1.21.11', 'PregenOverlap')
+  clients.add(observer.client)
+  await until(() => observer.centerChunkReady, 'Center chunk was not loaded before live edit',
+    () => observer.error && new Error(observer.error))
+  await lineAfter(s, command(s, 'setblock 4 6 4 glass'), /commands\.setblock\.success 4 6 4/)
+  await lineAfter(s, command(s, 'save-all'), /Save checkpoint completed: level, player and chunk writes acknowledged/i)
+  // Stop before looking at the stable checkpoint; the second run has no viewers.
+  await stop(s)
+
+  const before = new Map()
+  const original = await terrain(cwd, ({ x, z, chunk, ...identity }) => {
+    before.set(`${x},${z}`, identity)
+    if (x === 0 && z === 0) {
+      assert.equal(blockFromRecord(chunk, 4, 6, 4), 'minecraft:glass')
+      assert.equal(blockFromRecord(chunk, 5, 6, 4), 'minecraft:air')
+    }
+  })
+  const expected = radius => Array.from({ length: radius * 2 + 1 }, (_, x) => x - radius)
+    .flatMap(x => Array.from({ length: radius * 2 + 1 }, (_, z) => `${x},${z - radius}`)).sort()
+  assert.deepEqual(original.positions, expected(1), 'Operator edit must not write viewed but unchanged chunks')
+
+  const second = await start(cwd)
+  const expanded = await lineAfter(second, command(second, 'morecore pregen 2'), /Pregen complete/i)
+  totals(expanded, 16, 9, 0)
+  const checked = new Set()
+  const written = await terrain(cwd, ({ x, z, chunk, ...identity }) => {
+    const key = `${x},${z}`
+    if (before.has(key)) {
+      assert.deepEqual(identity, before.get(key), `Overlap changed saved slot ${key}: sector/timestamp/record bytes`)
+      checked.add(key)
+    }
+    if (x === 0 && z === 0) {
+      assert.equal(blockFromRecord(chunk, 4, 6, 4), 'minecraft:glass')
+      assert.equal(blockFromRecord(chunk, 5, 6, 4), 'minecraft:air')
+    }
+    if (x === 2 && z === -2) assert.equal(blockFromRecord(chunk, 4, 6, 4), 'minecraft:air')
+  })
+  assert.equal(checked.size, 9)
+  assert.deepEqual(written.positions, expected(2), 'Larger pregen wrote the wrong square')
+  const replay = await lineAfter(second, command(second, 'morecore pregen 2'), /Pregen complete/i)
+  totals(replay, 0, 25, 0)
+  assert.deepEqual(await terrain(cwd), written, 'Repeating radius 2 changed physical region bytes')
+  await stop(second)
+  console.log('PASS checkpointed operator edit survives larger pregen after restart: 16 new, 9 unchanged Anvil slots, repeat byte-identical.')
 }
 
 try {
@@ -232,6 +308,7 @@ try {
   assert.deepEqual(await readFile(path), invalid)
   await stop(brokenServer)
   console.log('PASS corrupt region stops pregeneration without rewriting its bytes.')
+  if (overlap) await verifyOverlap()
 } catch (error) {
   if (running) console.error(running.lines.slice(-20).join('\n'))
   throw error

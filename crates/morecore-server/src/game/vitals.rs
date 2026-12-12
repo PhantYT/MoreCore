@@ -8,6 +8,7 @@ const EXHAUSTION_STEP: f32 = 4.0;
 const MAX_EXHAUSTION: f32 = 40.0;
 const REGEN_MIN_FOOD: i32 = 18;
 const REGEN_INTERVAL_TICKS: u64 = 80;
+const REGEN_SATURATED_INTERVAL_TICKS: u64 = 10;
 const REGEN_EXHAUSTION: f32 = 6.0;
 const STARVATION_INTERVAL_TICKS: u64 = 80;
 
@@ -190,9 +191,8 @@ impl Vitals {
     }
 }
 
-/// A deterministic session timer for the gated 80-tick natural regeneration subset.
-/// Caller observes it once per eligible gameplay tick. No faster saturated-food branch,
-/// or catch-up after a clock jump is modeled.
+/// A deterministic session timer for gated slow and saturated natural regeneration.
+/// Caller observes it once per eligible gameplay tick; a clock jump never catches up.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct NaturalRegen {
     eligible_since: Option<u64>,
@@ -211,7 +211,7 @@ impl NaturalRegen {
     /// Observe one tick; a long elapsed interval can grant at most one healing step.
     /// An ineligible observation or a backwards clock clears the old interval.
     /// Return true only if a field in the health packet changed.
-    pub fn tick(&mut self, now: u64, stats: &mut Vitals) -> bool {
+    pub fn tick(&mut self, now: u64, stats: &mut Vitals, saturated_regen: bool) -> bool {
         if !Self::eligible(stats) {
             self.reset();
             return false;
@@ -221,13 +221,25 @@ impl NaturalRegen {
         }
         self.last_tick = Some(now);
         let since = *self.eligible_since.get_or_insert(now);
-        if now.saturating_sub(since) < REGEN_INTERVAL_TICKS {
+        let fast = saturated_regen && stats.wire.food == MAX_FOOD && stats.wire.saturation > 0.0;
+        let interval = if fast {
+            REGEN_SATURATED_INTERVAL_TICKS
+        } else {
+            REGEN_INTERVAL_TICKS
+        };
+        if now.saturating_sub(since) < interval {
             return false;
         }
 
         let previous = stats.snapshot();
-        stats.heal(1.0);
-        stats.exhaust(REGEN_EXHAUSTION);
+        if fast {
+            let exhaustion = stats.wire.saturation.min(REGEN_EXHAUSTION);
+            stats.heal(exhaustion / REGEN_EXHAUSTION);
+            stats.exhaust(exhaustion);
+        } else {
+            stats.heal(1.0);
+            stats.exhaust(REGEN_EXHAUSTION);
+        }
         if Self::eligible(stats) {
             self.eligible_since = Some(now);
         } else {
@@ -244,6 +256,42 @@ fn valid_amount(amount: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saturated_regeneration_uses_ten_ticks_and_fractional_vanilla_amount() {
+        let mut stats = Vitals::from_saved(18.0, 20, 5.0, 0.0).unwrap();
+        let mut regen = NaturalRegen::default();
+        assert!(!regen.tick(50, &mut stats, true));
+        assert!(!regen.tick(59, &mut stats, true));
+        assert!(regen.tick(60, &mut stats, true));
+        assert_eq!(stats.snapshot().health, 18.0 + 5.0 / 6.0);
+        assert_eq!(stats.snapshot().saturation, 4.0);
+        assert_eq!(stats.saved_exhaustion(), 1.0);
+        assert!(!regen.tick(60, &mut stats, true));
+        assert!(regen.tick(70, &mut stats, true));
+        assert_eq!(stats.snapshot().health, (18.0 + 5.0 / 6.0) + 4.0 / 6.0);
+        assert_eq!(stats.snapshot().saturation, 3.0);
+        assert!(regen.tick(1000, &mut stats, true));
+        assert_eq!(stats.snapshot().health, 20.0);
+        assert_eq!(stats.snapshot().saturation, 2.0);
+        assert!(!regen.tick(1000, &mut stats, true));
+
+        for (food, sat) in [(19, 5.0), (20, 0.0)] {
+            let mut stats = Vitals::from_saved(10.0, food, sat, 0.0).unwrap();
+            let mut regen = NaturalRegen::default();
+            assert!(!regen.tick(0, &mut stats, true));
+            assert!(!regen.tick(10, &mut stats, true));
+            assert!(!regen.tick(79, &mut stats, true));
+            assert!(regen.tick(80, &mut stats, true));
+            assert_eq!(stats.snapshot().health, 11.0);
+        }
+        let mut high = Vitals::from_saved(10.0, 20, 12.0, 0.0).unwrap();
+        let mut regen = NaturalRegen::default();
+        assert!(!regen.tick(0, &mut high, true));
+        assert!(regen.tick(10, &mut high, true));
+        assert_eq!(high.snapshot().health, 11.0, "cannot heal more than one per step");
+        assert_eq!(high.saved_exhaustion(), 2.0, "exhaustion formula caps at six");
+    }
 
     #[test]
     fn zero_food_timing_floors_and_session_resets() {
@@ -393,20 +441,23 @@ mod tests {
     fn regeneration_waits_full_eligible_interval_and_spends_six_exhaustion() {
         let mut stats = Vitals::default();
         let mut regen = NaturalRegen::default();
-        assert!(!regen.tick(0, &mut stats), "full health is never eligible");
+        assert!(!regen.tick(0, &mut stats, false), "full health is never eligible");
         stats.hurt_nonlethal(4.0);
-        assert!(!regen.tick(101, &mut stats));
+        assert!(!regen.tick(101, &mut stats, false));
         for tick in 102..181 {
-            assert!(!regen.tick(tick, &mut stats));
+            assert!(!regen.tick(tick, &mut stats, false));
         }
-        assert!(regen.tick(181, &mut stats));
+        assert!(regen.tick(181, &mut stats, false));
         assert_eq!(stats.snapshot().health, 17.0);
         assert_eq!(stats.snapshot().food, 20);
         assert_eq!(stats.snapshot().saturation, 4.0);
         assert_eq!(stats.exhaustion, 2.0);
-        assert!(!regen.tick(181, &mut stats), "duplicate tick cannot heal again");
-        assert!(!regen.tick(260, &mut stats));
-        assert!(regen.tick(261, &mut stats));
+        assert!(
+            !regen.tick(181, &mut stats, false),
+            "duplicate tick cannot heal again"
+        );
+        assert!(!regen.tick(260, &mut stats, false));
+        assert!(regen.tick(261, &mut stats, false));
         assert_eq!(stats.snapshot().health, 18.0);
         assert_eq!(stats.snapshot().saturation, 2.0);
         assert_eq!(stats.exhaustion, 0.0);
@@ -417,20 +468,20 @@ mod tests {
         let mut stats = Vitals::default();
         let mut regen = NaturalRegen::default();
         stats.hurt_nonlethal(3.0);
-        assert!(!regen.tick(100, &mut stats));
-        assert!(!regen.tick(179, &mut stats));
+        assert!(!regen.tick(100, &mut stats, false));
+        assert!(!regen.tick(179, &mut stats, false));
         stats.exhaust(32.0);
         assert_eq!(stats.snapshot().food, 17);
-        assert!(!regen.tick(200, &mut stats));
+        assert!(!regen.tick(200, &mut stats, false));
         assert!(stats.feed(1, 0.25));
-        assert!(!regen.tick(500, &mut stats));
-        assert!(!regen.tick(570, &mut stats));
-        assert!(!regen.tick(560, &mut stats)); // Passed the anchor but below the latest tick.
-        assert!(!regen.tick(639, &mut stats));
+        assert!(!regen.tick(500, &mut stats, false));
+        assert!(!regen.tick(570, &mut stats, false));
+        assert!(!regen.tick(560, &mut stats, false)); // Passed the anchor but below the latest tick.
+        assert!(!regen.tick(639, &mut stats, false));
         regen.reset();
-        assert!(!regen.tick(640, &mut stats));
-        assert!(!regen.tick(719, &mut stats));
-        assert!(regen.tick(720, &mut stats));
+        assert!(!regen.tick(640, &mut stats, false));
+        assert!(!regen.tick(719, &mut stats, false));
+        assert!(regen.tick(720, &mut stats, false));
         assert_eq!(stats.snapshot().health, 18.0);
         assert_eq!(stats.snapshot().food, 18);
         assert_eq!(stats.snapshot().saturation, 0.0);
@@ -441,16 +492,16 @@ mod tests {
         let mut stats = Vitals::default();
         let mut regen = NaturalRegen::default();
         stats.hurt_nonlethal(1.5);
-        assert!(!regen.tick(10, &mut stats));
-        assert!(regen.tick(u64::MAX - 80, &mut stats));
+        assert!(!regen.tick(10, &mut stats, false));
+        assert!(regen.tick(u64::MAX - 80, &mut stats, false));
         assert_eq!(stats.snapshot().health, 19.5);
-        assert!(!regen.tick(u64::MAX - 1, &mut stats));
-        assert!(regen.tick(u64::MAX, &mut stats));
+        assert!(!regen.tick(u64::MAX - 1, &mut stats, false));
+        assert!(regen.tick(u64::MAX, &mut stats, false));
         assert_eq!(stats.snapshot().health, 20.0);
         stats.hurt_nonlethal(1.0);
-        assert!(!regen.tick(0, &mut stats));
-        assert!(!regen.tick(79, &mut stats));
-        assert!(regen.tick(80, &mut stats));
+        assert!(!regen.tick(0, &mut stats, false));
+        assert!(!regen.tick(79, &mut stats, false));
+        assert!(regen.tick(80, &mut stats, false));
         assert_eq!(stats.snapshot().health, 20.0);
     }
 
@@ -476,7 +527,7 @@ mod tests {
         assert!(stats.exhaust(25.0));
         assert!(stats.can_eat());
         assert_eq!(stats.hurt_lethal(1.0), VitalDamage::Hurt);
-        assert!(!regen.tick(10, &mut stats));
+        assert!(!regen.tick(10, &mut stats, false));
         assert_eq!(stats.hurt_lethal(f32::MAX), VitalDamage::Died);
         let dead = stats;
         assert!(!stats.can_eat());
@@ -484,8 +535,8 @@ mod tests {
         assert!(!stats.heal(f32::MAX));
         assert!(!stats.exhaust(4.0));
         assert!(!stats.hurt_nonlethal(1.0));
-        assert!(!regen.tick(90, &mut stats));
-        assert!(!regen.tick(1_000, &mut stats));
+        assert!(!regen.tick(90, &mut stats, false));
+        assert!(!regen.tick(1_000, &mut stats, false));
         assert_eq!(stats, dead);
         assert_eq!(regen, NaturalRegen::default());
     }

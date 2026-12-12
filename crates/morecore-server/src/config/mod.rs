@@ -143,6 +143,7 @@ pub struct ServerConfig {
     pub experimental_death: bool,
     pub experimental_weather: bool,
     pub experimental_food: bool,
+    pub experimental_saturated_regen: bool,
     pub experimental_pickaxe_mining: bool,
     pub pregen_only: bool,
     pub autosave_interval_ticks: u64,
@@ -515,6 +516,10 @@ impl ServerConfig {
                 && !core.world.persistent,
             experimental_weather: core.world.experimental_weather && !core.world.persistent && !pregen_only,
             experimental_food: core.world.experimental_food
+                && core.world.experimental_vitals
+                && !core.world.persistent,
+            experimental_saturated_regen: core.world.experimental_saturated_regen
+                && core.world.experimental_food
                 && core.world.experimental_vitals
                 && !core.world.persistent,
             experimental_plain_crafting: core.world.experimental_plain_crafting
@@ -1206,6 +1211,21 @@ mod tests {
             core.world.persistent = flags & 8 != 0;
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
             assert_eq!(config.experimental_ripe_fruit_harvest, flags == 7);
+        }
+    }
+
+    #[test]
+    fn saturated_regeneration_requires_volatile_food_and_vitals() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        for flags in 0..16 {
+            let mut core = CoreFile::default();
+            core.world.experimental_saturated_regen = flags & 1 != 0;
+            core.world.experimental_food = flags & 2 != 0;
+            core.world.experimental_vitals = flags & 4 != 0;
+            core.world.persistent = flags & 8 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_saturated_regen, flags == 7);
         }
     }
 

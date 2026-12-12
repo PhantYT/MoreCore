@@ -50,6 +50,8 @@ experimental-comparators = false
 experimental-ground-items = false
 # Optional starvation damage; requires volatile vitals, not experimental food.
 experimental-starvation = false
+# Faster vanilla-shaped regeneration only at full food with positive saturation.
+experimental-saturated-regen = false
 # Optional stationary empty-hand mining on a limited no-loot stone whitelist.
 experimental-survival-mining = false
 # Timed empty-hand melon/pumpkin loot; needs volatile mining and ground items.
@@ -222,6 +224,7 @@ pub struct WorldSection {
     pub experimental_death: bool,
     pub experimental_weather: bool,
     pub experimental_food: bool,
+    pub experimental_saturated_regen: bool,
     pub experimental_pickaxe_mining: bool,
     pub experimental_survival_mining: bool,
     pub experimental_ripe_fruit_harvest: bool,
@@ -303,6 +306,7 @@ impl Default for WorldSection {
             experimental_death: false,
             experimental_weather: false,
             experimental_food: false,
+            experimental_saturated_regen: false,
             experimental_pickaxe_mining: false,
             dimension: "overworld".into(),
             generator: "flat".into(),
