@@ -106,7 +106,8 @@ const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
 const copperTrapdoorFixture = process.env.MC_PLAIN_COPPER_TRAPDOOR_POWER === '1'
 const woodTrapdoorFixture = copperTrapdoorFixture || process.env.MC_PLAIN_WOOD_TRAPDOOR_POWER === '1'
 const gateRepeaterFixture = process.env.MC_PLAIN_GATE_REPEATER === '1'
-const diodeFloorFixture = process.env.MC_PLAIN_DIODE_STONE_FLOOR === '1'
+const diodeSlabFloorFixture = process.env.MC_PLAIN_DIODE_SLAB_FLOOR === '1'
+const diodeFloorFixture = diodeSlabFloorFixture || process.env.MC_PLAIN_DIODE_STONE_FLOOR === '1'
 const gatePowerFixture = gateRepeaterFixture || process.env.MC_PLAIN_FENCE_GATE_POWER === '1'
 const hopperLeverFixture = process.env.MC_PLAIN_HOPPER_SIDE_LEVER === '1'
 const hopperLockFixture = hopperLeverFixture || process.env.MC_PLAIN_HOPPER_DIRECT_LOCK === '1'
@@ -127,7 +128,8 @@ const stripFixture = process.env.MC_PLAIN_STRIP_PILLARS === '1'
 const wetCopperTrapdoorFixture = process.env.MC_PLAIN_COPPER_TRAPDOOR_WAX === '1'
 const copperFixture = wetCopperTrapdoorFixture || process.env.MC_PLAIN_COPPER_USE === '1'
 const woodFixture = process.env.MC_PLAIN_WOOD_USE === '1'
-const cakeHeldFixture = process.env.MC_PLAIN_CAKE_HELD_FOOD === '1'
+const cakeOffhandFixture = process.env.MC_PLAIN_CAKE_OFFHAND_FOOD === '1'
+const cakeHeldFixture = cakeOffhandFixture || process.env.MC_PLAIN_CAKE_HELD_FOOD === '1'
 const candleBucketFixture = process.env.MC_PLAIN_CANDLE_WATER_BUCKET === '1'
 const cakeFixture = cakeHeldFixture || process.env.MC_PLAIN_CAKE_USE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-block-use-'))
@@ -3555,7 +3557,7 @@ async function check (server, actor, viewer, enabled) {
       await place(name, 1, lower, upper)
     }
     const flank = fixtures[0].support.offset(-1, 0, 0)
-    await place('stone', 0, flank)
+    if (!diodeSlabFloorFixture) await place('stone', 0, flank)
     await mine(flank)
     assert.ok(fixtures.every(intact), 'unrelated side block removed a door')
     for (const [i, fixture] of fixtures.entries()) {
@@ -3703,7 +3705,19 @@ async function check (server, actor, viewer, enabled) {
       { flags: { onGround: true, hasHorizontalCollision: false } }
     for (const circuit of circuits) {
       const { name, floor, diode, source, dust } = circuit
-      for (const support of [floor, source.offset(0, -1, 0), dust.offset(0, -1, 0)]) {
+      if (diodeSlabFloorFixture) {
+        const sideAnchor = floor.offset(1, 0, 0)
+        await place('stone', 0, sideAnchor)
+        actor.bot._client.write('set_creative_slot', { slot: 38,
+          item: Item.toNotch(new Item(actor.bot.registry.itemsByName.stone_slab.id, 1)) })
+        select(2)
+        use(sideAnchor, 4, [0, 0.875, 0.5])
+        await wait(() => have(floor, 'stone_slab') && prop(floor, 'type', 'top') &&
+          prop(floor, 'waterlogged', false), 'actual dry top stone slab was not placed')
+      } else {
+        await place('stone', 0, floor)
+      }
+      for (const support of [source.offset(0, -1, 0), dust.offset(0, -1, 0)]) {
         await place('stone', 0, support)
       }
       actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
@@ -3724,7 +3738,7 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(circuits.every(powered), 'side edit interrupted a powered diode')
     for (const [index, circuit] of circuits.entries()) {
       await mine(circuit.floor)
-      console.log(`CONTROL ${actor.version}: actual stone floor below a powered ${circuit.name} broke.`)
+      console.log(`CONTROL ${actor.version}: actual ${diodeSlabFloorFixture ? 'dry top slab' : 'stone floor'} below a powered ${circuit.name} broke.`)
       await sendFence()
       if (enabled) {
         await wait(() => have(circuit.diode, 'air') && prop(circuit.dust, 'power', 0),
@@ -4447,9 +4461,23 @@ async function check (server, actor, viewer, enabled) {
       await teleport(actor, anchor)
       select(slot() - 36)
       await sendFence()
+      const expectedSlot = cakeOffhandFixture ? 45 : slot()
+      const exactApples = () => actor.bot.inventory.slots[expectedSlot]?.name === 'apple' &&
+        actor.bot.inventory.slots[expectedSlot].count === 2
+      if (cakeOffhandFixture) {
+        actor.bot._client.write('block_dig', {
+          status: 6, location: cake, face: 0, sequence: ++actor.sequence
+        })
+        await wait(() => exactApples() && slot() < 0, 'did not stage two trusted apples in the offhand')
+        const beforeOffhandClick = vitals.length
+        bite(1, 1)
+        await sendFence()
+        assert.ok(hasBites(0) && vitals.length === beforeOffhandClick,
+          'offhand block packet bypassed the main-hand cake transaction')
+      }
       const before = vitals.length
       if (enabled) actor.bot._client.write('use_item', {
-        hand: 0, sequence: ++actor.sequence, rotation: { x: 0, y: 0 }
+        hand: Number(cakeOffhandFixture), sequence: ++actor.sequence, rotation: { x: 0, y: 0 }
       })
       bite()
       if (enabled) {
@@ -4460,7 +4488,7 @@ async function check (server, actor, viewer, enabled) {
       assert.equal(vitals.length, before + Number(enabled), 'held food also changed hunger')
       assert.equal(completed, 0, 'cake sent a second timed-use completion')
       assert.ok(hasBites(enabled ? 1 : 0), 'cake bite count disagrees with opt-in')
-      assert.ok(slot() >= 0, 'held apples were not preserved')
+      assert.ok(exactApples(), 'held apples were not preserved in the same slot')
       console.log(`PASS ${actor.version}: cake with ordinary held food ${enabled ? 'takes one slice and cancels pending food without debit' : 'remains disabled'}.`)
       return
     }

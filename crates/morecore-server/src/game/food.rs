@@ -82,16 +82,20 @@ pub(super) fn food(stack: ItemStack) -> Option<Food> {
     })
 }
 
-/// The bounded cake branch accepts empty hands or an attested ordinary
-/// main-hand food with an empty offhand. Special consumables and placeable
-/// non-food items keep their original interaction routing.
+/// Main-hand terrain use can take priority over an ordinary held food from
+/// either slot, but this branch never spends an item. Two occupied hands,
+/// opaque items and always-edible special uses keep their prior routing.
 pub(super) fn cake_hands_admitted(inventory: &Inventory) -> bool {
-    inventory.off_hand().is_none()
-        && (inventory.main_hand().is_none()
-            || inventory
-                .plan_plain_food(Hand::Main)
-                .and_then(|plan| food(plan.stack()))
-                .is_some_and(|food| !food.always_edible))
+    let food_hand = match (inventory.main_hand(), inventory.off_hand()) {
+        (None, None) => return true,
+        (Some(_), None) => Hand::Main,
+        (None, Some(_)) => Hand::Off,
+        (Some(_), Some(_)) => return false,
+    };
+    inventory
+        .plan_plain_food(food_hand)
+        .and_then(|plan| food(plan.stack()))
+        .is_some_and(|food| !food.always_edible)
 }
 
 struct Attempt {
@@ -428,7 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn cake_accepts_attested_ordinary_food_but_not_opaque_or_special_hands() {
+    fn cake_accepts_one_attested_ordinary_food_hand_but_not_opaque_or_special_items() {
         let mut inventory = Inventory::default();
         assert!(cake_hands_admitted(&inventory));
         inventory.set(36, Some(stack("apple", 2)));
@@ -437,12 +441,20 @@ mod tests {
         assert_eq!(inventory.insert_plain(stack("apple", 2)), None);
         assert!(cake_hands_admitted(&inventory));
         inventory.swap_hands();
+        assert!(cake_hands_admitted(&inventory));
+        inventory.set(36, Some(stack("apple", 1)));
         assert!(!cake_hands_admitted(&inventory));
         for name in ["honey_bottle", "chorus_fruit", "stone"] {
             let mut other = Inventory::default();
             assert_eq!(other.insert_plain(stack(name, 1)), None);
             assert!(!cake_hands_admitted(&other));
+            other.swap_hands();
+            assert!(!cake_hands_admitted(&other));
         }
+        let mut opaque = Inventory::default();
+        opaque.set(36, Some(stack("apple", 2)));
+        opaque.swap_hands();
+        assert!(!cake_hands_admitted(&opaque));
     }
 
     #[test]

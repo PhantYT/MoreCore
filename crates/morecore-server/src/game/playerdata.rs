@@ -56,6 +56,8 @@ pub enum Error {
     Gzip,
     #[error("playerdata UUID does not match the requested player")]
     WrongPlayer,
+    #[error("playerdata contains duplicate NBT keys and cannot be round-tripped")]
+    DuplicateNbtKeys,
     #[error("inventory has unknown or component-bearing items and cannot be changed safely")]
     UnsupportedInventory,
 }
@@ -385,6 +387,9 @@ impl PlayerData {
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        if self.retained_duplicate_keys {
+            return Err(Error::DuplicateNbtKeys);
+        }
         validate(&self.position, &self.rotation, &self.dimension)?;
         let mut root = self.original.as_ref().clone();
         let uuid = (0..4)
@@ -445,6 +450,9 @@ impl PlayerData {
         file.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut bytes)?;
         let image = decompress_gzip_image(&bytes)?;
         let data = Self::decode(&image)?;
+        if data.retained_duplicate_keys {
+            return Err(Error::DuplicateNbtKeys);
+        }
         if data.uuid != uuid {
             return Err(Error::WrongPlayer);
         }
@@ -1061,7 +1069,7 @@ mod tests {
         assert!(data.inventory_supported());
         assert!(data.retained_plain_main_inventory().is_none());
         assert!(!data.replace_plain_main_inventory(&expected, &empty));
-        assert_eq!(nbt(&data), root);
+        assert!(matches!(data.encode(), Err(Error::DuplicateNbtKeys)));
     }
 
     #[test]
@@ -1446,6 +1454,47 @@ mod tests {
         try_profiles();
         assert!(path.is_dir());
         assert_eq!(fs::read_dir(&ordinary).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn ambiguous_retained_player_nbt_is_not_loaded_or_checkpointed() {
+        let dir = std::env::temp_dir().join(format!(
+            "morecore-player-ambiguous-{:016x}",
+            rand::random::<u64>()
+        ));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        fs::create_dir(&dir).unwrap();
+        let _cleanup = Cleanup(dir.clone());
+        let ordinary = sample();
+        let path = dir.join(format!("{}.dat", uuid_string(PLAYER)));
+        let fixture = nbt(&ordinary).with("Fixture", Tag::Byte(1));
+        let mut raw = Vec::new();
+        write_named(&mut raw, "", &fixture).unwrap();
+        assert_eq!(raw.pop(), Some(0));
+        let mut duplicate = Vec::new();
+        write_named(&mut duplicate, "", &Compound::new().with("Fixture", Tag::Byte(2))).unwrap();
+        raw.extend_from_slice(&duplicate[3..]); // append the named entry and root terminator.
+        let compressed = compress_gzip_image(&raw).unwrap();
+        fs::write(&path, &compressed).unwrap();
+
+        // Offline inspection can still identify the ambiguous envelope, but cannot serialize it.
+        let decoded = PlayerData::decode(&raw).unwrap();
+        assert!(decoded.retained_duplicate_keys);
+        assert!(matches!(decoded.encode(), Err(Error::DuplicateNbtKeys)));
+        assert!(matches!(
+            PlayerData::load(&dir, PLAYER),
+            Err(Error::DuplicateNbtKeys)
+        ));
+        assert!(matches!(
+            ordinary.save_if_changed(&dir),
+            Err(Error::DuplicateNbtKeys)
+        ));
+        assert_eq!(fs::read(path).unwrap(), compressed);
     }
 
     #[test]

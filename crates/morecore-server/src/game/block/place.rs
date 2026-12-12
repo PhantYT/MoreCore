@@ -983,8 +983,8 @@ pub(in crate::game) fn dust_uses_stone_floor(wire: BlockState, support: BlockSta
         && support.block().name == "stone"
 }
 
-/// A known stone floor directly below a repeater or comparator supports
-/// either powered state. A side or ceiling never serves as its mount.
+/// Only exact solid stone and a dry stone slab with a rigid full upper
+/// face are covered when retiring a repeater or comparator after a floor edit.
 pub(in crate::game) fn diode_uses_stone_floor(
     diode: BlockState,
     support: BlockState,
@@ -993,7 +993,10 @@ pub(in crate::game) fn diode_uses_stone_floor(
     face == Up
         && diode.is_valid()
         && support.is_valid()
-        && support.block().name == "stone"
+        && (support.block().name == "stone"
+            || (support.block().name == "stone_slab"
+                && support.get("waterlogged") == Some("false")
+                && matches!(support.get("type"), Some("top" | "double"))))
         && matches!(diode.block().name, "repeater" | "comparator")
 }
 
@@ -1886,7 +1889,19 @@ mod soil_tests {
                 for side in Direction::ALL {
                     assert_eq!(diode_uses_stone_floor(diode, stone, side), side == Up);
                 }
-                assert!(!diode_uses_stone_floor(diode, parse("stone_slab[type=top]"), Up));
+                for kind in ["top", "double"] {
+                    let slab = parse(&format!("stone_slab[type={kind},waterlogged=false]"));
+                    for face in Direction::ALL {
+                        assert_eq!(diode_uses_stone_floor(diode, slab, face), face == Up);
+                    }
+                }
+                for name in [
+                    "stone_slab[type=bottom,waterlogged=false]",
+                    "stone_slab[type=top,waterlogged=true]",
+                    "oak_slab[type=top,waterlogged=false]",
+                ] {
+                    assert!(!diode_uses_stone_floor(diode, parse(name), Up));
+                }
                 assert!(!diode_uses_stone_floor(diode, BlockState(u16::MAX), Up));
             }
         }
