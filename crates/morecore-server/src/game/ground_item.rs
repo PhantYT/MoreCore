@@ -63,6 +63,14 @@ pub(super) struct GroundItem {
     viewers: FxHashSet<PlayerId>,
 }
 
+/// Conservative contact: the complete quarter-block item box lies within
+/// the interior common to ordinary cactus shapes. Do not infer edge contacts.
+pub(super) fn cactus_contact_cell([x, y, z]: [f64; 3]) -> Option<BlockPos> {
+    let center = |axis: f64| (0.25..=0.75).contains(&(axis - axis.floor()));
+    (center(x) && center(z) && (0.0..=0.625).contains(&(y - y.floor())))
+        .then(|| BlockPos::new(x.floor() as i32, y.floor() as i32, z.floor() as i32))
+}
+
 impl GroundItem {
     /// Build a validated static drop within the owning world's inclusive block-Y span.
     #[allow(clippy::too_many_arguments)]
@@ -299,6 +307,17 @@ mod tests {
 
     fn drop_at(tick: u64) -> GroundItem {
         GroundItem::new(42, 17, [-0.5, 65.25, -16.1], gold(5), tick, -64, 319).unwrap()
+    }
+
+    #[test]
+    fn cactus_contact_admits_only_the_provable_item_box_inside_one_cell() {
+        assert_eq!(
+            cactus_contact_cell([-1.5, 4.125, 5.5]),
+            Some(BlockPos::new(-2, 4, 5))
+        );
+        assert_eq!(cactus_contact_cell([-1.9, 4.125, 5.5]), None);
+        assert_eq!(cactus_contact_cell([-1.5, 4.875, 5.5]), None);
+        assert_eq!(cactus_contact_cell([f64::NAN, 4.125, 5.5]), None);
     }
 
     #[test]

@@ -22,6 +22,7 @@ const testSelectedStack = process.env.MC_GROUND_ITEM_SELECTED_STACK === '1'
 const testPickupBounds = process.env.MC_GROUND_ITEM_PICKUP_BOUNDS === '1'
 const testSharedPickup = process.env.MC_GROUND_ITEM_SHARED_PICKUP === '1'
 const testCollect = process.env.MC_GROUND_ITEM_COLLECT === '1'
+const testCactusContact = process.env.MC_GROUND_ITEM_CACTUS_CONTACT === '1'
 const testStaticMerge = process.env.MC_STATIC_ITEM_MERGING === '1' || process.env.MC_STATIC_ITEM_PARTIAL_MERGING === '1'
 const servers = []
 const clients = new Set()
@@ -65,7 +66,8 @@ async function launch (label, experimental, merging = false) {
   // No key at all in the default fixture: this verifies the actual default.
   if (experimental) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-ground-items = true\n' +
-      (merging ? 'experimental-static-item-merging = true\n' : ''))
+      (merging ? 'experimental-static-item-merging = true\n' : '') +
+      (label === 'item-cactus-on' ? 'experimental-cactus-item-contact = true\n' : ''))
   }
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -411,6 +413,57 @@ async function checkPickupBounds () {
   await stop(server, true)
 }
 
+async function checkCactusContact (enabled) {
+  const server = await launch(enabled ? 'item-cactus-on' : 'item-cactus-off', true)
+  const states = profiles.map(profile => enter(server, profile))
+  const actor = states[0]
+  await Promise.all(states.map(state => teleport(server, state, anchor)))
+  const check = (ready, message) => until(ready, message, () => problem(server, actor))
+  const bot = actor.bot
+  const Item = prismarineItem(bot.registry)
+  const cell = new Vec3(Math.floor(itemCoords[0]), 4, Math.floor(itemCoords[2]))
+  let sequence = 0
+  const use = face => bot._client.write('block_place', {
+    hand: 0, location: cell.offset(0, face, 0), direction: 1,
+    cursorX: 0.5, cursorY: 1, cursorZ: 0.5, insideBlock: false, worldBorderHit: false,
+    sequence: ++sequence
+  })
+  const equip = name => {
+    bot._client.write('set_creative_slot', { slot: 44,
+      item: Item.toNotch(new Item(bot.registry.itemsByName[name].id, 1)) })
+    bot._client.write('held_item_slot', { slotId: 8 })
+  }
+  await mode(server, actor, 'creative')
+  bot._client.write('block_dig', { status: 0, location: cell.offset(0, -1, 0), face: 1, sequence: ++sequence })
+  await check(() => states.every(state => state.bot.blockAt(cell.offset(0, -1, 0))?.name === 'air'),
+    'native break did not prepare a support slot')
+  equip('sand')
+  use(-2)
+  await check(() => states.every(state => state.bot.blockAt(cell.offset(0, -1, 0))?.name === 'sand'),
+    'native placement did not finish the sand floor')
+  const before = actor.drops.length
+  bot.chat('/morecore test-item stone 3')
+  await check(() => actor.drops.length === before + 1, 'trusted ordinary stack did not reach its wire entity')
+  const first = actor.drops[before].entityId
+  await check(() => states.every(state => stackEntries(state, first)[0]?.value?.itemCount === 3),
+    'watchers did not receive the exact initial stone stack')
+  equip('cactus')
+  use(-1)
+  await check(() => states.every(state => state.bot.blockAt(cell)?.name === 'cactus'),
+    'native cactus was not placed over the existing drop')
+  if (enabled) {
+    await check(() => states.every(state => removalCount(state, first) === 1), 'contact did not retire the actual item entity')
+  } else {
+    await sleep(350)
+    assert.ok(states.every(state => removalCount(state, first) === 0), 'cactus destroyed an item with contact disabled')
+  }
+  assert.ok(states.every(state => state.collects.every(p => p.collectedEntityId !== first) &&
+    inventoryCount(state, 'stone') === 0), 'cactus retirement must not simulate or credit pickup')
+  assert.equal(actor.drops.length, before + 1)
+  console.log(`PASS all three native watchers (cactus contact=${enabled}): exact initial drop and ${enabled ? 'single destruction without pickup' : 'unchanged item'}.`)
+  await stop(server, true)
+}
+
 async function checkStaticMerge (enabled) {
   const server = await launch(enabled ? 'merge-opt-in' : 'merge-control', true, enabled)
   const states = profiles.map(profile => enter(server, profile))
@@ -559,6 +612,9 @@ try {
   } else if (testCollect || testSharedPickup) {
     await checkDefault()
     await checkCollect()
+  } else if (testCactusContact) {
+    await checkCactusContact(false)
+    await checkCactusContact(true)
   } else if (testStaticMerge) {
     await checkStaticMerge(false)
     await checkStaticMerge(true)

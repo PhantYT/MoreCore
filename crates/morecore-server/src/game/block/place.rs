@@ -1516,6 +1516,24 @@ pub(in crate::game) fn isolated_snow_uses_floor(
         && above().is_some_and(BlockState::is_air)
 }
 
+/// A closed two-block snow stack can retire atomically after its exact
+/// stone base breaks; longer or unknown columns still remain out of scope.
+pub(in crate::game) fn closed_snow_column_uses_stone(
+    floor: BlockState,
+    lower: BlockState,
+    upper: BlockState,
+    cap: Option<BlockState>,
+) -> bool {
+    floor.is_valid()
+        && floor.block().name == "stone"
+        && lower.is_valid()
+        && lower.block().name == "snow"
+        && lower.get("layers") == Some("8")
+        && upper.is_valid()
+        && upper.block().name == "snow"
+        && cap.is_some_and(|state| state.is_valid() && state.is_air())
+}
+
 /// Whether a block that stands on a floor or hangs from a ceiling has something there.
 fn supported(world: &mut impl BlockGetter, block: u16, target: BlockPos) -> bool {
     let info = &BLOCKS[usize::from(block)];
@@ -2128,6 +2146,41 @@ mod soil_tests {
         );
         assert_eq!(dry_vine_after_ceiling_loss(lateral, stone, |_| None), None);
         assert_eq!(dry_vine_after_ceiling_loss(top, BlockState::AIR, |_| None), None);
+    }
+
+    #[test]
+    fn exact_closed_two_block_snow_column_checks_full_lower_layer_and_clear_cap() {
+        let block = |s: &str| BlockState::parse(s).unwrap();
+        let base = block("stone");
+        let lower = block("snow[layers=8]");
+        let upper = block("snow[layers=2]");
+        assert!(closed_snow_column_uses_stone(
+            base,
+            lower,
+            upper,
+            Some(BlockState::AIR)
+        ));
+        for cap in [None, Some(upper), Some(base), Some(BlockState(u16::MAX))] {
+            assert!(!closed_snow_column_uses_stone(base, lower, upper, cap));
+        }
+        assert!(!closed_snow_column_uses_stone(
+            base,
+            upper,
+            upper,
+            Some(BlockState::AIR)
+        ));
+        assert!(!closed_snow_column_uses_stone(
+            base,
+            lower,
+            BlockState::AIR,
+            Some(BlockState::AIR)
+        ));
+        assert!(!closed_snow_column_uses_stone(
+            block("dirt"),
+            lower,
+            upper,
+            Some(BlockState::AIR)
+        ));
     }
 
     #[test]

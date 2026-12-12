@@ -3,6 +3,8 @@
 
 use morecore_types::ChunkPos;
 
+use super::interact::BORDER;
+
 #[derive(Default)]
 pub struct Pregen {
     job: Option<Job>,
@@ -81,8 +83,15 @@ impl Pregen {
         let invalid = || "Pregen square would overflow chunk coordinates".to_owned();
         let x = center.x.checked_sub(r).ok_or_else(invalid)?;
         let z = center.z.checked_sub(r).ok_or_else(invalid)?;
-        center.x.checked_add(r).ok_or_else(invalid)?;
-        center.z.checked_add(r).ok_or_else(invalid)?;
+        let last_x = center.x.checked_add(r).ok_or_else(invalid)?;
+        let last_z = center.z.checked_add(r).ok_or_else(invalid)?;
+        // Keep the requested inclusive square exact, but do not generate chunks
+        // wholly outside the hard terrain coordinate boundary.
+        let min = (-BORDER + 1).div_euclid(16);
+        let max = (BORDER - 1).div_euclid(16);
+        if x < min || z < min || last_x > max || last_z > max {
+            return Err("Pregen square would cross the hard world coordinate limit".into());
+        }
         self.notice = None;
         self.job = Some(Job {
             first: ChunkPos::new(x, z),
@@ -217,6 +226,34 @@ mod tests {
         assert!(done.contains("Pregen failed: created 1, existing 1, skipped 0, pending 0"));
         assert!(done.contains("storage offline"));
         assert!(job.start(ChunkPos::new(0, 0), 1).is_ok());
+    }
+
+    #[test]
+    fn pregen_admits_exact_boundary_chunks_but_not_squares_outside_playable_terrain() {
+        let min = (-BORDER + 1).div_euclid(16);
+        let max = (BORDER - 1).div_euclid(16);
+        for (center, corner) in [
+            (ChunkPos::new(min + 1, min + 1), ChunkPos::new(min, min)),
+            (ChunkPos::new(max - 1, max - 1), ChunkPos::new(max, max)),
+        ] {
+            let mut pregen = Pregen::default();
+            pregen.start(center, 1).unwrap();
+            let mut selected = Vec::new();
+            while let Some(pos) = pregen.peek() {
+                selected.push(pos);
+                pregen.skip();
+            }
+            assert_eq!(selected.len(), 9);
+            assert!(selected.contains(&corner));
+            let complete = pregen.status();
+            assert!(
+                pregen
+                    .start(corner, 1)
+                    .unwrap_err()
+                    .contains("hard world coordinate limit")
+            );
+            assert_eq!(pregen.status(), complete);
+        }
     }
 
     #[test]

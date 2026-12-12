@@ -48,6 +48,8 @@ experimental-placement-sound = false
 experimental-comparators = false
 # Operator test fixtures for static server-created ground items (no drops/physics).
 experimental-ground-items = false
+# Optional destructive contact of ordinary dropped items fully inside known cactus.
+experimental-cactus-item-contact = false
 # Merge eligible exact-position static item drops within a volatile region.
 experimental-static-item-merging = false
 # 3x3 workbench furnace slice. Requires volatile experimental plain inventory.
@@ -181,6 +183,7 @@ pub struct WorldSection {
     pub experimental_falling_concrete_powder: bool,
     pub experimental_falling_powder_water_contact: bool,
     pub experimental_ground_items: bool,
+    pub experimental_cactus_item_contact: bool,
     pub experimental_static_item_merging: bool,
     pub experimental_wheat_harvest: bool,
     pub experimental_carrot_harvest: bool,
@@ -352,6 +355,7 @@ impl Default for WorldSection {
             experimental_sea_lantern_harvest: false,
             experimental_clay_harvest: false,
             experimental_ground_items: false,
+            experimental_cactus_item_contact: false,
             experimental_static_item_merging: false,
             experimental_wheat_harvest: false,
             experimental_carrot_harvest: false,

@@ -301,13 +301,15 @@ async function check (server, actor, viewer, enabled) {
     await checkProps(upperSnow, { layers: 1 }, 'full snow refused a ninth layer above')
     await dig(floor)
     await sendFence()
-    await checkProps(snow, { layers: 8 }, 'base break cascaded into stacked snow')
-    await checkProps(upperSnow, { layers: 1 }, 'layer above was changed by a non-neighbor break')
-    await dig(snow)
-    await sendFence()
-    assert.ok(states.every(client => block(client, upperSnow)?.name === (enabled ? 'air' : 'snow')),
-      'isolated top layer did not follow opt-in support break for both clients')
-    console.log(`PASS ${actor.version}: isolated snow detaches only on direct support break (opt-in ${enabled}); column unchanged.`)
+    console.log(`CONTROL ${actor.version}: actual eight-layer snow supported one higher layer before exact stone base broke.`)
+    assert.ok(states.every(client => block(client, snow)?.name === (enabled ? 'air' : 'snow') &&
+      block(client, upperSnow)?.name === (enabled ? 'air' : 'snow')),
+    'closed snow column did not retire both exact cells together')
+    if (!enabled) {
+      await checkProps(snow, { layers: 8 }, 'disabled edit unexpectedly changed lower snow')
+      await checkProps(upperSnow, { layers: 1 }, 'disabled edit unexpectedly changed upper snow')
+    }
+    console.log(`PASS ${actor.version}: isolated snow and closed two-cell snow columns obey exact direct support loss (opt-in ${enabled}).`)
     return
   }
 

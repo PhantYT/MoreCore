@@ -88,6 +88,18 @@ pub(super) fn tick_ground_items(region: &mut Region, ctx: &Shared<'_>) {
             region.remove_ground_item(index);
             continue;
         }
+        if ctx.config.experimental_cactus_item_contact
+            && let Some(cell) = super::ground_item::cactus_contact_cell(item.pos)
+            && region
+                .chunks
+                .loaded_terrain_block(cell)
+                .is_some_and(|state| state.block().name == "cactus")
+        {
+            // No inventory or pickup event: proven contact retires the
+            // actual entity exactly once before any pickup can commit.
+            region.remove_ground_item(index);
+            continue;
+        }
         let old_pos = item.pos;
         let fall = item.step_fall(|pos| {
             let Some(state) = region.chunks.block(pos) else {

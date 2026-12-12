@@ -28,7 +28,7 @@ const CREATIVE_REACH: f64 = 6.0;
 /// Others see block break particles up to this distance.
 const EFFECT_RANGE: f64 = 64.0;
 /// The world border's half size (vanilla's maximum).
-const BORDER: i32 = 29_999_984;
+pub(super) const BORDER: i32 = 29_999_984;
 /// Player bounding box.
 const PLAYER_WIDTH: f64 = 0.6;
 const PLAYER_HEIGHT: f64 = 1.8;
@@ -1838,6 +1838,38 @@ impl Region {
                     })
                 {
                     changes.push((hanging, next));
+                }
+            }
+            // The entirely known two-cell case is small enough to retire
+            // together; no recursive check or assumption about a longer stack.
+            if before.block().name == "stone"
+                && let Some(lower_y) = support.y.checked_add(1)
+                && let Some(upper_y) = support.y.checked_add(2).filter(|&y| y <= max_y)
+            {
+                let lower = BlockPos::new(support.x, lower_y, support.z);
+                let upper = BlockPos::new(support.x, upper_y, support.z);
+                if let (Some(a), Some(b)) = (
+                    self.chunks.loaded_terrain_block(lower),
+                    self.chunks.loaded_terrain_block(upper),
+                ) && a.block().name == "snow"
+                    && b.block().name == "snow"
+                {
+                    let cap = support.y.checked_add(3).and_then(|y| {
+                        if y > max_y {
+                            Some(BlockState::AIR)
+                        } else {
+                            self.chunks
+                                .loaded_terrain_block(BlockPos::new(support.x, y, support.z))
+                        }
+                    });
+                    if block::closed_snow_column_uses_stone(before, a, b, cap)
+                        && [lower, upper].into_iter().all(|cell| {
+                            self.may_build_at(ctx, player, cell)
+                                && !changes.iter().any(|&(changed, _)| changed == cell)
+                        })
+                    {
+                        changes.extend([(lower, BlockState::AIR), (upper, BlockState::AIR)]);
+                    }
                 }
             }
             // Pale moss updates only complete short strands of known cells.

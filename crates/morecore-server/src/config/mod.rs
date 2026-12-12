@@ -87,6 +87,7 @@ pub struct ServerConfig {
     pub experimental_sea_lantern_harvest: bool,
     pub experimental_clay_harvest: bool,
     pub experimental_ground_items: bool,
+    pub experimental_cactus_item_contact: bool,
     pub experimental_static_item_merging: bool,
     pub experimental_wheat_harvest: bool,
     pub experimental_carrot_harvest: bool,
@@ -527,6 +528,9 @@ impl ServerConfig {
             experimental_survival_berry_planting: core.world.experimental_survival_berry_planting
                 && !core.world.persistent,
             experimental_ground_items: core.world.experimental_ground_items,
+            experimental_cactus_item_contact: core.world.experimental_cactus_item_contact
+                && core.world.experimental_ground_items
+                && !core.world.persistent,
             experimental_static_item_merging: core.world.experimental_static_item_merging
                 && !core.world.persistent,
             experimental_survival_cauldron_water: core.world.experimental_survival_cauldron_water
