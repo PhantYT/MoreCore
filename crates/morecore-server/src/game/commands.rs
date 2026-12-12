@@ -189,7 +189,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["fill"],
         level: 2,
-        usage: "/fill <x1 y1 z1> <x2 y2 z2> <plain block> [replace|keep] (up to 64 cells)",
+        usage: "/fill <x1 y1 z1> <x2 y2 z2> <plain block> [replace|keep|outline|hollow] (up to 64 cells)",
     },
     Command {
         names: &["setblock"],
@@ -380,6 +380,8 @@ pub fn tree_for(level: u8) -> CommandTree {
                     let block = t.server_argument(to, "block", Parser::ResourceLocation, true);
                     t.literal(block, "replace", true);
                     t.literal(block, "keep", true);
+                    t.literal(block, "outline", true);
+                    t.literal(block, "hollow", true);
                 }
                 "setblock" => {
                     let root = t.literal(0, name, false);
@@ -1171,7 +1173,8 @@ fn options<'a>(
         }
         ("clear" | "give", [_]) => SAFE_COMMAND_ITEMS,
         ("setblock", [_, _, _]) | ("fill", [_, _, _, _, _, _]) => SAFE_COMMAND_BLOCKS,
-        ("setblock", [_, _, _, _]) | ("fill", [_, _, _, _, _, _, _]) => &["replace", "keep"],
+        ("setblock", [_, _, _, _]) => &["replace", "keep"],
+        ("fill", [_, _, _, _, _, _, _]) => &["replace", "keep", "outline", "hollow"],
         ("particle", [_, _, _, _, _, _, _, _, _]) => &["normal"],
         ("particle", [_, _, _, _, _, _, _, _, _, "normal"]) => {
             return player_names()
@@ -2928,12 +2931,28 @@ fn fill_positions(
     Some(positions)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FillMode {
+    Replace,
+    Keep,
+    Outline,
+    Hollow,
+}
+
+fn fill_boundary(
+    pos: morecore_types::BlockPos,
+    min: morecore_types::BlockPos,
+    max: morecore_types::BlockPos,
+) -> bool {
+    pos.x == min.x || pos.x == max.x || pos.y == min.y || pos.y == max.y || pos.z == min.z || pos.z == max.z
+}
+
 fn change_plain_command_volume(
     g: &mut Game,
     dimension: Dimension,
     positions: &[morecore_types::BlockPos],
     new: morecore_data::BlockState,
-    keep: bool,
+    mode: FillMode,
 ) -> Result<usize, &'static str> {
     let world = g.worlds[dimension as usize]
         .as_mut()
@@ -2968,6 +2987,9 @@ fn change_plain_command_volume(
         ground_drop_id: None,
     };
     let mut changes = Vec::with_capacity(positions.len());
+    // The ordered inclusive cuboid always starts and ends at opposite corners.
+    let low = positions[0];
+    let high = *positions.last().expect("fill volume is nonempty");
     // Fully validate every location before the first write. The global phase owns the region
     // throughout, and the raw edit routine independently preflights the entire changeset.
     for &pos in positions {
@@ -2978,9 +3000,13 @@ fn change_plain_command_volume(
             .chunks
             .block(pos)
             .ok_or("Fill requires loaded chunks within one writable region.")?;
-        if keep && !old.is_air() {
-            continue;
-        }
+        let boundary = fill_boundary(pos, low, high);
+        let new = match mode {
+            FillMode::Keep if !old.is_air() => continue,
+            FillMode::Outline if !boundary => continue,
+            FillMode::Hollow if !boundary => morecore_data::BlockState::AIR,
+            _ => new,
+        };
         if plain_command_block(old.block().name) != Some(old) {
             return Err("Fill encountered a non-plain existing block; nothing changed.");
         }
@@ -3006,16 +3032,33 @@ fn change_plain_command_volume(
 }
 
 fn fill_command(g: &mut Game, src: Source, args: &[&str]) {
-    let (from, to, block, keep) = match args {
-        [a, b, c, x, y, z, block] | [a, b, c, x, y, z, block, "replace"] => {
-            ([*a, *b, *c], [*x, *y, *z], block, false)
+    let (from, to, block, mode) = match args {
+        [
+            a,
+            b,
+            c,
+            x,
+            y,
+            z,
+            block,
+            mode @ ("replace" | "keep" | "outline" | "hollow"),
+        ] => {
+            let mode = match *mode {
+                "keep" => FillMode::Keep,
+                "outline" => FillMode::Outline,
+                "hollow" => FillMode::Hollow,
+                _ => FillMode::Replace,
+            };
+            ([*a, *b, *c], [*x, *y, *z], block, mode)
         }
-        [a, b, c, x, y, z, block, "keep"] => ([*a, *b, *c], [*x, *y, *z], block, true),
+        [a, b, c, x, y, z, block] => ([*a, *b, *c], [*x, *y, *z], block, FillMode::Replace),
         _ => {
             error(
                 g,
                 src,
-                Text::literal("Expected two positions, a plain block and optional replace or keep."),
+                Text::literal(
+                    "Expected two positions, a plain block and optional replace, keep, outline, or hollow.",
+                ),
             );
             return;
         }
@@ -3044,7 +3087,7 @@ fn fill_command(g: &mut Game, src: Source, args: &[&str]) {
         error(g, src, Text::literal("Expected a supported plain block."));
         return;
     };
-    match change_plain_command_volume(g, dimension, &positions, state, keep) {
+    match change_plain_command_volume(g, dimension, &positions, state, mode) {
         Ok(count) => reply(
             g,
             src,
@@ -6125,6 +6168,21 @@ mod tests {
         use morecore_types::BlockPos;
         let a = BlockPos::new(-1, 60, 2);
         let b = BlockPos::new(0, 61, 3);
+        let low = BlockPos::new(-1, 60, -1);
+        let high = BlockPos::new(1, 62, 1);
+        let cube = fill_positions(high, low).unwrap();
+        assert_eq!(
+            cube.iter().filter(|&&pos| fill_boundary(pos, low, high)).count(),
+            26
+        );
+        assert!(!fill_boundary(BlockPos::new(0, 61, 0), low, high));
+        let plane = BlockPos::new(1, 60, 1);
+        assert!(
+            fill_positions(low, plane)
+                .unwrap()
+                .into_iter()
+                .all(|pos| fill_boundary(pos, low, plane))
+        );
         let positions = fill_positions(b, a).unwrap();
         assert_eq!(positions, fill_positions(a, b).unwrap());
         assert_eq!(positions.len(), 8);

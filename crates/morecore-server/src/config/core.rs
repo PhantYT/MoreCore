@@ -52,6 +52,8 @@ experimental-ground-items = false
 experimental-survival-mining = false
 # Timed empty-hand melon/pumpkin loot; needs volatile mining and ground items.
 experimental-ripe-fruit-harvest = false
+# Consume one trusted berry when manually planting a new bush in Survival.
+experimental-survival-berry-planting = false
 # Initial dimension: overworld, nether, or end.
 dimension = "overworld"
 # flat generates missing terrain; pregen-only keeps missing chunks read-only in an imported persistent world or group.
@@ -172,6 +174,7 @@ pub struct WorldSection {
     pub experimental_survival_nether_wart_planting: bool,
     pub experimental_survival_cocoa_planting: bool,
     pub experimental_survival_stem_planting: bool,
+    pub experimental_survival_berry_planting: bool,
     pub experimental_block_use: bool,
     pub experimental_placement_sound: bool,
     pub experimental_chests: bool,
@@ -248,6 +251,7 @@ impl Default for WorldSection {
             experimental_survival_nether_wart_planting: false,
             experimental_survival_cocoa_planting: false,
             experimental_survival_stem_planting: false,
+            experimental_survival_berry_planting: false,
             experimental_block_use: false,
             experimental_placement_sound: false,
             experimental_chests: false,

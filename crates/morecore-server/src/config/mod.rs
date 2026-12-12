@@ -103,6 +103,7 @@ pub struct ServerConfig {
     pub experimental_survival_nether_wart_planting: bool,
     pub experimental_survival_cocoa_planting: bool,
     pub experimental_survival_stem_planting: bool,
+    pub experimental_survival_berry_planting: bool,
     pub experimental_block_use: bool,
     pub experimental_placement_sound: bool,
     pub experimental_chests: bool,
@@ -405,6 +406,8 @@ impl ServerConfig {
             experimental_survival_cocoa_planting: core.world.experimental_survival_cocoa_planting
                 && !core.world.persistent,
             experimental_survival_stem_planting: core.world.experimental_survival_stem_planting
+                && !core.world.persistent,
+            experimental_survival_berry_planting: core.world.experimental_survival_berry_planting
                 && !core.world.persistent,
             experimental_ground_items: core.world.experimental_ground_items,
             experimental_block_use: core.world.experimental_block_use && !core.world.persistent,
@@ -1143,6 +1146,19 @@ mod tests {
             core.world.experimental_survival_farmland_tilling = flags & 4 != 0;
             let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
             assert_eq!(config.experimental_survival_farmland_tilling, flags == 5);
+        }
+    }
+
+    #[test]
+    fn berry_planting_is_separate_and_only_volatile() {
+        let mut props = Properties::default();
+        props.fill_defaults();
+        for flags in 0..4 {
+            let mut core = CoreFile::default();
+            core.world.experimental_survival_berry_planting = flags & 1 != 0;
+            core.world.persistent = flags & 2 != 0;
+            let config = ServerConfig::from_parts(Path::new("."), &props, &core).unwrap();
+            assert_eq!(config.experimental_survival_berry_planting, flags == 1);
         }
     }
 

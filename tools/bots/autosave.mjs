@@ -333,7 +333,7 @@ try {
       }
       await expectRejected(`/fill ${location(first)} ${location(last)} stone replace`, /non-plain existing block/)
       await expectRejected(`/fill ${location(first)} ${location(first.offset(64, 0, 0))} stone`, /Fill is limited to 64 cells/)
-      await expectRejected(`/fill ${location(first)} ${location(last)} stone destroy`, /optional replace or keep/)
+      await expectRejected(`/fill ${location(first)} ${location(last)} stone destroy`, /optional replace, keep, outline, or hollow/)
       bot.chat(`/fill ${location(last)} ${location(first)} glass keep`)
       await until(() => [first, middle].every(pos => bot.blockAt(pos)?.name === 'glass'),
         `${f.version}: keep fill did not publish both cells`, () => botError(bot) ?? serverError(server))
@@ -341,7 +341,24 @@ try {
       bot.chat(`/fill ${location(first)} ${location(middle)} granite replace`)
       await until(() => [first, middle].every(pos => bot.blockAt(pos)?.name === 'granite'),
         `${f.version}: replace fill did not publish both cells`, () => botError(bot) ?? serverError(server))
-      fillEdits.set(f.version, cells)
+      const low = origin.offset(2, 3, 0)
+      const high = low.offset(2, 2, 2)
+      const inside = low.offset(1, 1, 1)
+      const shell = []
+      for (let x = 0; x <= 2; x++) for (let y = 0; y <= 2; y++) for (let z = 0; z <= 2; z++) {
+        if (x !== 1 || y !== 1 || z !== 1) shell.push(low.offset(x, y, z))
+      }
+      const waitBlock = async (ready, message) => until(ready, `${f.version}: ${message}`, () => botError(bot) ?? serverError(server))
+      await waitBlock(() => [inside, ...shell].every(pos => bot.blockAt(pos)?.name === 'air'), 'fill cube did not start as known air')
+      bot.chat(`/setblock ${location(inside)} granite`)
+      await waitBlock(() => bot.blockAt(inside)?.name === 'granite', 'fill interior could not be seeded')
+      bot.chat(`/fill ${location(high)} ${location(low)} glass outline`)
+      await waitBlock(() => shell.every(pos => bot.blockAt(pos)?.name === 'glass'), 'outline missed at least one of the 26 shell cells')
+      assert.equal(bot.blockAt(inside)?.name, 'granite', 'outline overwrote the untouched interior')
+      bot.chat(`/fill ${location(low)} ${location(high)} stone hollow`)
+      await waitBlock(() => shell.every(pos => bot.blockAt(pos)?.name === 'stone') && bot.blockAt(inside)?.name === 'air',
+        'hollow did not atomically update the shell and clear its interior')
+      fillEdits.set(f.version, { cells, shell, inside })
     }
   }
   const cloneEdits = new Map()
@@ -496,10 +513,12 @@ try {
       console.log(`PASS ${f.version}: setblock keep/replace packet and checkpoint restore.`)
     }
     if (fill) {
-      const [first, middle, last] = fillEdits.get(f.version)
+      const { cells: [first, middle, last], shell, inside } = fillEdits.get(f.version)
       await until(() => [first, middle].every(pos => bot.blockAt(pos)?.name === 'granite') && bot.blockAt(last)?.name === 'oak_log',
         `${f.version}: bounded fill missing after checkpoint and SIGKILL`, () => botError(bot) ?? serverError(server))
-      console.log(`PASS ${f.version}: bounded fill atomic rejection, keep/replace native change and checkpoint restore.`)
+      await until(() => shell.every(pos => bot.blockAt(pos)?.name === 'stone') && bot.blockAt(inside)?.name === 'air',
+        `${f.version}: hollow shell/interior missing after restart`, () => botError(bot) ?? serverError(server))
+      console.log(`PASS ${f.version}: bounded fill atomic rejection, keep/replace/outline/hollow native changes and checkpoint restore.`)
     }
     if (clone) {
       const [target, expected] = cloneEdits.get(f.version)

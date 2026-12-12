@@ -804,6 +804,39 @@ async function check (server, actor, viewer, enabled) {
   console.log(`PASS ${actor.version}: bell rejects incomplete floor support and falls back from an incomplete wall.`)
 
   await place('stone', 0, uprightChain)
+  await place('oak_slab', 0, eastBellWall)
+  ladder(eastBellWall, 1, 'oak_slab')
+  await checkProps(eastBellWall, { type: 'double' }, 'second bell wall fixture needs a double slab')
+  ladder(uprightChain, 5, 'bell')
+  await checkProps(wallLight, { attachment: 'double_wall', facing: 'west' },
+    'full double slab should form the other bell wall')
+  await dig(uprightChain)
+  await sendFence()
+  await checkProps(wallLight, {
+    attachment: enabled ? 'single_wall' : 'double_wall', facing: enabled ? 'east' : 'west'
+  }, 'double-wall bell did not stay attached toward its surviving slab')
+  await dig(eastBellWall)
+  await sendFence()
+  assert.ok(states.every(client => block(client, wallLight)?.name === (enabled ? 'air' : 'bell')),
+    'single-wall bell failed to detach from removed full slab only when opted in')
+  if (!enabled) await dig(wallLight)
+
+  if (!enabled) await dig(otherPlate) // default mode kept the earlier stone-ceiling bell
+  await place('stone', 0, decoyWall)
+  await place('stone', 0, otherPlate)
+  await place('oak_slab', 0, bellCeiling)
+  await dig(otherPlate)
+  ladder(bellCeiling, 0, 'bell')
+  await checkProps(otherPlate, { attachment: 'ceiling' }, 'bottom slab ceiling fixture did not mount')
+  await dig(bellCeiling)
+  await sendFence()
+  assert.ok(states.every(client => block(client, otherPlate)?.name === (enabled ? 'air' : 'bell')),
+    'bell did not detach from removed bottom-slab underside only when opted in')
+  if (!enabled) await dig(otherPlate)
+  await dig(decoyWall)
+  console.log(`PASS ${actor.version}: bell support loss follows exact wall and ceiling slab faces (neighbor flag ${enabled}).`)
+
+  await place('stone', 0, uprightChain)
   await place('stone', 0, decoyWall)
   ladder(uprightChain, 5, 'tripwire_hook')
   await checkProps(wallLight, { facing: 'east', attached: false, powered: false },

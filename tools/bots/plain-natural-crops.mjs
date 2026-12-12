@@ -19,12 +19,13 @@ const binary = process.env.MC_PLAIN_NATURAL_CROPS_BINARY
   ? resolve(process.env.MC_PLAIN_NATURAL_CROPS_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const berryFood = process.env.MC_PLAIN_BERRY_FOOD === '1'
-const berryHarvest = berryFood || process.env.MC_PLAIN_BERRY_HARVEST === '1'
+const berryPlanting = process.env.MC_PLAIN_BERRY_PLANTING === '1'
+const berryHarvest = berryPlanting || berryFood || process.env.MC_PLAIN_BERRY_HARVEST === '1'
 const berryGrowth = berryHarvest || process.env.MC_PLAIN_BERRY_GROWTH === '1'
 const attachedHarvest = process.env.MC_PLAIN_ATTACHED_STEM_HARVEST === '1'
 const fruitHarvest = process.env.MC_PLAIN_RIPE_FRUIT_HARVEST === '1'
 const stemFruit = fruitHarvest || attachedHarvest || process.env.MC_PLAIN_STEM_FRUIT === '1'
-assert.ok(!(berryGrowth && stemFruit) && !(attachedHarvest && fruitHarvest), 'choose one specialized growth fixture')
+assert.ok(!(berryGrowth && stemFruit) && !(attachedHarvest && fruitHarvest) && !(berryFood && berryPlanting), 'choose one specialized growth fixture')
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -66,8 +67,9 @@ async function launch (label, experimental, dimension, night) {
     (label === 'stem-fruit-on' || attachedHarvest || fruitHarvest ? 'experimental-stem-fruit = true\n' : '') +
     (berryGrowth ? 'experimental-crop-soil = true\n' : '') +
     (berryHarvest ? 'experimental-ground-items = true\n' : '') +
-    (label === 'berry-harvest-on' || label === 'berry-food-on' ? 'experimental-sweet-berry-harvest = true\n' : '') +
+    (label === 'berry-harvest-on' || label === 'berry-food-on' || berryPlanting ? 'experimental-sweet-berry-harvest = true\n' : '') +
     (berryFood ? 'experimental-vitals = true\n' : '') +
+    (berryPlanting ? 'experimental-survival-berry-planting = true\n' : '') +
     (label === 'berry-food-on' ? 'experimental-food = true\n' : '') +
     (attachedHarvest || fruitHarvest ? 'experimental-ground-items = true\n' : '') +
     (fruitHarvest ? 'experimental-survival-mining = true\n' : '') +
@@ -76,7 +78,7 @@ async function launch (label, experimental, dimension, night) {
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
-  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined, fruitEnabled: label === 'stem-fruit-on' || attachedHarvest || fruitHarvest, harvestEnabled: label === 'attached-harvest-on' || label === 'berry-harvest-on' || label === 'berry-food-on', foodEnabled: label === 'berry-food-on', fruitHarvestEnabled: label === 'fruit-harvest-on' }
+  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined, fruitEnabled: label === 'stem-fruit-on' || attachedHarvest || fruitHarvest, harvestEnabled: label === 'attached-harvest-on' || label === 'berry-harvest-on' || label === 'berry-food-on' || berryPlanting, foodEnabled: label === 'berry-food-on', fruitHarvestEnabled: label === 'fruit-harvest-on' }
   servers.push(server)
   server.closed = new Promise(resolve => {
     proc.once('close', (code, signal) => {
@@ -209,6 +211,8 @@ async function check (server, actor, viewer, enabled, dimension, night) {
   const provision = (itemName, slot) => {
     const item = new Item(actor.bot.registry.itemsByName[itemName].id, 1)
     actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
+    // Match modern Creative client prediction; this raw write has no slot echo.
+    if (berryPlanting && !actor.legacy) actor.bot._setSlot(36 + slot, item)
     select(slot)
   }
   const use = (support, direction = 1) => actor.bot._client.write('block_place', {
@@ -225,6 +229,8 @@ async function check (server, actor, viewer, enabled, dimension, night) {
     const open = corner.offset(0, 1, 0)
     const covered = open.offset(2, 0, 0)
     const wrong = open.offset(-2, 0, 0)
+    const newBush = open.offset(-1, 0, 1)
+    const otherPlot = open.offset(-1, 0, 2)
     const roof = covered.offset(0, 1, 0)
     const soilAt = pos => pos.offset(0, -1, 0)
     const write = async (pos, name) => {
@@ -240,6 +246,12 @@ async function check (server, actor, viewer, enabled, dimension, night) {
     await write(soilAt(wrong), 'stone')
     await place('grass_block', soilAt(open).offset(0, -1, 0), soilAt(open))
     await place('farmland', soilAt(covered).offset(0, -1, 0), soilAt(covered))
+    if (berryPlanting) {
+      await place('grass_block', soilAt(newBush).offset(0, -1, 0), soilAt(newBush))
+      await place('farmland', soilAt(otherPlot).offset(0, -1, 0), soilAt(otherPlot))
+      // Keep newly planted controls at age zero independent of random crop ticks.
+      for (const plot of [newBush, otherPlot]) await write(plot.offset(0, 3, 0), 'stone')
+    }
     const berries = 'sweet_berry_bush'
     const progress = clients.map(state => {
       const ages = [[], []]
@@ -287,6 +299,8 @@ async function check (server, actor, viewer, enabled, dimension, night) {
       })
       // Remove the Creative source seedlings before evaluating real pickup.
       actor.bot._client.write('set_creative_slot', { slot: 37, item: Item.toNotch(null) })
+      if (berryPlanting && !actor.legacy) actor.bot._setSlot(37, null)
+      if (berryPlanting) provision('sweet_berries', 6)
       provision('stick', 2)
       actor.bot.chat('/gamemode survival')
       await wait(() => actor.bot.game.gameMode === 'survival', 'could not test berry picking in Survival')
@@ -326,9 +340,52 @@ async function check (server, actor, viewer, enabled, dimension, night) {
       assert.ok(ageIs(open, 1) && loot.every(l => l.ids.size === 1) && ageIs(covered, 0), 'repeat pick changed a young bush')
       assert.ok(has(soilAt(open), 'grass_block'), 'harvest changed bush support')
       positionPacket(actor, [open.x + 0.5, open.y, open.z + 0.5], true)
-      const picked = () => actor.bot.inventory.items().find(item => item.name === 'sweet_berries')
+      const untrustedSlot = 42
+      const picked = () => actor.bot.inventory.items().find(item =>
+        item.name === 'sweet_berries' && (!berryPlanting || item.slot !== untrustedSlot))
       await wait(() => picked()?.count === own[1], 'mature berry loot was not collectible')
       console.log(`PASS ${actor.version}: empty main hand picks exactly one collectible 2–3 berry stack, resets age 3→1 and cannot duplicate or affect young bushes.`)
+      if (berryPlanting) {
+        const useSeed = (support, { hand = 0, direction = 1, sequence = ++actor.sequence } = {}) =>
+          actor.bot._client.write('block_place', {
+            hand, location: support, direction, cursorX: 0.5,
+            cursorY: direction === 1 ? 1 : 0.5, cursorZ: direction === 3 ? 1 : 0.5,
+            insideBlock: false, worldBorderHit: false, sequence
+          })
+        select(6)
+        await sendFence()
+        assert.equal(actor.bot.inventory.slots[untrustedSlot]?.name, 'sweet_berries', 'missing Creative-origin control')
+        useSeed(soilAt(newBush))
+        await sendFence()
+        assert.ok(has(newBush, 'air') && actor.bot.inventory.slots[untrustedSlot]?.count === 1,
+          'Creative-origin berry worked or was consumed in strict Survival')
+        const slot = picked().slot
+        assert.ok(slot >= 36 && slot < 45, 'trusted berry did not land in hotbar')
+        select(slot - 36)
+        await sendFence()
+        useSeed(soilAt(wrong))
+        useSeed(soilAt(newBush), { direction: 3 })
+        useSeed(soilAt(newBush), { hand: 1 })
+        await sendFence()
+        assert.ok(has(wrong, 'air') && has(newBush, 'air') && picked()?.count === own[1],
+          'wrong soil, face or hand changed a plot or spent a berry')
+        const plantSequence = ++actor.sequence
+        useSeed(soilAt(newBush), { sequence: plantSequence })
+        await wait(() => has(newBush, berries) && ageIs(newBush, 0) && picked()?.count === own[1] - 1,
+          'fresh harvested berry did not plant or did not cost exactly one item')
+        useSeed(soilAt(newBush))
+        useSeed(soilAt(otherPlot), { sequence: plantSequence })
+        await sendFence()
+        if (!actor.legacy) {
+          assert.ok(has(otherPlot, 'air') && picked()?.count === own[1] - 1,
+            'stale modern packet planted a second berry on different soil')
+          useSeed(soilAt(otherPlot))
+        }
+        await wait(() => ageIs(otherPlot, 0) && (picked()?.count ?? 0) === own[1] - 2,
+          'second valid farmland planting spent the wrong amount')
+        assert.ok(has(wrong, 'air') && ageIs(newBush, 0) && loot.every(l => l.ids.size === 1))
+        console.log(`PASS ${actor.version}: replants two harvested berries on grass/farmland, one each, not Creative-origin or invalid faces/soil.`)
+      }
       if (berryFood) {
         const vitals = []
         actor.bot._client.on('update_health', packet => vitals.push(packet))
@@ -679,7 +736,9 @@ async function check (server, actor, viewer, enabled, dimension, night) {
 }
 
 try {
-  for (const [label, enabled, dimension, night] of (berryHarvest ? [
+  for (const [label, enabled, dimension, night] of (berryPlanting ? [
+    ['berry-planting-on', true, 'overworld', false]
+  ] : berryHarvest ? [
     ['berry-harvest-off', true, 'overworld', false],
     ['berry-harvest-on', true, 'overworld', false],
     ...(berryFood ? [['berry-food-on', true, 'overworld', false]] : [])

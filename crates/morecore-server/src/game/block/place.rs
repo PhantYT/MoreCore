@@ -668,26 +668,29 @@ pub(in crate::game) fn dry_lantern_uses_support(
         && lantern_support(support, face)
 }
 
-/// Vanilla floor and ceiling bells depend on the block directly below or
-/// above, respectively. Restrict this direct edit to plain stone rather
-/// than guessing the distinctions between rigid and centered support.
+/// A floor bell needs a full top face. For ceiling bells, a known
+/// centered support also accepts a vertical chain.
 pub(in crate::game) fn vertical_bell_uses_support(
     bell: BlockState,
     support: BlockState,
     face: Direction,
 ) -> bool {
-    bell.is_valid()
-        && bell.block().name == "bell"
-        && support.is_valid()
-        && support.block().name == "stone"
-        && matches!(
-            (face, bell.get("attachment")),
-            (Up, Some("floor")) | (Down, Some("ceiling"))
-        )
+    if !bell.is_valid() || bell.block().name != "bell" || !support.is_valid() {
+        return false;
+    }
+    match (face, bell.get("attachment")) {
+        (Up, Some("floor")) => known_full_attachment_face(support, Up),
+        (Down, Some("ceiling")) => {
+            (matches!(support.block().name, "chain" | "iron_chain")
+                || known_full_attachment_face(support, Down))
+                && lantern_support(support, Down)
+        }
+        _ => false,
+    }
 }
 
-/// A single-wall bell faces toward its backing stone. Double-wall bells
-/// use separate state transitions and never enter this direct detach path.
+/// A single-wall bell faces toward its backing block. Only modeled
+/// stone, slab and stair faces qualify for this bounded direct edit.
 pub(in crate::game) fn single_wall_bell_uses_support(
     bell: BlockState,
     support: BlockState,
@@ -698,8 +701,7 @@ pub(in crate::game) fn single_wall_bell_uses_support(
         && bell.block().name == "bell"
         && bell.get("attachment") == Some("single_wall")
         && bell.get("facing") == Some(face.opposite().name())
-        && support.is_valid()
-        && support.block().name == "stone"
+        && known_full_attachment_face(support, face)
 }
 
 /// A single-wall bell adopts the second full support on its empty side
@@ -725,7 +727,7 @@ pub(in crate::game) fn single_wall_bell_after_support_gain(
 }
 
 /// A double-wall bell turns toward the surviving support on its axis.
-/// Only a loaded plain-stone pair is modeled; callers check ownership and
+/// Only loaded known full faces are modeled; callers check ownership and
 /// that the opposite support does not change in this same edit.
 pub(in crate::game) fn double_wall_bell_after_support_loss(
     bell: BlockState,
@@ -738,10 +740,8 @@ pub(in crate::game) fn double_wall_bell_after_support_loss(
         || bell.block().name != "bell"
         || bell.get("attachment") != Some("double_wall")
         || !matches!(bell.get("facing"), Some(dir) if dir == face.name() || dir == face.opposite().name())
-        || !removed.is_valid()
-        || removed.block().name != "stone"
-        || !remaining.is_valid()
-        || remaining.block().name != "stone"
+        || !known_full_attachment_face(removed, face)
+        || !known_full_attachment_face(remaining, face.opposite())
     {
         return None;
     }
@@ -1288,6 +1288,51 @@ fn second_part(
 mod soil_tests {
     use super::*;
     use morecore_data::item_by_name;
+
+    #[test]
+    fn bell_support_loss_uses_exact_slab_stair_and_chain_faces() {
+        let block = |name: &str| BlockState::parse(name).unwrap();
+        let bottom = block("oak_slab[type=bottom]");
+        let top = block("oak_slab[type=top]");
+        let double = block("oak_slab[type=double]");
+        let floor = block("bell[attachment=floor]");
+        let ceiling = block("bell[attachment=ceiling]");
+        assert!(vertical_bell_uses_support(floor, top, Up));
+        assert!(!vertical_bell_uses_support(floor, bottom, Up));
+        assert!(vertical_bell_uses_support(ceiling, bottom, Down));
+        assert!(!vertical_bell_uses_support(ceiling, top, Down));
+        assert!(vertical_bell_uses_support(
+            ceiling,
+            block("iron_chain[axis=y]"),
+            Down
+        ));
+        assert!(!vertical_bell_uses_support(
+            ceiling,
+            block("iron_chain[axis=z]"),
+            Down
+        ));
+        assert!(!vertical_bell_uses_support(
+            floor,
+            block("iron_chain[axis=y]"),
+            Up
+        ));
+
+        let single = block("bell[attachment=single_wall,facing=west]");
+        let two = block("bell[attachment=double_wall,facing=west,powered=true]");
+        let stone = block("stone");
+        let stair = block("oak_stairs[facing=west,half=bottom,shape=straight]");
+        assert!(single_wall_bell_uses_support(single, double, East));
+        assert!(!single_wall_bell_uses_support(single, bottom, East));
+        assert_eq!(
+            double_wall_bell_after_support_loss(two, double, stair, East),
+            Some(block("bell[attachment=single_wall,facing=east,powered=true]"))
+        );
+        assert_eq!(double_wall_bell_after_support_loss(two, stone, top, East), None);
+        assert_eq!(
+            double_wall_bell_after_support_loss(two, double, stair, West),
+            None
+        );
+    }
 
     #[test]
     fn bells_gain_only_an_opposite_known_full_wall_and_keep_state() {
@@ -1998,7 +2043,7 @@ mod soil_tests {
     }
 
     #[test]
-    fn only_single_wall_bells_detach_from_their_own_stone_face() {
+    fn only_single_wall_bells_detach_from_their_own_full_face() {
         let block = |name: &str| BlockState::parse(name).unwrap();
         for facing in [North, South, East, West] {
             for mount in ["single_wall", "double_wall", "floor", "ceiling"] {
@@ -2008,11 +2053,10 @@ mod soil_tests {
                         single_wall_bell_uses_support(bell, block("stone"), face),
                         mount == "single_wall" && face == facing.opposite()
                     );
-                    assert!(!single_wall_bell_uses_support(
-                        bell,
-                        block("oak_slab[type=double]"),
-                        face
-                    ));
+                    assert_eq!(
+                        single_wall_bell_uses_support(bell, block("oak_slab[type=double]"), face),
+                        mount == "single_wall" && face == facing.opposite()
+                    );
                     assert!(!single_wall_bell_uses_support(bell, BlockState(u16::MAX), face));
                 }
             }
@@ -2030,7 +2074,7 @@ mod soil_tests {
     }
 
     #[test]
-    fn only_vertical_bells_detach_from_their_stone_support_face() {
+    fn only_vertical_bells_detach_from_their_known_support_face() {
         let block = |name: &str| BlockState::parse(name).unwrap();
         for (mount, facing) in [
             ("floor", Some(Up)),
@@ -2044,11 +2088,10 @@ mod soil_tests {
                     vertical_bell_uses_support(bell, block("stone"), face),
                     facing == Some(face)
                 );
-                assert!(!vertical_bell_uses_support(
-                    bell,
-                    block("oak_slab[type=top]"),
-                    face
-                ));
+                assert_eq!(
+                    vertical_bell_uses_support(bell, block("oak_slab[type=top]"), face),
+                    mount == "floor" && face == Up
+                );
                 assert!(!vertical_bell_uses_support(bell, BlockState(u16::MAX), face));
             }
         }

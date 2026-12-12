@@ -307,6 +307,7 @@ enum ManualPlant {
     Cocoa,
     MelonStem,
     PumpkinStem,
+    SweetBerry,
 }
 
 impl ManualPlant {
@@ -323,6 +324,8 @@ impl ManualPlant {
             Some(Self::NetherWart)
         } else if config.experimental_survival_cocoa_planting && Self::Cocoa.matches(stack) {
             Some(Self::Cocoa)
+        } else if config.experimental_survival_berry_planting && Self::SweetBerry.matches(stack) {
+            Some(Self::SweetBerry)
         } else if config.experimental_survival_stem_planting {
             [Self::MelonStem, Self::PumpkinStem]
                 .into_iter()
@@ -342,6 +345,7 @@ impl ManualPlant {
             Self::Cocoa => "cocoa_beans",
             Self::MelonStem => "melon_seeds",
             Self::PumpkinStem => "pumpkin_seeds",
+            Self::SweetBerry => "sweet_berries",
         }
     }
 
@@ -391,6 +395,7 @@ impl ManualPlant {
             Self::Cocoa => return None,
             Self::MelonStem => "melon_stem[age=0]",
             Self::PumpkinStem => "pumpkin_stem[age=0]",
+            Self::SweetBerry => "sweet_berry_bush[age=0]",
         })?;
         if matches!(self, Self::MelonStem | Self::PumpkinStem) {
             return (soil.block().name == "farmland").then_some(crop);
@@ -3066,7 +3071,7 @@ impl Region {
             .then(|| held.and_then(|stack| ManualPlant::enabled(ctx.config, stack)))
             .flatten();
         if let Some(plant) = plant {
-            if !self.try_plant_crop(ctx, i, hand, (pos, face), plant) {
+            if !self.try_plant_crop(ctx, i, hand, (pos, face, sequence), plant) {
                 self.players[i].inventory.sync_slot(slot);
                 // Reject client prediction without loading or inventing terrain.
                 for cell in [pos, pos.relative(face)] {
@@ -3245,16 +3250,20 @@ impl Region {
         ctx: &Shared<'_>,
         player: usize,
         hand: Hand,
-        hit: (BlockPos, Direction),
+        hit: (BlockPos, Direction, i32),
         plant: ManualPlant,
     ) -> bool {
-        let (soil, face) = hit;
+        let (soil, face, sequence) = hit;
         let p = &self.players[player];
         let cocoa = matches!(plant, ManualPlant::Cocoa);
+        let sequence_guard =
+            matches!(plant, ManualPlant::SweetBerry) && p.version != ProtocolVersion::V1_16_5;
         let target = soil.relative(if cocoa { face } else { Direction::Up });
         let (min_y, max_y) = self.build_limits(ctx, p);
         if p.game_mode != GameMode::Survival
             || !p.vitals.is_alive()
+            || (sequence_guard
+                && (sequence < 0 || p.last_crop_harvest_sequence.is_some_and(|last| sequence <= last)))
             || !self.vetted_terrain_item_target(ctx, player, soil)
             || (cocoa
                 && (!face.is_horizontal()
@@ -3288,6 +3297,9 @@ impl Region {
             let restored = self.set_block(target, old, ctx);
             debug_assert_eq!(restored, Some(crop));
             return false;
+        }
+        if sequence_guard {
+            self.players[player].last_crop_harvest_sequence = Some(sequence);
         }
         self.publish_block_change(ctx, target, old, crop, None);
         if ctx.config.experimental_placement_sound {
@@ -4113,6 +4125,34 @@ mod tests {
     }
 
     #[test]
+    fn berry_planting_requires_known_fresh_dirt_or_farmland_top() {
+        let plant = ManualPlant::SweetBerry;
+        let air = Some(BlockState::AIR);
+        let bush = BlockState::parse("sweet_berry_bush[age=0]");
+        for name in ["grass_block", "coarse_dirt", "podzol", "farmland", "mud"] {
+            let soil = BlockState::default_of(name);
+            assert_eq!(plant.state(soil, air, Direction::Up), bush);
+            assert_eq!(plant.state(soil, air, Direction::North), None);
+            assert_eq!(
+                plant.state(
+                    soil,
+                    Some(BlockState::default_of("water").unwrap()),
+                    Direction::Up
+                ),
+                None
+            );
+            assert_eq!(plant.state(soil, None, Direction::Up), None);
+        }
+        for name in ["stone", "sand", "soul_sand", "air"] {
+            assert_eq!(
+                plant.state(BlockState::default_of(name), air, Direction::Up),
+                None
+            );
+        }
+        assert_eq!(plant.state(None, air, Direction::Up), None);
+    }
+
+    #[test]
     fn crop_planting_consumes_only_a_current_trusted_selected_unit() {
         let named = |name| ItemStack::new(morecore_data::item_by_name(name).unwrap(), 2);
         for plant in [
@@ -4124,6 +4164,7 @@ mod tests {
             ManualPlant::Cocoa,
             ManualPlant::MelonStem,
             ManualPlant::PumpkinStem,
+            ManualPlant::SweetBerry,
         ] {
             let seed = named(plant.item_name());
             let mut inventory = inventory::Inventory::default();
@@ -4137,7 +4178,10 @@ mod tests {
                 ManualPlant::Beetroot => ManualPlant::Potato,
                 ManualPlant::Potato => ManualPlant::NetherWart,
                 ManualPlant::NetherWart => ManualPlant::Cocoa,
-                ManualPlant::Cocoa | ManualPlant::MelonStem | ManualPlant::PumpkinStem => ManualPlant::Wheat,
+                ManualPlant::Cocoa
+                | ManualPlant::MelonStem
+                | ManualPlant::PumpkinStem
+                | ManualPlant::SweetBerry => ManualPlant::Wheat,
             };
             assert!(inventory.insert_plain(named(other.item_name())).is_none());
             assert!(plant.consume_plan(&inventory, Hand::Main).is_none());
