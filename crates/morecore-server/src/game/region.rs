@@ -2108,10 +2108,19 @@ impl Region {
         let feet = BlockPos::new(x.floor() as i32, y.floor() as i32, z.floor() as i32);
         let chunk = feet.chunk();
         let air = |pos| self.chunks.block(pos).is_some_and(BlockState::is_air);
-        let loaded = self.sections.owns(SectionPos::of(chunk))
-            && p.view.sent.contains(&chunk)
-            && air(feet)
-            && air(feet.relative(Direction::Up));
+        let owned = self.sections.owns(SectionPos::of(chunk)) && p.view.sent.contains(&chunk);
+        let honey_floor = owned
+            && on_ground
+            && previous[0].floor() == x.floor()
+            && previous[2].floor() == z.floor()
+            && super::fall::honey_landing_height(x, y, z)
+            && self
+                .chunks
+                .loaded_terrain_block(feet)
+                .is_some_and(|floor| floor.block().name == "honey_block")
+            && air(feet.relative(Direction::Up))
+            && air(feet.relative(Direction::Up).relative(Direction::Up));
+        let loaded = owned && (honey_floor || air(feet)) && air(feet.relative(Direction::Up));
         let dry_full_floor = |pos: BlockPos| {
             self.chunks.block(pos.relative(Direction::Down)).filter(|floor| {
                 let info = morecore_world::state::StateInfo::of(floor.0);
@@ -2126,7 +2135,7 @@ impl Region {
             && if straight {
                 let from = previous[1].floor() as i32;
                 let (low, high) = (feet.y.min(from), feet.y.max(from));
-                (low..=high).all(|fy| air(BlockPos::new(feet.x, fy, feet.z)))
+                (low..=high).all(|fy| (honey_floor && fy == feet.y) || air(BlockPos::new(feet.x, fy, feet.z)))
             } else {
                 let from = BlockPos::new(
                     previous[0].floor() as i32,
@@ -2139,9 +2148,11 @@ impl Region {
             FallSurface::Unknown
         } else if !on_ground {
             FallSurface::Air
+        } else if honey_floor {
+            FallSurface::ReducedDamage
         } else {
             match floor {
-                Some(floor) if floor.block().name == "hay_block" => FallSurface::HayBale,
+                Some(floor) if floor.block().name == "hay_block" => FallSurface::ReducedDamage,
                 Some(_) => FallSurface::Landed,
                 None if (y - y.round()).abs() < 0.001
                     && self

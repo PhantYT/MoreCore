@@ -36,11 +36,17 @@ pub(super) fn clear_cardinal_fall_span(
     (to.y..=top).all(|y| air(BlockPos::new(from.x, y, from.z)) && air(BlockPos::new(to.x, y, to.z)))
 }
 
+/// Sample only the stable middle of honey's inset 15/16-high collision surface.
+pub(super) fn honey_landing_height(x: f64, y: f64, z: f64) -> bool {
+    let center = |axis: f64| (0.25..=0.75).contains(&(axis - axis.floor()));
+    center(x) && center(z) && ((y - y.floor()) - 15.0 / 16.0).abs() < 0.001
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FallSurface {
     Air,
     Landed,
-    HayBale,
+    ReducedDamage,
     Cushioned,
     Unknown,
 }
@@ -127,10 +133,10 @@ impl FallTracker {
                 });
                 None
             }
-            FallSurface::Landed | FallSurface::HayBale => {
+            FallSurface::Landed | FallSurface::ReducedDamage => {
                 let trace = prior?;
                 let distance = trace.peak_y - next_y;
-                let damage = if surface == FallSurface::HayBale {
+                let damage = if surface == FallSurface::ReducedDamage {
                     // Vanilla 1.21.11 HayBlock and LivingEntity: safe-distance epsilon,
                     // multiply by the promoted float constant, then floor.
                     ((distance + 1.0e-6 - SAFE_DISTANCE) * f64::from(0.2_f32)).floor()
@@ -226,13 +232,26 @@ mod tests {
     }
 
     #[test]
+    fn exact_honey_landing_surface_samples_center_height_and_consumes_trace_once() {
+        let landing = 4.0 + 15.0 / 16.0;
+        assert!(honey_landing_height(-4.5, landing, 5.5));
+        assert!(!honey_landing_height(-4.9, landing, 5.5));
+        assert!(!honey_landing_height(-4.5, landing + 0.015, 5.5));
+        assert!(!honey_landing_height(-4.5, landing.ceil(), 5.5));
+        let mut fall = FallTracker::default();
+        assert_eq!(fall.observe(landing + 8.0, landing + 3.0, Air, 10), None);
+        assert_eq!(fall.observe(landing + 3.0, landing, ReducedDamage, 11), Some(1.0));
+        assert_eq!(fall.observe(landing, landing, ReducedDamage, 12), None);
+    }
+
+    #[test]
     fn hay_cushions_verified_landings_and_uses_modern_multiplier_before_flooring() {
         for (height, expected) in [(7.0, None), (7.99, None), (8.0, Some(1.0)), (13.0, Some(2.0))] {
             let mut fall = FallTracker::default();
             let top = 60.0 + height;
             assert_eq!(fall.observe(top, 65.0, Air, 10), None);
-            assert_eq!(fall.observe(65.0, 60.0, HayBale, 11), expected);
-            assert_eq!(fall.observe(60.0, 60.0, HayBale, 12), None);
+            assert_eq!(fall.observe(65.0, 60.0, ReducedDamage, 11), expected);
+            assert_eq!(fall.observe(60.0, 60.0, ReducedDamage, 12), None);
         }
     }
 

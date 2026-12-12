@@ -68,6 +68,8 @@ mod tests {
             "jungle_button[powered=true]",
             "acacia_button[powered=true]",
             "dark_oak_button[powered=true]",
+            "crimson_button[powered=true]",
+            "cherry_button[powered=true]",
             "stone_button[powered=true]",
             "polished_blackstone_button[powered=true]",
         ] {
@@ -105,7 +107,8 @@ mod tests {
             "lever[powered=false]",
             "oak_button[powered=false]",
             "stone_button[powered=false]",
-            "crimson_button[powered=true]",
+            "crimson_button[powered=false]",
+            "tripwire_hook[powered=true]",
             "redstone_wire[power=15]",
             "redstone_torch[lit=true]",
             "redstone_lamp[lit=true]",

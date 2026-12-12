@@ -2358,7 +2358,7 @@ impl Game {
                 {
                     continue;
                 }
-                let contact = end_gateway::contact(p.pos, |pos| region.chunks.block(pos));
+                let contact = end_gateway::contact(p.pos, p.sneaking, |pos| region.chunks.block(pos));
                 if let Some(passage) = self.end_gateway_passages.get_mut(&p.id) {
                     if !passage.allows(contact.is_some(), self.tick) {
                         continue;

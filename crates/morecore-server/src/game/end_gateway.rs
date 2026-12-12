@@ -8,27 +8,32 @@ use morecore_world::state::StateInfo;
 const BORDER: i32 = 29_999_984;
 const COOLDOWN_TICKS: u64 = 40;
 
-pub(super) fn contact(
-    [x, y, z]: [f64; 3],
-    mut block: impl FnMut(BlockPos) -> Option<BlockState>,
-) -> Option<BlockPos> {
-    if !x.is_finite()
-        || !y.is_finite()
-        || !z.is_finite()
-        || x.abs() >= f64::from(BORDER)
-        || z.abs() >= f64::from(BORDER)
-        || !(0.0..256.0).contains(&y)
-    {
-        return None;
-    }
+/// Sample only the player's loaded center column, but include every vertical cell
+/// actually intersected by the tracked standing/crouched body.
+fn contact_cells([x, y, z]: [f64; 3], sneaking: bool) -> impl Iterator<Item = BlockPos> {
+    let in_bounds = x.is_finite()
+        && y.is_finite()
+        && z.is_finite()
+        && x.abs() < f64::from(BORDER)
+        && z.abs() < f64::from(BORDER)
+        && (0.0..256.0).contains(&y);
     let feet = y.floor() as i32;
-    let torso = (y + 0.9).floor() as i32;
-    let pos = |py| BlockPos::new(x.floor() as i32, py, z.floor() as i32);
-    [Some(feet), (torso != feet && torso < 256).then_some(torso)]
+    let height = if sneaking { 1.5 } else { 1.8 };
+    // Top just touching a cell boundary does not overlap that cell.
+    let top_exclusive = (y + height).ceil().min(256.0) as i32;
+    in_bounds
+        .then_some(feet..top_exclusive)
         .into_iter()
         .flatten()
-        .map(pos)
-        .find(|&p| block(p).is_some_and(|s| s.block().name == "end_gateway"))
+        .map(move |py| BlockPos::new(x.floor() as i32, py, z.floor() as i32))
+}
+
+pub(super) fn contact(
+    pos: [f64; 3],
+    sneaking: bool,
+    mut block: impl FnMut(BlockPos) -> Option<BlockState>,
+) -> Option<BlockPos> {
+    contact_cells(pos, sneaking).find(|&p| block(p).is_some_and(|s| s.block().name == "end_gateway"))
 }
 
 pub(super) fn exact_landing(
@@ -143,11 +148,36 @@ mod tests {
     }
 
     #[test]
+    fn gateway_contact_samples_upper_body_only_when_its_occupied_cells_overlap() {
+        let pos = [-0.25, 64.25, 15.75];
+        let upper = BlockPos::new(-1, 66, 15);
+        let standing: Vec<_> = contact_cells(pos, false).collect();
+        let crouched: Vec<_> = contact_cells(pos, true).collect();
+        assert_eq!(
+            standing,
+            [BlockPos::new(-1, 64, 15), BlockPos::new(-1, 65, 15), upper]
+        );
+        assert_eq!(crouched, standing[..2]);
+        let gateway = |p| (p == upper).then(|| state("end_gateway"));
+        assert_eq!(contact(pos, false, gateway), Some(upper));
+        assert_eq!(contact(pos, true, gateway), None);
+
+        assert!(!contact_cells([-0.25, 64.5, 15.75], true).any(|p| p == upper));
+        assert_eq!(
+            contact_cells([-0.25, 255.8, 15.75], false).collect::<Vec<_>>(),
+            [BlockPos::new(-1, 255, 15)]
+        );
+    }
+
+    #[test]
     fn contact_is_exact_and_reciprocal_gateway_requires_exit_and_cooldown() {
         let gateway = |p: BlockPos| (p == BlockPos::new(2, 65, 1)).then(|| state("end_gateway"));
-        assert_eq!(contact([2.4, 64.8, 1.1], gateway), Some(BlockPos::new(2, 65, 1)));
-        assert!(contact([1.9, 64.8, 1.1], gateway).is_none());
-        assert!(contact([f64::NAN, 64.8, 1.1], gateway).is_none());
+        assert_eq!(
+            contact([2.4, 64.8, 1.1], false, gateway),
+            Some(BlockPos::new(2, 65, 1))
+        );
+        assert!(contact([1.9, 64.8, 1.1], false, gateway).is_none());
+        assert!(contact([f64::NAN, 64.8, 1.1], false, gateway).is_none());
         let mut passage = Passage::start(10);
         assert!(!passage.allows(true, 50));
         assert!(passage.allows(false, 50));

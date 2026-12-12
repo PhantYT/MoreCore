@@ -275,6 +275,8 @@ mod tests {
             "redstone_block",
             "lever[powered=true]",
             "oak_button[powered=true]",
+            "crimson_button[powered=true]",
+            "cherry_button[powered=true]",
             "stone_button[powered=true]",
             "polished_blackstone_button[powered=true]",
         ] {
@@ -283,7 +285,8 @@ mod tests {
         for name in [
             "lever[powered=false]",
             "oak_button[powered=false]",
-            "cherry_button[powered=true]",
+            "cherry_button[powered=false]",
+            "tripwire_hook[powered=true]",
             "redstone_wire[power=15]",
             "redstone_lamp[lit=true]",
             "redstone_torch[lit=true]",

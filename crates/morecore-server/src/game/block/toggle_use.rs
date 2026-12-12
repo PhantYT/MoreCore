@@ -304,16 +304,15 @@ pub(in super::super) enum ButtonPress {
 }
 
 /// Return the block-local transition and fixed duration for the supported
-/// compatibility subset: classic wood 30 ticks, stone-like 20 ticks.
+/// compatibility subset: buttons in the wooden tag 30 ticks, stone-like 20 ticks.
 /// The caller schedules release; no projectile or redstone behavior is implied.
 pub(in super::super) fn press_button(state: BlockState) -> Option<ButtonPress> {
     if !state.is_valid() {
         return None;
     }
     let delay = match state.block().name {
-        "oak_button" | "spruce_button" | "birch_button" | "jungle_button" | "acacia_button"
-        | "dark_oak_button" => 30,
         "stone_button" | "polished_blackstone_button" => 20,
+        _ if block_has_tag(state.block_id(), "wooden_buttons") => 30,
         _ => return None,
     };
     match state.get("powered")? {
@@ -1671,6 +1670,12 @@ mod tests {
             ("jungle_button", 30),
             ("acacia_button", 30),
             ("dark_oak_button", 30),
+            ("crimson_button", 30),
+            ("warped_button", 30),
+            ("mangrove_button", 30),
+            ("bamboo_button", 30),
+            ("cherry_button", 30),
+            ("pale_oak_button", 30),
             ("stone_button", 20),
             ("polished_blackstone_button", 20),
         ] {
@@ -1694,7 +1699,7 @@ mod tests {
                 }
             }
         }
-        for name in ["lever", "stone", "cherry_button", "crimson_button"] {
+        for name in ["lever", "stone", "oak_pressure_plate"] {
             assert_eq!(press_button(BlockState::default_of(name).unwrap()), None);
         }
         assert_eq!(press_button(BlockState(u16::MAX)), None);

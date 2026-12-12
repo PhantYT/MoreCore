@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const familyFixture = process.env.MC_PLAIN_BUTTONS_WOOD_FAMILIES === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-buttons-'))
 const binary = process.env.MC_PLAIN_BUTTONS_BINARY
   ? resolve(process.env.MC_PLAIN_BUTTONS_BINARY)
@@ -158,6 +159,8 @@ async function check (server, actor, viewer, enabled) {
   const gate = at(0, 2)
   const stone = at(2, 0)
   const wood = at(0, -2)
+  const family = at(-2, 0)
+  const familyName = { '1.16.5': 'crimson_button', '1.21.4': 'cherry_button', '1.21.11': 'bamboo_button' }[actor.version]
   const Item = prismarineItem(actor.bot.registry)
   const states = [actor, viewer]
   const select = slotId => actor.bot._client.write('held_item_slot', { slotId })
@@ -183,6 +186,7 @@ async function check (server, actor, viewer, enabled) {
   await place('oak_fence_gate', 0, gate)
   await place('stone_button', 1, stone)
   await place('oak_button', 2, wood)
+  if (familyFixture) await place(familyName, 4, family)
   select(3)
   actor.bot.chat('/gamemode survival')
   await wait(() => actor.bot.game.gameMode === 'survival', 'missing survival mode after creative fixture setup')
@@ -193,12 +197,15 @@ async function check (server, actor, viewer, enabled) {
   const pressGate = () => use(gate, 2, [0.5, 0.5, 0])
   const pressStone = () => use(stone, 4, [0, 0.5, 0.5])
   const pressWood = () => use(wood, 3, [0.5, 0.5, 1])
+  const pressFamily = () => use(family, 5, [1, 0.5, 0.5])
 
   if (!enabled) {
     pressGate()
     pressStone()
     pressWood()
+    if (familyFixture) pressFamily()
     await sendFence()
+    if (familyFixture) assert.ok(checkSingle(family, 'powered', false), 'family button changed with block-use disabled')
     for (const [position, key] of [[gate, 'open'], [stone, 'powered'], [wood, 'powered']]) {
       assert.ok(checkSingle(position, key, false), 'control unexpectedly toggled block')
     }
@@ -230,6 +237,14 @@ async function check (server, actor, viewer, enabled) {
   const stoneTime = await pulse('stone button', stone, pressStone, 670, 780, 1350)
   const woodTime = await pulse('wood button', wood, pressWood, 1050, 1280, 1900)
   assert.ok(woodTime - stoneTime >= 320, 'oak pulse must be longer than stone')
+  if (familyFixture) {
+    const mount = ['face', 'facing'].map(key => [key, property(actor, family, key)])
+    assert.ok(checkSingle(family, 'powered', false) && mount.every(([key, value]) => checkSingle(family, key, value)))
+    console.log(`CONTROL ${actor.version}: actual ${familyName} mounted and both oak and stone controls pulsed.`)
+    const familyTime = await pulse(familyName, family, pressFamily, 1050, 1280, 1900)
+    assert.ok(mount.every(([key, value]) => checkSingle(family, key, value)), 'pulse changed button mounting')
+    console.log(`PASS ${actor.version}: ${familyName} pulses like oak (${familyTime} ms), repeated press does not extend.`)
+  }
   console.log(`PASS ${actor.version}: gate toggles and button pulses replicate (stone ${stoneTime} ms, oak ${woodTime} ms), repeated press does not extend.`)
 }
 

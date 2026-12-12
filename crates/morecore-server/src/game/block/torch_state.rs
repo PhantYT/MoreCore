@@ -126,6 +126,8 @@ mod tests {
             "jungle_button",
             "acacia_button",
             "dark_oak_button",
+            "crimson_button",
+            "cherry_button",
             "stone_button",
             "polished_blackstone_button",
         ] {
@@ -150,7 +152,7 @@ mod tests {
             }
         }
         for state in [
-            block("crimson_button[powered=true]"),
+            block("tripwire_hook[powered=true]"),
             block("redstone_block"),
             BlockState(u16::MAX),
         ] {
