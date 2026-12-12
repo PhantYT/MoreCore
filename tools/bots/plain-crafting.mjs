@@ -2158,11 +2158,24 @@ async function check (server, state, index, enabled, stems) {
       assert.equal(itemName(live.items[1]), 'cobblestone:1')
       const staged = state.packets.length
       await pickup('andesite', x + 6, x + 5.3)
-      await wait(() => since(staged, 'close_window', live.windowId) && since(staged, 'window_items', 0),
-        'staged projection did not close and restore on authoritative pickup')
-      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'stone:1', 38: 'andesite:1' })
-      assert.equal(state.drops.length, 3)
-      console.log(`PASS ${state.version}: ordinary pickup refreshes only a pristine workbench; busy grid closes without losing ingredients.`)
+      const stagedRefresh = () => since(staged, 'window_items', live.windowId)
+      await wait(() => stagedRefresh() || since(staged, 'close_window', live.windowId),
+        'staged projection did not react to unrelated pickup')
+      assert.equal(since(staged, 'close_window', live.windowId), undefined, 'unrelated pickup closed an unchanged grid')
+      live = stagedRefresh()
+      assert.equal(itemName(live.items[1]), 'cobblestone:1')
+      assert.equal(itemName(live.items[37]), 'cobblestone:8')
+      assert.equal(itemName(live.items[39]), 'andesite:1')
+      await verifyCursor(live, null)
+
+      const invalidated = state.packets.length
+      const expectedDropX = Math.floor(x + 5.3) + 2.5
+      await pickup('cobblestone', expectedDropX, x + 6.1)
+      await wait(() => since(invalidated, 'close_window', live.windowId) && since(invalidated, 'window_items', 0),
+        'changing a claimed source did not close and restore the authoritative backpack')
+      assert.deepEqual(liveState(), { 36: 'cobblestone:10', 37: 'stone:1', 38: 'andesite:1' })
+      assert.equal(state.drops.length, 4)
+      console.log(`PASS ${state.version}: unrelated pickup preserves staged ingredients; changing their backed source closes without loss.`)
       return
     }
 

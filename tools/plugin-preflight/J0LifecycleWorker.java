@@ -7,6 +7,7 @@ public final class J0LifecycleWorker {
     private enum State { NEW, READY, LOADED, ENABLED, DISABLED, STOPPED }
     private State state = State.NEW;
     private int due;
+    private int period;
     private final FixtureHooks hooks = new FixtureHooks();
 
     private static final class FixtureCallbackFailure extends RuntimeException {
@@ -54,16 +55,24 @@ public final class J0LifecycleWorker {
                 hooks.onFailedCommand();
                 yield "OK UNEXPECTED";
             }
-            case "SCHEDULE 2" -> {
+            case "SCHEDULE 2", "SCHEDULE repeat" -> {
                 if (state != State.ENABLED) yield "ERR STATE";
                 if (due != 0) yield "ERR PENDING";
                 due = 2;
+                period = command.equals("SCHEDULE repeat") ? 3 : 0;
                 yield "OK SCHEDULE";
+            }
+            case "CANCEL" -> {
+                if (state != State.ENABLED) yield "ERR STATE";
+                if (due == 0) yield "ERR EMPTY";
+                clearSchedule();
+                yield "OK CANCEL";
             }
             case "TICK" -> {
                 if (state != State.ENABLED) yield "ERR STATE";
                 if (due > 0 && --due == 0) {
                     hooks.onScheduledCallback();
+                    due = period;
                     yield "OK TICK callback";
                 }
                 yield "OK TICK idle";
@@ -86,8 +95,13 @@ public final class J0LifecycleWorker {
         };
     }
 
-    private void disable() {
+    private void clearSchedule() {
         due = 0;
+        period = 0;
+    }
+
+    private void disable() {
+        clearSchedule();
         hooks.onDisable();
         state = State.DISABLED;
     }

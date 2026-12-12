@@ -2166,6 +2166,52 @@ impl Region {
                     }
                 }
             }
+            if block::concrete_contact::free_source(before) && after.block().name == "stone" {
+                use block::sugar_cane_harvest::{exposed_column, soil_known_dry};
+                for side in [
+                    Direction::North,
+                    Direction::South,
+                    Direction::East,
+                    Direction::West,
+                ] {
+                    let read = |pos: BlockPos| {
+                        (pos.chunk() == support.chunk())
+                            .then(|| {
+                                changes[..original_len]
+                                    .iter()
+                                    .find(|&&(changed, _)| changed == pos)
+                                    .map(|&(_, state)| state)
+                                    .or_else(|| self.chunks.loaded_terrain_block(pos))
+                            })
+                            .flatten()
+                    };
+                    let soil = support.relative(side);
+                    let root = soil.relative(Direction::Up);
+                    let Some((column, len)) = exposed_column(root, read) else {
+                        continue;
+                    };
+                    if !soil_known_dry(
+                        read(soil),
+                        [
+                            Direction::North,
+                            Direction::South,
+                            Direction::East,
+                            Direction::West,
+                        ]
+                        .map(|out| read(soil.relative(out))),
+                    ) {
+                        continue;
+                    }
+                    let affected = &column[..len];
+                    if affected.iter().all(|&pos| {
+                        (min_y..=max_y).contains(&pos.y)
+                            && self.may_build_at(ctx, player, pos)
+                            && !changes.iter().any(|&(changed, _)| changed == pos)
+                    }) {
+                        changes.extend(affected.iter().map(|&pos| (pos, BlockState::AIR)));
+                    }
+                }
+            }
             // The bounded exposed-column helper validates the complete edit first.
             // A tall or covered column is left untouched, not partly removed.
             if after.is_air()

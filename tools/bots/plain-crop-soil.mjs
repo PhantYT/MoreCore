@@ -24,7 +24,8 @@ const caneColumn = caneColumnExhaustion || process.env.MC_PLAIN_SUGAR_CANE_COLUM
 const caneHarvest = caneColumn || process.env.MC_PLAIN_SUGAR_CANE_HARVEST === '1'
 const caneGrowth = process.env.MC_PLAIN_SUGAR_CANE_GROWTH === '1'
 const caneSupport = process.env.MC_PLAIN_CANE_SUPPORT_LOSS === '1'
-const cane = caneSupport || caneGrowth || caneHarvest || process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
+const caneLateral = process.env.MC_PLAIN_CANE_LAST_SOURCE === '1'
+const cane = caneLateral || caneSupport || caneGrowth || caneHarvest || process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
 const cactusGrowth = process.env.MC_PLAIN_CACTUS_GROWTH === '1'
 const growth = caneGrowth || cactusGrowth
 const cactusLateral = process.env.MC_PLAIN_CACTUS_LATERAL_STONE === '1'
@@ -396,6 +397,39 @@ async function check (server, actor, viewer, enabled) {
     }
     assert.ok(has(up(spare), 'cactus'), 'unrelated cactus detached')
     console.log(`PASS ${actor.version}: cactus placement, stacking and direct support loss (soil flag ${enabled}).`)
+    return
+  }
+
+  if (caneLateral) {
+    const soil = corner.offset(-1, -1, 0)
+    const west = soil.offset(-1, 0, 0)
+    const east = soil.offset(1, 0, 0)
+    const drySides = [soil.offset(0, 0, -1), soil.offset(0, 0, 1)]
+    const root = up(soil)
+    const tip = up(root)
+    const farSource = soil.offset(-2, 0, -1)
+    await prepareSoil(soil, 'sand')
+    for (const side of drySides) await prepareSoil(side, 'stone')
+    assert.ok([west, east, farSource].every(pos => has(pos, 'water')), 'fixture lacked original sources')
+    place('sugar_cane', 1, soil)
+    await wait(() => has(root, 'sugar_cane'), 'native cane placement on wet sand did not replicate')
+    place('sugar_cane', 1, root)
+    await wait(() => has(tip, 'sugar_cane'), 'native short cane column did not stack')
+    await prepareSoil(farSource, 'stone')
+    await sendFence()
+    assert.ok(has(root, 'sugar_cane') && has(tip, 'sugar_cane'), 'nonadjacent stone disturbed the cane')
+    await prepareSoil(west, 'stone')
+    await sendFence()
+    assert.ok(has(east, 'water') && has(root, 'sugar_cane') && has(tip, 'sugar_cane'),
+      'replacing only the first source disturbed the cane')
+    await prepareSoil(east, 'stone')
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: actual last adjacent source replaced with stone under a loaded two-high cane column.`)
+    await wait(() => [root, tip].every(pos => has(pos, enabled ? 'air' : 'sugar_cane')),
+      'last lateral water replacement left unsupported cane')
+    assert.ok(has(soil, 'sand') && [west, east, ...drySides].every(pos => has(pos, 'stone')),
+      'cane rule incorrectly edited the known remaining soil or shore')
+    console.log(`PASS ${actor.version}: last direct cane source loss after real Creative stone placement (flag ${enabled}).`)
     return
   }
 

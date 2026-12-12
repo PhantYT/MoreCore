@@ -125,13 +125,17 @@ impl Workbench {
         }
     }
 
-    /// Rebase only a pristine projection. Pending ingredient claims, output
-    /// escrow and legacy rejected-action fencing keep the existing close path.
+    /// Rebase an already attested backpack while preserving exact grid claims.
+    /// Cursor/escrow/fence state or any changed ingredient source retains the close path.
     pub(super) fn refresh_unreserved_backpack(&mut self, backpack: Backpack) -> bool {
         if self.cursor.is_some()
             || self.output_home.is_some()
             || self.legacy_rejection.is_some()
-            || self.grid.iter().any(Option::is_some)
+            || self
+                .grid
+                .iter()
+                .flatten()
+                .any(|cell| self.backpack[cell.source] != backpack[cell.source])
         {
             return false;
         }
@@ -963,7 +967,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_pristine_workbench_can_rebase_an_authoritative_pickup() {
+    fn staged_workbench_rebases_only_when_every_ingredient_source_is_unchanged() {
         let mut original = [None; BACKPACK];
         original[27] = Some(item("cobblestone", 9));
         let mut next = original;
@@ -975,7 +979,14 @@ mod tests {
         assert!(!bench.refresh_unreserved_backpack(original));
         assert!(bench.pickup(1, 1));
         assert!(bench.pickup(37, 0));
-        assert!(!bench.refresh_unreserved_backpack(original));
+        assert!(bench.refresh_unreserved_backpack(original));
+        assert_eq!(bench.contents().0[1], Some(item("cobblestone", 1)));
+        assert_eq!(bench.contents().0[37], Some(item("cobblestone", 8)));
+        assert_eq!(bench.contents().0[38], None);
+        let mut changed_source = original;
+        changed_source[27] = Some(item("cobblestone", 10));
+        assert!(!bench.refresh_unreserved_backpack(changed_source));
+        assert_eq!(bench.backpack, original);
         assert!(bench.shift_return_grid(1));
         bench.legacy_rejection = Some(12);
         assert!(!bench.refresh_unreserved_backpack(original));

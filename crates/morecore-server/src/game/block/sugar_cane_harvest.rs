@@ -36,6 +36,20 @@ pub(in crate::game) fn exposed_column(
     None
 }
 
+/// A Creative stone replacement may retire a short exposed cane column
+/// only when its admitted soil has no reachable water left on any side.
+pub(in crate::game) fn soil_known_dry(soil: Option<BlockState>, adjacent: [Option<BlockState>; 4]) -> bool {
+    soil.is_some_and(|s| {
+        s.is_valid()
+            && (morecore_data::block_has_tag(s.block_id(), "sand")
+                || morecore_data::block_has_tag(s.block_id(), "dirt"))
+    }) && adjacent.into_iter().all(|side| {
+        side.is_some_and(|s| {
+            s.is_valid() && !matches!(s.block().name, "water" | "frosted_ice") && !super::holds_water(s)
+        })
+    })
+}
+
 /// Ordinary Java block loot is exactly one cane, irrespective of age.
 pub(in crate::game) fn drop(state: BlockState) -> Option<ItemStack> {
     is_cane(state).then_some(())?;
@@ -45,6 +59,34 @@ pub(in crate::game) fn drop(state: BlockState) -> Option<ItemStack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cane_dry_soil_requires_four_known_non_wet_sides() {
+        let block = |s: &str| BlockState::parse(s).unwrap();
+        let sand = Some(block("red_sand"));
+        let dry = [Some(block("stone")); 4];
+        assert!(soil_known_dry(sand, dry));
+        assert!(soil_known_dry(Some(block("dirt")), dry));
+        assert!(!soil_known_dry(None, dry));
+        assert!(!soil_known_dry(Some(block("stone")), dry));
+        for wet in [
+            "water[level=0]",
+            "water[level=3]",
+            "frosted_ice",
+            "oak_slab[waterlogged=true]",
+        ] {
+            for index in 0..4 {
+                let mut adjacent = dry;
+                adjacent[index] = Some(block(wet));
+                assert!(!soil_known_dry(sand, adjacent));
+            }
+        }
+        let mut unknown = dry;
+        unknown[0] = None;
+        assert!(!soil_known_dry(sand, unknown));
+        unknown[0] = Some(BlockState(u16::MAX));
+        assert!(!soil_known_dry(sand, unknown));
+    }
 
     #[test]
     fn exposed_column_is_bounded_and_never_partially_admits_a_tall_run() {
