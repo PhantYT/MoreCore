@@ -303,6 +303,34 @@ async function check (server, state, index, enabled, stems) {
     return
   }
 
+  if (process.env.MC_PLAIN_REDSTONE_RECIPES === '1') {
+    for (const [upper, lower, result, top, dest] of [
+      ['stick', 'cobblestone', 'lever', 1, 9],
+      ['redstone', 'stick', 'redstone_torch', 2, 10],
+      ['slime_ball', 'piston', 'sticky_piston', 1, 11]
+    ]) {
+      const wrong = top === 1 ? 2 : 1
+      const put = async (item, slot) => {
+        const source = await receiveMaterial(item, 1)
+        await act(source, { [source]: null, cursor: `${item}:1` }, `take ${item}`)
+        await act(slot, { [slot]: `${item}:1`, cursor: null }, `place ${item}`)
+      }
+      await put(upper, top)
+      await put(lower, wrong)
+      await act(0, {}, `horizontal ${result} ingredients have no output`, {}, false)
+      await act(wrong, { [wrong]: null, cursor: `${lower}:1` }, 'remove horizontal ingredient')
+      await act(top + 2, { [top + 2]: `${lower}:1`, cursor: null, 0: `${result}:1` },
+        `vertical ingredients preview one ${result}`)
+      await act(0, { [top]: null, [top + 2]: null, 0: null, cursor: `${result}:1` },
+        `craft one ${result} and consume both materials`, { forged: true })
+      await act(dest, { [dest]: `${result}:1`, cursor: null }, `store ${result}`)
+      await act(0, {}, 'empty result cannot be taken twice', {}, false)
+    }
+    assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, 6, 'only trusted ingredient sources may spawn drops')
+    console.log(`PASS ${state.version}: 2×2 lever, redstone torch and sticky piston take one item from each vertical slot; horizontal patterns do not craft.`)
+    return
+  }
+
   if (process.env.MC_PLAIN_NETHER_MASONRY === '1') {
     const takeIngredients = async (item, qty) => {
       const source = await receiveMaterial(item, qty)

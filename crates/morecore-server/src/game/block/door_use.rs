@@ -2,7 +2,7 @@
 //! The caller supplies an authoritative clicked state and a read-only loaded-block
 //! lookup, and must preflight and apply both edits atomically.
 
-use morecore_data::BlockState;
+use morecore_data::{BlockState, block_has_tag};
 use morecore_types::BlockPos;
 
 pub(in crate::game) fn toggle_door(
@@ -11,23 +11,18 @@ pub(in crate::game) fn toggle_door(
     mut get: impl FnMut(BlockPos) -> Option<BlockState>,
 ) -> Option<[(BlockPos, BlockState); 2]> {
     if !state.is_valid()
-        || !matches!(
-            state.block().name,
-            "oak_door"
-                | "spruce_door"
-                | "birch_door"
-                | "jungle_door"
-                | "acacia_door"
-                | "dark_oak_door"
-                | "copper_door"
-                | "exposed_copper_door"
-                | "weathered_copper_door"
-                | "oxidized_copper_door"
-                | "waxed_copper_door"
-                | "waxed_exposed_copper_door"
-                | "waxed_weathered_copper_door"
-                | "waxed_oxidized_copper_door"
-        )
+        || !(block_has_tag(state.block_id(), "wooden_doors")
+            || matches!(
+                state.block().name,
+                "copper_door"
+                    | "exposed_copper_door"
+                    | "weathered_copper_door"
+                    | "oxidized_copper_door"
+                    | "waxed_copper_door"
+                    | "waxed_exposed_copper_door"
+                    | "waxed_weathered_copper_door"
+                    | "waxed_oxidized_copper_door"
+            ))
     {
         return None;
     }
@@ -81,6 +76,12 @@ mod tests {
             "jungle_door",
             "acacia_door",
             "dark_oak_door",
+            "crimson_door",
+            "warped_door",
+            "mangrove_door",
+            "bamboo_door",
+            "cherry_door",
+            "pale_oak_door",
             "copper_door",
             "exposed_copper_door",
             "weathered_copper_door",
@@ -126,7 +127,7 @@ mod tests {
         ] {
             assert_eq!(toggle_door(LOWER, lower, |_| other), None);
         }
-        for state in [door("iron_door"), door("cherry_door"), BlockState(u16::MAX)] {
+        for state in [door("iron_door"), BlockState::AIR, BlockState(u16::MAX)] {
             assert_eq!(toggle_door(LOWER, state, |_| panic!("unexpected lookup")), None);
         }
         for (height, state) in [(i32::MAX, lower), (i32::MIN, upper)] {

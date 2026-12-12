@@ -429,11 +429,14 @@ impl PlayerData {
     }
 
     pub fn load(playerdata_dir: &Path, uuid: u128) -> Result<Option<Self>, Error> {
-        let file = match File::open(playerdata_dir.join(format!("{}.dat", uuid_string(uuid)))) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
+        if !regular_playerdata_path(playerdata_dir, true)? {
+            return Ok(None);
+        }
+        let path = playerdata_dir.join(format!("{}.dat", uuid_string(uuid)));
+        if !regular_playerdata_path(&path, false)? {
+            return Ok(None);
+        }
+        let file = File::open(path)?;
         let mut bytes = Vec::new();
         file.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut bytes)?;
         let data = Self::decode_gzip(&bytes)?;
@@ -448,9 +451,13 @@ impl PlayerData {
     /// never create a fresh object to overwrite a file that failed to load.
     pub fn save(&self, playerdata_dir: &Path) -> Result<(), Error> {
         let bytes = self.encode_gzip()?;
-        fs::create_dir_all(playerdata_dir)?;
+        if !regular_playerdata_path(playerdata_dir, true)? {
+            fs::create_dir_all(playerdata_dir)?;
+            regular_playerdata_path(playerdata_dir, true)?;
+        }
         let name = uuid_string(self.uuid);
         let path = playerdata_dir.join(format!("{name}.dat"));
+        regular_playerdata_path(&path, false)?;
         let temp = playerdata_dir.join(format!(".{name}.{:016x}.tmp", rand::random::<u64>()));
         let mut options = OpenOptions::new();
         options.create_new(true).write(true);
@@ -475,6 +482,22 @@ impl PlayerData {
             let _ = fs::remove_file(&temp);
         }
         result.map_err(Into::into)
+    }
+}
+
+/// Managed worlds own the parent path and serialize this worker's access. Check the
+/// final component before opening it so links/nonregular paths are not read or
+/// replaced as a normal save, and dangling links are not mistaken for missing data.
+fn regular_playerdata_path(path: &Path, directory: bool) -> Result<bool, Error> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if (directory && meta.is_dir()) || (!directory && meta.is_file()) => Ok(true),
+        Ok(_) => Err(Error::Invalid(if directory {
+            "playerdata directory is not a real directory"
+        } else {
+            "playerdata file is not a regular file"
+        })),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -1330,6 +1353,58 @@ mod tests {
         assert!(replace_persisted_inventory_image(&dir, uuid, Sha256::digest(&pre).into(), &post).is_err());
         assert_eq!(read_inventory_image(&other).unwrap().1, pre);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ordinary_playerdata_never_reads_or_overwrites_linked_storage() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("morecore-playerdata-{:016x}", rand::random::<u64>()));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        fs::create_dir(&root).unwrap();
+        let _cleanup = Cleanup(root.clone());
+        let ordinary = root.join("playerdata");
+        let external = root.join("external");
+        let player = sample();
+        player.save(&external).unwrap();
+        let name = format!("{}.dat", uuid_string(PLAYER));
+        let target = external.join(&name);
+        let bytes = fs::read(&target).unwrap();
+        let path = ordinary.join(name);
+        let try_profiles = || {
+            assert!(matches!(
+                PlayerData::load(&ordinary, PLAYER),
+                Err(Error::Invalid(_))
+            ));
+            assert!(matches!(player.save(&ordinary), Err(Error::Invalid(_))));
+            assert_eq!(fs::read(&target).unwrap(), bytes);
+        };
+
+        symlink(&external, &ordinary).unwrap();
+        try_profiles();
+        assert_eq!(fs::read_link(&ordinary).unwrap(), external);
+        fs::remove_file(&ordinary).unwrap();
+        fs::create_dir(&ordinary).unwrap();
+        symlink(&target, &path).unwrap();
+        try_profiles();
+        assert_eq!(fs::read_link(&path).unwrap(), target);
+        fs::remove_file(&path).unwrap();
+        let missing = root.join("absent.dat");
+        symlink(&missing, &path).unwrap();
+        try_profiles();
+        assert_eq!(fs::read_link(&path).unwrap(), missing);
+        assert!(!missing.exists());
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        try_profiles();
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(&ordinary).unwrap().count(), 1);
     }
 
     #[test]

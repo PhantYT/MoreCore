@@ -1,6 +1,6 @@
 //! Single-block toggles. No neighbor changes or redstone propagation.
 
-use morecore_data::BlockState;
+use morecore_data::{BlockState, block_has_tag};
 use morecore_types::Direction;
 
 /// Flip only the selected Boolean property, leaving the rest of the state intact.
@@ -9,13 +9,8 @@ pub(in super::super) fn toggle_single(state: BlockState) -> Option<BlockState> {
         return None;
     }
     let property = match state.block().name {
-        "oak_trapdoor"
-        | "spruce_trapdoor"
-        | "birch_trapdoor"
-        | "jungle_trapdoor"
-        | "acacia_trapdoor"
-        | "dark_oak_trapdoor"
-        | "copper_trapdoor"
+        _ if block_has_tag(state.block_id(), "wooden_trapdoors") => "open",
+        "copper_trapdoor"
         | "exposed_copper_trapdoor"
         | "weathered_copper_trapdoor"
         | "oxidized_copper_trapdoor"
@@ -34,21 +29,10 @@ pub(in super::super) fn toggle_single(state: BlockState) -> Option<BlockState> {
     state.with(property, next)
 }
 
-/// Toggle one classic wooden gate. Opening from the opposite side turns the gate
+/// Toggle one wooden gate. Opening from the opposite side turns the gate
 /// to the player's horizontal direction. Closing never changes its orientation.
 pub(in super::super) fn toggle_gate(state: BlockState, player: Direction) -> Option<BlockState> {
-    if !player.is_horizontal()
-        || !state.is_valid()
-        || !matches!(
-            state.block().name,
-            "oak_fence_gate"
-                | "spruce_fence_gate"
-                | "birch_fence_gate"
-                | "jungle_fence_gate"
-                | "acacia_fence_gate"
-                | "dark_oak_fence_gate"
-        )
-    {
+    if !player.is_horizontal() || !state.is_valid() || !block_has_tag(state.block_id(), "fence_gates") {
         return None;
     }
     match state.get("open")? {
@@ -341,6 +325,12 @@ mod tests {
             "jungle_trapdoor",
             "acacia_trapdoor",
             "dark_oak_trapdoor",
+            "crimson_trapdoor",
+            "warped_trapdoor",
+            "mangrove_trapdoor",
+            "bamboo_trapdoor",
+            "cherry_trapdoor",
+            "pale_oak_trapdoor",
             "copper_trapdoor",
             "exposed_copper_trapdoor",
             "weathered_copper_trapdoor",
@@ -402,6 +392,12 @@ mod tests {
             "jungle_fence_gate",
             "acacia_fence_gate",
             "dark_oak_fence_gate",
+            "crimson_fence_gate",
+            "warped_fence_gate",
+            "mangrove_fence_gate",
+            "bamboo_fence_gate",
+            "cherry_fence_gate",
+            "pale_oak_fence_gate",
         ] {
             for facing in horizontal {
                 for player in horizontal {
@@ -443,12 +439,7 @@ mod tests {
         let gate = BlockState::default_of("oak_fence_gate").unwrap();
         assert_eq!(toggle_gate(gate, Up), None);
         assert_eq!(toggle_gate(gate, Down), None);
-        for name in [
-            "oak_fence",
-            "oak_trapdoor",
-            "cherry_fence_gate",
-            "crimson_fence_gate",
-        ] {
+        for name in ["oak_fence", "oak_trapdoor", "iron_door"] {
             assert_eq!(toggle_gate(BlockState::default_of(name).unwrap(), North), None);
         }
         assert_eq!(toggle_gate(BlockState(u16::MAX), North), None);
@@ -494,14 +485,7 @@ mod tests {
 
     #[test]
     fn unrelated_unsupported_and_invalid_states_are_refused() {
-        for name in [
-            "air",
-            "oak_door",
-            "iron_trapdoor",
-            "crimson_trapdoor",
-            "mangrove_trapdoor",
-            "oak_button",
-        ] {
+        for name in ["air", "oak_door", "iron_trapdoor", "oak_fence_gate", "oak_button"] {
             assert_eq!(toggle_single(BlockState::default_of(name).unwrap()), None);
         }
         assert_eq!(toggle_single(BlockState(u16::MAX)), None);

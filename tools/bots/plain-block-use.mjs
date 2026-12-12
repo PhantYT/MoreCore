@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const woodFixture = process.env.MC_PLAIN_WOOD_USE === '1'
 const cakeFixture = process.env.MC_PLAIN_CAKE_USE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-block-use-'))
 const binary = process.env.MC_PLAIN_BLOCK_USE_BINARY
@@ -188,6 +189,46 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (woodFixture) {
+    const fixtures = [
+      { name: 'crimson_door', pos: at(-2, 1), twoParts: true },
+      { name: 'warped_trapdoor', pos: at(0, 1) },
+      { name: 'crimson_fence_gate', pos: at(2, 1) },
+      { name: 'iron_trapdoor', pos: at(2, -1), remainsClosed: true }
+    ]
+    if (!actor.legacy) {
+      fixtures.push(
+        { name: 'pale_oak_door', pos: at(-2, -1), twoParts: true },
+        { name: 'cherry_trapdoor', pos: at(-1, -2) },
+        { name: 'mangrove_fence_gate', pos: at(1, -2) }
+      )
+    }
+    for (const [index, fixture] of fixtures.entries()) {
+      if (fixture.twoParts) fixture.upper = fixture.pos.offset(0, 1, 0)
+      await place(fixture.name, index, fixture.pos, fixture.upper)
+    }
+    select(8)
+    actor.bot.chat('/gamemode survival')
+    await wait(() => actor.bot.game.gameMode === 'survival', 'wood fixture did not enter Survival')
+    await sendFence()
+    for (const { name, pos, upper, remainsClosed } of fixtures) {
+      const open = expected => both(state =>
+        property(state, pos, 'open') === String(expected) &&
+        (!upper || property(state, upper, 'open') === String(expected)))
+      assert.ok(open(false), `${name} must start closed`)
+      use(upper ?? pos, 1, [0.5, 1, 0.5])
+      if (enabled && !remainsClosed) {
+        await wait(() => open(true), `${name} did not open for actor and observer`)
+        use(pos, 1, [0.5, 1, 0.5])
+        await wait(() => open(false), `${name} did not close for actor and observer`)
+      } else {
+        await sendFence()
+        assert.ok(open(false), `${name} should not open`)
+      }
+    }
+    console.log(`PASS ${actor.version}: new wood doors, trapdoors and gates honor opt-in; manual iron still refused (block-use flag ${enabled}).`)
+    return
   }
   if (cakeFixture) {
     const cake = at(-1, 1)

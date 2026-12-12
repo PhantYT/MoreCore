@@ -47,6 +47,25 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         {
             ("torch", 4)
         }
+        // A two-cell vertical recipe can be shifted sideways, not turned or inverted.
+        0b0101 | 0b1010
+            if materials[0].or(materials[1]) == Some("stick")
+                && materials[2].or(materials[3]) == Some("cobblestone") =>
+        {
+            ("lever", 1)
+        }
+        0b0101 | 0b1010
+            if materials[0].or(materials[1]) == Some("redstone")
+                && materials[2].or(materials[3]) == Some("stick") =>
+        {
+            ("redstone_torch", 1)
+        }
+        0b0101 | 0b1010
+            if materials[0].or(materials[1]) == Some("slime_ball")
+                && materials[2].or(materials[3]) == Some("piston") =>
+        {
+            ("sticky_piston", 1)
+        }
         0b0110 | 0b1001 if materials.iter().flatten().all(|&item| item == "iron_ingot") => ("shears", 1),
         m if m.count_ones() == 2
             && materials.contains(&Some("iron_ingot"))
@@ -173,6 +192,35 @@ mod tests {
 
     fn item(name: &str, count: i32) -> ItemStack {
         ItemStack::new(item_by_name(name).unwrap(), count)
+    }
+
+    #[test]
+    fn vertical_redstone_recipes_accept_either_column_but_not_rotation_or_extra_ingredients() {
+        for (top, bottom, output) in [
+            ("stick", "cobblestone", "lever"),
+            ("redstone", "stick", "redstone_torch"),
+            ("slime_ball", "piston", "sticky_piston"),
+        ] {
+            let upper = Some(item(top, 2));
+            let lower = Some(item(bottom, 1));
+            let expected = item(output, 1);
+            for (grid, remaining) in [
+                ([upper, None, lower, None], [Some(item(top, 1)), None, None, None]),
+                ([None, upper, None, lower], [None, Some(item(top, 1)), None, None]),
+            ] {
+                let crafted = plan(grid).unwrap();
+                assert_eq!(crafted.output, expected);
+                assert_eq!(crafted.remaining, remaining);
+            }
+            for grid in [
+                [upper, lower, None, None],
+                [upper, None, None, lower],
+                [lower, None, upper, None],
+                [upper, None, lower, Some(item("glass", 1))],
+            ] {
+                assert_eq!(plan(grid), None);
+            }
+        }
     }
 
     #[test]
