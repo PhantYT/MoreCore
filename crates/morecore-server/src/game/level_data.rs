@@ -11,7 +11,7 @@ use std::{
 };
 
 use libdeflater::{CompressionLvl, Compressor, DecompressionError, Decompressor};
-use morecore_nbt::{Compound, List, NbtError, ReadLimits, Tag, read_named, write_named};
+use morecore_nbt::{Compound, List, NbtError, ReadLimits, Tag, read_named_with_duplicates, write_named};
 use morecore_types::{BlockPos, GameMode, Identifier, ProtocolVersion};
 
 /// Vanilla 1.21.11's world version (from its bundled version.json).
@@ -38,6 +38,8 @@ pub enum LevelDataError {
     DecompressedLimit,
     #[error("unexpected bytes after the level.dat NBT root")]
     TrailingNbt,
+    #[error("level.dat contains duplicate NBT keys")]
+    DuplicateNbtKeys,
     #[error("invalid level.dat field {0}")]
     Field(&'static str),
     #[error("cannot write spawn in an unrecognized level.dat format: DataVersion {0:?}")]
@@ -120,7 +122,7 @@ impl LevelData {
             }
         };
         let mut nbt = &decoded[..size];
-        let (name, root) = read_named(
+        let (name, root, duplicates) = read_named_with_duplicates(
             &mut nbt,
             ReadLimits {
                 max_depth: 512,
@@ -129,6 +131,11 @@ impl LevelData {
         )?;
         if !nbt.is_empty() {
             return Err(LevelDataError::TrailingNbt);
+        }
+        // Decoding into a Compound would otherwise silently keep only the last
+        // value. Imports and checkpoints must not rewrite this ambiguous document.
+        if duplicates {
+            return Err(LevelDataError::DuplicateNbtKeys);
         }
         Self::from_root(name, root)
     }
@@ -502,6 +509,26 @@ mod tests {
         assert!(matches!(
             LevelData::decode_gzip(&bytes[..size]),
             Err(LevelDataError::TrailingNbt)
+        ));
+    }
+
+    #[test]
+    fn level_decode_refuses_duplicate_retained_fields() {
+        let mut nbt = Vec::new();
+        write_named(
+            &mut nbt,
+            "",
+            &Compound::new().with("Data", Compound::new()).with("Fixture", 3i8),
+        )
+        .unwrap();
+        let duplicate = b"\x01\x00\x07Fixture\x07";
+        nbt.splice(nbt.len() - 1..nbt.len() - 1, duplicate.iter().copied());
+        let mut deflater = Compressor::new(CompressionLvl::default());
+        let mut gzip = vec![0; deflater.gzip_compress_bound(nbt.len())];
+        let size = deflater.gzip_compress(&nbt, &mut gzip).unwrap();
+        assert!(matches!(
+            LevelData::decode_gzip(&gzip[..size]),
+            Err(LevelDataError::DuplicateNbtKeys)
         ));
     }
 

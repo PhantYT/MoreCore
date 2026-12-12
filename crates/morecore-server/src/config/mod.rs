@@ -137,6 +137,7 @@ pub struct ServerConfig {
     pub experimental_concrete_water_contact: bool,
     pub experimental_lava_water_contact: bool,
     pub experimental_flowing_lava_water_contact: bool,
+    pub experimental_lava_basalt_contact: bool,
     pub experimental_seagrass_support: bool,
     pub experimental_sponge_source_pockets: bool,
     pub experimental_nether_sponge_drying: bool,
@@ -556,6 +557,8 @@ impl ServerConfig {
                 && !core.world.persistent,
             experimental_flowing_lava_water_contact: core.world.experimental_flowing_lava_water_contact
                 && core.world.experimental_lava_water_contact
+                && !core.world.persistent,
+            experimental_lava_basalt_contact: core.world.experimental_lava_basalt_contact
                 && !core.world.persistent,
             experimental_seagrass_support: core.world.experimental_seagrass_support && !core.world.persistent,
             experimental_sponge_source_pockets: core.world.experimental_sponge_source_pockets

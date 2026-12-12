@@ -2143,13 +2143,17 @@ impl Region {
         let allow_flowing = ctx.config.experimental_flowing_lava_water_contact;
         let lava_contact = ctx.config.experimental_lava_water_contact;
         let farmland_contact = ctx.config.experimental_farmland_water_edits;
-        let contact_edits = if (lava_contact || farmland_contact) && changes.len() <= 32 {
+        let basalt_contact = ctx.config.experimental_lava_basalt_contact;
+        let contact_edits = if (lava_contact || farmland_contact || basalt_contact) && changes.len() <= 32 {
             changes
                 .iter()
                 .copied()
                 .filter(|&(pos, new)| {
-                    (block::concrete_contact::free_source(new)
-                        || (lava_contact && block::lava_contact::product(new, allow_flowing).is_some()))
+                    (((lava_contact || farmland_contact) && block::concrete_contact::free_source(new))
+                        || (lava_contact && block::lava_contact::product(new, allow_flowing).is_some())
+                        || (basalt_contact
+                            && (matches!(new.block().name, "blue_ice" | "soul_soil")
+                                || block::lava_contact::horizontal_lava(new))))
                         && self.may_use(pos.chunk())
                         && self
                             .chunks
@@ -2169,6 +2173,9 @@ impl Region {
             }
             if farmland_contact {
                 self.hydrate_contact_farmland(ctx, &contact_edits);
+            }
+            if basalt_contact {
+                self.form_contact_basalt(ctx, &contact_edits);
             }
         }
         self.notify_block_changes(ctx, changes);
@@ -2210,6 +2217,51 @@ impl Region {
         if !cooled.is_empty() {
             // Publish ordinary block updates, without re-entering the
             // source edit hook or admitting fluid/neighbor propagation.
+            self.change_blocks_raw(ctx, &cooled, None);
+        }
+    }
+
+    /// Reconcile one known basalt contact without simulating fluid spread.
+    fn form_contact_basalt(&mut self, ctx: &Shared<'_>, edits: &[(BlockPos, BlockState)]) {
+        use block::lava_contact::{basalt_contact, horizontal_lava};
+
+        let loaded = |pos: BlockPos| {
+            self.may_use(pos.chunk())
+                .then(|| self.chunks.loaded_terrain_block(pos))
+                .flatten()
+        };
+        let mut cooled = Vec::new();
+        for &(pos, new) in edits {
+            if loaded(pos) != Some(new) {
+                continue;
+            }
+            let mut add = |lava: BlockPos| {
+                if lava.chunk() == pos.chunk()
+                    && let Some(old) = loaded(lava)
+                    && let Some(product) = basalt_contact(lava, old, loaded)
+                {
+                    cooled.push((lava, product));
+                }
+            };
+            match new.block().name {
+                "blue_ice" => {
+                    for side in [
+                        Direction::North,
+                        Direction::South,
+                        Direction::East,
+                        Direction::West,
+                    ] {
+                        add(pos.relative(side));
+                    }
+                }
+                "soul_soil" => add(pos.relative(Direction::Up)),
+                _ if horizontal_lava(new) => add(pos),
+                _ => {}
+            }
+        }
+        cooled.sort_unstable_by_key(|(pos, _)| (pos.x, pos.y, pos.z));
+        cooled.dedup();
+        if !cooled.is_empty() {
             self.change_blocks_raw(ctx, &cooled, None);
         }
     }

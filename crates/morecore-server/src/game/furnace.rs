@@ -24,6 +24,7 @@ const RECIPES: &[(&str, &str)] = &[
     ("porkchop", "cooked_porkchop"),
     ("cod", "cooked_cod"),
     ("salmon", "cooked_salmon"),
+    ("kelp", "dried_kelp"),
 ];
 
 fn recipe_output(item: u16) -> Option<u16> {
@@ -569,6 +570,26 @@ mod tests {
             assert_eq!(f.backpack[28], Some(item("coal", 1)));
             assert_eq!(recipe_output(item(cooked, 1).item), None);
         }
+    }
+
+    #[test]
+    fn kelp_dries_at_exact_tick_and_spends_one_input_and_one_fuel() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("kelp", 2));
+        backpack[28] = Some(item("coal", 2));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        stage(&mut f);
+        for tick in 10..210 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(210).unwrap();
+        f.adopt(done);
+        assert!(f.tick(211).is_none());
+        assert_eq!(f.contents().0[2], Some(item("dried_kelp", 1)));
+        assert_eq!(f.backpack[27], Some(item("kelp", 1)));
+        assert_eq!(f.backpack[28], Some(item("coal", 1)));
+        assert_eq!(recipe_output(item("dried_kelp", 1).item), None);
+        assert_eq!(recipe_output(item("seagrass", 1).item), None);
     }
 
     #[test]

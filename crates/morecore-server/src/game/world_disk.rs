@@ -1977,6 +1977,36 @@ mod tests {
     }
 
     #[test]
+    fn level_checkpoint_preserves_original_file_with_duplicate_retained_fields() {
+        let f = Fixture::new();
+        let disk = f.open();
+        let path = disk.root().join("level.dat");
+        let level = LevelData::from_root(
+            String::new(),
+            Compound::new()
+                .with("Data", Compound::new().with("Time", 123i64))
+                .with("Fixture", 3i8),
+        )
+        .unwrap();
+        let mut nbt = Vec::new();
+        morecore_nbt::write_named(&mut nbt, level.root_name(), level.root()).unwrap();
+        let duplicate = b"\x01\x00\x07Fixture\x07";
+        nbt.splice(nbt.len() - 1..nbt.len() - 1, duplicate.iter().copied());
+        let mut deflater = Compressor::new(CompressionLvl::default());
+        let mut gzip = vec![0; deflater.gzip_compress_bound(nbt.len())];
+        let size = deflater.gzip_compress(&nbt, &mut gzip).unwrap();
+        gzip.truncate(size);
+        fs::write(&path, &gzip).unwrap();
+
+        assert!(matches!(
+            disk.save_level(&level),
+            Err(WorldDiskError::Level(LevelDataError::DuplicateNbtKeys))
+        ));
+        assert_eq!(fs::read(path).unwrap(), gzip);
+        assert_eq!(fs::read_dir(disk.root()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn level_and_player_helpers_distinguish_missing_and_corrupt_files() {
         let f = Fixture::new();
         let disk = f.open();

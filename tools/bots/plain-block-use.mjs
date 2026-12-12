@@ -16,6 +16,7 @@ import { versions } from './local-client.mjs'
 
 const concreteFixture = process.env.MC_PLAIN_CONCRETE_WATER === '1'
 const concreteFlowing = process.env.MC_PLAIN_CONCRETE_FLOWING === '1'
+const basaltFixture = process.env.MC_PLAIN_LAVA_BASALT === '1'
 const lavaFixture = process.env.MC_PLAIN_LAVA_WATER === '1'
 const lavaCobble = process.env.MC_PLAIN_LAVA_COBBLE === '1'
 const lavaFlowing = lavaCobble || process.env.MC_PLAIN_LAVA_FLOWING === '1'
@@ -142,7 +143,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -205,6 +206,8 @@ async function launch (label, experimental) {
       ((scaffoldCantileverFixture && experimental) || scaffoldGroundingFixture ? 'experimental-scaffolding-stone-cantilever = true\n' : '') +
       (scaffoldGroundingFixture && experimental ? 'experimental-scaffolding-grounding = true\n' : '') +
       (coralDecayFixture && experimental ? `experimental-dry-${coralWallFanFixture ? 'wall-' : ''}coral${coralFanFixture || coralWallFanFixture ? '-fan' : ''}-decay = true\n` : '') +
+      (basaltFixture ? 'flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:soul_soil,minecraft:lava[level=3]"\n' : '') +
+      (basaltFixture && experimental ? 'experimental-lava-basalt-contact = true\n' : '') +
       (lavaFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:lava[level=${lavaFlowing ? 3 : 0}],minecraft:water[level=0]"\n` : '') +
       (lavaFixture && experimental ? 'experimental-lava-water-contact = true\n' : '') +
       (lavaFixture && experimental && lavaCobble ? 'experimental-flowing-lava-water-contact = true\n' : '') +
@@ -321,7 +324,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : slabDrainFixture ? 'stone_slab' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : basaltFixture ? 'lava' : slabDrainFixture ? 'stone_slab' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -2605,6 +2608,49 @@ async function check (server, actor, viewer, enabled) {
       assert.ok(source(bare.offset(0, 1, 0)), 'unsupported floor should stay unchanged')
     }
     console.log(`PASS ${actor.version}: ${enabled ? 'seagrass restores exact source after known floor loss and rejects magma' : 'seagrass support parity remains disabled'}.`)
+    return
+  }
+  if (basaltFixture) {
+    const target = at(0, 3).offset(0, -1, 0)
+    const ice = target.offset(1, 0, 0)
+    const separate = at(-3, 0).offset(0, -1, 0)
+    const packed = separate.offset(0, 0, -1)
+    const waiting = at(2, 0).offset(0, -1, 0)
+    const secondIce = waiting.offset(1, 0, 0)
+    const missingSoil = waiting.offset(0, -1, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, val) => both(state => property(state, pos, key) === String(val))
+    const flowing = pos => have(pos, 'lava') && prop(pos, 'level', 3)
+    const exactBasalt = pos => have(pos, 'basalt') && prop(pos, 'axis', 'y')
+    const mine = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'did not remove the soil proof cell')
+    }
+    await wait(() => [target, separate, waiting].every(flowing), 'known flowing lava fixture did not load')
+    await place('packed_ice', 0, packed)
+    await mine(missingSoil)
+    await place('blue_ice', 0, secondIce)
+    await sendFence()
+    assert.ok(flowing(separate) && flowing(waiting) && flowing(target),
+      'packed ice or blue ice without soul soil cooled an out-of-scope flow')
+    await place('blue_ice', 0, ice)
+    console.log(`CONTROL ${actor.version}: direct blue-ice placement beside known horizontal lava committed.`)
+    if (enabled) {
+      await wait(() => exactBasalt(target), 'blue ice beside exact flow over soul soil did not produce vertical basalt')
+    } else {
+      await sendFence()
+      assert.ok(flowing(target), 'default-off direct ice placement cooled lava')
+    }
+    await place('soul_soil', 0, missingSoil)
+    if (enabled) {
+      await wait(() => exactBasalt(waiting), 'restoring soil directly below known flow did not produce vertical basalt')
+    } else {
+      await sendFence()
+      assert.ok(flowing(waiting), 'default-off soil placement cooled lava')
+    }
+    assert.ok(have(ice, 'blue_ice') && have(secondIce, 'blue_ice') && flowing(separate),
+      'bounded contact changed its catalyst or independent flow')
+    console.log(`PASS ${actor.version}: basalt contact follows exact blue ice and soil edits (opt-in ${enabled}).`)
     return
   }
   if (lavaFixture) {
