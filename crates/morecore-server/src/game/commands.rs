@@ -84,6 +84,11 @@ const COMMANDS: &[Command] = &[
         usage: "/msg <player> <message>",
     },
     Command {
+        names: &["teammsg", "tm"],
+        level: 0,
+        usage: "/teammsg <message>",
+    },
+    Command {
         names: &["gamemode"],
         level: 2,
         usage: "/gamemode <mode> [player]",
@@ -331,6 +336,10 @@ pub fn tree_for(level: u8) -> CommandTree {
                 }
                 "tps" | "version" | "plugins" | "save-all" | "seed" | "stop" => {
                     t.literal(0, name, true);
+                }
+                "teammsg" => {
+                    let root = t.literal(0, name, false);
+                    t.argument(root, "message", Parser::Message, true);
                 }
                 "me" | "say" => {
                     let n = t.literal(0, name, false);
@@ -1428,6 +1437,56 @@ fn score_slot_names() -> impl Iterator<Item = &'static str> {
         .into_iter()
         .map(|(_, key)| key)
         .chain(["belowName"])
+}
+
+fn valid_team_message(message: &str) -> bool {
+    !message.is_empty()
+        && message.encode_utf16().take(257).count() <= 256
+        && !message.chars().any(|c| c == '§' || c.is_control())
+}
+
+fn team_message(g: &mut Game, src: Source, message: &str) {
+    if !valid_team_message(message) {
+        error(
+            g,
+            src,
+            Text::literal("Expected a plain team message of 1–256 characters."),
+        );
+        return;
+    }
+    let Source::Player(sender) = src else {
+        error(g, src, tr("commands.teammsg.failed.noteam", Vec::new()));
+        return;
+    };
+    let from = g.player(sender);
+    let Some((id, title)) = g.teams.chat_context(from.name()) else {
+        error(g, src, tr("commands.teammsg.failed.noteam", Vec::new()));
+        return;
+    };
+    // Team ids, not labels, determine audiences. Dispatch is synchronous
+    // with team mutations; no stale membership survives to the next tick.
+    let recipients: Vec<_> = g
+        .players()
+        .filter(|player| {
+            player.id != sender
+                && g.teams
+                    .chat_context(player.name())
+                    .is_some_and(|(other, _)| other == id)
+        })
+        .map(|player| player.id)
+        .collect();
+    let parts = vec![
+        Text::literal("[")
+            .append(title.clone())
+            .append(Text::literal("]")),
+        from.display_name(),
+        Text::literal(message),
+    ];
+    let incoming = tr("chat.type.team.text", parts.clone());
+    for id in recipients {
+        g.send_message(id, incoming.clone());
+    }
+    reply(g, src, tr("chat.type.team.sent", parts));
 }
 
 fn team_command(g: &mut Game, src: Source, args: &[&str], rest: &str) {
@@ -4572,12 +4631,18 @@ pub(super) fn run_measured(
         Source::Console => 4,
         Source::Player(i) => g.player(i).op_level,
     };
-    if let Source::Player(i) = src {
-        tracing::info!("{} issued server command: /{line}", g.player(i).profile.name);
-    }
     let mut parts = line.splitn(2, ' ');
     let label = parts.next().unwrap_or_default().to_ascii_lowercase();
     let label = command_label(&label);
+    if let Source::Player(i) = src {
+        // Keep the command audit record without copying team-only chat into console logs.
+        let audit = if matches!(label, "teammsg" | "tm") {
+            label
+        } else {
+            line
+        };
+        tracing::info!("{} issued server command: /{audit}", g.player(i).profile.name);
+    }
     let rest = parts.next().unwrap_or("").trim();
     let args: Vec<&str> = rest.split_whitespace().collect();
     let Some(cmd) = COMMANDS.iter().find(|c| c.names.contains(&label)) else {
@@ -4690,6 +4755,7 @@ pub(super) fn run_measured(
             );
             reply(g, src, Text::literal(text).color(NamedColor::Gold));
         }
+        "teammsg" => team_message(g, src, rest),
         "me" if !rest.is_empty() => {
             let text = tr(
                 "chat.type.emote",
@@ -6173,6 +6239,16 @@ mod tests {
             options(2, &["give", "Someone"], Vec::new, |_| Vec::new()),
             SAFE_COMMAND_ITEMS
         );
+    }
+
+    #[test]
+    fn team_message_is_bounded_literal_text() {
+        assert!(valid_team_message("Привет команде! @a"));
+        assert!(valid_team_message(&"🪨".repeat(128)));
+        assert!(!valid_team_message(&"🪨".repeat(129)));
+        for invalid in ["", "hi§c", "one\ntwo", "one\u{7f}two", "one\ttwo"] {
+            assert!(!valid_team_message(invalid), "{invalid:?}");
+        }
     }
 
     #[test]

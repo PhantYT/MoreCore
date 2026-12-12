@@ -246,6 +246,13 @@ impl Teams {
             member: member.to_owned(),
         })
     }
+    /// Team chat follows exact scoreboard holder membership, not display names.
+    pub(super) fn chat_context(&self, member: &str) -> Option<(&str, &Text)> {
+        let id = self.ownership.get(member)?;
+        let state = self.teams.get(id)?;
+        Some((id, &state.appearance.title))
+    }
+
     pub(super) fn members(&self, team: &str) -> Result<Vec<&str>, Error> {
         let state = self.teams.get(team).ok_or(Error::UnknownTeam)?;
         Ok(state.members.iter().map(String::as_str).collect())
@@ -347,6 +354,25 @@ impl morecore_protocol::packets::Clientbound for Wire<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chat_membership_uses_exact_ids_and_follows_transfer_and_removal() {
+        let mut teams = Teams::default();
+        for team in ["a", "b"] {
+            teams.create(team, Text::literal("Equal title")).unwrap();
+        }
+        teams.join("a", "SomePlayer").unwrap();
+        assert_eq!(teams.chat_context("SomePlayer").map(|(id, _)| id), Some("a"));
+        assert_eq!(teams.chat_context("someplayer"), None);
+        teams.join("b", "SomePlayer").unwrap();
+        teams
+            .modify("b", Cosmetic::Title(Box::new(Text::literal("Latest title"))))
+            .unwrap();
+        let (id, title) = teams.chat_context("SomePlayer").unwrap();
+        assert_eq!((id, title.to_plain()), ("b", "Latest title".to_owned()));
+        teams.remove("b").unwrap();
+        assert_eq!(teams.chat_context("SomePlayer"), None);
+    }
+
     #[test]
     fn listing_and_empty_use_sorted_members_and_release_ownership() {
         let mut teams = Teams::default();

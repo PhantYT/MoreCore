@@ -954,6 +954,34 @@ async function check (server, actor, viewer, enabled) {
   }
   console.log(`PASS ${actor.version}: stone supports for standing and wall banners (neighbor flag ${enabled}).`)
 
+  if (actor.bot.registry.itemsByName.light_blue_candle) {
+    await place('oak_slab', 0, cakeFloor)
+    await checkProps(cakeFloor, { type: 'bottom' }, 'partial candle floor fixture')
+    ladder(cakeFloor, 1, 'light_blue_candle')
+    await sendFence()
+    assert.ok(states.every(client => block(client, cakePos)?.name === 'air'),
+      'bottom slab incorrectly supported a candle')
+    await dig(cakeFloor)
+    await place(chainItem, 0, cakeFloor)
+    await checkProps(cakeFloor, { axis: 'y' }, 'vertical candle support fixture')
+    ladder(cakeFloor, 1, 'light_blue_candle')
+    await wait(() => states.every(client => block(client, cakePos)?.name === 'light_blue_candle'),
+      'vertical chain center did not support a candle')
+    await checkProps(cakePos, { candles: 1, lit: false, waterlogged: false }, 'initial candle')
+    ladder(cakePos, 1, 'light_blue_candle')
+    await checkProps(cakePos, { candles: 2, lit: false, waterlogged: false }, 'second candle on a live support')
+    await dig(cakeFloor)
+    await sendFence()
+    ladder(cakePos, 1, 'light_blue_candle')
+    await sendFence()
+    await checkProps(cakePos, { candles: 2, lit: false, waterlogged: false },
+      'losing the base must not delete existing candles or permit unsupported stacking')
+    await dig(cakePos)
+    console.log(`PASS ${actor.version}: candle placement and stacking require floor center without new detachment.`)
+  } else {
+    assert.equal(actor.version, '1.16.5', 'expected candles in both modern clients')
+  }
+
   const railFloor = at(-3, 3)
   const rail = railFloor.offset(0, 1, 0)
   const nearbyFloor = railFloor.offset(1, 0, 0)

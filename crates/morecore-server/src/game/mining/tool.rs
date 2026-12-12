@@ -99,6 +99,9 @@ pub fn is_supported_pickaxe_target(state: BlockState) -> bool {
                 | "end_stone_bricks"
                 | "deepslate"
                 | "cobbled_deepslate"
+                | "polished_deepslate"
+                | "deepslate_bricks"
+                | "deepslate_tiles"
         )
         && block_has_tag(state.block_id(), "mineable/pickaxe")
 }
@@ -236,8 +239,38 @@ mod tests {
                 "{name}"
             );
         }
-        assert!(!is_supported_pickaxe_target(rock("deepslate_bricks")));
         assert!(!is_supported_pickaxe_target(rock("deepslate_coal_ore")));
+    }
+
+    #[test]
+    fn ordinary_deepslate_building_blocks_match_cobbled_hardness_for_every_tier() {
+        for (name, ticks) in [
+            ("wooden_pickaxe", 53),
+            ("stone_pickaxe", 27),
+            ("copper_pickaxe", 21),
+            ("iron_pickaxe", 18),
+            ("golden_pickaxe", 9),
+            ("diamond_pickaxe", 14),
+            ("netherite_pickaxe", 12),
+        ] {
+            for target in ["polished_deepslate", "deepslate_bricks", "deepslate_tiles"] {
+                let state = rock(target);
+                assert!(is_supported_pickaxe_target(state));
+                assert_eq!(
+                    pickaxe_break_ticks(state, item(name)),
+                    Some(ticks),
+                    "{name}, {target}"
+                );
+                assert_eq!(pickaxe_break_ticks(state, item("wooden_axe")), None);
+            }
+        }
+        for target in [
+            "deepslate_brick_slab",
+            "deepslate_tile_wall",
+            "cracked_deepslate_bricks",
+        ] {
+            assert!(!is_supported_pickaxe_target(rock(target)), "{target}");
+        }
     }
 
     #[test]

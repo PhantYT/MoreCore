@@ -295,7 +295,6 @@ const HANGING: &[&str] = &[
 fn needs_floor_despite_collision(name: &str) -> bool {
     name.ends_with("_carpet")
         || name.ends_with("_door")
-        || name.ends_with("candle")
         || matches!(
             name,
             "repeater" | "comparator" | "cake" | "sea_pickle" | "redstone_wire"
@@ -326,6 +325,13 @@ fn block_state(
             s = set(existing, "layers", &(layers + 1).min(8).to_string());
         }
         return Some(s);
+    }
+
+    // A regular floor candle, including a new candle in an existing stack,
+    // needs support at the center of the upper face. Candle cakes differ.
+    let floor_candle = name == "candle" || name.ends_with("_candle");
+    if floor_candle && !lantern_support(world.block(target.relative(Down)), Up) {
+        return None;
     }
 
     // Adding to the same block: slabs, snow layers, candles and the like, more multiface faces.
@@ -532,7 +538,8 @@ fn block_state(
     if matches!(name, "seagrass" | "kelp") && !holds_water(existing) {
         return None;
     }
-    let attached = wall.is_some()
+    let attached = floor_candle
+        || wall.is_some()
         || prop_values(s, "face").contains(&"wall")
         || matches!(name, "ladder" | "tripwire_hook" | "cocoa");
     if crop_soil && name == "cactus" {
@@ -1853,6 +1860,57 @@ mod soil_tests {
                         }
                     }));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn floor_candle_placement_and_stacking_check_center_support() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let base = BlockPos::new(8, 8, 8);
+        let target = base.relative(Up);
+        let context = PlaceContext {
+            clicked: base,
+            face: Up,
+            cursor: [0.5, 1.0, 0.5],
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking: false,
+            min_y: 0,
+            max_y: 128,
+        };
+        let mut world = rustc_hash::FxHashMap::default();
+        for name in ["candle", "light_blue_candle"] {
+            let item = ItemBlock::Block(block(name).block_id());
+            for (floor, valid) in [
+                ("stone", true),
+                ("oak_slab[type=top]", true),
+                ("oak_slab[type=bottom]", false),
+                ("oak_stairs[half=top]", true),
+                ("oak_stairs[half=bottom]", false),
+                ("iron_chain[axis=y]", true),
+                ("iron_chain[axis=x]", false),
+                ("air", false),
+            ] {
+                world.clear();
+                world.insert(base, block(floor));
+                assert_eq!(
+                    place(&mut world, item, &context)
+                        .is_some_and(|p| p.parts[0].0 == target && p.parts[0].1.get("candles") == Some("1")),
+                    valid,
+                    "{name} on {floor}"
+                );
+                world.insert(target, block(name));
+                let on_candle = PlaceContext {
+                    clicked: target,
+                    ..context
+                };
+                assert_eq!(
+                    place(&mut world, item, &on_candle)
+                        .is_some_and(|p| p.parts[0].0 == target && p.parts[0].1.get("candles") == Some("2")),
+                    valid,
+                    "stacking {name} on {floor}"
+                );
             }
         }
     }

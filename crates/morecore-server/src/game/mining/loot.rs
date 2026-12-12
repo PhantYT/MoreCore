@@ -42,7 +42,10 @@ pub fn resolve(
         | "blackstone"
         | "end_stone"
         | "end_stone_bricks"
-        | "cobbled_deepslate") => name,
+        | "cobbled_deepslate"
+        | "polished_deepslate"
+        | "deepslate_bricks"
+        | "deepslate_tiles") => name,
         _ => return None,
     };
     Some(ItemStack::new(item_by_name(drop)?, 1))
@@ -92,6 +95,9 @@ mod tests {
                 ("end_stone_bricks", "end_stone_bricks"),
                 ("deepslate", "cobbled_deepslate"),
                 ("cobbled_deepslate", "cobbled_deepslate"),
+                ("polished_deepslate", "polished_deepslate"),
+                ("deepslate_bricks", "deepslate_bricks"),
+                ("deepslate_tiles", "deepslate_tiles"),
             ] {
                 assert_eq!(
                     resolve(state(block), Some(held), true),
@@ -128,7 +134,9 @@ mod tests {
             "air",
             "bedrock",
             "dirt",
-            "deepslate_bricks",
+            "deepslate_brick_slab",
+            "deepslate_tile_wall",
+            "cracked_deepslate_bricks",
             "smooth_stone",
             "coal_ore",
             "diamond_ore",

@@ -241,6 +241,48 @@ try {
   console.log('PASS 1.16.5/1.21.4/1.21.11: one sorted native mode 4 bulk leave; list/duplicate/missing silent on team wire; late snapshot preserves cosmetics.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: exact native cosmetic mode 2, dedup and current Create with explicit members.')
   console.log('PASS 1.16.5/1.21.4/1.21.11: operator-only volatile teams, no default frames, ordered exact literal transfer, current explicit join snapshot, and no gameplay option changes.')
+
+  const teammates = [admin, guest, late]
+  const outsiders = [latest, emptied, visibleLate, invisibleLate]
+  for (const c of teammates) {
+    for (const label of ['teammsg', 'tm', 'minecraft:teammsg', 'minecraft:tm']) {
+      assert(rootLabels(c).has(label), `${c.version} missing /${label}`)
+    }
+    assert.match(JSON.stringify(c.tree), /minecraft:message/, `${c.version} lacks native message argument`)
+    await expect(c, '/teammsg nobody-should-see-this', 'commands.teammsg.failed.noteam')
+  }
+  server.stdin.write('teammsg no-console-team\n')
+  await until(() => lines.some(line => line.includes('commands.teammsg.failed.noteam')),
+    'team chat from console should be denied')
+  await expect(admin, '/team add b {"text":"Latest team"}', 'Team updated.')
+  await expect(admin, '/team join b TeamNew', 'Team updated.')
+  for (const name of ['TeamOp', 'TeamGuest', 'TeamLate', 'OfflineHolder']) {
+    await expect(admin, '/team join a ' + name, 'Team updated.')
+  }
+  async function checkTeamChat (sender, label, audience) {
+    const marker = `team-private-${sender.version}-${label} @a`
+    const starts = new Map([...teammates, ...outsiders].map(c => [c, c.chatLog.length]))
+    const messages = c => c.chatLog.slice(starts.get(c)).filter(line => line.includes(marker))
+    sender.client.chat(`/${label} ${marker}`)
+    await until(() => audience.every(c => messages(c).length), 'Team message missed a current member')
+    await sleep(120)
+    for (const [c] of starts) {
+      const expected = audience.includes(c)
+      assert.equal(messages(c).length, Number(expected), `${c.version}: unexpected team chat delivery or duplicate`)
+      if (!expected) continue
+      const packet = messages(c)[0]
+      assert.ok(packet.includes(c === sender ? 'chat.type.team.sent' : 'chat.type.team.text'), packet)
+      assert.ok(packet.includes('Latest team'), packet)
+    }
+    assert.ok(lines.every(line => !line.includes(marker)), 'Team message leaked into console logs.')
+  }
+  for (const [i, label] of ['teammsg', 'tm', 'minecraft:tm'].entries()) {
+    await checkTeamChat(teammates[i], label, teammates)
+  }
+  await expect(admin, '/team join b TeamLate', 'Team updated.')
+  await checkTeamChat(guest, 'minecraft:teammsg', [admin, guest])
+  await checkTeamChat(late, 'tm', [late, latest])
+  console.log('PASS 1.16.5/1.21.4/1.21.11: public team chat commands send once to exact current teammates only, with distinct private replies and no payload logging.')
 } finally {
   for (const c of clients) if (!c.ended) c.client.end('scoreboard test finished')
   if (server && !done) {

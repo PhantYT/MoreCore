@@ -19,8 +19,16 @@ const binary = process.env.MC_PICKAXE_MINING_BINARY
   ? resolve(process.env.MC_PICKAXE_MINING_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const mineTarget = process.env.MC_PICKAXE_MINING_BLOCK ?? 'stone'
-assert.ok(['stone', 'stone_bricks', 'polished_andesite', 'polished_granite', 'polished_diorite', 'cracked_stone_bricks', 'mossy_stone_bricks', 'chiseled_stone_bricks', 'basalt', 'polished_basalt', 'blackstone', 'end_stone', 'end_stone_bricks', 'deepslate', 'cobbled_deepslate'].includes(mineTarget), 'unsupported fixture target')
-const newerRock = ['deepslate', 'cobbled_deepslate'].includes(mineTarget)
+const modernRocks = [
+  'deepslate', 'cobbled_deepslate', 'polished_deepslate', 'deepslate_bricks', 'deepslate_tiles'
+]
+assert.ok([
+  'stone', 'stone_bricks', 'polished_andesite', 'polished_granite', 'polished_diorite',
+  'cracked_stone_bricks', 'mossy_stone_bricks', 'chiseled_stone_bricks',
+  'basalt', 'polished_basalt', 'blackstone', 'end_stone', 'end_stone_bricks',
+  ...modernRocks
+].includes(mineTarget), 'unsupported fixture target')
+const newerRock = modernRocks.includes(mineTarget)
 const minedDrop = new Map([
   ['stone', 'cobblestone'],
   ['deepslate', 'cobbled_deepslate']
