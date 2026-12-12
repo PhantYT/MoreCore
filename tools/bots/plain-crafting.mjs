@@ -55,8 +55,9 @@ const testFurnace = testFurnaceReuse || testFurnaceOutput || testFurnaceStone ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceOakPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbenchDropper = process.env.MC_PLAIN_WORKBENCH_DROPPER === '1'
+const testWorkbenchHotbarGrid = process.env.MC_PLAIN_WORKBENCH_HOTBAR_GRID === '1'
 const testWorkbench = testWorkbenchChest || testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
-  testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || testWorkbenchDropper || process.env.MC_PLAIN_WORKBENCH === '1'
+  testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || testWorkbenchDropper || testWorkbenchHotbarGrid || process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainCraft${index}`, level: 3 }))
@@ -1299,6 +1300,29 @@ async function check (server, state, index, enabled, stems) {
       }
       assertFurnaceGround()
       console.log(`PASS ${state.version}: lower V crafts two real stackable buckets; a flat row and repeated result are refused with exact iron accounting.`)
+      return
+    }
+
+    if (testWorkbenchHotbarGrid) {
+      let live = await open()
+      live = await action(live, 1, 2, 0)
+      assert.equal(itemName(live.items[1]), 'cobblestone:9', 'number key must project the entire trusted stack')
+      assert.equal(itemName(live.items[37]), null)
+      await verifyCursor(live, null)
+      live = await action(live, 1, 2, 8, false)
+      live = await action(live, 1, 2, 40, false)
+      assert.equal(itemName(live.items[1]), 'cobblestone:9')
+      assert.equal(itemName(live.items[45]), null)
+      live = await action(live, 1, 2, 0)
+      assert.equal(itemName(live.items[1]), null)
+      assert.equal(itemName(live.items[37]), 'cobblestone:9')
+      live = await action(live, 2, 2, 0)
+      assert.equal(itemName(live.items[2]), 'cobblestone:9')
+      await close(live)
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9' })
+      assert.equal(state.drops.length, 1, 'grid transfer spawned an extra item')
+      assert.ok(state.removals.includes(state.drops[0].entityId), 'original material was not picked up')
+      console.log(`PASS ${state.version}: grid number keys stage and return the exact original stack without cursor, offhand swap or close-time loss.`)
       return
     }
 

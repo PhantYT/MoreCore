@@ -4219,6 +4219,8 @@ impl Region {
             && view.legacy_rejection.is_none()
             && if click.mode == 0 && click.slot != 0 && !view.has_output_cursor() {
                 matches!(click.button, 0 | 1) && view.pickup(click.slot, click.button)
+            } else if click.mode == 2 && click.slot != 0 {
+                view.hotbar_grid(click.slot, click.button)
             } else {
                 let edit = match (click.mode, click.button, click.slot) {
                     (0 | 1, 0 | 1, 0) => view.craft_plan(click.mode == 0),

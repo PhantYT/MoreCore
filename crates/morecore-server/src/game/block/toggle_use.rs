@@ -316,6 +316,12 @@ pub(in crate::game) fn plain_note_instrument(base: BlockState) -> Option<&'stati
         "bone_block" => Some("xylophone"),
         "white_wool" => Some("guitar"),
         "glass" => Some("hat"),
+        "iron_block" => Some("iron_xylophone"),
+        "soul_sand" => Some("cow_bell"),
+        "pumpkin" => Some("didgeridoo"),
+        "emerald_block" => Some("bit"),
+        "hay_block" => Some("banjo"),
+        "glowstone" => Some("pling"),
         _ => None,
     }
 }
@@ -332,6 +338,12 @@ fn plain_note_sound(instrument: &str) -> Option<&'static str> {
         "xylophone" => Some("minecraft:block.note_block.xylophone"),
         "guitar" => Some("minecraft:block.note_block.guitar"),
         "hat" => Some("minecraft:block.note_block.hat"),
+        "iron_xylophone" => Some("minecraft:block.note_block.iron_xylophone"),
+        "cow_bell" => Some("minecraft:block.note_block.cow_bell"),
+        "didgeridoo" => Some("minecraft:block.note_block.didgeridoo"),
+        "bit" => Some("minecraft:block.note_block.bit"),
+        "banjo" => Some("minecraft:block.note_block.banjo"),
+        "pling" => Some("minecraft:block.note_block.pling"),
         _ => None,
     }
 }
@@ -1030,6 +1042,12 @@ mod tests {
             ("packed_ice", "chime"),
             ("bone_block", "xylophone"),
             ("white_wool", "guitar"),
+            ("iron_block", "iron_xylophone"),
+            ("soul_sand", "cow_bell"),
+            ("pumpkin", "didgeridoo"),
+            ("emerald_block", "bit"),
+            ("hay_block", "banjo"),
+            ("glowstone", "pling"),
         ] {
             let base = BlockState::default_of(base).unwrap();
             let rebound = learn_plain_note_base(state, base).unwrap();
@@ -1096,7 +1114,8 @@ mod tests {
         }
         let harp = block("note_block[instrument=harp]");
         assert!(tune_plain_note(harp, block("obsidian")).is_none());
-        assert!(tune_plain_note(block("note_block[instrument=banjo]"), block("stone")).is_none());
+        // This head-driven instrument remains outside the ordinary-base subset.
+        assert!(tune_plain_note(block("note_block[instrument=zombie]"), block("stone")).is_none());
         let bass = block("note_block[instrument=bass,note=17,powered=true]");
         let hat = learn_plain_note_base(bass, block("glass")).unwrap();
         assert_eq!(hat, block("note_block[instrument=hat,note=17,powered=true]"));

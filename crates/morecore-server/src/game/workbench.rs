@@ -268,6 +268,32 @@ impl Workbench {
         true
     }
 
+    /// Native number-key movement between a grid cell and an empty endpoint.
+    /// Returned ingredients go only to their own original numbered slot.
+    pub(super) fn hotbar_grid(&mut self, slot: i16, key: i8) -> bool {
+        if self.cursor.is_some()
+            || self.output_home.is_some()
+            || !(1..=GRID as i16).contains(&slot)
+            || !(0..=8).contains(&key)
+        {
+            return false;
+        }
+        let source = 27 + key as usize;
+        let grid = slot as usize - 1;
+        let visible = self.source_visible(source);
+        match (self.grid[grid], visible) {
+            (None, Some(stack)) if Ingredient::from_item(stack.item).is_some() => {
+                self.grid[grid] = Some(IngredientCell {
+                    source,
+                    count: stack.count,
+                });
+            }
+            (Some(cell), None) if cell.source == source => self.grid[grid] = None,
+            _ => return false,
+        }
+        true
+    }
+
     /// Pay one unit per known occupied cell, never the entire staged stack.
     /// The caller works on a disposable projection, not real inventory.
     fn consume_one(&self, backpack: &mut Backpack) -> Option<()> {
@@ -856,6 +882,29 @@ mod tests {
         assert_eq!(next.backpack[27], Some(item("stick", 8)));
         assert_eq!(next.backpack[34], Some(item("ladder", 64)));
         assert_eq!(next.backpack[35], Some(item("ladder", 64)));
+        assert_eq!(bench.backpack, backpack);
+    }
+
+    #[test]
+    fn numbered_grid_moves_reserve_exact_home_and_keep_canonical_stacks() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("cobblestone", 9));
+        backpack[28] = Some(item("redstone", 2));
+        backpack[29] = Some(item("stone", 1));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.hotbar_grid(1, 0));
+        assert_eq!(bench.contents().0[1], Some(item("cobblestone", 9)));
+        assert_eq!(bench.contents().0[37], None);
+        assert!(!bench.hotbar_grid(1, 1));
+        assert!(!bench.hotbar_grid(1, 8));
+        assert!(!bench.hotbar_grid(1, 40));
+        assert!(!bench.hotbar_grid(2, 2));
+        assert!(bench.pickup(38, 0));
+        assert!(!bench.hotbar_grid(1, 0));
+        assert!(bench.pickup(38, 0));
+        assert!(bench.hotbar_grid(1, 0));
+        assert_eq!(bench.contents().0[1], None);
+        assert_eq!(bench.contents().0[37], Some(item("cobblestone", 9)));
         assert_eq!(bench.backpack, backpack);
     }
 

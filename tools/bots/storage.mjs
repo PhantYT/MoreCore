@@ -634,6 +634,36 @@ async function verticalStorage () {
   console.log('PASS height bounds: modern clients restore both legal extremes, legacy sees its unshifted 0–255 slice and out-of-bounds writes are rejected.')
 }
 
+async function levelOwnership () {
+  for (const [label, marker, refusal] of [
+    ['lock', '.morecore-session.lock', /session lock changed or disappeared/],
+    ['owner', '.morecore-owner-v1', /owner marker does not match level.dat/]
+  ]) {
+    const cwd = await setup('fence-' + label, true)
+    const save = join(cwd, worldDir)
+    const level = join(save, 'level.dat')
+    const record = join(save, marker)
+    const server = await start(cwd)
+    const before = await readFile(level)
+    const original = await readFile(record)
+    const replacement = label === 'lock'
+      ? Buffer.from('replacement session, preserve exactly\n')
+      : Buffer.alloc(32, original[0] === 97 ? 98 : 97)
+    await writeFile(record, replacement)
+    server.proc.stdin.end('time set 17300\nstop\n')
+    await until(() => server.done, 'Ownership-fenced server did not stop', () => server.error)
+    assert.ok((await server.closed).code > 0, 'Metadata save did not refuse replaced ' + label)
+    assert.ok(server.lines.some(line => refusal.test(line)), server.lines.join('\n'))
+    assert.ok(server.lines.some(line => /world storage could not finish/i.test(line)), 'Missing controlled disk error')
+    assert.deepEqual(await readFile(level), before)
+    assert.deepEqual(await readFile(record), replacement)
+    if (label === 'lock') await rm(record)
+    else await writeFile(record, original)
+    await stop(await start(cwd))
+    console.log(`PASS level metadata checkpoint: replaced ${label} was refused, bytes preserved, owned restart recovered.`)
+  }
+}
+
 try {
   const cwd = await setup('persistent', true)
   let server = await start(cwd)
@@ -710,6 +740,7 @@ try {
   if (process.env.MC_STORAGE_UPGRADE_STAGING === '1') await legacyUpgradeStaging()
   if (process.env.MC_STORAGE_SPAWN_ROTATION === '1') await persistedSpawnRotation()
   if (process.env.MC_STORAGE_STALE_PLACEHOLDER === '1') await staleSavePlaceholder()
+  if (process.env.MC_STORAGE_LEVEL_OWNERSHIP === '1') await levelOwnership()
 } catch (error) {
   if (running) console.error(running.lines.slice(-18).join('\n'))
   throw error

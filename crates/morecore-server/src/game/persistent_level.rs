@@ -40,6 +40,8 @@ pub enum PersistentLevelError {
         "MoreCore world is locked; if the previous server crashed, remove {SESSION_FILE} only after confirming that it is stopped"
     )]
     Locked,
+    #[error("managed world session lock changed or disappeared; refusing to checkpoint level.dat")]
+    LostSession,
     #[error("unsafe flat world profile for persistent mode: {0}")]
     Flat(&'static str),
     #[error(
@@ -117,7 +119,9 @@ impl OfflineWorldLease {
                 require_dir(&terrain)?;
                 require_dir(&terrain.join("region"))?;
             }
-            Some(_) => return Err(PersistentLevelError::Unowned("unknown managed terrain mode")),
+            Some(_) => {
+                return Err(PersistentLevelError::Unowned("unknown managed terrain mode"));
+            }
         }
         check_optional_dir(&root.join("playerdata"))?;
         extract(&level, dimension)?;
@@ -363,6 +367,11 @@ impl PersistentLevel {
     /// Must be called off the tick loop. Conflicting edits by another process are rejected.
     pub fn save(&mut self, metadata: WorldMetadata) -> Result<(), PersistentLevelError> {
         validate_metadata(metadata, self.dimension)?;
+        require_dir(&self.root)?;
+        self._session.verify()?;
+        let owner = self.root.join(OWNER_FILE);
+        require_file(&owner)?;
+        owned_marker(&self.level, &read_owner(&owner)?)?;
         let path = self.root.join(LEVEL_FILE);
         require_file(&path)?;
         if LevelData::read(&path)? != self.level {
@@ -872,18 +881,25 @@ impl WorldSession {
             Err(error) => Err(error.into()),
         }
     }
+
+    fn verify(&self) -> Result<(), PersistentLevelError> {
+        let mut current = Vec::new();
+        if !fs::symlink_metadata(&self.path).is_ok_and(|meta| meta.is_file())
+            || File::open(&self.path)
+                .and_then(|file| file.take(128).read_to_end(&mut current))
+                .is_err()
+            || current != self.token.as_bytes()
+        {
+            return Err(PersistentLevelError::LostSession);
+        }
+        Ok(())
+    }
 }
 
 impl Drop for WorldSession {
     fn drop(&mut self) {
         // Never unlink a different owner's lock if a human intervened while the server ran.
-        let mut current = Vec::new();
-        if fs::symlink_metadata(&self.path).is_ok_and(|meta| meta.is_file())
-            && File::open(&self.path)
-                .and_then(|file| file.take(128).read_to_end(&mut current))
-                .is_ok()
-            && current == self.token.as_bytes()
-        {
+        if self.verify().is_ok() {
             if let Err(error) = fs::remove_file(&self.path) {
                 tracing::warn!(%error, "cannot remove MoreCore's world session lock");
             } else if let Some(parent) = self.path.parent() {
@@ -2566,6 +2582,62 @@ mod tests {
             LevelData::read(&path).unwrap().level_name(),
             Some("Someone changed the level")
         );
+    }
+
+    #[test]
+    fn checkpoints_refuse_changed_owner_and_lost_session_even_when_unchanged() {
+        let companion = Fixture::new();
+        let mut intact = companion.open().unwrap();
+        for (marker, remove) in [
+            (SESSION_FILE, true),
+            (SESSION_FILE, false),
+            (OWNER_FILE, true),
+            (OWNER_FILE, false),
+        ] {
+            let f = Fixture::new();
+            let mut world = f.open().unwrap();
+            let root = world.world_root().to_owned();
+            let marker_path = root.join(marker);
+            let level_path = root.join(LEVEL_FILE);
+            let before = fs::read(&level_path).unwrap();
+            let hold = fs::read(&marker_path).unwrap();
+            let replacement = if marker == SESSION_FILE {
+                b"replacement session".to_vec()
+            } else {
+                let first = if hold[0] == b'a' { b'b' } else { b'a' };
+                vec![first; 32]
+            };
+            if remove {
+                fs::remove_file(&marker_path).unwrap();
+            } else {
+                fs::write(&marker_path, &replacement).unwrap();
+            }
+            let unchanged = world.metadata();
+            let mut changed = unchanged;
+            changed.day_time = 17_300;
+            for snapshot in [unchanged, changed] {
+                let err = world.save(snapshot).unwrap_err();
+                match (marker, remove, err) {
+                    (SESSION_FILE, _, PersistentLevelError::LostSession)
+                    | (OWNER_FILE, _, PersistentLevelError::Unowned(_)) => {}
+                    (_, _, error) => panic!("unexpected marker error: {error}"),
+                }
+            }
+            drop(world);
+            assert_eq!(fs::read(&level_path).unwrap(), before);
+            if remove {
+                assert!(!marker_path.exists());
+            } else {
+                assert_eq!(fs::read(&marker_path).unwrap(), replacement);
+            }
+            let mut positive = intact.metadata();
+            positive.day_time += 1;
+            intact.save(positive).unwrap();
+            assert_eq!(intact.metadata(), positive);
+        }
+        let expected = intact.metadata();
+        drop(intact);
+        assert_eq!(companion.open().unwrap().metadata(), expected);
     }
 
     #[cfg(unix)]

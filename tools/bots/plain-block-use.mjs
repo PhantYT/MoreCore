@@ -77,6 +77,7 @@ const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
 const noteRepeaterFixture = process.env.MC_PLAIN_NOTE_REPEATER === '1'
 const noteTorchFixture = process.env.MC_PLAIN_NOTE_TORCH === '1'
 const notePowerFixture = process.env.MC_PLAIN_NOTE_POWER === '1'
+const extendedNoteFixture = process.env.MC_PLAIN_NOTE_EXTENDED_BASES === '1'
 const campfireFixture = process.env.MC_PLAIN_CAMPFIRE_TOOLS === '1'
 const pathFixture = process.env.MC_PLAIN_SHOVEL_PATH === '1'
 const carveFixture = process.env.MC_PLAIN_CARVE_PUMPKIN === '1'
@@ -1336,6 +1337,63 @@ async function check (server, actor, viewer, enabled) {
     }
     assert.ok(pair(rose, 'rose_bush'), 'unrelated intact flower pair changed')
     console.log(`PASS ${actor.version}: ${enabled ? 'tall flowers validate both cells and remove only the matching pair on direct soil loss' : 'legacy tall-flower behavior unchanged'}.`)
+    return
+  }
+  if (extendedNoteFixture) {
+    const base = at(0, 2)
+    const note = base.offset(0, 1, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const events = states.map(() => [])
+    for (const [index, state] of states.entries()) {
+      for (const packet of ['named_sound_effect', 'sound_effect']) {
+        state.bot._client.on(packet, event => {
+          const sound = event.soundName ?? event.sound?.data?.soundName
+          if (typeof sound === 'string' && sound.startsWith('minecraft:block.note_block.')) {
+            events[index].push({ sound, event })
+          }
+        })
+      }
+    }
+    const pairs = [
+      ['iron_block', 'iron_xylophone'], ['soul_sand', 'cow_bell'], ['pumpkin', 'didgeridoo'],
+      ['emerald_block', 'bit'], ['hay_block', 'banjo'], ['glowstone', 'pling']
+    ]
+    await place('stone', 0, base)
+    await place('note_block', 1, note)
+    for (const [index, [material, instrument]] of pairs.entries()) {
+      const current = enabled ? index : 0
+      actor.bot._client.write('block_dig', { status: 0, location: base, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(base, 'air'), 'previous exact note substrate did not break')
+      await place(material, 0, base)
+      await wait(() => prop(note, 'instrument', enabled ? instrument : 'harp'),
+        `material ${material} did not silently bind ${instrument}`)
+      await sendFence()
+      assert.ok(prop(note, 'note', current) && prop(note, 'powered', false) &&
+        events.every(heard => heard.length === current), 'base replacement played audio or changed note/power')
+      select(4)
+      use(note, 1, [0.5, 1, 0.5])
+      if (enabled) {
+        const name = `minecraft:block.note_block.${instrument}`
+        await wait(() => prop(note, 'note', current + 1) &&
+          events.every(heard => heard[current]?.sound === name && heard.length === current + 1),
+          `native ${instrument} sound or pitch step did not appear on both clients`)
+        for (const heard of events) {
+          const { event } = heard[current]
+          assert.equal(event.x, (note.x + 0.5) * 8)
+          assert.equal(event.y, (note.y + 0.5) * 8)
+          assert.equal(event.z, (note.z + 0.5) * 8)
+          assert.equal(event.soundCategory, actor.legacy ? 2 : 'record')
+          assert.equal(event.volume, 3)
+          assert.equal(event.pitch, Math.fround(2 ** ((current + 1 - 12) / 12)))
+        }
+      }
+      await sendFence()
+      assert.ok(prop(note, 'note', current + Number(enabled)) &&
+        events.every(heard => heard.length === current + Number(enabled)),
+        'disabled or duplicate sound or wrong note after direct use')
+    }
+    console.log(`PASS ${actor.version}: ${enabled ? 'six exact known bases rebind silently and play at the preserved pitch' : 'extended note bases remain disabled'}.`)
     return
   }
   if (lilyIceFixture) {
