@@ -632,7 +632,7 @@ impl Region {
         }
     }
 
-    fn plate_occupant(p: &Player, pos: BlockPos) -> bool {
+    fn plate_player_ready(p: &Player, pos: BlockPos) -> bool {
         !p.removed
             && !p.conn.is_closed()
             && p.vitals.is_alive()
@@ -641,7 +641,14 @@ impl Region {
             && p.awaiting_teleport.is_none()
             && !p.dimension_switch_pending
             && p.view.sent.contains(&pos.chunk())
-            && super::block::plate_state::touches(pos, p.pos)
+    }
+
+    fn plate_occupant(p: &Player, pos: BlockPos) -> bool {
+        Self::plate_player_ready(p, pos) && super::block::plate_state::touches(pos, p.pos)
+    }
+
+    fn weighted_occupant(p: &Player, pos: BlockPos) -> bool {
+        Self::plate_player_ready(p, pos) && super::block::plate_state::weighted_touches(pos, p.pos)
     }
 
     fn schedule_plate_release(&mut self, pos: BlockPos, pressed: BlockState, released: BlockState, now: u64) {
@@ -658,6 +665,132 @@ impl Region {
             if let Some(pressed) = self.press_loaded_plate(ctx, pos) {
                 self.notify_block_changes(ctx, &[(pos, pressed)]);
             }
+        }
+        if ctx.config.experimental_weighted_plates {
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    let at = pos.offset(dx, 0, dz);
+                    if Self::weighted_occupant(&self.players[i], at) {
+                        self.try_press_weighted_plate(ctx, at);
+                    }
+                }
+            }
+        }
+    }
+
+    fn weighted_plate_strength(
+        &self,
+        pos: BlockPos,
+        weight: super::block::plate_state::Weight,
+    ) -> Option<u8> {
+        let support = self
+            .chunks
+            .loaded_terrain_block(pos.relative(morecore_types::Direction::Down))?;
+        if !support.is_valid() {
+            return None;
+        }
+        let count = if super::block::plate_state::supports_contact(support) {
+            self.players
+                .iter()
+                .filter(|p| Self::weighted_occupant(p, pos))
+                .count()
+        } else {
+            0
+        };
+        Some(weight.signal(count))
+    }
+
+    fn try_press_weighted_plate(&mut self, ctx: &Shared<'_>, pos: BlockPos) {
+        use super::{
+            block::plate_state::{Weight, weighted_power, with_weighted_power},
+            button_queue::WEIGHTED_PLATE_TICKS,
+        };
+        if !self.may_use(pos.chunk()) || !self.buttons.can_schedule(pos) {
+            return;
+        }
+        let Some(due) = ctx.tick.checked_add(WEIGHTED_PLATE_TICKS) else {
+            return;
+        };
+        let Some(state) = self
+            .chunks
+            .loaded_terrain_block(pos)
+            .filter(|&s| weighted_power(s) == Some(0))
+        else {
+            return;
+        };
+        let Some(weight) = Weight::of(state) else {
+            return;
+        };
+        let Some(level) = self.weighted_plate_strength(pos, weight) else {
+            return;
+        };
+        let Some(pressed) = with_weighted_power(state, level).filter(|_| level > 0) else {
+            return;
+        };
+        if !self.change_blocks_raw(ctx, &[(pos, pressed)], None) {
+            return;
+        }
+        let retained = self.schedule_button(ButtonRelease {
+            kind: ReleaseKind::WeightedPlate,
+            pos,
+            expected: pressed,
+            released: state,
+            due,
+        });
+        debug_assert!(retained, "checked weighted plate admission must remain available");
+        self.notify_block_changes(ctx, &[(pos, pressed)]);
+    }
+
+    fn sample_due_weighted_plate(&mut self, ctx: &Shared<'_>, entry: ButtonRelease) {
+        use super::{
+            block::plate_state::{Weight, with_weighted_power},
+            button_queue::WEIGHTED_PLATE_TICKS,
+        };
+        let pos = entry.pos;
+        if !ctx.config.experimental_weighted_plates
+            || !self.may_use(pos.chunk())
+            || self.chunks.loaded_terrain_block(pos) != Some(entry.expected)
+        {
+            return;
+        }
+        let Some(weight) = Weight::of(entry.expected) else {
+            return;
+        };
+        let future = ctx.tick.checked_add(WEIGHTED_PLATE_TICKS);
+        let Some(level) = self.weighted_plate_strength(pos, weight) else {
+            if let Some(due) = future {
+                self.restore_weighted_event(ButtonRelease { due, ..entry });
+            }
+            return;
+        };
+        let level = future.map_or(0, |_| level);
+        let Some(new) = with_weighted_power(entry.expected, level) else {
+            return;
+        };
+        let changed = new != entry.expected;
+        if changed && !self.change_blocks_raw(ctx, &[(pos, new)], None) {
+            if let Some(due) = future {
+                self.restore_weighted_event(ButtonRelease { due, ..entry });
+            }
+            return;
+        }
+        if let Some(due) = future.filter(|_| level > 0) {
+            self.restore_weighted_event(ButtonRelease {
+                expected: new,
+                due,
+                ..entry
+            });
+        }
+        if changed {
+            self.notify_block_changes(ctx, &[(pos, new)]);
+        }
+    }
+
+    fn restore_weighted_event(&mut self, entry: ButtonRelease) {
+        let restored = self.buttons.requeue_weighted_plate(entry);
+        debug_assert!(restored, "a due weighted event should own its retired slot");
+        if restored {
+            self.sections.add_ref(SectionPos::of(entry.pos.chunk()));
         }
     }
 
@@ -725,6 +858,10 @@ impl Region {
     fn release_due_buttons(&mut self, ctx: &Shared<'_>) {
         for entry in self.buttons.take_due(ctx.tick) {
             self.sections.remove_ref(SectionPos::of(entry.pos.chunk()));
+            if entry.kind == ReleaseKind::WeightedPlate {
+                self.sample_due_weighted_plate(ctx, entry);
+                continue;
+            }
             // The release belongs only to the exact original powered state, never a new block.
             if self.chunks.block(entry.pos) != Some(entry.expected) {
                 continue;

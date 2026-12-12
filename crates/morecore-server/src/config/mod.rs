@@ -115,6 +115,7 @@ pub struct ServerConfig {
     pub experimental_double_chests: bool,
     pub experimental_chest_transfer: bool,
     pub experimental_pressure_plates: bool,
+    pub experimental_weighted_plates: bool,
     pub experimental_direct_redstone: bool,
     pub experimental_flat_wire: bool,
     pub experimental_sloped_wire: bool,
@@ -436,6 +437,11 @@ impl ServerConfig {
             experimental_placement_sound: core.world.experimental_placement_sound,
             experimental_retained_chest_transfer: core.world.experimental_retained_chest_transfer,
             experimental_chests: core.world.experimental_chests
+                && core.world.experimental_block_use
+                && !core.world.persistent,
+            experimental_weighted_plates: core.world.experimental_weighted_plates
+                && core.world.experimental_pressure_plates
+                && core.world.experimental_direct_redstone
                 && core.world.experimental_block_use
                 && !core.world.persistent,
             experimental_pressure_plates: core.world.experimental_pressure_plates

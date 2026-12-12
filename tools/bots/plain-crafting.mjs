@@ -26,7 +26,9 @@ const testWorkbenchShiftStack = process.env.MC_PLAIN_WORKBENCH_SHIFT_STACK === '
 const testFurnaceReuse = process.env.MC_PLAIN_FURNACE_REUSE === '1'
 const testFurnaceOutput = process.env.MC_PLAIN_FURNACE_OUTPUT_CURSOR === '1'
 const testFurnaceStone = process.env.MC_PLAIN_FURNACE_STONE === '1'
-const testFurnace = testFurnaceReuse || testFurnaceOutput || testFurnaceStone || process.env.MC_PLAIN_FURNACE === '1'
+const testFurnaceShiftStage = process.env.MC_PLAIN_FURNACE_SHIFT_STAGE === '1'
+const testFurnace = testFurnaceReuse || testFurnaceOutput || testFurnaceStone ||
+  testFurnaceShiftStage || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbench = testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
   testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || process.env.MC_PLAIN_WORKBENCH === '1'
@@ -373,6 +375,62 @@ async function check (server, state, index, enabled, stems) {
       }
       const progressSeen = (view, atLeast) => state.packets.some(p => p.name === 'craft_progress_bar' &&
         p.windowId === view.windowId && p.property === 2 && p.value >= atLeast)
+      if (testFurnaceShiftStage) {
+        await receiveFurnaceMaterial('cobblestone', 2, 38, true)
+        state.bot.chat('/give @s minecraft:dirt 1')
+        await wait(() => itemName(state.slots[39]) === 'dirt:1', 'non-recipe fixture did not reach inventory')
+        let live = await open()
+        live = await action(live, 33, 1, 0, false)
+        live = await action(live, 30, 1, 0)
+        live = await action(live, 31, 1, 1)
+        live = await action(live, 32, 1, 0, false)
+        live = await action(live, 31, 1, 0, false)
+        assert.equal(itemName(live.items[0]), 'beef:1')
+        assert.equal(itemName(live.items[1]), 'coal:1')
+        assert.equal(itemName(live.items[30]), 'beef:1')
+        assert.equal(itemName(live.items[31]), 'coal:1')
+        assert.equal(itemName(live.items[32]), 'cobblestone:2')
+        assert.equal(itemName(live.items[33]), 'dirt:1')
+        await verifyCursor(live, null)
+        await wait(() => progressSeen(live, 20), 'Shift-selected inputs did not start cooking')
+        const unstage = state.packets.length
+        live = await action(live, 1, 1, 0)
+        assert.equal(itemName(live.items[1]), null)
+        assert.equal(itemName(live.items[31]), 'coal:2')
+        await wait(() => state.packets.slice(unstage).some(p => p.name === 'craft_progress_bar' &&
+          p.windowId === live.windowId && p.property === 2 && p.value === 0), 'unsetting fuel did not cancel progress')
+        live = await action(live, 31, 1, 0)
+        await close(live)
+        assert.equal(itemName(state.slots[36]), 'beef:2')
+        assert.equal(itemName(state.slots[37]), 'coal:2')
+        assert.equal(itemName(state.slots[38]), 'cobblestone:2')
+
+        live = await open()
+        live = await action(live, 32, 1, 0)
+        live = await action(live, 31, 1, 0)
+        const started = performance.now()
+        assert.equal(itemName(live.items[0]), 'cobblestone:1')
+        assert.equal(itemName(live.items[1]), 'coal:1')
+        await wait(() => progressSeen(live, 40), 'second oven did not advance')
+        assert.ok(!state.packets.some(p => p.name === 'window_items' && p.windowId === live.windowId &&
+          itemName(p.items[2]) !== null), 'Shift staging did not honor cook time')
+        const done = () => state.packets.find(p => p.name === 'window_items' && p.windowId === live.windowId &&
+          itemName(p.items[2]) === 'stone:1')
+        await wait(done, 'Shift-staged inputs did not produce stone')
+        assert.ok(performance.now() - started > 9000, '200-tick furnace returned a result too early')
+        live = await action(done(), 2, 1, 0)
+        live = await action(live, 2, 1, 0, false)
+        await close(live)
+        assert.equal(itemName(state.slots[36]), 'beef:2')
+        assert.equal(itemName(state.slots[37]), 'coal:1')
+        assert.equal(itemName(state.slots[38]), 'cobblestone:1')
+        assert.equal(itemName(state.slots[39]), 'dirt:1')
+        assert.equal(itemName(state.slots[44]), 'stone:1')
+        assertFurnaceGround()
+        console.log(`PASS ${state.version}: Shift stages exact input/fuel, refuses occupied or wrong targets, unstaging/close restore, 200 ticks yield one stone.`)
+        return
+      }
+
       if (testFurnaceStone) {
         await receiveFurnaceMaterial('cobblestone', 2, 38, true)
         state.bot.chat('/give @s minecraft:dirt 1')

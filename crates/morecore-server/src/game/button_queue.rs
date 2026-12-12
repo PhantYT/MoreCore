@@ -11,6 +11,7 @@ const ADMISSION_CAP: usize = 128;
 const LAMP_OFF_TICKS: u64 = 4;
 const TORCH_TICKS: u64 = 2;
 const PLATE_TICKS: u64 = 20;
+pub(super) const WEIGHTED_PLATE_TICKS: u64 = 10;
 type OrderKey = (u64, i32, i32, i32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +21,7 @@ pub(super) enum ReleaseKind {
     Repeater,
     Torch,
     Plate,
+    WeightedPlate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,6 +147,17 @@ impl ButtonQueue {
         })
     }
 
+    /// Reinstall an already-admitted weighted plate after taking its due
+    /// record. A region merge can exceed the new-admission limit, but must
+    /// not strand this ongoing source.
+    pub(super) fn requeue_weighted_plate(&mut self, entry: ButtonRelease) -> bool {
+        if entry.kind != ReleaseKind::WeightedPlate || self.by_position.contains_key(&entry.pos) {
+            return false;
+        }
+        self.insert(entry);
+        true
+    }
+
     /// Check existing work without moving its deadline or removing it.
     pub(super) fn peek(&self, pos: BlockPos) -> Option<ButtonRelease> {
         self.ordered.get(self.by_position.get(&pos)?).copied()
@@ -242,6 +255,37 @@ mod tests {
             released,
             due,
         }
+    }
+
+    #[test]
+    fn weighted_plate_existing_event_requeues_when_region_merge_is_over_capacity() {
+        let pos = BlockPos::new(-1, 4, 0);
+        let zero = BlockState::default_of("light_weighted_pressure_plate").unwrap();
+        let weighted = ButtonRelease {
+            kind: ReleaseKind::WeightedPlate,
+            pos,
+            expected: zero.with("power", "1").unwrap(),
+            released: zero,
+            due: 10,
+        };
+        let mut region = ButtonQueue::default();
+        assert!(region.schedule(weighted));
+        let mut other = ButtonQueue::default();
+        let off = BlockState::default_of("redstone_lamp").unwrap();
+        let on = off.with("lit", "true").unwrap();
+        for x in 0..ADMISSION_CAP as i32 {
+            assert!(other.schedule_lamp_off(BlockPos::new(x, 4, 0), on, off, 20));
+        }
+        region.absorb(other);
+        assert_eq!(region.take_due(10), vec![weighted]);
+        assert!(
+            !region.can_schedule(pos),
+            "merge is still at the new-admission limit"
+        );
+        let next = ButtonRelease { due: 20, ..weighted };
+        assert!(region.requeue_weighted_plate(next));
+        assert_eq!(region.peek(pos), Some(next));
+        assert!(!region.requeue_weighted_plate(next));
     }
 
     #[test]

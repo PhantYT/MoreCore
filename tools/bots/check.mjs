@@ -398,12 +398,15 @@ async function checkConcurrentSplits (bots) {
 async function checkWithinChunkVisibility (bots) {
   const [viewer, mover] = bots
   const y = viewer.entity.position.y
+  // Check untouched terrain in the same two target chunks. Earlier block
+  // scenarios can place stone on the test aisle at z=0.
+  const terrainAt = x => new Vec3(x, Math.floor(y) - 1, 8)
   viewer.chat(`/tp 0.5 ${y} 0.5`)
   mover.chat(`/tp 16.8 ${y} 0.5`)
   const posReady = await waitFor(() => Math.abs(viewer.entity.position.x - 0.5) < 0.01 &&
     Math.abs(mover.entity.position.x - 16.8) < 0.01 &&
-    viewer.blockAt(new Vec3(16, Math.floor(y) - 1, 0))?.name === 'grass_block' &&
-    mover.blockAt(new Vec3(0, Math.floor(y) - 1, 0))?.name === 'grass_block', 5000)
+    viewer.blockAt(terrainAt(16))?.name === 'grass_block' &&
+    mover.blockAt(terrainAt(0))?.name === 'grass_block', 5000)
   const sees = (a, b) => Boolean(a.players[b.username]?.entity)
   const hidden = () => !sees(viewer, mover) && !sees(mover, viewer)
   const start = posReady && await waitFor(hidden, 2000)
@@ -411,8 +414,8 @@ async function checkWithinChunkVisibility (bots) {
     `phase=${posReady ? 'visibility' : 'teleport-or-chunks'}`,
     `viewer=${fmt(viewer.entity?.position)}`,
     `mover=${fmt(mover.entity?.position)}`,
-    `viewer floor at x16=${viewer.blockAt(new Vec3(16, Math.floor(y) - 1, 0))?.name ?? 'unloaded'}`,
-    `mover floor at x0=${mover.blockAt(new Vec3(0, Math.floor(y) - 1, 0))?.name ?? 'unloaded'}`,
+    `viewer floor at x16=${viewer.blockAt(terrainAt(16))?.name ?? 'unloaded'}`,
+    `mover floor at x0=${mover.blockAt(terrainAt(0))?.name ?? 'unloaded'}`,
     `sees=${sees(viewer, mover)}/${sees(mover, viewer)}`
   ].join(', ')
   report(start, 'stationary viewer and mover are hidden just outside tracking distance', detail)

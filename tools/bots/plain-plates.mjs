@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const weightedFixture = process.env.MC_PLAIN_WEIGHTED_PLATES === '1'
 const supportFixture = process.env.MC_PLAIN_PLATE_SUPPORT_RESTORE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-plates-'))
 const binary = process.env.MC_PLAIN_PLATES_BINARY
@@ -56,7 +57,9 @@ async function launch (label, experimental) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\n' +
-    (experimental ? 'experimental-pressure-plates = true\n' : ''))
+    (experimental || weightedFixture ? 'experimental-pressure-plates = true\n' : '') +
+    (weightedFixture ? 'experimental-flat-wire = true\n' : '') +
+    (weightedFixture && experimental ? 'experimental-weighted-plates = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -186,6 +189,63 @@ async function check (server, actor, viewer, enabled) {
   const foot = [plate.x + 0.5, plate.y + 0.0625, plate.z + 0.5]
   const plateOn = expected => prop(plate, 'powered', expected)
   const lampOn = expected => prop(lamp, 'lit', expected)
+  if (weightedFixture) {
+    const near = plate.offset(1, 0, 0)
+    const far = plate.offset(2, 0, 0)
+    const bulb = plate.offset(3, 0, 0)
+    const names = (position, name) => both(state => block(state, position)?.name === name)
+    const wire = async (position, slot) => {
+      const item = new Item(actor.bot.registry.itemsByName.redstone.id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
+      select(slot)
+      actor.bot._client.write('block_place', {
+        hand: 0, location: position.offset(0, -1, 0), direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+        insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
+      })
+      await wait(() => names(position, 'redstone_wire'), 'wire deployment was not replicated')
+    }
+    const exact = (level, second, lit) => prop(plate, 'power', level) && prop(near, 'power', level) &&
+      prop(far, 'power', second) && prop(bulb, 'lit', lit)
+    const centered = foot
+    const boxOnly = [plate.x - 0.10, plate.y + 0.0625, plate.z + 0.5]
+    await place('light_weighted_pressure_plate', 0, plate)
+    await wire(near, 1)
+    await wire(far, 1)
+    await place('redstone_lamp', 2, bulb)
+    assert.ok(exact(0, 0, false))
+    positionPacket(actor, boxOnly, true)
+    await sendFence(actor)
+    if (!enabled) {
+      positionPacket(viewer, centered, true)
+      await sendFence(viewer)
+      assert.ok(exact(0, 0, false), 'ordinary plate flag alone enabled weighted plate')
+      console.log(`PASS ${actor.version}: weighted plates stay off unless separately opted in.`)
+      return
+    }
+    assert.ok(exact(1, 0, false), 'light plate did not read an overlapping player AABB as exactly one')
+    positionPacket(viewer, centered, true)
+    await wait(() => exact(2, 1, true), 'two players did not yield exact light-plate 2, dust 2/1')
+    positionPacket(actor, anchor, true)
+    await wait(() => exact(1, 0, false), 'light plate did not resample to one player')
+    positionPacket(viewer, observer, true)
+    await wait(() => exact(0, 0, false), 'light plate did not clear without occupants')
+
+    select(4)
+    actor.bot._client.write('block_dig', { status: 0, location: plate, face: 1, sequence: ++actor.sequence })
+    await wait(() => names(plate, 'air'), 'light plate did not clear for heavy fixture')
+    await place('heavy_weighted_pressure_plate', 0, plate)
+    positionPacket(actor, boxOnly, true)
+    await wait(() => exact(1, 0, false), 'heavy plate did not read first player')
+    positionPacket(viewer, centered, true)
+    await sendFence(viewer)
+    await sleep(600)
+    assert.ok(exact(1, 0, false), 'heavy plate incorrectly uses one analog point per player')
+    positionPacket(actor, anchor, true)
+    positionPacket(viewer, observer, true)
+    await wait(() => exact(0, 0, false), 'heavy plate did not clear without occupants')
+    console.log(`PASS ${actor.version}: weighted plates count grounded overlapping players, exact analog through dust; light 1→2→1→0, heavy remains 1 with two.`)
+    return
+  }
   if (supportFixture) {
     const support = plate
     const mounted = support.offset(0, 1, 0)

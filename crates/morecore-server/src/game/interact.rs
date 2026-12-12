@@ -1970,6 +1970,8 @@ impl Region {
                     (allow_torches && block::torch_state::emits_towards(source, toward))
                         || (config.experimental_pressure_plates
                             && block::plate_state::powered(source) == Some(true))
+                        || (config.experimental_weighted_plates
+                            && block::plate_state::weighted_power(source).is_some_and(|level| level > 0))
                         || (face.is_horizontal()
                             && ((allow_wire && block::wire_state::wire_power(source).is_some_and(|p| p > 0))
                                 || (allow_repeaters && Self::repeater_emits(source, toward))))
@@ -2675,6 +2677,11 @@ impl Region {
         let allow_torches = config.experimental_redstone_torches;
         let allow_plates = config.experimental_pressure_plates;
         let allow_comparators = config.experimental_comparators;
+        let allow_weighted = config.experimental_weighted_plates;
+        let analog = allow_comparators || allow_weighted;
+        let weighted_terminal = allow_weighted
+            .then(|| BlockState::default_of("redstone_block"))
+            .flatten();
         use super::wire_signal::{MAX_NODES, WireNode, solve, solve_with_direct_levels};
         use block::wire_state::{
             WireArm, apply_up_arms, direct_source, is_wire, shape_wire, shape_wire_with_comparators,
@@ -2696,17 +2703,18 @@ impl Region {
         let mut adjacencies = Vec::new();
         let mut up_arms = Vec::new();
         let mut nodes = Vec::new();
-        let mut comparator_levels = Vec::new();
+        let mut direct_levels = Vec::new();
         let mut i = 0;
         while i < positions.len() {
             *budget = budget.checked_sub(1)?;
             let pos = positions[i];
             old.push(self.chunks.block(pos)?);
             let mut neighbors = [BlockState::AIR; 4];
+            let mut sources = [BlockState::AIR; 4];
             let mut edges = [None; 4];
             let mut routed = [None; 4];
             let mut upward = [false; 4];
-            let mut comparator_level = 0;
+            let mut direct_level = 0;
             for (k, side) in SIDES.into_iter().enumerate() {
                 let other = pos.relative(side);
                 if !self.may_use(other.chunk()) {
@@ -2716,14 +2724,25 @@ impl Region {
                 if !state.is_valid() {
                     return None;
                 }
-                neighbors[k] = state;
+                sources[k] = state;
+                if let Some(level) = allow_weighted
+                    .then(|| block::plate_state::weighted_power(state))
+                    .flatten()
+                {
+                    // Weighted plates are side terminals for shape, but seed
+                    // only their actual strength rather than a binary 15.
+                    direct_level = direct_level.max(level);
+                    neighbors[k] = weighted_terminal.unwrap_or(state);
+                } else {
+                    neighbors[k] = state;
+                }
                 if allow_comparators
                     && block::comparator_state::output_direction(state) == Some(side.opposite())
                 {
                     // Unknown is not a level. Leave this component unchanged
                     // instead of fabricating either zero or full strength.
                     let strength = self.comparator_strength_at(other, state, side.opposite())?;
-                    comparator_level = comparator_level.max(strength);
+                    direct_level = direct_level.max(strength);
                 }
                 let adjacent_wire = if is_wire(state) {
                     Some(other)
@@ -2760,15 +2779,15 @@ impl Region {
             }
             nodes.push(WireNode {
                 neighbours: edges,
-                direct: SIDES.into_iter().zip(neighbors).any(|(side, source)| {
+                direct: SIDES.into_iter().zip(sources).any(|(side, source)| {
                     direct_source(source)
                         || (allow_repeaters && Self::repeater_emits(source, side.opposite()))
                         || (allow_torches && block::torch_state::emits_towards(source, side.opposite()))
                         || (allow_plates && block::plate_state::powered(source) == Some(true))
                 }),
             });
-            if allow_comparators {
-                comparator_levels.push(comparator_level);
+            if analog {
+                direct_levels.push(direct_level);
             }
             if config.experimental_sloped_wire {
                 for (target, link) in neighbors.iter_mut().zip(routed) {
@@ -2783,8 +2802,8 @@ impl Region {
             adjacencies.push(neighbors);
             i += 1;
         }
-        let values = if allow_comparators {
-            solve_with_direct_levels(&nodes, &comparator_levels)?
+        let values = if analog {
+            solve_with_direct_levels(&nodes, &direct_levels)?
         } else {
             solve(&nodes)?
         };

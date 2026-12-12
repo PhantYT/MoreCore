@@ -150,12 +150,19 @@ impl Furnace {
                 _ => false,
             };
         }
-        if mode != 0 {
-            return false;
-        }
         let Ok(slot) = usize::try_from(slot) else {
             return false;
         };
+        if mode == 1 {
+            if !self.shift_stage(slot) {
+                return false;
+            }
+            self.timing = None;
+            return true;
+        }
+        if mode != 0 {
+            return false;
+        }
         match slot {
             0 | 1 => {
                 if let Some((source, count)) = self.cursor {
@@ -194,6 +201,34 @@ impl Furnace {
         }
         self.timing = None;
         true
+    }
+
+    /// Stage one backed unit by its authoritative input/fuel classification,
+    /// or return a staged unit to its exact origin. Occupied targets are never
+    /// overwritten and a busy ingredient cursor excludes Shift operations.
+    fn shift_stage(&mut self, slot: usize) -> bool {
+        if self.cursor.is_some() {
+            return false;
+        }
+        match slot {
+            0 | 1 => self.sources[slot].take().is_some(),
+            FIRST_BACKPACK..=38 => {
+                let source = slot - FIRST_BACKPACK;
+                let Some(stack) = self.source_visible(source) else {
+                    return false;
+                };
+                let Some(target) = (0..self.sources.len()).find(|&target| ingredient_for(target, stack.item))
+                else {
+                    return false;
+                };
+                if self.sources[target].is_some() {
+                    return false;
+                }
+                self.sources[target] = Some(source);
+                true
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn output_on_cursor(&self) -> bool {
@@ -473,6 +508,49 @@ mod tests {
         assert_eq!(f.backpack[29], Some(item("cobblestone", 1)));
         assert_eq!(f.backpack[30], Some(item("dirt", 1)));
         assert_eq!(f.backpack[31], Some(item("cooked_beef", 1)));
+    }
+
+    #[test]
+    fn shift_routes_only_one_backed_unit_and_can_unstage_or_reset_cooking() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("beef", 2));
+        backpack[28] = Some(item("coal", 2));
+        backpack[29] = Some(item("cobblestone", 2));
+        backpack[30] = Some(item("dirt", 1));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(f.click(30, 0, 0));
+        assert!(!f.click(31, 1, 0));
+        assert!(f.click(30, 0, 0));
+        assert!(!f.click(33, 1, 0));
+        assert!(f.click(32, 1, 0));
+        assert!(f.click(31, 1, 1));
+        assert!(!f.click(30, 1, 0));
+        assert!(!f.click(31, 1, 0));
+        assert_eq!(f.contents().0[0], Some(item("cobblestone", 1)));
+        assert_eq!(f.contents().0[1], Some(item("coal", 1)));
+        assert_eq!(f.contents().0[32], Some(item("cobblestone", 1)));
+        assert_eq!(f.contents().1, None);
+        for tick in 0..50 {
+            assert!(f.tick(tick).is_none());
+        }
+        assert!(f.click(1, 1, 0));
+        assert_eq!(f.contents().0[31], Some(item("coal", 2)));
+        assert!(f.tick(50).is_none());
+        assert_eq!(f.properties(50), [0, 1600, 0, 200]);
+        assert!(f.click(31, 1, 0));
+        assert_eq!(f.backpack, backpack);
+        for tick in 51..251 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(251).unwrap();
+        f.adopt(done);
+        assert_eq!(f.contents().0[2], Some(item("stone", 1)));
+        assert!(f.click(2, 1, 0));
+        assert_eq!(f.backpack[27], Some(item("beef", 2)));
+        assert_eq!(f.backpack[28], Some(item("coal", 1)));
+        assert_eq!(f.backpack[29], Some(item("cobblestone", 1)));
+        assert_eq!(f.backpack[30], Some(item("dirt", 1)));
+        assert_eq!(f.backpack[35], Some(item("stone", 1)));
     }
 
     #[test]

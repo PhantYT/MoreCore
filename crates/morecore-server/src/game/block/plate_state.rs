@@ -76,9 +76,92 @@ pub(in crate::game) fn touches(pos: BlockPos, feet: [f64; 3]) -> bool {
     within(pos.x, x, HORIZONTAL) && within(pos.y, y, VERTICAL) && within(pos.z, z, HORIZONTAL)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::game) enum Weight {
+    Light,
+    Heavy,
+}
+
+impl Weight {
+    pub(in crate::game) fn of(state: BlockState) -> Option<Self> {
+        if !state.is_valid() {
+            return None;
+        }
+        match state.block().name {
+            "light_weighted_pressure_plate" => Some(Self::Light),
+            "heavy_weighted_pressure_plate" => Some(Self::Heavy),
+            _ => None,
+        }
+    }
+
+    pub(in crate::game) fn signal(self, players: usize) -> u8 {
+        match self {
+            Self::Light => players.min(15) as u8,
+            Self::Heavy => players.min(150).div_ceil(10) as u8,
+        }
+    }
+}
+
+pub(in crate::game) fn weighted_power(state: BlockState) -> Option<u8> {
+    Weight::of(state)?;
+    state.get("power")?.parse::<u8>().ok().filter(|n| *n <= 15)
+}
+
+pub(in crate::game) fn with_weighted_power(state: BlockState, level: u8) -> Option<BlockState> {
+    weighted_power(state)?;
+    let value = super::wire_state::LEVELS.get(usize::from(level))?;
+    state.with("power", value)
+}
+
+/// Known player width intersects the inset horizontally. We intentionally
+/// require grounded feet within the plate's shallow vertical contact band.
+pub(in crate::game) fn weighted_touches(pos: BlockPos, feet: [f64; 3]) -> bool {
+    let [x, y, z] = feet;
+    let horizontal = |origin: i32, coordinate: f64| {
+        let origin = f64::from(origin);
+        let half = 0.3;
+        coordinate + half > origin + 0.125 && coordinate - half < origin + 0.875
+    };
+    (f64::from(pos.y)..=f64::from(pos.y) + 0.25).contains(&y) && horizontal(pos.x, x) && horizontal(pos.z, z)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_weighted_levels_and_horizontal_player_footprint() {
+        let light = BlockState::default_of("light_weighted_pressure_plate").unwrap();
+        let heavy = BlockState::default_of("heavy_weighted_pressure_plate").unwrap();
+        for (count, light_level, heavy_level) in [
+            (0, 0, 0),
+            (1, 1, 1),
+            (2, 2, 1),
+            (10, 10, 1),
+            (11, 11, 2),
+            (15, 15, 2),
+            (150, 15, 15),
+            (usize::MAX, 15, 15),
+        ] {
+            for (at, level) in [(light, light_level), (heavy, heavy_level)] {
+                assert_eq!(Weight::of(at).unwrap().signal(count), level);
+                assert_eq!(
+                    with_weighted_power(at, level).and_then(weighted_power),
+                    Some(level)
+                );
+            }
+        }
+        assert_eq!(
+            weighted_power(BlockState::default_of("stone_pressure_plate").unwrap()),
+            None
+        );
+        let pos = BlockPos::new(-16, 5, 15);
+        assert!(weighted_touches(pos, [-16.1, 5.1, 15.5]));
+        assert!(!touches(pos, [-16.1, 5.1, 15.5]));
+        assert!(!weighted_touches(pos, [-16.18, 5.1, 15.5]));
+        assert!(!weighted_touches(pos, [-16.1, 5.251, 15.5]));
+        assert!(!weighted_touches(pos, [-16.1, 5.1, f64::NAN]));
+    }
 
     #[test]
     fn supported_boolean_pressure_plates_only() {
