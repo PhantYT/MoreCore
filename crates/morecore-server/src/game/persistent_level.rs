@@ -1460,10 +1460,10 @@ fn canonical_import_record_in_dimension(
     flat_import: bool,
     dimension: Dimension,
 ) -> Result<Option<Cow<'_, [u8]>>, String> {
-    use morecore_nbt::{ReadLimits, read_named, write_named};
+    use morecore_nbt::{ReadLimits, read_named_with_duplicates, write_named};
 
     let mut slice = raw;
-    let (name, mut root) = read_named(
+    let (name, mut root, duplicate_keys) = read_named_with_duplicates(
         &mut slice,
         ReadLimits {
             max_depth: 64,
@@ -1473,6 +1473,9 @@ fn canonical_import_record_in_dimension(
     .map_err(|e| e.to_string())?;
     if !slice.is_empty() {
         return Err("trailing bytes in terrain NBT".into());
+    }
+    if duplicate_keys {
+        return Err("duplicate keys in terrain NBT".into());
     }
     for (field, expected) in [
         ("DataVersion", DATA_VERSION_1_21_11),
@@ -2124,6 +2127,16 @@ mod tests {
         };
         let raw = encode(&root);
         assert!(matches!(canonical_import_record(&raw, pos, true), Ok(None)));
+        let duplicate = [
+            &raw[..raw.len() - 1],
+            b"\x03\x00\x04Test\x00\x00\x00\x01\x03\x00\x04Test\x00\x00\x00\x02\x00",
+        ]
+        .concat();
+        assert!(
+            canonical_import_record(&duplicate, pos, true)
+                .unwrap_err()
+                .contains("duplicate keys")
+        );
         assert!(canonical_import_record(&raw, ChunkPos::new(0, 0), true).is_err());
         let mut trailing = raw.clone();
         trailing.push(0);

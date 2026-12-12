@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { gunzipSync, gzipSync } from 'node:zlib'
+import { deflateSync, gunzipSync, gzipSync, inflateSync } from 'node:zlib'
 import mineflayer from 'mineflayer'
 import prismarineItem from 'prismarine-item'
 import nbt from 'prismarine-nbt'
@@ -232,9 +232,26 @@ async function externalizeRecord (bytes, entry, regions) {
   return { path, payload, record }
 }
 
+function addDuplicateChunkTag (bytes, slot) {
+  const { start, count, length, marker } = regionRecord(bytes, slot)
+  assert.equal(marker, 2)
+  const raw = inflateSync(bytes.subarray(start + 5, start + 4 + length))
+  assert.equal(raw.at(-1), 0)
+  const repeated = Buffer.from('0300045465737400000001030004546573740000000200', 'hex')
+  const payload = deflateSync(Buffer.concat([raw.subarray(0, -1), repeated]))
+  assert.ok(payload.length + 5 <= count * 4096)
+  const changed = Buffer.from(bytes)
+  changed.fill(0, start, start + count * 4096)
+  changed.writeUInt32BE(payload.length + 1, start)
+  changed[start + 4] = marker
+  payload.copy(changed, start + 5)
+  return changed
+}
+
 async function boundaryStorage (mode = 'inline') {
   const lz4 = mode === 'lz4' || mode === 'inspect'
   const external = (mode === 'external' || mode === 'external-inspect') ? boundaryColumns[1] : undefined
+  const duplicated = mode === 'duplicate-keys' ? boundaryColumns[1] : undefined
   const cwd = await setup(`boundaries-${mode}`, true)
   let server = await start(cwd)
   await joinPlayer(server, '1.21.11', 'Bounds')
@@ -260,6 +277,9 @@ async function boundaryStorage (mode = 'inline') {
     } else if (entry === external) {
       sidecar = await externalizeRecord(bytes, entry, regions)
       bytes = sidecar.record
+      await writeFile(path, bytes)
+    } else if (entry === duplicated) {
+      bytes = addDuplicateChunkTag(bytes, slot)
       await writeFile(path, bytes)
     }
     baseline.set(file, bytes)
@@ -322,13 +342,14 @@ async function boundaryStorage (mode = 'inline') {
   server = await start(cwd)
   const editor = await joinPlayer(server, '1.21.11', 'Bounds')
   await checkClients(server, false)
-  if (external) {
-    const pos = new Vec3(external.x, 15, external.z)
-    assert.equal(editor.blockAt(pos)?.name, external.blocks[0], 'Editor received the external block')
+  const protectedColumn = external ?? duplicated
+  if (protectedColumn) {
+    const pos = new Vec3(protectedColumn.x, 15, protectedColumn.z)
+    assert.equal(editor.blockAt(pos)?.name, protectedColumn.blocks[0], 'Editor received the protected block')
     server.proc.stdin.write(`setblock ${pos.x} ${pos.y} ${pos.z} air\n`)
     await until(() => server.lines.some(line => line.includes('Block is not in a loaded, writable chunk.')),
-      'External block edit was not explicitly refused', () => editor.storageError)
-    assert.equal(editor.blockAt(pos)?.name, external.blocks[0], 'External block changed in the live view')
+      'Protected block edit was not explicitly refused', () => editor.storageError, 3000)
+    assert.equal(editor.blockAt(pos)?.name, protectedColumn.blocks[0], 'Protected block changed in the live view')
   }
   server.proc.stdin.write('setblock -1 16 -1 air\n')
   await until(() => editor.blockAt(new Vec3(-1, 16, -1))?.name === 'air',
@@ -348,6 +369,14 @@ async function boundaryStorage (mode = 'inline') {
     assert.deepEqual(await readFile(sidecar.path), sidecar.payload, 'Sidecar bytes changed')
     assert.deepEqual(await readFile(join(regions, external.file)), sidecar.record, 'External marker or its region changed')
     console.log('PASS external Anvil: all three clients read the sidecar; rejected edit and neighboring save leave both files unchanged.')
+    return
+  }
+  if (duplicated) {
+    const { stdout } = await promisify(execFile)(binary, ['world-inspect', '--deep', join(cwd, worldDir)],
+      { timeout: 15_000 })
+    assert.match(stdout, /1 restricted inline FULL \{"duplicate NBT key": 1\}/)
+    assert.deepEqual(await readFile(join(regions, duplicated.file)), baseline.get(duplicated.file))
+    console.log('PASS duplicate chunk NBT: all three clients read terrain; edit refused, original region unchanged, neighboring edit persisted.')
     return
   }
   console.log(lz4
@@ -673,6 +702,7 @@ try {
   if (process.env.MC_STORAGE_LZ4_INSPECT === '1') await boundaryStorage('inspect')
   if (process.env.MC_STORAGE_EXTERNAL === '1') await boundaryStorage('external')
   if (process.env.MC_STORAGE_EXTERNAL_INSPECT === '1') await boundaryStorage('external-inspect')
+  if (process.env.MC_STORAGE_DUPLICATE_CHUNK_KEYS === '1') await boundaryStorage('duplicate-keys')
   if (process.env.MC_STORAGE_VERTICAL_BOUNDS === '1') await verticalStorage()
   if (process.env.MC_STORAGE_EMPTY_REGION === '1') await emptyRegionStorage()
   if (process.env.MC_STORAGE_IMPORT_PLACEHOLDER === '1') await importPlaceholderStorage()

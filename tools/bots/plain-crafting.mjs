@@ -18,7 +18,8 @@ const binary = process.env.MC_PLAIN_CRAFTING_BINARY
   ? resolve(process.env.MC_PLAIN_CRAFTING_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const testOutputThrow = process.env.MC_PLAIN_CRAFTING_OUTPUT_THROW === '1'
-const testWorkbench = process.env.MC_PLAIN_WORKBENCH === '1'
+const testWorkbenchMulti = process.env.MC_PLAIN_WORKBENCH_MULTI === '1'
+const testWorkbench = testWorkbenchMulti || process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainCraft${index}`, level: 3 }))
@@ -244,7 +245,8 @@ async function check (server, state, index, enabled, stems) {
   }
 
   if (testWorkbench) {
-    await receive('cobblestone', 9)
+    const initial = testWorkbenchMulti ? 64 : 9
+    await receive('cobblestone', initial)
     const table = { x: Math.floor(x + 2), y: 3, z: 5 }
     const interact = () => state.bot._client.write('block_place', {
       hand: 0, location: table, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
@@ -257,7 +259,7 @@ async function check (server, state, index, enabled, stems) {
       interact()
       await teleport(server, state, [x + 2, 4, 5.5])
       assert.equal(since(first, 'open_window'), undefined, 'workbench opt-in must default to off')
-      assert.equal(itemName(state.slots[36]), 'cobblestone:9')
+      assert.equal(itemName(state.slots[36]), `cobblestone:${initial}`)
       console.log(`PASS ${state.version}: no crafting-table screen without explicit opt-in.`)
       return
     }
@@ -303,6 +305,59 @@ async function check (server, state, index, enabled, stems) {
       state.bot._client.write('close_window', { windowId: window.windowId })
       await wait(() => since(first, 'window_items', 0), 'closing did not reconcile real inventory')
     }
+    if (testWorkbenchMulti) {
+      await teleport(server, state, [x, 4, 5.5])
+      state.bot.chat('/morecore test-item cobblestone 4')
+      await wait(() => state.drops.length === 2, 'second source stack was not spawned')
+      positionPacket(state, [x + 2, 4, 5.5])
+      await wait(() => itemName(state.slots[37]) === 'cobblestone:4' && state.removals.includes(state.drops[1].entityId),
+        'second real stack did not reach a different slot')
+
+      const stage = async () => {
+        let view = await open()
+        assert.equal(itemName(view.items[37]), 'cobblestone:64')
+        assert.equal(itemName(view.items[38]), 'cobblestone:4')
+        view = await action(view, 38, 0, 0)
+        for (const cell of [1, 2, 3, 4]) view = await action(view, cell, 0, 1)
+        await verifyCursor(view, null)
+        view = await action(view, 37, 0, 0)
+        await verifyCursor(view, 'cobblestone:64')
+        for (const cell of [6, 7, 8, 9]) view = await action(view, cell, 0, 1)
+        view = await action(view, 37, 0, 0)
+        assert.equal(itemName(view.items[0]), 'furnace:1')
+        assert.equal(itemName(view.items[37]), 'cobblestone:60')
+        assert.equal(itemName(view.items[38]), null)
+        return view
+      }
+
+      let live = await stage()
+      const first = state.packets.length
+      state.bot.chat('/morecore test-item stone 1')
+      await wait(() => state.drops.length === 3, 'authoritative inventory edit fixture did not spawn')
+      positionPacket(state, [x + 4, 4, 5.5])
+      await wait(() => since(first, 'close_window', live.windowId) && since(first, 'window_items', 0) &&
+        state.removals.includes(state.drops[2].entityId), 'ordinary pickup did not close and reconcile staged workbench')
+      assert.equal(itemName(state.slots[36]), 'cobblestone:64')
+      assert.equal(itemName(state.slots[37]), 'cobblestone:4')
+      assert.equal(itemName(state.slots[38]), 'stone:1')
+      await teleport(server, state, [x + 2, 4, 5.5])
+
+      live = await stage()
+      live = await action(live, 0, 1, 0)
+      assert.equal(itemName(live.items[0]), null)
+      assert.equal(itemName(live.items[37]), 'cobblestone:60')
+      assert.equal(itemName(live.items[38]), null)
+      assert.equal(itemName(live.items[39]), 'stone:1')
+      assert.equal(itemName(live.items[45]), 'furnace:1')
+      await close(live)
+      assert.equal(itemName(state.slots[36]), 'cobblestone:60')
+      assert.equal(itemName(state.slots[37]), null)
+      assert.equal(itemName(state.slots[44]), 'furnace:1')
+      assert.equal(state.drops.length, 3, 'crafting spawned extra ground entities')
+      console.log(`PASS ${state.version}: two real sources debit exactly 4+4; outside inventory edit closes projection without spending either stack.`)
+      return
+    }
+
     let live = await open()
     assert.equal(itemName(live.items[37]), 'cobblestone:9')
     live = await action(live, 37, 0, 0)

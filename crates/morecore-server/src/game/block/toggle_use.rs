@@ -377,12 +377,18 @@ pub(in crate::game) fn is_copper_bulb(state: BlockState) -> bool {
 pub(in crate::game) fn direct_copper_bulb_power(
     state: BlockState,
     neighbors: [Option<BlockState>; 6],
+    allow_repeaters: bool,
 ) -> Option<BlockState> {
     if !is_copper_bulb(state) {
         return None;
     }
     let old = state.get("powered")? == "true";
-    let next = adjacent_redstone_block(neighbors)?;
+    let repeater_powers = allow_repeaters
+        && Direction::ALL.into_iter().zip(neighbors).any(|(side, neighbor)| {
+            neighbor.is_some_and(|source| super::repeater_state::powers_toward(source, side.opposite()))
+        });
+    let next = repeater_powers || adjacent_redstone_block(neighbors)?;
+
     (old != next).then_some(())?;
     if next {
         let lit = if state.get("lit")? == "true" {
@@ -780,16 +786,38 @@ mod tests {
             let on = latched_on.with("powered", "false").unwrap();
             let latched_off = dark.with("powered", "true").unwrap();
             assert!(is_copper_bulb(dark));
-            assert_eq!(direct_copper_bulb_power(dark, active), Some(latched_on));
-            assert_eq!(direct_copper_bulb_power(latched_on, active), None);
-            assert_eq!(direct_copper_bulb_power(latched_on, unknown), None);
-            assert_eq!(direct_copper_bulb_power(latched_on, dry), Some(on));
-            assert_eq!(direct_copper_bulb_power(on, dry), None);
-            assert_eq!(direct_copper_bulb_power(on, active), Some(latched_off));
-            assert_eq!(direct_copper_bulb_power(latched_off, dry), Some(dark));
+            assert_eq!(direct_copper_bulb_power(dark, active, false), Some(latched_on));
+            assert_eq!(direct_copper_bulb_power(latched_on, active, false), None);
+            assert_eq!(direct_copper_bulb_power(latched_on, unknown, false), None);
+            assert_eq!(direct_copper_bulb_power(latched_on, dry, false), Some(on));
+            assert_eq!(direct_copper_bulb_power(on, dry, false), None);
+            assert_eq!(direct_copper_bulb_power(on, active, false), Some(latched_off));
+            assert_eq!(direct_copper_bulb_power(latched_off, dry, false), Some(dark));
         }
         let lamp = BlockState::default_of("redstone_lamp").unwrap();
-        assert_eq!(direct_copper_bulb_power(lamp, active), None);
+        assert_eq!(direct_copper_bulb_power(lamp, active, false), None);
+    }
+
+    #[test]
+    fn copper_bulb_admits_only_enabled_directional_repeater_output() {
+        let dark = BlockState::default_of("copper_bulb").unwrap();
+        let on = dark.with("lit", "true").unwrap().with("powered", "true").unwrap();
+        let retained = on.with("powered", "false").unwrap();
+        let repeater = BlockState::parse("repeater[facing=west,powered=true]").unwrap();
+        let at = |side| Direction::ALL.into_iter().position(|d| d == side).unwrap();
+        let mut neighbors = [None; 6];
+        neighbors[at(Direction::West)] = Some(repeater);
+        assert_eq!(direct_copper_bulb_power(dark, neighbors, true), Some(on));
+        assert_eq!(direct_copper_bulb_power(dark, neighbors, false), None);
+        neighbors = [Some(BlockState::AIR); 6];
+        neighbors[at(Direction::East)] = Some(repeater);
+        assert_eq!(direct_copper_bulb_power(dark, neighbors, true), None);
+        assert_eq!(direct_copper_bulb_power(on, neighbors, true), Some(retained));
+        neighbors[at(Direction::West)] = Some(repeater);
+        neighbors[at(Direction::North)] = BlockState::default_of("redstone_block");
+        assert_eq!(direct_copper_bulb_power(on, neighbors, true), None);
+        neighbors[at(Direction::North)] = Some(BlockState::AIR);
+        assert_eq!(direct_copper_bulb_power(on, neighbors, true), None);
     }
 
     #[test]

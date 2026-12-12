@@ -903,12 +903,18 @@ impl ChunkNbt {
         let gateway_exits = exact_gateway_exits(&chunk, &original);
         let retained_block_ticks = RetainedTicks::from_canonical_document(&original, &chunk, TickKind::Block);
         let retained_fluid_ticks = RetainedTicks::from_canonical_document(&original, &chunk, TickKind::Fluid);
-        let terrain_edit_blocker = known_terrain_edit_blocker(
-            &original,
-            entries,
-            matches!(retained_block_ticks, RetainedTicks::Scoped(_)),
-            matches!(retained_fluid_ticks, RetainedTicks::Scoped(_)),
-        );
+        let terrain_edit_blocker = if retained_duplicate_keys {
+            // The NBT view uses last-wins values. Rewriting that view would lose
+            // the earlier entries, even if an edit is unrelated to those keys.
+            Some("duplicate NBT key")
+        } else {
+            known_terrain_edit_blocker(
+                &original,
+                entries,
+                matches!(retained_block_ticks, RetainedTicks::Scoped(_)),
+                matches!(retained_fluid_ticks, RetainedTicks::Scoped(_)),
+            )
+        };
         Ok(Self {
             chunk: Arc::new(chunk),
             original: Arc::new(original),
@@ -923,6 +929,11 @@ impl ChunkNbt {
     }
 
     pub fn encode(&self) -> Result<Vec<u8>> {
+        // Even a clean re-encode would collapse duplicate keys in the retained
+        // template. Leave the original Anvil record untouched instead.
+        if self.retained_duplicate_keys {
+            return Err(ChunkNbtError::UnsafeEdit("duplicate NBT key"));
+        }
         let mut bytes = Vec::new();
         if self.dirty != TerrainDirty::Clean {
             let root = self.updated_root()?;
@@ -1119,6 +1130,28 @@ mod tests {
         assert!(!reloaded.can_edit_block(pos));
         reloaded.chunk_mut();
         assert!(!reloaded.replace_retained_plain_chest(pos, &updated, &updated));
+    }
+
+    #[test]
+    fn duplicate_opaque_keys_leave_terrain_readable_but_prevent_edit_and_reencode() {
+        let pos = BlockPos::new(-527, 60, 502);
+        let mut chunk = flat();
+        let state = BlockState::parse("stone").unwrap();
+        chunk.set_block(pos.x, pos.y, pos.z, state);
+        let mut raw = ChunkNbt::from_chunk(chunk).encode().unwrap();
+        // Insert two benign test tags before TAG_End. Compound::insert cannot
+        // create repeated keys because that would replace the earlier value.
+        assert_eq!(raw.pop(), Some(0));
+        raw.extend_from_slice(b"\x03\x00\x04Test\x00\x00\x00\x01\x03\x00\x04Test\x00\x00\x00\x02\x00");
+        let mut doc = decode(&raw).unwrap();
+        assert_eq!(doc.chunk().block(pos.x, pos.y, pos.z), state);
+        assert!(!doc.permits_terrain_edit());
+        assert!(!doc.can_edit_block(pos));
+        assert_eq!(doc.edit_block(pos, BlockState::AIR, false), None);
+        assert!(matches!(
+            doc.encode(),
+            Err(ChunkNbtError::UnsafeEdit("duplicate NBT key"))
+        ));
     }
 
     #[test]

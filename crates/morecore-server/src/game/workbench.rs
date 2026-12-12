@@ -1,5 +1,5 @@
 //! A bounded 3×3 recipe window in volatile worlds. The cursor and cells are a
-//! projection of a single attested cobblestone stack until a whole craft commits.
+//! projection of attested cobblestone stacks until a whole craft commits.
 
 use morecore_data::item_by_name;
 use morecore_protocol::packets::play::ItemStack;
@@ -19,9 +19,10 @@ pub(super) struct Workbench {
     pub state_id: i32,
     pub legacy_rejection: Option<i16>,
     pub backpack: Backpack,
-    source: Option<usize>,
-    grid: u16,
-    held: i32,
+    /// One source slot for every staged unit. No real item is moved yet.
+    grid: [Option<usize>; GRID],
+    /// Units lifted from one real slot; unused units return only to that slot.
+    cursor: Option<(usize, i32)>,
 }
 
 impl Workbench {
@@ -32,14 +33,16 @@ impl Workbench {
             state_id: 0,
             legacy_rejection: None,
             backpack,
-            source: None,
-            grid: 0,
-            held: 0,
+            grid: [None; GRID],
+            cursor: None,
         }
     }
 
     fn result(&self) -> Option<ItemStack> {
-        if self.grid != FURNACE_RING {
+        let mask = self.grid.iter().enumerate().fold(0, |mask, (cell, source)| {
+            mask | (u16::from(source.is_some()) << cell)
+        });
+        if mask != FURNACE_RING {
             return None;
         }
         Some(ItemStack::new(item_by_name("furnace")?, 1))
@@ -47,52 +50,60 @@ impl Workbench {
 
     fn source_visible(&self, source: usize) -> Option<ItemStack> {
         let stack = self.backpack[source]?;
-        let visible = stack.count - self.held - self.grid.count_ones() as i32;
+        let lifted = self
+            .cursor
+            .map_or(0, |(slot, count)| if slot == source { count } else { 0 });
+        let staged = self.grid.iter().filter(|&&slot| slot == Some(source)).count() as i32;
+        let visible = stack.count - lifted - staged;
         (visible > 0).then_some(ItemStack::new(stack.item, visible))
+    }
+
+    fn visible_backpack(&self) -> Backpack {
+        std::array::from_fn(|source| self.source_visible(source))
     }
 
     pub(super) fn contents(&self) -> ([Option<ItemStack>; WORKBENCH_SLOTS], Option<ItemStack>) {
         let mut slots = [None; WORKBENCH_SLOTS];
         slots[0] = self.result();
-        slots[FIRST_BACKPACK..].copy_from_slice(&self.backpack);
-        let cursor = self.source.and_then(|source| {
-            slots[FIRST_BACKPACK + source] = self.source_visible(source);
-            let item = self.backpack[source]?.item;
-            for (index, slot) in slots[1..FIRST_BACKPACK].iter_mut().enumerate() {
-                if self.grid & (1 << index) != 0 {
-                    *slot = Some(ItemStack::new(item, 1));
-                }
-            }
-            (self.held > 0).then_some(ItemStack::new(item, self.held))
-        });
+        slots[FIRST_BACKPACK..].copy_from_slice(&self.visible_backpack());
+        for (slot, &source) in slots[1..FIRST_BACKPACK].iter_mut().zip(&self.grid) {
+            *slot =
+                source.and_then(|source| self.backpack[source].map(|stack| ItemStack::new(stack.item, 1)));
+        }
+        let cursor = self
+            .cursor
+            .and_then(|(source, count)| self.backpack[source].map(|stack| ItemStack::new(stack.item, count)));
         (slots, cursor)
     }
 
-    /// Left click the single source stack or its reserved home; right-click one
-    /// into a free cell. Left-click a staged cell onto an empty cursor to undo.
+    /// Left click a source stack, or its home to put the cursor down. Right
+    /// click one into a free cell. Left-click a staged cell onto an empty
+    /// cursor to take it back, preserving the original source for that unit.
     pub(super) fn pickup(&mut self, slot: i16, button: i8) -> bool {
         let Ok(slot) = usize::try_from(slot) else {
             return false;
         };
         match (slot, button) {
-            (1..=GRID, 0) if self.held == 0 && self.grid & (1 << (slot - 1)) != 0 => {
-                self.grid &= !(1 << (slot - 1));
-                self.held = 1;
+            (1..=GRID, 0) if self.cursor.is_none() => {
+                let Some(source) = self.grid[slot - 1].take() else {
+                    return false;
+                };
+                self.cursor = Some((source, 1));
             }
-            (1..=GRID, 1) if self.held > 0 && self.grid & (1 << (slot - 1)) == 0 => {
-                self.grid |= 1 << (slot - 1);
-                self.held -= 1;
+            (1..=GRID, 1) if self.grid[slot - 1].is_none() => {
+                let Some((source, count)) = self.cursor else {
+                    return false;
+                };
+                self.grid[slot - 1] = Some(source);
+                self.cursor = (count > 1).then_some((source, count - 1));
             }
             (FIRST_BACKPACK..=45, 0) => {
                 let source = slot - FIRST_BACKPACK;
-                if self.source.is_some_and(|active| active != source) {
-                    return false;
-                }
-                if self.held > 0 {
-                    self.held = 0;
-                    if self.grid == 0 {
-                        self.source = None;
+                if let Some((home, _)) = self.cursor {
+                    if home != source {
+                        return false;
                     }
+                    self.cursor = None;
                 } else {
                     let Some(stack) = self.source_visible(source) else {
                         return false;
@@ -100,8 +111,7 @@ impl Workbench {
                     if item_by_name("cobblestone") != Some(stack.item) {
                         return false;
                     }
-                    self.source = Some(source);
-                    self.held = stack.count;
+                    self.cursor = Some((source, stack.count));
                 }
             }
             _ => return false,
@@ -112,13 +122,11 @@ impl Workbench {
     /// The caller compares the exact original authoritative backpack before
     /// adopting this plan. No-space and partial recipes never consume anything.
     pub(super) fn craft_plan(&self) -> Option<Backpack> {
-        if self.held != 0 {
+        if self.cursor.is_some() {
             return None;
         }
-        let source = self.source?;
         let result = self.result()?;
-        let mut next = self.backpack;
-        next[source] = self.source_visible(source);
+        let mut next = self.visible_backpack();
         if let Some(slot) = next
             .iter_mut()
             .rev()
@@ -133,9 +141,8 @@ impl Workbench {
 
     pub(super) fn adopt(&mut self, next: Backpack) {
         self.backpack = next;
-        self.source = None;
-        self.grid = 0;
-        self.held = 0;
+        self.grid = [None; GRID];
+        self.cursor = None;
     }
 }
 
@@ -177,6 +184,36 @@ mod tests {
         bench.adopt(next);
         assert!(bench.craft_plan().is_none());
         assert_eq!(bench.contents().0[0], None);
+    }
+
+    #[test]
+    fn multiple_source_slots_debit_only_their_own_staged_cells() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("cobblestone", 3));
+        backpack[28] = Some(item("cobblestone", 6));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        for slot in [1, 2, 3] {
+            assert!(bench.pickup(slot, 1));
+        }
+        assert!(bench.pickup(38, 0));
+        for slot in [4, 6, 7, 8, 9] {
+            assert!(bench.pickup(slot, 1));
+        }
+        assert!(!bench.pickup(37, 0));
+        assert!(bench.pickup(38, 0));
+        assert!(bench.pickup(1, 0));
+        assert!(!bench.pickup(38, 0));
+        assert!(bench.pickup(37, 0));
+        assert_eq!(bench.contents().0[37], Some(item("cobblestone", 1)));
+        assert!(bench.craft_plan().is_none());
+        assert!(bench.pickup(37, 0));
+        assert!(bench.pickup(1, 1));
+        assert_eq!(bench.backpack, backpack);
+        let next = bench.craft_plan().unwrap();
+        assert_eq!(next[27], None);
+        assert_eq!(next[28], Some(item("cobblestone", 1)));
+        assert_eq!(next[35], Some(item("furnace", 1)));
     }
 
     #[test]

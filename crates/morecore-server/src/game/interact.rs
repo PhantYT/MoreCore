@@ -1809,7 +1809,11 @@ impl Region {
             }
             let neighbors = Direction::ALL.map(|side| read(pos.relative(side)));
             if bulb {
-                let Some(replacement) = block::toggle_use::direct_copper_bulb_power(state, neighbors) else {
+                let Some(replacement) = block::toggle_use::direct_copper_bulb_power(
+                    state,
+                    neighbors,
+                    ctx.config.experimental_repeaters,
+                ) else {
                     continue;
                 };
                 if self.change_blocks_raw(ctx, &[(pos, replacement)], None) {

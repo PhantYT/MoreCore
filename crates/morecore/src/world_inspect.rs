@@ -9,7 +9,7 @@ use std::{
 };
 
 use libdeflater::{DecompressionError, Decompressor};
-use morecore_nbt::{ReadLimits, Tag, read_named};
+use morecore_nbt::{ReadLimits, Tag, read_named_with_duplicates};
 use morecore_server::game::{
     level_data::{DATA_VERSION_1_16_5, DATA_VERSION_1_21_4, DATA_VERSION_1_21_11, LevelData},
     playerdata::{Error as PlayerError, PlayerData},
@@ -950,7 +950,7 @@ impl DeepReader {
             _ => unreachable!("checked above"),
         };
         let mut input = nbt;
-        let (_, root) = read_named(
+        let (_, root, duplicate_keys) = read_named_with_duplicates(
             &mut input,
             ReadLimits {
                 max_depth: 64,
@@ -1008,6 +1008,7 @@ impl DeepReader {
         };
         let alternate_geometry = chunk.get("yPos") == Some(&Tag::Int(0));
         let edit = match status {
+            ChunkStatus::Full if duplicate_keys => EditEstimate::ReadOnly("duplicate NBT key"),
             ChunkStatus::Full if chunk.get("yPos") == Some(&Tag::Int(self.expected_y_pos)) => {
                 match morecore_server::game::world_disk::terrain_edit_blocker(chunk) {
                     Ok(Some(reason)) => EditEstimate::ReadOnly(reason),

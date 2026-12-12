@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const bulbRepeaterFixture = process.env.MC_PLAIN_COPPER_BULB_REPEATER === '1'
 const bulbFixture = process.env.MC_PLAIN_COPPER_BULB === '1'
 const anchorFixture = process.env.MC_PLAIN_COMPARATORS_ANCHOR === '1'
 const bottleFixture = process.env.MC_PLAIN_CAULDRON_BOTTLE === '1'
@@ -64,7 +65,8 @@ async function launch (label, experimental) {
     (!bulbFixture || experimental ? 'experimental-direct-redstone = true\n' : '') +
     (experimental ? 'experimental-comparators = true\nexperimental-chests = true\n' +
       'experimental-chest-transfer = true\nexperimental-ground-items = true\n' : '') +
-    ((anchorFixture || cauldronFixture || bulbFixture) && !cakeFixture ? 'experimental-flat-wire = true\n' : '') +
+    ((anchorFixture || cauldronFixture || bulbFixture || bulbRepeaterFixture) && !cakeFixture ? 'experimental-flat-wire = true\n' : '') +
+    (bulbRepeaterFixture && experimental ? 'experimental-repeaters = true\n' : '') +
     (cakeFixture ? 'experimental-vitals = true\nexperimental-food = true\nexperimental-flat-wire = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -210,6 +212,45 @@ async function check (server, actor, viewer, enabled) {
   await place('comparator', 0, comparator)
   assert.ok(prop(comparator, 'facing', 'north') && prop(comparator, 'mode', 'compare') &&
     powered(false), 'unexpected initial comparator geometry or mode')
+  if (bulbRepeaterFixture) {
+    if (!actor.bot.registry.itemsByName.copper_bulb) {
+      assert.equal(actor.version, '1.16.5', 'expected copper bulbs in both modern clients')
+      return
+    }
+    const aimed = input.offset(-1, 0, 0)
+    const aimedSource = aimed.offset(-1, 0, 0)
+    const wrong = input.offset(1, 0, 0)
+    const wrongSource = wrong.offset(0, 0, -1)
+    await place('redstone', 1, output, 'redstone_wire')
+    await place('copper_bulb', 2, input)
+    await place('repeater', 2, wrong)
+    actor.bot._client.write('look', { yaw: -90, pitch: 0, ...ground })
+    await place('repeater', 2, aimed)
+    assert.ok(prop(aimed, 'facing', 'west') && prop(wrong, 'facing', 'north'), 'wrong repeater mount')
+    const bulb = (lit, latch) => prop(input, 'lit', lit) && prop(input, 'powered', latch)
+    const analog = lit => powered(lit) && prop(output, 'power', lit ? 15 : 0)
+    await place('redstone_block', 3, wrongSource)
+    await wait(() => prop(wrong, 'powered', enabled), 'off-axis control repeater did not power')
+    await sendFence()
+    assert.ok(bulb(false, false) && analog(false), 'off-axis repeater toggled bulb')
+    await place('redstone_block', 3, aimedSource)
+    await wait(() => prop(aimed, 'powered', enabled), 'aimed repeater did not power')
+    await sendFence()
+    assert.ok(bulb(enabled, enabled), 'scheduled aimed repeater did not toggle bulb')
+    await wait(() => analog(enabled), 'lit bulb did not propagate analog through comparator')
+    select(4)
+    await dig(aimedSource)
+    await wait(() => prop(aimed, 'powered', false), 'aimed repeater did not release')
+    await sendFence()
+    assert.ok(bulb(enabled, false) && analog(enabled), 'falling repeater edge did not retain bulb light')
+    await place('redstone_block', 3, aimedSource)
+    await wait(() => prop(aimed, 'powered', enabled), 'second pulse did not power aimed repeater')
+    await sendFence()
+    assert.ok(bulb(false, enabled), 'fresh repeater edge did not toggle bulb off')
+    await wait(() => analog(false), 'dark bulb did not retire analog output')
+    console.log(`PASS ${actor.version}: scheduled repeater edges drive the bulb latch and comparator, only when aimed (flag ${enabled}).`)
+    return
+  }
   if (bulbFixture) {
     if (!actor.bot.registry.itemsByName.copper_bulb) {
       assert.equal(actor.version, '1.16.5', 'expected copper bulbs in both modern clients')
