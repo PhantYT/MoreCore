@@ -44,8 +44,11 @@ class RegionFileInterop {
         var unused = new ChunkPos(-32, -1);
         Path path = Path.of(args[1]);
         var info = new RegionStorageInfo("anvil-interop", Level.OVERWORLD, "chunk");
-        var compression = args[0].equals("write-lz4")
-            ? RegionFileVersion.VERSION_LZ4 : RegionFileVersion.VERSION_DEFLATE;
+        var compression = switch (args[0]) {
+            case "write-lz4" -> RegionFileVersion.VERSION_LZ4;
+            case "rewrite-multisector" -> RegionFileVersion.VERSION_NONE;
+            default -> RegionFileVersion.VERSION_DEFLATE;
+        };
         try (RegionFile region = new RegionFile(info, path, path.getParent(), compression, true)) {
             switch (args[0]) {
                 case "write" -> {
@@ -61,6 +64,29 @@ class RegionFileInterop {
                     }
                     if (region.hasChunk(unused)) {
                         throw new AssertionError("Unexpected neighboring chunk");
+                    }
+                }
+                case "rewrite-multisector" -> {
+                    int length = 12_500;
+                    try (var stream = region.getChunkDataInputStream(target)) {
+                        if (stream == null) throw new AssertionError("Missing multisector record");
+                        var input = new DataInputStream(stream);
+                        if (input.readUnsignedByte() != 10 || !input.readUTF().isEmpty()
+                            || input.readUnsignedByte() != 7 || !input.readUTF().equals("blob")
+                            || input.readInt() != length) {
+                            throw new AssertionError("Rust-written multisector NBT header differed");
+                        }
+                        for (int i = 0; i < length; i++) {
+                            if (input.readUnsignedByte() != ((i * 13 + 19) & 255)) {
+                                throw new AssertionError("Rust-written multisector payload differed at " + i);
+                            }
+                        }
+                        if (input.readUnsignedByte() != 0 || input.read() != -1) {
+                            throw new AssertionError("Rust-written multisector NBT ending differed");
+                        }
+                    }
+                    try (var output = region.getChunkDataOutputStream(target)) {
+                        output.write(PAYLOAD);
                     }
                 }
                 case "write-external" -> {

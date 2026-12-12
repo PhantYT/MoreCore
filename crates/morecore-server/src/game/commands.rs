@@ -1021,6 +1021,7 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "paper",
     "leather",
     "iron_ingot",
+    "gold_ingot",
     "flint",
     "pumpkin",
     "egg",

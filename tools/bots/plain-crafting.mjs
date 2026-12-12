@@ -37,7 +37,8 @@ const testWorkbenchSandstoneSlab = process.env.MC_PLAIN_WORKBENCH_SANDSTONE_SLAB
 const testWorkbenchRedSandstoneSlab = process.env.MC_PLAIN_WORKBENCH_RED_SANDSTONE_SLAB === '1'
 const testWorkbenchPaper = process.env.MC_PLAIN_WORKBENCH_PAPER === '1'
 const testWorkbenchCoalBlock = process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
-const testWorkbenchCompass = process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
+const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
+const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
 const testCauldronOffhand = process.env.MC_PLAIN_SURVIVAL_CAULDRON_OFFHAND === '1'
 const testCauldronTopup = process.env.MC_PLAIN_SURVIVAL_CAULDRON_TOPUP === '1'
 const testCauldronRefill = testCauldronTopup || testCauldronOffhand || process.env.MC_PLAIN_SURVIVAL_CAULDRON_REFILL === '1'
@@ -377,7 +378,7 @@ async function check (server, state, index, enabled, stems) {
   if (testWorkbench || testFurnace) {
     const stacked = testWorkbenchCursorRemainder || testWorkbenchOutput || testWorkbenchGridStack || testWorkbenchShiftRemainder || testWorkbenchShiftStack
     const initial = (testFurnaceReuse || testFurnaceOutput || testFurnaceStack) ? 3 : testFurnace ? 2 : testWorkbenchBowl && enabled ? 1 : testWorkbenchCampfire && enabled ? 4 : testWorkbenchPaper ? 7 : testWorkbenchRepeater ? 4 : testWorkbenchTripwire ? 3 : testWorkbenchIronBars ? 13 : testWorkbenchCompass ? 5 : testWorkbenchBucket ? 7 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
-    const input = testFurnace && enabled ? (testFurnaceSmoothStone ? 'cobblestone' : testFurnaceCharcoalRecipe ? 'oak_log' : testFurnacePotato ? 'potato' : testFurnaceKelp ? 'kelp' : testFurnaceSalmon ? 'salmon' : testFurnaceCod ? 'cod' : testFurnacePork ? 'porkchop' : (rawAnimal ?? 'beef')) : (testWorkbenchBowl || testWorkbenchCampfire) && enabled ? 'oak_log' : testWorkbenchPaper && enabled ? 'sugar_cane' : testWorkbenchRepeater && enabled ? 'stone' : (testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire) && enabled ? 'iron_ingot' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
+    const input = testFurnace && enabled ? (testFurnaceSmoothStone ? 'cobblestone' : testFurnaceCharcoalRecipe ? 'oak_log' : testFurnacePotato ? 'potato' : testFurnaceKelp ? 'kelp' : testFurnaceSalmon ? 'salmon' : testFurnaceCod ? 'cod' : testFurnacePork ? 'porkchop' : (rawAnimal ?? 'beef')) : (testWorkbenchBowl || testWorkbenchCampfire) && enabled ? 'oak_log' : testWorkbenchPaper && enabled ? 'sugar_cane' : testWorkbenchRepeater && enabled ? 'stone' : testWorkbenchClock && enabled ? 'gold_ingot' : (testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire) && enabled ? 'iron_ingot' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
     // Other bots' fixtures can be visible at shared login spawn. Entering the
     // isolated plot starts our accounting; a respawn of the same ID is not a
     // duplicate item. Require each known ingredient's metadata AND real pickup.
@@ -1849,27 +1850,28 @@ async function check (server, state, index, enabled, stems) {
     }
 
     if (testWorkbenchCompass) {
+      const result = testWorkbenchClock ? 'clock:1' : 'compass:1'
       await receiveFurnaceMaterial('redstone', 2, 37, true)
       let live = await open()
       live = await action(live, 37, 0, 0)
       for (const cell of [2, 4, 5, 6, 8]) live = await action(live, cell, 0, 1)
-      assert.equal(itemName(live.items[0]), null, 'iron center must not preview')
+      assert.equal(itemName(live.items[0]), null, 'metal center must not preview')
       live = await action(live, 5, 0, 0)
       live = await action(live, 37, 0, 0)
       live = await action(live, 38, 0, 0)
       live = await action(live, 5, 0, 1)
       live = await action(live, 38, 0, 0)
-      assert.equal(itemName(live.items[0]), 'compass:1')
+      assert.equal(itemName(live.items[0]), result)
       live = await action(live, 0, 0, 0)
-      await verifyCursor(live, 'compass:1')
+      await verifyCursor(live, result)
       assert.equal(itemName(live.items[45]), null)
       live = await action(live, 0, 0, 0, false)
       await close(live)
-      assert.equal(itemName(state.slots[36]), 'iron_ingot:1')
+      assert.equal(itemName(state.slots[36]), `${input}:1`)
       assert.equal(itemName(state.slots[37]), 'redstone:1')
-      assert.equal(itemName(state.slots[44]), 'compass:1')
+      assert.equal(itemName(state.slots[44]), result)
       assertFurnaceGround()
-      console.log(`PASS ${state.version}: compass iron cross and redstone center, exact cost, one reserved output after closing with cursor held.`)
+      console.log(`PASS ${state.version}: ${result} from ${input} cross and redstone center, exact cost, one reserved output after closing with cursor held.`)
       return
     }
 

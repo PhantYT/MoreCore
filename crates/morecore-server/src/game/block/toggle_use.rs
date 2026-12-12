@@ -741,6 +741,13 @@ pub(in crate::game) fn bucket_waterlog_candle(state: BlockState) -> Option<Block
     state.with("waterlogged", "true")?.with("lit", "false")
 }
 
+/// Fill the contained source in an exact ordinary sea-pickle stack.
+pub(in crate::game) fn bucket_waterlog_sea_pickle(state: BlockState) -> Option<BlockState> {
+    (state.is_valid() && state.block().name == "sea_pickle" && state.get("waterlogged") == Some("false"))
+        .then(|| state.with("waterlogged", "true"))
+        .flatten()
+}
+
 /// Resolve an ordinary candle item to its exact, initially unlit cake variant.
 pub(in crate::game) fn candle_cake_variant(candle: &str) -> Option<BlockState> {
     if candle != "candle" && !candle.ends_with("_candle") {
@@ -1213,6 +1220,19 @@ mod tests {
         ] {
             assert_eq!(fill_water_cauldron(state), None);
         }
+    }
+
+    #[test]
+    fn bucket_fills_one_contained_source_without_changing_pickle_count() {
+        let read = |s: &str| BlockState::parse(s).unwrap();
+        for count in 1..=4 {
+            let dry = read(&format!("sea_pickle[pickles={count},waterlogged=false]"));
+            let wet = read(&format!("sea_pickle[pickles={count},waterlogged=true]"));
+            assert_eq!(bucket_waterlog_sea_pickle(dry), Some(wet));
+            assert_eq!(bucket_waterlog_sea_pickle(wet), None);
+        }
+        assert_eq!(bucket_waterlog_sea_pickle(read("water[level=0]")), None);
+        assert_eq!(bucket_waterlog_sea_pickle(BlockState(u16::MAX)), None);
     }
 
     #[test]

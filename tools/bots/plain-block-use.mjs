@@ -24,6 +24,7 @@ const lavaCobble = process.env.MC_PLAIN_LAVA_COBBLE === '1'
 const lavaFlowing = lavaCobble || process.env.MC_PLAIN_LAVA_FLOWING === '1'
 const seagrassSandFixture = process.env.MC_PLAIN_SEAGRASS_SAND_SUPPORT === '1'
 const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1' || seagrassSandFixture
+const seaPickleBucketFixture = process.env.MC_PLAIN_SEA_PICKLE_BUCKET === '1'
 const seaPickleWetFixture = process.env.MC_PLAIN_WET_SEA_PICKLE_SUPPORT === '1'
 const wetLanternFixture = process.env.MC_PLAIN_WET_LANTERN_SUPPORT === '1'
 const wetWallSignFixture = process.env.MC_PLAIN_WET_WALL_SIGN_SUPPORT === '1'
@@ -3050,6 +3051,33 @@ async function check (server, actor, viewer, enabled) {
     await wait(() => enabled ? have(hanging, 'water') && prop(hanging, 'level', 0) : have(hanging, 'soul_lantern'),
       'hanging waterlogged lantern did not restore one exact water source')
     console.log(`PASS ${actor.version}: ${enabled ? 'standing and hanging wet lanterns restore source only when their actual mounting block breaks' : 'wet lantern support changes remain disabled'}.`)
+    return
+  }
+  if (seaPickleBucketFixture) {
+    const target = at(0, 2)
+    const control = at(-2, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const exact = (pos, count, wet) => have(pos, 'sea_pickle') && prop(pos, 'pickles', count) && prop(pos, 'waterlogged', wet)
+    await place('sea_pickle', 0, control)
+    await place('sea_pickle', 0, target)
+    use(target, 1)
+    await wait(() => exact(target, 2, false) && exact(control, 1, false), 'actual dry pickle stack and control did not form')
+    const bucket = new Item(actor.bot.registry.itemsByName.water_bucket.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 38, item: Item.toNotch(bucket) })
+    select(2)
+    use(target, 1)
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: actual water bucket used on two dry sea pickles after normal stacked placement.`)
+    await wait(() => exact(target, 2, enabled), 'native bucket did not fill exactly the existing sea-pickle stack')
+    use(target, 1)
+    await sendFence()
+    assert.ok(exact(target, 2, enabled) && exact(control, 1, false) && have(target.offset(0, 1, 0), 'air'),
+      'repeated bucket changed stack count, adjacent pickle or free water')
+    actor.bot._client.write('block_dig', { status: 0, location: target, face: 1, sequence: ++actor.sequence })
+    await wait(() => enabled ? have(target, 'water') && prop(target, 'level', 0) : have(target, 'air'),
+      'pickle removal did not preserve the exact contained source or dry air')
+    console.log(`PASS ${actor.version}: direct Creative bucket fills exact sea-pickle stack only when opted in (${enabled}).`)
     return
   }
   if (seaPickleWetFixture) {

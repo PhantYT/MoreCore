@@ -267,6 +267,38 @@ fn vanilla_regionfile_reads_and_writes_our_container() {
     run_vanilla_region_file("verify", &other);
 }
 
+/// A vanilla writer reopens a Rust-written multisector record and shrinks it in place.
+#[test]
+#[ignore = "requires the local Mojang-mapped 1.21.11 classpath"]
+fn vanilla_rewrites_multisector_inline_record_without_touching_neighbor() {
+    let dir = Temp::new();
+    let path = dir.file(REGION);
+    let len = 12_500u32;
+    let mut payload = vec![10, 0, 0, 7, 0, 4, b'b', b'l', b'o', b'b'];
+    payload.extend_from_slice(&len.to_be_bytes());
+    payload.extend((0..len).map(|i| (i * 13 + 19) as u8));
+    payload.push(0);
+    let mut writer = RegionFile::open_or_create(&path, REGION).unwrap();
+    writer
+        .write_chunk(A, Compression::Uncompressed, 1, &payload)
+        .unwrap();
+    let neighbor = [10, 0, 0, 1, 0, 1, b'n', 37, 0];
+    writer
+        .write_chunk(B, Compression::Uncompressed, 2, &neighbor)
+        .unwrap();
+    let saved_neighbor = writer.read_chunk(B).unwrap().unwrap();
+    drop(writer);
+
+    run_vanilla_region_file("rewrite-multisector", &path);
+
+    let mut region = RegionFile::open(&path, REGION).unwrap();
+    let replacement = region.read_chunk(A).unwrap().unwrap();
+    assert_eq!(replacement.compression, Compression::Uncompressed);
+    assert_eq!(replacement.payload, ChunkPayload::Inline(vec![10, 0, 0, 0]));
+    assert_eq!(region.read_chunk(B).unwrap(), Some(saved_neighbor));
+    assert_eq!(region.read_chunk(ChunkPos::new(-2, -32)).unwrap(), None);
+}
+
 /// Java writes a genuine external sidecar and later reads it alongside a Rust-written neighbor.
 #[test]
 #[ignore = "requires the local Mojang-mapped 1.21.11 classpath"]

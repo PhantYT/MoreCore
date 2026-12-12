@@ -31,7 +31,7 @@ const REPEATER: [Ingredient; 6] = [
     Ingredient::Stone,
 ];
 const CAMPFIRE_MASK: u16 = CELLS ^ ((1 << 0) | (1 << 2));
-const COMPASS_CROSS: u16 = (1 << 1) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 7);
+const CLOCK_OR_COMPASS_CROSS: u16 = (1 << 1) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 7);
 pub(super) const WORKBENCH_SLOTS: usize = FIRST_BACKPACK + BACKPACK;
 pub(super) type Backpack = [Option<ItemStack>; BACKPACK];
 
@@ -41,6 +41,7 @@ enum Ingredient {
     Stick,
     Plank,
     Iron,
+    Gold,
     Redstone,
     RedstoneTorch,
     Stone,
@@ -64,6 +65,7 @@ impl Ingredient {
             "cobblestone" => Some(Self::Cobble),
             "stick" => Some(Self::Stick),
             "iron_ingot" => Some(Self::Iron),
+            "gold_ingot" => Some(Self::Gold),
             "redstone" => Some(Self::Redstone),
             "redstone_torch" => Some(Self::RedstoneTorch),
             "stone" => Some(Self::Stone),
@@ -206,11 +208,19 @@ impl Workbench {
             }
             BUCKET_UPPER | BUCKET_LOWER if uniform(Iron) => ("bucket", 1),
             BUCKET_UPPER | BUCKET_LOWER if uniform(Plank) => ("bowl", 4),
-            COMPASS_CROSS
-                if [1, 3, 5, 7].iter().all(|index| materials[*index] == Some(Iron))
-                    && materials[4] == Some(Redstone) =>
-            {
-                ("compass", 1)
+            CLOCK_OR_COMPASS_CROSS if materials[4] == Some(Redstone) => {
+                let metal = materials[1]?;
+                if ![3, 5, 7].into_iter().all(|index| materials[index] == Some(metal)) {
+                    return None;
+                }
+                (
+                    match metal {
+                        Iron => "compass",
+                        Ingredient::Gold => "clock",
+                        _ => return None,
+                    },
+                    1,
+                )
             }
             TRIPWIRE_COLUMN | TRIPWIRE_MIDDLE | TRIPWIRE_RIGHT
                 if {
@@ -1161,6 +1171,42 @@ mod tests {
         let plan = bench.craft_plan(false).unwrap();
         assert_eq!(plan.backpack[27], Some(item("coal", 10)));
         assert_eq!(plan.backpack[28], Some(item("coal_block", 2)));
+    }
+
+    #[test]
+    fn exact_clock_gold_cross_is_distinct_from_compass_and_spends_only_one_recipe() {
+        let staged = |alternate: bool| {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("gold_ingot", 5));
+            backpack[28] = Some(item("redstone", 2));
+            backpack[29] = Some(item("iron_ingot", 1));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for slot in [2, 4, 6] {
+                assert!(bench.pickup(slot, 1));
+            }
+            if !alternate {
+                assert!(bench.pickup(8, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            if alternate {
+                assert!(bench.pickup(39, 0));
+                assert!(bench.pickup(8, 1));
+            }
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(5, 1));
+            assert!(bench.pickup(38, 0));
+            bench
+        };
+        assert!(staged(true).craft_plan(false).is_none());
+        let mut bench = staged(false);
+        assert_eq!(bench.result(), Some(item("clock", 1)));
+        bench.adopt(bench.craft_plan(false).unwrap());
+        assert_eq!(bench.backpack[27], Some(item("gold_ingot", 1)));
+        assert_eq!(bench.backpack[28], Some(item("redstone", 1)));
+        assert_eq!(bench.backpack[29], Some(item("iron_ingot", 1)));
+        assert_eq!(bench.backpack[35], Some(item("clock", 1)));
+        assert!(bench.craft_plan(false).is_none());
     }
 
     #[test]

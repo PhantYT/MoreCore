@@ -6429,7 +6429,8 @@ impl Region {
         let after = match item.name {
             "water_bucket" => block::toggle_use::fill_water_cauldron(before)
                 .or_else(|| block::toggle_use::bucket_waterlog_campfire(before))
-                .or_else(|| block::toggle_use::bucket_waterlog_candle(before)),
+                .or_else(|| block::toggle_use::bucket_waterlog_candle(before))
+                .or_else(|| block::toggle_use::bucket_waterlog_sea_pickle(before)),
             "lava_bucket" if p.version != ProtocolVersion::V1_16_5 => {
                 block::toggle_use::fill_lava_cauldron(before)
             }
