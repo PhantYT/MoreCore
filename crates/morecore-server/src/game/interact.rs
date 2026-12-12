@@ -5879,17 +5879,8 @@ impl Region {
         {
             return false;
         }
-        let held = match p.inventory.main_hand() {
-            None => None,
-            Some(stack) => {
-                let Some(item) = morecore_data::ITEMS.get(usize::from(stack.item)) else {
-                    return false;
-                };
-                if stack.damage != 0 || !(1..=i32::from(item.max_stack)).contains(&stack.count) {
-                    return false;
-                }
-                Some(item.name)
-            }
+        let Some(held) = block::composter::held_name(p.inventory.main_hand()) else {
+            return false;
         };
         let Some(old) = self.chunks.loaded_terrain_block(pos) else {
             return false;

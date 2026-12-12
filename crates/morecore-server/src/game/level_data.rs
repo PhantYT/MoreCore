@@ -164,6 +164,25 @@ impl LevelData {
     /// Replace a regular file only after the new gzip stream has been fully written and synced.
     /// The caller serializes access to the world directory. This is storage-worker I/O.
     pub fn write_atomic(&self, path: &Path) -> Result<(), LevelDataError> {
+        self.replace_synced_file(path)?;
+        #[cfg(unix)]
+        if let Some(parent) = path.parent() {
+            // The replacement is already committed, so a failed directory sync is a durability
+            // warning: returning a hard error would falsely indicate no replacement occurred.
+            let dir = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            if let Err(error) = File::open(dir).and_then(|d| d.sync_all()) {
+                tracing::warn!(%error, "cannot sync level.dat directory");
+            }
+        }
+        Ok(())
+    }
+
+    // Managed checkpoints separate replacement from the directory durability acknowledgment.
+    pub(super) fn replace_synced_file(&self, path: &Path) -> Result<(), LevelDataError> {
         match regular_level_file(path) {
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -187,19 +206,6 @@ impl LevelData {
         if let Err(error) = result.and_then(|()| fs::rename(&temp, path)) {
             let _ = fs::remove_file(&temp);
             return Err(error.into());
-        }
-        #[cfg(unix)]
-        if let Some(parent) = path.parent() {
-            // The replacement is already committed, so a failed directory sync is a durability
-            // warning: returning a hard error would falsely indicate no replacement occurred.
-            let dir = if parent.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                parent
-            };
-            if let Err(error) = File::open(dir).and_then(|d| d.sync_all()) {
-                tracing::warn!(%error, "cannot sync level.dat directory");
-            }
         }
         Ok(())
     }

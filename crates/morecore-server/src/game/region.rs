@@ -1474,14 +1474,11 @@ impl Region {
                 ..
             }) if config.experimental_plain_composters
                 && p.game_mode == GameMode::Creative
-                && p.inventory.main_hand().is_none()
                 && p.inventory.off_hand().is_none() =>
             {
-                usize::from(
-                    chunks
-                        .loaded_terrain_block(*pos)
-                        .is_some_and(super::block::composter::ready),
-                )
+                usize::from(chunks.loaded_terrain_block(*pos).is_some_and(|state| {
+                    super::block::composter::needs_ground_id(state, p.inventory.main_hand())
+                }))
             }
             Some(PlayPacket::UseItemOn {
                 hand: morecore_protocol::packets::play::Hand::Main,

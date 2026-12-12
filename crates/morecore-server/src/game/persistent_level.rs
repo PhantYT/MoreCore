@@ -214,6 +214,7 @@ pub struct PersistentLevel {
     dimension: Dimension,
     level: LevelData,
     metadata: WorldMetadata,
+    directory_sync_pending: bool,
     _session: WorldSession,
 }
 
@@ -300,6 +301,7 @@ impl PersistentLevel {
             dimension,
             level,
             metadata,
+            directory_sync_pending: false,
             _session: session,
         })
     }
@@ -338,6 +340,7 @@ impl PersistentLevel {
             level,
             dimension,
             metadata,
+            directory_sync_pending: false,
             _session: session,
         })
     }
@@ -366,6 +369,14 @@ impl PersistentLevel {
     /// The caller can give the world time/spawn/settings from its latest in-memory snapshot.
     /// Must be called off the tick loop. Conflicting edits by another process are rejected.
     pub fn save(&mut self, metadata: WorldMetadata) -> Result<(), PersistentLevelError> {
+        self.save_with_directory_fence(metadata, sync_import_directory)
+    }
+
+    fn save_with_directory_fence(
+        &mut self,
+        metadata: WorldMetadata,
+        fence: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<(), PersistentLevelError> {
         validate_metadata(metadata, self.dimension)?;
         require_dir(&self.root)?;
         self._session.verify()?;
@@ -377,22 +388,26 @@ impl PersistentLevel {
         if !LevelData::read(&path)?.same_nbt(&self.level) {
             return Err(PersistentLevelError::StaleLevel);
         }
-        // A duplicate manual/autosave/shutdown checkpoint is still conflict-checked,
-        // but need not compress, rename and fsync an unchanged level document.
-        if metadata == self.metadata {
-            return Ok(());
+        // A duplicate checkpoint needs no replacement. A previous rename whose
+        // directory sync failed must still be confirmed before acknowledging it.
+        if metadata != self.metadata {
+            let mut next = self.level.clone();
+            let mut spawn = next
+                .spawn()
+                .ok_or(PersistentLevelError::Metadata("world spawn"))?;
+            spawn.position = metadata.spawn;
+            next.set_spawn(spawn)?;
+            next.set_time(metadata.age, metadata.day_time);
+            next.set_game_mode(metadata.game_mode);
+            next.replace_synced_file(&path)?;
+            self.level = next;
+            self.metadata = metadata;
+            self.directory_sync_pending = true;
         }
-        let mut next = self.level.clone();
-        let mut spawn = next
-            .spawn()
-            .ok_or(PersistentLevelError::Metadata("world spawn"))?;
-        spawn.position = metadata.spawn;
-        next.set_spawn(spawn)?;
-        next.set_time(metadata.age, metadata.day_time);
-        next.set_game_mode(metadata.game_mode);
-        next.write_atomic(&path)?;
-        self.level = next;
-        self.metadata = metadata;
+        if self.directory_sync_pending {
+            fence(&self.root)?;
+            self.directory_sync_pending = false;
+        }
         Ok(())
     }
 }
@@ -2885,6 +2900,41 @@ mod tests {
         );
         assert_eq!(fs::read(path).unwrap(), bytes);
         assert_eq!(f.open().unwrap().metadata(), changed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_level_checkpoint_retries_directory_fence_without_replacing_visible_metadata() {
+        use std::os::unix::fs::MetadataExt;
+
+        let fixture = Fixture::new();
+        let mut world = fixture.open().unwrap();
+        let path = world.world_root().join(LEVEL_FILE);
+        let mut changed = world.metadata();
+        changed.day_time += 1;
+
+        let error = world
+            .save_with_directory_fence(changed, |dir| {
+                assert_eq!(dir, path.parent().unwrap());
+                assert_eq!(
+                    extract(&LevelData::read(&path).unwrap(), Dimension::Overworld).unwrap(),
+                    changed
+                );
+                Err(io::Error::other("fixture directory fence failure"))
+            })
+            .unwrap_err();
+        assert!(
+            matches!(error, PersistentLevelError::Io(e) if e.to_string() == "fixture directory fence failure")
+        );
+        let published = fs::metadata(&path).unwrap();
+        assert!(world.directory_sync_pending);
+        world.save(changed).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().ino(), published.ino());
+        assert!(!world.directory_sync_pending);
+        world
+            .save_with_directory_fence(changed, |_| panic!("already confirmed"))
+            .unwrap();
+        assert_eq!(world.metadata(), changed);
     }
 
     #[test]

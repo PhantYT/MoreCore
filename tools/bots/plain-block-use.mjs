@@ -43,7 +43,8 @@ const expandedPotFixture = process.env.MC_PLAIN_EXPANDED_FLOWER_POTS === '1'
 const foliagePotFixture = process.env.MC_PLAIN_FOLIAGE_FLOWER_POTS === '1'
 const flowerPotFixture = process.env.MC_PLAIN_FLOWER_POTS === '1'
 const firstCompostFixture = process.env.MC_PLAIN_COMPOSTER_FIRST_SEEDS === '1'
-const composterFixture = firstCompostFixture || process.env.MC_PLAIN_COMPOSTERS === '1'
+const heldCompostExtractFixture = process.env.MC_PLAIN_COMPOSTER_HELD_EXTRACT === '1'
+const composterFixture = heldCompostExtractFixture || firstCompostFixture || process.env.MC_PLAIN_COMPOSTERS === '1'
 const spongeFixture = process.env.MC_PLAIN_SPONGE_POCKETS === '1'
 const lilyFixture = process.env.MC_PLAIN_LILY_PADS === '1'
 const lilyIceFixture = process.env.MC_PLAIN_LILY_PADS_ICE === '1'
@@ -2074,7 +2075,17 @@ async function check (server, actor, viewer, enabled) {
     await sleep(120)
     assert.ok(level(pot, 7) && states.every(state => rewards.get(state).items.length === 0), 'maturation or extraction was immediate')
     await wait(() => level(pot, 8), 'maturation did not publish level 8')
+    if (heldCompostExtractFixture) {
+      hold('pumpkin_pie', 1, 7)
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: actual level-eight composter, ordinary pie held, no existing reward.`)
+    }
     clicks(pot)
+    if (heldCompostExtractFixture) {
+      await sendFence()
+      assert.ok(level(pot, 0),
+        'ready composter did not reset while holding pie')
+    }
     await wait(() => level(pot, 0) && states.every(boneMeal),
       'ready composter did not reset and award bone meal')
     hold(null, 3)

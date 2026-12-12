@@ -1,6 +1,7 @@
 //! A small deterministic composter: guaranteed ingredients and first-layer seeds only.
 
-use morecore_data::BlockState;
+use morecore_data::{BlockState, ITEMS};
+use morecore_protocol::packets::play::ItemStack;
 
 pub const MATURATION_TICKS: u64 = 20;
 const LEVELS: [&str; 9] = ["0", "1", "2", "3", "4", "5", "6", "7", "8"];
@@ -17,8 +18,17 @@ pub enum Use {
     Unchanged,
 }
 
-pub fn ready(state: BlockState) -> bool {
-    state.is_valid() && state.block().name == "composter" && state.get("level") == Some("8")
+/// Distinguishes an empty hand from a noncanonical held stack.
+pub fn held_name(stack: Option<ItemStack>) -> Option<Option<&'static str>> {
+    let Some(stack) = stack else {
+        return Some(None);
+    };
+    let item = ITEMS.get(usize::from(stack.item))?;
+    (stack.damage == 0 && (1..=i32::from(item.max_stack)).contains(&stack.count)).then_some(Some(item.name))
+}
+
+pub fn needs_ground_id(state: BlockState, stack: Option<ItemStack>) -> bool {
+    held_name(stack).is_some_and(|item| matches!(plan(state, item), Some(Use::Extract { .. })))
 }
 
 pub fn plan(state: BlockState, item: Option<&str>) -> Option<Use> {
@@ -27,25 +37,25 @@ pub fn plan(state: BlockState, item: Option<&str>) -> Option<Use> {
     }
     let level = state.get("level")?;
     let old = LEVELS.iter().position(|&n| n == level)?;
-    if item.is_none() {
-        return Some(if old == 8 {
-            Use::Extract {
-                replacement: state.with("level", "0")?,
-            }
-        } else {
-            Use::Unchanged
-        });
-    }
     let seed = matches!(
         item,
         Some("wheat_seeds" | "beetroot_seeds" | "melon_seeds" | "pumpkin_seeds")
     );
+    let guaranteed = matches!(item, Some("cake" | "pumpkin_pie"));
+    if old == 8 && (item.is_none() || seed || guaranteed) {
+        return Some(Use::Extract {
+            replacement: state.with("level", "0")?,
+        });
+    }
+    if item.is_none() {
+        return Some(Use::Unchanged);
+    }
     // A recognized but unsupported random input still belongs to this
     // interaction. Passing it through could plant a crop above the pot.
     if seed && old != 0 {
         return Some(Use::Unchanged);
     }
-    if !(seed || matches!(item, Some("cake" | "pumpkin_pie"))) {
+    if !(seed || guaranteed) {
         return None;
     }
     if old >= 7 {
@@ -63,6 +73,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn held_supported_ingredient_extracts_only_ready_compost_without_a_fill() {
+        let empty = BlockState::default_of("composter").unwrap();
+        let maturing = empty.with("level", "7").unwrap();
+        let ready = empty.with("level", "8").unwrap();
+        for ingredient in [
+            "cake",
+            "pumpkin_pie",
+            "wheat_seeds",
+            "beetroot_seeds",
+            "melon_seeds",
+            "pumpkin_seeds",
+        ] {
+            assert_eq!(plan(maturing, Some(ingredient)), Some(Use::Unchanged));
+            assert_eq!(
+                plan(ready, Some(ingredient)),
+                Some(Use::Extract { replacement: empty })
+            );
+        }
+        assert_eq!(plan(ready, Some("stick")), None);
+        let pie = morecore_data::item_by_name("pumpkin_pie").unwrap();
+        let stick = morecore_data::item_by_name("stick").unwrap();
+        assert!(needs_ground_id(ready, None));
+        assert!(needs_ground_id(ready, Some(ItemStack::new(pie, 1))));
+        assert!(!needs_ground_id(maturing, Some(ItemStack::new(pie, 1))));
+        assert!(!needs_ground_id(ready, Some(ItemStack::new(pie, 0))));
+        assert!(!needs_ground_id(ready, Some(ItemStack::new(stick, 1))));
+    }
+
+    #[test]
     fn four_crop_seeds_only_guarantee_the_empty_first_layer() {
         let parse = |s: &str| BlockState::parse(s).unwrap();
         let layer_one = parse("composter[level=1]");
@@ -74,7 +113,7 @@ mod tests {
                     maturation: None
                 })
             );
-            for level in 1..=8 {
+            for level in 1..=7 {
                 assert_eq!(
                     plan(parse(&format!("composter[level={level}]")), Some(seed)),
                     Some(Use::Unchanged)
@@ -101,7 +140,7 @@ mod tests {
                         })
                     );
                 }
-            } else {
+            } else if i == 7 {
                 assert_eq!(plan(state, Some("cake")), Some(Use::Unchanged));
             }
             if i == 8 {

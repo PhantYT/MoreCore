@@ -142,14 +142,22 @@ impl Furnace {
         }
     }
 
-    /// Rebase only when no item has a window reservation. Previously paid
-    /// idle heat is not tied to any backpack slot and keeps its exact clock.
+    /// Rebase an idle window, or an active paid cook whose exact source
+    /// stacks did not change. Unpaid fuel, cursor/output escrow and a pending
+    /// legacy rejection still require a full close/reconciliation.
     pub(super) fn refresh_unreserved_backpack(&mut self, backpack: Backpack) -> bool {
+        let idle = self.sources.iter().all(Option::is_none) && self.timing.is_none();
+        let same_paid_sources = self.paid_heat > 0
+            && matches!(self.timing, Some((_, Heat::Paid)))
+            && self
+                .sources
+                .iter()
+                .flatten()
+                .all(|&source| self.backpack[source] == backpack[source]);
         if self.cursor.is_some()
             || self.output.is_some()
-            || self.sources.iter().any(Option::is_some)
-            || self.timing.is_some()
             || self.legacy_rejection.is_some()
+            || !(idle || same_paid_sources)
         {
             return false;
         }
@@ -576,6 +584,50 @@ mod tests {
         assert!(!f.refresh_unreserved_backpack(original));
         assert_eq!(f.backpack, next);
         assert_eq!(f.contents().0[0], Some(item("beef", 1)));
+    }
+
+    #[test]
+    fn unrelated_pickup_during_paid_furnace_cook_keeps_exact_progress_and_reservations() {
+        let mut backpack: Backpack = [None; 36];
+        backpack[27] = Some(item("beef", 2));
+        backpack[28] = Some(item("coal", 2));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        stage(&mut f);
+        assert!(f.tick(10).is_none());
+        let mut unrelated = backpack;
+        unrelated[29] = Some(item("stone", 1));
+        assert!(!f.refresh_unreserved_backpack(unrelated)); // Fuel is not paid.
+        for tick in 11..210 {
+            assert!(f.tick(tick).is_none());
+        }
+        let first = f.tick(210).unwrap();
+        f.adopt(first);
+        assert!(f.click(2, 1, 0));
+        assert!(f.click(30, 1, 0));
+        for tick in 211..=260 {
+            assert!(f.tick(tick).is_none());
+        }
+        let props = f.properties(260);
+        assert_eq!(props[2], 49);
+        let mut updated = f.backpack;
+        updated[29] = Some(item("stone", 1));
+        let mut conflicting = updated;
+        conflicting[27] = Some(item("beef", 2));
+        assert!(!f.refresh_unreserved_backpack(conflicting));
+        assert!(f.refresh_unreserved_backpack(updated));
+        assert_eq!(f.properties(260), props);
+        assert_eq!(f.contents().0[0], Some(item("beef", 1)));
+        assert_eq!(f.contents().0[32], Some(item("stone", 1)));
+        for tick in 261..411 {
+            assert!(f.tick(tick).is_none());
+        }
+        let second = f.tick(411).unwrap();
+        f.adopt(second);
+        assert_eq!(f.backpack[27], None);
+        assert_eq!(f.backpack[28], Some(item("coal", 1)));
+        assert_eq!(f.backpack[29], Some(item("stone", 1)));
+        assert_eq!(f.backpack[35], Some(item("cooked_beef", 2)));
+        assert!(f.tick(411).is_none());
     }
 
     #[test]

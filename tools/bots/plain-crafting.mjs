@@ -62,6 +62,7 @@ const testFurnaceCod = process.env.MC_PLAIN_FURNACE_COD === '1'
 const testFurnaceSalmon = process.env.MC_PLAIN_FURNACE_SALMON === '1'
 const testFurnaceKelp = process.env.MC_PLAIN_FURNACE_KELP === '1'
 const testFurnaceCursorClock = process.env.MC_PLAIN_FURNACE_CURSOR_CLOCK === '1'
+const testFurnaceActivePickup = process.env.MC_PLAIN_FURNACE_ACTIVE_PICKUP_HEAT === '1'
 const testFurnaceFuelClock = process.env.MC_PLAIN_FURNACE_PAID_FUEL_CLOCK === '1'
 const testFurnacePickupHeat = process.env.MC_PLAIN_FURNACE_PICKUP_HEAT === '1'
 const testFurnaceMeal = testFurnacePork || testFurnaceCod || testFurnaceSalmon || testFurnaceKelp
@@ -71,7 +72,7 @@ const testFurnaceStack = testFurnaceShiftWhole || testFurnaceMeal || testFurnace
 const testFurnaceOakPlanks = process.env.MC_PLAIN_FURNACE_OAK_PLANKS === '1'
 const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnaceCoalBlock = process.env.MC_PLAIN_FURNACE_COAL_BLOCK === '1'
-const testFurnace = testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceCoalBlock || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceSmoothStone ||
+const testFurnace = testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceCoalBlock || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceSmoothStone ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceOakPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbenchDropper = process.env.MC_PLAIN_WORKBENCH_DROPPER === '1'
@@ -724,7 +725,7 @@ async function check (server, state, index, enabled, stems) {
         assertFurnaceGround()
         return
       }
-      if (testFurnacePickupHeat || testFurnaceFuelClock) {
+      if (testFurnacePickupHeat || testFurnaceFuelClock || testFurnaceActivePickup) {
         let live = await open()
         live = await action(live, 30, 1, 0)
         live = await action(live, 31, 1, 0)
@@ -742,6 +743,37 @@ async function check (server, state, index, enabled, stems) {
         assert.equal(itemName(live.items[2]), null)
         assert.equal(itemName(live.items[30]), 'beef:1')
         assert.equal(itemName(live.items[31]), 'coal:1')
+        if (testFurnaceActivePickup) {
+          const secondCook = state.packets.length
+          live = await action(live, 30, 1, 0)
+          const progress = from => state.packets.slice(from).filter(p => p.name === 'craft_progress_bar' &&
+            p.windowId === id && p.property === 2)
+          await wait(() => progress(secondCook).some(p => p.value >= 8), 'paid second cook did not start')
+          const before = state.packets.length
+          const drops = state.drops.length
+          state.bot.chat('/morecore test-item stone 1')
+          const dropped = () => state.drops.slice(drops).find(p => p.x === x + 4 && p.y === 4.125 && p.z === 5.5)
+          await wait(dropped, 'unrelated pickup did not spawn at the expected point')
+          furnaceFixtureIds.add(dropped().entityId)
+          positionPacket(state, [x + 4, 4, 5.5])
+          await wait(() => state.removals.includes(dropped().entityId), 'ordinary stone was not collected')
+          const refreshed = () => since(before, 'window_items', id)
+          await wait(() => refreshed() || since(before, 'close_window', id), 'no furnace reaction to active pickup')
+          assert.equal(since(before, 'close_window', id), undefined, 'unrelated pickup closed an already-paid active cook')
+          live = refreshed()
+          assert.equal(itemName(live.items[0]), 'beef:1')
+          assert.equal(itemName(live.items[1]), null)
+          assert.equal(itemName(live.items[32]), 'stone:1')
+          await wait(() => progress(before).some(p => p.value > 8), 'active paid cook did not retain native progress')
+          assert.ok(progress(before).every(p => p.value >= 8), 'active pickup reset native progress')
+          live = await waitOutput(secondCook)
+          live = await action(live, 2, 1, 0)
+          await close(live)
+          assert.deepEqual(liveState(), { 37: 'coal:1', 38: 'stone:1', 44: 'cooked_beef:2' })
+          assertFurnaceGround()
+          console.log(`PASS ${state.version}: unrelated pickup preserves paid furnace progress and both exact products.`)
+          return
+        }
         if (testFurnaceFuelClock) {
           const secondCook = state.packets.length
           live = await action(live, 30, 1, 0)
