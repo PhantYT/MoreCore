@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const lampFixture = process.env.MC_PLAIN_OBSERVER_LAMP === '1'
 const noteFixture = process.env.MC_PLAIN_OBSERVER_NOTE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-observers-'))
 const binary = process.env.MC_PLAIN_OBSERVERS_BINARY
@@ -56,7 +57,9 @@ async function launch (label, experimental, persistent) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\n' +
-    (experimental ? 'experimental-observer-pulses = true\n' : '') + (persistent ? 'persistent = true\n' : ''))
+    (experimental ? 'experimental-observer-pulses = true\n' : '') +
+    (lampFixture ? 'experimental-observer-lamps = true\n' : '') +
+    (persistent ? 'persistent = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -183,6 +186,56 @@ async function check (server, actor, viewer, enabled) {
   const ground = actor.legacy ? { onGround: true } :
     { flags: { onGround: true, hasHorizontalCollision: false } }
   actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
+  if (lampFixture) {
+    await place('redstone_lamp', back)
+    await place('redstone_lamp', side)
+    await place('observer', observer)
+    assert.ok(prop(observer, 'facing', 'south') && prop(observer, 'powered', false))
+    const continued = back.offset(-1, 0, 0)
+    const seen = states.map(() => [])
+    let repower = false
+    for (const [i, state] of states.entries()) {
+      state.bot.on('blockUpdate', (_old, next) => {
+        if (!next) return
+        const part = next.position.equals(observer) && next.name === 'observer' ? 'observer'
+          : next.position.equals(back) && next.name === 'redstone_lamp' ? 'rear'
+          : next.position.equals(side) && next.name === 'redstone_lamp' ? 'side' : undefined
+        if (!part) return
+        const on = String(next.getProperties()[part === 'observer' ? 'powered' : 'lit'])
+        seen[i].push([part, on])
+        if (i === 0 && part === 'observer' && on === 'false' && repower) {
+          repower = false
+          use('redstone_block', continued)
+        }
+      })
+    }
+    await place('stone', front)
+    if (!enabled) {
+      await sleep(600)
+      assert.ok(seen.every(e => e.length === 0) && prop(back, 'lit', false) && prop(side, 'lit', false),
+        'disabled or persistent observer powered a lamp')
+      return
+    }
+    await wait(() => seen.every(e => e.filter(([part]) => part === 'observer').length >= 2),
+      'observer failed to pulse')
+    await sleep(350)
+    const first = [['observer', 'true'], ['rear', 'true'], ['observer', 'false'], ['rear', 'false']]
+    for (const events of seen) assert.deepEqual(events, first, 'wrong rear lamp pulse or premature fall')
+
+    repower = true
+    dig(front)
+    await wait(() => has(continued, 'redstone_block'), 'continuing source was not installed at pulse fall')
+    await sleep(450)
+    for (const events of seen) {
+      assert.deepEqual(events.slice(4), first.slice(0, 3), 'continuing source did not cancel delayed darkness')
+    }
+    assert.ok(prop(back, 'lit', true) && prop(side, 'lit', false), 'wrong post-pulse lamps')
+    dig(continued)
+    await wait(() => prop(back, 'lit', false), 'lamp did not release after final source removal')
+    for (const events of seen) assert.deepEqual(events.slice(4), first, 'lamp emitted duplicate transitions')
+    console.log(`PASS ${actor.version}: rear observer lamp delays darkness; continued direct source cancels off until removed.`)
+    return
+  }
   if (noteFixture) {
     await place('note_block', back)
     await place('note_block', side)

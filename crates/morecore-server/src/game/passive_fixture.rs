@@ -1,6 +1,6 @@
-//! One short-lived passive chicken in the volatile Overworld. Only manually requested,
-//! validated one-block steps are modeled; ownership is global so it cannot be duplicated by
-//! region changes. No autonomous movement or player interaction.
+//! One short-lived passive chicken in the volatile Overworld. Manually requested steps and
+//! explicitly enabled wandering use the same validated, bounded movement; ownership is global
+//! so it cannot be duplicated by region changes. No pathfinding or player interaction.
 
 use morecore_protocol::packets::play::{RotateHead, SpawnEntity, SpawnKind, TeleportEntity};
 use morecore_types::{BlockPos, ProtocolVersion};
@@ -13,6 +13,8 @@ const VIEW_RADIUS_SQUARED: f64 = 32.0 * 32.0;
 const TIME_TO_LIVE: u64 = 2_400;
 const STEP_COOLDOWN: u64 = 10;
 const MAX_STEP_DISTANCE: u32 = 8;
+const WANDER_INTERVAL: u64 = 20;
+const WANDER_ROUTE: [Step; 4] = [Step::East, Step::South, Step::West, Step::North];
 pub(super) const STEP_NAMES: &[&str] = &["north", "south", "west", "east"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +64,11 @@ fn center(feet: BlockPos) -> [f64; 3] {
     ]
 }
 
+struct Wander {
+    due: u64,
+    heading: usize,
+}
+
 pub(super) struct Chicken {
     pub id: i32,
     origin: BlockPos,
@@ -69,6 +76,7 @@ pub(super) struct Chicken {
     pos: [f64; 3],
     yaw: f32,
     next_step: u64,
+    wander: Option<Wander>,
     uuid: u128,
     canonical: u16,
     end_tick: u64,
@@ -84,6 +92,7 @@ impl Chicken {
             pos: center(feet),
             yaw: 0.0,
             next_step: start,
+            wander: None,
             uuid: rand::random::<u128>().max(1),
             canonical,
             end_tick: start.saturating_add(TIME_TO_LIVE),
@@ -93,6 +102,34 @@ impl Chicken {
 
     pub fn expired(&self, now: u64) -> bool {
         now >= self.end_tick
+    }
+
+    pub fn set_wandering(&mut self, enabled: bool, now: u64) {
+        if enabled {
+            // Repeated enable commands do not change cadence or regenerate the route.
+            self.wander.get_or_insert(Wander {
+                due: now.saturating_add(WANDER_INTERVAL),
+                heading: 0,
+            });
+        } else {
+            self.wander = None;
+        }
+    }
+
+    /// Take at most one scheduled direction per tick; a blocked cell never triggers a
+    /// second probe in the same interval. Missed intervals are never replayed in a burst.
+    pub fn due_wander_step(&mut self, now: u64) -> Option<Step> {
+        if self.expired(now) {
+            return None;
+        }
+        let wander = self.wander.as_mut()?;
+        if now < wander.due {
+            return None;
+        }
+        wander.due = now.saturating_add(WANDER_INTERVAL);
+        let step = WANDER_ROUTE[wander.heading];
+        wander.heading = (wander.heading + 1) % WANDER_ROUTE.len();
+        Some(step)
     }
 
     /// The caller checks both floor/air columns without loading either chunk.
@@ -187,6 +224,27 @@ impl Chicken {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wander_is_opt_in_spaced_and_does_not_replay_missed_attempts() {
+        let feet = BlockPos::new(0, 4, 0);
+        let mut chicken = Chicken::new(1, feet, 0, morecore_data::entity_type_by_name("chicken").unwrap());
+        assert_eq!(chicken.due_wander_step(100), None);
+        chicken.set_wandering(true, 100);
+        chicken.set_wandering(true, 110);
+        assert_eq!(chicken.due_wander_step(119), None);
+        assert_eq!(chicken.due_wander_step(120), Some(Step::East));
+        assert_eq!(chicken.due_wander_step(120), None);
+        // If East is blocked, the scheduler changes heading but not the entity.
+        assert_eq!(chicken.feet, feet);
+        assert_eq!(chicken.due_wander_step(200), Some(Step::South));
+        assert_eq!(chicken.due_wander_step(201), None);
+        chicken.set_wandering(false, 201);
+        assert_eq!(chicken.due_wander_step(500), None);
+        chicken.set_wandering(true, 500);
+        assert_eq!(chicken.due_wander_step(520), Some(Step::East));
+        assert_eq!(chicken.due_wander_step(2_400), None);
+    }
 
     #[test]
     fn steps_respect_cooldown_anchor_and_angle_without_mutating_when_planned() {

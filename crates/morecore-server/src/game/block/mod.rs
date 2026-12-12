@@ -330,8 +330,7 @@ mod tests;
 
 pub(super) mod observer_state;
 
-#[cfg(test)]
-mod lamp_lease;
+pub(super) mod lamp_lease;
 
 pub(super) mod pulse_budget;
 

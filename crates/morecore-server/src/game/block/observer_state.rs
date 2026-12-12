@@ -21,8 +21,8 @@ pub(in crate::game) fn output(state: BlockState) -> Option<Direction> {
     (state.get("powered") == Some("true")).then(|| toward.opposite())
 }
 
-/// The note and every input position must share the source's retained chunk.
-pub(in crate::game) fn interior_note(pos: BlockPos) -> bool {
+/// The receiver and every input position must share the source's retained chunk.
+pub(in crate::game) fn interior_receiver(pos: BlockPos) -> bool {
     (1..=14).contains(&pos.x.rem_euclid(16)) && (1..=14).contains(&pos.z.rem_euclid(16))
 }
 
@@ -127,7 +127,7 @@ mod tests {
             for z in -18..=17 {
                 let pos = BlockPos::new(x, 64, z);
                 assert_eq!(
-                    interior_note(pos),
+                    interior_receiver(pos),
                     Direction::ALL
                         .into_iter()
                         .all(|side| pos.relative(side).chunk() == pos.chunk()),

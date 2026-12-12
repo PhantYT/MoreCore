@@ -16,6 +16,8 @@ const binary = process.env.MC_PASSIVE_BINARY
   ? resolve(process.env.MC_PASSIVE_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const stepping = process.env.MC_PASSIVE_STEP === '1'
+const wandering = process.env.MC_PASSIVE_WANDER === '1'
+assert.ok(!stepping || !wandering, 'Run manual and autonomous movement fixtures separately')
 const clients = []
 const lines = []
 let proc, serverError, exit, port
@@ -164,6 +166,33 @@ try {
     assert.equal(count(far, 'head', first.id), 0)
     expectedPose = { ...first, pos: [3.5, 4, 0.5], yaw: -64, head: -64 }
   }
+  if (wandering) {
+    const watchers = [admin, ...near]
+    await sleep(1150)
+    assert.ok(watchers.every(c => count(c, 'move', first.id) === 0),
+      'A chicken moved without explicit wander enable')
+    // First choice East is a wall; the next scheduled choice South is clear.
+    consoleCommand('setblock 3 4 0 stone\nmorecore test-chicken wander on')
+    await until(() => lines.some(line => line.includes('commands.setblock.success 3 4 0'))
+      && lines.some(line => line.includes('Passive chicken wandering: on.')), 'Could not start blocked-path scenario', watchers)
+    await until(() => watchers.every(c => count(c, 'move', first.id) === 1 && count(c, 'head', first.id) === 1),
+      'A scheduled unobstructed wander step did not appear on all versions', watchers)
+    consoleCommand('morecore test-chicken wander off')
+    await until(() => lines.some(line => line.includes('Passive chicken wandering: off.')), 'Could not disable wandering', watchers)
+    for (const viewer of watchers) {
+      const moved = viewer.events.findIndex(e => e.event === 'move' && e.id === first.id)
+      const head = viewer.events.findIndex(e => e.event === 'head' && e.id === first.id)
+      assert.ok(moved > 0 && head > moved)
+      assert.deepEqual(viewer.events[moved], { event: 'move', id: first.id, pos: [2.5, 4, 1.5],
+        yaw: 0, pitch: 0, ground: true })
+      assert.equal(viewer.events[head].yaw, 0)
+    }
+    await sleep(1150)
+    assert.ok(watchers.every(c => count(c, 'move', first.id) === 1),
+      'An extra step happened after disabling wandering')
+    assert.equal(count(far, 'move', first.id), 0)
+    expectedPose = { ...first, pos: [2.5, 4, 1.5], yaw: 0, head: 0 }
+  }
 
   const legacy = near[0]
   consoleCommand('tp PassiveNear0 256.5 4 0.5')
@@ -224,6 +253,7 @@ try {
   assert.deepEqual(await exit, { code: 0, signal: null })
   console.log('PASS passive chicken: native spawn after chunk (three versions), isolation, cap, matched removal/re-entry/dimension/reconnect, explicit despawn.')
   if (stepping) console.log('PASS passive step: obstacle and missing floor reject; one valid step and east-facing angle observed across all three versions; re-entry keeps the new pose.')
+  if (wandering) console.log('PASS passive wander: starts disabled, skips blocked east, moves south with wire updates across three versions, stops when disabled, persists pose only in the current session.')
 } finally {
   for (const viewer of clients) if (!viewer.ended) viewer.client.end('fixture finished')
   if (proc && proc.exitCode === null && proc.signalCode === null) {

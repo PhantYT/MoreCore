@@ -1841,7 +1841,7 @@ impl Region {
     ) {
         let allow_observers = ctx.config.experimental_observer_pulses
             && ctx.world.dimension == morecore_types::Dimension::Overworld
-            && block::observer_state::interior_note(pos);
+            && block::observer_state::interior_receiver(pos);
         if allow_observers {
             for (side, neighbor) in Direction::ALL.into_iter().zip(&mut neighbors) {
                 if neighbor.is_some_and(|source| {
@@ -1995,6 +1995,9 @@ impl Region {
             if state.block().name != "redstone_lamp" {
                 continue;
             }
+            if self.observer_lamps.contains(pos) || self.try_light_observer_lamp(ctx, pos, state) {
+                continue;
+            }
             match self.lamp_action_at(ctx.config, pos, state) {
                 Some(LampAction::Powered(on)) => {
                     // A returning source cancels the existing off timer even though
@@ -2008,6 +2011,117 @@ impl Region {
                     self.schedule_lamp_off(pos, state, off, ctx.tick);
                 }
                 _ => {}
+            }
+        }
+    }
+
+    fn observer_powers_receiver(&self, pos: BlockPos) -> bool {
+        Direction::ALL.into_iter().any(|side| {
+            let from = pos.relative(side);
+            self.chunks.loaded_terrain_block(from).is_some_and(|source| {
+                block::observer_state::output(source) == Some(side.opposite())
+                    && self.observers.owes_fall(from, source)
+            })
+        })
+    }
+
+    /// The observer and all inputs must share one existing owned, retained
+    /// chunk. Never promise a future off that would need loading terrain.
+    fn try_light_observer_lamp(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) -> bool {
+        use block::lamp_power::LampAction;
+        if !ctx.config.experimental_observer_lamps
+            || ctx.world.dimension != morecore_types::Dimension::Overworld
+            || !state.is_valid()
+            || state.block().name != "redstone_lamp"
+            || state.get("lit") != Some("false")
+            || !block::observer_state::interior_receiver(pos)
+            || !self.may_use(pos.chunk())
+            || pos.y <= ctx.world.min_y()
+            || pos.y >= ctx.world.max_y()
+            || self.chunks.loaded_terrain_block(pos) != Some(state)
+            || !Direction::ALL.into_iter().all(|side| {
+                self.chunks
+                    .loaded_terrain_block(pos.relative(side))
+                    .is_some_and(BlockState::is_valid)
+            })
+            || !self.observer_powers_receiver(pos)
+            || !matches!(
+                self.lamp_action_at(ctx.config, pos, state),
+                Some(LampAction::Unpowered(_))
+            )
+            || self.buttons.peek(pos).is_some()
+        {
+            return false;
+        }
+        let Some(lit) =
+            self.observer_lamps
+                .reserve(&ctx.world.observer_lamp_budget, pos, state, ctx.tick, || {
+                    self.chunks.pin_simulation(pos.chunk())
+                })
+        else {
+            return false;
+        };
+        if !self.can_change_blocks_raw(ctx, &[(pos, lit)]) || self.set_block(pos, lit, ctx) != Some(state) {
+            self.retire_observer_lamp(pos);
+            return false;
+        }
+        self.publish_pulsed_block(ctx, pos, lit);
+        true
+    }
+
+    fn retire_observer_lamp(&mut self, pos: BlockPos) {
+        if let Some(retired) = self.observer_lamps.invalidate(pos) {
+            self.release_observer_lamp_pin(pos, retired);
+        }
+    }
+
+    fn release_observer_lamp_pin(
+        &mut self,
+        pos: BlockPos,
+        retired: block::lamp_lease::Retired<super::world::SimulationPin>,
+    ) {
+        if let Err(debt) = retired.release(|pin| self.chunks.release_simulation(pin)) {
+            self.observer_lamp_retirements.push((pos, debt));
+        }
+    }
+
+    pub(super) fn tick_observer_lamps(&mut self, ctx: &Shared<'_>) {
+        use block::{
+            lamp_lease::{Decision, Power},
+            lamp_power::LampAction,
+        };
+        for (pos, retired) in std::mem::take(&mut self.observer_lamp_retirements) {
+            self.release_observer_lamp_pin(pos, retired);
+        }
+        for pos in self.observer_lamps.positions() {
+            if !self.may_use(pos.chunk()) {
+                self.observer_lamps.sample(pos, ctx.tick, None, Power::Unknown);
+                continue;
+            }
+            let state = self.chunks.loaded_terrain_block(pos);
+            let power = if self.observer_powers_receiver(pos) {
+                Power::On
+            } else {
+                match state.and_then(|lamp| self.lamp_action_at(ctx.config, pos, lamp)) {
+                    Some(LampAction::Powered(_)) => Power::On,
+                    Some(LampAction::Unpowered(_)) => Power::Off,
+                    _ => Power::Unknown,
+                }
+            };
+            match self.observer_lamps.sample(pos, ctx.tick, state, power) {
+                Decision::Hold => (),
+                Decision::Release => self.retire_observer_lamp(pos),
+                Decision::WriteOff {
+                    expected,
+                    replacement,
+                } => {
+                    if self.can_change_blocks_raw(ctx, &[(pos, replacement)])
+                        && self.set_block(pos, replacement, ctx) == Some(expected)
+                    {
+                        self.publish_pulsed_block(ctx, pos, replacement);
+                        self.retire_observer_lamp(pos);
+                    }
+                }
             }
         }
     }
@@ -2682,7 +2796,7 @@ impl Region {
         use super::block::observer_state::{Pulse, facing};
         let mut observers = std::mem::take(&mut self.observers);
         let mut rises = Vec::new();
-        let mut note_targets = Vec::new();
+        let mut receivers = Vec::new();
         for pos in observers.due(ctx.tick) {
             let loaded = self
                 .may_use(pos.chunk())
@@ -2696,12 +2810,12 @@ impl Region {
                 }
                 // Do not feed the edge through normal edit discovery: it
                 // would invalidate the source's pending off transition.
-                self.publish_observer_state(ctx, pos, state);
+                self.publish_pulsed_block(ctx, pos, state);
                 if ctx.config.experimental_direct_redstone {
                     if let Some(direction) = facing(state) {
                         let rear = pos.relative(direction.opposite());
-                        if block::observer_state::interior_note(rear) {
-                            note_targets.push(rear);
+                        if block::observer_state::interior_receiver(rear) {
+                            receivers.push(rear);
                         }
                     }
                 }
@@ -2717,19 +2831,22 @@ impl Region {
         // The entire note neighborhood is in the observer chunk retained by
         // its active pulse. Process both committed edges after restoring the
         // queue, before this region can unload or transfer any chunk.
-        note_targets.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
-        note_targets.dedup();
-        for pos in note_targets {
+        receivers.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
+        receivers.dedup();
+        for pos in receivers {
             if !self.may_use(pos.chunk()) {
                 continue;
             }
-            let Some(note) = self
-                .chunks
-                .loaded_terrain_block(pos)
-                .filter(|s| s.is_valid() && s.block().name == "note_block")
-            else {
+            let Some(state) = self.chunks.loaded_terrain_block(pos).filter(|s| s.is_valid()) else {
                 continue;
             };
+            if state.block().name == "redstone_lamp" {
+                self.try_light_observer_lamp(ctx, pos, state);
+                continue;
+            }
+            if state.block().name != "note_block" {
+                continue;
+            }
             let neighbors = Direction::ALL.map(|side| {
                 let at = pos.relative(side);
                 if (ctx.world.min_y()..=ctx.world.max_y()).contains(&at.y) {
@@ -2738,7 +2855,7 @@ impl Region {
                     Some(BlockState::AIR)
                 }
             });
-            self.refresh_direct_note_at(ctx, pos, note, neighbors);
+            self.refresh_direct_note_at(ctx, pos, state, neighbors);
         }
         // Straight, same-facing chains are acyclic. Only the leading edge
         // arms one new pulse, after the current due batch; no generic power
@@ -2763,7 +2880,7 @@ impl Region {
         }
     }
 
-    fn publish_observer_state(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) {
+    fn publish_pulsed_block(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) {
         let chunk = pos.chunk();
         let update = BlockUpdate { pos, state: state.0 };
         let mut frames = Frames::new(&update, ctx.encoder);
@@ -2789,6 +2906,7 @@ impl Region {
         broken_by: Option<PlayerId>,
     ) {
         self.cancel_button(pos);
+        self.retire_observer_lamp(pos);
         let chunk = pos.chunk();
         let center = [
             f64::from(pos.x) + 0.5,
@@ -5400,6 +5518,106 @@ mod tests {
             ));
             assert_eq!(power(region, upper), 15);
             assert_eq!(power(region, lower), if sloped { 14 } else { 0 });
+        }
+    }
+
+    #[test]
+    fn observer_lamp_keeps_exact_release_debt_through_repower_and_replacement() {
+        use crate::config::{ServerConfig, core::CoreFile, properties::Properties};
+        use crate::game::{
+            regions::{Regionizer, SectionPos},
+            world::WorldInfo,
+        };
+        use morecore_protocol::frame::FrameEncoder;
+        use morecore_world::FlatSettings;
+        use std::path::Path;
+
+        let mut core = CoreFile::default();
+        core.world.persistent = false;
+        core.world.experimental_block_use = true;
+        core.world.experimental_direct_redstone = true;
+        core.world.experimental_observer_pulses = true;
+        core.world.experimental_observer_lamps = true;
+        let mut properties = Properties::default();
+        properties.fill_defaults();
+        let config = ServerConfig::from_parts(Path::new("."), &properties, &core).unwrap();
+        assert!(config.experimental_observer_lamps);
+        let world = WorldInfo::flat_overworld(FlatSettings::default());
+        let tick = |tick| Shared {
+            config: &config,
+            world: &world,
+            tick,
+            encoder: FrameEncoder::new(None, 4),
+            has_ops: false,
+            ground_drop_id: None,
+        };
+        let source = BlockPos::new(8, 4, 8);
+        let lamp = source.relative(Direction::West);
+        let front = source.relative(Direction::East);
+        let backup = lamp.relative(Direction::South);
+        let off = BlockState::parse("redstone_lamp[lit=false]").unwrap();
+        let on = off.with("lit", "true");
+        let observer = BlockState::parse("observer[facing=east,powered=false]").unwrap();
+        let stone = BlockState::default_of("stone").unwrap();
+        let redstone = BlockState::default_of("redstone_block").unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let id = regions.create();
+        regions
+            .get_mut(id)
+            .unwrap()
+            .sections
+            .add_ref(SectionPos::of(source.chunk()));
+        regions.resolve(0);
+        let region = regions.get_mut(id).unwrap();
+        let run = |region: &mut Region, n| {
+            region.tick_observer_pulses(&tick(n));
+            region.tick_observer_lamps(&tick(n));
+        };
+
+        assert_eq!(
+            region.set_block(source, observer, &tick(0)),
+            Some(BlockState::AIR)
+        );
+        assert_eq!(region.set_block(lamp, off, &tick(0)), Some(BlockState::AIR));
+        assert!(region.change_blocks(&tick(0), &[(front, stone)], None));
+        run(region, 1);
+        assert_eq!(region.chunks.block(lamp), Some(off));
+        run(region, 2);
+        assert_eq!(region.chunks.block(lamp), on);
+        assert!(region.observer_lamps.contains(lamp));
+        run(region, 4);
+        run(region, 7);
+        assert_eq!(region.chunks.block(lamp), on);
+        assert!(region.change_blocks(&tick(7), &[(backup, redstone)], None));
+        run(region, 8);
+        assert_eq!(region.chunks.block(lamp), on);
+        assert!(region.change_blocks(&tick(9), &[(backup, BlockState::AIR)], None));
+        run(region, 9);
+        run(region, 12);
+        assert_eq!(region.chunks.block(lamp), on);
+        run(region, 13);
+        assert_eq!(region.chunks.block(lamp), Some(off));
+        assert!(region.observer_lamps.is_empty());
+
+        assert!(region.change_blocks(&tick(14), &[(front, BlockState::AIR)], None));
+        run(region, 16);
+        assert_eq!(region.chunks.block(lamp), on);
+        assert!(region.change_blocks(&tick(17), &[(lamp, stone)], None));
+        assert!(region.observer_lamps.is_empty());
+        run(region, 18);
+        run(region, 23);
+        assert_eq!(region.chunks.block(lamp), Some(stone));
+        assert!(region.observer_lamp_retirements.is_empty());
+        let tickets: Vec<_> = (0..64)
+            .filter_map(|_| world.observer_lamp_budget.acquire())
+            .collect();
+        assert_eq!(tickets.len(), 64, "runtime must return every lamp ticket");
+        let pins: Vec<_> = (0..64)
+            .filter_map(|_| region.chunks.pin_simulation(lamp.chunk()))
+            .collect();
+        assert_eq!(pins.len(), 64, "runtime must return every chunk pin");
+        for pin in pins {
+            assert!(region.chunks.release_simulation(pin).is_ok());
         }
     }
 

@@ -21,8 +21,9 @@ const testOutputThrow = process.env.MC_PLAIN_CRAFTING_OUTPUT_THROW === '1'
 const testWorkbenchMulti = process.env.MC_PLAIN_WORKBENCH_MULTI === '1'
 const testWorkbenchOutput = process.env.MC_PLAIN_WORKBENCH_OUTPUT_CURSOR === '1'
 const testWorkbenchLadder = process.env.MC_PLAIN_WORKBENCH_LADDERS === '1'
+const testWorkbenchGridStack = process.env.MC_PLAIN_WORKBENCH_GRID_STACK === '1'
 const testWorkbench = testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
-  process.env.MC_PLAIN_WORKBENCH === '1'
+  testWorkbenchGridStack || process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainCraft${index}`, level: 3 }))
@@ -248,7 +249,7 @@ async function check (server, state, index, enabled, stems) {
   }
 
   if (testWorkbench) {
-    const initial = testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : testWorkbenchOutput ? 17 : 9
+    const initial = testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : (testWorkbenchOutput || testWorkbenchGridStack) ? 17 : 9
     const input = testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
     await receive(input, initial)
     const table = { x: Math.floor(x + 2), y: 3, z: 5 }
@@ -309,6 +310,38 @@ async function check (server, state, index, enabled, stems) {
       state.bot._client.write('close_window', { windowId: window.windowId })
       await wait(() => since(first, 'window_items', 0), 'closing did not reconcile real inventory')
     }
+    if (testWorkbenchGridStack) {
+      const split = async () => {
+        let view = await open()
+        view = await action(view, 37, 0, 0)
+        view = await action(view, 1, 0, 0)
+        assert.equal(itemName(view.items[1]), 'cobblestone:17')
+        await verifyCursor(view, null)
+        view = await action(view, 1, 0, 1)
+        assert.equal(itemName(view.items[1]), 'cobblestone:8')
+        await verifyCursor(view, 'cobblestone:9')
+        return view
+      }
+      let live = await split()
+      live = await action(live, 2, 0, 0)
+      assert.equal(itemName(live.items[2]), 'cobblestone:9')
+      await close(live)
+      assert.equal(itemName(state.slots[36]), 'cobblestone:17', 'closing spent the staged stacks')
+      live = await split()
+      for (const cell of [2, 3, 4, 6, 7, 8, 9]) live = await action(live, cell, 0, 1)
+      live = await action(live, 1, 0, 0)
+      assert.equal(itemName(live.items[1]), 'cobblestone:10')
+      assert.equal(itemName(live.items[0]), 'furnace:1')
+      live = await action(live, 0, 1, 0)
+      assert.ok(live.items.slice(0, 10).every(item => !count(item)), 'committed grid did not clear')
+      await close(live)
+      assert.equal(itemName(state.slots[36]), 'cobblestone:9', 'whole staged stacks were spent instead of one per cell')
+      assert.equal(itemName(state.slots[44]), 'furnace:1')
+      assert.equal(state.drops.length, 1, 'staged surplus became a ground item')
+      console.log(`PASS ${state.version}: grid whole placement, rounded-up split, same-source merge, abort restores 17; craft debits eight and returns nine.`)
+      return
+    }
+
     if (testWorkbenchLadder) {
       const stage = async view => {
         view = await action(view, 37, 0, 0)

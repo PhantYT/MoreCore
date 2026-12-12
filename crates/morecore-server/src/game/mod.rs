@@ -1329,6 +1329,31 @@ impl Game {
             .passive_chicken
             .as_ref()
             .ok_or("No passive chicken exists.")?;
+        let to = self.check_chicken_step(entity, step)?;
+        let mut entity = self.passive_chicken.take().expect("checked passive chicken");
+        entity.commit_step(to, step, self.tick);
+        self.sync_chicken(&mut entity, true, true);
+        self.passive_chicken = Some(entity);
+        Ok(to)
+    }
+
+    fn set_test_chicken_wandering(&mut self, enabled: bool) -> Result<(), &'static str> {
+        let entity = self
+            .passive_chicken
+            .as_mut()
+            .ok_or("No passive chicken exists.")?;
+        if entity.expired(self.tick) {
+            return Err("The passive chicken has expired.");
+        }
+        entity.set_wandering(enabled, self.tick);
+        Ok(())
+    }
+
+    fn check_chicken_step(
+        &self,
+        entity: &passive_fixture::Chicken,
+        step: passive_fixture::Step,
+    ) -> Result<BlockPos, &'static str> {
         let (from, to) = entity.plan_step(step, self.tick)?;
         let world = self.worlds[Dimension::Overworld as usize]
             .as_ref()
@@ -1340,11 +1365,6 @@ impl Game {
         }
         world.validate_spawn_landing(from)?;
         world.validate_spawn_landing(to)?;
-
-        let mut entity = self.passive_chicken.take().expect("checked passive chicken");
-        entity.commit_step(to, step, self.tick);
-        self.sync_chicken(&mut entity, true, true);
-        self.passive_chicken = Some(entity);
         Ok(to)
     }
 
@@ -1374,7 +1394,13 @@ impl Game {
             return;
         };
         let active = !entity.expired(self.tick);
-        self.sync_chicken(&mut entity, active, false);
+        let movement = entity
+            .due_wander_step(self.tick)
+            .and_then(|step| self.check_chicken_step(&entity, step).ok().map(|to| (to, step)));
+        if let Some((to, step)) = movement {
+            entity.commit_step(to, step, self.tick);
+        }
+        self.sync_chicken(&mut entity, active, movement.is_some());
         if active {
             self.passive_chicken = Some(entity);
         }

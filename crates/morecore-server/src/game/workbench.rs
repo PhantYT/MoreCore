@@ -14,6 +14,12 @@ const LADDER_H: u16 = CELLS ^ ((1 << 1) | (1 << 7));
 pub(super) const WORKBENCH_SLOTS: usize = FIRST_BACKPACK + BACKPACK;
 pub(super) type Backpack = [Option<ItemStack>; BACKPACK];
 
+#[derive(Clone, Copy)]
+struct IngredientCell {
+    source: usize,
+    count: i32,
+}
+
 pub(super) struct WorkbenchEdit {
     pub backpack: Backpack,
     output_home: Option<(usize, i32)>,
@@ -25,8 +31,9 @@ pub(super) struct Workbench {
     pub state_id: i32,
     pub legacy_rejection: Option<i16>,
     pub backpack: Backpack,
-    /// One source slot for every staged unit. No real item is moved yet.
-    grid: [Option<usize>; GRID],
+    /// Each occupied cell is backed by one real slot. Different sources
+    /// can coexist in different cells without merging provenance.
+    grid: [Option<IngredientCell>; GRID],
     /// Units lifted from one real slot; unused units return only to that slot.
     cursor: Option<(usize, i32)>,
     /// Crafted cursor units already exist in this authoritative slot. They are
@@ -62,7 +69,7 @@ impl Workbench {
             .grid
             .iter()
             .flatten()
-            .any(|&source| self.backpack[source].is_none_or(|stack| stack.item != ingredient))
+            .any(|cell| self.backpack[cell.source].is_none_or(|stack| stack.item != ingredient))
         {
             return None;
         }
@@ -74,7 +81,13 @@ impl Workbench {
         let lifted = self
             .cursor
             .map_or(0, |(slot, count)| if slot == source { count } else { 0 });
-        let staged = self.grid.iter().filter(|&&slot| slot == Some(source)).count() as i32;
+        let staged: i32 = self
+            .grid
+            .iter()
+            .flatten()
+            .filter(|cell| cell.source == source)
+            .map(|cell| cell.count)
+            .sum();
         let hidden_output = self
             .output_home
             .map_or(0, |(home, count)| if source == home { count } else { 0 });
@@ -90,9 +103,10 @@ impl Workbench {
         let mut slots = [None; WORKBENCH_SLOTS];
         slots[0] = self.result();
         slots[FIRST_BACKPACK..].copy_from_slice(&self.visible_backpack());
-        for (slot, &source) in slots[1..FIRST_BACKPACK].iter_mut().zip(&self.grid) {
-            *slot =
-                source.and_then(|source| self.backpack[source].map(|stack| ItemStack::new(stack.item, 1)));
+        for (slot, &cell) in slots[1..FIRST_BACKPACK].iter_mut().zip(&self.grid) {
+            *slot = cell.and_then(|cell| {
+                self.backpack[cell.source].map(|stack| ItemStack::new(stack.item, cell.count))
+            });
         }
         let cursor = self
             .cursor
@@ -101,9 +115,9 @@ impl Workbench {
         (slots, cursor)
     }
 
-    /// Left click a source stack, or its home to put the cursor down. Right
-    /// click one into a free cell. Left-click a staged cell onto an empty
-    /// cursor to take it back, preserving the original source for that unit.
+    /// Lift or return a trusted ingredient stack in its ordinary source slot.
+    /// In the grid, left-click moves a whole stack; right-click places one or
+    /// lifts half (rounding up). A cell never merges different source slots.
     pub(super) fn pickup(&mut self, slot: i16, button: i8) -> bool {
         if self.output_home.is_some() {
             return false;
@@ -112,18 +126,44 @@ impl Workbench {
             return false;
         };
         match (slot, button) {
-            (1..=GRID, 0) if self.cursor.is_none() => {
-                let Some(source) = self.grid[slot - 1].take() else {
-                    return false;
-                };
-                self.cursor = Some((source, 1));
-            }
-            (1..=GRID, 1) if self.grid[slot - 1].is_none() => {
-                let Some((source, count)) = self.cursor else {
-                    return false;
-                };
-                self.grid[slot - 1] = Some(source);
-                self.cursor = (count > 1).then_some((source, count - 1));
+            (1..=GRID, 0 | 1) => {
+                let cell = &mut self.grid[slot - 1];
+                if let Some((source, held)) = self.cursor {
+                    if cell.is_some_and(|existing| existing.source != source) {
+                        return false;
+                    }
+                    let Some(backing) = self.backpack[source] else {
+                        return false;
+                    };
+                    let Some(item) = ITEMS.get(usize::from(backing.item)) else {
+                        return false;
+                    };
+                    let count = cell.map_or(0, |existing| existing.count);
+                    let moved = (if button == 1 { 1 } else { held }).min(i32::from(item.max_stack) - count);
+                    if moved <= 0 {
+                        return false;
+                    }
+                    *cell = Some(IngredientCell {
+                        source,
+                        count: count + moved,
+                    });
+                    self.cursor = (held > moved).then_some((source, held - moved));
+                } else {
+                    let Some(existing) = *cell else {
+                        return false;
+                    };
+                    let moved = if button == 1 {
+                        (existing.count + 1) / 2
+                    } else {
+                        existing.count
+                    };
+                    let remaining = existing.count - moved;
+                    *cell = (remaining > 0).then_some(IngredientCell {
+                        count: remaining,
+                        ..existing
+                    });
+                    self.cursor = Some((existing.source, moved));
+                }
             }
             (FIRST_BACKPACK..=45, 0) => {
                 let source = slot - FIRST_BACKPACK;
@@ -157,7 +197,13 @@ impl Workbench {
             return None;
         }
         let result = self.result()?;
-        let mut next = self.visible_backpack();
+        // A shaped recipe takes one per occupied cell, not the entire staged
+        // stack. Clear the grid on commit and reconcile surplus to its sources.
+        let mut next = self.backpack;
+        for cell in self.grid.iter().flatten() {
+            let item = next[cell.source]?;
+            next[cell.source] = (item.count > 1).then_some(ItemStack::new(item.item, item.count - 1));
+        }
         let limit = i32::from(ITEMS.get(usize::from(result.item))?.max_stack);
         if !(1..=limit).contains(&result.count) {
             return None;
@@ -347,6 +393,35 @@ mod tests {
         assert_eq!(bench.contents().1, None);
         assert_eq!(bench.backpack[29], Some(item("ladder", 64)));
         assert_eq!(bench.backpack[35], Some(item("ladder", 1)));
+    }
+
+    #[test]
+    fn whole_grid_moves_and_half_pickup_do_not_spend_staged_surplus() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("cobblestone", 17));
+        backpack[28] = Some(item("cobblestone", 2));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        assert!(bench.pickup(1, 0));
+        assert_eq!(bench.contents().0[1], Some(item("cobblestone", 17)));
+        assert!(bench.pickup(1, 1));
+        assert_eq!(bench.contents().0[1], Some(item("cobblestone", 8)));
+        assert_eq!(bench.contents().1, Some(item("cobblestone", 9)));
+        for cell in [2, 3, 4, 6, 7, 8, 9] {
+            assert!(bench.pickup(cell, 1));
+        }
+        assert!(bench.pickup(1, 0));
+        assert_eq!(bench.contents().0[1], Some(item("cobblestone", 10)));
+        assert_eq!(bench.contents().1, None);
+        assert!(bench.pickup(38, 0));
+        assert!(!bench.pickup(1, 0));
+        assert!(!bench.pickup(1, 1));
+        assert!(bench.pickup(38, 0));
+        assert_eq!(bench.backpack, backpack);
+        let committed = bench.craft_plan(false).unwrap();
+        assert_eq!(committed.backpack[27], Some(item("cobblestone", 9)));
+        assert_eq!(committed.backpack[28], Some(item("cobblestone", 2)));
+        assert_eq!(committed.backpack[35], Some(item("furnace", 1)));
     }
 
     #[test]
