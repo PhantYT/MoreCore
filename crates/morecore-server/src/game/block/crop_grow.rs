@@ -80,13 +80,90 @@ pub(in crate::game) fn can_grow_naturally(state: BlockState) -> bool {
 }
 
 pub(in crate::game) fn can_grow_without_daylight(state: BlockState) -> bool {
-    is_sugar_cane(state)
+    (is_sugar_cane(state) || is_cactus(state))
         || natural_next(state)
             .is_some_and(|(_, kind)| matches!(kind, NaturalCrop::NetherWart | NaturalCrop::Cocoa))
 }
 
 pub(in crate::game) fn is_sugar_cane(state: BlockState) -> bool {
     super::sugar_cane_harvest::is_cane(state)
+}
+
+pub(in crate::game) fn is_cactus(state: BlockState) -> bool {
+    state.is_valid() && state.block().name == "cactus"
+}
+
+const COLUMN_AGES: [&str; 16] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
+];
+const HORIZONTAL: [Direction; 4] = [
+    Direction::North,
+    Direction::South,
+    Direction::East,
+    Direction::West,
+];
+
+fn next_column_stage(state: BlockState) -> Option<(BlockState, Option<BlockState>)> {
+    let current = state.get("age")?;
+    let age = COLUMN_AGES.iter().position(|&a| a == current)?;
+    if age < 15 {
+        Some((state.with("age", COLUMN_AGES[age + 1])?, None))
+    } else {
+        let age_zero = state.with("age", "0")?;
+        Some((age_zero, Some(age_zero)))
+    }
+}
+
+fn known_air(state: Option<BlockState>) -> bool {
+    state.is_some_and(|s| s.is_valid() && s.is_air())
+}
+
+/// A cactus tip increments age then extends, just as cane does. Only the
+/// known air/water side subset is accepted; no flower states or scheduled
+/// destruction/drop emulation when a new horizontal neighbor blocks growth.
+pub(in crate::game) fn grow_cactus(
+    pos: BlockPos,
+    state: BlockState,
+    mut read: impl FnMut(BlockPos) -> Option<BlockState>,
+) -> Option<(BlockState, Option<BlockState>)> {
+    if !is_cactus(state) {
+        return None;
+    }
+    let above = pos.relative(Direction::Up);
+    if !known_air(read(above)) {
+        return None;
+    }
+    let mut at = pos;
+    for depth in 0..=1 {
+        if !HORIZONTAL.into_iter().all(|face| {
+            read(at.relative(face)).is_some_and(|s| s.is_valid() && (s.is_air() || s.block().name == "water"))
+        }) {
+            return None;
+        }
+        at = at.relative(Direction::Down);
+        let below = read(at).filter(|s| s.is_valid())?;
+        if is_cactus(below) {
+            // At depth one this is the third segment.
+            if depth == 1 {
+                return None;
+            }
+        } else if morecore_data::block_has_tag(below.block_id(), "sand") {
+            let next = next_column_stage(state)?;
+            if next.1.is_none()
+                || (known_air(read(above.relative(Direction::Up)))
+                    && HORIZONTAL.into_iter().all(|face| {
+                        read(above.relative(face))
+                            .is_some_and(|s| s.is_valid() && (s.is_air() || s.block().name == "water"))
+                    }))
+            {
+                return Some(next);
+            }
+            return None;
+        } else {
+            return None;
+        }
+    }
+    None
 }
 
 /// Vanilla increments the age of an exposed tip, then extends at 15 and
@@ -100,12 +177,7 @@ pub(in crate::game) fn grow_sugar_cane(
     if !is_sugar_cane(state) {
         return None;
     }
-    const CANE_AGES: [&str; 16] = [
-        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
-    ];
-    let current = state.get("age")?;
-    let age = CANE_AGES.iter().position(|&a| a == current)?;
-    if !read(pos.relative(Direction::Up)).is_some_and(|s| s.is_valid() && s.is_air()) {
+    if !known_air(read(pos.relative(Direction::Up))) {
         return None;
     }
     let mut soil_pos = pos.relative(Direction::Down);
@@ -120,14 +192,7 @@ pub(in crate::game) fn grow_sugar_cane(
     }
     if !(morecore_data::block_has_tag(soil.block_id(), "sand")
         || morecore_data::block_has_tag(soil.block_id(), "dirt"))
-        || ![
-            Direction::North,
-            Direction::South,
-            Direction::East,
-            Direction::West,
-        ]
-        .into_iter()
-        .any(|face| {
+        || !HORIZONTAL.into_iter().any(|face| {
             read(soil_pos.relative(face)).is_some_and(|s| {
                 s.is_valid() && (matches!(s.block().name, "water" | "frosted_ice") || super::holds_water(s))
             })
@@ -135,12 +200,7 @@ pub(in crate::game) fn grow_sugar_cane(
     {
         return None;
     }
-    if age < 15 {
-        Some((state.with("age", CANE_AGES[age + 1])?, None))
-    } else {
-        let age_zero = state.with("age", "0")?;
-        Some((age_zero, Some(age_zero)))
-    }
+    next_column_stage(state)
 }
 
 /// Do not load unknown neighbors while checking a natural-growth candidate.
@@ -207,6 +267,43 @@ mod tests {
 
     fn block(name: &str) -> BlockState {
         BlockState::parse(name).unwrap()
+    }
+
+    #[test]
+    fn cactus_waits_for_a_clear_loaded_extension_and_stops_at_three() {
+        let mut cells = rustc_hash::FxHashMap::default();
+        let base = BlockPos::new(0, 4, 0);
+        let upper = base.relative(Direction::Up);
+        let top = upper.relative(Direction::Up);
+        let east = upper.relative(Direction::East);
+        let new = block("cactus[age=0]");
+        let mature = block("cactus[age=15]");
+        let read = |at, state, cells: &rustc_hash::FxHashMap<_, _>, missing| {
+            grow_cactus(at, state, |p| {
+                (Some(p) != missing).then(|| cells.get(&p).copied().unwrap_or(BlockState::AIR))
+            })
+        };
+        cells.insert(base.relative(Direction::Down), block("red_sand"));
+        assert!(can_grow_without_daylight(new));
+        assert!(!can_grow_naturally(new) && !can_fertilize(new));
+        assert_eq!(
+            read(base, new, &cells, None),
+            Some((block("cactus[age=1]"), None))
+        );
+        assert_eq!(read(base, mature, &cells, Some(east)), None);
+        cells.insert(east, block("stone"));
+        assert_eq!(read(base, mature, &cells, None), None);
+        cells.insert(east, block("lava"));
+        assert_eq!(read(base, mature, &cells, None), None);
+        cells.insert(east, block("water[level=2]"));
+        assert_eq!(read(base, mature, &cells, None), Some((new, Some(new))));
+        cells.insert(base, new);
+        assert_eq!(read(upper, mature, &cells, None), Some((new, Some(new))));
+        cells.insert(upper, new);
+        assert_eq!(read(top, mature, &cells, None), None);
+        cells.remove(&upper);
+        cells.insert(base.relative(Direction::Down), block("dirt"));
+        assert_eq!(read(base, new, &cells, None), None);
     }
 
     #[test]

@@ -53,10 +53,24 @@ impl Kind {
     }
 }
 
-#[derive(Default)]
+/// A live deadline while the weather cycle runs, remaining ticks while paused.
+enum Cycle {
+    Active(Option<u64>),
+    Paused(Option<u64>),
+}
+
 pub(super) struct State {
     current: Kind,
-    expires_at: Option<u64>,
+    cycle: Cycle,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            current: Kind::Clear,
+            cycle: Cycle::Active(None),
+        }
+    }
 }
 
 impl State {
@@ -64,15 +78,37 @@ impl State {
         self.current
     }
 
+    pub(super) fn advancing(&self) -> bool {
+        matches!(self.cycle, Cycle::Active(_))
+    }
+
+    pub(super) fn set_advancing(&mut self, advancing: bool, now: u64) {
+        match (advancing, &self.cycle) {
+            (false, Cycle::Active(deadline)) => {
+                self.cycle = Cycle::Paused(deadline.map(|tick| tick.saturating_sub(now)));
+            }
+            (true, Cycle::Paused(remaining)) => {
+                self.cycle = Cycle::Active(remaining.map(|ticks| now.saturating_add(ticks)));
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn set(&mut self, kind: Kind, now: u64, ticks: u32) -> bool {
         let changed = self.current != kind;
         self.current = kind;
-        self.expires_at = (kind != Kind::Clear).then(|| now.saturating_add(u64::from(ticks)));
+        let duration = (kind != Kind::Clear).then_some(u64::from(ticks));
+        self.cycle = if self.advancing() {
+            Cycle::Active(duration.map(|ticks| now.saturating_add(ticks)))
+        } else {
+            Cycle::Paused(duration)
+        };
         changed
     }
 
     pub(super) fn expire(&mut self, now: u64) -> bool {
-        self.expires_at.is_some_and(|deadline| now >= deadline) && self.set(Kind::Clear, now, 0)
+        matches!(self.cycle, Cycle::Active(Some(deadline)) if now >= deadline)
+            && self.set(Kind::Clear, now, 0)
     }
 }
 
@@ -102,6 +138,34 @@ mod tests {
         assert!(!state.expire(104));
         assert!(state.set(Kind::Rain, u64::MAX - 1, 3));
         assert!(state.expire(u64::MAX));
+    }
+
+    #[test]
+    fn paused_weather_resumes_remaining_ticks_and_honors_manual_changes() {
+        let mut state = State::default();
+        assert!(state.advancing());
+        assert!(state.set(Kind::Rain, 100, 20));
+        state.set_advancing(false, 105);
+        state.set_advancing(false, 999);
+        assert!(!state.advancing());
+        assert!(!state.expire(1000));
+        assert_eq!(state.current(), Kind::Rain);
+        state.set_advancing(true, 1000);
+        state.set_advancing(true, 1003);
+        assert!(state.advancing());
+        assert!(!state.expire(1014));
+        assert!(state.expire(1015));
+
+        state.set_advancing(false, 1020);
+        assert!(state.set(Kind::Thunder, 1021, 7));
+        assert!(!state.expire(1050));
+        assert!(state.set(Kind::Clear, 1051, 0));
+        assert!(!state.expire(1100));
+        assert!(state.set(Kind::Rain, 1101, 4));
+        state.set_advancing(true, 1200);
+        assert!(!state.expire(1203));
+        assert!(state.expire(1204));
+        assert!(!state.expire(1205));
     }
 
     #[test]

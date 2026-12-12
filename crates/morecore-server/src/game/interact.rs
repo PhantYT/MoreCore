@@ -400,7 +400,7 @@ impl ManualPlant {
 }
 
 /// Whether the player's box overlaps the block cube at `pos`.
-fn overlaps(p: &Player, pos: BlockPos) -> bool {
+pub(super) fn overlaps(p: &Player, pos: BlockPos) -> bool {
     let h = if p.sneaking {
         SNEAKING_HEIGHT
     } else {
@@ -1044,6 +1044,20 @@ impl Region {
                         || block::wool_carpet_uses_support(attachment, before, face)
                         || block::vertical_bell_uses_support(attachment, before, face)
                         || block::cake_uses_stone_floor(attachment, before, face)
+                        || block::isolated_rail_uses_stone_floor(attachment, before, face, |side, dy| {
+                            let [dx, _, dz] = side.normal();
+                            let y = pos.y.checked_add(dy)?;
+                            // Outside build height no rail can exist. In-bounds unknown or unowned
+                            // terrain is not evidence that the track is isolated.
+                            if !(min_y..=max_y).contains(&y) {
+                                return Some(BlockState::AIR);
+                            }
+                            let neighbor = BlockPos::new(pos.x.checked_add(dx)?, y, pos.z.checked_add(dz)?);
+                            if !self.may_use(neighbor.chunk()) {
+                                return None;
+                            }
+                            self.chunks.loaded_terrain_block(neighbor)
+                        })
                         || block::simple_pressure_plate_uses_support(attachment, before, face)
                         || ((block::inactive_switch_uses_face(attachment, face)
                             || block::dry_amethyst_uses_face(attachment, face))

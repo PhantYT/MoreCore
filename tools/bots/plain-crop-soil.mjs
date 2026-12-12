@@ -21,7 +21,9 @@ const binary = process.env.MC_PLAIN_CROP_SOIL_BINARY
 const caneHarvest = process.env.MC_PLAIN_SUGAR_CANE_HARVEST === '1'
 const caneGrowth = process.env.MC_PLAIN_SUGAR_CANE_GROWTH === '1'
 const cane = caneGrowth || caneHarvest || process.env.MC_PLAIN_CROP_SOIL_CANE === '1'
-const cactus = process.env.MC_PLAIN_CROP_SOIL_CACTUS === '1'
+const cactusGrowth = process.env.MC_PLAIN_CACTUS_GROWTH === '1'
+const growth = caneGrowth || cactusGrowth
+const cactus = cactusGrowth || process.env.MC_PLAIN_CROP_SOIL_CACTUS === '1'
 assert.ok(!(cane && cactus) && !(caneGrowth && caneHarvest), 'choose only one special soil fixture')
 const servers = []
 const clients = new Set()
@@ -61,8 +63,8 @@ async function launch (label, experimental) {
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
     (cane ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water"\n' : '') +
-    (caneGrowth ? 'natural-crop-growth-chance-denominator = 1\n' : '') +
-    (experimental ? (caneGrowth ? 'experimental-natural-crop-growth = true\n' : 'experimental-crop-soil = true\n') : '') +
+    (growth ? 'natural-crop-growth-chance-denominator = 1\n' : '') +
+    (experimental ? (growth ? 'experimental-natural-crop-growth = true\n' : 'experimental-crop-soil = true\n') : '') +
     (caneHarvest ? 'experimental-ground-items = true\n' : '') +
     (caneHarvest && experimental ? 'experimental-sugar-cane-harvest = true\n' : ''))
   const proc = spawn(binary, [], {
@@ -218,6 +220,67 @@ async function check (server, actor, viewer, enabled) {
       assert.ok(has(pod, 'cocoa'), 'disabled soil rule detached cocoa')
     }
     console.log(`PASS ${actor.version}: cocoa depends on its facing log across a loaded seam (soil flag ${enabled}).`)
+  }
+
+  if (cactusGrowth) {
+    const good = corner
+    const rootPos = up(good)
+    const second = up(rootPos)
+    const third = up(second)
+    const capSide = second.offset(1, 0, 0)
+    const wrong = good.offset(-2, 0, 0)
+    const covered = good.offset(0, 0, 2)
+    const capTop = up(up(covered))
+    const both = [actor, viewer]
+    const age = (state, pos) => Number(state.bot.blockAt(pos)?.getProperties()?.age)
+    const atAge = (pos, value) => both.every(state => age(state, pos) === value)
+    const write = async (pos, name) => {
+      actor.bot.chat(`/setblock ${pos.x} ${pos.y} ${pos.z} ${name}`)
+      await wait(() => has(pos, name), `cactus fixture did not set ${name} at ${pos}`)
+    }
+    await write(capSide, 'stone')
+    await write(capTop, 'stone')
+    const histories = both.map(state => {
+      const changes = [[], []]
+      state.bot.on('blockUpdate', (old, next) => {
+        if (old?.name !== 'cactus' || next?.name !== 'cactus') return
+        const index = [rootPos, second].findIndex(pos => pos.equals(next.position))
+        const before = Number(old.getProperties()?.age)
+        const after = Number(next.getProperties()?.age)
+        if (index >= 0 && before !== after) changes[index].push([before, after])
+      })
+      return changes
+    })
+    for (const [soil, name] of [[good, 'red_sand'], [wrong, 'dirt'], [covered, 'sand']]) {
+      await prepareSoil(soil, name)
+      place('cactus', 1, soil)
+      await wait(() => has(up(soil), 'cactus'), 'cactus fixture could not be placed')
+    }
+    if (enabled) {
+      await wait(() => atAge(rootPos, 15), 'root did not age while the future segment was blocked')
+      assert.ok(has(second, 'air') && has(capSide, 'stone'))
+      positionPacket(viewer, [x, second.y, second.z + 0.5], false)
+      await sendFence(viewer)
+      await write(capSide, 'air')
+      await sleep(600)
+      assert.ok(has(second, 'air') && atAge(rootPos, 15), 'mature cactus grew inside a live player')
+      positionPacket(viewer, [x + 5, 4, 9.5], true)
+      await sendFence(viewer)
+      await wait(() => has(third, 'cactus') && atAge(second, 0), 'cactus did not grow when blocking player walked away', 15_000)
+      const stages = [...Array.from({ length: 15 }, (_, i) => [i, i + 1]), [15, 0]]
+      for (const history of histories) assert.deepEqual(history, [stages, stages])
+    } else {
+      await write(capSide, 'air')
+      await sleep(1800)
+      assert.ok(has(second, 'air') && has(third, 'air'))
+      for (const history of histories) assert.deepEqual(history, [[], []])
+    }
+    await sleep(850)
+    assert.ok(atAge(rootPos, 0) && has(up(third), 'air'))
+    assert.ok(atAge(up(wrong), 0) && atAge(up(covered), 0))
+    if (enabled) assert.ok(atAge(third, 0), 'three-high cactus should not age')
+    console.log(`PASS ${actor.version}: natural cactus growth ${enabled ? 'ages, respects obstruction and a live player and tops out at three' : 'defaults off'}; wrong soil and overhead block remain unchanged.`)
+    return
   }
 
   if (cactus) {

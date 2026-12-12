@@ -33,6 +33,7 @@ struct Command {
 }
 
 const DAY_RULES: &[&str] = &["doDaylightCycle", "advance_time", "minecraft:advance_time"];
+const WEATHER_RULES: &[&str] = &["doWeatherCycle", "advance_weather", "minecraft:advance_weather"];
 const PREGEN_MIN_RADIUS: u32 = 1;
 const PREGEN_MAX_RADIUS: u32 = 64;
 
@@ -100,7 +101,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["gamerule"],
         level: 2,
-        usage: "/gamerule <doDaylightCycle|minecraft:advance_time> [true|false]",
+        usage: "/gamerule <doDaylightCycle|doWeatherCycle> [true|false]",
     },
     Command {
         names: &["spawnpoint"],
@@ -482,7 +483,7 @@ pub fn tree_for(level: u8) -> CommandTree {
                 }
                 "gamerule" => {
                     let root = t.literal(0, name, false);
-                    for name in DAY_RULES {
+                    for name in DAY_RULES.iter().chain(WEATHER_RULES) {
                         let rule = t.literal(root, name, true);
                         t.argument(rule, "value", Parser::Bool, true);
                     }
@@ -970,8 +971,16 @@ fn options<'a>(
         }
         ("random", []) => &["roll", "value"],
         ("difficulty", []) => DIFFICULTIES,
-        ("gamerule", []) => DAY_RULES,
-        ("gamerule", [name]) if DAY_RULES.contains(name) => &["false", "true"],
+        ("gamerule", []) => {
+            return DAY_RULES
+                .iter()
+                .chain(WEATHER_RULES)
+                .map(|name| (*name).to_owned())
+                .collect();
+        }
+        ("gamerule", [name]) if DAY_RULES.contains(name) || WEATHER_RULES.contains(name) => {
+            &["false", "true"]
+        }
         ("execute", []) => &["if", "unless"],
         ("execute", ["if" | "unless"]) => &[
             "biome",
@@ -2339,11 +2348,10 @@ fn border_warning_command(g: &mut Game, src: Source, kind: &str, value: &str) {
     reply(g, src, Text::literal("Border warning updated."));
 }
 
-fn weather_command(g: &mut Game, src: Source, args: &[&str]) {
-    use super::weather::{DEFAULT_TICKS, Kind};
+fn check_overworld_weather(g: &mut Game, src: Source) -> bool {
     if !g.config.experimental_weather {
         error(g, src, Text::literal("Experimental weather is disabled."));
-        return;
+        return false;
     }
     if g.worlds[Dimension::Overworld as usize].is_none()
         || matches!(src, Source::Player(id) if g.dimension_of(id) != Dimension::Overworld)
@@ -2353,6 +2361,33 @@ fn weather_command(g: &mut Game, src: Source, args: &[&str]) {
             src,
             Text::literal("Weather is available only in the Overworld."),
         );
+        return false;
+    }
+    true
+}
+
+fn weather_cycle_rule(g: &mut Game, src: Source, args: &[&str]) {
+    if !check_overworld_weather(g, src) {
+        return;
+    }
+    match args {
+        [_] => {}
+        [_, "true" | "false"] => g.weather.set_advancing(args[1] == "true", g.tick),
+        _ => {
+            error(g, src, Text::literal("Expected true or false."));
+            return;
+        }
+    }
+    reply(
+        g,
+        src,
+        Text::literal(format!("Weather advancement: {}", g.weather.advancing())),
+    );
+}
+
+fn weather_command(g: &mut Game, src: Source, args: &[&str]) {
+    use super::weather::{DEFAULT_TICKS, Kind};
+    if !check_overworld_weather(g, src) {
         return;
     }
     let parsed = match args {
@@ -4331,9 +4366,16 @@ pub(super) fn run_measured(
                 error(g, src, tr("argument.entity.notfound.player", Vec::new()));
             }
         }
+        "gamerule" if args.first().is_some_and(|name| WEATHER_RULES.contains(name)) => {
+            weather_cycle_rule(g, src, &args);
+        }
         "gamerule" => {
             if !args.first().is_some_and(|name| DAY_RULES.contains(name)) {
-                error(g, src, Text::literal("Only the day-cycle rule is supported."));
+                error(
+                    g,
+                    src,
+                    Text::literal("Only day-cycle and weather-cycle rules are supported."),
+                );
                 return;
             }
             match args.as_slice() {

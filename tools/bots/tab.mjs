@@ -795,8 +795,12 @@ try {
     const dayRule = version === '1.21.11' ? 'minecraft:advance_time' : 'doDaylightCycle'
     await expectCommand(guest, `/gamerule ${dayRule} false`, /command.unknown.command/)
     await expectCommand(admin, `/gamerule ${dayRule}`, /Time advancement: true/)
-    await expectCommand(admin, '/gamerule keepInventory', /Only the day-cycle rule/)
+    await expectCommand(admin, '/gamerule keepInventory', /Only day-cycle and weather-cycle rules/)
     if (!volatile) await expectCommand(admin, `/gamerule ${dayRule} false`, /requires volatile worlds/)
+    await expectCommand(guest, '/gamerule doWeatherCycle false', /command.unknown.command/)
+    await expectCommand(admin, '/gamerule doWeatherCycle false', /Experimental weather is disabled/)
+    const weatherRule = '/gamerule minecraft:advance_weather '
+    await complete(admin, weatherRule + 't', weatherRule.length, 1, ['true'])
     await complete(admin, '/tp 12 ', 7, 0, [])
     await complete(admin, '/wrong a', 7, 1, [])
     const senderX = admin.x

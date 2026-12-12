@@ -206,6 +206,10 @@ async function checkWeather (server, states) {
       mover.bot.chat('/weather clear')
       await until(() => mover.messages.slice(before).some(text => text.includes('only in the Overworld')),
         'Nether /weather did not reply with denial', () => problem(server, states))
+      const ruleBefore = mover.messages.length
+      mover.bot.chat('/gamerule doWeatherCycle false')
+      await until(() => mover.messages.slice(ruleBefore).some(text => text.includes('only in the Overworld')),
+        'Nether weather-cycle command did not reply with denial', () => problem(server, states))
     }, () => [])
     await phase('wet update stays in Overworld', () => command(server, 'weather thunder 120'), state =>
       state === mover ? [] : wetSky(1))
@@ -216,6 +220,26 @@ async function checkWeather (server, states) {
     await phase('reset all in Overworld', () => command(server, 'weather clear'), () => clearSky)
     console.log(`PASS ${mover.version}: weather isolation for Nether and End; returns get current Overworld state.`)
   }
+  async function rule (state, raw, expected) {
+    const from = state.messages.length
+    state.bot.chat('/gamerule ' + raw)
+    await until(() => state.messages.slice(from).some(text => text.includes(expected)),
+      'Weather-cycle rule did not reply: ' + raw, () => problem(server, states))
+  }
+  await rule(states[1], 'doWeatherCycle', 'Weather advancement: true')
+  await phase('manual rain before pausing', () => command(server, 'weather rain 40t'), () => wetSky(0))
+  await phase('suspend current weather without a packet', () =>
+    rule(states[2], 'minecraft:advance_weather false', 'Weather advancement: false'), () => [])
+  await phase('pause exceeds original expiry', () => sleep(2300), () => [])
+  await phase('manual replacement works while paused', () => command(server, 'weather thunder 18t'), () => wetSky(1))
+  await phase('replacement timer remains paused', () => sleep(1150), () => [])
+  const offsets = states.map(s => s.weather.length)
+  await rule(states[0], 'doWeatherCycle true', 'Weather advancement: true')
+  await until(() => states.every((s, i) => s.weather.length >= offsets[i] + 3),
+    'Resumed weather did not expire', () => problem(server, states))
+  for (const [i, state] of states.entries()) assert.deepEqual(state.weather.slice(offsets[i]), clearSky)
+  console.log('PASS 1.16.5/1.21.4/1.21.11: gamerule freezes/resumes the weather timer and preserves manual overrides.')
+
 }
 
 async function checkBorder (server, states) {

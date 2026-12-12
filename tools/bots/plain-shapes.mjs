@@ -824,6 +824,31 @@ async function check (server, actor, viewer, enabled) {
     'cake floor support opt-in/default mismatch')
   console.log(`PASS ${actor.version}: direct stone floor for cake (neighbor flag ${enabled}).`)
 
+  const railFloor = at(-3, 3)
+  const rail = railFloor.offset(0, 1, 0)
+  const nearbyFloor = railFloor.offset(1, 0, 0)
+  const nearbyRail = rail.offset(1, 0, 0)
+  await place('stone', 0, railFloor)
+  await place('stone', 0, nearbyFloor)
+  await place('rail', 0, rail, 90)
+  await place('rail', 0, nearbyRail, 90)
+  await checkProps(rail, { shape: 'east_west', ...(!actor.legacy && { waterlogged: false }) }, 'straight rail fixture missing')
+  await dig(railFloor)
+  await sendFence()
+  assert.ok(states.every(client => block(client, rail)?.name === 'rail'),
+    'adjacent track should keep the unsupported rail outside this narrow edit')
+  await place('stone', 0, railFloor)
+  await dig(nearbyRail)
+  await dig(nearbyFloor)
+  await sendFence()
+  assert.ok(states.every(client => block(client, rail)?.name === 'rail'),
+    'indirect side support edit detached the isolated rail')
+  await dig(railFloor)
+  await sendFence()
+  assert.ok(states.every(client => block(client, rail)?.name === (enabled ? 'air' : 'rail')),
+    'isolated rail floor support opt-in/default mismatch')
+  console.log(`PASS ${actor.version}: direct stone floor for isolated dry straight rail (neighbor flag ${enabled}).`)
+
   await place('cobblestone_wall', 1, center)
   const wall = (arms, up, message) => checkProps(center, {
     east: arms, west: arms, north: 'none', south: 'none', up, waterlogged: false

@@ -770,6 +770,34 @@ pub(in crate::game) fn isolated_tripwire_hook_uses_face(hook: BlockState, face: 
         && hook.get("powered") == Some("false")
 }
 
+/// An isolated dry straight plain rail uses a rigid stone floor. The
+/// adjacent positions at three heights must be known not to be rails.
+pub(in crate::game) fn isolated_rail_uses_stone_floor(
+    rail: BlockState,
+    support: BlockState,
+    face: Direction,
+    mut neighbor: impl FnMut(Direction, i32) -> Option<BlockState>,
+) -> bool {
+    face == Up
+        && rail.is_valid()
+        && support.is_valid()
+        && rail.block().name == "rail"
+        && support.block().name == "stone"
+        && matches!(rail.get("shape"), Some("north_south" | "east_west"))
+        && rail.get("waterlogged") == Some("false")
+        && [North, South, East, West].into_iter().all(|side| {
+            (-1..=1).all(|dy| {
+                neighbor(side, dy).is_some_and(|state| {
+                    state.is_valid()
+                        && !matches!(
+                            state.block().name,
+                            "rail" | "powered_rail" | "detector_rail" | "activator_rail"
+                        )
+                })
+            })
+        })
+}
+
 /// A cake (even with a candle or missing slices) requires a solid block below.
 pub(in crate::game) fn cake_uses_stone_floor(cake: BlockState, support: BlockState, face: Direction) -> bool {
     face == Up && cake.is_valid() && support.is_valid() && support.block().name == "stone" && {
@@ -1523,6 +1551,37 @@ mod soil_tests {
         }
         assert!(!isolated_tripwire_hook_uses_face(block("ladder"), East));
         assert!(!isolated_tripwire_hook_uses_face(BlockState(u16::MAX), West));
+    }
+
+    #[test]
+    fn only_dry_straight_plain_rail_without_known_connections_uses_stone_floor() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let support = block("stone");
+        let rail = block("rail[shape=east_west,waterlogged=false]");
+        let clear = |_, _| Some(BlockState::AIR);
+        assert!(isolated_rail_uses_stone_floor(rail, support, Up, clear));
+        assert!(!isolated_rail_uses_stone_floor(rail, support, North, clear));
+        for other in [
+            "rail[shape=north_west,waterlogged=false]",
+            "rail[shape=ascending_east,waterlogged=false]",
+            "rail[shape=north_south,waterlogged=true]",
+            "powered_rail[shape=east_west,waterlogged=false]",
+        ] {
+            assert!(!isolated_rail_uses_stone_floor(block(other), support, Up, clear));
+        }
+        for side in [North, South, East, West] {
+            for dy in -1..=1 {
+                for adjacent in [None, Some(block("detector_rail"))] {
+                    assert!(!isolated_rail_uses_stone_floor(rail, support, Up, |d, y| {
+                        if (d, y) == (side, dy) {
+                            adjacent
+                        } else {
+                            clear(d, y)
+                        }
+                    }));
+                }
+            }
+        }
     }
 
     #[test]
