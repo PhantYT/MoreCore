@@ -2344,9 +2344,66 @@ impl Region {
         }
     }
 
+    pub(super) fn dry_coral_replacement(&self, pos: BlockPos, state: BlockState) -> Option<BlockState> {
+        block::coral_decay::dry_replacement(pos, state, |p| self.chunks.loaded_terrain_block(p))
+    }
+
+    fn refresh_dry_coral(&mut self, ctx: &Shared<'_>, changed: &[(BlockPos, BlockState)]) {
+        use super::button_queue::{ButtonRelease, ReleaseKind};
+        use rand::Rng;
+
+        if changed.len() > 32 {
+            return;
+        }
+        let mut positions = Vec::new();
+        for &(pos, current) in changed {
+            if self.may_use(pos.chunk()) && self.chunks.loaded_terrain_block(pos) == Some(current) {
+                positions.push(pos);
+                positions.extend(
+                    Direction::ALL
+                        .into_iter()
+                        .map(|side| pos.relative(side))
+                        .filter(|near| near.chunk() == pos.chunk()),
+                );
+            }
+        }
+        positions.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
+        positions.dedup();
+        let mut rng = rand::thread_rng();
+        for pos in positions {
+            if !(ctx.world.min_y() + 1..ctx.world.max_y()).contains(&pos.y) {
+                continue;
+            }
+            let plan = self.chunks.loaded_terrain_block(pos).and_then(|current| {
+                self.dry_coral_replacement(pos, current)
+                    .map(|dead| (current, dead))
+            });
+            if self.buttons.peek(pos).is_some_and(|entry| {
+                entry.kind == ReleaseKind::CoralDry && plan != Some((entry.expected, entry.released))
+            }) {
+                self.cancel_button(pos);
+            }
+            if let Some((expected, released)) = plan
+                && self.buttons.peek(pos).is_none()
+                && let Some(due) = ctx.tick.checked_add(rng.gen_range(block::coral_decay::DELAY))
+            {
+                self.schedule_button(ButtonRelease {
+                    pos,
+                    expected,
+                    released,
+                    due,
+                    kind: ReleaseKind::CoralDry,
+                });
+            }
+        }
+    }
+
     fn notify_ordinary_block_changes(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
         if ctx.config.experimental_concrete_water_contact {
             self.refresh_concrete_contact(ctx, changes);
+        }
+        if ctx.config.experimental_dry_coral_decay {
+            self.refresh_dry_coral(ctx, changes);
         }
         if ctx.config.experimental_empty_pistons {
             self.refresh_empty_pistons(ctx, changes);
@@ -6874,7 +6931,7 @@ impl Region {
         super::tracker::broadcast_hurt(self, ctx, j, hit_angle);
     }
 
-    pub(super) fn start_food(&mut self, i: usize, tick: u64, hand: Hand) {
+    pub(super) fn start_food(&mut self, ctx: &Shared<'_>, i: usize, hand: Hand) {
         let p = &mut self.players[i];
         if p.removed
             || p.awaiting_teleport.is_some()
@@ -6890,9 +6947,11 @@ impl Region {
         }
         let previous = p.eating.hand();
         if let Some(plan) = p.inventory.plan_plain_food(hand).filter(|plan| {
-            p.vitals.can_eat() || super::food::food(plan.stack()).is_some_and(|food| food.always_edible)
+            (ctx.config.experimental_chorus_fruit || !super::food::is_chorus_fruit(plan.stack()))
+                && (p.vitals.can_eat()
+                    || super::food::food(plan.stack()).is_some_and(|food| food.always_edible))
         }) {
-            if p.eating.start(plan, tick) {
+            if p.eating.start(plan, ctx.tick) {
                 p.cancel_mining();
             }
         }
@@ -6932,7 +6991,7 @@ impl Region {
                 // authoritative inventory token is invalid at commit.
                 let mut after = p.vitals;
                 let accepted = if food.always_edible {
-                    after.drink_honey(i32::from(food.nutrition), food.saturation)
+                    after.feed_always_edible(i32::from(food.nutrition), food.saturation)
                 } else {
                     after.feed(i32::from(food.nutrition), food.saturation)
                 };
@@ -6942,7 +7001,11 @@ impl Region {
                         entity_id: p.entity_id,
                         event: 9,
                     });
-                    completed.push((index, food.always_edible));
+                    completed.push((
+                        index,
+                        super::food::is_honey_bottle(plan.stack()),
+                        super::food::is_chorus_fruit(plan.stack()),
+                    ));
                     changed = true;
                 }
             }
@@ -6960,8 +7023,73 @@ impl Region {
                 p.send_vitals();
             }
         }
-        for (index, drank_honey) in completed {
+        for (index, drank_honey, chorus_fruit) in completed {
             super::tracker::broadcast_food_completion(self, ctx, index, drank_honey);
+            if chorus_fruit {
+                self.try_chorus_teleport(ctx, index);
+            }
+        }
+    }
+
+    // Only same-height, dry, centred destinations in already-sent terrain.
+    // Vanilla searches vertically too; this bounded subset never generates,
+    // moves worlds or lands on ambiguous geometry.
+    fn try_chorus_teleport(&mut self, ctx: &Shared<'_>, index: usize) {
+        use rand::Rng;
+
+        let p = &self.players[index];
+        let [x, y, z] = p.pos;
+        let y_floor = y.floor();
+        if (y - y_floor).abs() > 0.001 {
+            return;
+        }
+        let mut rng = rand::thread_rng();
+        for _ in 0..16 {
+            let at = BlockPos::new(
+                (x + rng.gen_range(-8.0..8.0)).floor() as i32,
+                y_floor as i32,
+                (z + rng.gen_range(-8.0..8.0)).floor() as i32,
+            );
+            let nx = f64::from(at.x) + 0.5;
+            let nz = f64::from(at.z) + 0.5;
+            if at.x.abs() >= BORDER
+                || at.z.abs() >= BORDER
+                || (nx - x).abs() >= 8.0
+                || (nz - z).abs() >= 8.0
+                || (nx - x).hypot(nz - z) < 0.6
+                || !p.view.sent.contains(&at.chunk())
+                || !self.may_use(at.chunk())
+            {
+                continue;
+            }
+            if !self
+                .chunks
+                .loaded_terrain_block(at.relative(Direction::Down))
+                .is_some_and(|block| {
+                    matches!(
+                        block.block().name,
+                        "stone" | "dirt" | "grass_block" | "cobblestone" | "bedrock" | "end_stone"
+                    )
+                })
+                || [at, at.relative(Direction::Up)].into_iter().any(|cell| {
+                    !self
+                        .chunks
+                        .loaded_terrain_block(cell)
+                        .is_some_and(BlockState::is_air)
+                })
+                || self.players.iter().enumerate().any(|(other, q)| {
+                    other != index
+                        && !q.removed
+                        && q.game_mode != GameMode::Spectator
+                        && (nx - q.pos[0]).abs() < 0.6
+                        && (y_floor - q.pos[1]).abs() < 1.8
+                        && (nz - q.pos[2]).abs() < 0.6
+                })
+            {
+                continue;
+            }
+            self.teleport(ctx, index, [nx, y_floor, nz], p.yaw, p.pitch);
+            return;
         }
     }
 

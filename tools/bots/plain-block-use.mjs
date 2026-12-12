@@ -21,6 +21,7 @@ const lavaCobble = process.env.MC_PLAIN_LAVA_COBBLE === '1'
 const lavaFlowing = lavaCobble || process.env.MC_PLAIN_LAVA_FLOWING === '1'
 const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1'
 const seaPickleWetFixture = process.env.MC_PLAIN_WET_SEA_PICKLE_SUPPORT === '1'
+const coralDecayFixture = process.env.MC_PLAIN_DRY_CORAL_DECAY === '1'
 const farmlandWaterFixture = process.env.MC_PLAIN_FARMLAND_WATER_EDITS === '1'
 const bambooFixture = process.env.MC_PLAIN_BAMBOO_SAPLING === '1'
 const mushroomFloorFixture = process.env.MC_PLAIN_MUSHROOM_SPECIAL_FLOOR === '1'
@@ -113,7 +114,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || campfireWetFixture || ironDoorPowerFixture || vineSupportFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -153,9 +154,10 @@ async function launch (label, experimental) {
       (deadBushSoilFixture && experimental ? 'experimental-dead-bush-soil = true\n' : '') +
       (farmlandWaterFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\nexperimental-farmland-tilling = true\n' : '') +
       (farmlandWaterFixture && experimental ? 'experimental-farmland-water-edits = true\n' : '') +
-      (seagrassFixture || seaPickleWetFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
+      (seagrassFixture || seaPickleWetFixture || coralDecayFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
       (seagrassFixture && experimental ? 'experimental-seagrass-support = true\n' : '') +
       (seaPickleWetFixture && experimental ? 'experimental-wet-sea-pickle-support = true\n' : '') +
+      (coralDecayFixture && experimental ? 'experimental-dry-coral-decay = true\n' : '') +
       (lavaFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:lava[level=${lavaFlowing ? 3 : 0}],minecraft:water[level=0]"\n` : '') +
       (lavaFixture && experimental ? 'experimental-lava-water-contact = true\n' : '') +
       (lavaFixture && experimental && lavaCobble ? 'experimental-flowing-lava-water-contact = true\n' : '') +
@@ -268,7 +270,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -1609,6 +1611,32 @@ async function check (server, actor, viewer, enabled) {
     }
     assert.ok(moisture(outside, 0) && moisture(above, 0), 'radius-five or above-water farmland was incorrectly hydrated')
     console.log(`PASS ${actor.version}: ${enabled ? 'new source hydrates same-level radius four and next floor only' : 'water-edit hydration disabled'}.`)
+    return
+  }
+  if (coralDecayFixture) {
+    const dry = at(0, 2)
+    const wet = at(0, -2).offset(0, -1, 0)
+    const replaced = at(-2, 0)
+    const under = p => p.offset(0, -1, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    await place('stone', 0, under(dry))
+    await place('stone', 0, under(replaced))
+    await place('brain_coral_block', 1, wet)
+    await place('horn_coral_block', 1, replaced)
+    await place('tube_coral_block', 1, dry)
+    actor.bot._client.write('block_dig', { status: 0, location: replaced, face: 1, sequence: ++actor.sequence })
+    await wait(() => have(replaced, 'air'), 'scheduled coral fixture replacement did not break')
+    await place('stone', 0, replaced)
+    await sleep(900)
+    assert.ok(have(dry, 'tube_coral_block'), 'dry coral changed before the scheduled window')
+    if (enabled) {
+      await wait(() => have(dry, 'dead_tube_coral_block'), 'known dry coral did not mature to its exact dead variant')
+    }
+    await sleep(4600)
+    assert.ok(have(wet, 'brain_coral_block') && have(replaced, 'stone') &&
+      have(dry, enabled ? 'dead_tube_coral_block' : 'tube_coral_block'),
+    'wet coral, replaced coral, or default-off control changed')
+    console.log(`PASS ${actor.version}: ${enabled ? 'dry coral dies after delay; wet contact and replaced timers stay correct' : 'dry-coral timer remains disabled'}.`)
     return
   }
   if (seaPickleWetFixture) {

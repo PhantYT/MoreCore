@@ -7,7 +7,9 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-use morecore_server::plugin_preflight::{PluginMetadata, PluginPhase, plan_plugins};
+use morecore_server::plugin_preflight::{
+    PluginMetadata, PluginPhase, fixed_library_coordinate, plan_plugins,
+};
 
 const MAX_EXPORT: u64 = 16384;
 const MAX_INPUTS: usize = 256;
@@ -30,6 +32,7 @@ struct Export<'a> {
     before: Vec<&'a str>,
     aliases: Vec<&'a str>,
     phase: PluginPhase,
+    libraries: Vec<&'a str>,
 }
 
 impl<'a> Export<'a> {
@@ -41,6 +44,7 @@ impl<'a> Export<'a> {
             loadbefore: &self.before,
             provides: &self.aliases,
             phase: self.phase,
+            libraries: &self.libraries,
             ..PluginMetadata::default()
         }
     }
@@ -130,9 +134,35 @@ fn parse(text: &str) -> Result<Export<'_>, &'static str> {
         None => Vec::new(),
     };
     let phase = match next {
-        None | Some("load=POSTWORLD") => PluginPhase::PostWorld,
-        Some("load=STARTUP") => PluginPhase::Startup,
+        None => PluginPhase::PostWorld,
+        Some("load=POSTWORLD") | Some("load=STARTUP") => {
+            let phase = if next == Some("load=STARTUP") {
+                PluginPhase::Startup
+            } else {
+                PluginPhase::PostWorld
+            };
+            next = lines.next();
+            phase
+        }
+        Some(value) if value.starts_with("libraries=") => PluginPhase::PostWorld,
         _ => return Err("unsupported load phase or trailing field"),
+    };
+    let libraries = match next {
+        None => Vec::new(),
+        Some(value) => {
+            let csv = value
+                .strip_prefix("libraries=")
+                .ok_or("unsupported trailing field")?;
+            if csv.is_empty() {
+                Vec::new()
+            } else {
+                let libraries: Vec<_> = csv.split(',').take(33).collect();
+                if libraries.len() > 32 || libraries.iter().any(|v| fixed_library_coordinate(v).is_none()) {
+                    return Err("invalid or oversized fixed library list");
+                }
+                libraries
+            }
+        }
     };
     if lines.next().is_some() {
         return Err("unexpected trailing data");
@@ -149,6 +179,7 @@ fn parse(text: &str) -> Result<Export<'_>, &'static str> {
         before: dependencies(before)?,
         aliases,
         phase,
+        libraries,
     })
 }
 
@@ -208,6 +239,9 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
         .collect::<BTreeSet<_>>()
     {
         out.push_str(&format!("Legacy descriptor (API not declared): {name}\n"));
+    }
+    for (name, coordinate) in plan.unresolved_libraries {
+        out.push_str(&format!("Unresolved library: {name} -> {coordinate}\n"));
     }
     Ok(out)
 }

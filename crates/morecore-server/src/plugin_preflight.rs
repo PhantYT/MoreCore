@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const MAX_PLUGINS: usize = 256;
 const MAX_REFERENCES: usize = 128;
 const MAX_NAME: usize = 64;
+const MAX_LIBRARIES: usize = 32;
 
 /// The optional legacy descriptor load stage, for offline planning only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -26,7 +27,7 @@ pub struct PluginMetadata<'a> {
     pub softdepend: &'a [&'a str],
     pub loadbefore: &'a [&'a str],
     pub paper_descriptor: bool,
-    pub external_libraries: bool,
+    pub libraries: &'a [&'a str],
     pub provides: &'a [&'a str],
     pub phase: PluginPhase,
 }
@@ -37,6 +38,7 @@ pub struct PluginPreflight<'a> {
     pub order: Vec<&'a str>,
     pub startup_count: usize,
     pub absent_soft: Vec<(&'a str, &'a str)>,
+    pub unresolved_libraries: Vec<(&'a str, &'a str)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +49,8 @@ pub enum PluginPreflightError<'a> {
     AmbiguousIdentity(&'a str),
     UnsupportedDescriptor(&'a str),
     AmbiguousAlias(&'a str),
+    InvalidLibrary(&'a str),
+    DuplicateLibrary(&'a str),
     UnsupportedAliasOrdering { plugin: &'a str, alias: &'a str },
     MissingRequired { plugin: &'a str, dependency: &'a str },
     SelfReference(&'a str),
@@ -62,6 +66,39 @@ fn valid_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+}
+
+fn valid_coordinate_part(part: &str) -> bool {
+    !part.is_empty()
+        && part.len() <= 64
+        && part
+            .split(['.', '_', '-'])
+            .all(|word| !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// Inspect one deliberately narrow fixed Maven coordinate, not a path or fetch instruction.
+pub fn fixed_library_coordinate(value: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = value.split(':');
+    let (group, artifact, version) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some()
+        || ![group, artifact, version].into_iter().all(valid_coordinate_part)
+        || !version.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        || version.to_ascii_lowercase().contains("snapshot")
+    {
+        return None;
+    }
+    let timestamp_revision = version.rsplit_once('-').is_some_and(|(head, rev)| {
+        head.rsplit_once('-').is_some_and(|(_, ts)| {
+            ts.split_once('.').is_some_and(|(date, time)| {
+                date.len() == 8
+                    && time.len() == 6
+                    && [date, time, rev]
+                        .into_iter()
+                        .all(|p| p.bytes().all(|b| b.is_ascii_digit()))
+            })
+        })
+    });
+    (!timestamp_revision).then_some((group, artifact, version))
 }
 
 type Edges<'a> = BTreeMap<&'a str, BTreeSet<&'a str>>;
@@ -102,6 +139,7 @@ pub fn plan_plugins<'a>(
     let mut folded = BTreeSet::new();
     let mut graph = Edges::new();
     let mut phases = BTreeMap::new();
+    let mut unresolved = BTreeSet::new();
     for p in metadata {
         if !valid_name(p.name) {
             return Err(InvalidName(p.name));
@@ -109,7 +147,7 @@ pub fn plan_plugins<'a>(
         if !folded.insert(p.name.to_ascii_lowercase()) {
             return Err(AmbiguousIdentity(p.name));
         }
-        if p.paper_descriptor || p.external_libraries {
+        if p.paper_descriptor {
             return Err(UnsupportedDescriptor(p.name));
         }
         if [p.depend, p.softdepend, p.loadbefore, p.provides]
@@ -118,6 +156,17 @@ pub fn plan_plugins<'a>(
             || p.depend.len() + p.softdepend.len() + p.loadbefore.len() + p.provides.len() > MAX_REFERENCES
         {
             return Err(TooManyReferences(p.name));
+        }
+        if p.libraries.len() > MAX_LIBRARIES {
+            return Err(TooManyReferences(p.name));
+        }
+        let mut group_artifact = BTreeSet::new();
+        for &coordinate in p.libraries {
+            let (group, artifact, _) = fixed_library_coordinate(coordinate).ok_or(InvalidLibrary(p.name))?;
+            if !group_artifact.insert((group.to_ascii_lowercase(), artifact.to_ascii_lowercase())) {
+                return Err(DuplicateLibrary(p.name));
+            }
+            unresolved.insert((p.name, coordinate));
         }
         graph.insert(p.name, BTreeSet::new());
         phases.insert(p.name, p.phase);
@@ -204,6 +253,7 @@ pub fn plan_plugins<'a>(
             .filter(|&&phase| phase == PluginPhase::Startup)
             .count(),
         absent_soft: absent.into_iter().collect(),
+        unresolved_libraries: unresolved.into_iter().collect(),
     })
 }
 
@@ -230,6 +280,7 @@ mod tests {
             order: vec!["Reports", "Vocabulary", "LogicNet", "After"],
             startup_count: 0,
             absent_soft: vec![("LogicNet", "AbsentSoft")],
+            unresolved_libraries: vec![],
         };
         assert_eq!(
             plan_plugins(&[plugin("Vocabulary"), p, plugin("After"), plugin("Reports")]),
@@ -421,20 +472,58 @@ mod tests {
     }
 
     #[test]
+    fn fixed_library_declarations_are_sorted_pending_and_never_resolved() {
+        use PluginPreflightError::*;
+        let a = PluginMetadata {
+            libraries: &["com.google.guava:guava:30.1.1-jre"],
+            ..plugin("A")
+        };
+        let b = PluginMetadata {
+            libraries: &[
+                "com.google.guava:guava:31.1-jre",
+                "io.netty:netty-all:4.1.110.Final",
+            ],
+            ..plugin("B")
+        };
+        let plan = plan_plugins(&[b, a]).unwrap();
+        assert_eq!(plan.order, ["A", "B"]);
+        assert_eq!(
+            plan.unresolved_libraries,
+            [
+                ("A", "com.google.guava:guava:30.1.1-jre"),
+                ("B", "com.google.guava:guava:31.1-jre"),
+                ("B", "io.netty:netty-all:4.1.110.Final"),
+            ]
+        );
+        assert_eq!(
+            plan_plugins(&[PluginMetadata {
+                libraries: &["a:b:1", "A:B:2"],
+                ..a
+            }]),
+            Err(DuplicateLibrary("A"))
+        );
+        for bad in [
+            "http://host:a:1",
+            "a:../x:1",
+            "a:b:LATEST",
+            "a:b:[1,2)",
+            "a:b:1-SNAPSHOT",
+            "a:b:1.0-20260101.123456-3",
+            "a:b:jar:1",
+            "a:b:1.+",
+        ] {
+            assert!(fixed_library_coordinate(bad).is_none());
+        }
+    }
+
+    #[test]
     fn keeps_unsupported_descriptors_and_large_inputs_out_of_the_plan() {
         use PluginPreflightError::*;
-        for descriptor in [
-            PluginMetadata {
-                paper_descriptor: true,
-                ..plugin("A")
-            },
-            PluginMetadata {
-                external_libraries: true,
-                ..plugin("A")
-            },
-        ] {
-            assert_eq!(plan_plugins(&[descriptor]), Err(UnsupportedDescriptor("A")));
-        }
+        let descriptor = PluginMetadata {
+            paper_descriptor: true,
+            ..plugin("A")
+        };
+        assert_eq!(plan_plugins(&[descriptor]), Err(UnsupportedDescriptor("A")));
         let too_many = ["Dependency"; MAX_REFERENCES + 1];
         let p = PluginMetadata {
             depend: &too_many,

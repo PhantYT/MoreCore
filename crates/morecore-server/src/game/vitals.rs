@@ -164,7 +164,7 @@ impl Vitals {
 
     /// Honey is allowed at full food, including when saturation is already at cap.
     /// The caller still consumes the exact source even if the visible stats do not change.
-    pub(super) fn drink_honey(&mut self, nutrition: i32, saturation: f32) -> bool {
+    pub(super) fn feed_always_edible(&mut self, nutrition: i32, saturation: f32) -> bool {
         if !self.is_alive() || nutrition <= 0 || !valid_amount(saturation) {
             return false;
         }
@@ -587,14 +587,14 @@ mod tests {
         let mut v = Vitals::default();
         assert!(!v.can_eat());
         assert!(!v.feed(6, 1.2));
-        assert!(v.drink_honey(6, 1.2));
+        assert!(v.feed_always_edible(6, 1.2));
         assert_eq!(v.wire.food, 20);
         assert_eq!(v.wire.saturation, 6.2);
         v.wire.saturation = 20.0;
-        assert!(v.drink_honey(6, 1.2));
+        assert!(v.feed_always_edible(6, 1.2));
         assert_eq!(v.wire.saturation, 20.0);
         v.wire.health = 0.0;
-        assert!(!v.drink_honey(6, 1.2));
+        assert!(!v.feed_always_edible(6, 1.2));
     }
 
     #[test]

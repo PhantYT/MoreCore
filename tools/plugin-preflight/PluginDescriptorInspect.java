@@ -42,7 +42,7 @@ public final class PluginDescriptorInspect {
     private static final Pattern API = Pattern.compile("[0-9]{1,3}(\\.[0-9]{1,3}){1,2}");
     private static final Set<String> FIELDS = Set.of(
         "name", "main", "version", "api-version", "depend", "softdepend", "loadbefore", "provides", "load",
-        "description", "prefix", "author", "authors", "contributors", "website"
+        "description", "prefix", "author", "authors", "contributors", "website", "libraries"
     );
 
     private static class Refused extends Exception {
@@ -50,7 +50,7 @@ public final class PluginDescriptorInspect {
     }
 
     private record Metadata(String name, String main, String version, String api,
-                            List<String> depend, List<String> softdepend, List<String> loadbefore, List<String> provides, String load) { }
+                            List<String> depend, List<String> softdepend, List<String> loadbefore, List<String> provides, String load, List<String> libraries) { }
 
     private static void require(boolean valid, String reason) throws Refused {
         if (!valid) throw new Refused(reason);
@@ -118,6 +118,33 @@ public final class PluginDescriptorInspect {
         return List.copyOf(output);
     }
 
+    private static final Pattern COORD_PART = Pattern.compile("[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*");
+    private static final Pattern SNAPSHOT_REV = Pattern.compile(".*-[0-9]{8}\\.[0-9]{6}-[0-9]+");
+
+    private static List<String> libraries(Node node) throws Refused {
+        if (node == null) return List.of();
+        if (!(node instanceof SequenceNode s) || !s.getTag().equals(Tag.SEQ)) {
+            throw new Refused("library-list-required");
+        }
+        require(s.getValue().size() <= 32, "library-list-too-large");
+        var seen = new HashSet<String>();
+        var output = new ArrayList<String>();
+        for (var entry : s.getValue()) {
+            require(entry instanceof ScalarNode && entry.getTag().equals(Tag.STR), "library-string-required");
+            String coordinate = ((ScalarNode) entry).getValue();
+            require(coordinate.length() <= 194, "library-coordinate-too-large");
+            var p = coordinate.split(":", -1);
+            require(p.length == 3, "three-field-library-coordinate-required");
+            for (var part : p) require(part.length() <= 64 && COORD_PART.matcher(part).matches(), "invalid-library-coordinate");
+            require(p[2].charAt(0) >= '0' && p[2].charAt(0) <= '9'
+                && !p[2].toLowerCase(Locale.ROOT).contains("snapshot")
+                && !SNAPSHOT_REV.matcher(p[2]).matches(), "fixed-library-version-required");
+            require(seen.add((p[0] + ":" + p[1]).toLowerCase(Locale.ROOT)), "duplicate-library-identity");
+            output.add(coordinate);
+        }
+        return List.copyOf(output);
+    }
+
     private static void info(Node node, int limit, boolean multiline) throws Refused {
         if (node == null) return;
         if (!(node instanceof ScalarNode s) || !s.getTag().equals(Tag.STR)) {
@@ -181,7 +208,7 @@ public final class PluginDescriptorInspect {
             scalar(values.get("version"), VERSION, 64, true),
             apiVersion == null ? "LEGACY" : scalar(apiVersion, API, 16, true),
             dependencies(values.get("depend")), dependencies(values.get("softdepend")),
-            dependencies(values.get("loadbefore")), dependencies(values.get("provides")), loadPhase(values.get("load"))
+            dependencies(values.get("loadbefore")), dependencies(values.get("provides")), loadPhase(values.get("load")), libraries(values.get("libraries"))
         );
     }
 
@@ -197,6 +224,7 @@ public final class PluginDescriptorInspect {
                 String.join(",", m.softdepend()), String.join(",", m.loadbefore()));
             if (!m.provides().isEmpty()) System.out.printf("provides=%s%n", String.join(",", m.provides()));
             if (!m.load().isEmpty()) System.out.printf("load=%s%n", m.load());
+            if (!m.libraries().isEmpty()) System.out.printf("libraries=%s%n", String.join(",", m.libraries()));
         } catch (Refused e) {
             System.err.println("Plugin descriptor refused: " + e.getMessage());
             System.exit(1);

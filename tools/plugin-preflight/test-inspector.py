@@ -55,6 +55,9 @@ def run(library, jdk):
                [value if not value.startswith("api-version=") else "api-version=LEGACY" for value in OUTPUT])
         info = VALID + "description: |\n  Описание\n  Вторая строка\nprefix: Example\nauthors: [Developer]\ncontributors: [Team]\nwebsite: https://example.invalid\n".encode()
         expect(archive("info", [("plugin.yml", info)]), OUTPUT)
+        libraries = VALID + b"libraries: [org.postgresql:postgresql:42.7.3,io.netty:netty-all:4.1.110.Final]\n"
+        expect(archive("fixed-libraries", [("plugin.yml", libraries)]),
+               OUTPUT + ["libraries=org.postgresql:postgresql:42.7.3,io.netty:netty-all:4.1.110.Final"])
         zip_cases = [
             ("nested-only", [("nested/plugin.yml", VALID)]),
             ("duplicate-descriptor", [root_yml, root_yml]),
@@ -75,7 +78,13 @@ def run(library, jdk):
             ("scalar-anchor", VALID.replace(b"name: LogicNet", b"name: &x LogicNet")),
             ("custom-tag", VALID.replace(b"LogicNet\nmain", b"!!java.lang.String LogicNet\nmain", 1)),
             ("multiple-documents", VALID + b"---\nname: Other\n"),
-            ("external-libraries", VALID + b"libraries: [org.example:test:1.0]\n"),
+            ("mutable-library", VALID + b"libraries: [org.example:test:1.0-SNAPSHOT]\n"),
+            ("dynamic-library", VALID + b"libraries: [org.example:test:LATEST]\n"),
+            ("snapshot-timestamp", VALID + b"libraries: [org.example:test:1.0-20260101.123456-3]\n"),
+            ("extra-library-field", VALID + b"libraries: [org.example:test:jar:1.0]\n"),
+            ("library-range", VALID + b"libraries: ['org.example:test:[1.0,2.0)']\n"),
+            ("library-path", VALID + b"libraries: [org.example:../bad:1.0]\n"),
+            ("library-duplicate", VALID + b"libraries: [org.example:test:1.0,org.example:Test:2.0]\n"),
             ("scalar-depend", VALID.replace(b"[Vocabulary]", b"Vocabulary")),
             ("duplicate-depend", VALID.replace(b"[Vocabulary]", b"[Vocabulary,vocabulary]")),
             ("unqualified-main", VALID.replace(b"net.acme.LogicNet", b"LogicNet")),
@@ -91,7 +100,7 @@ def run(library, jdk):
         bad_zip = root / "not-zip.jar"
         bad_zip.write_bytes(b"not a zip")
         expect(bad_zip)
-        print(f"Plugin descriptor inspector: {4 + len(zip_cases) + len(yaml_cases) + 1} offline cases passed")
+        print(f"Plugin descriptor inspector: {5 + len(zip_cases) + len(yaml_cases) + 1} offline cases passed")
 
 
 if __name__ == "__main__":

@@ -964,6 +964,7 @@ pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &[
     "golden_carrot",
     "dried_kelp",
     "honey_bottle",
+    "chorus_fruit",
     "beef",
     "porkchop",
     "mutton",

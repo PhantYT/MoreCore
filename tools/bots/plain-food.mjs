@@ -19,6 +19,7 @@ const binary = process.env.MC_PLAIN_FOOD_BINARY
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const variants = new Map([
   ['apple', [4, 2.4]],
+  ['chorus_fruit', [4, 2.4]],
   ['baked_potato', [5, 6]],
   ['cooked_porkchop', [8, 12.8]],
   ['beetroot', [1, 1.2]],
@@ -49,6 +50,7 @@ const testSaturatedRegen = process.env.MC_PLAIN_SATURATED_REGEN === '1'
 const foodKind = process.env.MC_PLAIN_FOOD_ITEM ?? 'apple'
 assert.ok(variants.has(foodKind), 'unknown food fixture item')
 const [nutrition, saturation, remainder, useTicks = 32] = variants.get(foodKind)
+const testChorus = foodKind === 'chorus_fruit'
 const testHoney = foodKind === 'honey_bottle'
 const initialCount = remainder && !testHoney ? 1 : 2
 const offhand = process.env.MC_PLAIN_FOOD_OFFHAND === '1'
@@ -78,7 +80,7 @@ async function until (ready, message, fail = () => undefined, timeout = 15_000) 
   }
 }
 
-async function launch (label, experimental, saturated = false) {
+async function launch (label, experimental, saturated = false, chorus = false) {
   const cwd = join(root, label)
   await mkdir(cwd)
   await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
@@ -92,6 +94,7 @@ async function launch (label, experimental, saturated = false) {
   await writeFile(join(cwd, 'morecore.toml'),
     '[world]\nexperimental-vitals = true\nexperimental-ground-items = true\n' +
     (experimental ? 'experimental-food = true\n' : '') +
+    (chorus ? 'experimental-chorus-fruit = true\n' : '') +
     (saturated ? 'experimental-saturated-regen = true\n' : '') +
     (testFoodMenu ? 'experimental-plain-inventory = true\nexperimental-plain-crafting = true\nexperimental-workbench = true\nflat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:crafting_table"\n' : ''))
   const proc = spawn(binary, [], {
@@ -240,7 +243,7 @@ async function checkSaturated (server, state, enabled) {
   console.log(`PASS ${state.version}: exact three fast saturation steps, no healing at full health, slow fallback below full food.`)
 }
 
-async function check (server, state, index, enabled) {
+async function check (server, state, index, enabled, chorus) {
   const x = 5.5 + index * 160
   const z = 5.5
   const fail = () => problem(server, state)
@@ -365,6 +368,39 @@ async function check (server, state, index, enabled) {
     release()
   }
 
+  if (testChorus) {
+    const source = state.position = [x + 2, 4, z]
+    const before = state.positions
+    if (!chorus) {
+      await silent('ordinary food alone cannot use chorus fruit')
+      assert.equal(state.positions, before)
+      console.log(`PASS ${state.version}: chorus fruit disabled without its own flag.`)
+      return
+    }
+    await silent('release cancels chorus fruit activation', release)
+    assert.equal(state.positions, before)
+    const mark = state.health.length
+    const began = performance.now()
+    use()
+    await sleep(900)
+    assert.equal(heldCount(), 2)
+    assert.equal(state.positions, before)
+    await expect(mark, [20, 20, 7.4], 'full-hunger chorus fruit consumption did not publish nutrition')
+    await wait(() => state.positions === before + 1 && heldCount() === 1 && state.completions === 1,
+      'committed chorus fruit did not make exactly one local teleport')
+    assert.ok(performance.now() - began >= 1450)
+    const dx = Math.abs(state.position[0] - source[0])
+    const dz = Math.abs(state.position[2] - source[2])
+    assert.ok(dx < 8 && dz < 8 && Math.hypot(dx, dz) >= 0.6)
+    assert.equal(state.position[1], 4)
+    release()
+    await sleep(1750)
+    await sendFence()
+    assert.equal(state.positions, before + 1)
+    assert.equal(heldCount(), 1)
+    console.log(`PASS ${state.version}: timed full-hunger chorus fruit spends one and teleports once to a known safe local cell.`)
+    return
+  }
   if (testHoney) {
     const glass = state.bot.registry.itemsByName.glass_bottle.id
     const bottles = () => state.slots.reduce((count, item) =>
@@ -488,12 +524,15 @@ async function check (server, state, index, enabled) {
 }
 
 try {
-  for (const enabled of [false, true]) {
-    const server = await launch(enabled ? 'opt-in' : 'default-off', testSaturatedRegen || enabled,
-      testSaturatedRegen && enabled)
+  const scenarios = testChorus
+    ? [['default-off', false, false], ['fruit-off', true, false], ['opt-in', true, true]]
+    : [['default-off', false, false], ['opt-in', true, false]]
+  for (const [label, enabled, chorus] of scenarios) {
+    const server = await launch(label, testSaturatedRegen || enabled,
+      testSaturatedRegen && enabled, chorus)
     await Promise.all(profiles.map((profile, index) => {
       const state = enter(server, profile)
-      return testSaturatedRegen ? checkSaturated(server, state, enabled) : check(server, state, index, enabled)
+      return testSaturatedRegen ? checkSaturated(server, state, enabled) : check(server, state, index, enabled, chorus)
     }))
     await stop(server, true)
   }

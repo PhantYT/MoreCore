@@ -862,6 +862,16 @@ impl Region {
                 self.sample_due_weighted_plate(ctx, entry);
                 continue;
             }
+            if entry.kind == ReleaseKind::CoralDry {
+                if ctx.config.experimental_dry_coral_decay
+                    && self.may_use(entry.pos.chunk())
+                    && self.chunks.loaded_terrain_block(entry.pos) == Some(entry.expected)
+                    && self.dry_coral_replacement(entry.pos, entry.expected) == Some(entry.released)
+                {
+                    self.change_blocks(ctx, &[(entry.pos, entry.released)], None);
+                }
+                continue;
+            }
             if entry.kind == ReleaseKind::Composter {
                 if ctx.config.experimental_plain_composters
                     && self.may_use(entry.pos.chunk())
@@ -1798,7 +1808,7 @@ impl Region {
                 let placed =
                     ctx.config.experimental_lily_pad_surface && self.try_place_plain_lily_pad(ctx, i, hand);
                 if ctx.config.experimental_food && !placed {
-                    self.start_food(i, ctx.tick, hand);
+                    self.start_food(ctx, i, hand);
                 }
                 self.ack_block_changes(i, sequence);
             }

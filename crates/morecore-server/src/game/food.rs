@@ -19,13 +19,25 @@ pub(super) struct Food {
     use_ticks: u64,
 }
 
+pub(super) fn is_honey_bottle(stack: ItemStack) -> bool {
+    ITEMS
+        .get(usize::from(stack.item))
+        .is_some_and(|item| item.name == "honey_bottle")
+}
+
+pub(super) fn is_chorus_fruit(stack: ItemStack) -> bool {
+    ITEMS
+        .get(usize::from(stack.item))
+        .is_some_and(|item| item.name == "chorus_fruit")
+}
+
 pub(super) fn food(stack: ItemStack) -> Option<Food> {
     let item = ITEMS.get(usize::from(stack.item))?;
     if stack.damage != 0 || !(1..=i32::from(item.max_stack)).contains(&stack.count) {
         return None;
     }
     let (nutrition, saturation) = match item.name {
-        "apple" => (4, 2.4),
+        "apple" | "chorus_fruit" => (4, 2.4),
         "bread" => (5, 6.0),
         "carrot" => (3, 3.600_000_1),
         "cooked_beef" => (8, 12.8),
@@ -54,7 +66,7 @@ pub(super) fn food(stack: ItemStack) -> Option<Food> {
     Some(Food {
         nutrition,
         saturation,
-        always_edible: item.name == "honey_bottle",
+        always_edible: matches!(item.name, "honey_bottle" | "chorus_fruit"),
         use_ticks: match item.name {
             "dried_kelp" => 16,
             "honey_bottle" => 40,
@@ -152,6 +164,14 @@ mod tests {
         let mut inventory = Inventory::default();
         assert_eq!(inventory.insert_plain(stack("apple", 3)), None);
         inventory
+    }
+
+    #[test]
+    fn chorus_fruit_is_thirty_two_ticks_always_edible_and_has_no_remainder() {
+        let food = food(stack("chorus_fruit", 1)).unwrap();
+        assert_eq!((food.nutrition, food.saturation, food.use_ticks), (4, 2.4, 32));
+        assert!(food.always_edible);
+        assert!(food.remainder.is_none());
     }
 
     #[test]

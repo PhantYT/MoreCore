@@ -150,6 +150,7 @@ pub struct ServerConfig {
     pub experimental_mushroom_special_floor: bool,
     pub experimental_dead_bush_soil: bool,
     pub experimental_wet_sea_pickle_support: bool,
+    pub experimental_dry_coral_decay: bool,
     pub experimental_tall_flower_soil: bool,
     pub experimental_chorus_flower_support: bool,
     pub experimental_crop_fertilization: bool,
@@ -194,6 +195,7 @@ pub struct ServerConfig {
     pub experimental_death: bool,
     pub experimental_weather: bool,
     pub experimental_food: bool,
+    pub experimental_chorus_fruit: bool,
     pub experimental_saturated_regen: bool,
     pub experimental_peaceful_saturation: bool,
     pub experimental_pickaxe_mining: bool,
@@ -590,6 +592,7 @@ impl ServerConfig {
             experimental_dead_bush_soil: core.world.experimental_dead_bush_soil && !core.world.persistent,
             experimental_wet_sea_pickle_support: core.world.experimental_wet_sea_pickle_support
                 && !core.world.persistent,
+            experimental_dry_coral_decay: core.world.experimental_dry_coral_decay && !core.world.persistent,
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces
                 && core.world.experimental_neighbor_connections
                 && !core.world.persistent,
@@ -688,6 +691,10 @@ impl ServerConfig {
                 && !core.world.persistent,
             experimental_weather: core.world.experimental_weather && !core.world.persistent && !pregen_only,
             experimental_food: core.world.experimental_food
+                && core.world.experimental_vitals
+                && !core.world.persistent,
+            experimental_chorus_fruit: core.world.experimental_chorus_fruit
+                && core.world.experimental_food
                 && core.world.experimental_vitals
                 && !core.world.persistent,
             experimental_saturated_regen: core.world.experimental_saturated_regen

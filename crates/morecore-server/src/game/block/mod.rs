@@ -15,6 +15,7 @@ pub(super) mod chorus_flower;
 pub(super) mod comparator_state;
 pub(super) mod composter;
 pub(super) mod concrete_contact;
+pub(super) mod coral_decay;
 pub(super) mod crop_grow;
 pub(super) mod crop_soil;
 pub(super) mod dirt_path_cover;

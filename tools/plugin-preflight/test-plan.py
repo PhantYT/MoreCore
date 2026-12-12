@@ -93,6 +93,14 @@ def run(binary, yaml, jdk):
         legacy = export("LegacyInfo", b"description: Metadata only\nwebsite: https://example.invalid\n", b"")
         execute([legacy, distinct], [EXPECTED[0], "AIndependent", "LegacyInfo",
                                     "Legacy descriptor (API not declared): LegacyInfo"])
+        needs = export("DependsLib", b"provides: [SomeAlias]\nload: STARTUP\nlibraries: [org.postgresql:postgresql:42.7.3,io.netty:netty-all:4.1.110.Final]\n")
+        execute([needs, distinct], [EXPECTED[0], "STARTUP:", "DependsLib", "POSTWORLD:", "AIndependent",
+                                   "Unresolved library: DependsLib -> io.netty:netty-all:4.1.110.Final",
+                                   "Unresolved library: DependsLib -> org.postgresql:postgresql:42.7.3"])
+        broken = root / "forged-library.txt"
+        broken.write_bytes(legacy.read_bytes() + b"libraries=org.example:test:1.0-SNAPSHOT\n")
+        execute([needs, broken])
+        print("Offline plugin plan: fixed library declarations stay unresolved")
         print("Offline plugin plan: informational descriptor fields and legacy status passed")
         print("Offline plugin plan: phase partition and reverse-edge rejection passed")
         print("Offline plugin plan: exact alias resolution and rejection controls passed")
