@@ -702,6 +702,28 @@ pub(in crate::game) fn single_wall_bell_uses_support(
         && support.block().name == "stone"
 }
 
+/// A single-wall bell adopts the second full support on its empty side
+/// without changing orientation or powered state. Only known stone supports
+/// participate in this experimental one-hop placement update.
+pub(in crate::game) fn single_wall_bell_after_support_gain(
+    bell: BlockState,
+    new_support: BlockState,
+    backing: BlockState,
+    from_support: Direction,
+) -> Option<BlockState> {
+    (from_support.is_horizontal()
+        && bell.is_valid()
+        && bell.block().name == "bell"
+        && bell.get("attachment") == Some("single_wall")
+        && bell.get("facing") == Some(from_support.name())
+        && new_support.is_valid()
+        && new_support.block().name == "stone"
+        && backing.is_valid()
+        && backing.block().name == "stone")
+        .then(|| bell.with("attachment", "double_wall"))
+        .flatten()
+}
+
 /// A double-wall bell turns toward the surviving support on its axis.
 /// Only a loaded plain-stone pair is modeled; callers check ownership and
 /// that the opposite support does not change in this same edit.
@@ -1266,6 +1288,44 @@ fn second_part(
 mod soil_tests {
     use super::*;
     use morecore_data::item_by_name;
+
+    #[test]
+    fn bells_gain_only_an_opposite_known_full_wall_and_keep_state() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let stone = parse("stone");
+        for facing in [North, East, South, West] {
+            for powered in [false, true] {
+                let single = parse(&format!(
+                    "bell[attachment=single_wall,facing={},powered={powered}]",
+                    facing.name()
+                ));
+                let expected = single.with("attachment", "double_wall").unwrap();
+                for side in Direction::ALL {
+                    assert_eq!(
+                        single_wall_bell_after_support_gain(single, stone, stone, side),
+                        (side == facing).then_some(expected)
+                    );
+                }
+                assert_eq!(
+                    single_wall_bell_after_support_gain(single, stone, BlockState::AIR, facing),
+                    None
+                );
+                assert_eq!(
+                    single_wall_bell_after_support_gain(
+                        single,
+                        parse("oak_slab[type=bottom]"),
+                        stone,
+                        facing
+                    ),
+                    None
+                );
+                assert_eq!(
+                    single_wall_bell_after_support_gain(expected, stone, stone, facing),
+                    None
+                );
+            }
+        }
+    }
 
     #[test]
     fn bell_mount_uses_exact_known_faces_and_side_fallback() {

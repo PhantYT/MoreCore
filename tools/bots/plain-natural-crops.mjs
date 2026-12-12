@@ -22,8 +22,9 @@ const berryFood = process.env.MC_PLAIN_BERRY_FOOD === '1'
 const berryHarvest = berryFood || process.env.MC_PLAIN_BERRY_HARVEST === '1'
 const berryGrowth = berryHarvest || process.env.MC_PLAIN_BERRY_GROWTH === '1'
 const attachedHarvest = process.env.MC_PLAIN_ATTACHED_STEM_HARVEST === '1'
-const stemFruit = attachedHarvest || process.env.MC_PLAIN_STEM_FRUIT === '1'
-assert.ok(!(berryGrowth && stemFruit), 'choose one specialized growth fixture')
+const fruitHarvest = process.env.MC_PLAIN_RIPE_FRUIT_HARVEST === '1'
+const stemFruit = fruitHarvest || attachedHarvest || process.env.MC_PLAIN_STEM_FRUIT === '1'
+assert.ok(!(berryGrowth && stemFruit) && !(attachedHarvest && fruitHarvest), 'choose one specialized growth fixture')
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -62,18 +63,20 @@ async function launch (label, experimental, dimension, night) {
   }))))
   await writeFile(join(cwd, 'morecore.toml'), `[world]\ndimension = "${dimension}"\nnatural-crop-growth-chance-denominator = 1\n` +
     (experimental ? 'experimental-natural-crop-growth = true\n' : '') +
-    (label === 'stem-fruit-on' || attachedHarvest ? 'experimental-stem-fruit = true\n' : '') +
+    (label === 'stem-fruit-on' || attachedHarvest || fruitHarvest ? 'experimental-stem-fruit = true\n' : '') +
     (berryGrowth ? 'experimental-crop-soil = true\n' : '') +
     (berryHarvest ? 'experimental-ground-items = true\n' : '') +
     (label === 'berry-harvest-on' || label === 'berry-food-on' ? 'experimental-sweet-berry-harvest = true\n' : '') +
     (berryFood ? 'experimental-vitals = true\n' : '') +
     (label === 'berry-food-on' ? 'experimental-food = true\n' : '') +
-    (attachedHarvest ? 'experimental-ground-items = true\n' : '') +
+    (attachedHarvest || fruitHarvest ? 'experimental-ground-items = true\n' : '') +
+    (fruitHarvest ? 'experimental-survival-mining = true\n' : '') +
+    (label === 'fruit-harvest-on' ? 'experimental-ripe-fruit-harvest = true\n' : '') +
     (label === 'attached-harvest-on' ? 'experimental-stem-harvest = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
-  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined, fruitEnabled: label === 'stem-fruit-on' || attachedHarvest, harvestEnabled: label === 'attached-harvest-on' || label === 'berry-harvest-on' || label === 'berry-food-on', foodEnabled: label === 'berry-food-on' }
+  const server = { proc, lines: [], ready: false, port: undefined, done: false, error: undefined, fruitEnabled: label === 'stem-fruit-on' || attachedHarvest || fruitHarvest, harvestEnabled: label === 'attached-harvest-on' || label === 'berry-harvest-on' || label === 'berry-food-on', foodEnabled: label === 'berry-food-on', fruitHarvestEnabled: label === 'fruit-harvest-on' }
   servers.push(server)
   server.closed = new Promise(resolve => {
     proc.once('close', (code, signal) => {
@@ -419,7 +422,7 @@ async function check (server, actor, viewer, enabled, dimension, night) {
     }
     await wait(() => has(fruitAt(mel), 'melon') && has(fruitAt(pum), 'pumpkin')
       && attached(mel, 'melon') && attached(pum, 'pumpkin'), 'both fruits and their exact attachments did not appear')
-    if (attachedHarvest) {
+    if (attachedHarvest || fruitHarvest) {
       const byClient = clients.map(state => {
         const drops = []
         const metadata = []
@@ -439,6 +442,53 @@ async function check (server, actor, viewer, enabled, dimension, night) {
             ?.metadata.find(entry => entry.key === key)?.value
           return stack && [state.bot.registry.items[stack.itemId]?.name, stack.itemCount]
         })
+      }
+      if (fruitHarvest) {
+        // Shade only these stems; the other protocol clients are still growing theirs.
+        for (const stem of [mel, pum]) await write(stem.offset(0, 2, 0), 'stone')
+        select(7)
+        actor.bot.chat('/gamemode survival')
+        await wait(() => actor.bot.game.gameMode === 'survival', 'could not test timed fruit harvest in Survival')
+        const dig = (pos, status) => actor.bot._client.write('block_dig', {
+          status, location: pos, face: 3, sequence: ++actor.sequence
+        })
+        for (const [stem, type] of [[mel, 'melon'], [pum, 'pumpkin']]) {
+          const pos = fruitAt(stem)
+          positionPacket(actor, [pos.x + 0.5, surface, pos.z + 2.5], true)
+          await sendFence()
+          dig(pos, 0)
+          dig(pos, 2)
+          await sendFence()
+          assert.ok(has(pos, type) && attached(stem, type) &&
+            byClient.every(observer => lootAt(observer, pos).length === 0),
+          'premature stop harvested ripe fruit')
+          dig(pos, 0)
+          await sleep(2000)
+          dig(pos, 2)
+          if (!server.fruitHarvestEnabled) {
+            await sendFence()
+            assert.ok(has(pos, type) && attached(stem, type) &&
+              byClient.every(observer => lootAt(observer, pos).length === 0),
+            'ripe fruit harvest was enabled by ordinary mining alone')
+            continue
+          }
+          await wait(() => has(pos, 'air') && ageIs(stem, 7) && byClient.every(observer =>
+            lootAt(observer, pos).length === 1 && lootAt(observer, pos)[0]),
+          'legal timed break did not restore its stem and emit one fruit stack')
+          const [[own], [remote]] = byClient.map(observer => lootAt(observer, pos))
+          assert.deepEqual(own, remote, 'actor and observer differ on ripe fruit loot')
+          assert.equal(own[0], type === 'melon' ? 'melon_slice' : 'pumpkin')
+          assert.ok(type === 'melon' ? own[1] >= 3 && own[1] <= 7 : own[1] === 1)
+          dig(pos, 2)
+          await sendFence()
+          assert.ok(byClient.every(observer => lootAt(observer, pos).length === 1),
+            'a repeated stop minted a second ripe fruit stack')
+          positionPacket(actor, [pos.x + 0.5, pos.y, pos.z + 0.5], true)
+          await wait(() => actor.bot.inventory.items().find(item => item.name === own[0])?.count === own[1],
+            'timed harvest loot was not collectible')
+        }
+        console.log(`PASS ${actor.version}: timed empty-hand fruit harvest ${server.fruitHarvestEnabled ? 'drops collectible slices or a pumpkin and restores its stem exactly once' : 'stays off under generic mining'}.`)
+        return
       }
       for (const pos of [mel, pum]) await write(pos.offset(0, 0, 1), 'air')
       provision('stick', 2)
@@ -637,6 +687,9 @@ try {
     ['berry-off', false, 'overworld', false],
     ['berry-night', true, 'overworld', true],
     ['berry-day', true, 'overworld', false]
+  ] : fruitHarvest ? [
+    ['fruit-harvest-off', true, 'overworld', false],
+    ['fruit-harvest-on', true, 'overworld', false]
   ] : attachedHarvest ? [
     ['attached-harvest-off', true, 'overworld', false],
     ['attached-harvest-on', true, 'overworld', false]

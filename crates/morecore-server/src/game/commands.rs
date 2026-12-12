@@ -119,12 +119,12 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["spawnpoint"],
         level: 2,
-        usage: "/spawnpoint <online player|@s> <x y z>",
+        usage: "/spawnpoint [<online player|@s> [<x y z>]]",
     },
     Command {
         names: &["setworldspawn"],
         level: 2,
-        usage: "/setworldspawn <x y z>",
+        usage: "/setworldspawn [<x y z>]",
     },
     Command {
         names: &["data"],
@@ -520,12 +520,12 @@ pub fn tree_for(level: u8) -> CommandTree {
                     }
                 }
                 "spawnpoint" => {
-                    let root = t.literal(0, name, false);
-                    let target = t.server_argument(root, "target", word, false);
+                    let root = t.literal(0, name, true);
+                    let target = t.server_argument(root, "target", word, true);
                     t.argument(target, "pos", Parser::BlockPos, true);
                 }
                 "setworldspawn" => {
-                    let root = t.literal(0, name, false);
+                    let root = t.literal(0, name, true);
                     t.argument(root, "pos", Parser::BlockPos, true);
                 }
                 "weather" => {
@@ -4688,11 +4688,16 @@ pub(super) fn run_measured(
                 );
                 return;
             }
-            let [target, x, y, z] = args.as_slice() else {
-                error(g, src, Text::literal(cmd.usage));
-                return;
+            let (target, raw) = match args.as_slice() {
+                [] if matches!(src, Source::Player(_)) => ("@s", ["~"; 3]),
+                [target] => (*target, ["~"; 3]),
+                [target, x, y, z] => (*target, [*x, *y, *z]),
+                _ => {
+                    error(g, src, Text::literal(cmd.usage));
+                    return;
+                }
             };
-            let Some(player) = exact_player_target(g, src, target) else {
+            let Some(player) = exact_player_target(g, src, target).filter(|&id| !g.player(id).removed) else {
                 error(g, src, Text::literal("Expected one online player or @s."));
                 return;
             };
@@ -4711,7 +4716,7 @@ pub(super) fn run_measured(
                     [f64::from(pos.x) + 0.5, f64::from(pos.y), f64::from(pos.z) + 0.5]
                 }
             };
-            let Some(pos) = command_block_position([x, y, z], origin) else {
+            let Some(pos) = command_block_position(raw, origin) else {
                 error(
                     g,
                     src,
@@ -4733,9 +4738,13 @@ pub(super) fn run_measured(
                 );
                 return;
             }
-            let [x, y, z] = args.as_slice() else {
-                error(g, src, Text::literal(cmd.usage));
-                return;
+            let raw = match args.as_slice() {
+                [] => ["~"; 3],
+                [x, y, z] => [*x, *y, *z],
+                _ => {
+                    error(g, src, Text::literal(cmd.usage));
+                    return;
+                }
             };
             let origin = match src {
                 Source::Player(id) => g.player(id).pos,
@@ -4748,7 +4757,7 @@ pub(super) fn run_measured(
                     [f64::from(pos.x) + 0.5, f64::from(pos.y), f64::from(pos.z) + 0.5]
                 }
             };
-            let Some(pos) = command_block_position([x, y, z], origin) else {
+            let Some(pos) = command_block_position(raw, origin) else {
                 error(
                     g,
                     src,

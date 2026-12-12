@@ -732,6 +732,21 @@ async function check (server, actor, viewer, enabled) {
   ladder(uprightChain, 5, 'bell')
   await checkProps(wallLight, { attachment: 'single_wall', facing: 'west' },
     'single-wall bell fixture requires a west backing')
+  const futureBellWall = wallLight.offset(1, 0, 0)
+  await place('oak_slab', 0, futureBellWall)
+  await sendFence()
+  await checkProps(wallLight, { attachment: 'single_wall', facing: 'west', powered: false },
+    'partial opposite side incorrectly attached wall bell')
+  await dig(futureBellWall)
+  await place('stone', 0, futureBellWall)
+  await sendFence()
+  await checkProps(wallLight, { attachment: enabled ? 'double_wall' : 'single_wall', facing: 'west', powered: false },
+    'full opposite wall did not add support only when opted in')
+  await dig(futureBellWall)
+  await sendFence()
+  await checkProps(wallLight, { attachment: 'single_wall', facing: 'west', powered: false },
+    'removing the newly added opposite wall did not recover the initial state')
+  console.log(`PASS ${actor.version}: single wall bell adopts only a full opposite wall (neighbor flag ${enabled}).`)
   await dig(decoyWall)
   await sendFence()
   await checkProps(wallLight, { attachment: 'single_wall', facing: 'west' },

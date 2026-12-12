@@ -851,6 +851,8 @@ impl Region {
             p.cancel_mining();
             let started = if tool_sample.is_some() {
                 p.pickaxe_mining.start(ctx.tick, tool_sample)
+            } else if ctx.config.experimental_ripe_fruit_harvest && super::mining::ripe_fruit(sample.state) {
+                p.mining.start_ripe_fruit(ctx.tick, sample)
             } else {
                 p.mining.start(ctx.tick, sample)
             };
@@ -913,7 +915,62 @@ impl Region {
             self.add_ground_item(entity);
             return true;
         }
-        finished && self.change_blocks(ctx, &[(pos, BlockState::AIR)], Some(actor))
+        if !finished {
+            return false;
+        }
+        let fruit = ctx.config.experimental_ripe_fruit_harvest && super::mining::ripe_fruit(sample.state);
+        let loot = if fruit {
+            let Some(entity) = self.ripe_fruit_entity(ctx, pos, sample.state) else {
+                return false;
+            };
+            Some(entity)
+        } else {
+            None
+        };
+        if !self.change_blocks(ctx, &[(pos, BlockState::AIR)], Some(actor)) {
+            return false;
+        }
+        if let Some(loot) = loot {
+            self.add_ground_item(loot);
+        }
+        true
+    }
+
+    fn ripe_fruit_entity(
+        &self,
+        ctx: &Shared<'_>,
+        pos: BlockPos,
+        state: BlockState,
+    ) -> Option<super::ground_item::GroundItem> {
+        use rand::Rng;
+
+        let id = ctx.ground_drop_id.and_then(|ids| ids.at(0))?;
+        if self.drop_slot_count() >= super::region::GROUND_ITEM_ADMISSION || !self.may_use(pos.chunk()) {
+            return None;
+        }
+        let floor = self.chunks.loaded_terrain_block(pos.relative(Direction::Down))?;
+        let info = morecore_world::state::StateInfo::of(floor.0);
+        if !info.blocks_motion()
+            || info.light_filter() != 15
+            || info.has_fluid()
+            || floor.block().name == "magma_block"
+        {
+            return None;
+        }
+        let drop = super::mining::ripe_fruit_drop(state, rand::thread_rng().gen_range(3..=7))?;
+        super::ground_item::GroundItem::new(
+            id,
+            rand::random::<u128>().max(1),
+            [
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.125,
+                f64::from(pos.z) + 0.5,
+            ],
+            drop,
+            ctx.tick,
+            ctx.world.min_y(),
+            ctx.world.max_y(),
+        )
     }
 
     pub(super) fn validate_survival_mining(&mut self, ctx: &Shared<'_>) {
@@ -1121,6 +1178,55 @@ impl Region {
                 if let Some(state) = replacement.filter(|_| self.may_build_at(ctx, player, pos)) {
                     changes.push((pos, state));
                 }
+            }
+        }
+    }
+
+    /// One-hop, same-transaction bell adjustment on ordinary stone placement.
+    fn append_creative_wall_bell_support_gain(
+        &self,
+        ctx: &Shared<'_>,
+        player: usize,
+        changes: &mut Vec<(BlockPos, BlockState)>,
+    ) {
+        if !ctx.config.experimental_neighbor_connections
+            || self.players[player].game_mode != GameMode::Creative
+            || changes.len() != 1
+        {
+            return;
+        }
+        let (support, after) = changes[0];
+        if after.block().name != "stone" || !self.may_use(support.chunk()) {
+            return;
+        }
+        for face in [
+            Direction::North,
+            Direction::South,
+            Direction::East,
+            Direction::West,
+        ] {
+            let pos = support.relative(face);
+            if !self.may_use(pos.chunk()) || !self.may_build_at(ctx, player, pos) {
+                continue;
+            }
+            let Some(bell) = self.chunks.loaded_terrain_block(pos) else {
+                continue;
+            };
+            if bell.block().name != "bell"
+                || bell.get("attachment") != Some("single_wall")
+                || bell.get("facing") != Some(face.name())
+            {
+                continue;
+            }
+            let backing = pos.relative(face);
+            if !self.may_use(backing.chunk()) {
+                continue;
+            }
+            let Some(existing) = self.chunks.loaded_terrain_block(backing) else {
+                continue;
+            };
+            if let Some(adjusted) = block::single_wall_bell_after_support_gain(bell, after, existing, face) {
+                changes.push((pos, adjusted));
             }
         }
     }
@@ -3541,6 +3647,7 @@ impl Region {
             .experimental_placement_sound
             .then(|| self.chunks.block(main_pos))
             .flatten();
+        self.append_creative_wall_bell_support_gain(ctx, i, &mut placement.parts);
         self.append_creative_crop_removals(ctx, i, &mut placement.parts);
         if !self.change_blocks(ctx, &placement.parts, None) {
             return false;

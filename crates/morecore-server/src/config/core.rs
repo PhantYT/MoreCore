@@ -48,8 +48,10 @@ experimental-placement-sound = false
 experimental-comparators = false
 # Operator test fixtures for static server-created ground items (no drops/physics).
 experimental-ground-items = false
-# Optional, stationary empty-hand mining on a limited whitelist (no loot or tools).
+# Optional stationary empty-hand mining on a limited no-loot stone whitelist.
 experimental-survival-mining = false
+# Timed empty-hand melon/pumpkin loot; needs volatile mining and ground items.
+experimental-ripe-fruit-harvest = false
 # Initial dimension: overworld, nether, or end.
 dimension = "overworld"
 # flat generates missing terrain; pregen-only keeps missing chunks read-only in an imported persistent world or group.
@@ -207,6 +209,7 @@ pub struct WorldSection {
     pub experimental_food: bool,
     pub experimental_pickaxe_mining: bool,
     pub experimental_survival_mining: bool,
+    pub experimental_ripe_fruit_harvest: bool,
     pub dimension: String,
     pub generator: String,
     pub multiworld: bool,
@@ -223,6 +226,7 @@ impl Default for WorldSection {
         Self {
             experimental_falling_blocks: false,
             experimental_survival_mining: false,
+            experimental_ripe_fruit_harvest: false,
             experimental_ground_items: false,
             experimental_wheat_harvest: false,
             experimental_carrot_harvest: false,

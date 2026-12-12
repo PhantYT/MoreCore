@@ -21,6 +21,7 @@ const commandKill = process.env.MC_PLAIN_RESPAWN_KILL === '1'
 const commandWeather = process.env.MC_PLAIN_RESPAWN_WEATHER === '1'
 const commandSpawn = process.env.MC_PLAIN_RESPAWN_SPAWN === '1'
 const commandPersonal = process.env.MC_PLAIN_RESPAWN_PERSONAL === '1'
+const commandImplicitSpawn = process.env.MC_PLAIN_RESPAWN_IMPLICIT_SPAWN === '1'
 const wet = (thunder) => [['start_raining', 0], ['rain_level_change', 1], ['thunder_level_change', thunder]]
 const clearSky = [['stop_raining', 0], ['rain_level_change', 0], ['thunder_level_change', 0]]
 const weatherReasons = new Set([...wet(1), ...clearSky].map(([reason]) => reason))
@@ -341,6 +342,41 @@ async function checkWorldSpawn (server) {
     server.proc.stdin.write(line + '\n')
     await wait(() => count() > before, `No result for ${line}`)
   }
+  if (commandImplicitSpawn) {
+    const sourcePositions = [[-1.25, feetY, 2.75], [1.75, feetY, 4.25], [3.25, feetY, 5.25]]
+    const floored = sourcePositions.map(pos => pos.map(Math.floor))
+    const center = ([x, y, z]) => [x + 0.5, y, z + 0.5]
+    const playerReply = async (state, line, marker) => {
+      const before = state.messages.length
+      state.bot.chat(line)
+      await wait(() => state.messages.slice(before).some(text => text.includes(marker)), `No result for ${line}`)
+    }
+    for (const [i, state] of states.entries()) {
+      await wait(() => states.every(s => s.bot.blockAt(new Vec3(floored[i][0], feetY - 1, floored[i][2]))?.name === 'grass_block'),
+        'Implicit spawn test floor not loaded')
+      positionPacket(state, sourcePositions[i], true)
+      await playerReply(state, '/setworldspawn', 'World spawn updated.')
+      await wait(() => states.every(s => same(s.spawnPoints.at(-1), floored[i])),
+        'Implicit world spawn did not use the command source’s floored position')
+      assert.ok(states.every(s => s.spawnPoints.length === i + 2))
+      await playerReply(state, '/spawnpoint', 'Personal spawn updated for this session.')
+    }
+    await playerReply(states[0], `/spawnpoint ${states[2].name}`, 'Personal spawn updated for this session.')
+    // The target stays put; it must later respawn at the issuer's location.
+    assert.deepEqual(states.map(s => s.positions), baseline)
+    await consoleReply('setworldspawn', 'World spawn unchanged.')
+    await consoleReply('spawnpoint', '/spawnpoint [')
+    assert.ok(states.every(s => s.spawnPoints.length === 4))
+    const wanted = [floored[0], floored[1], floored[0]].map(center)
+    for (const state of states) state.bot.chat('/morecore test-vitals damage 20')
+    await wait(() => states.every(s => s.deaths.length === 1), 'Implicit personal spawn death fixture failed')
+    for (const state of states) state.bot._client.write('client_command', { actionId: 'perform_respawn' })
+    await wait(() => states.every((s, i) => s.respawns.length === 1 && same(s.position, wanted[i])),
+      'Implicit personal spawn missed the command source location')
+    assert.ok(states.every(s => same(s.spawnPoints.at(-1), floored[2])))
+    console.log('PASS 1.16.5/1.21.4/1.21.11: implicit world and personal spawn use floored issuer position, preserve explicit guardrails and do not move current players.')
+    return
+  }
   await consoleReply('setworldspawn 30000000 4 0', 'outside the supported Overworld bounds')
   await consoleReply(`setworldspawn 300 ${feetY} 300`, 'already loaded terrain')
   await consoleReply(`setworldspawn 0 ${feetY + 1} 0`, 'safe floor and two clear blocks')
@@ -403,7 +439,7 @@ async function checkWorldSpawn (server) {
 }
 
 try {
-  if (commandSpawn || commandPersonal) {
+  if (commandSpawn || commandPersonal || commandImplicitSpawn) {
     const server = await launch('setworldspawn', true)
     await checkWorldSpawn(server)
     await stop(server, true)

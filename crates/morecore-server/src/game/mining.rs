@@ -9,7 +9,7 @@
 pub mod loot;
 pub mod tool;
 
-use morecore_data::{BlockState, block_has_tag};
+use morecore_data::{BlockState, block_has_tag, item_by_name};
 use morecore_protocol::packets::play::ItemStack;
 use morecore_types::BlockPos;
 
@@ -67,6 +67,27 @@ fn empty_hand_break_ticks(state: BlockState) -> Option<u64> {
         .then_some(ticks as u64)
 }
 
+/// Ripe full fruit blocks need no correct tool and both have hardness 1.
+pub(super) fn ripe_fruit(state: BlockState) -> bool {
+    state.is_valid() && matches!(state.block().name, "melon" | "pumpkin")
+}
+
+/// Unenchanted empty-hand vanilla loot, without explosion decay.
+pub(super) fn ripe_fruit_drop(state: BlockState, melon_count: i32) -> Option<ItemStack> {
+    if !ripe_fruit(state) {
+        return None;
+    }
+    let (name, count) = if state.block().name == "pumpkin" {
+        ("pumpkin", 1)
+    } else {
+        (
+            "melon_slice",
+            (3..=7).contains(&melon_count).then_some(melon_count)?,
+        )
+    };
+    Some(ItemStack::new(item_by_name(name)?, count))
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Attempt<S> {
     anchor: S,
@@ -92,8 +113,18 @@ pub(super) struct MiningState {
 
 impl MiningState {
     pub fn start(&mut self, tick: u64, sample: MiningSample) -> bool {
+        self.start_with_budget(tick, sample, empty_hand_break_ticks(sample.state))
+    }
+
+    pub(super) fn start_ripe_fruit(&mut self, tick: u64, sample: MiningSample) -> bool {
+        // Dry grounded hand speed = 1; no correct-tool requirement means
+        // progress 1/(30 * hardness). Require all 30 authoritatively elapsed ticks.
+        self.start_with_budget(tick, sample, ripe_fruit(sample.state).then_some(30))
+    }
+
+    fn start_with_budget(&mut self, tick: u64, sample: MiningSample, budget: Option<u64>) -> bool {
         self.active = if sample.eligible() {
-            empty_hand_break_ticks(sample.state).map(|required| Attempt {
+            budget.map(|required| Attempt {
                 anchor: sample,
                 started: tick,
                 required,
@@ -275,6 +306,37 @@ impl PickaxeMiningState {
 mod tests {
     use super::*;
     use morecore_data::item_by_name;
+
+    #[test]
+    fn timed_ripe_fruit_uses_exact_loot_without_a_tool() {
+        let melon = BlockState::default_of("melon").unwrap();
+        let pumpkin = BlockState::default_of("pumpkin").unwrap();
+        for count in 3..=7 {
+            assert_eq!(
+                ripe_fruit_drop(melon, count),
+                Some(ItemStack::new(item_by_name("melon_slice").unwrap(), count))
+            );
+            assert_eq!(
+                ripe_fruit_drop(pumpkin, count),
+                Some(ItemStack::new(item_by_name("pumpkin").unwrap(), 1))
+            );
+        }
+        assert_eq!(ripe_fruit_drop(melon, 2), None);
+        assert_eq!(ripe_fruit_drop(melon, 8), None);
+        assert_eq!(ripe_fruit_drop(BlockState::AIR, 3), None);
+        let fruit = MiningSample {
+            state: melon,
+            ..sample()
+        };
+        let mut mining = MiningState::default();
+        assert!(!mining.start(100, fruit));
+        assert!(mining.start_ripe_fruit(100, fruit));
+        assert!(!mining.finish(129, fruit));
+        assert!(!mining.finish(130, fruit));
+        assert!(mining.start_ripe_fruit(150, fruit));
+        assert!(mining.finish(180, fruit));
+        assert!(!mining.finish(181, fruit));
+    }
 
     fn sample() -> MiningSample {
         MiningSample {

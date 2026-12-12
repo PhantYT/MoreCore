@@ -1183,8 +1183,16 @@ impl Region {
             }
             Some(PlayPacket::PlayerAction {
                 action: Action::StopDestroyBlock,
+                pos,
                 ..
-            }) => usize::from(config.experimental_pickaxe_mining && p.pickaxe_mining.target().is_some()),
+            }) => usize::from(
+                (config.experimental_pickaxe_mining && p.pickaxe_mining.target().is_some())
+                    || (config.experimental_ripe_fruit_harvest
+                        && p.mining.target() == Some(*pos)
+                        && chunks
+                            .loaded_terrain_block(*pos)
+                            .is_some_and(super::mining::ripe_fruit)),
+            ),
             Some(PlayPacket::PlayerAction {
                 action: Action::DropItem | Action::DropAllItems,
                 ..
