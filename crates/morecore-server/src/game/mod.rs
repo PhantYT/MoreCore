@@ -40,6 +40,7 @@ mod light_engine;
 mod melee;
 pub mod mining;
 pub(crate) mod ops;
+mod passive_fixture;
 mod persistent_chunks;
 pub mod persistent_level;
 pub mod persistent_player;
@@ -806,6 +807,7 @@ pub struct Game {
     portal_build_available: bool,
     portal_tickets: FxHashMap<PlayerId, PortalTicket>,
     end_gateway_passages: FxHashMap<PlayerId, end_gateway::Passage>,
+    passive_chicken: Option<passive_fixture::Chicken>,
     boss_bars: bossbar::BossBars,
     scoreboard: scoreboard::Scoreboard,
     teams: team::Teams,
@@ -908,6 +910,7 @@ impl Game {
             portal_build_available: true,
             portal_tickets: FxHashMap::default(),
             end_gateway_passages: FxHashMap::default(),
+            passive_chicken: None,
             boss_bars: bossbar::BossBars::default(),
             scoreboard: scoreboard::Scoreboard::default(),
             teams: team::Teams::default(),
@@ -1279,6 +1282,78 @@ impl Game {
         Ok(format!(
             "Spawned ground-item fixture {id}: {count} {name} at {x} {y} {z}."
         ))
+    }
+
+    pub(super) fn spawn_test_chicken(&mut self, player: PlayerId) -> Result<i32, &'static str> {
+        if self.config.persistent_world || self.config.pregen_only {
+            return Err("The passive chicken requires a volatile Overworld.");
+        }
+        if self.passive_chicken.is_some() {
+            return Err("One passive chicken already exists.");
+        }
+        let Some(&(dimension, _)) = self.index.get(&player) else {
+            return Err("The operator is no longer online.");
+        };
+        if dimension != Dimension::Overworld {
+            return Err("The passive chicken requires a volatile Overworld.");
+        }
+        let p = self.player(player);
+        if p.removed || p.awaiting_teleport.is_some() || p.dimension_switch_pending {
+            return Err("Wait for the current teleport before spawning a fixture.");
+        }
+        let [x, y, z] = p.pos;
+        if !p.pos.iter().all(|coordinate| coordinate.is_finite())
+            || x.abs() >= 29_999_982.0
+            || z.abs() >= 29_999_984.0
+            || !(0.0..256.0).contains(&y)
+        {
+            return Err("The passive chicken location is outside the supported Overworld bounds.");
+        }
+        let feet = BlockPos::new(x.floor() as i32 + 2, y.round() as i32, z.floor() as i32);
+        if (f64::from(feet.y) - y).abs() > 0.001 || !p.view.sent.contains(&feet.chunk()) {
+            return Err("Stand on a dry floor with the chunk two blocks east visible.");
+        }
+        self.worlds[dimension as usize]
+            .as_ref()
+            .expect("indexed world")
+            .validate_spawn_landing(feet)?;
+        let canonical =
+            morecore_data::entity_type_by_name("chicken").ok_or("Chicken registry unavailable.")?;
+        let id = self.allocate_entity_id().ok_or("Entity id space is exhausted.")?;
+        self.passive_chicken = Some(passive_fixture::Chicken::new(id, feet, self.tick, canonical));
+        Ok(id)
+    }
+
+    pub(super) fn remove_test_chicken(&mut self) -> bool {
+        let Some(mut entity) = self.passive_chicken.take() else {
+            return false;
+        };
+        self.sync_chicken(&mut entity, false);
+        true
+    }
+
+    fn sync_chicken(&mut self, entity: &mut passive_fixture::Chicken, active: bool) {
+        let Some(world) = &mut self.worlds[Dimension::Overworld as usize] else {
+            return;
+        };
+        for player in world
+            .regions
+            .iter_mut()
+            .flat_map(|(_, region)| region.players.iter_mut())
+        {
+            entity.sync(player, active);
+        }
+    }
+
+    fn refresh_test_chicken(&mut self) {
+        let Some(mut entity) = self.passive_chicken.take() else {
+            return;
+        };
+        let active = !entity.expired(self.tick);
+        self.sync_chicken(&mut entity, active);
+        if active {
+            self.passive_chicken = Some(entity);
+        }
     }
 
     pub fn players(&self) -> impl Iterator<Item = &Player> {
@@ -1768,6 +1843,7 @@ impl Game {
         TickTiming::advance(&mut timing, TickPhase::PortalAndLighting);
         self.advance_portal_tickets();
         self.advance_end_gateways();
+        self.refresh_test_chicken();
         for world in self.worlds.iter_mut().flatten() {
             world.lighting.step(&mut world.regions, self.encoder);
         }
@@ -2644,6 +2720,9 @@ impl Game {
     pub fn remove_player(&mut self, id: PlayerId, reason: &str, kick: Option<Text>) {
         self.end_gateway_passages.remove(&id);
         self.boss_bars.forget_viewer(id);
+        if let Some(entity) = &mut self.passive_chicken {
+            entity.forget(id);
+        }
         let Some((dim, region)) = self.index.remove(&id) else {
             if let Some(io) = &mut self.player_io {
                 io.cancel_join(id);
@@ -2978,6 +3057,9 @@ impl Game {
             .ok_or_else(|| "Player is no longer in the source region.".to_owned())?;
         if !source_entities.is_empty() {
             p.conn.send(&RemoveEntities { ids: source_entities });
+        }
+        if let Some(entity) = &mut self.passive_chicken {
+            entity.leave(&mut p);
         }
 
         // All world-specific state belongs to the source view. The connection, entity identity,

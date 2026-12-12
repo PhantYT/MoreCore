@@ -1827,7 +1827,11 @@ impl Region {
                 }
                 continue;
             }
-            let Some((replacement, rising)) = block::toggle_use::direct_note_power(state, neighbors) else {
+            let Some((replacement, rising)) = block::toggle_use::direct_note_power(
+                state,
+                neighbors,
+                ctx.config.experimental_redstone_torches,
+            ) else {
                 continue;
             };
             if self.change_blocks_raw(ctx, &[(pos, replacement)], None) && rising {
@@ -3037,22 +3041,25 @@ impl Region {
         };
         let accepted = wire_ok
             && view.legacy_rejection.is_none()
-            && match (click.mode, click.button, click.slot) {
-                (0, 0 | 1, slot) => view.pickup(slot, click.button),
-                (1, 0 | 1, 0) => {
-                    if let Some(next) = view.craft_plan() {
-                        if p.inventory.apply_workbench_backpack(&view.backpack, &next) {
-                            view.adopt(next);
-                            let _ = p.inventory.take_changes();
-                            true
-                        } else {
-                            false
-                        }
+            && if click.mode == 0 && click.slot != 0 && !view.has_output_cursor() {
+                matches!(click.button, 0 | 1) && view.pickup(click.slot, click.button)
+            } else {
+                let edit = match (click.mode, click.button, click.slot) {
+                    (0 | 1, 0 | 1, 0) => view.craft_plan(click.mode == 0),
+                    (0, 0 | 1, slot) => view.place_output_plan(slot),
+                    _ => None,
+                };
+                edit.is_some_and(|edit| {
+                    if p.inventory
+                        .apply_workbench_backpack(&view.backpack, &edit.backpack)
+                    {
+                        view.adopt(edit);
+                        let _ = p.inventory.take_changes();
+                        true
                     } else {
                         false
                     }
-                }
-                _ => false,
+                })
             };
         if let Some(action) = click.action {
             if !accepted && view.legacy_rejection.is_none() {

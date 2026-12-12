@@ -336,12 +336,18 @@ fn adjacent_redstone_block(neighbors: [Option<BlockState>; 6]) -> Option<bool> {
 pub(in crate::game) fn direct_note_power(
     state: BlockState,
     neighbors: [Option<BlockState>; 6],
+    allow_torches: bool,
 ) -> Option<(BlockState, bool)> {
     if !state.is_valid() || state.block().name != "note_block" {
         return None;
     }
     let old = state.get("powered")? == "true";
-    let new = adjacent_redstone_block(neighbors)?;
+    let torch_powers = allow_torches
+        && Direction::ALL.into_iter().zip(neighbors).any(|(side, neighbor)| {
+            neighbor.is_some_and(|source| super::torch_state::emits_towards(source, side.opposite()))
+        });
+    let new = torch_powers || adjacent_redstone_block(neighbors)?;
+
     (old != new).then_some(())?;
     Some((state.with("powered", if new { "true" } else { "false" })?, new))
 }
@@ -853,13 +859,38 @@ mod tests {
     }
 
     #[test]
+    fn note_receives_enabled_torch_output_except_through_the_torch_mount() {
+        let note = BlockState::default_of("note_block").unwrap();
+        let on = note.with("powered", "true").unwrap();
+        let torch = BlockState::parse("redstone_wall_torch[facing=east,lit=true]").unwrap();
+        for side in Direction::ALL {
+            let mut neighbors = [Some(BlockState::AIR); 6];
+            neighbors[side as usize] = Some(torch);
+            // The input is east of this note only when the torch is mounted on the note.
+            let carries_output = side != Direction::East;
+            assert_eq!(
+                direct_note_power(note, neighbors, true),
+                carries_output.then_some((on, true))
+            );
+            assert_eq!(direct_note_power(note, neighbors, false), None);
+            neighbors[side as usize] = torch.with("lit", "false");
+            assert_eq!(direct_note_power(on, neighbors, true), Some((note, false)));
+        }
+        let mut unknown = [None; 6];
+        unknown[Direction::West as usize] = Some(torch);
+        assert_eq!(direct_note_power(note, unknown, true), Some((on, true)));
+        unknown[Direction::West as usize] = torch.with("lit", "false");
+        assert_eq!(direct_note_power(on, unknown, true), None);
+    }
+
+    #[test]
     fn direct_note_power_changes_only_on_edges_and_can_play_unchanged_pitch() {
         let note = BlockState::parse("note_block[instrument=bass,note=12,powered=false]").unwrap();
         let redstone = BlockState::default_of("redstone_block").unwrap();
         let air = Some(BlockState::AIR);
         let mut neighbors = [air; 6];
         neighbors[0] = Some(redstone);
-        let (powered, rising) = direct_note_power(note, neighbors).unwrap();
+        let (powered, rising) = direct_note_power(note, neighbors, false).unwrap();
         assert!(rising);
         assert_eq!(powered, note.with("powered", "true").unwrap());
         assert_eq!(
@@ -867,14 +898,14 @@ mod tests {
             Some((1.0, "minecraft:block.note_block.bass"))
         );
         neighbors[1] = Some(redstone);
-        assert_eq!(direct_note_power(powered, neighbors), None);
+        assert_eq!(direct_note_power(powered, neighbors, false), None);
         neighbors[0] = None;
-        assert_eq!(direct_note_power(powered, neighbors), None);
+        assert_eq!(direct_note_power(powered, neighbors, false), None);
         neighbors[1] = air;
-        assert_eq!(direct_note_power(powered, neighbors), None);
+        assert_eq!(direct_note_power(powered, neighbors, false), None);
         neighbors[0] = air;
-        assert_eq!(direct_note_power(powered, neighbors), Some((note, false)));
-        assert_eq!(direct_note_power(BlockState::AIR, neighbors), None);
+        assert_eq!(direct_note_power(powered, neighbors, false), Some((note, false)));
+        assert_eq!(direct_note_power(BlockState::AIR, neighbors, false), None);
     }
 
     #[test]

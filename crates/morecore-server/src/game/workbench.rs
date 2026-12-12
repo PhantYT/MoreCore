@@ -13,6 +13,11 @@ const FURNACE_RING: u16 = CELLS ^ (1 << 4);
 pub(super) const WORKBENCH_SLOTS: usize = FIRST_BACKPACK + BACKPACK;
 pub(super) type Backpack = [Option<ItemStack>; BACKPACK];
 
+pub(super) struct WorkbenchEdit {
+    pub backpack: Backpack,
+    output_home: Option<usize>,
+}
+
 pub(super) struct Workbench {
     pub window_id: u8,
     pub pos: BlockPos,
@@ -23,6 +28,9 @@ pub(super) struct Workbench {
     grid: [Option<usize>; GRID],
     /// Units lifted from one real slot; unused units return only to that slot.
     cursor: Option<(usize, i32)>,
+    /// A crafted cursor item already exists in this authoritative slot. It is
+    /// shown only on the cursor until placed; closing simply reveals its home.
+    output_home: Option<usize>,
 }
 
 impl Workbench {
@@ -35,6 +43,7 @@ impl Workbench {
             backpack,
             grid: [None; GRID],
             cursor: None,
+            output_home: None,
         }
     }
 
@@ -54,7 +63,8 @@ impl Workbench {
             .cursor
             .map_or(0, |(slot, count)| if slot == source { count } else { 0 });
         let staged = self.grid.iter().filter(|&&slot| slot == Some(source)).count() as i32;
-        let visible = stack.count - lifted - staged;
+        let hidden_output = i32::from(self.output_home == Some(source));
+        let visible = stack.count - lifted - staged - hidden_output;
         (visible > 0).then_some(ItemStack::new(stack.item, visible))
     }
 
@@ -72,6 +82,7 @@ impl Workbench {
         }
         let cursor = self
             .cursor
+            .or_else(|| self.output_home.map(|source| (source, 1)))
             .and_then(|(source, count)| self.backpack[source].map(|stack| ItemStack::new(stack.item, count)));
         (slots, cursor)
     }
@@ -80,6 +91,9 @@ impl Workbench {
     /// click one into a free cell. Left-click a staged cell onto an empty
     /// cursor to take it back, preserving the original source for that unit.
     pub(super) fn pickup(&mut self, slot: i16, button: i8) -> bool {
+        if self.output_home.is_some() {
+            return false;
+        }
         let Ok(slot) = usize::try_from(slot) else {
             return false;
         };
@@ -121,26 +135,53 @@ impl Workbench {
 
     /// The caller compares the exact original authoritative backpack before
     /// adopting this plan. No-space and partial recipes never consume anything.
-    pub(super) fn craft_plan(&self) -> Option<Backpack> {
-        if self.cursor.is_some() {
+    pub(super) fn craft_plan(&self, to_cursor: bool) -> Option<WorkbenchEdit> {
+        if self.cursor.is_some() || self.output_home.is_some() {
             return None;
         }
         let result = self.result()?;
         let mut next = self.visible_backpack();
-        if let Some(slot) = next
-            .iter_mut()
-            .rev()
-            .find(|slot| slot.is_some_and(|stack| stack.item == result.item && stack.count < 64))
-        {
-            slot.as_mut()?.count += 1;
-        } else {
-            *next.iter_mut().rev().find(|slot| slot.is_none())? = Some(result);
-        }
-        Some(next)
+        let home = next
+            .iter()
+            .rposition(|slot| slot.is_some_and(|stack| stack.item == result.item && stack.count < 64))
+            .or_else(|| next.iter().rposition(Option::is_none))?;
+        let count = next[home].map_or(0, |stack| stack.count) + 1;
+        next[home] = Some(ItemStack::new(result.item, count));
+        Some(WorkbenchEdit {
+            backpack: next,
+            output_home: to_cursor.then_some(home),
+        })
     }
 
-    pub(super) fn adopt(&mut self, next: Backpack) {
-        self.backpack = next;
+    pub(super) fn has_output_cursor(&self) -> bool {
+        self.output_home.is_some()
+    }
+
+    /// Make the projected result visible in its reserved home, an empty ordinary
+    /// slot, or a stack with space for one more matching block.
+    pub(super) fn place_output_plan(&self, slot: i16) -> Option<WorkbenchEdit> {
+        let home = self.output_home?;
+        let target = usize::try_from(slot).ok()?.checked_sub(FIRST_BACKPACK)?;
+        let mut next = self.backpack;
+        let placed = next[home]?;
+        if target != home {
+            let count = match next.get(target)? {
+                None => 1,
+                Some(stack) if stack.item == placed.item && stack.count < 64 => stack.count + 1,
+                Some(_) => return None,
+            };
+            next[home] = self.source_visible(home);
+            next[target] = Some(ItemStack::new(placed.item, count));
+        }
+        Some(WorkbenchEdit {
+            backpack: next,
+            output_home: None,
+        })
+    }
+
+    pub(super) fn adopt(&mut self, edit: WorkbenchEdit) {
+        self.backpack = edit.backpack;
+        self.output_home = edit.output_home;
         self.grid = [None; GRID];
         self.cursor = None;
     }
@@ -172,17 +213,17 @@ mod tests {
         assert_eq!(slots[0], Some(item("furnace", 1)));
         assert_eq!(cursor, Some(item("cobblestone", 1)));
         assert_eq!(bench.backpack[27], Some(cobble));
-        assert!(bench.craft_plan().is_none());
+        assert!(bench.craft_plan(false).is_none());
 
         assert!(bench.pickup(5, 1));
-        assert!(bench.craft_plan().is_none());
+        assert!(bench.craft_plan(false).is_none());
         assert!(bench.pickup(5, 0));
         assert!(bench.pickup(37, 0));
-        let next = bench.craft_plan().unwrap();
-        assert_eq!(next[27], Some(item("cobblestone", 1)));
-        assert_eq!(next[35], Some(item("furnace", 1)));
+        let next = bench.craft_plan(false).unwrap();
+        assert_eq!(next.backpack[27], Some(item("cobblestone", 1)));
+        assert_eq!(next.backpack[35], Some(item("furnace", 1)));
         bench.adopt(next);
-        assert!(bench.craft_plan().is_none());
+        assert!(bench.craft_plan(false).is_none());
         assert_eq!(bench.contents().0[0], None);
     }
 
@@ -206,14 +247,40 @@ mod tests {
         assert!(!bench.pickup(38, 0));
         assert!(bench.pickup(37, 0));
         assert_eq!(bench.contents().0[37], Some(item("cobblestone", 1)));
-        assert!(bench.craft_plan().is_none());
+        assert!(bench.craft_plan(false).is_none());
         assert!(bench.pickup(37, 0));
         assert!(bench.pickup(1, 1));
         assert_eq!(bench.backpack, backpack);
-        let next = bench.craft_plan().unwrap();
-        assert_eq!(next[27], None);
-        assert_eq!(next[28], Some(item("cobblestone", 1)));
-        assert_eq!(next[35], Some(item("furnace", 1)));
+        let next = bench.craft_plan(false).unwrap();
+        assert_eq!(next.backpack[27], None);
+        assert_eq!(next.backpack[28], Some(item("cobblestone", 1)));
+        assert_eq!(next.backpack[35], Some(item("furnace", 1)));
+    }
+
+    #[test]
+    fn crafted_cursor_is_backed_once_and_moves_only_to_matching_or_empty_slot() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("cobblestone", 9));
+        backpack[35] = Some(item("furnace", 60));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        ring(&mut bench);
+        assert!(bench.pickup(37, 0));
+        let edit = bench.craft_plan(true).unwrap();
+        bench.adopt(edit);
+        assert_eq!(bench.backpack[35], Some(item("furnace", 61)));
+        assert_eq!(bench.contents().0[45], Some(item("furnace", 60)));
+        assert_eq!(bench.contents().1, Some(item("furnace", 1)));
+        assert!(!bench.pickup(37, 0));
+        assert!(bench.craft_plan(true).is_none());
+        for excluded in [0, 1, 37, 46, -999] {
+            assert!(bench.place_output_plan(excluded).is_none());
+        }
+        let edit = bench.place_output_plan(38).unwrap();
+        bench.adopt(edit);
+        assert_eq!(bench.backpack[35], Some(item("furnace", 60)));
+        assert_eq!(bench.backpack[28], Some(item("furnace", 1)));
+        assert_eq!(bench.contents().1, None);
+        assert!(bench.place_output_plan(38).is_none());
     }
 
     #[test]
@@ -223,7 +290,7 @@ mod tests {
         let mut bench = Workbench::new(2, BlockPos::new(0, 0, 0), backpack);
         ring(&mut bench);
         assert!(bench.pickup(37, 0));
-        assert!(bench.craft_plan().is_none());
+        assert!(bench.craft_plan(false).is_none());
         assert_eq!(bench.backpack, backpack);
         assert_eq!(bench.contents().0[0], Some(item("furnace", 1)));
     }

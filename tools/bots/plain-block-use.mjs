@@ -15,6 +15,7 @@ import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
+const noteTorchFixture = process.env.MC_PLAIN_NOTE_TORCH === '1'
 const notePowerFixture = process.env.MC_PLAIN_NOTE_POWER === '1'
 const campfireFixture = process.env.MC_PLAIN_CAMPFIRE_TOOLS === '1'
 const pathFixture = process.env.MC_PLAIN_SHOVEL_PATH === '1'
@@ -63,10 +64,12 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || cakeFixture || notePowerFixture || trapdoorPowerFixture) {
+  if (experimental || cakeFixture || notePowerFixture || trapdoorPowerFixture || noteTorchFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
-      (experimental ? 'experimental-block-use = true\n' : '') +
-      (notePowerFixture || trapdoorPowerFixture ? 'experimental-direct-redstone = true\n' : '') +
+      (experimental || noteTorchFixture ? 'experimental-block-use = true\n' : '') +
+      (notePowerFixture || trapdoorPowerFixture || noteTorchFixture ? 'experimental-direct-redstone = true\n' : '') +
+      (noteTorchFixture ? 'experimental-flat-wire = true\n' : '') +
+      (noteTorchFixture && experimental ? 'experimental-redstone-torches = true\n' : '') +
       (cakeFixture ? 'experimental-vitals = true\nexperimental-food = true\n' : ''))
   }
   const proc = spawn(binary, [], {
@@ -197,6 +200,60 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (noteTorchFixture) {
+    const support = at(0, 2)
+    const torch = support.offset(0, 1, 0)
+    const noteBase = support.offset(1, 0, 0)
+    const note = noteBase.offset(0, 1, 0)
+    const control = support.offset(0, 0, -1)
+    await place('stone', 0, support)
+    await place('dirt', 0, noteBase)
+    const mountedLever = new Item(actor.bot.registry.itemsByName.lever.id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 38, item: Item.toNotch(mountedLever) })
+    select(2)
+    use(support, 2, [0.5, 0.5, 0])
+    await wait(() => both(state => block(state, control)?.name === 'lever' &&
+      property(state, control, 'facing') === 'north' && property(state, control, 'face') === 'wall'),
+    'lever did not attach to torch support')
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const toggle = async value => {
+      select(4)
+      use(control, 1)
+      await wait(() => prop(control, 'powered', value), 'lever did not toggle')
+      await wait(() => prop(torch, 'lit', !enabled || !value), 'scheduled torch state did not follow mount')
+      await sendFence()
+    }
+    select(4)
+    use(control, 1)
+    await wait(() => prop(control, 'powered', true), 'lever did not power first')
+    await place('redstone_torch', 0, torch)
+    await wait(() => prop(torch, 'lit', !enabled), 'initial mounted torch state wrong')
+    await place('note_block', 0, note)
+    const heard = states.map(() => [])
+    for (const [index, state] of states.entries()) {
+      for (const packet of ['named_sound_effect', 'sound_effect']) {
+        state.bot._client.on(packet, event => {
+          if ((event.soundName ?? event.sound?.data?.soundName) === 'minecraft:block.note_block.harp') {
+            heard[index].push(event)
+          }
+        })
+      }
+    }
+    const exact = (powered, count) => prop(note, 'powered', powered) && prop(note, 'note', 0) &&
+      heard.every(events => events.length === count)
+    assert.ok(exact(false, 0), 'note powered before torch rose or despite flag')
+    for (let n = 1; n <= 2; n++) {
+      await toggle(false)
+      assert.ok(exact(enabled, enabled ? n : 0), 'scheduled torch rise did not play exactly one unchanged note')
+      await toggle(true)
+      assert.ok(exact(false, enabled ? n : 0), 'torch falling edge played/replayed or failed to reset note')
+    }
+    for (const events of heard) {
+      if (enabled) assert.ok(events.every(event => event.pitch === Math.fround(0.5)))
+    }
+    console.log(`PASS ${actor.version}: mounted torch drives two scheduled note rises and no falling sounds (flag ${enabled}).`)
+    return
   }
   if (trapdoorPowerFixture) {
     const iron = at(0, 1)

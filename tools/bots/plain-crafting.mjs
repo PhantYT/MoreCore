@@ -19,7 +19,8 @@ const binary = process.env.MC_PLAIN_CRAFTING_BINARY
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const testOutputThrow = process.env.MC_PLAIN_CRAFTING_OUTPUT_THROW === '1'
 const testWorkbenchMulti = process.env.MC_PLAIN_WORKBENCH_MULTI === '1'
-const testWorkbench = testWorkbenchMulti || process.env.MC_PLAIN_WORKBENCH === '1'
+const testWorkbenchOutput = process.env.MC_PLAIN_WORKBENCH_OUTPUT_CURSOR === '1'
+const testWorkbench = testWorkbenchMulti || testWorkbenchOutput || process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `PlainCraft${index}`, level: 3 }))
@@ -245,7 +246,7 @@ async function check (server, state, index, enabled, stems) {
   }
 
   if (testWorkbench) {
-    const initial = testWorkbenchMulti ? 64 : 9
+    const initial = testWorkbenchMulti ? 64 : testWorkbenchOutput ? 17 : 9
     await receive('cobblestone', initial)
     const table = { x: Math.floor(x + 2), y: 3, z: 5 }
     const interact = () => state.bot._client.write('block_place', {
@@ -305,6 +306,40 @@ async function check (server, state, index, enabled, stems) {
       state.bot._client.write('close_window', { windowId: window.windowId })
       await wait(() => since(first, 'window_items', 0), 'closing did not reconcile real inventory')
     }
+    if (testWorkbenchOutput) {
+      const stage = async view => {
+        view = await action(view, 37, 0, 0)
+        for (const cell of [1, 2, 3, 4, 6, 7, 8, 9]) view = await action(view, cell, 0, 1)
+        assert.equal(itemName(view.items[0]), 'furnace:1')
+        return action(view, 37, 0, 0)
+      }
+      let live = await stage(await open())
+      live = await action(live, 0, 0, 0)
+      await verifyCursor(live, 'furnace:1')
+      assert.equal(itemName(live.items[0]), null)
+      assert.equal(itemName(live.items[37]), 'cobblestone:9')
+      assert.ok(live.items.every(item => itemName(item) !== 'furnace:1'), 'reserved furnace was visible twice')
+      live = await action(live, 37, 0, 0, false)
+      await verifyCursor(live, 'furnace:1')
+      assert.equal(itemName(live.items[37]), 'cobblestone:9')
+      live = await action(live, 38, 0, 0)
+      await verifyCursor(live, null)
+      assert.equal(itemName(live.items[38]), 'furnace:1')
+      assert.equal(itemName(live.items[45]), null)
+      live = await stage(live)
+      live = await action(live, 0, 0, 1)
+      await verifyCursor(live, 'furnace:1')
+      assert.equal(itemName(live.items[38]), 'furnace:1', 'merged home must still hide only the held unit')
+      await close(live)
+      assert.equal(itemName(state.slots[36]), 'cobblestone:1')
+      assert.equal(itemName(state.slots[37]), 'furnace:2')
+      assert.equal(itemName(state.slots[44]), null)
+      assert.equal(itemName(state.cursor), null)
+      assert.equal(state.drops.length, 1, 'reserved result was also dropped')
+      console.log(`PASS ${state.version}: native left and right output pickup, one backed cursor item, placement and safe close into its matching stack.`)
+      return
+    }
+
     if (testWorkbenchMulti) {
       await teleport(server, state, [x, 4, 5.5])
       state.bot.chat('/morecore test-item cobblestone 4')

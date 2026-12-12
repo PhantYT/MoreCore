@@ -287,7 +287,7 @@ const COMMANDS: &[Command] = &[
     Command {
         names: &["morecore"],
         level: 3,
-        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version | /morecore regions | /morecore threads | /morecore stats [queues]",
+        usage: "/morecore pregen <radius|status|cancel> | /morecore dimension <overworld|nether|end> [player] | /morecore test-item <plain block> [count] | /morecore test-chicken <spawn|remove> | /morecore test-pickaxe <item> | /morecore test-hoe <item> | /morecore storage | /morecore version | /morecore regions | /morecore threads | /morecore stats [queues]",
     },
     Command {
         names: &["op"],
@@ -868,6 +868,9 @@ pub fn tree_for(level: u8) -> CommandTree {
                     }
                     let gear = t.literal(root, "test-gear", false);
                     t.server_argument(gear, "item", word, true);
+                    let passive = t.literal(root, "test-chicken", false);
+                    t.literal(passive, "spawn", true);
+                    t.literal(passive, "remove", true);
                     let pickaxe = t.literal(root, "test-pickaxe", false);
                     t.server_argument(pickaxe, "pickaxe", word, true);
                     let hoe = t.literal(root, "test-hoe", false);
@@ -1075,9 +1078,11 @@ fn options<'a>(
             "threads",
             "stats",
             "test-item",
+            "test-chicken",
             "test-pickaxe",
             "test-hoe",
         ],
+        ("morecore", ["test-chicken"]) => &["spawn", "remove"],
         ("morecore", ["stats"]) => &["queues"],
         ("morecore", ["test-pickaxe"]) => TEST_PICKAXES,
         ("morecore", ["test-hoe"]) => TEST_HOES,
@@ -5731,6 +5736,34 @@ pub(super) fn run_measured(
                 Err(message) => error(g, src, Text::literal(message)),
             }
         }
+        "morecore" if args.first() == Some(&"test-chicken") => match args.as_slice() {
+            ["test-chicken", "spawn"] => {
+                let Source::Player(player) = src else {
+                    error(
+                        g,
+                        src,
+                        Text::literal("Spawning a chicken requires an in-game operator."),
+                    );
+                    return;
+                };
+                match g.spawn_test_chicken(player) {
+                    Ok(id) => reply(g, src, Text::literal(format!("Spawned passive chicken {id}."))),
+                    Err(message) => error(g, src, Text::literal(message)),
+                }
+            }
+            ["test-chicken", "remove"] => {
+                if g.remove_test_chicken() {
+                    reply(g, src, Text::literal("Removed the passive chicken."));
+                } else {
+                    error(g, src, Text::literal("No passive chicken exists."));
+                }
+            }
+            _ => error(
+                g,
+                src,
+                Text::literal("Usage: /morecore test-chicken <spawn|remove>"),
+            ),
+        },
         "morecore" if args.first() == Some(&"test-item") => {
             let Source::Player(player) = src else {
                 error(
@@ -7513,6 +7546,7 @@ mod tests {
                         "threads",
                         "stats",
                         "test-item",
+                        "test-chicken",
                         "test-pickaxe",
                         "test-hoe"
                     ]
@@ -7523,6 +7557,11 @@ mod tests {
                 assert!(stats_node.executable);
                 assert!(literal(stats, "queues").unwrap().1.executable);
                 assert_eq!(options_at(&["morecore", "stats"]), ["queues"]);
+                assert_eq!(options_at(&["morecore", "test-chicken"]), ["spawn", "remove"]);
+                let (passive, node) = literal(root, "test-chicken").unwrap();
+                assert!(!node.executable);
+                assert!(literal(passive, "spawn").unwrap().1.executable);
+                assert!(literal(passive, "remove").unwrap().1.executable);
                 assert_eq!(options_at(&["morecore", "dimension"]), DIMENSION_NAMES);
                 let (dimension, dim_node) = literal(root, "dimension").unwrap();
                 assert!(!dim_node.executable);
