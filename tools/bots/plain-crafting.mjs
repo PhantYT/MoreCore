@@ -28,10 +28,11 @@ const testFurnaceOutput = process.env.MC_PLAIN_FURNACE_OUTPUT_CURSOR === '1'
 const testFurnaceGlass = process.env.MC_PLAIN_FURNACE_GLASS === '1'
 const testFurnaceStone = process.env.MC_PLAIN_FURNACE_STONE === '1'
 const testFurnaceShiftStage = process.env.MC_PLAIN_FURNACE_SHIFT_STAGE === '1'
+const testFurnaceStack = process.env.MC_PLAIN_FURNACE_STACK === '1'
 const testFurnaceOakPlanks = process.env.MC_PLAIN_FURNACE_OAK_PLANKS === '1'
 const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnace = testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass ||
-  testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceOakPlanks || process.env.MC_PLAIN_FURNACE === '1'
+  testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceOakPlanks || testFurnaceStack || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbench = testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
   testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || process.env.MC_PLAIN_WORKBENCH === '1'
@@ -265,7 +266,7 @@ async function check (server, state, index, enabled, stems) {
 
   if (testWorkbench || testFurnace) {
     const stacked = testWorkbenchOutput || testWorkbenchGridStack || testWorkbenchShiftStack
-    const initial = (testFurnaceReuse || testFurnaceOutput) ? 3 : testFurnace ? 2 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
+    const initial = (testFurnaceReuse || testFurnaceOutput || testFurnaceStack) ? 3 : testFurnace ? 2 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
     const input = testFurnace && enabled ? 'beef' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
     // Other bots' fixtures can be visible at shared login spawn. Entering the
     // isolated plot starts our accounting; a respawn of the same ID is not a
@@ -388,6 +389,54 @@ async function check (server, state, index, enabled, stems) {
       }
       const progressSeen = (view, atLeast) => state.packets.some(p => p.name === 'craft_progress_bar' &&
         p.windowId === view.windowId && p.property === 2 && p.value >= atLeast)
+      if (testFurnaceStack) {
+        let live = await open()
+        live = await action(live, 30, 0, 0)
+        live = await action(live, 0, 0, 0)
+        assert.equal(itemName(live.items[0]), 'beef:3')
+        assert.equal(itemName(live.items[30]), null)
+        live = await action(live, 0, 0, 1)
+        await verifyCursor(live, 'beef:1')
+        assert.equal(itemName(live.items[0]), 'beef:2')
+        live = await action(live, 0, 0, 0)
+        await verifyCursor(live, null)
+        assert.equal(itemName(live.items[0]), 'beef:3')
+
+        const id = live.windowId
+        const waitPortion = async (after, remaining) => {
+          const snapshot = () => state.packets.slice(after).find(p => p.name === 'window_items' &&
+            p.windowId === id && itemName(p.items[0]) === 'beef:' + remaining &&
+            itemName(p.items[2]) === 'cooked_beef:1')
+          await wait(snapshot, 'stack did not yield expected portion')
+          return snapshot()
+        }
+        let first = state.packets.length
+        let started = performance.now()
+        live = await action(live, 31, 1, 0)
+        assert.equal(itemName(live.items[1]), 'coal:1')
+        live = await waitPortion(first, 2)
+        assert.ok(performance.now() - started > 9000, 'first cook completed early')
+        first = state.packets.length
+        started = performance.now()
+        live = await action(live, 2, 1, 0)
+        assert.equal(itemName(live.items[0]), 'beef:2')
+        assert.equal(itemName(live.items[1]), null)
+        live = await waitPortion(first, 1)
+        assert.ok(performance.now() - started > 9000, 'second cook completed early')
+        await close(live)
+        assert.equal(itemName(state.slots[36]), 'beef:1')
+        assert.equal(itemName(state.slots[37]), 'coal:1')
+        assert.equal(itemName(state.slots[44]), 'cooked_beef:2')
+        live = await open()
+        assert.equal(itemName(live.items[0]), null)
+        assert.equal(itemName(live.items[2]), null)
+        assert.equal(itemName(live.items[30]), 'beef:1')
+        assert.equal(itemName(live.items[38]), 'cooked_beef:2')
+        await close(live)
+        assertFurnaceGround()
+        console.log(`PASS ${state.version}: backed stacked input cooks twice from one coal without restaging, unspent input and reserved result reconcile exactly on close.`)
+        return
+      }
       if (testFurnaceOakPlanks) {
         state.bot.chat('/give @s minecraft:dirt 1')
         await wait(() => itemName(state.slots[38]) === 'dirt:1', 'non-fuel fixture missing')

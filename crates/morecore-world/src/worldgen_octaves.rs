@@ -146,9 +146,145 @@ impl NormalNoise {
     }
 }
 
+/// The legacy scalar blend of two 16-octave stacks and an 8-octave selector.
+/// This is a bounded sampler, not a terrain router or biome generator.
+#[derive(Clone, Debug)]
+pub struct BlendedNoise {
+    min: [ImprovedNoise; 16],
+    max: [ImprovedNoise; 16],
+    main: [ImprovedNoise; 8],
+    xz_multiplier: f64,
+    y_multiplier: f64,
+    xz_factor: f64,
+    y_factor: f64,
+    smear: f64,
+}
+
+impl BlendedNoise {
+    /// Builds the stacks in Java order; invalid parameters consume no random draws.
+    pub fn from_legacy(
+        rng: &mut LegacyRandom,
+        xz_scale: f64,
+        y_scale: f64,
+        xz_factor: f64,
+        y_factor: f64,
+        smear_scale: f64,
+    ) -> Option<Self> {
+        if ![xz_scale, y_scale].iter().all(|v| (0.01..=4.0).contains(v))
+            || ![xz_factor, y_factor].iter().all(|v| (1.0..=512.0).contains(v))
+            || !(1.0..=32.0).contains(&smear_scale)
+        {
+            return None;
+        }
+        let xz_multiplier = 684.412 * xz_scale;
+        let y_multiplier = 684.412 * y_scale;
+        Some(Self {
+            min: std::array::from_fn(|_| ImprovedNoise::from_legacy(rng)),
+            max: std::array::from_fn(|_| ImprovedNoise::from_legacy(rng)),
+            main: std::array::from_fn(|_| ImprovedNoise::from_legacy(rng)),
+            xz_multiplier,
+            y_multiplier,
+            xz_factor,
+            y_factor,
+            smear: y_multiplier * smear_scale,
+        })
+    }
+
+    /// Samples at an integer block position with the Java wrapping and vertical quantization.
+    pub fn sample(&self, x: i32, y: i32, z: i32) -> Option<f64> {
+        let [x, y, z] = [
+            f64::from(x) * self.xz_multiplier,
+            f64::from(y) * self.y_multiplier,
+            f64::from(z) * self.xz_multiplier,
+        ];
+        let main = [x / self.xz_factor, y / self.y_factor, z / self.xz_factor];
+        let blend = (blended_stack(&self.main, main, self.smear / self.y_factor)? / 10.0 + 1.0) / 2.0;
+        let low = if blend < 1.0 {
+            blended_stack(&self.min, [x, y, z], self.smear)? / 512.0
+        } else {
+            0.0
+        };
+        let high = if blend > 0.0 {
+            blended_stack(&self.max, [x, y, z], self.smear)? / 512.0
+        } else {
+            0.0
+        };
+        let mixed = if blend < 0.0 {
+            low
+        } else if blend > 1.0 {
+            high
+        } else {
+            low + blend * (high - low)
+        };
+        Some(mixed / 128.0)
+    }
+}
+
+fn blended_stack(stack: &[ImprovedNoise], [x, y, z]: [f64; 3], smear: f64) -> Option<f64> {
+    let mut sum = 0.0;
+    let mut frequency = 1.0;
+    for noise in stack {
+        sum += noise.sample_vertical(
+            wrap(x * frequency),
+            wrap(y * frequency),
+            wrap(z * frequency),
+            smear * frequency,
+            y * frequency,
+        )? / frequency;
+        frequency *= 0.5;
+    }
+    Some(sum)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_1_21_11_blended_samples_and_parent_stream() {
+        let rows = include_str!("../../../tools/datagen/worldgen-blended-noise-1.21.11.txt");
+        assert_eq!(rows.lines().count(), 9);
+        let settings = [
+            [0.25, 0.125, 80.0, 160.0, 8.0],
+            [1.0, 1.0, 80.0, 160.0, 8.0],
+            [0.5, 0.25, 40.0, 120.0, 4.0],
+        ];
+        for row in rows.lines() {
+            let mut words = row
+                .split_ascii_whitespace()
+                .map(|word| u64::from_str_radix(word, 16).unwrap());
+            let mut rng = LegacyRandom::from_seed(words.next().unwrap() as i64);
+            let [xz, y, xf, yf, smear] = settings[words.next().unwrap() as usize];
+            let noise = BlendedNoise::from_legacy(&mut rng, xz, y, xf, yf, smear).unwrap();
+            assert_eq!(rng.next_u64(), words.next().unwrap(), "{row}");
+            for [x, y, z] in [
+                [0, 0, 0],
+                [-31, -64, 16],
+                [17, 63, -29],
+                [30_000_000, 319, -30_000_000],
+                [128, -50, 512],
+                [22, 0, -13],
+                [314_159, -1, -271_828],
+            ] {
+                assert_eq!(
+                    noise.sample(x, y, z).unwrap().to_bits(),
+                    words.next().unwrap(),
+                    "{row}"
+                );
+            }
+            assert!(words.next().is_none());
+        }
+    }
+
+    #[test]
+    fn invalid_blended_parameters_do_not_touch_rng() {
+        let mut rng = LegacyRandom::from_seed(-73);
+        let mut same = rng.clone();
+        assert!(BlendedNoise::from_legacy(&mut rng, f64::NAN, 1., 80., 160., 8.).is_none());
+        assert!(BlendedNoise::from_legacy(&mut rng, 1., 1., 0., 160., 8.).is_none());
+        assert!(BlendedNoise::from_legacy(&mut rng, 1., 1., 80., 160., 33.).is_none());
+        assert_eq!(rng.next_u64(), same.next_u64());
+    }
 
     #[test]
     fn java_1_21_11_legacy_octaves_and_parent_stream() {

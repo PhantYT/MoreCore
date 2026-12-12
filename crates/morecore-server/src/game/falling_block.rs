@@ -4,9 +4,10 @@
 use morecore_data::{BlockState, item_by_name};
 use morecore_protocol::packets::play::{FallingBlockAppearance, ItemStack, RemoveEntities, TeleportEntity};
 use morecore_types::{BlockPos, ChunkPos, ProtocolVersion};
-use morecore_world::gravity::{GravityFlight, GravityIntent, GravityStep};
+use morecore_world::gravity::{GravityFlight, GravityIntent, GravityStep, is_concrete_powder};
 use rustc_hash::FxHashSet;
 
+use super::block::{concrete_contact::CONTACT_FACES, holds_water};
 use super::broadcast::Frames;
 use super::ground_item::GroundItem;
 use super::player::Player;
@@ -122,6 +123,17 @@ fn clearance_owned(region: &Region, pos: BlockPos) -> bool {
     })
 }
 
+/// A powder flight may use only proved dry, same-column-chunk terrain.
+fn dry_neighborhood(pos: BlockPos, read: impl Fn(BlockPos) -> Option<BlockState>) -> bool {
+    CONTACT_FACES.into_iter().all(|face| {
+        let neighbor = pos.relative(face);
+        neighbor.chunk() == pos.chunk()
+            && read(neighbor).is_some_and(|state| {
+                state.is_valid() && !matches!(state.block().name, "water" | "lava") && !holds_water(state)
+            })
+    })
+}
+
 impl Region {
     pub(super) fn notify_gravity_changes(&mut self, ctx: &Shared<'_>, changes: &[(BlockPos, BlockState)]) {
         self.notify_gravity_rechecks(ctx, changes.iter().map(|&(pos, _)| pos));
@@ -186,6 +198,21 @@ impl Region {
         ) else {
             return false;
         };
+        if is_concrete_powder(start.source_state) {
+            let read = |pos| self.chunks.loaded_terrain_block(pos);
+            let above = source.relative(morecore_types::Direction::Up);
+            if !ctx.config.falling_concrete_powder
+                || !dry_neighborhood(source, read)
+                || !dry_neighborhood(start.below, read)
+                || read(above).is_none_or(is_concrete_powder)
+                || self.falling_blocks.iter().any(|e| {
+                    let other = e.origin();
+                    other.x == source.x && other.z == source.z
+                })
+            {
+                return false;
+            }
+        }
         let Some(flight) = GravityFlight::from_start(start) else {
             return false;
         };
@@ -244,6 +271,17 @@ impl Region {
                 )
             } else {
                 GravityStep::Deferred
+            };
+            let plan = if is_concrete_powder(entity.state)
+                && match &plan {
+                    GravityStep::Move { reads, .. } | GravityStep::Land { reads, .. } => reads
+                        .iter()
+                        .any(|&(pos, _)| !dry_neighborhood(pos, |p| self.chunks.loaded_terrain_block(p))),
+                    GravityStep::Deferred => false,
+                } {
+                GravityStep::Deferred
+            } else {
+                plan
             };
             let mut moved = false;
             match plan {
@@ -349,6 +387,29 @@ mod tests {
     use morecore_protocol::frame::FrameEncoder;
     use morecore_world::FlatSettings;
     use std::path::Path;
+
+    #[test]
+    fn powder_refuses_wet_unknown_and_chunk_edge_neighborhoods() {
+        let pos = BlockPos::new(4, 8, 4);
+        let side = pos.relative(morecore_types::Direction::East);
+        let wet = BlockState::parse("oak_slab[type=bottom,waterlogged=true]").unwrap();
+        assert!(dry_neighborhood(pos, |_| Some(BlockState::AIR)));
+        for state in [
+            wet,
+            BlockState::parse("water[level=3]").unwrap(),
+            BlockState::parse("lava[level=0]").unwrap(),
+        ] {
+            assert!(!dry_neighborhood(pos, |p| Some(if p == side {
+                state
+            } else {
+                BlockState::AIR
+            })));
+        }
+        assert!(!dry_neighborhood(pos, |p| (p != side).then_some(BlockState::AIR)));
+        assert!(!dry_neighborhood(BlockPos::new(0, 8, 4), |_| Some(
+            BlockState::AIR
+        )));
+    }
 
     #[test]
     fn falling_entity_admission_is_atomic_and_unsupported_terrain_does_not_consume_it() {

@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const powderFixture = process.env.MC_FALLING_CONCRETE_POWDER === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-falling-blocks-'))
 const binary = process.env.MC_FALLING_BLOCKS_BINARY
   ? resolve(process.env.MC_FALLING_BLOCKS_BINARY)
@@ -43,7 +44,7 @@ async function until (ready, message, fail = () => undefined, timeout = 15_000) 
   }
 }
 
-async function launch (label, experimental, persistent, baseY = 0, dimension = 'overworld') {
+async function launch (label, experimental, persistent, baseY = 0, dimension = 'overworld', powder = false) {
   const cwd = join(root, label)
   await mkdir(cwd)
   await writeFile(join(cwd, 'eula.txt'), 'eula=true\n')
@@ -56,6 +57,7 @@ async function launch (label, experimental, persistent, baseY = 0, dimension = '
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
     (experimental ? 'experimental-falling-blocks = true\n' : '') +
+    (powder ? 'experimental-falling-concrete-powder = true\n' : '') +
     (persistent ? 'persistent = true\n' : '') + `flat-base-y = ${baseY}\ndimension = "${dimension}"\n`)
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -241,6 +243,62 @@ async function check (server, actor, viewer, enabled) {
   const second = first.offset(1, 0, 0)
   const slab = first.offset(-1, 0, 0)
   const wall = slab.offset(-1, 0, 0)
+  if (powderFixture) {
+    const fall = 'red_concrete_powder'
+    const recover = 'blue_concrete_powder'
+    const fallingSource = first.offset(0, 1, 0)
+    const recoverySource = second.offset(0, 2, 0)
+    await place('stone', first.offset(0, -1, 0), first)
+    await place(fall, first, fallingSource)
+    await place('stone_slab', second.offset(0, -1, 0), second)
+    await place('stone', second, second.offset(0, 1, 0))
+    await place(recover, second.offset(0, 1, 0), recoverySource)
+    dig(first)
+    dig(second.offset(0, 1, 0))
+    if (!enabled) {
+      await wait(() => has(first, 'air') && has(second.offset(0, 1, 0), 'air'),
+        'disabled powder support breaks were not replicated')
+      await sleep(600)
+      assert.ok(has(fallingSource, fall) && has(recoverySource, recover))
+      assert.ok(participants.every(state => logs.get(state).every(e => e.event !== 'flight')))
+      console.log(`PASS ${actor.version}: ordinary gravity alone and persistent guard do not admit powder.`)
+      return
+    }
+    await wait(() => has(first, fall) && has(fallingSource, 'air') && has(recoverySource, 'air'),
+      'dry concrete powder did not land intact and remove both sources')
+    const recovered = state => {
+      const item = observed(state, 'item', second)
+      if (item.length !== 1) return
+      const { entityId } = item[0].packet
+      const key = state.legacy ? 7 : 8
+      const packet = logs.get(state).find(e => e.event === 'metadata' && e.packet.entityId === entityId &&
+        e.packet.metadata?.some(m => m.key === key && m.value?.itemCount === 1))?.packet
+      return packet?.metadata.find(m => m.key === key)?.value
+    }
+    await wait(() => participants.every(state => recovered(state)), 'unsupported floor did not recover exact powder item', 10000)
+    for (const state of participants) {
+      const [land] = observed(state, 'flight', first)
+      const [blocked] = observed(state, 'flight', second)
+      assert.equal(observed(state, 'flight', first).length, 1)
+      assert.equal(observed(state, 'flight', second).length, 1)
+      assert.equal(observed(state, 'item', first).length, 0)
+      assert.equal(state.bot.registry.blocksByStateId[land.packet.objectData]?.name, fall)
+      assert.equal(state.bot.registry.blocksByStateId[blocked.packet.objectData]?.name, recover)
+      const [item] = observed(state, 'item', second)
+      assert.equal(item.packet.entityId, blocked.packet.entityId)
+      assert.equal(item.packet.objectUUID, blocked.packet.objectUUID)
+      assert.equal(item.packet.y, recoverySource.y + 0.125)
+      assert.equal(state.bot.registry.items[recovered(state).itemId]?.name, recover)
+      for (const flight of [land, blocked]) {
+        const events = logs.get(state).filter(e => e.packet.entityId === flight.packet.entityId)
+        const order = events.filter(e => ['flight', 'remove', 'item'].includes(e.event)).map(e => e.event)
+        assert.deepEqual(order, flight === land ? ['flight', 'remove'] : ['flight', 'remove', 'item'])
+      }
+    }
+    assert.ok(has(first, fall) && has(second, 'stone_slab') && has(second.offset(0, 1, 0), 'air'))
+    console.log(`PASS ${actor.version}: dry red powder lands once; blocked blue powder conserves one same-ID, same-color item.`)
+    return
+  }
   for (const [pos, name] of [[first, 'sand'], [second, 'red_sand']]) {
     await place('stone', pos.offset(0, -1, 0), pos)
     await place(name, pos, pos.offset(0, 1, 0))
@@ -803,29 +861,35 @@ async function checkDimensionFloor (server, dimension, ground) {
 }
 
 try {
-  for (const [label, feature, persistent] of [
+  for (const [label, feature, persistent, powder] of (powderFixture ? [
+    ['ordinary-gravity-only', true, false, false],
+    ['persistent-powder-guard', true, true, true],
+    ['volatile-powder-on', true, false, true]
+  ] : [
     ['default-off', false, false],
     ['persistent-guard', true, true],
     ['volatile-on', true, false]
-  ]) {
-    const server = await launch(label, feature, persistent)
+  ])) {
+    const server = await launch(label, feature, persistent, 0, 'overworld', powder)
     await Promise.all(versions.map((_, i) => check(server,
-      enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), feature && !persistent)))
+      enter(server, profiles[2 * i]), enter(server, profiles[2 * i + 1]), feature && !persistent && (!powderFixture || powder))))
     await stop(server, true)
   }
-  const elevated = await launch('legacy-height-boundary', true, false, 250)
-  await checkLegacyHeightBoundary(elevated)
-  await stop(elevated, true)
-  const bottom = await launch('world-bottom-recovery', true, false)
-  await checkBottomRecovery(bottom)
-  await stop(bottom, true)
-  for (const [cfg, dimension, floor] of [
-    ['nether', 'minecraft:the_nether', 'netherrack'],
-    ['end', 'minecraft:the_end', 'end_stone']
-  ]) {
-    const server = await launch('default-floor-' + cfg, true, false, 0, cfg)
-    await checkDimensionFloor(server, dimension, floor)
-    await stop(server, true)
+  if (!powderFixture) {
+    const elevated = await launch('legacy-height-boundary', true, false, 250)
+    await checkLegacyHeightBoundary(elevated)
+    await stop(elevated, true)
+    const bottom = await launch('world-bottom-recovery', true, false)
+    await checkBottomRecovery(bottom)
+    await stop(bottom, true)
+    for (const [cfg, dimension, floor] of [
+      ['nether', 'minecraft:the_nether', 'netherrack'],
+      ['end', 'minecraft:the_end', 'end_stone']
+    ]) {
+      const server = await launch('default-floor-' + cfg, true, false, 0, cfg)
+      await checkDimensionFloor(server, dimension, floor)
+      await stop(server, true)
+    }
   }
 } catch (error) {
   for (const server of servers) console.error(server.lines.slice(-18).join('\n'))

@@ -23,6 +23,15 @@ pub fn is_ordinary_gravity(state: BlockState) -> bool {
     state.is_valid() && matches!(state.block().name, "sand" | "red_sand" | "gravel")
 }
 
+/// The registry's sixteen colored concrete powder states; never concrete.
+pub fn is_concrete_powder(state: BlockState) -> bool {
+    state.is_valid() && state.block().name.ends_with("_concrete_powder")
+}
+
+fn supported_material(state: BlockState) -> bool {
+    is_ordinary_gravity(state) || is_concrete_powder(state)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GravityIntent {
     pub source: BlockPos,
@@ -53,7 +62,7 @@ impl GravityIntent {
     ) -> Option<GravityStart> {
         if !(min_y..=max_y).contains(&self.source.y)
             || self.source.y <= min_y
-            || !is_ordinary_gravity(self.expected)
+            || !supported_material(self.expected)
             || loaded_state(self.source) != Some(self.expected)
             || !known_entity_clear(self.source)
         {
@@ -137,7 +146,7 @@ pub enum GravityStep {
 
 impl GravityFlight {
     pub fn from_start(start: GravityStart) -> Option<Self> {
-        if !is_ordinary_gravity(start.source_state)
+        if !supported_material(start.source_state)
             || start.source.y.checked_sub(1)? != start.below.y
             || start.below.x != start.source.x
             || start.below.z != start.source.z
@@ -238,11 +247,19 @@ impl GravityFlight {
 /// tickets or prevent a chunk from unloading before a deadline.
 #[derive(Default)]
 pub struct GravityQueue {
+    allow_powder: bool,
     ordered: BTreeMap<Deadline, GravityIntent>,
     by_cell: BTreeMap<CellKey, Deadline>,
 }
 
 impl GravityQueue {
+    pub fn new(allow_powder: bool) -> Self {
+        Self {
+            allow_powder,
+            ..Self::default()
+        }
+    }
+
     fn remove(&mut self, cell: CellKey) {
         if let Some(key) = self.by_cell.remove(&cell) {
             self.ordered.remove(&key);
@@ -259,7 +276,9 @@ impl GravityQueue {
     ) -> bool {
         let cell = key(pos);
         let expected = if (min_y..=max_y).contains(&pos.y) && pos.y > min_y {
-            loaded_state(pos).filter(|&state| is_ordinary_gravity(state))
+            loaded_state(pos).filter(|&state| {
+                is_ordinary_gravity(state) || (self.allow_powder && is_concrete_powder(state))
+            })
         } else {
             None
         };
@@ -644,5 +663,31 @@ mod tests {
         assert!(!is_ordinary_gravity(block("anvil")));
         assert!(!is_ordinary_gravity(block("white_concrete_powder")));
         assert!(!is_ordinary_gravity(BlockState(u16::MAX)));
+    }
+    #[test]
+    fn powder_queue_is_separate_and_retains_exact_color() {
+        let source = BlockPos::new(4, 10, 4);
+        let below = BlockPos::new(4, 9, 4);
+        let powder = block("pink_concrete_powder");
+        let probe = |pos| {
+            if pos == source {
+                Some(powder)
+            } else if pos == below {
+                Some(BlockState::AIR)
+            } else {
+                None
+            }
+        };
+        assert_eq!(GravityQueue::default().note_change(below, 2, 0, 20, probe), 0);
+        let mut queue = GravityQueue::new(true);
+        assert_eq!(queue.note_change(below, 2, 0, 20, probe), 1);
+        let intent = queue.take_due(4)[0].unwrap();
+        assert_eq!(intent.expected, powder);
+        let start = intent.revalidate(0, 20, probe, |_| true).unwrap();
+        assert_eq!(GravityFlight::from_start(start).unwrap().state, powder);
+        assert_eq!(
+            intent.revalidate(0, 20, |pos| (pos == source).then_some(powder), |_| true),
+            None
+        );
     }
 }

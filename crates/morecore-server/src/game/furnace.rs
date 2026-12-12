@@ -73,6 +73,7 @@ pub(super) struct Furnace {
     pub legacy_rejection: Option<i16>,
     pub backpack: Backpack,
     sources: [Option<usize>; 2],
+    input_count: i32,
     cursor: Option<(usize, i32)>,
     timing: Option<(u64, Heat)>,
     last_tick: Option<u64>,
@@ -91,6 +92,7 @@ impl Furnace {
             legacy_rejection: None,
             backpack,
             sources: [None; 2],
+            input_count: 0,
             cursor: None,
             timing: None,
             last_tick: None,
@@ -106,12 +108,11 @@ impl Furnace {
         let lifted = self
             .cursor
             .map_or(0, |(slot, count)| if slot == source { count } else { 0 });
-        let staged = self
-            .sources
-            .iter()
-            .flatten()
-            .filter(|&&slot| slot == source)
-            .count() as i32;
+        let staged = if self.sources[0] == Some(source) {
+            self.input_count
+        } else {
+            0
+        } + i32::from(self.sources[1] == Some(source));
         let output = i32::from(self.output.is_some_and(|output| output.home == source));
         let visible = stack.count - staged - lifted - output;
         (visible > 0).then_some(ItemStack::new(stack.item, visible))
@@ -119,9 +120,10 @@ impl Furnace {
 
     pub(super) fn contents(&self) -> ([Option<ItemStack>; SLOTS], Option<ItemStack>) {
         let mut slots = [None; SLOTS];
-        for (slot, &source) in slots[..2].iter_mut().zip(&self.sources) {
-            *slot =
-                source.and_then(|source| self.backpack[source].map(|stack| ItemStack::new(stack.item, 1)));
+        for (target, (slot, &source)) in slots[..2].iter_mut().zip(&self.sources).enumerate() {
+            let count = if target == 0 { self.input_count } else { 1 };
+            *slot = source
+                .and_then(|source| self.backpack[source].map(|stack| ItemStack::new(stack.item, count)));
         }
         let backed_result = self.output.and_then(|output| {
             self.backpack[output.home].map(|stack| (output.on_cursor, ItemStack::new(stack.item, 1)))
@@ -178,18 +180,37 @@ impl Furnace {
         match slot {
             0 | 1 => {
                 if let Some((source, count)) = self.cursor {
-                    if self.sources[slot].is_some()
+                    let allowed_origin = match self.sources[slot] {
+                        None => true,
+                        Some(home) => slot == 0 && home == source,
+                    };
+                    if !allowed_origin
                         || self.backpack[source].is_none_or(|stack| !ingredient_for(slot, stack.item))
                     {
                         return false;
                     }
+                    let moved = if slot == 0 && button == 0 { count } else { 1 };
+                    if slot == 0 {
+                        self.input_count += moved;
+                    }
                     self.sources[slot] = Some(source);
-                    self.cursor = (count > 1).then_some((source, count - 1));
+                    self.cursor = (count > moved).then_some((source, count - moved));
                 } else {
-                    let Some(source) = self.sources[slot].take() else {
+                    let Some(source) = self.sources[slot] else {
                         return false;
                     };
-                    self.cursor = Some((source, 1));
+                    let moved = if slot == 0 && button == 0 {
+                        self.input_count
+                    } else {
+                        1
+                    };
+                    if slot == 0 {
+                        self.input_count -= moved;
+                    }
+                    if slot == 1 || self.input_count == 0 {
+                        self.sources[slot] = None;
+                    }
+                    self.cursor = Some((source, moved));
                 }
             }
             FIRST_BACKPACK..=38 if button == 0 => {
@@ -223,7 +244,12 @@ impl Furnace {
             return false;
         }
         match slot {
-            0 | 1 => self.sources[slot].take().is_some(),
+            0 | 1 => {
+                if slot == 0 {
+                    self.input_count = 0;
+                }
+                self.sources[slot].take().is_some()
+            }
             FIRST_BACKPACK..=38 => {
                 let source = slot - FIRST_BACKPACK;
                 let Some(stack) = self.source_visible(source) else {
@@ -237,6 +263,9 @@ impl Furnace {
                     return false;
                 }
                 self.sources[target] = Some(source);
+                if target == 0 {
+                    self.input_count = 1;
+                }
                 true
             }
             _ => false,
@@ -371,7 +400,11 @@ impl Furnace {
         });
         self.paid_heat = plan.heat_after;
         self.fuel_duration = plan.fuel_duration;
-        self.sources = [None; 2];
+        self.input_count -= 1;
+        if self.input_count == 0 {
+            self.sources[0] = None;
+        }
+        self.sources[1] = None;
         self.cursor = None;
         self.timing = None;
     }
@@ -527,6 +560,50 @@ mod tests {
         assert_eq!(f.backpack[29], Some(item("cobblestone", 1)));
         assert_eq!(f.backpack[30], Some(item("dirt", 1)));
         assert_eq!(f.backpack[31], Some(item("cooked_beef", 1)));
+    }
+
+    #[test]
+    fn left_click_stages_whole_input_and_each_committed_portion_debits_only_one() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("beef", 3));
+        backpack[28] = Some(item("coal", 2));
+        backpack[29] = Some(item("beef", 2));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(f.click(30, 0, 0));
+        assert!(f.click(0, 0, 0));
+        assert_eq!(f.contents().0[0], Some(item("beef", 3)));
+        assert!(f.click(0, 0, 1));
+        assert_eq!(f.contents().0[0], Some(item("beef", 2)));
+        assert!(f.click(0, 0, 0));
+        assert!(f.click(32, 0, 0));
+        assert!(!f.click(0, 0, 0));
+        assert!(f.click(32, 0, 0));
+        assert!(f.click(31, 1, 0));
+        for tick in 0..200 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(200).unwrap();
+        f.adopt(done);
+        assert_eq!(f.contents().0[0], Some(item("beef", 2)));
+        assert_eq!(f.backpack[27], Some(item("beef", 2)));
+        assert!(f.click(2, 1, 0));
+        for tick in 201..401 {
+            assert!(f.tick(tick).is_none());
+        }
+        let done = f.tick(401).unwrap();
+        f.adopt(done);
+        assert_eq!(f.contents().0[0], Some(item("beef", 1)));
+        assert_eq!(f.backpack[27], Some(item("beef", 1)));
+        assert_eq!(f.backpack[28], Some(item("coal", 1)));
+        assert_eq!(f.backpack[29], Some(item("beef", 2)));
+        assert_eq!(f.backpack[35], Some(item("cooked_beef", 2)));
+        // If the view closes with some raw food staged and a result still in the
+        // window, both already have their exact authoritative inventory backing.
+        let reopened = Furnace::new(2, f.pos, f.backpack);
+        assert_eq!(reopened.contents().0[0], None);
+        assert_eq!(reopened.contents().0[2], None);
+        assert_eq!(reopened.contents().0[30], Some(item("beef", 1)));
+        assert_eq!(reopened.contents().0[38], Some(item("cooked_beef", 2)));
     }
 
     #[test]

@@ -533,7 +533,11 @@ impl WorldRuntime {
                     .map_err(|error| format!("cannot start light workers: {error}"))?,
                 storage,
                 gravity: (config.gravity_integration && !config.persistent_world && !config.pregen_only)
-                    .then(|| Box::new(morecore_world::gravity::GravityQueue::default())),
+                    .then(|| {
+                        Box::new(morecore_world::gravity::GravityQueue::new(
+                            config.falling_concrete_powder,
+                        ))
+                    }),
             },
             root,
         ))

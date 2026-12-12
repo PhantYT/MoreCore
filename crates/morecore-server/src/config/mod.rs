@@ -80,6 +80,7 @@ pub struct ServerConfig {
     pub persistent_world: bool,
     /// Opt-in falling blocks, ignored in persistent worlds.
     pub(crate) gravity_integration: bool,
+    pub(crate) falling_concrete_powder: bool,
     pub experimental_survival_mining: bool,
     pub experimental_ripe_fruit_harvest: bool,
     pub experimental_ground_items: bool,
@@ -363,6 +364,9 @@ impl ServerConfig {
             overworld_flat,
             persistent_world: core.world.persistent,
             gravity_integration: core.world.experimental_falling_blocks && !core.world.persistent,
+            falling_concrete_powder: core.world.experimental_falling_blocks
+                && core.world.experimental_falling_concrete_powder
+                && !core.world.persistent,
             experimental_survival_mining: core.world.experimental_survival_mining,
             experimental_ripe_fruit_harvest: core.world.experimental_ripe_fruit_harvest
                 && core.world.experimental_survival_mining
