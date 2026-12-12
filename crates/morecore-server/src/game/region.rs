@@ -1543,7 +1543,11 @@ impl Region {
                     }
                     p.inventory.plain_craft_result_throw()
                 } else {
-                    p.inventory.plain_window_throw(click.slot, click.button == 1)
+                    p.inventory.plain_window_throw(
+                        click.slot,
+                        click.button == 1,
+                        config.experimental_plain_crafting,
+                    )
                 };
                 usize::from(stack.is_some())
             }

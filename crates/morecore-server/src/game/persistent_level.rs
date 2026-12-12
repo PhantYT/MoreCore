@@ -1276,6 +1276,26 @@ impl ImportRegionRevision {
     }
 }
 
+/// Recheck every previously selected source region and the directory membership
+/// before publishing a completed import. The source must still be offline:
+/// these observations do not make a transactional snapshot of a running world.
+fn verify_import_region_set<'a>(
+    dir: &Path,
+    regions: impl IntoIterator<Item = (&'a Path, &'a ImportRegionRevision)>,
+) -> io::Result<()> {
+    let mut expected = regions.into_iter().collect::<std::collections::BTreeMap<_, _>>();
+    let changed = || io::Error::other("source region set changed during import; stop the source server");
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let revision = expected.remove(path.as_path()).ok_or_else(changed)?;
+        revision.verify(path.symlink_metadata()?)?;
+    }
+    if !expected.is_empty() {
+        return Err(changed());
+    }
+    Ok(())
+}
+
 fn checked_import_paths(source: &Path, destination: &Path) -> Result<(PathBuf, PathBuf), String> {
     let fmt = |e: &dyn std::fmt::Display| e.to_string();
     // Normalize trailing slashes before inspecting each path component for symlinks.
@@ -1428,13 +1448,14 @@ fn import_selected(
         let mut protochunks = 0usize;
         let mut normalized = 0usize;
         let mut have_spawn_chunk = false;
-        for (region_pos, from, revision) in regions {
+        for (region_pos, from, revision) in &regions {
+            let region_pos = *region_pos;
             let path = region_dir.join(region_pos.file_name());
             let region_error = |e: io::Error| format!("{}: {e}", from.display());
             revision
                 .verify(from.symlink_metadata().map_err(region_error)?)
                 .map_err(region_error)?;
-            let mut input = File::open(&from).map_err(region_error)?;
+            let mut input = File::open(from).map_err(region_error)?;
             revision
                 .verify(input.metadata().map_err(region_error)?)
                 .map_err(region_error)?;
@@ -1528,12 +1549,6 @@ fn import_selected(
         if chunks == 0 {
             return Err("source had no fully generated terrain chunks".into());
         }
-        if !LevelData::read(&level_path)
-            .map_err(|e| fmt(&e))?
-            .same_nbt(&original)
-        {
-            return Err("source level.dat changed; stop vanilla before importing".into());
-        }
         let config = if let Some(worldgen) = worldgen {
             if !have_spawn_chunk {
                 return Err(
@@ -1561,6 +1576,19 @@ fn import_selected(
         drop(managed_flat);
         drop(pregen_session);
         finish_imported_terrain(&root, dimension, sync_import_directory).map_err(|e| fmt(&e))?;
+        verify_import_region_set(
+            &source_region_dir,
+            regions
+                .iter()
+                .map(|(_, path, revision)| (path.as_path(), revision)),
+        )
+        .map_err(|e| fmt(&e))?;
+        if !LevelData::read(&level_path)
+            .map_err(|e| fmt(&e))?
+            .same_nbt(&original)
+        {
+            return Err("source level.dat changed; stop vanilla before importing".into());
+        }
         if publish_config {
             publish_import_config(&destination.join("morecore.toml"), config.as_bytes())
                 .map_err(|e| fmt(&e))?;
@@ -1995,6 +2023,36 @@ mod tests {
         fs::rename(&replacement, &path).unwrap();
         assert!(captured.verify(path.symlink_metadata().unwrap()).is_err());
         assert_eq!(fs::read(path).unwrap(), b"new");
+    }
+
+    #[test]
+    fn import_activation_rechecks_copied_region_revisions_and_new_members() {
+        let fixture = Fixture::new();
+        let first = fixture.0.join("r.0.0.mca");
+        let later = fixture.0.join("r.1.0.mca");
+        fs::write(&first, b"old bytes").unwrap();
+        fs::write(&later, b"second region").unwrap();
+        let a = ImportRegionRevision::of(first.symlink_metadata().unwrap()).unwrap();
+        let b = ImportRegionRevision::of(later.symlink_metadata().unwrap()).unwrap();
+        let verify = || verify_import_region_set(&fixture.0, [(first.as_path(), &a), (later.as_path(), &b)]);
+        verify().unwrap();
+
+        // Simulate a change after the earlier file's copy checks have passed.
+        let extra = fixture.0.join("r.2.0.mca");
+        fs::write(&extra, b"new region").unwrap();
+        assert!(verify().unwrap_err().to_string().contains("region set changed"));
+        fs::remove_file(extra).unwrap();
+        verify().unwrap();
+
+        fs::write(&first, b"changed after it was copied").unwrap();
+        assert!(
+            verify()
+                .unwrap_err()
+                .to_string()
+                .contains("source region changed")
+        );
+        fs::remove_file(&first).unwrap();
+        assert!(verify().unwrap_err().to_string().contains("region set changed"));
     }
 
     #[test]

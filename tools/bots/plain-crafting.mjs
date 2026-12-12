@@ -19,6 +19,7 @@ const binary = process.env.MC_PLAIN_CRAFTING_BINARY
   ? resolve(process.env.MC_PLAIN_CRAFTING_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const testDeathGrid = process.env.MC_PLAIN_CRAFTING_DEATH_GRID === '1'
+const testInputThrow = process.env.MC_PLAIN_CRAFTING_INPUT_THROW === '1'
 const testOutputThrow = process.env.MC_PLAIN_CRAFTING_OUTPUT_THROW === '1'
 const testWorkbenchMulti = process.env.MC_PLAIN_WORKBENCH_MULTI === '1'
 const testWorkbenchOutput = process.env.MC_PLAIN_WORKBENCH_OUTPUT_CURSOR === '1'
@@ -138,7 +139,7 @@ async function launch (label, experimental, stems) {
     (testFurnaceClay && experimental ? 'experimental-survival-mining = true\nexperimental-clay-harvest = true\n' : '') +
     (testFurnaceShiftWhole && label === 'opt-in' ? 'experimental-furnace-shift-stack = true\n' : '') +
     (testFurnaceRetainHeat && experimental ? 'experimental-furnace-retain-heat = true\n' : '') +
-    (testOutputThrow ? 'experimental-ground-drops = true\n' : '') +
+    (testOutputThrow || testInputThrow ? 'experimental-ground-drops = true\n' : '') +
     (stems !== undefined ? 'experimental-farmland-tilling = true\nexperimental-survival-farmland-tilling = true\n' : '') +
     (stems ? 'experimental-survival-stem-planting = true\n' : ''))
   const proc = spawn(binary, [], {
@@ -207,7 +208,7 @@ function enter (server, profile) {
     if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
   })
   bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
-  if (testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock) {
+  if (testInputThrow || testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock) {
     state.dropItems = new Map()
     bot._client.on('entity_metadata', p => {
       const item = p.metadata?.find(entry => entry.key === (state.legacy ? 7 : 8))?.value
@@ -2552,6 +2553,37 @@ async function check (server, state, index, enabled, stems) {
     await seedRecipes()
     assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, stems ? 2 : 1, 'seed sources should be the only dropped entities')
     console.log(`PASS ${state.version}: stem planting ${stems ? 'requires farmland, costs one seed and refuses an occupied stem' : 'default keeps existing placement behavior'}.`)
+    return
+  }
+
+  if (testInputThrow) {
+    const source = await receiveMaterial('oak_log', 3)
+    await act(source, { [source]: null, cursor: 'oak_log:3' }, 'lift trusted logs')
+    await act(1, { 0: 'oak_planks:4', 1: 'oak_log:3', cursor: null }, 'make repeatable recipe')
+    const blocker = await receiveMaterial('stone', 1)
+    await act(blocker, { [blocker]: null, cursor: 'stone:1' }, 'occupy cursor')
+    const throwClick = (button, edit, label, accepted = true, stateId = state.stateId) =>
+      act(1, edit, label, { mode: 4, mouseButton: button, stateId, forged: true }, accepted)
+    await throwClick(0, {}, 'ingredient throw rejected with a busy cursor', false)
+    await act(blocker, { [blocker]: 'stone:1', cursor: null }, 'return cursor stack')
+    const before = state.stateId
+    const look = yaw => {
+      const flags = state.legacy ? { onGround: true }
+        : { flags: { onGround: true, hasHorizontalCollision: false } }
+      state.bot._client.write('look', { yaw, pitch: 0, ...flags })
+    }
+    look(0)
+    await throwClick(0, { 1: 'oak_log:2' }, 'Q throws exactly one authentic ingredient')
+    if (!state.legacy) await throwClick(0, {}, 'stale Q changes nothing', false, before)
+    look(180)
+    await throwClick(1, { 0: null, 1: null }, 'Ctrl+Q throws the remaining two ingredients')
+    await throwClick(1, {}, 'empty ingredient cannot be thrown twice', false)
+    const resultItems = () => state.drops.slice(2).map(p => state.dropItems.get(p.entityId)).filter(Boolean)
+    await wait(() => resultItems().length === 2, 'missing exact ingredient ground entities')
+    const logs = state.bot.registry.itemsByName.oak_log.id
+    assert.deepEqual(resultItems().map(item => [item.itemId, item.itemCount]), [[logs, 1], [logs, 2]])
+    assert.deepEqual(Object.values(liveState()), ['stone:1'])
+    console.log(`PASS ${state.version}: Q and Ctrl+Q throw exact attested 2×2 ingredients and clear the preview only when empty.`)
     return
   }
 

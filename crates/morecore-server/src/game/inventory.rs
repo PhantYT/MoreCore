@@ -1028,10 +1028,18 @@ impl Inventory {
         (MAIN_START..OFFHAND).contains(&slot).then_some(slot)
     }
 
+    fn throw_slot(slot: i16, crafting: bool) -> Option<usize> {
+        Self::window_click_slot(slot).or_else(|| {
+            let slot = usize::try_from(slot).ok()?;
+            (crafting && (CRAFT_START..CRAFT_END).contains(&slot)).then_some(slot)
+        })
+    }
+
     /// Q/Ctrl+Q while hovering an ordinary window-0 slot. The cursor must be
-    /// empty; special slots and stacks with separate provenance are excluded.
-    pub(super) fn plain_window_throw(&self, slot: i16, all: bool) -> Option<ItemStack> {
-        let slot = Self::window_click_slot(slot)?;
+    /// empty; crafting inputs are only eligible with the separate crafting flag.
+    /// Equipment, derived output and stacks with other provenance stay excluded.
+    pub(super) fn plain_window_throw(&self, slot: i16, all: bool, crafting: bool) -> Option<ItemStack> {
+        let slot = Self::throw_slot(slot, crafting)?;
         let special = self.trusted_hoes | self.trusted_combat;
         if self.plain_cursor.is_some() || special & (1 << slot) != 0 {
             return None;
@@ -1041,11 +1049,17 @@ impl Inventory {
     }
 
     /// The caller has already made space for the matching ground entity.
-    pub(super) fn commit_plain_window_throw(&mut self, slot: i16, all: bool, drop: ItemStack) -> bool {
-        if self.plain_window_throw(slot, all) != Some(drop) {
+    pub(super) fn commit_plain_window_throw(
+        &mut self,
+        slot: i16,
+        all: bool,
+        crafting: bool,
+        drop: ItemStack,
+    ) -> bool {
+        if self.plain_window_throw(slot, all, crafting) != Some(drop) {
             return false;
         }
-        let Some(slot) = Self::window_click_slot(slot) else {
+        let Some(slot) = Self::throw_slot(slot, crafting) else {
             return false;
         };
         let Some(stack) = self.get(slot) else {
@@ -2000,26 +2014,50 @@ mod tests {
         inv.set_plain(OFFHAND, named("stone", 5));
         inv.set(MAIN_START + 1, Some(named("stone", 5)));
         for excluded in [CRAFT_START, OFFHAND, MAIN_START + 1] {
-            assert_eq!(inv.plain_window_throw(excluded as i16, false), None);
+            assert_eq!(inv.plain_window_throw(excluded as i16, false, false), None);
         }
 
         let slot = MAIN_START as i16;
         assert!(inv.click_plain_right(slot));
-        assert_eq!(inv.plain_window_throw(slot, false), None);
+        assert_eq!(inv.plain_window_throw(slot, false, false), None);
         assert!(inv.click_plain_left(slot));
 
         let _ = inv.take_changes();
         let state = inv.state_id();
-        let one = inv.plain_window_throw(slot, false).unwrap();
+        let one = inv.plain_window_throw(slot, false, false).unwrap();
         assert_eq!(one, named("stone", 1));
-        assert!(!inv.commit_plain_window_throw(slot, false, named("dirt", 1)));
-        assert!(inv.commit_plain_window_throw(slot, false, one));
+        assert!(!inv.commit_plain_window_throw(slot, false, false, named("dirt", 1)));
+        assert!(inv.commit_plain_window_throw(slot, false, false, one));
         assert_eq!(inv.get(MAIN_START), Some(named("stone", 4)));
         assert_ne!(inv.take_changes().unwrap().state_id, state);
-        assert_eq!(inv.plain_window_throw(slot, true), Some(named("stone", 4)));
-        assert!(inv.commit_plain_window_throw(slot, true, named("stone", 4)));
-        assert!(!inv.commit_plain_window_throw(slot, true, named("stone", 4)));
+        assert_eq!(inv.plain_window_throw(slot, true, false), Some(named("stone", 4)));
+        assert!(inv.commit_plain_window_throw(slot, true, false, named("stone", 4)));
+        assert!(!inv.commit_plain_window_throw(slot, true, false, named("stone", 4)));
         assert_eq!(inv.get(MAIN_START), None);
+    }
+
+    #[test]
+    fn crafting_input_throw_only_debits_the_authoritative_ingredient_and_updates_preview() {
+        let mut inv = Inventory::default();
+        inv.set_plain(CRAFT_START, named("oak_log", 3));
+        inv.set_plain(OFFHAND, named("oak_log", 3));
+        let slot = CRAFT_START as i16;
+        let one = named("oak_log", 1);
+        assert_eq!(inv.get(CRAFT_RESULT), Some(named("oak_planks", 4)));
+        assert_eq!(inv.plain_window_throw(slot, false, false), None);
+        assert_eq!(inv.plain_window_throw(CRAFT_RESULT as i16, false, true), None);
+        assert_eq!(inv.plain_window_throw(OFFHAND as i16, false, true), None);
+        assert_eq!(inv.plain_window_throw(slot, false, true), Some(one));
+        assert!(!inv.commit_plain_window_throw(slot, false, true, named("oak_log", 2)));
+        assert!(inv.commit_plain_window_throw(slot, false, true, one));
+        assert_eq!(inv.get(CRAFT_START), Some(named("oak_log", 2)));
+        assert_eq!(inv.get(CRAFT_RESULT), Some(named("oak_planks", 4)));
+        assert!(inv.commit_plain_window_throw(slot, true, true, named("oak_log", 2)));
+        assert_eq!(inv.get(CRAFT_RESULT), None);
+        assert!(!inv.commit_plain_window_throw(slot, true, true, named("oak_log", 2)));
+        assert_eq!(inv.get(OFFHAND), Some(named("oak_log", 3)));
+        inv.set(CRAFT_START, Some(one));
+        assert_eq!(inv.plain_window_throw(slot, false, true), None);
     }
 
     #[test]

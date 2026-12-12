@@ -3,11 +3,11 @@
 use morecore_data::BlockState;
 use morecore_types::Direction;
 
-fn known_substrate(support: BlockState) -> bool {
+pub(in crate::game) fn known_substrate(support: BlockState) -> bool {
     support.is_valid()
         && matches!(
             support.block().name,
-            "netherrack" | "crimson_nylium" | "warped_nylium"
+            "netherrack" | "crimson_nylium" | "warped_nylium" | "basalt" | "polished_basalt"
         )
 }
 
@@ -98,6 +98,35 @@ pub fn falls(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_nether_basalt_support_applies_to_both_vine_directions() {
+        let air = Some(BlockState::AIR);
+        for (root, tip, body, dir) in [
+            (
+                "basalt[axis=x]",
+                "weeping_vines",
+                "weeping_vines_plant",
+                Direction::Down,
+            ),
+            (
+                "polished_basalt[axis=z]",
+                "twisting_vines",
+                "twisting_vines_plant",
+                Direction::Up,
+            ),
+        ] {
+            let root = BlockState::parse(root).unwrap();
+            let tip = BlockState::default_of(tip).unwrap();
+            let body = BlockState::default_of(body);
+            assert!(falls(root, Some(tip), air, dir));
+            assert!(short_chain_falls(root, body, Some(tip), air, dir));
+            assert_eq!(extension(tip, tip, air, Some(root), dir), body);
+            assert_eq!(reform_tip(tip, body, Some(root), dir, 7), tip.with("age", "7"));
+            assert!(!falls(root, Some(tip), air, dir.opposite()));
+            assert!(!falls(root, Some(tip), None, dir));
+        }
+    }
+
     #[test]
     fn only_a_matching_rooted_tip_can_turn_into_the_right_body() {
         let support = BlockState::default_of("netherrack");

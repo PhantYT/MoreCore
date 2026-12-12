@@ -1483,10 +1483,7 @@ impl Region {
         }
         if ctx.config.experimental_nether_vine_short_chain
             && changes[0].1.is_air()
-            && matches!(
-                state.block().name,
-                "netherrack" | "crimson_nylium" | "warped_nylium"
-            )
+            && block::nether_vine_tip::known_substrate(state)
             && self.may_use(pos.chunk())
         {
             let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
@@ -1515,10 +1512,7 @@ impl Region {
         }
         if ctx.config.experimental_nether_vine_tip_support
             && changes[0].1.is_air()
-            && matches!(
-                state.block().name,
-                "netherrack" | "crimson_nylium" | "warped_nylium"
-            )
+            && block::nether_vine_tip::known_substrate(state)
             && self.may_use(pos.chunk())
         {
             let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
@@ -8172,8 +8166,15 @@ impl Region {
         true
     }
 
-    fn try_plain_window_throw(&mut self, ctx: &Shared<'_>, i: usize, slot: i16, all: bool) -> bool {
-        let Some(stack) = self.players[i].inventory.plain_window_throw(slot, all) else {
+    fn try_plain_window_throw(
+        &mut self,
+        ctx: &Shared<'_>,
+        i: usize,
+        slot: i16,
+        all: bool,
+        crafting: bool,
+    ) -> bool {
+        let Some(stack) = self.players[i].inventory.plain_window_throw(slot, all, crafting) else {
             return false;
         };
         let Some(entity) = self.plain_drop_entity(ctx, i, stack) else {
@@ -8181,7 +8182,7 @@ impl Region {
         };
         if !self.players[i]
             .inventory
-            .commit_plain_window_throw(slot, all, stack)
+            .commit_plain_window_throw(slot, all, crafting, stack)
         {
             return false;
         }
@@ -8227,7 +8228,7 @@ impl Region {
                     && if click.slot == 0 {
                         crafting && click.button == 0 && self.try_plain_craft_result_throw(ctx, i)
                     } else {
-                        self.try_plain_window_throw(ctx, i, click.slot, click.button == 1)
+                        self.try_plain_window_throw(ctx, i, click.slot, click.button == 1, crafting)
                     }
             } else {
                 let p = &mut self.players[i];

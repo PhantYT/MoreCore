@@ -83,7 +83,8 @@ const vineSupportFixture = process.env.MC_PLAIN_VINE_SUPPORT_LOSS === '1'
 const netherVineExtendFixture = process.env.MC_PLAIN_NETHER_VINE_EXTENSION === '1'
 const netherVineReformFixture = process.env.MC_PLAIN_NETHER_VINE_TIP_REFORM === '1'
 const netherVineChainFixture = process.env.MC_PLAIN_NETHER_VINE_SHORT_CHAIN === '1'
-const netherVineTipFixture = process.env.MC_PLAIN_NETHER_VINE_TIP_SUPPORT === '1' || netherVineExtendFixture
+const netherVineBasaltFixture = process.env.MC_PLAIN_NETHER_VINE_BASALT_SUPPORT === '1'
+const netherVineTipFixture = netherVineBasaltFixture || process.env.MC_PLAIN_NETHER_VINE_TIP_SUPPORT === '1' || netherVineExtendFixture
 const vineCappedSideFixture = process.env.MC_PLAIN_VINE_CAPPED_SIDE === '1'
 const vineCeilingFixture = process.env.MC_PLAIN_VINE_CEILING_LOSS === '1' || vineCappedSideFixture
 const magmaBubbleFixture = process.env.MC_PLAIN_MAGMA_BUBBLE === '1'
@@ -1168,8 +1169,8 @@ async function check (server, actor, viewer, enabled) {
     const twist = at(0, -2)
     const ordinary = at(2, 0)
     const cases = [
-      { base: weep, tip: weep.offset(0, -1, 0), floor: 'netherrack', name: 'weeping_vines', face: 0 },
-      { base: twist, tip: twist.offset(0, 1, 0), floor: 'warped_nylium', name: 'twisting_vines', face: 1 },
+      { base: weep, tip: weep.offset(0, -1, 0), floor: netherVineBasaltFixture ? 'basalt' : 'netherrack', name: 'weeping_vines', face: 0 },
+      { base: twist, tip: twist.offset(0, 1, 0), floor: netherVineBasaltFixture ? 'polished_basalt' : 'warped_nylium', name: 'twisting_vines', face: 1 },
       { base: ordinary, tip: ordinary.offset(0, 1, 0), floor: 'stone', name: 'twisting_vines', face: 1 }
     ]
     const have = (pos, b) => both(state => block(state, pos)?.name === b)
@@ -1213,6 +1214,7 @@ async function check (server, actor, viewer, enabled) {
     for (const [index, { base, tip, floor, name }] of cases.entries()) {
       actor.bot._client.write('block_dig', { status: 0, location: base, face: 1, sequence: ++actor.sequence })
       await wait(() => have(base, 'air'), 'Nether vine support was not removed')
+      if (netherVineBasaltFixture) console.log(`CONTROL ${actor.version}: actual ${floor} support removed from native ${name} (flag ${enabled}).`)
       const expected = enabled && floor !== 'stone' ? 'air' : name
       await wait(() => have(tip, expected), `direct ${floor} support removal did not update ${name} within scope`)
       assert.ok(cases.slice(index + 1).every(other => have(other.tip, other.name)),
