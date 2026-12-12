@@ -706,6 +706,14 @@ fn inflate_with_limit(
     }
 }
 
+/// Decode an Anvil marker-4 record using the same bounded codec as live reads.
+pub fn decode_java_lz4(encoded: &[u8], limit: usize) -> Result<Vec<u8>, WorldDiskError> {
+    if encoded.len() > MAX_COMPRESSED {
+        return Err(WorldDiskError::CompressedLimit);
+    }
+    java_lz4::decode(encoded, limit)
+}
+
 /// Java Edition's marker 4 uses the lz4-java block stream, not the LZ4 frame format.
 /// The stream and block readers below inspect every declared size before allocating.
 mod java_lz4 {

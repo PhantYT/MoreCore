@@ -1416,6 +1416,18 @@ impl Region {
                         || block::banner_uses_stone_support(attachment, before, face)
                         || block::dry_sea_pickle_uses_support(attachment, before, face)
                         || block::spore_blossom_uses_ceiling(attachment, before, face)
+                        || block::isolated_snow_uses_floor(attachment, before, face, || {
+                            let above_y = pos.y.checked_add(1)?;
+                            if above_y > max_y {
+                                return Some(BlockState::AIR);
+                            }
+                            let above = BlockPos::new(pos.x, above_y, pos.z);
+                            changes[..original_len]
+                                .iter()
+                                .find(|&&(changed, _)| changed == above)
+                                .map(|&(_, state)| state)
+                                .or_else(|| self.chunks.loaded_terrain_block(above))
+                        })
                         || block::isolated_rail_uses_floor(attachment, before, face, |side, dy| {
                             let [dx, _, dz] = side.normal();
                             let y = pos.y.checked_add(dy)?;

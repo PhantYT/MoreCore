@@ -13,6 +13,7 @@ use morecore_nbt::{ReadLimits, Tag, read_named};
 use morecore_server::game::{
     level_data::{DATA_VERSION_1_16_5, DATA_VERSION_1_21_4, DATA_VERSION_1_21_11, LevelData},
     playerdata::{Error as PlayerError, PlayerData},
+    world_disk::{WorldDiskError, decode_java_lz4},
 };
 use morecore_server::profile::{parse_uuid, uuid_string};
 use morecore_types::Dimension;
@@ -403,7 +404,7 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
             )
             .unwrap();
         }
-        writeln!(&mut report, "Limits: at most {MAX_DEEP_RECORDS} records, 64 MiB input and 256 MiB decoded per dimension, 16 MiB decoded per payload. Validates inline gzip/zlib/raw NBT and chunk coordinates, not terrain palettes, entities, POI, player data, datapacks or external chunk files.").unwrap();
+        writeln!(&mut report, "Limits: at most {MAX_DEEP_RECORDS} records, 64 MiB input and 256 MiB decoded per dimension, 16 MiB decoded per payload. Validates inline gzip/zlib/raw/Java LZ4 NBT and chunk coordinates, not terrain palettes, entities, POI, player data, datapacks or external chunk files.").unwrap();
     } else {
         writeln!(&mut report, "Limits: counts are header records only; no chunk payloads, external chunk files, entities, POI, player data or datapacks were validated.").unwrap();
     }
@@ -846,8 +847,8 @@ impl DeepReader {
         if payload_len == 0 {
             return Err(invalid("empty Anvil chunk payload"));
         }
-        if matches!(compression, 4 | 127) {
-            return Ok(Payload::Skipped { external: false }); // LZ4 and custom codecs are not supported here.
+        if compression == 127 {
+            return Ok(Payload::Skipped { external: false }); // Custom codecs are not supported here.
         }
         if payload_len > input_remaining || (compression == 3 && payload_len > remaining) {
             return Ok(Payload::Budget);
@@ -855,6 +856,7 @@ impl DeepReader {
         self.compressed.resize(payload_len, 0);
         file.read_exact(&mut self.compressed)?;
 
+        let lz4_plain;
         let nbt = match compression {
             1 | 2 => {
                 let cap = remaining.min(MAX_CHUNK_NBT);
@@ -884,6 +886,20 @@ impl DeepReader {
                 &self.plain[..size]
             }
             3 => self.compressed.as_slice(),
+            4 => {
+                let cap = remaining.min(MAX_CHUNK_NBT);
+                lz4_plain = match decode_java_lz4(&self.compressed, cap) {
+                    Ok(bytes) => bytes,
+                    Err(WorldDiskError::InflatedLimit) if cap < MAX_CHUNK_NBT => {
+                        return Ok(Payload::Budget);
+                    }
+                    Err(WorldDiskError::InflatedLimit) => {
+                        return Err(invalid("decompressed Anvil payload exceeds 16 MiB"));
+                    }
+                    Err(error) => return Err(invalid(error.to_string())),
+                };
+                lz4_plain.as_slice()
+            }
             _ => unreachable!("checked above"),
         };
         let mut input = nbt;
@@ -1504,7 +1520,7 @@ mod tests {
                 .with("sections", List::End),
         );
         set_record(&mut region, 7, 9, 0x82, &[]);
-        set_record(&mut region, 8, 10, 4, &[0]);
+        set_record(&mut region, 8, 10, 127, &[0]);
         fs::write(&path, &region).unwrap();
         let report = inspect_deep(&root.0).unwrap();
         assert!(
@@ -1541,6 +1557,14 @@ mod tests {
             inspect_deep(&root.0)
                 .unwrap_err()
                 .contains("invalid Anvil compressed stream")
+        );
+        set_record(&mut region, 0, 2, 4, b"not a Java LZ4 stream");
+        fs::write(&path, &region).unwrap();
+        assert!(inspect(&root.0).is_ok());
+        assert!(
+            inspect_deep(&root.0)
+                .unwrap_err()
+                .contains("corrupt Lz4 chunk stream")
         );
         let start = 2 * SECTOR as usize;
         region[start..start + 4].copy_from_slice(&(SECTOR as u32).to_be_bytes());

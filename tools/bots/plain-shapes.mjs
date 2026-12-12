@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-shapes-'))
 const binary = process.env.MC_PLAIN_SHAPES_BINARY
   ? resolve(process.env.MC_PLAIN_SHAPES_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const snowSupport = process.env.MC_PLAIN_SNOW_SUPPORT === '1'
 const candleSupport = process.env.MC_PLAIN_CANDLE_SUPPORT === '1'
 const torchHarvest = process.env.MC_PLAIN_TORCH_HARVEST === '1'
 const flowerHarvest = process.env.MC_PLAIN_FLOWER_HARVEST === '1'
@@ -26,7 +27,7 @@ const rootsHarvest = process.env.MC_PLAIN_NETHER_ROOTS_HARVEST === '1'
 const pickleHarvest = process.env.MC_PLAIN_SEA_PICKLE_HARVEST === '1'
 const tallFlowerHarvest = process.env.MC_PLAIN_TALL_FLOWER_HARVEST === '1'
 const selectedHarvests = [torchHarvest, flowerHarvest, fungusHarvest, rootsHarvest, pickleHarvest, tallFlowerHarvest].filter(Boolean).length
-if (selectedHarvests + Number(candleSupport) > 1) throw new Error('select one special fixture at a time')
+if (selectedHarvests + Number(candleSupport) + Number(snowSupport) > 1) throw new Error('select one special fixture at a time')
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -271,6 +272,42 @@ async function check (server, actor, viewer, enabled) {
   if (candleSupport) {
     await place('stone', 0, at(-3, 1))
     await checkCandles(at(-3, 0), at(-3, 1).offset(0, 1, 0))
+    return
+  }
+
+  if (snowSupport) {
+    const floor = at(-1, 2)
+    const snow = floor.offset(0, 1, 0)
+    const upperSnow = snow.offset(0, 1, 0)
+    await place('soul_sand', 0, floor)
+    ladder(floor, 1, 'snow')
+    await checkProps(snow, { layers: 1 }, 'soul sand rejected initial layer')
+    ladder(snow, 1, 'snow')
+    await checkProps(snow, { layers: 2 }, 'second snow layer')
+    await dig(floor)
+    await sendFence()
+    assert.ok(states.every(client => block(client, snow)?.name === (enabled ? 'air' : 'snow')),
+      'isolated snow did not follow opt-in support loss for both clients')
+    if (!enabled) await dig(snow)
+
+    await place('stone', 0, floor)
+    ladder(floor, 1, 'snow')
+    await checkProps(snow, { layers: 1 }, 'stone rejected initial layer')
+    for (let layers = 2; layers <= 8; layers++) {
+      ladder(snow, 1, 'snow')
+      await checkProps(snow, { layers }, 'snow layer count does not match stack')
+    }
+    ladder(snow, 1, 'snow')
+    await checkProps(upperSnow, { layers: 1 }, 'full snow refused a ninth layer above')
+    await dig(floor)
+    await sendFence()
+    await checkProps(snow, { layers: 8 }, 'base break cascaded into stacked snow')
+    await checkProps(upperSnow, { layers: 1 }, 'layer above was changed by a non-neighbor break')
+    await dig(snow)
+    await sendFence()
+    assert.ok(states.every(client => block(client, upperSnow)?.name === (enabled ? 'air' : 'snow')),
+      'isolated top layer did not follow opt-in support break for both clients')
+    console.log(`PASS ${actor.version}: isolated snow detaches only on direct support break (opt-in ${enabled}); column unchanged.`)
     return
   }
 

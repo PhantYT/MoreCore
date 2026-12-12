@@ -233,7 +233,7 @@ async function externalizeRecord (bytes, entry, regions) {
 }
 
 async function boundaryStorage (mode = 'inline') {
-  const lz4 = mode === 'lz4'
+  const lz4 = mode === 'lz4' || mode === 'inspect'
   const external = mode === 'external' ? boundaryColumns[1] : undefined
   const cwd = await setup(`boundaries-${mode}`, true)
   let server = await start(cwd)
@@ -263,6 +263,18 @@ async function boundaryStorage (mode = 'inline') {
       await writeFile(path, bytes)
     }
     baseline.set(file, bytes)
+  }
+
+  if (mode === 'inspect') {
+    const world = join(cwd, worldDir)
+    const savedLevel = await readFile(join(world, 'level.dat'))
+    const { stdout } = await promisify(execFile)(binary, ['world-inspect', '--deep', world], { timeout: 15_000 })
+    assert.match(stdout, /4 valid payloads, 0 skipped/)
+    assert.match(stdout, /DataVersions \{4671: 4\}/)
+    assert.deepEqual(await readFile(join(world, 'level.dat')), savedLevel)
+    for (const [file, bytes] of baseline) assert.deepEqual(await readFile(join(regions, file)), bytes)
+    console.log('PASS deep inspect: two records compressed by lz4-java and two zlib records count as valid; source bytes unchanged.')
+    return
   }
 
   async function checkClients (server, replaced) {
@@ -528,6 +540,7 @@ try {
 
   if (process.env.MC_STORAGE_BOUNDARIES === '1') await boundaryStorage()
   if (process.env.MC_STORAGE_LZ4 === '1') await boundaryStorage('lz4')
+  if (process.env.MC_STORAGE_LZ4_INSPECT === '1') await boundaryStorage('inspect')
   if (process.env.MC_STORAGE_EXTERNAL === '1') await boundaryStorage('external')
   if (process.env.MC_STORAGE_VERTICAL_BOUNDS === '1') await verticalStorage()
   if (process.env.MC_STORAGE_EMPTY_REGION === '1') await emptyRegionStorage()

@@ -885,14 +885,14 @@ impl Inventory {
     }
 
     /// Session-only window 0 click. Slots 1–4 use the normal plain cursor rules. The
-    /// output is derived, never a stored item. A left click can take one whole recipe
-    /// on an empty or matching cursor with reserved space to return it.
+    /// output is derived, never a stored item. Either pickup button takes one whole
+    /// recipe, never half, on an empty or matching cursor with reserved return space.
     pub(super) fn click_plain_crafting(&mut self, slot: i16, whole_stack: bool) -> bool {
         let Ok(slot) = usize::try_from(slot) else {
             return false;
         };
         if slot == CRAFT_RESULT {
-            return whole_stack && self.take_crafting_result();
+            return self.take_crafting_result();
         }
         if !(CRAFT_START..OFFHAND).contains(&slot) {
             return false;
@@ -1553,6 +1553,28 @@ mod tests {
         assert_eq!(inv.cursor(), None);
         assert_eq!(inv.get(HOTBAR_START), None);
         assert!(!inv.commit_plain_cursor_drop(false, one));
+    }
+
+    #[test]
+    fn right_click_crafting_output_never_splits_its_recipe_result() {
+        let mut inv = Inventory::default();
+        inv.set_plain(CRAFT_START, named("oak_log", 3));
+        inv.set_plain(HOTBAR_START, named("stone", 1));
+        assert!(inv.click_plain_left(HOTBAR_START as i16));
+        assert!(!inv.click_plain_crafting(CRAFT_RESULT as i16, false));
+        assert_eq!(inv.cursor(), Some(named("stone", 1)));
+        assert_eq!(inv.get(CRAFT_START), Some(named("oak_log", 3)));
+        assert!(inv.click_plain_left(HOTBAR_START as i16));
+        for crafted in 1..=3 {
+            assert!(inv.click_plain_crafting(CRAFT_RESULT as i16, false));
+            assert_eq!(inv.cursor(), Some(named("oak_planks", 4 * crafted)));
+            assert_eq!(
+                inv.get(CRAFT_START),
+                (crafted < 3).then(|| named("oak_log", 3 - crafted))
+            );
+        }
+        assert!(!inv.click_plain_crafting(CRAFT_RESULT as i16, false));
+        assert_eq!(inv.cursor(), Some(named("oak_planks", 12)));
     }
 
     #[test]
@@ -2863,7 +2885,6 @@ mod tests {
 
         assert!(!inv.click_plain_shift(CRAFT_RESULT as i16));
         assert!(!inv.click_plain_shift(CRAFT_START as i16));
-        assert!(!inv.click_plain_crafting(CRAFT_RESULT as i16, false));
         assert_eq!(inv.get(CRAFT_START), Some(named("oak_log", 1)));
         assert!(inv.take_changes().is_none());
 

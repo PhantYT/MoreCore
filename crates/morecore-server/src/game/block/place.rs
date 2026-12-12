@@ -1235,6 +1235,26 @@ fn snow_layer_supported(below: BlockState) -> bool {
     button_or_lever_support(below, Up)
 }
 
+/// A single stack of snow layers may be detached from a known floor. Requiring
+/// air above avoids removing a support for a second block without a cascade.
+pub(in crate::game) fn isolated_snow_uses_floor(
+    snow: BlockState,
+    floor: BlockState,
+    face: Direction,
+    above: impl FnOnce() -> Option<BlockState>,
+) -> bool {
+    if face != Up || !snow.is_valid() || snow.block().name != "snow" || !floor.is_valid() {
+        return false;
+    }
+    let base = floor.block().name;
+    (matches!(base, "stone" | "snow")
+        || is_slab(floor)
+        || base.ends_with("_stairs")
+        || morecore_data::block_has_tag(floor.block_id(), "snow_layer_can_survive_on"))
+        && snow_layer_supported(floor)
+        && above().is_some_and(BlockState::is_air)
+}
+
 /// Whether a block that stands on a floor or hangs from a ceiling has something there.
 fn supported(world: &mut impl BlockGetter, block: u16, target: BlockPos) -> bool {
     let info = &BLOCKS[usize::from(block)];
@@ -2474,6 +2494,52 @@ mod soil_tests {
         }
         assert!(!cake_uses_stone_floor(block("candle"), stone, Up));
         assert!(!cake_uses_stone_floor(BlockState(u16::MAX), stone, Up));
+    }
+
+    #[test]
+    fn only_isolated_snow_detaches_from_its_known_floor() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let covered = block("snow[layers=1]");
+        for snow in [covered, block("snow[layers=8]")] {
+            for (base, supported) in [
+                ("stone", true),
+                ("soul_sand", true),
+                ("oak_slab[type=top]", true),
+                ("oak_stairs[half=top]", true),
+                ("oak_slab[type=bottom]", false),
+                ("ice", false),
+                ("snow[layers=8]", true),
+                ("snow[layers=7]", false),
+            ] {
+                assert_eq!(
+                    isolated_snow_uses_floor(snow, block(base), Up, || Some(BlockState::AIR)),
+                    supported,
+                    "{base}",
+                );
+            }
+            assert!(!isolated_snow_uses_floor(snow, block("stone"), Up, || Some(
+                covered
+            )));
+            assert!(!isolated_snow_uses_floor(snow, block("stone"), Up, || None));
+            assert!(!isolated_snow_uses_floor(
+                snow,
+                block("stone"),
+                Down,
+                || unreachable!()
+            ));
+            assert!(!isolated_snow_uses_floor(
+                snow,
+                BlockState(u16::MAX),
+                Up,
+                || unreachable!()
+            ));
+        }
+        assert!(!isolated_snow_uses_floor(
+            block("snow_block"),
+            block("stone"),
+            Up,
+            || unreachable!()
+        ));
     }
 
     #[test]
