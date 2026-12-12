@@ -3222,7 +3222,7 @@ fn clear_command(g: &mut Game, src: Source, args: &[&str]) {
         Ok(actual) => {
             if count > 0 {
                 player.cancel_mining();
-                player.eating.cancel();
+                player.cancel_eating();
             }
             let name = player.profile.name.clone();
             let key = if count == 0 {
@@ -3257,7 +3257,7 @@ fn give_plain_command_item(
         return Err("Not enough inventory space; nothing was given.");
     }
     player.cancel_mining();
-    player.eating.cancel();
+    player.cancel_eating();
     Ok(())
 }
 
@@ -5892,7 +5892,7 @@ fn set_game_mode(g: &mut Game, t: PlayerId, mode: GameMode) {
     }
     p.cancel_mining();
     p.fall.reset();
-    p.eating.cancel();
+    p.cancel_eating();
     p.regen.reset();
     p.game_mode = mode;
     p.conn.send(&GameEvent {

@@ -1719,7 +1719,7 @@ impl Region {
         p.close_chest(true);
         p.cancel_mining();
         p.fall.reset();
-        p.eating.cancel();
+        p.cancel_eating();
         p.regen.reset();
         p.vitals.reset_starvation();
         p.vitals.set_hot_floor_sample(None);

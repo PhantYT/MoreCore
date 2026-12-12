@@ -46,6 +46,7 @@ assert.ok(variants.has(foodKind), 'unknown food fixture item')
 const [nutrition, saturation, remainder, useTicks = 32] = variants.get(foodKind)
 const initialCount = remainder ? 1 : 2
 const offhand = process.env.MC_PLAIN_FOOD_OFFHAND === '1'
+const testMetadata = process.env.MC_PLAIN_FOOD_METADATA === '1'
 const foodSlot = offhand ? 45 : 36
 const servers = []
 const clients = new Set()
@@ -130,7 +131,7 @@ function problem (server, state) {
 
 function enter (server, profile) {
   const { name, version } = profile
-  const state = { name, version, legacy: version === '1.16.5', positions: 0, health: [], completions: 0, messages: [], drops: [], removals: [], slots: Array(46).fill(null), fence: 0, sequence: 0 }
+  const state = { name, version, legacy: version === '1.16.5', positions: 0, health: [], completions: 0, livingFlags: [], messages: [], drops: [], removals: [], slots: Array(46).fill(null), fence: 0, sequence: 0 }
   const bot = state.bot = mineflayer.createBot({
     host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
     logErrors: false, hideErrors: true, physicsEnabled: false
@@ -159,6 +160,12 @@ function enter (server, profile) {
   bot._client.on('entity_status', p => {
     if (p.entityId === bot.entity?.id && p.entityStatus === 9) state.completions++
   })
+  if (testMetadata) {
+    bot._client.on('entity_metadata', packet => {
+      const flags = packet.metadata.find(entry => entry.key === (state.legacy ? 7 : 8))
+      if (flags && typeof flags.value === 'number') state.livingFlags.push([packet.entityId, flags.value])
+    })
+  }
   bot._client.on('update_health', p => state.health.push([p.health, p.food, p.foodSaturation]))
   bot.on('messagestr', text => state.messages.push(text))
   return state
@@ -275,6 +282,24 @@ async function check (server, state, index, enabled) {
     await wait(() => countAt(slot) === initialCount && countAt(other) === 0, 'food hand swap missing')
   }
   if (offhand) await swapTo(45)
+  let observer
+  const readFlags = viewer => viewer.livingFlags
+    .filter(([id]) => id === state.bot.entity.id)
+    .map(([, flags]) => flags)
+  if (testMetadata) {
+    observer = enter(server, { name: `FoodWatcher${index}`, version: versions[(index + 1) % versions.length] })
+    await wait(() => observer.bot.entity && observer.positions > 0, 'watcher login')
+    state.bot.chat(`/tp ${observer.name} ${state.name}`)
+    await wait(() => readFlags(observer).includes(0), 'watcher did not receive the initial inactive entity flags')
+  }
+  const sources = observer ? [state, observer] : []
+  const activeFlag = offhand ? 3 : 1
+  const flagMark = () => sources.map(viewer => readFlags(viewer).length)
+  const waitFlags = (marks, expected, label) => wait(() => sources.every((viewer, i) => {
+    const flags = readFlags(viewer).slice(marks[i])
+    return expected.length === 1 ? flags.includes(expected[0]) :
+      flags.includes(expected[0]) && flags.slice(flags.indexOf(expected[0]) + 1).includes(expected[1])
+  }), label)
   const use = (hand = offhand ? 1 : 0) => state.bot._client.write('use_item', {
     hand, sequence: ++state.sequence, rotation: { x: 0, y: 0 }
   })
@@ -298,7 +323,11 @@ async function check (server, state, index, enabled) {
     release()
   }
 
+  const fullMarks = flagMark()
   await silent('cannot eat when hunger is full')
+  for (const [i, viewer] of sources.entries()) assert.ok(
+    !readFlags(viewer).slice(fullMarks[i]).some(flag => flag !== 0), 'full hunger must not advertise an active hand')
+
   await command('exhaust 20', [20, 20, 0])
   let lost = 0
   while (lost < nutrition) {
@@ -306,7 +335,13 @@ async function check (server, state, index, enabled) {
     lost += next
     await command('exhaust ' + (next * 4), [20, 20 - lost, 0])
   }
-  await silent('releasing use early cancels consumption', release)
+  const releaseMarks = flagMark()
+  await silent('releasing use early cancels consumption', async () => {
+    await waitFlags(releaseMarks, [activeFlag], 'watchers never saw start of interrupted use')
+    release()
+  })
+  await waitFlags(releaseMarks, [activeFlag, 0], 'watchers never saw interrupted use clear')
+
   if (offhand) {
     await silent('main-hand request cannot consume offhand food', null, 0)
     await silent('removing and restoring the offhand stack cancels its original timer', async () => {
@@ -323,6 +358,7 @@ async function check (server, state, index, enabled) {
 
   const before = state.health.length
   const started = performance.now()
+  const completedMarks = flagMark()
   use()
   await sleep(useTicks * 28)
   assert.equal(heldCount(), initialCount, 'food disappeared before the use interval elapsed')
@@ -330,6 +366,9 @@ async function check (server, state, index, enabled) {
   await expect(before, [20, 20, saturation], 'one food restores expected hunger and saturation')
   assert.ok(performance.now() - started >= useTicks * 50 - 150, `use finished earlier than ${useTicks} ticks allows`)
   await wait(finalItem, 'server did not consume exactly one ' + foodKind + ' or return its remainder')
+  await waitFlags(completedMarks, [activeFlag, 0], 'watchers never saw completed use clear')
+  if (testMetadata) console.log(
+    `PASS ${state.version}: eater and ${observer.version} watcher saw flags ${activeFlag} → 0 on completion and cancellation.`)
   await sleep(1750)
   await sendFence()
   assert.ok(finalItem(), 'the same use action changed the selected slot again')

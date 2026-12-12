@@ -690,6 +690,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn player_metadata_records_the_active_food_hand_and_clears_on_cancel() {
+        use morecore_protocol::packets::play::{Hand, ItemStack, MetaValue, entity_data};
+
+        let mut p = player(1, [0.5, 64.0, 0.5], 2);
+        let apple = ItemStack::new(morecore_data::item_by_name("apple").unwrap(), 1);
+        assert!(p.inventory.insert_plain(apple).is_none());
+        let flags = |p: &Player, version, expected| {
+            assert!(
+                p.metadata(version)
+                    .contains(&(entity_data::living_flags(version), MetaValue::Byte(expected),))
+            );
+        };
+        for (hand, expected) in [(Hand::Main, 1), (Hand::Off, 3)] {
+            if hand == Hand::Off {
+                p.inventory.swap_hands();
+            }
+            assert!(p.eating.start(p.inventory.plan_plain_food(hand).unwrap(), 1));
+            for version in ProtocolVersion::ALL {
+                flags(&p, version, expected);
+            }
+            p.metadata_dirty = false;
+            p.cancel_eating();
+            assert!(p.metadata_dirty);
+            for version in ProtocolVersion::ALL {
+                flags(&p, version, 0);
+            }
+        }
+        p.metadata_dirty = false;
+        p.cancel_eating();
+        assert!(
+            !p.metadata_dirty,
+            "an already idle hand need not be published again"
+        );
+    }
+
     fn assert_matches_dense(region: &Region) -> Vec<VisibilityChange> {
         let dense = dense_visibility_changes(region);
         let chunks = OccupiedChunks::new(&region.players);

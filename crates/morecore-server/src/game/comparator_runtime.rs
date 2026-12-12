@@ -117,6 +117,8 @@ impl Region {
                 Some(
                     if (name == "redstone_wire" && !config.experimental_flat_wire)
                         || (name == "repeater" && !config.experimental_repeaters)
+                        || (matches!(name, "redstone_torch" | "redstone_wall_torch")
+                            && !config.experimental_redstone_torches)
                     {
                         BlockState::AIR
                     } else {

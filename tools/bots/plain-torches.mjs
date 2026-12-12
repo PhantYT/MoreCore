@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const comparatorFixture = process.env.MC_PLAIN_TORCH_COMPARATOR === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-torches-'))
 const binary = process.env.MC_PLAIN_TORCHES_BINARY
   ? resolve(process.env.MC_PLAIN_TORCHES_BINARY)
@@ -55,6 +56,7 @@ async function launch (label, experimental) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\nexperimental-flat-wire = true\n' +
+    (comparatorFixture ? 'experimental-comparators = true\n' : '') +
     (experimental ? 'experimental-redstone-torches = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -171,7 +173,7 @@ async function check (server, actor, viewer, enabled) {
     actor.bot._client.write('set_creative_slot', { slot: 36 + hotbar, item: Item.toNotch(item) })
     select(hotbar)
     use(...(placement ?? [position.offset(0, -1, 0), 1, [0.5, 1, 0.5]]))
-    const result = name === 'redstone_torch' && placement ? 'redstone_wall_torch' : name
+    const result = name === 'redstone_torch' && placement ? 'redstone_wall_torch' : name === 'redstone' ? 'redstone_wire' : name
     await wait(() => both(state => block(state, position)?.name === result),
       result + ' placement was not replicated to both clients')
   }
@@ -183,6 +185,38 @@ async function check (server, actor, viewer, enabled) {
   await place('stone', 0, support)
   await place('redstone_torch', 1, torch, [support, 5, [1, 0.5, 0.5]])
   await place('lever', 2, lever)
+  if (comparatorFixture) {
+    const comparator = lamp
+    const output = comparator.offset(1, 0, 0)
+    const side = comparator.offset(0, 0, 1)
+    const ground = actor.legacy ? { onGround: true } :
+      { flags: { onGround: true, hasHorizontalCollision: false } }
+    actor.bot._client.write('look', { yaw: -90, pitch: 0, ...ground })
+    await place('comparator', 3, comparator)
+    assert.ok(prop(comparator, 'facing', 'west') && prop(torch, 'facing', 'east'),
+      'fixture comparator must face its torch input')
+    await place('redstone', 5, output)
+    await wait(() => prop(comparator, 'powered', enabled) && prop(output, 'power', enabled ? 15 : 0),
+      'only enabled rear torch should deliver strength 15')
+    select(4)
+    use(comparator, 1, [0.5, 1, 0.5])
+    await wait(() => prop(comparator, 'mode', 'subtract'), 'comparator mode click was not delivered')
+    await place('redstone_torch', 1, side)
+    await sendFence()
+    assert.ok(prop(side, 'lit', true) && prop(output, 'power', enabled ? 15 : 0),
+      'side torch must not subtract from rear torch power')
+    select(4)
+    use(lever, 1, [0.5, 1, 0.5])
+    await wait(() => prop(lever, 'powered', true) && prop(torch, 'lit', !enabled) &&
+      prop(comparator, 'powered', false) && prop(output, 'power', 0),
+    'disabling a rear torch must retire the direct comparator signal')
+    use(lever, 1, [0.5, 1, 0.5])
+    await wait(() => prop(lever, 'powered', false) && prop(torch, 'lit', true) &&
+      prop(comparator, 'powered', enabled) && prop(output, 'power', enabled ? 15 : 0),
+    'direct comparator circuit did not recover when rear torch turned back on')
+    console.log(`PASS ${actor.version}: rear torch alone emits 15 into comparator, side does not subtract, inversion updates exact dust level (torch flag ${enabled}).`)
+    return
+  }
   await place('redstone_lamp', 3, lamp)
   assert.ok(prop(torch, 'facing', 'east') && prop(torch, 'lit', true) &&
     prop(lever, 'face', 'floor') && prop(lever, 'powered', false),

@@ -2180,6 +2180,17 @@ pub mod entity_data {
     pub const FLAG_CROUCHING: u8 = 0x02;
     pub const FLAG_SPRINTING: u8 = 0x08;
 
+    pub const FLAG_USING_ITEM: u8 = 0x01;
+    pub const FLAG_ACTIVE_OFFHAND: u8 = 0x02;
+
+    /// Living entity flags follow the base entity fields (1.17 added frozen ticks).
+    pub fn living_flags(v: ProtocolVersion) -> u8 {
+        match v {
+            ProtocolVersion::V1_16_5 => 7,
+            ProtocolVersion::V1_21_4 | ProtocolVersion::V1_21_11 => 8,
+        }
+    }
+
     /// Item entity's stack index follows the shared entity fields. 1.17 added frozen ticks.
     pub fn item_stack(v: ProtocolVersion) -> u8 {
         match v {

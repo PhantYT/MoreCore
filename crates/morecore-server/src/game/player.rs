@@ -6,7 +6,7 @@ use std::net::IpAddr;
 use std::time::Instant;
 
 use morecore_protocol::packets::ClientInformation;
-use morecore_protocol::packets::play::{EquipmentSlot, ItemStack, MetaValue, Pose, entity_data};
+use morecore_protocol::packets::play::{EquipmentSlot, Hand, ItemStack, MetaValue, Pose, entity_data};
 use morecore_text::Text;
 use morecore_types::{ChunkPos, Direction, GameMode, ProtocolVersion};
 use rustc_hash::FxHashSet;
@@ -142,7 +142,7 @@ impl Player {
         self.send_vitals();
         if result == VitalDamage::Died {
             self.cancel_mining();
-            self.eating.cancel();
+            self.cancel_eating();
             self.regen.reset();
             self.fall.reset();
             self.sprinting = false;
@@ -153,6 +153,13 @@ impl Player {
             });
         }
         true
+    }
+
+    pub(super) fn cancel_eating(&mut self) {
+        if self.eating.hand().is_some() {
+            self.eating.cancel();
+            self.metadata_dirty = true;
+        }
     }
 
     pub(super) fn cancel_mining(&mut self) {
@@ -202,6 +209,14 @@ impl Player {
         vec![
             (entity_data::SHARED_FLAGS, MetaValue::Byte(self.shared_flags())),
             (entity_data::POSE, MetaValue::Pose(self.pose())),
+            (
+                entity_data::living_flags(v),
+                MetaValue::Byte(match self.eating.hand() {
+                    Some(Hand::Main) => entity_data::FLAG_USING_ITEM,
+                    Some(Hand::Off) => entity_data::FLAG_USING_ITEM | entity_data::FLAG_ACTIVE_OFFHAND,
+                    None => 0,
+                }),
+            ),
             (
                 entity_data::player_skin_parts(v),
                 MetaValue::Byte(self.info.skin_parts & 0x7F),

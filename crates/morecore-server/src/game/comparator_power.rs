@@ -227,6 +227,13 @@ pub(super) fn sample_inputs(
             "chest" if direction == rear => chest_signal(direction, source)?,
             "redstone_block" => 15,
             "redstone_wire" => source.get("power")?.parse().ok()?,
+            "redstone_torch" | "redstone_wall_torch" if direction == rear => {
+                if super::block::torch_state::emits_towards(source, toward) {
+                    15
+                } else {
+                    0
+                }
+            }
             "repeater" if repeater::output_direction(source) == Some(toward) => {
                 match source.get("powered")? {
                     "true" => 15,
@@ -348,6 +355,34 @@ mod tests {
         );
         let missing = |side| if side == North { None } else { Some(cake()) };
         assert_eq!(sample_inputs(comparator, missing, |_, _| None, |_, _| None), None);
+    }
+
+    #[test]
+    fn only_a_rear_torch_emitting_towards_the_comparator_is_counted() {
+        let comparator = block("comparator[facing=north]");
+        for (rear, expected) in [
+            ("redstone_torch[lit=true]", 15),
+            ("redstone_torch[lit=false]", 0),
+            ("redstone_wall_torch[facing=south,lit=true]", 15),
+            ("redstone_wall_torch[facing=north,lit=true]", 0),
+            ("torch", 0),
+        ] {
+            let neighbor = |side| {
+                Some(if side == North {
+                    block(rear)
+                } else {
+                    block("redstone_torch[lit=true]")
+                })
+            };
+            assert_eq!(
+                sample_inputs(comparator, neighbor, |_, _| None, |_, _| None),
+                Some(ComparatorInputs {
+                    rear: expected,
+                    left: 0,
+                    right: 0
+                })
+            );
+        }
     }
 
     #[test]

@@ -1,7 +1,12 @@
 //! Coordinates disk work only at tick boundaries. Results are delivered to the *current* region
 //! owner, rather than the region that happened to request them before a merge or split.
 
-use std::{collections::VecDeque, io, path::Path};
+use std::{
+    collections::VecDeque,
+    io,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use morecore_types::{ChunkPos, Dimension};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -31,6 +36,9 @@ const PREGEN_OUTSTANDING: usize = 4;
 const PREGEN_SCAN: usize = 8;
 const PORTAL_OUTSTANDING: usize = 4;
 const PORTAL_FAILURES: usize = 128;
+// A failed speculative read should not keep retrying every tick for the active portal
+// ticket (at most two seconds), or blacklist a repaired/restored chunk until restart.
+const PORTAL_RETRY_COOLDOWN: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChestKind {
@@ -100,7 +108,7 @@ pub(super) struct PersistentChunks {
     read_cursor: Option<PlayerId>,
     save_cursor: Option<RegionId>,
     portal_reads: usize,
-    failed_portal_loads: VecDeque<ChunkPos>,
+    failed_portal_loads: VecDeque<(ChunkPos, Instant)>,
     pub(super) pregen: Pregen,
 }
 
@@ -271,7 +279,10 @@ impl PersistentChunks {
     }
 
     pub fn portal_load_failed(&self, pos: ChunkPos) -> bool {
-        self.failed_portal_loads.contains(&pos)
+        let now = Instant::now();
+        self.failed_portal_loads
+            .iter()
+            .any(|&(failed, retry_at)| failed == pos && retry_at > now)
     }
 
     /// Poll existing jobs only, without queuing any further reads, saves or
@@ -533,10 +544,19 @@ impl PersistentChunks {
                     Ok(DiskReply::Chunk(chunk)) => chunk,
                     Err(fail) if portal => {
                         tracing::warn!("portal preload refused chunk {pos:?}: {}", fail.error);
+                        let now = Instant::now();
+                        while self
+                            .failed_portal_loads
+                            .front()
+                            .is_some_and(|&(_, retry_at)| retry_at <= now)
+                        {
+                            self.failed_portal_loads.pop_front();
+                        }
                         if self.failed_portal_loads.len() == PORTAL_FAILURES {
                             self.failed_portal_loads.pop_front();
                         }
-                        self.failed_portal_loads.push_back(pos);
+                        self.failed_portal_loads
+                            .push_back((pos, now + PORTAL_RETRY_COOLDOWN));
                         return Ok(());
                     }
                     Err(fail) => {
@@ -1226,6 +1246,59 @@ mod tests {
         };
         assert_eq!(load(present).unwrap().chunk().block(0, 5, 0), stone);
         assert!(load(absent).is_none());
+    }
+
+    #[test]
+    fn portal_load_retries_after_not_before_backoff_and_reads_restored_chunk() {
+        use super::super::world_disk::{StoredChunk, WorldDisk};
+        use morecore_data::BlockState;
+
+        let f = Fixture::new();
+        let world = WorldInfo::flat_overworld(Default::default());
+        let mut io = PersistentChunks::start(&f.0, world.dimension, false).unwrap();
+        let mut regions = Regionizer::<Region>::new(false);
+        let pos = ChunkPos::new(0, 0);
+        let section = SectionPos::of(pos);
+        let id = regions.create();
+        regions.get_mut(id).unwrap().sections.add_ref(section);
+        regions.resolve(1);
+        let dir = f.0.join("region");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("r.0.0.mca");
+        fs::write(&path, b"incomplete fixture").unwrap();
+        assert!(io.preload_portal(pos, &world).unwrap());
+        let complete = io.io.wait().unwrap();
+        io.apply_result(&mut regions, &world, 1, complete, false).unwrap();
+        assert!(io.portal_load_failed(pos));
+        assert_eq!(fs::read(&path).unwrap(), b"incomplete fixture");
+        assert!(!io.preload_portal(pos, &world).unwrap());
+
+        // Restore the fixture while no disk work is queued. A failed speculative read
+        // does not mutate the file or fall back to generated terrain.
+        assert!(io.is_drained());
+        fs::remove_file(&path).unwrap();
+        let diamond = BlockState::parse("diamond_block").unwrap();
+        let mut restored = world.flat_generator().generate(pos);
+        restored.set_block(0, 8, 0, diamond);
+        WorldDisk::open(&f.0)
+            .unwrap()
+            .save_chunk(&mut StoredChunk::new(restored))
+            .unwrap();
+        assert!(!io.preload_portal(pos, &world).unwrap());
+
+        // Exercise the real inclusive retry deadline without sleeping for 30 seconds.
+        io.failed_portal_loads.front_mut().unwrap().1 = Instant::now();
+        assert!(!io.portal_load_failed(pos));
+        assert!(io.preload_portal(pos, &world).unwrap());
+        let complete = io.io.wait().unwrap();
+        io.apply_result(&mut regions, &world, 2, complete, false).unwrap();
+        let id = regions.owner_of(section).unwrap();
+        assert_eq!(
+            regions.get(id).unwrap().chunks.block(BlockPos::new(0, 8, 0)),
+            Some(diamond)
+        );
+        assert!(!io.portal_load_failed(pos));
+        io.finish(&mut regions, &world, 3).unwrap();
     }
 
     #[test]

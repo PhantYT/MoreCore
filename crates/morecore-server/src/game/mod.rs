@@ -1129,7 +1129,7 @@ impl Game {
             return Err("Choose a supported item, with an empty held or armor slot.");
         }
         p.cancel_mining();
-        p.eating.cancel();
+        p.cancel_eating();
         Ok(())
     }
 
@@ -1175,7 +1175,7 @@ impl Game {
             return Err("Select an empty hotbar slot and choose an ordinary hoe.");
         }
         p.cancel_mining();
-        p.eating.cancel();
+        p.cancel_eating();
         Ok(())
     }
 
@@ -3019,7 +3019,7 @@ impl Game {
             p.rejected_inventory_action = None;
         }
         p.fall.reset();
-        p.eating.cancel();
+        p.cancel_eating();
         p.regen.reset();
         join::send_dimension_change(&target.info, &mut p, self.advance_day_time, border);
         if self.difficulty != self.config.difficulty {

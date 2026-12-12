@@ -630,7 +630,7 @@ impl Region {
                     p.inventory.swap_hands();
                 }
             }
-            PlayerActionKind::ReleaseUseItem => self.players[i].eating.cancel(),
+            PlayerActionKind::ReleaseUseItem => self.players[i].cancel_eating(),
             PlayerActionKind::Other(_) => {}
         }
     }
@@ -4457,11 +4457,13 @@ impl Region {
         {
             return;
         }
+        let previous = p.eating.hand();
         if let Some(plan) = p.inventory.plan_plain_food(hand) {
             if p.eating.start(plan, tick) {
                 p.cancel_mining();
             }
         }
+        p.metadata_dirty |= previous != p.eating.hand();
     }
 
     pub(super) fn tick_food(&mut self, tick: u64, saturated_regen: bool) {
@@ -4472,13 +4474,12 @@ impl Region {
                 || p.dimension_switch_pending
                 || !matches!(p.game_mode, GameMode::Survival | GameMode::Adventure)
             {
-                p.eating.cancel();
+                p.cancel_eating();
                 p.regen.reset();
                 continue;
             }
-            let candidate = p
-                .eating
-                .hand()
+            let previous = p.eating.hand();
+            let candidate = previous
                 .filter(|_| p.inventory.cursor().is_none() && p.vitals.can_eat())
                 .and_then(|hand| p.inventory.plan_plain_food(hand));
             let mut changed = false;
@@ -4497,6 +4498,7 @@ impl Region {
                     changed = true;
                 }
             }
+            p.metadata_dirty |= previous != p.eating.hand();
             changed |= p.regen.tick(tick, &mut p.vitals, saturated_regen);
             if changed {
                 p.send_vitals();
