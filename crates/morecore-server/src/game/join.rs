@@ -5,8 +5,7 @@ use morecore_data::packets::PlayS2C;
 use morecore_protocol::packets::play::{
     ChangeDifficulty, EntityEvent, GameEvent, InitializeWorldBorder, JoinGame, PlayCustomPayload,
     PlayerAbilities, RawPlay, Respawn, ServerData, SetCenterChunk, SetContainerContent,
-    SetDefaultSpawnPosition, SetEntityData, SetExperience, SetHeldItem, SyncPlayerPosition, UpdateTime,
-    game_event,
+    SetDefaultSpawnPosition, SetEntityData, SetHeldItem, SyncPlayerPosition, UpdateTime, game_event,
 };
 use morecore_types::{Dimension, ProtocolVersion};
 
@@ -135,11 +134,7 @@ pub(super) fn send_join(g: &Game, dimension: Dimension, p: &mut Player) {
         entries: p.metadata(v),
     });
     p.send_vitals();
-    p.conn.send(&SetExperience {
-        progress: 0.0,
-        level: 0,
-        total: 0,
-    });
+    p.conn.send(&p.experience.packet());
 }
 
 /// Respawn is also the wire operation for switching worlds. Re-send the world-specific settings
@@ -209,4 +204,5 @@ pub(super) fn send_dimension_change(
     player.conn.send(&SetHeldItem {
         slot: player.inventory.selected(),
     });
+    player.conn.send(&player.experience.packet());
 }

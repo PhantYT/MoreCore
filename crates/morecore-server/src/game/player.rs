@@ -83,6 +83,7 @@ pub struct Player {
     /// Arm swings to show this tick (true = off hand).
     pub swings: Vec<bool>,
     pub inventory: Inventory,
+    pub(super) experience: super::experience::Experience,
     /// Rejected 1.16.5 window-0 action awaiting the client's acceptance of resynchronization.
     pub(super) rejected_inventory_action: Option<i16>,
     pub(super) open_chest: Option<super::chest_view::ChestView>,

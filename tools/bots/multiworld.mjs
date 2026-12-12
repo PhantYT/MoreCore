@@ -97,7 +97,7 @@ function problem (server, states = []) {
 
 function enter (server, profile) {
   const { name, version } = profile
-  const state = { name, version, respawns: [], dimensions: [], loads: 0, connections: 0, weather: [], messages: [] }
+  const state = { name, version, experience: [], respawns: [], dimensions: [], loads: 0, connections: 0, weather: [], messages: [] }
   const bot = state.bot = mineflayer.createBot({
     host: '127.0.0.1', port: server.port, version, username: name, auth: 'offline',
     logErrors: false, hideErrors: true
@@ -118,6 +118,9 @@ function enter (server, profile) {
     state.entityId = p.entityId
   })
   bot._client.on('position', () => { state.positions = (state.positions ?? 0) + 1 })
+  bot._client.on('experience', p => {
+    state.experience.push([p.experienceBar, p.level, p.totalExperience])
+  })
   bot._client.on('respawn', p => {
     const d = p.worldState || p
     state.respawns.push({
@@ -163,6 +166,9 @@ function command (server, text) {
 }
 
 async function transfer (server, state, world, issue) {
+  assert.ok(state.experience.length > 0, 'Initial player experience was not sent')
+  assert.deepEqual(state.experience.at(-1), [0, 0, 0], 'Fresh player experience')
+  const experienceBefore = state.experience.length
   const old = state.respawns.length
   const loads = state.loads
   const positions = state.positions ?? 0
@@ -171,6 +177,8 @@ async function transfer (server, state, world, issue) {
     `${state.name}: no respawn and terrain in ${world.id}; got ${JSON.stringify(state.respawns)}`,
     () => problem(server, [state]))
   assert.equal(state.respawns.length, old + 1, 'Expected exactly one Respawn packet')
+  await until(() => state.experience.length > experienceBefore, 'Transfer did not resend experience')
+  assert.deepEqual(state.experience.slice(experienceBefore), [[0, 0, 0]], 'Transfer sent incorrect experience')
   assert.deepEqual(state.respawns.at(-1), { key: world.id, type: world.id, keep: state.version === '1.16.5' ? true : 3 })
   assert.equal(state.connections, 1, 'Transfer must not reconnect or send a second login')
   // The client confirms SyncPlayerPosition; let the tick consume its acknowledgement.

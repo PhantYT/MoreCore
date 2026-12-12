@@ -285,6 +285,7 @@ mod tests {
             metadata_dirty: false,
             swings: Vec::new(),
             inventory: Inventory::default(),
+            experience: Default::default(),
             rejected_inventory_action: None,
             open_chest: None,
             open_workbench: None,

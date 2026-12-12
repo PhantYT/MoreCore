@@ -27,6 +27,7 @@ pub mod commands;
 mod comparator_power;
 mod comparator_runtime;
 mod end_gateway;
+mod experience;
 mod fall;
 mod falling_block;
 mod food;
@@ -2759,6 +2760,7 @@ impl Game {
             metadata_dirty: false,
             swings: Vec::new(),
             inventory: Default::default(),
+            experience: Default::default(),
             rejected_inventory_action: None,
             open_chest: None,
             open_workbench: None,

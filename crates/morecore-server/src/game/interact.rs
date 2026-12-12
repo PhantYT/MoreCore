@@ -3045,7 +3045,12 @@ impl Region {
             if !self.may_use(pos.chunk()) {
                 continue;
             }
-            let Some(state) = self.chunks.block(pos) else {
+            let resolved = if ctx.config.experimental_pane_slab_faces {
+                self.chunks.loaded_terrain_block(pos)
+            } else {
+                self.chunks.block(pos)
+            };
+            let Some(state) = resolved else {
                 continue;
             };
             let name = state.block().name;
@@ -3060,13 +3065,23 @@ impl Region {
             let neighbors = SIDES.map(|direction| {
                 let other = pos.relative(direction);
                 self.may_use(other.chunk())
-                    .then(|| self.chunks.block(other))
+                    .then(|| {
+                        if is_pane && ctx.config.experimental_pane_slab_faces {
+                            self.chunks.loaded_terrain_block(other)
+                        } else {
+                            self.chunks.block(other)
+                        }
+                    })
                     .flatten()
             });
             let planned = if is_fence {
                 block::fence_connections::connected_fence(state, neighbors)
             } else if is_pane {
-                block::pane_connections::connected_pane(state, neighbors)
+                block::pane_connections::connected_pane(
+                    state,
+                    neighbors,
+                    ctx.config.experimental_pane_slab_faces,
+                )
             } else if is_stair {
                 block::stair_connections::connected_stair(state, neighbors)
             } else if is_gate {

@@ -221,9 +221,87 @@ impl DensityCell {
     }
 }
 
+/// Two nonoverlapping density slides: first the upper fade, then the lower fade.
+#[derive(Clone, Copy, Debug)]
+pub struct VerticalSlide {
+    bottom_blend: YClampedGradient,
+    top_blend: YClampedGradient,
+    bottom_target: f64,
+    top_target: f64,
+}
+
+impl VerticalSlide {
+    /// Supports finite nonzero targets in -64..=64 and local height ranges.
+    pub fn new(bottom: [i32; 2], top: [i32; 2], targets: [f64; 2]) -> Option<Self> {
+        if bottom[1] > top[0] || !targets.iter().all(|v| *v != 0.0 && (-64.0..=64.0).contains(v)) {
+            return None;
+        }
+        Some(Self {
+            bottom_blend: YClampedGradient::new(bottom[0], bottom[1], 0.0, 1.0)?,
+            top_blend: YClampedGradient::new(top[0], top[1], 1.0, 0.0)?,
+            bottom_target: targets[0],
+            top_target: targets[1],
+        })
+    }
+
+    pub fn sample(&self, y: i32, source: f64) -> Option<f64> {
+        if !(-1_000_000.0..=1_000_000.0).contains(&source) {
+            return None;
+        }
+        let upper = self.top_target + self.top_blend.sample(y) * (source - self.top_target);
+        Some(self.bottom_target + self.bottom_blend.sample(y) * (upper - self.bottom_target))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_1_21_11_vertical_density_slides() {
+        let fixtures = include_str!("../../../tools/datagen/worldgen-vertical-slide-1.21.11.txt");
+        assert_eq!(fixtures.lines().count(), 45);
+        let layouts = [
+            ([-64, -40], [240, 256], [0.1171875, -0.078125], [-0.3125, 0.9375]),
+            ([-64, -40], [304, 320], [0.4, -0.078125], [1.3, -0.25]),
+            ([0, 24], [112, 128], [-0.55, 0.725], [-0.95, 1.7]),
+        ];
+        for row in fixtures.lines() {
+            let mut cells = row.split_ascii_whitespace();
+            assert_eq!(cells.next(), Some("slide"));
+            let i: usize = cells.next().unwrap().parse().unwrap();
+            let y = cells.next().unwrap().parse().unwrap();
+            let (bottom, top, target, [from, to]) = layouts[i];
+            let source = YClampedGradient::new(-100, 420, from, to).unwrap().sample(y);
+            assert_eq!(
+                source.to_bits(),
+                u64::from_str_radix(cells.next().unwrap(), 16).unwrap(),
+                "{row}"
+            );
+            let output = VerticalSlide::new(bottom, top, target)
+                .unwrap()
+                .sample(y, source)
+                .unwrap();
+            assert_eq!(
+                output.to_bits(),
+                u64::from_str_radix(cells.next().unwrap(), 16).unwrap(),
+                "{row}"
+            );
+            assert!(cells.next().is_none());
+        }
+    }
+
+    #[test]
+    fn vertical_slide_rejects_invalid_tapers_and_density() {
+        assert!(VerticalSlide::new([0, 24], [23, 40], [1.0, -1.0]).is_none());
+        assert!(VerticalSlide::new([4, 0], [24, 40], [1.0, -1.0]).is_none());
+        assert!(VerticalSlide::new([0, 24], [40, 24], [1.0, -1.0]).is_none());
+        assert!(VerticalSlide::new([0, 24], [24, 40], [0.0, -1.0]).is_none());
+        assert!(VerticalSlide::new([0, 24], [24, 40], [1.0, f64::INFINITY]).is_none());
+        let slide = VerticalSlide::new([0, 24], [24, 40], [1.0, -1.0]).unwrap();
+        assert_eq!(slide.sample(24, f64::NAN), None);
+        assert_eq!(slide.sample(24, 1_000_002.0), None);
+    }
 
     #[test]
     fn java_1_21_11_density_cell_interpolation() {

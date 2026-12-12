@@ -14,6 +14,8 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const paneSlabFixture = process.env.MC_PLAIN_PANE_SLAB_FACES === '1'
+const paneWet = paneSlabFixture && process.env.MC_PLAIN_PANE_WET === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-connections-'))
 const binary = process.env.MC_PLAIN_CONNECTIONS_BINARY
   ? resolve(process.env.MC_PLAIN_CONNECTIONS_BINARY)
@@ -54,7 +56,10 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental) await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-neighbor-connections = true\n')
+  if (experimental || paneSlabFixture) await writeFile(join(cwd, 'morecore.toml'),
+    '[world]\nexperimental-neighbor-connections = true\n' +
+    (paneSlabFixture && experimental ? 'experimental-pane-slab-faces = true\n' : '') +
+    (paneWet ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -148,7 +153,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === 'grass_block',
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (paneWet ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -191,6 +196,37 @@ async function check (server, actor, viewer, enabled) {
   }
   const connect = (position, east, west, label) => wait(() => chain(position, east, west), label)
 
+  if (paneSlabFixture) {
+    const pane = glass.offset(0, paneWet ? -1 : 0, 0)
+    const other = pane.offset(1, 0, 0)
+    const slab = pane.offset(-1, 0, 0)
+    const material = 'stone_slab'
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const intact = () => prop(pane, 'waterlogged', paneWet) &&
+      both(state => block(state, pane)?.name === 'blue_stained_glass_pane')
+    await place('blue_stained_glass_pane', 0, pane)
+    await place('glass_pane', 1, other)
+    await connect(pane, true, false, 'ordinary cross-seam pane arm no longer works')
+    assert.ok(intact())
+    await place(material, 2, slab)
+    await wait(() => prop(slab, 'type', 'bottom'), 'expected partial slab fixture')
+    await sendFence()
+    assert.ok(chain(pane, true, false) && intact(), 'partial slab provided a full face or changed pane state')
+    await place(material, 2, slab)
+    await wait(() => prop(slab, 'type', 'double') && prop(slab, 'waterlogged', false), 'slab did not merge dry')
+    if (enabled) {
+      await connect(pane, true, true, 'dry double slab did not add its own pane arm')
+    } else {
+      await sendFence()
+      assert.ok(chain(pane, true, false), 'neighbor opt-in alone unexpectedly added slab face')
+    }
+    assert.ok(intact())
+    await dig(slab)
+    await connect(pane, true, false, 'removing double slab did not clear just its own side')
+    assert.ok(intact())
+    console.log(`PASS ${actor.version}: ${enabled ? 'double slab connects then clears only its side' : 'slab connections remain separately disabled'}; ${paneWet ? 'wet' : 'dry'} pane state preserved.`)
+    return
+  }
   const ground = actor.legacy ? { onGround: true } :
     { flags: { onGround: true, hasHorizontalCollision: false } }
   actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })

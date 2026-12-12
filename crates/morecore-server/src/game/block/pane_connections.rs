@@ -33,11 +33,20 @@ fn ordinary_full_block(name: &str) -> bool {
     )
 }
 
+/// The complete side of a dry double slab is a known full face. Single
+/// slabs never supply a full horizontal face, regardless of half.
+fn full_dry_slab(state: BlockState) -> bool {
+    block_has_tag(state.block_id(), "slabs")
+        && state.get("type") == Some("double")
+        && state.get("waterlogged") == Some("false")
+}
+
 /// Neighbors must be supplied in North, East, South, West order. An unknown
 /// neighbor leaves the existing side unchanged. No other properties are written.
 pub(in crate::game) fn connected_pane(
     mut state: BlockState,
     neighbors: [Option<BlockState>; 4],
+    slab_faces: bool,
 ) -> Option<BlockState> {
     if !is_pane_or_bars(state) {
         return None;
@@ -49,7 +58,8 @@ pub(in crate::game) fn connected_pane(
         let name = neighbor.block().name;
         let connect = is_pane_or_bars(neighbor)
             || block_has_tag(neighbor.block_id(), "walls")
-            || ordinary_full_block(name);
+            || ordinary_full_block(name)
+            || (slab_faces && full_dry_slab(neighbor));
         let value = if connect { "true" } else { "false" };
         if state.get(side) != Some(value) {
             state = state.with(side, value)?;
@@ -64,6 +74,10 @@ mod tests {
 
     fn block(name: &str) -> BlockState {
         BlockState::default_of(name).unwrap()
+    }
+
+    fn legacy(state: BlockState, neighbors: [Option<BlockState>; 4]) -> Option<BlockState> {
+        connected_pane(state, neighbors, false)
     }
 
     fn connections(state: BlockState) -> [bool; 4] {
@@ -92,9 +106,9 @@ mod tests {
         ] {
             let plain = block("glass_pane");
             let neighbor = block(&format!("{color}_stained_glass_pane"));
-            let connected = connected_pane(plain, [Some(neighbor), None, None, None]).unwrap();
+            let connected = legacy(plain, [Some(neighbor), None, None, None]).unwrap();
             assert!(connections(connected)[0]);
-            let connected = connected_pane(neighbor, [None, Some(plain), None, None]).unwrap();
+            let connected = legacy(neighbor, [None, Some(plain), None, None]).unwrap();
             assert!(connections(connected)[1]);
         }
     }
@@ -105,7 +119,7 @@ mod tests {
             "blue_stained_glass_pane[north=false,east=true,south=true,west=true,waterlogged=true]",
         )
         .unwrap();
-        let connected = connected_pane(
+        let connected = legacy(
             initial,
             [
                 Some(block("andesite")),
@@ -124,7 +138,7 @@ mod tests {
     fn panes_bars_and_walls_join_symmetrically_without_using_glass_cubes() {
         for name in ["iron_bars", "glass_pane", "red_stained_glass_pane"] {
             let initial = block(name);
-            let connected = connected_pane(
+            let connected = legacy(
                 initial,
                 [
                     Some(block("iron_bars")),
@@ -136,8 +150,8 @@ mod tests {
             .unwrap();
             assert_eq!(connections(connected), [true, true, true, false]);
         }
-        assert_eq!(connected_pane(BlockState(u16::MAX), [None; 4]), None);
-        assert_eq!(connected_pane(block("oak_fence"), [None; 4]), None);
+        assert_eq!(legacy(BlockState(u16::MAX), [None; 4]), None);
+        assert_eq!(legacy(block("oak_fence"), [None; 4]), None);
     }
 
     #[test]
@@ -156,14 +170,36 @@ mod tests {
             let iron = block("iron_bars");
             let red = block("red_stained_glass_pane");
             let wall = block("brick_wall");
-            let linked =
-                connected_pane(wet, [Some(iron), Some(red), Some(wall), Some(block("glass"))]).unwrap();
+            let linked = legacy(wet, [Some(iron), Some(red), Some(wall), Some(block("glass"))]).unwrap();
             assert_eq!(connections(linked), [true, true, true, false]);
             assert_eq!(linked.get("waterlogged"), Some("true"));
             for other in [iron, red] {
-                let reciprocated = connected_pane(other, [None, None, None, Some(wet)]).unwrap();
+                let reciprocated = legacy(other, [None, None, None, Some(wet)]).unwrap();
                 assert!(connections(reciprocated)[3]);
             }
         }
+    }
+    #[test]
+    fn only_dry_double_slab_supports_the_opted_in_pane_face() {
+        let wet = block("blue_stained_glass_pane")
+            .with("waterlogged", "true")
+            .unwrap();
+        let initial = wet.with("east", "true").unwrap();
+        let slab = block("stone_slab").with("type", "double").unwrap();
+        let partial = block("oak_slab");
+        let impossible_wet_double = slab.with("waterlogged", "true").unwrap();
+        let neighbors = [Some(slab), None, Some(partial), Some(impossible_wet_double)];
+        let connected = connected_pane(initial, neighbors, true).unwrap();
+        assert_eq!(connections(connected), [true, true, false, false]);
+        assert_eq!(connected.get("waterlogged"), Some("true"));
+        assert_eq!(connected.block_id(), wet.block_id());
+        assert_eq!(
+            connections(connected_pane(initial, neighbors, false).unwrap()),
+            [false, true, false, false]
+        );
+        assert_eq!(
+            connections(connected_pane(connected, [Some(BlockState::AIR), None, None, None], true).unwrap()),
+            [false, true, false, false]
+        );
     }
 }
