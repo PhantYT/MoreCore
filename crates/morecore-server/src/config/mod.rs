@@ -114,6 +114,7 @@ pub struct ServerConfig {
     pub experimental_block_use: bool,
     pub experimental_survival_cauldron_water: bool,
     pub experimental_survival_cauldron_lava_draw: bool,
+    pub experimental_survival_cauldron_lava_refill: bool,
     pub experimental_survival_cauldron_refill: bool,
     pub experimental_plain_flower_pots: bool,
     pub experimental_static_armor_stand: bool,
@@ -527,6 +528,9 @@ impl ServerConfig {
                 && core.world.experimental_block_use
                 && !core.world.persistent,
             experimental_survival_cauldron_lava_draw: core.world.experimental_survival_cauldron_lava_draw
+                && core.world.experimental_block_use
+                && !core.world.persistent,
+            experimental_survival_cauldron_lava_refill: core.world.experimental_survival_cauldron_lava_refill
                 && core.world.experimental_block_use
                 && !core.world.persistent,
             experimental_survival_cauldron_refill: core.world.experimental_survival_cauldron_refill

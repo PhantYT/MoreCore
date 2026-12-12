@@ -1641,6 +1641,26 @@ pub(in crate::game) fn isolated_wall_hanging_sign_loses_support(
         && other.is_air()
 }
 
+/// A wet wall-hanging sign releases its contained source only if the
+/// broken stone was an end support and the other end is known empty.
+pub(in crate::game) fn wet_wall_hanging_sign_after_stone_loss(
+    sign: BlockState,
+    broken: BlockState,
+    other: impl FnOnce() -> Option<BlockState>,
+    face: Direction,
+) -> Option<BlockState> {
+    if !wall_hanging_sign_end(sign, face)
+        || sign.get("waterlogged") != Some("true")
+        || !broken.is_valid()
+        || broken.block().name != "stone"
+    {
+        return None;
+    }
+    isolated_wall_hanging_sign_loses_support(sign.with("waterlogged", "false")?, broken, other()?, face)
+        .then(|| BlockState::parse("water[level=0]"))
+        .flatten()
+}
+
 /// Wall variant on a side face, standing variant on a floor; under a ceiling, the wall variant
 /// against the block in front of the player if there is one. Hanging signs hang under ceilings.
 fn standing_or_wall(
@@ -2108,6 +2128,33 @@ mod soil_tests {
         );
         assert_eq!(dry_vine_after_ceiling_loss(lateral, stone, |_| None), None);
         assert_eq!(dry_vine_after_ceiling_loss(top, BlockState::AIR, |_| None), None);
+    }
+
+    #[test]
+    fn wet_wall_hanging_sign_requires_its_last_exact_stone_end() {
+        let block = |s: &str| BlockState::parse(s).unwrap();
+        let sign = block("oak_wall_hanging_sign[facing=north,waterlogged=true]");
+        let stone = block("stone");
+        let water = Some(block("water[level=0]"));
+        for face in Direction::ALL {
+            assert_eq!(
+                wet_wall_hanging_sign_after_stone_loss(sign, stone, || Some(BlockState::AIR), face),
+                if face.axis() == "x" { water } else { None }
+            );
+        }
+        assert_eq!(
+            wet_wall_hanging_sign_after_stone_loss(sign, stone, || Some(stone), East),
+            None
+        );
+        assert_eq!(
+            wet_wall_hanging_sign_after_stone_loss(sign, stone, || None, East),
+            None
+        );
+        let dry = sign.with("waterlogged", "false").unwrap();
+        assert_eq!(
+            wet_wall_hanging_sign_after_stone_loss(dry, stone, || Some(BlockState::AIR), East),
+            None
+        );
     }
 
     #[test]

@@ -25,7 +25,8 @@ const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1'
 const seaPickleWetFixture = process.env.MC_PLAIN_WET_SEA_PICKLE_SUPPORT === '1'
 const wetLanternFixture = process.env.MC_PLAIN_WET_LANTERN_SUPPORT === '1'
 const wetWallSignFixture = process.env.MC_PLAIN_WET_WALL_SIGN_SUPPORT === '1'
-const wetStandingSignFixture = wetWallSignFixture || process.env.MC_PLAIN_WET_STANDING_SIGN_SUPPORT === '1'
+const wetWallHangingSignFixture = process.env.MC_PLAIN_WET_WALL_HANGING_SIGN_SUPPORT === '1'
+const wetStandingSignFixture = wetWallHangingSignFixture || wetWallSignFixture || process.env.MC_PLAIN_WET_STANDING_SIGN_SUPPORT === '1'
 const wetLadderFixture = process.env.MC_PLAIN_WET_LADDER_SUPPORT === '1'
 const wetAmethystFixture = process.env.MC_PLAIN_WET_AMETHYST_SUPPORT === '1'
 const scaffoldPillarFixture = process.env.MC_PLAIN_SCAFFOLDING_STONE_PILLAR === '1'
@@ -2889,6 +2890,41 @@ async function check (server, actor, viewer, enabled) {
     await wait(() => enabled ? have(wet, 'water') && prop(wet, 'level', 0) : have(wet, 'oak_wall_sign'),
       'waterlogged wall sign did not restore its source after the exact backing broke')
     console.log(`PASS ${actor.version}: exact wet wall sign Stone backing loss (flag ${enabled}).`)
+    return
+  }
+  if (wetWallHangingSignFixture && !actor.legacy) {
+    const sign = at(0, 2).offset(0, -1, 0)
+    const west = sign.offset(-1, 0, 0)
+    const east = sign.offset(1, 0, 0)
+    const side = sign.offset(0, 0, 1)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const mounted = () => have(sign, 'oak_wall_hanging_sign') &&
+      prop(sign, 'facing', 'north') && prop(sign, 'waterlogged', true)
+    const breakStone = async pos => {
+      select(4)
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'actual hanging sign backing did not break')
+    }
+    for (const pos of [west, east, side]) await place('stone', 0, pos)
+    actor.bot._client.write('look', { yaw: 0, pitch: 0, flags: { onGround: true, hasHorizontalCollision: false } })
+    actor.bot._client.write('set_creative_slot', { slot: 37,
+      item: Item.toNotch(new Item(actor.bot.registry.itemsByName.oak_hanging_sign.id, 1)) })
+    select(1)
+    use(west, 5, [1, 0.5, 0.5])
+    await wait(mounted, 'actual waterlogged wall hanging sign did not place between stone ends')
+    await breakStone(side)
+    await sendFence()
+    assert.ok(mounted(), 'off-axis edit removed the wet sign')
+    await breakStone(west)
+    await sendFence()
+    assert.ok(mounted() && have(east, 'stone'), 'removing one of two ends removed the wet sign')
+    await breakStone(east)
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: actual wet wall hanging sign stayed attached with one stone end, then its last end was broken.`)
+    await wait(() => enabled ? have(sign, 'water') && prop(sign, 'level', 0) : mounted(),
+      'wet hanging sign did not return its exact source after loss of the last stone end')
+    console.log(`PASS ${actor.version}: only the last exact stone end affects a wet wall hanging sign (flag ${enabled}).`)
     return
   }
   if (wetStandingSignFixture) {

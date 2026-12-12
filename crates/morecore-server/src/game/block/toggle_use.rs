@@ -257,6 +257,13 @@ pub(in super::super) fn fill_lava_cauldron(state: BlockState) -> Option<BlockSta
     BlockState::default_of("lava_cauldron")
 }
 
+/// Survival refill only accepts the actual empty cauldron, never replacing
+/// water, powder snow, or an already-full lava cauldron.
+pub(in super::super) fn fill_survival_lava_cauldron(state: BlockState) -> Option<BlockState> {
+    let full = fill_lava_cauldron(state)?;
+    (full != state).then_some(full)
+}
+
 /// Fill an empty or powder-snow cauldron to level three; other contents are unchanged.
 pub(in super::super) fn fill_powder_snow_cauldron(state: BlockState) -> Option<BlockState> {
     if !state.is_valid() || !matches!(state.block().name, "cauldron" | "powder_snow_cauldron") {
@@ -1086,6 +1093,25 @@ mod tests {
             }
         }
         assert_eq!(fill_lava_cauldron(BlockState(u16::MAX)), None);
+    }
+
+    #[test]
+    fn survival_lava_refill_requires_the_exact_empty_cauldron() {
+        let block = |name| BlockState::parse(name).unwrap();
+        assert_eq!(
+            fill_survival_lava_cauldron(block("cauldron")),
+            Some(block("lava_cauldron"))
+        );
+        for name in [
+            "lava_cauldron",
+            "water_cauldron[level=1]",
+            "water_cauldron[level=3]",
+            "powder_snow_cauldron[level=1]",
+            "stone",
+        ] {
+            assert_eq!(fill_survival_lava_cauldron(block(name)), None);
+        }
+        assert_eq!(fill_survival_lava_cauldron(BlockState(u16::MAX)), None);
     }
 
     #[test]

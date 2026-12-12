@@ -1614,10 +1614,22 @@ impl Region {
                     && mount.chunk() == pos.chunk()
                     && self.may_build_at(ctx, i, mount)
                     && !changes.iter().any(|&(p, _)| p == mount)
-                    && let Some(water) = self
-                        .chunks
-                        .loaded_terrain_block(mount)
-                        .and_then(|sign| block::wet_sign_after_stone_loss(sign, state, face))
+                    && let Some(water) = self.chunks.loaded_terrain_block(mount).and_then(|sign| {
+                        block::wet_sign_after_stone_loss(sign, state, face).or_else(|| {
+                            block::wet_wall_hanging_sign_after_stone_loss(
+                                sign,
+                                state,
+                                || {
+                                    let opposite = mount.relative(face);
+                                    if opposite.chunk() != pos.chunk() {
+                                        return None;
+                                    }
+                                    self.chunks.loaded_terrain_block(opposite)
+                                },
+                                face,
+                            )
+                        })
+                    })
                 {
                     changes.push((mount, water));
                 }
@@ -6255,7 +6267,10 @@ impl Region {
         let is_lava = ctx.config.experimental_survival_cauldron_lava_draw
             && p.version != ProtocolVersion::V1_16_5
             && state.block().name == "lava_cauldron";
-        if !is_water && !is_lava {
+        let can_refill_lava = ctx.config.experimental_survival_cauldron_lava_refill
+            && p.version != ProtocolVersion::V1_16_5
+            && state.block().name == "cauldron";
+        if !is_water && !is_lava && !can_refill_lava {
             return false;
         }
         // An offhand click is only admitted when the main hand would have
@@ -6271,7 +6286,8 @@ impl Region {
         };
         let action = match info.name {
             "bucket" if is_lava => CauldronBucketUse::DrawLava,
-            "bucket" => CauldronBucketUse::Draw,
+            "bucket" if is_water => CauldronBucketUse::Draw,
+            "lava_bucket" if can_refill_lava => CauldronBucketUse::RefillLava,
             "water_bucket" if is_water && ctx.config.experimental_survival_cauldron_refill => {
                 CauldronBucketUse::Refill
             }
@@ -6297,6 +6313,7 @@ impl Region {
         let after = match action {
             CauldronBucketUse::Draw => block::toggle_use::bucket_cauldron(state, false),
             CauldronBucketUse::DrawLava => block::toggle_use::bucket_cauldron(state, true),
+            CauldronBucketUse::RefillLava => block::toggle_use::fill_survival_lava_cauldron(state),
             CauldronBucketUse::Refill => block::toggle_use::fill_survival_water_cauldron(state),
         }
         .filter(|&after| fresh && reachable && self.can_change_blocks_raw(ctx, &[(pos, after)]));
@@ -6683,7 +6700,8 @@ impl Region {
         }
         if may_use_block
             && (ctx.config.experimental_survival_cauldron_water
-                || ctx.config.experimental_survival_cauldron_lava_draw)
+                || ctx.config.experimental_survival_cauldron_lava_draw
+                || ctx.config.experimental_survival_cauldron_lava_refill)
             && self.try_exchange_cauldron(ctx, i, hand, (pos, face), sequence)
         {
             return;

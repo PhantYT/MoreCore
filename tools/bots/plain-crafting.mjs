@@ -38,7 +38,8 @@ const testWorkbenchCompass = process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
 const testCauldronOffhand = process.env.MC_PLAIN_SURVIVAL_CAULDRON_OFFHAND === '1'
 const testCauldronTopup = process.env.MC_PLAIN_SURVIVAL_CAULDRON_TOPUP === '1'
 const testCauldronRefill = testCauldronTopup || testCauldronOffhand || process.env.MC_PLAIN_SURVIVAL_CAULDRON_REFILL === '1'
-const testCauldronLava = process.env.MC_PLAIN_SURVIVAL_CAULDRON_LAVA_DRAW === '1'
+const testCauldronLavaRefill = process.env.MC_PLAIN_SURVIVAL_CAULDRON_LAVA_REFILL === '1'
+const testCauldronLava = testCauldronLavaRefill || process.env.MC_PLAIN_SURVIVAL_CAULDRON_LAVA_DRAW === '1'
 const testCauldronWater = testCauldronLava || testCauldronRefill || process.env.MC_PLAIN_SURVIVAL_CAULDRON_WATER === '1'
 const testWorkbenchHotbarResult = process.env.MC_PLAIN_WORKBENCH_HOTBAR_RESULT === '1'
 const testWorkbenchBucket = testWorkbenchHotbarResult || testCauldronWater || process.env.MC_PLAIN_WORKBENCH_BUCKET === '1'
@@ -125,7 +126,8 @@ async function launch (label, experimental, stems) {
     (testDeathGrid && experimental ? 'experimental-vitals = true\nexperimental-death = true\n' : '') +
     ((testWorkbench || testFurnaceCoalBlock) && experimental ? 'experimental-workbench = true\n' : '') +
     (testCauldronWater && experimental ? 'experimental-block-use = true\nexperimental-survival-cauldron-water = true\n' : '') +
-    (testCauldronLava && label === 'lava-draw-on' ? 'experimental-survival-cauldron-lava-draw = true\n' : '') +
+    ((label === 'lava-draw-on' || label === 'lava-refill-on') ? 'experimental-survival-cauldron-lava-draw = true\n' : '') +
+    (label === 'lava-refill-on' ? 'experimental-survival-cauldron-lava-refill = true\n' : '') +
     (testCauldronRefill && experimental ? 'experimental-survival-cauldron-refill = true\n' : '') +
     (testWorkbench ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:crafting_table"\n' : '') +
     (testFurnace ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:furnace"\n' : '') +
@@ -1838,7 +1840,7 @@ async function check (server, state, index, enabled, stems) {
           assert.equal(Number(block()?.getProperties()?.level), 3, 'empty main-hand packet used offhand bucket')
         }
         if (modernLava) {
-          const expected = server.label === 'lava-draw-on'
+          const expected = server.label !== 'lava-draw-off'
           assert.ok(filled(), 'lava was not present immediately before a real crafted singleton draw')
           console.log(`CONTROL ${state.version}: real lava cauldron and a native workbench-made attested singleton bucket.`)
           use(target, ++state.action, hand)
@@ -1850,6 +1852,22 @@ async function check (server, state, index, enabled, stems) {
           await packetFence()
           assert.deepEqual(liveState(), { 36: 'iron_ingot:1',
             [bucketSlot]: expected ? 'lava_bucket:1' : 'bucket:1', 44: 'bucket:1' })
+          if (testCauldronLavaRefill && expected) {
+            const refill = server.label === 'lava-refill-on'
+            const refillSeq = ++state.action
+            use(target, refillSeq, hand)
+            await packetFence()
+            assert.equal(block()?.name, refill ? 'lava_cauldron' : 'cauldron',
+              'genuine lava bucket did not respect the independent refill switch')
+            assert.equal(itemName(state.slots[bucketSlot]), refill ? 'bucket:1' : 'lava_bucket:1')
+            use(target, refillSeq, hand)
+            await packetFence()
+            assert.equal(block()?.name, refill ? 'lava_cauldron' : 'cauldron',
+              'same-sequence refill replay must not draw the returned lava')
+            assert.deepEqual(liveState(), { 36: 'iron_ingot:1',
+              [bucketSlot]: refill ? 'bucket:1' : 'lava_bucket:1', 44: 'bucket:1' })
+            console.log(`PASS ${state.version}: lava refill opt-in ${refill}, one volume and both buckets conserved.`)
+          }
           console.log(`PASS ${state.version}: lava draw opt-in ${expected}, no duplicate output or bucket debit.`)
           return
         }
@@ -3062,7 +3080,8 @@ try {
     : testFurnaceShiftWhole
       ? [['default-off', false], ['shift-stack-off', true], ['opt-in', true]]
       : testCauldronLava
-        ? [['lava-draw-off', true], ['lava-draw-on', true]]
+        ? [['lava-draw-off', true], ['lava-draw-on', true],
+            ...(testCauldronLavaRefill ? [['lava-refill-on', true]] : [])]
         : [['default-off', false], ['opt-in', true]]
   for (const [label, enabled, stems] of cases) {
     const server = await launch(label, enabled, stems)

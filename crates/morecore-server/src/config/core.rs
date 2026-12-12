@@ -58,6 +58,8 @@ experimental-furnace-retain-heat = false
 # Optional singleton bucket draw from a full water cauldron.
 experimental-survival-cauldron-water = false
 experimental-survival-cauldron-lava-draw = false
+# Optional singleton lava bucket refill of an empty modern cauldron.
+experimental-survival-cauldron-lava-refill = false
 experimental-survival-cauldron-refill = false
 # Optional starvation damage; requires volatile vitals, not experimental food.
 experimental-starvation = false
@@ -205,6 +207,7 @@ pub struct WorldSection {
     pub experimental_block_use: bool,
     pub experimental_survival_cauldron_water: bool,
     pub experimental_survival_cauldron_lava_draw: bool,
+    pub experimental_survival_cauldron_lava_refill: bool,
     pub experimental_survival_cauldron_refill: bool,
     pub experimental_plain_flower_pots: bool,
     pub experimental_static_armor_stand: bool,
@@ -373,6 +376,7 @@ impl Default for WorldSection {
             experimental_block_use: false,
             experimental_survival_cauldron_water: false,
             experimental_survival_cauldron_lava_draw: false,
+            experimental_survival_cauldron_lava_refill: false,
             experimental_survival_cauldron_refill: false,
             experimental_plain_flower_pots: false,
             experimental_static_armor_stand: false,

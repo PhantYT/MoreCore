@@ -360,6 +360,17 @@ fn write_section(tag: &mut Compound, section: &Section) -> Result<()> {
 
 type GatewayExits = BTreeMap<(i32, i32, i32), Option<BlockPos>>;
 
+fn gateway_exits_from_retained(
+    chunk: &Chunk,
+    document: &Compound,
+    retained_duplicate_keys: bool,
+) -> Option<Arc<GatewayExits>> {
+    if retained_duplicate_keys {
+        return None;
+    }
+    exact_gateway_exits(chunk, document)
+}
+
 /// Index trusted links once as the retained document is loaded. A live block check at lookup
 /// still prevents an obsolete entity from being used after in-memory terrain changes.
 fn exact_gateway_exits(chunk: &Chunk, document: &Compound) -> Option<Arc<GatewayExits>> {
@@ -900,7 +911,9 @@ impl ChunkNbt {
         chunk.recalculate_heightmaps();
         // Runtime light uses the core's current approximations, not foreign cached light.
         chunk.recalculate_light();
-        let gateway_exits = exact_gateway_exits(&chunk, &original);
+        // The compound view has already collapsed duplicate keys. Keep the
+        // terrain readable but never use such a view to authorize a gateway trip.
+        let gateway_exits = gateway_exits_from_retained(&chunk, &original, retained_duplicate_keys);
         let retained_block_ticks = RetainedTicks::from_canonical_document(&original, &chunk, TickKind::Block);
         let retained_fluid_ticks = RetainedTicks::from_canonical_document(&original, &chunk, TickKind::Fluid);
         let terrain_edit_blocker = if retained_duplicate_keys {
@@ -1269,6 +1282,59 @@ mod tests {
             assert_eq!(fixture(vec![entry]).end_gateway_exit(source), None);
         }
         assert_eq!(fixture(vec![valid.clone(), valid]).end_gateway_exit(source), None);
+    }
+
+    #[test]
+    fn ambiguous_retained_end_gateway_stays_readable_but_has_no_travel_link() {
+        let dimension = Dimension::End;
+        let source = BlockPos::new(-527, 60, 502);
+        let target = BlockPos::new(1_200, 80, -1_000);
+        let biome = biome_by_name("the_end").unwrap();
+        let mut chunk = Chunk::new_in_dimension(
+            source.chunk(),
+            dimension.min_y(),
+            dimension.height(),
+            biome,
+            dimension,
+        );
+        let gateway = BlockState::parse("end_gateway").unwrap();
+        chunk.set_block(source.x & 15, source.y, source.z & 15, gateway);
+        let record = |destination: BlockPos| {
+            Compound::new()
+                .with("id", "minecraft:end_gateway")
+                .with("x", source.x)
+                .with("y", source.y)
+                .with("z", source.z)
+                .with("ExactTeleport", 1_i8)
+                .with(
+                    "exit_portal",
+                    Tag::IntArray(vec![destination.x, destination.y, destination.z]),
+                )
+        };
+        let root = parsed(&ChunkNbt::from_chunk(chunk).encode().unwrap())
+            .with("block_entities", List::Compound(vec![record(source)]));
+        let other = Compound::new().with("block_entities", List::Compound(vec![record(target)]));
+        let mut raw = serialized(&root);
+        assert_eq!(raw.pop(), Some(0));
+        let mut fragment = Vec::new();
+        write_named(&mut fragment, "", &other).unwrap();
+        raw.extend_from_slice(&fragment[3..]); // append the named entry and root terminator.
+
+        let doc = ChunkNbt::decode_in_dimension(
+            &raw,
+            source.chunk(),
+            dimension.min_y(),
+            dimension.height(),
+            biome,
+            dimension,
+        )
+        .unwrap();
+        assert_eq!(doc.chunk().block(source.x & 15, source.y, source.z & 15), gateway);
+        assert_eq!(doc.end_gateway_exit(source), None);
+        assert!(matches!(
+            doc.encode(),
+            Err(ChunkNbtError::UnsafeEdit("duplicate NBT key"))
+        ));
     }
 
     #[test]

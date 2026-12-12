@@ -111,6 +111,7 @@ impl PlainDropPlan {
 pub(super) enum CauldronBucketUse {
     Draw,
     DrawLava,
+    RefillLava,
     Refill,
 }
 
@@ -119,6 +120,7 @@ impl CauldronBucketUse {
         match self {
             Self::Draw => ("bucket", "water_bucket"),
             Self::DrawLava => ("bucket", "lava_bucket"),
+            Self::RefillLava => ("lava_bucket", "bucket"),
             Self::Refill => ("water_bucket", "bucket"),
         }
     }
@@ -1895,6 +1897,13 @@ mod tests {
         assert!(inventory.exchange_cauldron_bucket(current, CauldronBucketUse::DrawLava));
         assert_eq!(inventory.main_hand(), Some(lava));
         assert!(!inventory.exchange_cauldron_bucket(current, CauldronBucketUse::DrawLava));
+        let refill = inventory
+            .plan_cauldron_bucket(Hand::Main, CauldronBucketUse::RefillLava)
+            .unwrap();
+        assert!(!inventory.exchange_cauldron_bucket(current, CauldronBucketUse::RefillLava));
+        assert!(inventory.exchange_cauldron_bucket(refill, CauldronBucketUse::RefillLava));
+        assert_eq!(inventory.main_hand(), Some(empty));
+        assert!(!inventory.exchange_cauldron_bucket(refill, CauldronBucketUse::RefillLava));
     }
 
     #[test]
