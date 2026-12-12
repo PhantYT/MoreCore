@@ -3,7 +3,7 @@
 
 use morecore_protocol::codec::angle_byte;
 use morecore_protocol::packets::play::{
-    CollectItem, EntityAnimation, EquipmentSlot, ItemEntityAppearance, MoveEntity, RemoveEntities,
+    CollectItem, EntityAnimation, EquipmentSlot, ItemEntityAppearance, ItemStack, MoveEntity, RemoveEntities,
     RotateHead, SetEntityData, SetEquipment, SpawnEntity, SpawnKind, TeleportEntity,
 };
 use morecore_types::{ChunkPos, GameMode, ProtocolVersion};
@@ -687,18 +687,29 @@ fn full_equipment(target: &Player) -> Option<SetEquipment> {
     })
 }
 
+type EquipmentSnapshot = [Option<ItemStack>; 6];
+
+fn tracked_equipment_change(p: &mut Player) -> Option<(EquipmentSnapshot, EquipmentSnapshot)> {
+    // When the next viewer starts tracking, update_visibility seeds a fresh
+    // full snapshot before spawning; nobody uses an unseen player's old values.
+    if p.viewers.is_empty() {
+        return None;
+    }
+    let before = p.equipment_sent;
+    let now = p.equipment();
+    if now == before {
+        return None;
+    }
+    p.equipment_sent = now;
+    Some((before, now))
+}
+
 /// Held and worn items that changed since the last tick, to every viewer.
 fn broadcast_equipment(g: &mut Region, ctx: &Shared<'_>) {
     for t in 0..g.players.len() {
-        let now = g.players[t].equipment();
-        let before = g.players[t].equipment_sent;
-        if now == before {
+        let Some((before, now)) = tracked_equipment_change(&mut g.players[t]) else {
             continue;
-        }
-        g.players[t].equipment_sent = now;
-        if g.players[t].viewers.is_empty() {
-            continue;
-        }
+        };
         let items = EquipmentSlot::ALL
             .into_iter()
             .zip(now)
@@ -819,6 +830,50 @@ mod tests {
             inbox: VecDeque::new(),
             removed: false,
         }
+    }
+
+    #[test]
+    fn unseen_equipment_does_not_update_wire_baseline_until_tracking_begins() {
+        let mut r = Region::default();
+        let apple = ItemStack::new(morecore_data::item_by_name("apple").unwrap(), 1);
+        let mut target = player(17, [0.5, 65.0, 0.5], 2);
+        let chunk = target.chunk();
+        assert!(target.inventory.insert_plain(apple).is_none());
+        assert_eq!(target.equipment_sent, [None; 6]);
+        assert!(tracked_equipment_change(&mut target).is_none());
+        assert_eq!(target.equipment_sent, [None; 6]);
+        r.add_player(target);
+
+        let mut observer = player(23, [2.5, 65.0, 0.5], 2);
+        observer.view.sent.insert(chunk);
+        r.add_player(observer);
+        update_visibility(&mut r, true);
+        assert!(r.players[0].viewers.contains(&23));
+        assert_eq!(
+            full_equipment(&r.players[0]).unwrap().items,
+            [(EquipmentSlot::MainHand, Some(apple))]
+        );
+        assert!(tracked_equipment_change(&mut r.players[0]).is_none());
+        r.players[0].inventory.swap_hands();
+        let (before, now) = tracked_equipment_change(&mut r.players[0]).unwrap();
+        assert_eq!(before[EquipmentSlot::MainHand as usize], Some(apple));
+        assert_eq!(now[EquipmentSlot::MainHand as usize], None);
+        assert_eq!(now[EquipmentSlot::OffHand as usize], Some(apple));
+        assert!(tracked_equipment_change(&mut r.players[0]).is_none());
+
+        r.players[1].view.sent.clear();
+        update_visibility(&mut r, true);
+        assert!(r.players[0].viewers.is_empty());
+        r.players[0].inventory.swap_hands();
+        assert!(tracked_equipment_change(&mut r.players[0]).is_none());
+        assert_eq!(r.players[0].equipment_sent, now);
+        r.players[1].view.sent.insert(chunk);
+        update_visibility(&mut r, true);
+        assert_eq!(
+            full_equipment(&r.players[0]).unwrap().items,
+            [(EquipmentSlot::MainHand, Some(apple))]
+        );
+        assert!(tracked_equipment_change(&mut r.players[0]).is_none());
     }
 
     #[test]

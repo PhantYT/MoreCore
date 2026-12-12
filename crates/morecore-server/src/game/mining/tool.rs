@@ -89,6 +89,7 @@ pub fn is_supported_pickaxe_target(state: BlockState) -> bool {
                 state.block().name,
                 "stone"
                     | "cobblestone"
+                    | "smooth_stone"
                     | "granite"
                     | "diorite"
                     | "andesite"
@@ -248,6 +249,11 @@ mod tests {
                 pickaxe_break_ticks(rock("cobblestone"), tool),
                 Some(cobble),
                 "{name}"
+            );
+            assert_eq!(
+                pickaxe_break_ticks(rock("smooth_stone"), tool),
+                Some(cobble),
+                "{name}: smooth stone and cobble both have hardness 2"
             );
         }
     }

@@ -69,7 +69,7 @@ pub(super) use place::{
     inactive_switch_uses_face, isolated_rail_uses_floor, isolated_snow_uses_floor,
     isolated_tripwire_hook_uses_face, isolated_wall_hanging_sign_loses_support, known_full_attachment_face,
     moss_carpet_uses_support, pale_moss_column_below_break, pale_moss_tip_after_break, place_with_crop_soil,
-    sea_pickle_after_wet_support_loss, simple_pressure_plate_uses_support,
+    powered_button_uses_stone_face, sea_pickle_after_wet_support_loss, simple_pressure_plate_uses_support,
     single_wall_bell_after_support_gain, single_wall_bell_uses_support, spore_blossom_uses_ceiling,
     standing_torch_uses_support, vertical_bell_uses_support, wall_hanging_sign_end, wall_torch_uses_face,
     wet_ladder_after_support_loss, wet_lantern_after_support_loss, wool_carpet_uses_support,

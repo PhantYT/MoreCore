@@ -863,6 +863,23 @@ pub(in crate::game) fn inactive_switch_uses_face(state: BlockState, face: Direct
     }
 }
 
+/// Powered timed buttons on known solid stone retain their usual
+/// mounting constraints. Permanent switches have separate lifecycle rules.
+pub(in crate::game) fn powered_button_uses_stone_face(
+    state: BlockState,
+    support: BlockState,
+    face: Direction,
+) -> bool {
+    state.is_valid()
+        && support.is_valid()
+        && support.block().name == "stone"
+        && matches!(state.block().name, "oak_button" | "stone_button")
+        && state.get("powered") == Some("true")
+        && state
+            .with("powered", "false")
+            .is_some_and(|dry| inactive_switch_uses_face(dry, face))
+}
+
 pub(in crate::game) fn wall_torch_uses_face(torch: BlockState, face: Direction) -> bool {
     torch.is_valid()
         && face.is_horizontal()
@@ -1700,6 +1717,24 @@ fn second_part(
 mod soil_tests {
     use super::*;
     use morecore_data::item_by_name;
+
+    #[test]
+    fn powered_button_support_matches_own_mount_but_never_a_lever_or_unknown_floor() {
+        let stone = BlockState::default_of("stone").unwrap();
+        for (face, out) in [("wall", East), ("floor", Up), ("ceiling", Down)] {
+            let on = BlockState::parse(&format!("oak_button[face={face},facing=east,powered=true]")).unwrap();
+            assert!(powered_button_uses_stone_face(on, stone, out));
+            assert!(!powered_button_uses_stone_face(on, stone, out.opposite()));
+            assert!(!powered_button_uses_stone_face(on, BlockState::AIR, out));
+            assert!(!powered_button_uses_stone_face(
+                on.with("powered", "false").unwrap(),
+                stone,
+                out
+            ));
+        }
+        let lever = BlockState::parse("lever[face=wall,facing=east,powered=true]").unwrap();
+        assert!(!powered_button_uses_stone_face(lever, stone, East));
+    }
 
     #[test]
     fn wet_ladder_restores_source_only_from_its_exact_stone_face() {

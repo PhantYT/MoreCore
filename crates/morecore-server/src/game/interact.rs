@@ -1518,6 +1518,27 @@ impl Region {
                 }
             }
         }
+        if ctx.config.experimental_powered_button_support
+            && changes[0].1.is_air()
+            && state.block().name == "stone"
+            && self.may_use(pos.chunk())
+        {
+            let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
+            for face in Direction::ALL {
+                let mount = pos.relative(face);
+                if mount.chunk() == pos.chunk()
+                    && (min_y..=max_y).contains(&mount.y)
+                    && self.may_build_at(ctx, i, mount)
+                    && !changes.iter().any(|&(p, _)| p == mount)
+                    && self
+                        .chunks
+                        .loaded_terrain_block(mount)
+                        .is_some_and(|button| block::powered_button_uses_stone_face(button, state, face))
+                {
+                    changes.push((mount, BlockState::AIR));
+                }
+            }
+        }
         if ctx.config.experimental_wet_ladder_support
             && changes[0].1.is_air()
             && state.block().name == "stone"

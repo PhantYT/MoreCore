@@ -27,7 +27,7 @@ const modernRocks = [
   'deepslate', 'cobbled_deepslate', 'polished_deepslate', 'deepslate_bricks', 'deepslate_tiles'
 ]
 assert.ok([
-  'stone', 'stone_bricks', 'polished_andesite', 'polished_granite', 'polished_diorite',
+  'stone', 'smooth_stone', 'stone_bricks', 'polished_andesite', 'polished_granite', 'polished_diorite',
   'cracked_stone_bricks', 'mossy_stone_bricks', 'chiseled_stone_bricks',
   'prismarine', 'prismarine_bricks', 'dark_prismarine',
   'basalt', 'polished_basalt', 'blackstone', 'terracotta', 'red_terracotta', 'end_stone', 'end_stone_bricks',

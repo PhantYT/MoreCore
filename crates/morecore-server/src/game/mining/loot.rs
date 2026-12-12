@@ -23,6 +23,7 @@ pub fn resolve(
         "stone" => "cobblestone",
         "deepslate" => "cobbled_deepslate",
         name @ ("cobblestone"
+        | "smooth_stone"
         | "granite"
         | "diorite"
         | "andesite"
@@ -132,6 +133,7 @@ mod tests {
             for (block, drop) in [
                 ("stone", "cobblestone"),
                 ("cobblestone", "cobblestone"),
+                ("smooth_stone", "smooth_stone"),
                 ("granite", "granite"),
                 ("diorite", "diorite"),
                 ("andesite", "andesite"),
@@ -238,7 +240,6 @@ mod tests {
             "deepslate_brick_slab",
             "deepslate_tile_wall",
             "cracked_deepslate_bricks",
-            "smooth_stone",
             "coal_ore",
             "diamond_ore",
             "deepslate_diamond_ore",

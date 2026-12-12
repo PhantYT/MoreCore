@@ -81,6 +81,7 @@ const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
 const woodTrapdoorFixture = process.env.MC_PLAIN_WOOD_TRAPDOOR_POWER === '1'
 const gatePowerFixture = process.env.MC_PLAIN_FENCE_GATE_POWER === '1'
+const poweredButtonSupportFixture = process.env.MC_PLAIN_POWERED_BUTTON_SUPPORT === '1'
 const noteRepeaterFixture = process.env.MC_PLAIN_NOTE_REPEATER === '1'
 const noteTorchFixture = process.env.MC_PLAIN_NOTE_TORCH === '1'
 const notePowerFixture = process.env.MC_PLAIN_NOTE_POWER === '1'
@@ -133,7 +134,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -196,9 +197,10 @@ async function launch (label, experimental) {
       (lavaFixture && experimental && lavaCobble ? 'experimental-flowing-lava-water-contact = true\n' : '') +
       (concreteFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       (concreteFixture && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
-      (experimental || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
+      (experimental || poweredButtonSupportFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
       (notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
+      (poweredButtonSupportFixture && experimental ? 'experimental-powered-button-support = true\n' : '') +
       (woodTrapdoorFixture && experimental ? 'experimental-direct-wooden-trapdoors = true\n' : '') +
       (noteTorchFixture || noteRepeaterFixture ? 'experimental-flat-wire = true\n' : '') +
       (noteTorchFixture && experimental ? 'experimental-redstone-torches = true\n' : '') +
@@ -2673,6 +2675,43 @@ async function check (server, actor, viewer, enabled) {
       if (enabled) assert.ok(events.every(event => event.pitch === Math.fround(0.5)))
     }
     console.log(`PASS ${actor.version}: mounted torch drives two scheduled note rises and no falling sounds (flag ${enabled}).`)
+    return
+  }
+  if (poweredButtonSupportFixture) {
+    const button = at(0, 2)
+    const actual = button.offset(-1, 0, 0)
+    const opposite = button.offset(1, 0, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const mine = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'active button proof backing was not removed')
+    }
+    await place('stone', 0, actual)
+    await place('stone', 0, opposite)
+    actor.bot._client.write('set_creative_slot', {
+      slot: 37, item: Item.toNotch(new Item(actor.bot.registry.itemsByName.oak_button.id, 1))
+    })
+    select(1)
+    use(actual, 5, [1, 0.5, 0.5])
+    await wait(() => have(button, 'oak_button') && prop(button, 'face', 'wall') &&
+      prop(button, 'facing', 'east') && prop(button, 'powered', false), 'real eastern wall-button mount did not replicate')
+    select(4)
+    use(button, 2, [0.5, 0.5, 0])
+    await wait(() => prop(button, 'powered', true), 'real oak-button press did not enter the timed state')
+    await mine(opposite)
+    assert.ok(have(button, 'oak_button') && prop(button, 'powered', true), 'opposite stone removed the still-pressed button')
+    await mine(actual)
+    await wait(() => enabled ? have(button, 'air') : have(button, 'oak_button'),
+      'exact mount break did not remove the authoritative still-pressed button')
+    if (enabled) {
+      await place('stone', 0, button)
+      await sleep(1750)
+      assert.ok(have(button, 'stone'), 'old timed release replayed into the later stone')
+    } else {
+      await wait(() => prop(button, 'powered', false), 'default-off button did not retain its regular release')
+    }
+    console.log(`PASS ${actor.version}: ${enabled ? 'actual mount break removes pressed button and leaves the replacement after original deadline' : 'active button support patch remains disabled'}.`)
     return
   }
   if (gatePowerFixture) {
