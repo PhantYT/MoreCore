@@ -49,6 +49,81 @@ pub(in super::super) fn toggle_gate(state: BlockState, player: Direction) -> Opt
     }
 }
 
+#[derive(Clone, Copy)]
+pub(in super::super) enum CopperUse {
+    Wax,
+    Scrape,
+}
+
+/// Wax or scrape one known noninteractive copper block without resetting its
+/// orientation, slab shape, or waterlogging. Scraping removes wax first.
+pub(in super::super) fn use_copper(state: BlockState, action: CopperUse) -> Option<BlockState> {
+    const FAMILIES: [[&str; 4]; 6] = [
+        [
+            "copper_block",
+            "exposed_copper",
+            "weathered_copper",
+            "oxidized_copper",
+        ],
+        [
+            "cut_copper",
+            "exposed_cut_copper",
+            "weathered_cut_copper",
+            "oxidized_cut_copper",
+        ],
+        [
+            "cut_copper_slab",
+            "exposed_cut_copper_slab",
+            "weathered_cut_copper_slab",
+            "oxidized_cut_copper_slab",
+        ],
+        [
+            "cut_copper_stairs",
+            "exposed_cut_copper_stairs",
+            "weathered_cut_copper_stairs",
+            "oxidized_cut_copper_stairs",
+        ],
+        [
+            "chiseled_copper",
+            "exposed_chiseled_copper",
+            "weathered_chiseled_copper",
+            "oxidized_chiseled_copper",
+        ],
+        [
+            "copper_grate",
+            "exposed_copper_grate",
+            "weathered_copper_grate",
+            "oxidized_copper_grate",
+        ],
+    ];
+    if !state.is_valid() {
+        return None;
+    }
+    let name = state.block().name;
+    let (base, waxed) = name
+        .strip_prefix("waxed_")
+        .map_or((name, false), |base| (base, true));
+    let (family, age) = FAMILIES.iter().find_map(|family| {
+        family
+            .iter()
+            .position(|&member| member == base)
+            .map(|age| (family, age))
+    })?;
+    let mut next = match (action, waxed) {
+        (CopperUse::Wax, false) => BlockState::default_of(&format!("waxed_{base}")),
+        (CopperUse::Wax, true) => None,
+        (CopperUse::Scrape, true) => BlockState::default_of(base),
+        (CopperUse::Scrape, false) => BlockState::default_of(family[age.checked_sub(1)?]),
+    }?;
+    if next.block().props().count() != state.block().props().count() {
+        return None;
+    }
+    for property in state.block().props() {
+        next = next.with(property.name, state.get(property.name)?)?;
+    }
+    Some(next)
+}
+
 /// Add water to an empty or already-water cauldron; never replace other fluids.
 pub(in super::super) fn fill_water_cauldron(state: BlockState) -> Option<BlockState> {
     if !state.is_valid() || !matches!(state.block().name, "cauldron" | "water_cauldron") {
@@ -204,6 +279,53 @@ pub(in crate::game) fn bite_plain_cake(state: BlockState) -> Option<BlockState> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waxing_and_scraping_preserve_geometry_and_change_only_one_stage() {
+        use CopperUse::{Scrape, Wax};
+        let block = |name| BlockState::parse(name).unwrap();
+        for (oxidized, waxed, weathered) in [
+            ("oxidized_copper", "waxed_oxidized_copper", "weathered_copper"),
+            (
+                "oxidized_chiseled_copper",
+                "waxed_oxidized_chiseled_copper",
+                "weathered_chiseled_copper",
+            ),
+            (
+                "oxidized_copper_grate[waterlogged=true]",
+                "waxed_oxidized_copper_grate[waterlogged=true]",
+                "weathered_copper_grate[waterlogged=true]",
+            ),
+            (
+                "oxidized_cut_copper_slab[type=top,waterlogged=true]",
+                "waxed_oxidized_cut_copper_slab[type=top,waterlogged=true]",
+                "weathered_cut_copper_slab[type=top,waterlogged=true]",
+            ),
+            (
+                "oxidized_cut_copper_stairs[facing=west,half=top,shape=outer_right,waterlogged=true]",
+                "waxed_oxidized_cut_copper_stairs[facing=west,half=top,shape=outer_right,waterlogged=true]",
+                "weathered_cut_copper_stairs[facing=west,half=top,shape=outer_right,waterlogged=true]",
+            ),
+        ] {
+            let (oxidized, waxed, weathered) = (block(oxidized), block(waxed), block(weathered));
+            assert_eq!(use_copper(oxidized, Wax), Some(waxed));
+            assert_eq!(use_copper(waxed, Wax), None);
+            assert_eq!(use_copper(waxed, Scrape), Some(oxidized));
+            assert_eq!(use_copper(oxidized, Scrape), Some(weathered));
+        }
+        let fresh = block("copper_block");
+        assert_eq!(use_copper(fresh, Scrape), None);
+        assert_eq!(use_copper(block("exposed_copper"), Scrape), Some(fresh));
+        for unsupported in [
+            block("raw_copper_block"),
+            block("copper_bulb"),
+            block("copper_door"),
+            BlockState(u16::MAX),
+        ] {
+            assert_eq!(use_copper(unsupported, Wax), None);
+            assert_eq!(use_copper(unsupported, Scrape), None);
+        }
+    }
 
     #[test]
     fn contained_water_refill_accepts_only_empty_or_water_cauldrons() {

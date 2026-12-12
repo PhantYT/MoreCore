@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import mineflayer from 'mineflayer'
+import prismarineItem from 'prismarine-item'
 import { Vec3 } from 'vec3'
 import { versions } from './local-client.mjs'
 
@@ -18,6 +19,7 @@ const binary = process.env.MC_VITALS_BINARY
   ? resolve(process.env.MC_VITALS_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
 const testStarvation = process.env.MC_VITALS_STARVATION === '1'
+const testHayFall = process.env.MC_VITALS_HAY_FALL === '1'
 const servers = []
 const clients = new Set()
 const profiles = versions.map((version, index) => ({ version, index, name: `Vitals${index}`, level: 3 }))
@@ -218,6 +220,42 @@ async function check (server, state, index, enabled) {
     state.bot.chat('/gamemode ' + name)
     await wait(() => state.bot.game.gameMode === name, 'gamemode change not observed: ' + name)
     await sendFence()
+  }
+
+  if (testHayFall) {
+    await mode('creative')
+    await tele(6)
+    const Item = prismarineItem(state.bot.registry)
+    const hay = new Item(state.bot.registry.itemsByName.hay_block.id, 1)
+    state.bot._client.write('set_creative_slot', { slot: 36, item: Item.toNotch(hay) })
+    state.bot._client.write('held_item_slot', { slotId: 0 })
+    const ground = new Vec3(Math.floor(x), 3, Math.floor(z))
+    state.bot._client.write('block_place', {
+      hand: 0, location: ground, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+      insideBlock: false, worldBorderHit: false, sequence: 1
+    })
+    await wait(() => state.bot.blockAt(ground.offset(0, 1, 0))?.name === 'hay_block', 'fixture hay not placed')
+    await sendFence()
+    const hayFall = async (top) => {
+      await tele(top)
+      await trip([[top - 1, false], [10, false], [8, false], [6, false], [5, true]])
+    }
+    const creativeProof = state.health.length
+    await hayFall(13)
+    expectUnchanged(creativeProof, 'Creative mode over hay must not take fall damage')
+    await mode('survival')
+    const shorter = state.health.length
+    await hayFall(12)
+    expectUnchanged(shorter, 'seven-block hay landing is cushioned completely by the modern rule')
+    const mark = state.health.length
+    await hayFall(13)
+    if (enabled) await expectLast([19, 20, 5], 'eight-block hay landing should deal one damage', mark)
+    else expectUnchanged(mark, 'hay fall damage remains opt-in')
+    const repeated = state.health.length
+    await trip([[5, true], [5, true]])
+    expectUnchanged(repeated, 'repeated landing flags must not repeat hay damage')
+    console.log(`PASS ${state.version}: known hay landing ${enabled ? 'cushions seven blocks and deals one point at eight' : 'leaves opt-in fall damage disabled'}; Creative and repeated landing flags stay quiet.`)
+    return
   }
 
   if (!enabled) {

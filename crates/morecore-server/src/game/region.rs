@@ -1577,15 +1577,13 @@ impl Region {
             && p.view.sent.contains(&chunk)
             && air(feet)
             && air(feet.relative(Direction::Up));
-        let support = loaded
-            && (y - y.round()).abs() < 0.001
-            && self
-                .chunks
-                .block(feet.relative(Direction::Down))
-                .is_some_and(|floor| {
-                    let info = morecore_world::state::StateInfo::of(floor.0);
-                    info.blocks_motion() && info.light_filter() == 15 && !info.has_fluid()
-                });
+        let floor = (loaded && (y - y.round()).abs() < 0.001)
+            .then(|| self.chunks.block(feet.relative(Direction::Down)))
+            .flatten()
+            .filter(|floor| {
+                let info = morecore_world::state::StateInfo::of(floor.0);
+                info.blocks_motion() && info.light_filter() == 15 && !info.has_fluid()
+            });
         let straight = previous[0].floor() == x.floor() && previous[2].floor() == z.floor();
         let clear_column = straight && loaded && {
             let from = previous[1].floor() as i32;
@@ -1594,12 +1592,14 @@ impl Region {
         };
         let surface = if !clear_column {
             FallSurface::Unknown
-        } else if on_ground && support {
-            FallSurface::Landed
         } else if !on_ground {
             FallSurface::Air
         } else {
-            FallSurface::Unknown
+            match floor {
+                Some(floor) if floor.block().name == "hay_block" => FallSurface::HayBale,
+                Some(_) => FallSurface::Landed,
+                None => FallSurface::Unknown,
+            }
         };
         if let Some(amount) = p.fall.observe(previous[1], y, surface, ctx.tick) {
             p.apply_hurt(
@@ -1610,7 +1610,12 @@ impl Region {
         }
         let mut changed = false;
         let distance = (x - previous[0]).hypot(z - previous[2]);
-        if p.sprinting && on_ground && support && distance > 0.001 && p.last_sprint_cost != Some(ctx.tick) {
+        if p.sprinting
+            && on_ground
+            && floor.is_some()
+            && distance > 0.001
+            && p.last_sprint_cost != Some(ctx.tick)
+        {
             p.last_sprint_cost = Some(ctx.tick);
             changed |= p.vitals.exhaust((distance as f32 * 0.1).min(0.2));
         }

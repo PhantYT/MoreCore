@@ -11,6 +11,7 @@ const SAFE_DISTANCE: f64 = 3.0;
 pub(super) enum FallSurface {
     Air,
     Landed,
+    HayBale,
     Unknown,
 }
 
@@ -64,9 +65,16 @@ impl FallTracker {
                 });
                 None
             }
-            FallSurface::Landed => {
+            FallSurface::Landed | FallSurface::HayBale => {
                 let trace = prior?;
-                let damage = (trace.peak_y - next_y - SAFE_DISTANCE).ceil();
+                let distance = trace.peak_y - next_y;
+                let damage = if surface == FallSurface::HayBale {
+                    // Vanilla 1.21.11 HayBlock and LivingEntity: safe-distance epsilon,
+                    // multiply by the promoted float constant, then floor.
+                    ((distance + 1.0e-6 - SAFE_DISTANCE) * f64::from(0.2_f32)).floor()
+                } else {
+                    (distance - SAFE_DISTANCE).ceil()
+                };
                 (next_y <= prev_y && damage > 0.0).then_some(damage as f32)
             }
             FallSurface::Unknown => None,
@@ -97,6 +105,17 @@ mod tests {
         }
         let mut fall = FallTracker::default();
         assert_eq!(fall.observe(65.0, 60.0, Landed, 1), None);
+    }
+
+    #[test]
+    fn hay_cushions_verified_landings_and_uses_modern_multiplier_before_flooring() {
+        for (height, expected) in [(7.0, None), (7.99, None), (8.0, Some(1.0)), (13.0, Some(2.0))] {
+            let mut fall = FallTracker::default();
+            let top = 60.0 + height;
+            assert_eq!(fall.observe(top, 65.0, Air, 10), None);
+            assert_eq!(fall.observe(65.0, 60.0, HayBale, 11), expected);
+            assert_eq!(fall.observe(60.0, 60.0, HayBale, 12), None);
+        }
     }
 
     #[test]

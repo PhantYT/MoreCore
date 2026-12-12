@@ -365,6 +365,11 @@ impl PersistentLevel {
         if LevelData::read(&path)? != self.level {
             return Err(PersistentLevelError::StaleLevel);
         }
+        // A duplicate manual/autosave/shutdown checkpoint is still conflict-checked,
+        // but need not compress, rename and fsync an unchanged level document.
+        if metadata == self.metadata {
+            return Ok(());
+        }
         let mut next = self.level.clone();
         let mut spawn = next
             .spawn()
@@ -2463,6 +2468,35 @@ mod tests {
                 "owner marker does not match level.dat"
             ))
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn duplicate_managed_level_checkpoints_preserve_the_verified_file() {
+        use std::os::unix::fs::MetadataExt;
+
+        let f = Fixture::new();
+        let mut world = f.open().unwrap();
+        let path = world.world_root().join(LEVEL_FILE);
+        let mut changed = world.metadata();
+        changed.day_time += 1;
+        world.save(changed).unwrap();
+        let before = fs::metadata(&path).unwrap();
+        let bytes = fs::read(&path).unwrap();
+
+        // Exercise the same metadata worker used by server checkpoints and shutdown.
+        super::super::level_io::LevelIo::start(world)
+            .unwrap()
+            .finish(changed)
+            .unwrap();
+        let after = fs::metadata(&path).unwrap();
+        assert_eq!((after.dev(), after.ino()), (before.dev(), before.ino()));
+        assert_eq!(
+            (after.mtime(), after.mtime_nsec()),
+            (before.mtime(), before.mtime_nsec())
+        );
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        assert_eq!(f.open().unwrap().metadata(), changed);
     }
 
     #[test]

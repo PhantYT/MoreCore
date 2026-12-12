@@ -3431,6 +3431,60 @@ impl Region {
         true
     }
 
+    fn try_use_creative_copper(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        pos: BlockPos,
+        face: Direction,
+    ) -> bool {
+        use block::toggle_use::CopperUse;
+        let p = &self.players[player];
+        if p.game_mode != GameMode::Creative
+            || p.version == ProtocolVersion::V1_16_5
+            || !self.vetted_terrain_item_target(ctx, player, pos)
+        {
+            return false;
+        }
+        let Some(held) = p.inventory.main_hand() else {
+            return false;
+        };
+        let Some(item) = morecore_data::ITEMS.get(usize::from(held.item)) else {
+            return false;
+        };
+        let action = match item.name {
+            "honeycomb" if held.damage == 0 && (1..=i32::from(item.max_stack)).contains(&held.count) => {
+                CopperUse::Wax
+            }
+            "wooden_axe" | "stone_axe" | "iron_axe" | "golden_axe" | "diamond_axe" | "netherite_axe"
+            | "copper_axe"
+                if held.count == 1 =>
+            {
+                CopperUse::Scrape
+            }
+            _ => return false,
+        };
+        let Some(next) = self
+            .chunks
+            .loaded_terrain_block(pos)
+            .and_then(|state| block::toggle_use::use_copper(state, action))
+        else {
+            return false;
+        };
+        let [x, y, z] = p.pos;
+        let visible = clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+            self.may_use(sample.chunk())
+                && self
+                    .chunks
+                    .loaded_terrain_block(sample)
+                    .is_some_and(BlockState::is_air)
+        });
+        if !visible || !self.change_blocks(ctx, &[(pos, next)], None) {
+            self.resend_block(ctx, player, pos);
+        }
+        true
+    }
+
     fn try_toggle_block(&mut self, ctx: &Shared<'_>, i: usize, pos: BlockPos) -> bool {
         let p = &self.players[i];
         let (min, max) = self.build_limits(ctx, p);
@@ -3568,6 +3622,13 @@ impl Region {
             && ctx.config.experimental_block_use
             && hand == Hand::Main
             && self.try_fill_creative_water_cauldron(ctx, i, pos, face)
+        {
+            return;
+        }
+        if may_use_block
+            && ctx.config.experimental_block_use
+            && hand == Hand::Main
+            && self.try_use_creative_copper(ctx, i, pos, face)
         {
             return;
         }

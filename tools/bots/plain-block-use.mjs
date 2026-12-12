@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const copperFixture = process.env.MC_PLAIN_COPPER_USE === '1'
 const woodFixture = process.env.MC_PLAIN_WOOD_USE === '1'
 const cakeFixture = process.env.MC_PLAIN_CAKE_USE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-block-use-'))
@@ -189,6 +190,49 @@ async function check (server, actor, viewer, enabled) {
       (!upper || (block(state, upper)?.name === name &&
         property(state, position, 'half') === 'lower' && property(state, upper, 'half') === 'upper'))),
     name + ' placement was not replicated to both clients')
+  }
+  if (copperFixture) {
+    const target = at(0, 1)
+    if (actor.legacy) {
+      await place('stone', 0, target)
+    } else {
+      await place('oxidized_cut_copper_stairs', 0, target)
+    }
+    for (const [slot, name] of [[5, 'honeycomb'], [6, 'wooden_axe']]) {
+      const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
+    }
+    const before = block(actor, target)
+    const shape = before.getProperties()
+    const exact = name => both(state => block(state, target)?.name === name &&
+      Object.entries(shape).every(([key, value]) => property(state, target, key) === String(value)))
+    const click = slot => {
+      select(slot)
+      use(target, 1, [0.5, 1, 0.5])
+    }
+    click(5)
+    if (!enabled || actor.legacy) {
+      await sendFence()
+      assert.ok(exact(before.name), 'wax must not change unsupported or default-off fixture')
+      click(6)
+      await sendFence()
+      assert.ok(exact(before.name), 'scrape must not change unsupported or default-off fixture')
+      console.log(`PASS ${actor.version}: wax/scrape remain inactive on unsupported or default-off fixture.`)
+      return
+    }
+    await wait(() => exact('waxed_oxidized_cut_copper_stairs'), 'wax did not preserve the full stair geometry')
+    for (const name of ['oxidized_cut_copper_stairs', 'weathered_cut_copper_stairs',
+      'exposed_cut_copper_stairs', 'cut_copper_stairs']) {
+      click(6)
+      await wait(() => exact(name), `axe did not remove exactly one layer: ${name}`)
+    }
+    click(6)
+    await sendFence()
+    assert.ok(exact('cut_copper_stairs'), 'fresh copper must not change on scrape')
+    click(5)
+    await wait(() => exact('waxed_cut_copper_stairs'), 'Creative must retain the original honeycomb')
+    console.log(`PASS ${actor.version}: honeycomb waxes, then axe unwaxes and scrapes one stage at a time; original stair geometry retained.`)
+    return
   }
   if (woodFixture) {
     const fixtures = [
