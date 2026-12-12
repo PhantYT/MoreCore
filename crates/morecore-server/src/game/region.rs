@@ -1700,10 +1700,7 @@ impl Region {
                 }
             }
             PlayPacket::Swing { offhand } => {
-                let p = &mut self.players[i];
-                if p.swings.len() < 4 {
-                    p.swings.push(offhand);
-                }
+                self.players[i].swings.push(offhand);
             }
             PlayPacket::PlayerCommand { action, .. } => {
                 let p = &mut self.players[i];

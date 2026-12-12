@@ -2870,7 +2870,7 @@ impl Game {
             sent: Default::default(),
             movement_raw: None,
             metadata_dirty: false,
-            swings: Vec::new(),
+            swings: Default::default(),
             inventory: Default::default(),
             experience: Default::default(),
             rejected_inventory_action: None,

@@ -752,9 +752,12 @@ fn broadcast_animations(g: &mut Region, ctx: &Shared<'_>) {
             continue;
         }
         let swings = std::mem::take(&mut g.players[t].swings);
+        if g.players[t].viewers.is_empty() {
+            continue;
+        }
         let entity_id = g.players[t].entity_id;
         let viewers = viewer_indices(g, t);
-        for offhand in swings {
+        for offhand in swings.into_hands() {
             let animation = if offhand { 3 } else { 0 };
             send_to_viewers(g, ctx, &viewers, &EntityAnimation { entity_id, animation });
         }
@@ -827,7 +830,7 @@ mod tests {
             sent: Default::default(),
             movement_raw: None,
             metadata_dirty: false,
-            swings: Vec::new(),
+            swings: Default::default(),
             inventory: Inventory::default(),
             experience: Default::default(),
             rejected_inventory_action: None,
@@ -851,6 +854,28 @@ mod tests {
             inbox: VecDeque::new(),
             removed: false,
         }
+    }
+
+    #[test]
+    fn inline_swing_budget_preserves_order_cap_and_clears_between_ticks() {
+        let mut p = player(1, [0.0, 64.0, 0.0], 2);
+        for offhand in [true, false, false, true, false, true] {
+            p.swings.push(offhand);
+        }
+        let mut drained = std::mem::take(&mut p.swings).into_hands();
+        for expected in [true, false, false, true] {
+            assert_eq!(drained.next(), Some(expected));
+        }
+        assert_eq!(drained.next(), None);
+        assert!(p.swings.is_empty());
+
+        p.swings.push(true);
+        p.swings.clear();
+        p.swings.push(false);
+        let mut drained = std::mem::take(&mut p.swings).into_hands();
+        assert_eq!(drained.next(), Some(false));
+        assert_eq!(drained.next(), None);
+        assert!(p.swings.is_empty());
     }
 
     #[test]

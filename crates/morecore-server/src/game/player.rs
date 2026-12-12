@@ -39,6 +39,34 @@ pub fn quantize(pos: [f64; 3]) -> [i64; 3] {
     pos.map(|c| (c * 4096.0).round() as i64)
 }
 
+/// Ordered four-packet-per-tick swing budget, kept inline to avoid queue allocation.
+#[derive(Default)]
+pub(super) struct PendingSwings {
+    hands: [bool; 4],
+    len: u8,
+}
+
+impl PendingSwings {
+    pub(super) fn push(&mut self, offhand: bool) {
+        if let Some(slot) = self.hands.get_mut(usize::from(self.len)) {
+            *slot = offhand;
+            self.len += 1;
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub(super) fn into_hands(self) -> impl Iterator<Item = bool> {
+        self.hands.into_iter().take(usize::from(self.len))
+    }
+}
+
 pub struct Player {
     pub(super) claim: SectionRect,
     pub(super) tags: super::player_tags::PlayerTags,
@@ -91,7 +119,7 @@ pub struct Player {
     /// Metadata changed since it was last sent.
     pub metadata_dirty: bool,
     /// Arm swings to show this tick (true = off hand).
-    pub swings: Vec<bool>,
+    pub(super) swings: PendingSwings,
     pub inventory: Inventory,
     pub(super) experience: super::experience::Experience,
     /// Rejected 1.16.5 window-0 action awaiting the client's acceptance of resynchronization.
