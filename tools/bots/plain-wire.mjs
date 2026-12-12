@@ -14,7 +14,8 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
-const supportFixture = process.env.MC_PLAIN_WIRE_STONE_FLOOR === '1'
+const slabFloorFixture = process.env.MC_PLAIN_WIRE_SLAB_FLOOR === '1'
+const supportFixture = slabFloorFixture || process.env.MC_PLAIN_WIRE_STONE_FLOOR === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-wire-'))
 const binary = process.env.MC_PLAIN_WIRE_BINARY
   ? resolve(process.env.MC_PLAIN_WIRE_BINARY)
@@ -193,23 +194,35 @@ async function check (server, actor, viewer, enabled) {
     const has = (pos, b) => both(state => block(state, pos)?.name === b)
     const flank = below(middle).offset(0, 0, -1)
     const fullSignal = () => powered(first, 15) && powered(middle, 14) && powered(end, 13)
-    for (const pos of [source, first, middle, end, lamp]) await place('stone', 0, below(pos))
+    const middleFloor = async () => {
+      const floor = below(middle)
+      if (!slabFloorFixture) return place('stone', 0, floor)
+      await place('stone_slab', 0, floor)
+      actor.bot._client.write('block_place', {
+        hand: 0, location: floor, direction: 1, cursorX: 0.5, cursorY: 0.5, cursorZ: 0.5,
+        insideBlock: false, worldBorderHit: false, sequence: ++actor.sequence
+      })
+      await wait(() => prop(floor, 'type', 'double') && prop(floor, 'waterlogged', false),
+        'native middle floor did not merge into a dry double slab')
+    }
+    for (const pos of [source, first, end, lamp]) await place('stone', 0, below(pos))
+    await middleFloor()
     await place('stone', 0, flank)
     await place('redstone_block', 0, source)
     for (const pos of [first, middle, end]) await wire(pos)
     await place('redstone_lamp', 2, lamp)
-    await wait(() => fullSignal() && lit(true), 'missing energized 15→14→13 circuit on exact stone')
+    await wait(() => fullSignal() && lit(true), 'missing energized 15→14→13 circuit on exact floors')
     await dig(flank)
     await sendFence()
     assert.ok(fullSignal() && lit(true), 'side edit interrupted a circuit with all its floors')
     await dig(below(middle))
-    console.log(`CONTROL ${actor.version}: actual middle stone floor broke in energized dust circuit.`)
+    console.log(`CONTROL ${actor.version}: actual middle ${slabFloorFixture ? 'double slab' : 'stone'} floor broke in energized dust circuit.`)
     await sendFence()
     if (enabled) {
       await wait(() => has(middle, 'air') && powered(first, 15) && powered(end, 0) && lit(false),
         'middle floor loss left ghost dust or downstream power')
       assert.ok(has(source, 'redstone_block') && has(below(first), 'stone') && has(below(end), 'stone'))
-      await place('stone', 0, below(middle))
+      await middleFloor()
       await wire(middle)
       await wait(() => fullSignal() && lit(true), 'restoring both floor and dust did not repair the circuit')
     } else {

@@ -53,6 +53,23 @@ pub(super) fn partial_landing_height(x: f64, y: f64, z: f64, height: f64) -> boo
     center(x) && center(z) && ((y - y.floor()) - height).abs() < 0.001
 }
 
+/// A dry oak fence has a 1½-block-high post rising into the next
+/// cell. Only its centered 4/16-wide post is modeled, not the arms.
+pub(super) fn centered_oak_fence_landing(
+    [x, y, z]: [f64; 3],
+    feet_clear: bool,
+    block_name: &str,
+    waterlogged: Option<&str>,
+) -> bool {
+    let within_post = |coordinate: f64| (0.375..=0.625).contains(&(coordinate - coordinate.floor()));
+    feet_clear
+        && block_name == "oak_fence"
+        && waterlogged == Some("false")
+        && within_post(x)
+        && within_post(z)
+        && ((y - y.floor()) - 0.5).abs() < 0.001
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FallSurface {
     Air,
@@ -182,6 +199,43 @@ impl FallTracker {
 #[cfg(test)]
 mod tests {
     use super::{FallSurface::*, *};
+
+    #[test]
+    fn exact_oak_fence_height_requires_a_dry_centered_post_below_air() {
+        let feet = [-4.5, 5.5, 5.5];
+        assert!(centered_oak_fence_landing(feet, true, "oak_fence", Some("false")));
+        assert!(!centered_oak_fence_landing(
+            feet,
+            false,
+            "oak_fence",
+            Some("false")
+        ));
+        assert!(!centered_oak_fence_landing(feet, true, "oak_fence", Some("true")));
+        assert!(!centered_oak_fence_landing(feet, true, "oak_fence", None));
+        assert!(!centered_oak_fence_landing(
+            feet,
+            true,
+            "nether_brick_fence",
+            Some("false")
+        ));
+        assert!(!centered_oak_fence_landing(
+            [-4.7, 5.5, 5.5],
+            true,
+            "oak_fence",
+            Some("false")
+        ));
+        assert!(!centered_oak_fence_landing(
+            [-4.5, 5.515, 5.5],
+            true,
+            "oak_fence",
+            Some("false")
+        ));
+        let mut tracker = FallTracker::default();
+        assert_eq!(tracker.observe(12.0, 12.0, FallSurface::Air, 1), None);
+        assert_eq!(tracker.observe(12.0, 8.0, FallSurface::Air, 2), None);
+        assert_eq!(tracker.observe(8.0, 5.5, FallSurface::Landed, 3), Some(4.0));
+        assert_eq!(tracker.observe(5.5, 5.5, FallSurface::Landed, 4), None);
+    }
 
     #[test]
     fn melee_critical_requires_fresh_actual_descent_not_a_rise_or_stale_trace() {

@@ -69,7 +69,7 @@ pub(super) use place::{
     dry_capped_vine_after_side_loss, dry_floor_candle_uses_support, dry_ladder_uses_face,
     dry_lantern_uses_support, dry_multiface_after_support_loss, dry_sea_pickle_uses_support,
     dry_standing_sign_uses_support, dry_vine_after_ceiling_loss, dry_vine_after_support_loss,
-    dry_wall_sign_uses_face, dust_uses_stone_floor, hanging_root_support, inactive_switch_uses_face,
+    dry_wall_sign_uses_face, dust_uses_known_floor, hanging_root_support, inactive_switch_uses_face,
     isolated_cactus_loses_stone_clearance, isolated_rail_uses_floor, isolated_snow_uses_floor,
     isolated_tripwire_hook_uses_face, isolated_wall_hanging_sign_loses_support, known_full_attachment_face,
     moss_carpet_uses_support, pale_moss_column_below_break, pale_moss_tip_after_break, place_with_crop_soil,

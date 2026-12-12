@@ -974,14 +974,17 @@ fn known_rail_floor(support: BlockState) -> Option<bool> {
     None
 }
 
-/// Only plain dust placed directly above a known full stone floor is
-/// included in this bounded support-loss rule, regardless of signal strength.
-pub(in crate::game) fn dust_uses_stone_floor(wire: BlockState, support: BlockState, face: Direction) -> bool {
+/// Plain dust directly above exact stone or dry stone slab with a full
+/// upper face loses that known support regardless of signal strength.
+pub(in crate::game) fn dust_uses_known_floor(wire: BlockState, support: BlockState, face: Direction) -> bool {
     face == Up
         && wire.is_valid()
         && support.is_valid()
         && wire.block().name == "redstone_wire"
-        && support.block().name == "stone"
+        && (support.block().name == "stone"
+            || (support.block().name == "stone_slab"
+                && support.get("waterlogged") == Some("false")
+                && matches!(support.get("type"), Some("top" | "double"))))
 }
 
 /// Only exact solid stone and a dry stone slab with a rigid full upper
@@ -1903,19 +1906,32 @@ mod soil_tests {
     }
 
     #[test]
-    fn exact_stone_floor_supports_dust_at_any_legal_power() {
+    fn exact_stone_or_dry_full_upper_slab_supports_dust_at_all_powers() {
         let block = |s: &str| BlockState::parse(s).unwrap();
         let floor = block("stone");
         for power in 0..=15 {
             let dust = block(&format!("redstone_wire[power={power},north=up,south=side]"));
             for face in Direction::ALL {
-                assert_eq!(dust_uses_stone_floor(dust, floor, face), face == Up);
+                assert_eq!(dust_uses_known_floor(dust, floor, face), face == Up);
             }
-            assert!(!dust_uses_stone_floor(dust, block("stone_slab[type=top]"), Up));
-            assert!(!dust_uses_stone_floor(dust, BlockState(u16::MAX), Up));
+            for half in ["bottom", "top", "double"] {
+                let slab = block(&format!("stone_slab[type={half},waterlogged=false]"));
+                for face in Direction::ALL {
+                    assert_eq!(
+                        dust_uses_known_floor(dust, slab, face),
+                        face == Up && half != "bottom"
+                    );
+                }
+            }
+            assert!(!dust_uses_known_floor(
+                dust,
+                block("stone_slab[type=top,waterlogged=true]"),
+                Up
+            ));
+            assert!(!dust_uses_known_floor(dust, BlockState(u16::MAX), Up));
         }
-        assert!(!dust_uses_stone_floor(block("repeater"), floor, Up));
-        assert!(!dust_uses_stone_floor(BlockState(u16::MAX), floor, Up));
+        assert!(!dust_uses_known_floor(block("repeater"), floor, Up));
+        assert!(!dust_uses_known_floor(BlockState(u16::MAX), floor, Up));
     }
 
     #[test]

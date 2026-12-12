@@ -1956,7 +1956,7 @@ impl Region {
                         || block::vertical_bell_uses_support(attachment, before, face)
                         || block::cake_uses_stone_floor(attachment, before, face)
                         || block::diode_uses_stone_floor(attachment, before, face)
-                        || block::dust_uses_stone_floor(attachment, before, face)
+                        || block::dust_uses_known_floor(attachment, before, face)
                         || block::banner_uses_stone_support(attachment, before, face)
                         || block::dry_sea_pickle_uses_support(attachment, before, face)
                         || block::spore_blossom_uses_ceiling(attachment, before, face)

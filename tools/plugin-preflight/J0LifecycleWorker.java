@@ -4,7 +4,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
 public final class J0LifecycleWorker {
-    private enum State { NEW, READY, LOADED, ENABLED, DISABLED, FAILED_LOAD, STOPPED }
+    private enum State { NEW, READY, LOADED, ENABLING, ENABLED, DISABLED, FAILED_LOAD, STOPPED }
     private State state = State.NEW;
     private int due;
     private int period;
@@ -20,7 +20,10 @@ public final class J0LifecycleWorker {
             ++loaded;
             if (fail) throw new FixtureCallbackFailure();
         }
-        void onEnable() { ++enabled; }
+        void onEnable(boolean fail) {
+            ++enabled;
+            if (fail) throw new FixtureCallbackFailure();
+        }
         String onCommand() { ++commands; return "pong"; }
         void onFailedCommand() { throw new FixtureCallbackFailure(); }
         void onScheduledCallback() { ++scheduled; }
@@ -46,9 +49,10 @@ public final class J0LifecycleWorker {
                 state = State.LOADED;
                 yield "OK LOAD";
             }
-            case "ENABLE" -> {
+            case "ENABLE", "ENABLE fail" -> {
                 if (state != State.LOADED) yield "ERR STATE";
-                hooks.onEnable();
+                state = State.ENABLING;
+                hooks.onEnable(command.equals("ENABLE fail"));
                 state = State.ENABLED;
                 yield "OK ENABLE";
             }
@@ -140,7 +144,9 @@ public final class J0LifecycleWorker {
                     // These are fixed fixture failures, not arbitrary plugin handling.
                     // A load failure never reached enable. A failing disable
                     // already revoked its admission and must not run again.
-                    if (state == State.ENABLED) disable(false);
+                    // An attempted enable can have initialized partial state and
+                    // needs cleanup, but never opens callback admission.
+                    if (state == State.ENABLED || state == State.ENABLING) disable(false);
                     else if (state == State.READY) state = State.FAILED_LOAD;
                     output = "ERR CALLBACK";
                 }
@@ -151,7 +157,7 @@ public final class J0LifecycleWorker {
         } catch (IOException ignored) {
             // Fixed error status only; never echo input bytes.
         } finally {
-            if (state == State.ENABLED) disable(false);
+            if (state == State.ENABLED || state == State.ENABLING) disable(false);
         }
         return 2;
     }

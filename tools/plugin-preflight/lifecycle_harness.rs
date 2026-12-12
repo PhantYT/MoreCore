@@ -171,6 +171,14 @@ fn main() {
         "OK READY\nOK LOAD\nOK ENABLE\nOK SCHEDULE\nOK TICK idle\nERR CALLBACK\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nOK TRACE 1 1 0 0 1\nOK STOP\n",
     );
     println!("J0 owned disable failure: teardown attempted once, repeating work revoked, clean stop");
+    transcript(
+        &java,
+        &classes,
+        b"HELLO J0-1\nLOAD\nENABLE fail\nSCHEDULE 2\nCOMMAND ping\nTICK\nENABLE\nDISABLE\nTRACE\nSTOP\n",
+        true,
+        "OK READY\nOK LOAD\nERR CALLBACK\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nOK TRACE 1 1 0 0 1\nOK STOP\n",
+    );
+    println!("J0 owned enable failure: partial activation cleaned up once, no commands or scheduled work");
     transcript(&java, &classes, b"HELLO J0-1\n\xff\n", false, "OK READY\n");
     let mut oversized = b"HELLO J0-1\n".to_vec();
     oversized.extend_from_slice(&[b'X'; 65]);

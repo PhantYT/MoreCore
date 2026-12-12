@@ -2168,19 +2168,37 @@ impl Region {
             && air(feet.relative(Direction::Up))
             && air(feet.relative(Direction::Up).relative(Direction::Up))
         {
-            self.chunks.loaded_terrain_block(feet).and_then(|floor| {
-                let name = floor.block().name;
-                let (height, surface) = if name == "honey_block" {
-                    (15.0 / 16.0, FallSurface::ReducedDamage)
-                } else if name.ends_with("_bed") && matches!(floor.get("part"), Some("head" | "foot")) {
-                    (9.0 / 16.0, FallSurface::Bed)
-                } else if super::mining::dry_stone_slab_floor(floor, y - y.floor()) {
-                    (super::fall::DRY_LOWER_STONE_SLAB_HEIGHT, FallSurface::Landed)
-                } else {
-                    return None;
-                };
-                super::fall::partial_landing_height(x, y, z, height).then_some(surface)
-            })
+            self.chunks
+                .loaded_terrain_block(feet)
+                .and_then(|floor| {
+                    let name = floor.block().name;
+                    let (height, surface) = if name == "honey_block" {
+                        (15.0 / 16.0, FallSurface::ReducedDamage)
+                    } else if name.ends_with("_bed") && matches!(floor.get("part"), Some("head" | "foot")) {
+                        (9.0 / 16.0, FallSurface::Bed)
+                    } else if super::mining::dry_stone_slab_floor(floor, y - y.floor()) {
+                        (super::fall::DRY_LOWER_STONE_SLAB_HEIGHT, FallSurface::Landed)
+                    } else {
+                        return None;
+                    };
+                    super::fall::partial_landing_height(x, y, z, height).then_some(surface)
+                })
+                .or_else(|| {
+                    if ((y - y.floor()) - 0.5).abs() >= 0.001 || !air(feet) {
+                        return None;
+                    }
+                    self.chunks
+                        .loaded_terrain_block(feet.relative(Direction::Down))
+                        .and_then(|floor| {
+                            super::fall::centered_oak_fence_landing(
+                                next,
+                                true,
+                                floor.block().name,
+                                floor.get("waterlogged"),
+                            )
+                            .then_some(FallSurface::Landed)
+                        })
+                })
         } else {
             None
         };
