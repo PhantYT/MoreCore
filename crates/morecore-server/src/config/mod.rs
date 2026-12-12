@@ -147,6 +147,7 @@ pub struct ServerConfig {
     pub experimental_direct_iron_doors: bool,
     pub experimental_direct_fence_gates: bool,
     pub experimental_direct_wooden_doors: bool,
+    pub experimental_direct_wooden_trapdoors: bool,
     pub experimental_flat_wire: bool,
     pub experimental_sloped_wire: bool,
     pub experimental_crop_soil: bool,
@@ -635,6 +636,9 @@ impl ServerConfig {
                 && core.world.experimental_direct_redstone
                 && !core.world.persistent,
             experimental_direct_wooden_doors: core.world.experimental_direct_wooden_doors
+                && core.world.experimental_direct_redstone
+                && !core.world.persistent,
+            experimental_direct_wooden_trapdoors: core.world.experimental_direct_wooden_trapdoors
                 && core.world.experimental_direct_redstone
                 && !core.world.persistent,
             experimental_pane_slab_faces: core.world.experimental_pane_slab_faces

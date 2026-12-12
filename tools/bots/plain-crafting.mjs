@@ -61,7 +61,8 @@ const testWorkbenchPiston = process.env.MC_PLAIN_WORKBENCH_PISTON === '1'
 const testWorkbenchDropper = process.env.MC_PLAIN_WORKBENCH_DROPPER === '1'
 const testWorkbenchNoteBlock = process.env.MC_PLAIN_WORKBENCH_NOTE_BLOCK === '1'
 const testWorkbenchHotbarGrid = process.env.MC_PLAIN_WORKBENCH_HOTBAR_GRID === '1'
-const testWorkbench = testWorkbenchNoteBlock || testWorkbenchRepeater || testWorkbenchChest || testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
+const testWorkbenchBackpackSplit = process.env.MC_PLAIN_WORKBENCH_BACKPACK_SPLIT === '1'
+const testWorkbench = testWorkbenchBackpackSplit || testWorkbenchNoteBlock || testWorkbenchRepeater || testWorkbenchChest || testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchOutput ||
   testWorkbenchGridStack || testWorkbenchShiftStack || testWorkbenchPiston || testWorkbenchDropper || testWorkbenchHotbarGrid || process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
@@ -177,7 +178,7 @@ function enter (server, profile) {
     if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
   })
   bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
-  if (testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchRepeater || testWorkbenchNoteBlock) {
+  if (testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit) {
     state.dropItems = new Map()
     bot._client.on('entity_metadata', p => {
       const item = p.metadata?.find(entry => entry.key === (state.legacy ? 7 : 8))?.value
@@ -328,7 +329,7 @@ async function check (server, state, index, enabled, stems) {
       })), [], 'unexpected ground item in isolated furnace plot')
       assert.deepEqual(new Set(observed.map(drop => drop.entityId)), furnaceFixtureIds)
     }
-    if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchRepeater || testWorkbenchNoteBlock) await receiveFurnaceMaterial(input, initial, 36)
+    if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit) await receiveFurnaceMaterial(input, initial, 36)
     else await receive(input, initial)
     const table = { x: Math.floor(x + 2), y: 3, z: 5 }
     const interact = () => state.bot._client.write('block_place', {
@@ -343,7 +344,7 @@ async function check (server, state, index, enabled, stems) {
       await teleport(server, state, [x + 2, 4, 5.5])
       assert.equal(since(first, 'open_window'), undefined, 'menu opt-in must default to off')
       assert.equal(itemName(state.slots[36]), `cobblestone:${initial}`)
-      if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchRepeater || testWorkbenchNoteBlock) assertFurnaceGround()
+      if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit) assertFurnaceGround()
       console.log(`PASS ${state.version}: no ${testFurnace ? 'furnace' : 'crafting-table'} screen without explicit opt-in.`)
       return
     }
@@ -1438,6 +1439,34 @@ async function check (server, state, index, enabled, stems) {
       }
       assertFurnaceGround()
       console.log(`PASS ${state.version}: lower V crafts two real stackable buckets; a flat row and repeated result are refused with exact iron accounting.`)
+      return
+    }
+
+    if (testWorkbenchBackpackSplit) {
+      let live = await open()
+      live = await action(live, 37, 0, 1)
+      await verifyCursor(live, 'cobblestone:5')
+      assert.equal(itemName(live.items[37]), 'cobblestone:4')
+      live = await action(live, 1, 0, 1)
+      await verifyCursor(live, 'cobblestone:4')
+      assert.equal(itemName(live.items[1]), 'cobblestone:1')
+      live = await action(live, 38, 0, 1, false)
+      assert.equal(itemName(live.items[38]), null)
+      await verifyCursor(live, 'cobblestone:4')
+      live = await action(live, 37, 0, 1)
+      assert.equal(itemName(live.items[37]), 'cobblestone:5')
+      await verifyCursor(live, 'cobblestone:3')
+      live = await action(live, 37, 0, 0)
+      assert.equal(itemName(live.items[37]), 'cobblestone:8')
+      await verifyCursor(live, null)
+      live = await action(live, 37, 0, 1)
+      assert.equal(itemName(live.items[37]), 'cobblestone:4')
+      await verifyCursor(live, 'cobblestone:4')
+      assert.equal(itemName(live.items[1]), 'cobblestone:1')
+      await close(live)
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: native workbench backpack right-click halves visible trusted input, returns one to exact origin, and close preserves all items.`)
       return
     }
 

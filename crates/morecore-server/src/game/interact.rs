@@ -2326,6 +2326,20 @@ impl Region {
                 }
                 continue;
             }
+            if ctx.config.experimental_direct_wooden_trapdoors
+                && morecore_data::block_has_tag(state.block_id(), "wooden_trapdoors")
+            {
+                let neighbors = Direction::ALL.map(|side| {
+                    let neighbor = pos.relative(side);
+                    (neighbor.chunk() == pos.chunk())
+                        .then(|| read(neighbor))
+                        .flatten()
+                });
+                if let Some(replacement) = block::toggle_use::direct_wooden_trapdoor_power(state, neighbors) {
+                    self.change_blocks_raw(ctx, &[(pos, replacement)], None);
+                }
+                continue;
+            }
             if ctx.config.experimental_direct_fence_gates
                 && morecore_data::block_has_tag(state.block_id(), "fence_gates")
             {

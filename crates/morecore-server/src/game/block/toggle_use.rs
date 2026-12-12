@@ -414,6 +414,30 @@ pub(in crate::game) fn direct_fence_gate_power(
     state.with("powered", input)?.with("open", input)
 }
 
+/// A dry Wooden TrapDoorBlock changes open only on a real power edge,
+/// retaining its manually chosen state while the input is unchanged.
+pub(in crate::game) fn direct_wooden_trapdoor_power(
+    state: BlockState,
+    neighbors: [Option<BlockState>; 6],
+) -> Option<BlockState> {
+    if !state.is_valid()
+        || !block_has_tag(state.block_id(), "wooden_trapdoors")
+        || state.get("waterlogged") != Some("false")
+        || !neighbors.iter().all(|n| n.is_some_and(BlockState::is_valid))
+    {
+        return None;
+    }
+    let input = if adjacent_redstone_block(neighbors)? {
+        "true"
+    } else {
+        "false"
+    };
+    if state.get("powered")? == input {
+        return None;
+    }
+    state.with("powered", input)?.with("open", input)
+}
+
 /// A dry iron trapdoor follows direct power; this does not change hinge geometry,
 /// perform fluid updates, or open any other trapdoor family.
 pub(in crate::game) fn direct_iron_trapdoor_power(
@@ -910,6 +934,29 @@ mod tests {
         assert_eq!(direct_copper_bulb_power(on, neighbors, true), None);
         neighbors[at(Direction::North)] = Some(BlockState::AIR);
         assert_eq!(direct_copper_bulb_power(on, neighbors, true), None);
+    }
+
+    #[test]
+    fn dry_wooden_trapdoor_power_edge_preserves_manual_no_edge_and_other_shape_fields() {
+        let open =
+            BlockState::parse("oak_trapdoor[facing=west,half=top,open=true,powered=false,waterlogged=false]")
+                .unwrap();
+        let air = [Some(BlockState::AIR); 6];
+        let mut power = air;
+        power[3] = BlockState::default_of("redstone_block");
+        assert_eq!(direct_wooden_trapdoor_power(open, air), None);
+        let raised = direct_wooden_trapdoor_power(open, power).unwrap();
+        assert_eq!(raised, open.with("powered", "true").unwrap());
+        assert_eq!(
+            direct_wooden_trapdoor_power(raised, air),
+            open.with("open", "false")
+        );
+        assert_eq!(
+            direct_wooden_trapdoor_power(open.with("waterlogged", "true").unwrap(), power),
+            None
+        );
+        power[0] = None;
+        assert_eq!(direct_wooden_trapdoor_power(open, power), None);
     }
 
     #[test]

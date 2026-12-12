@@ -274,13 +274,13 @@ impl Workbench {
                     self.cursor = Some((existing.source, moved));
                 }
             }
-            (FIRST_BACKPACK..=45, 0) => {
+            (FIRST_BACKPACK..=45, 0 | 1) => {
                 let source = slot - FIRST_BACKPACK;
-                if let Some((home, _)) = self.cursor {
+                if let Some((home, held)) = self.cursor {
                     if home != source {
                         return false;
                     }
-                    self.cursor = None;
+                    self.cursor = (button == 1 && held > 1).then_some((home, held - 1));
                 } else {
                     let Some(stack) = self.source_visible(source) else {
                         return false;
@@ -288,7 +288,12 @@ impl Workbench {
                     if Ingredient::from_item(stack.item).is_none() {
                         return false;
                     }
-                    self.cursor = Some((source, stack.count));
+                    let lifted = if button == 1 {
+                        stack.count - stack.count / 2
+                    } else {
+                        stack.count
+                    };
+                    self.cursor = Some((source, lifted));
                 }
             }
             _ => return false,
@@ -978,6 +983,28 @@ mod tests {
             assert_eq!(plan.backpack[29], None);
             assert_eq!(plan.backpack[35], Some(item("repeater", 1)));
         }
+    }
+
+    #[test]
+    fn right_backpack_pickup_uses_visible_rounded_half_and_refunds_one_only_to_origin() {
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("cobblestone", 9));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 1));
+        assert_eq!(bench.contents().0[37], Some(item("cobblestone", 4)));
+        assert_eq!(bench.contents().1, Some(item("cobblestone", 5)));
+        assert!(bench.pickup(1, 1));
+        assert!(!bench.pickup(38, 1));
+        assert!(bench.pickup(37, 1));
+        assert_eq!(bench.contents().0[37], Some(item("cobblestone", 5)));
+        assert_eq!(bench.contents().1, Some(item("cobblestone", 3)));
+        assert!(bench.pickup(37, 0));
+        assert_eq!(bench.contents().0[37], Some(item("cobblestone", 8)));
+        assert!(bench.pickup(37, 1));
+        assert_eq!(bench.contents().1, Some(item("cobblestone", 4)));
+        assert_eq!(bench.contents().0[1], Some(item("cobblestone", 1)));
+        assert_eq!(bench.contents().0[37], Some(item("cobblestone", 4)));
+        assert_eq!(bench.backpack, backpack);
     }
 
     #[test]

@@ -77,6 +77,7 @@ const redstoneOreStepFixture = process.env.MC_PLAIN_REDSTONE_ORE_STEP === '1'
 const pistonPushFixture = process.env.MC_PLAIN_PISTON_SINGLE_PUSH === '1'
 const emptyPistonFixture = process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
+const woodTrapdoorFixture = process.env.MC_PLAIN_WOOD_TRAPDOOR_POWER === '1'
 const gatePowerFixture = process.env.MC_PLAIN_FENCE_GATE_POWER === '1'
 const noteRepeaterFixture = process.env.MC_PLAIN_NOTE_REPEATER === '1'
 const noteTorchFixture = process.env.MC_PLAIN_NOTE_TORCH === '1'
@@ -130,7 +131,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || gatePowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -179,7 +180,7 @@ async function launch (label, experimental) {
       (deadBushSoilFixture && experimental ? 'experimental-dead-bush-soil = true\n' : '') +
       (farmlandWaterFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\nexperimental-farmland-tilling = true\n' : '') +
       (farmlandWaterFixture && experimental ? 'experimental-farmland-water-edits = true\n' : '') +
-      (seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
+      (seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || woodTrapdoorFixture || coralDecayFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
       (seagrassFixture && experimental ? 'experimental-seagrass-support = true\n' : '') +
       (seaPickleWetFixture && experimental ? 'experimental-wet-sea-pickle-support = true\n' : '') +
       (wetLanternFixture && experimental ? 'experimental-wet-lantern-support = true\n' : '') +
@@ -191,9 +192,10 @@ async function launch (label, experimental) {
       (lavaFixture && experimental && lavaCobble ? 'experimental-flowing-lava-water-contact = true\n' : '') +
       (concreteFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       (concreteFixture && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
-      (experimental || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
-      (notePowerFixture || trapdoorPowerFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
+      (experimental || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
+      (notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
+      (woodTrapdoorFixture && experimental ? 'experimental-direct-wooden-trapdoors = true\n' : '') +
       (noteTorchFixture || noteRepeaterFixture ? 'experimental-flat-wire = true\n' : '') +
       (noteTorchFixture && experimental ? 'experimental-redstone-torches = true\n' : '') +
       (noteRepeaterFixture && experimental ? 'experimental-repeaters = true\n' : '') +
@@ -299,7 +301,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetLadderFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -2619,6 +2621,58 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(prop(gate, 'facing', facing) && prop(gate, 'in_wall', inWall),
       'input edge incorrectly changed gate orientation/wall geometry')
     console.log(`PASS ${actor.version}: ${enabled ? 'direct rising/falling gate edges preserve manual no-edge and redundant-source behavior' : 'direct gate power remains disabled'}.`)
+    return
+  }
+  if (woodTrapdoorFixture) {
+    const dry = at(0, 1)
+    const wet = at(0, -2).offset(0, -1, 0)
+    const first = at(0, 2)
+    const redundant = at(-1, 1)
+    const wetInput = wet.offset(-1, 0, 0)
+    const remote = at(0, 3)
+    const below = p => p.offset(0, -1, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const exact = (p, open, powered, waterlogged) => have(p, 'oak_trapdoor') &&
+      prop(p, 'open', open) && prop(p, 'powered', powered) && prop(p, 'waterlogged', waterlogged)
+    const remove = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'native trapdoor source fixture did not break')
+      await sendFence()
+    }
+    const toggle = () => {
+      select(4)
+      use(dry, 2, [0.5, 0.5, 0])
+    }
+    await place('stone', 0, below(dry))
+    await place('oak_trapdoor', 1, dry)
+    await place('oak_trapdoor', 1, wet)
+    assert.ok(exact(dry, false, false, false) && exact(wet, false, false, true), 'real dry/wet trapdoors were not established')
+    toggle()
+    await wait(() => exact(dry, true, false, false), 'manual open failed in unpowered trapdoor control')
+    for (const pos of [first, redundant, remote]) await place('stone', 0, below(pos))
+    await place('stone', 1, first)
+    await sendFence()
+    assert.ok(exact(dry, true, false, false), 'unchanged zero power reset the manual trapdoor')
+    await remove(first)
+    toggle()
+    await wait(() => exact(dry, false, false, false), 'manual close failed before rising edge')
+    const geometry = [property(actor, dry, 'facing'), property(actor, dry, 'half')]
+    await place('redstone_block', 1, wetInput)
+    await place('redstone_block', 1, remote)
+    await sendFence()
+    assert.ok(exact(dry, false, false, false) && exact(wet, false, false, true),
+      'nonadjacent or wet redstone input incorrectly changed trapdoor')
+    await place('redstone_block', 1, first)
+    await wait(() => exact(dry, enabled, enabled, false), 'direct redstone did not change both dry wooden trapdoor flags')
+    await place('redstone_block', 1, redundant)
+    await remove(first)
+    assert.ok(exact(dry, enabled, enabled, false), 'one redundant source break changed dry trapdoor')
+    await remove(redundant)
+    await wait(() => exact(dry, false, false, false), 'last direct source loss did not close the dry trapdoor')
+    assert.ok(prop(dry, 'facing', geometry[0]) && prop(dry, 'half', geometry[1]) &&
+      exact(wet, false, false, true), 'input edge changed the hinge geometry or wet control')
+    console.log(`PASS ${actor.version}: ${enabled ? 'dry wooden trapdoor follows direct power edges while wet and manual no-edge controls remain' : 'direct wooden trapdoor power remains disabled'}.`)
     return
   }
   if (trapdoorPowerFixture) {
