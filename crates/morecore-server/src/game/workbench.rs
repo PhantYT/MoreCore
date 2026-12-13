@@ -24,6 +24,8 @@ const ROW_MIDDLE: u16 = ROW_TOP << 3;
 const ROW_BOTTOM: u16 = ROW_TOP << 6;
 const IRON_BARS_UPPER: u16 = (1 << 6) - 1;
 const IRON_BARS_LOWER: u16 = IRON_BARS_UPPER << 3;
+const DOOR_LEFT: u16 = 0b011_011_011;
+const DOOR_RIGHT: u16 = DOOR_LEFT << 1;
 const REPEATER: [Ingredient; 6] = [
     Ingredient::RedstoneTorch,
     Ingredient::Redstone,
@@ -178,6 +180,28 @@ impl Workbench {
         true
     }
 
+    /// Unlike generic plank recipes, doors and trapdoors require one exact species.
+    fn wooden_access_outputs(&self) -> Option<(&'static str, &'static str)> {
+        let mut ids = self
+            .grid
+            .iter()
+            .flatten()
+            .map(|cell| self.backpack[cell.source].map(|stack| stack.item));
+        let item = ids.next()??;
+        if !ids.all(|id| id == Some(item)) {
+            return None;
+        }
+        match ITEMS.get(usize::from(item))?.name {
+            "oak_planks" => Some(("oak_door", "oak_trapdoor")),
+            "spruce_planks" => Some(("spruce_door", "spruce_trapdoor")),
+            "birch_planks" => Some(("birch_door", "birch_trapdoor")),
+            "jungle_planks" => Some(("jungle_door", "jungle_trapdoor")),
+            "acacia_planks" => Some(("acacia_door", "acacia_trapdoor")),
+            "dark_oak_planks" => Some(("dark_oak_door", "dark_oak_trapdoor")),
+            _ => None,
+        }
+    }
+
     fn result(&self) -> Option<ItemStack> {
         let mask = self.grid.iter().enumerate().fold(0, |mask, (cell, source)| {
             mask | (u16::from(source.is_some()) << cell)
@@ -232,6 +256,8 @@ impl Workbench {
             }
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::SugarCane) => ("paper", 3),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::Wheat) => ("bread", 1),
+            DOOR_LEFT | DOOR_RIGHT if uniform(Plank) => (self.wooden_access_outputs()?.0, 3),
+            IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Plank) => (self.wooden_access_outputs()?.1, 2),
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Iron) => ("iron_bars", 16),
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::Glass) => ("glass_pane", 16),
             IRON_BARS_UPPER | IRON_BARS_LOWER
@@ -1459,6 +1485,51 @@ mod tests {
                 .flatten()
                 .all(|stack| stack.item == item("gold_nugget", 1).item)
         );
+    }
+
+    #[test]
+    fn exact_classic_wood_doors_and_trapdoors_reject_mixed_species() {
+        for wood in ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak"] {
+            let planks = format!("{wood}_planks");
+            for (cells, part, count) in [
+                ([1, 2, 4, 5, 7, 8], "door", 3),
+                ([2, 3, 5, 6, 8, 9], "door", 3),
+                ([1, 2, 3, 4, 5, 6], "trapdoor", 2),
+                ([4, 5, 6, 7, 8, 9], "trapdoor", 2),
+            ] {
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item(&planks, 7));
+                backpack[28] = Some(item(
+                    if wood == "oak" {
+                        "spruce_planks"
+                    } else {
+                        "oak_planks"
+                    },
+                    1,
+                ));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                assert!(bench.pickup(37, 0));
+                for &cell in &cells[..5] {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(38, 0));
+                assert!(bench.pickup(cells[5], 0));
+                assert!(bench.result().is_none());
+                assert!(bench.craft_plan(false).is_none());
+                assert!(bench.pickup(cells[5], 0));
+                assert!(bench.pickup(38, 0));
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(cells[5], 1));
+                assert!(bench.pickup(37, 0));
+                let result = item(&format!("{wood}_{part}"), count);
+                assert_eq!(bench.result(), Some(result));
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(result));
+                assert_eq!(plan.backpack[27], Some(item(&planks, 1)));
+                assert_eq!(plan.backpack[28], backpack[28]);
+            }
+        }
     }
 
     #[test]

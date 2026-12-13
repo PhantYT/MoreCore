@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const placedPlateFixture = process.env.MC_PLAIN_PLATE_PLACED_UNDER_PLAYER === '1'
 const weightedFloorLoss = process.env.MC_PLAIN_WEIGHTED_FLOOR_LOSS === '1'
 const weightedFixture = process.env.MC_PLAIN_WEIGHTED_PLATES === '1'
 const supportFixture = process.env.MC_PLAIN_PLATE_SUPPORT_RESTORE === '1'
@@ -63,7 +64,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\n' +
     (experimental || weightedFixture || weightedFloorLoss ? 'experimental-pressure-plates = true\n' : '') +
     (weightedFixture ? 'experimental-flat-wire = true\n' : '') +
-    ((weightedFloorLoss || (weightedFixture && experimental)) ? 'experimental-weighted-plates = true\n' : '') +
+    ((weightedFloorLoss || ((weightedFixture || placedPlateFixture) && experimental)) ? 'experimental-weighted-plates = true\n' : '') +
     (weightedFloorLoss && experimental ? 'experimental-neighbor-connections = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -194,6 +195,35 @@ async function check (server, actor, viewer, enabled) {
   const foot = [plate.x + 0.5, plate.y + 0.0625, plate.z + 0.5]
   const plateOn = expected => prop(plate, 'powered', expected)
   const lampOn = expected => prop(lamp, 'lit', expected)
+  if (placedPlateFixture) {
+    await place('redstone_lamp', 2, lamp)
+    for (const [kind, field, idle, active] of [
+      ['oak_pressure_plate', 'powered', false, true],
+      ['light_weighted_pressure_plate', 'power', 0, 1]
+    ]) {
+      positionPacket(viewer, foot, true)
+      await sendFence(viewer)
+      assert.ok(both(state => block(state, plate)?.name === 'air') && lampOn(false),
+        'the empty cell already conducted before placement')
+      // No more viewer movement packets until after the activation verdict.
+      await place(kind, 1, plate)
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: actual ${kind} placed on valid support under already stationary feet.`)
+      await wait(() => prop(plate, field, enabled ? active : idle) && lampOn(enabled),
+        'placing under a stationary player did not activate its exact source', 3000)
+      if (enabled) {
+        await sleep(1100)
+        assert.ok(prop(plate, field, active) && lampOn(true), 'stationary placement did not arm a valid recheck')
+      }
+      positionPacket(viewer, observer, true)
+      await wait(() => prop(plate, field, idle) && lampOn(false), 'timed release after stationary activation did not settle')
+      select(4)
+      actor.bot._client.write('block_dig', { status: 0, location: plate, face: 1, sequence: ++actor.sequence })
+      await wait(() => both(state => block(state, plate)?.name === 'air'), 'plate did not clear for next type')
+    }
+    console.log(`PASS ${actor.version}: bounded placement checks stationarity once and preserves real plate timers (flag ${enabled}).`)
+    return
+  }
   if (weightedFloorLoss) {
     const names = (pos, name) => both(state => block(state, pos)?.name === name)
     const fixtures = [

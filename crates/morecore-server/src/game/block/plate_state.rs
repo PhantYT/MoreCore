@@ -62,6 +62,12 @@ pub(in crate::game) fn set_pressed(state: BlockState, value: bool) -> Option<Blo
     }
 }
 
+/// Only an idle plate actually written by the current bounded edit may
+/// request a contact check at its own position.
+pub(in crate::game) fn idle_plate_edit(state: BlockState, allow_weighted: bool) -> bool {
+    powered(state) == Some(false) || (allow_weighted && weighted_power(state) == Some(0))
+}
+
 /// A conservative feet-point test, not vanilla's entity hitbox intersection.
 /// Bounds are closed. The caller separately checks grounding and support.
 pub(in crate::game) fn touches(pos: BlockPos, feet: [f64; 3]) -> bool {
@@ -160,6 +166,22 @@ mod tests {
         assert!(!weighted_touches(pos, [-16.18, 5.1, 15.5]));
         assert!(!weighted_touches(pos, [-16.1, 5.251, 15.5]));
         assert!(!weighted_touches(pos, [-16.1, 5.1, f64::NAN]));
+    }
+
+    #[test]
+    fn only_idle_supported_plate_edits_request_a_stationary_contact_check() {
+        let block = |name: &str| BlockState::parse(name).unwrap();
+        assert!(idle_plate_edit(block("oak_pressure_plate[powered=false]"), false));
+        assert!(!idle_plate_edit(block("oak_pressure_plate[powered=true]"), true));
+        for kind in ["light_weighted_pressure_plate", "heavy_weighted_pressure_plate"] {
+            let at_rest = block(&format!("{kind}[power=0]"));
+            let pressed = block(&format!("{kind}[power=1]"));
+            assert!(!idle_plate_edit(at_rest, false));
+            assert!(idle_plate_edit(at_rest, true));
+            assert!(!idle_plate_edit(pressed, true));
+        }
+        assert!(!idle_plate_edit(block("stone"), true));
+        assert!(!idle_plate_edit(BlockState(u16::MAX), true));
     }
 
     #[test]

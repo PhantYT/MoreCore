@@ -25,6 +25,7 @@ const MARKER: &str = "PLAYER_STAGING_COMPLETE.txt";
 
 #[derive(Default)]
 struct Plan {
+    level_bytes: Vec<u8>,
     records: Vec<(String, Vec<u8>)>,
     ignored: usize,
     bytes: u64,
@@ -46,7 +47,7 @@ impl Plan {
     }
 
     fn preflight(source: &Path) -> Result<Self, String> {
-        let level = open_file(&source.join("level.dat"))
+        let level_bytes = open_file(&source.join("level.dat"))
             .and_then(|file| {
                 let mut bytes = Vec::new();
                 file.take(MAX_LEVEL_BYTES + 1).read_to_end(&mut bytes)?;
@@ -56,7 +57,7 @@ impl Plan {
                 Ok(bytes)
             })
             .map_err(|_| "Cannot read bounded, regular source level.dat.")?;
-        let level = LevelData::decode_gzip(&level).map_err(|_| "Invalid source level.dat.")?;
+        let level = LevelData::decode_gzip(&level_bytes).map_err(|_| "Invalid source level.dat.")?;
         if level.data_version() != Some(DATA_VERSION_1_21_11) {
             return Err("Source level.dat must use canonical Java 1.21.11 DataVersion 4671.".into());
         }
@@ -65,7 +66,10 @@ impl Plan {
             return Err("Source playerdata/ is absent.".into());
         }
         let mut candidates = Vec::new();
-        let mut plan = Self::default();
+        let mut plan = Self {
+            level_bytes,
+            ..Self::default()
+        };
         for (index, entry) in fs::read_dir(&dir)
             .map_err(|_| "Cannot read source playerdata/.")?
             .enumerate()
@@ -85,11 +89,7 @@ impl Plan {
                 plan.reject("nonregular or unreadable file");
                 continue;
             }
-            if !path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("dat"))
-            {
+            if !has_profile_extension(&path) {
                 plan.ignored += 1;
                 continue;
             }
@@ -120,6 +120,67 @@ impl Plan {
         }
         Ok(plan)
     }
+
+    /// Check that the bounded, byte-preserving staging plan still matches the stopped source.
+    fn verify_source(&self, source: &Path) -> io::Result<()> {
+        let changed = || io::Error::other("source profile set or bytes changed");
+        compare_source_file(&source.join("level.dat"), &self.level_bytes)?;
+        let dir = source.join("playerdata");
+        if !checked_directory(&dir)? {
+            return Err(changed());
+        }
+        let mut expected = self
+            .records
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect::<BTreeMap<_, _>>();
+        for (index, entry) in fs::read_dir(dir)?.enumerate() {
+            if index >= MAX_PLAYER_DIR_ENTRIES {
+                return Err(changed());
+            }
+            let entry = entry?;
+            let path = entry.path();
+            regular_file(&fs::symlink_metadata(&path)?)?;
+            if has_profile_extension(&path) {
+                let name = entry.file_name();
+                let bytes = name
+                    .to_str()
+                    .and_then(|name| expected.remove(name))
+                    .ok_or_else(changed)?;
+                compare_source_file(&path, bytes)?;
+            }
+        }
+        if !expected.is_empty() {
+            return Err(changed());
+        }
+        Ok(())
+    }
+}
+
+fn has_profile_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("dat"))
+}
+
+fn compare_source_file(path: &Path, expected: &[u8]) -> io::Result<()> {
+    let changed = || io::Error::other("source file bytes changed");
+    let mut file = open_file(path)?;
+    if file.metadata()?.len() != expected.len() as u64 {
+        return Err(changed());
+    }
+    let mut scratch = [0; 4096];
+    for bytes in expected.chunks(scratch.len()) {
+        let read = &mut scratch[..bytes.len()];
+        file.read_exact(read)?;
+        if read != bytes {
+            return Err(changed());
+        }
+    }
+    if file.read(&mut scratch[..1])? != 0 {
+        return Err(changed());
+    }
+    Ok(())
 }
 
 fn read_plain(path: &Path, uuid: u128, input: &mut u64, nbt: &mut usize) -> Result<Vec<u8>, &'static str> {
@@ -323,30 +384,48 @@ pub fn stage(source: &Path, destination: &Path, write: bool) -> Result<String, S
     }
     new_directory(&dest)
         .map_err(|_| "Could not exclusively create new staging directory. No profiles written.")?;
+    publish_stage(&source, &dest, &parent, &plan, &summary)?;
+    Ok(format!(
+        "Staged exact copies. {summary}. No profile was imported, changed or activated.\n"
+    ))
+}
+
+const INCOMPLETE: &str = "Could not finish standalone staging. Treat the new directory as incomplete; do not use it as a world. The source was not modified.";
+
+fn publish_stage(
+    source: &Path,
+    dest: &Path,
+    parent: &Path,
+    plan: &Plan,
+    summary: &str,
+) -> Result<(), &'static str> {
     let playerdata = dest.join("playerdata");
-    let result = (|| {
+    (|| {
         new_directory(&playerdata)?;
-        for (filename, bytes) in plan.records {
-            new_file(&playerdata.join(filename), &bytes)?;
+        for (filename, bytes) in &plan.records {
+            new_file(&playerdata.join(filename), bytes)?;
         }
         flush_dir(&playerdata)?;
-        flush_dir(&dest)?;
-        flush_dir(&parent)?;
+        flush_dir(dest)?;
+        flush_dir(parent)
+    })()
+    .map_err(|_: io::Error| INCOMPLETE)?;
+    plan.verify_source(source).map_err(|_| {
+        "Source profile files or level.dat no longer match preflight. No completion marker was written; use a stopped source and a new staging directory."
+    })?;
+    let marker = dest.join(MARKER);
+    (|| {
         new_file(
-            &dest.join(MARKER),
+            &marker,
             format!(
                 "Standalone offline copies only. {summary}. No live import, profile activation or identity transfer was performed. Verify authentication, destination and game state separately before any future import.\n"
             ).as_bytes(),
         )?;
-        flush_dir(&dest)
-    })();
-    result.map_err(|_: io::Error| {
-        let _ = fs::remove_file(dest.join(MARKER));
-        "Could not finish standalone staging. Treat the new directory as incomplete; do not use it as a world. The source was not modified."
-    })?;
-    Ok(format!(
-        "Staged exact copies. {summary}. No profile was imported, changed or activated.\n"
-    ))
+        flush_dir(dest)
+    })().map_err(|_: io::Error| {
+        let _ = fs::remove_file(marker);
+        INCOMPLETE
+    })
 }
 
 #[cfg(test)]
@@ -446,6 +525,59 @@ mod tests {
             assert_eq!(fs::metadata(&dest).unwrap().permissions().mode() & 0o077, 0);
             assert_eq!(fs::metadata(&copied).unwrap().permissions().mode() & 0o077, 0);
         }
+    }
+
+    #[test]
+    fn changed_profile_source_stays_unmarked_and_copies_remain_quarantined() {
+        let temp = Temp::new();
+        let source = source(&temp.0);
+        let before = player(84, "minecraft:overworld", vec![item()]);
+        let path = save(&source, 84, &before);
+        let filename = path.file_name().unwrap();
+        let plan = Plan::preflight(&source).unwrap();
+        assert_eq!(plan.records.len(), 1);
+        assert!(plan.rejected.is_empty());
+        let level_path = source.join("level.dat");
+        let original_level = fs::read(&level_path).unwrap();
+        let check = |label: &str| {
+            let dest = temp.0.join(label);
+            new_directory(&dest).unwrap();
+            let error = publish_stage(&source, &dest, &temp.0, &plan, &plan.summary()).unwrap_err();
+            assert!(error.contains("no longer match preflight"));
+            assert!(!error.contains(&uuid_string(84)));
+            assert!(!dest.join(MARKER).exists());
+            assert_eq!(fs::read(dest.join("playerdata").join(filename)).unwrap(), before);
+        };
+
+        // A same-size edit must be caught by bytes, not just file length or metadata.
+        let mut changed = before.clone();
+        let end = changed.len() - 1;
+        changed[end] ^= 1;
+        fs::write(&path, &changed).unwrap();
+        check("changed-profile");
+        assert_eq!(fs::read(&path).unwrap(), changed);
+        fs::write(&path, &before).unwrap();
+
+        let added = save(&source, 85, &player(85, "minecraft:overworld", vec![item()]));
+        check("added-profile");
+        assert!(added.exists());
+        fs::remove_file(added).unwrap();
+        fs::remove_file(&path).unwrap();
+        check("removed-profile");
+        assert!(!path.exists());
+        fs::write(&path, &before).unwrap();
+
+        fs::write(&level_path, b"changed level metadata").unwrap();
+        check("changed-level");
+        assert_eq!(fs::read(&level_path).unwrap(), b"changed level metadata");
+        fs::write(&level_path, &original_level).unwrap();
+
+        let stable = temp.0.join("unchanged");
+        new_directory(&stable).unwrap();
+        publish_stage(&source, &stable, &temp.0, &plan, &plan.summary()).unwrap();
+        assert!(stable.join(MARKER).exists());
+        assert_eq!(fs::read(path).unwrap(), before);
+        assert_eq!(fs::read(level_path).unwrap(), original_level);
     }
 
     #[test]

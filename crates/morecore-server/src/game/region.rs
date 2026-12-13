@@ -681,8 +681,10 @@ impl Region {
             for dx in -1..=1 {
                 for dz in -1..=1 {
                     let at = pos.offset(dx, 0, dz);
-                    if Self::weighted_occupant(&self.players[i], at) {
-                        self.try_press_weighted_plate(ctx, at);
+                    if Self::weighted_occupant(&self.players[i], at)
+                        && let Some(pressed) = self.press_loaded_weighted_plate(ctx, at)
+                    {
+                        self.notify_block_changes(ctx, &[(at, pressed)]);
                     }
                 }
             }
@@ -711,35 +713,23 @@ impl Region {
         Some(weight.signal(count))
     }
 
-    fn try_press_weighted_plate(&mut self, ctx: &Shared<'_>, pos: BlockPos) {
+    fn press_loaded_weighted_plate(&mut self, ctx: &Shared<'_>, pos: BlockPos) -> Option<BlockState> {
         use super::{
             block::plate_state::{Weight, weighted_power, with_weighted_power},
             button_queue::WEIGHTED_PLATE_TICKS,
         };
         if !self.may_use(pos.chunk()) || !self.buttons.can_schedule(pos) {
-            return;
+            return None;
         }
-        let Some(due) = ctx.tick.checked_add(WEIGHTED_PLATE_TICKS) else {
-            return;
-        };
-        let Some(state) = self
+        let due = ctx.tick.checked_add(WEIGHTED_PLATE_TICKS)?;
+        let state = self
             .chunks
             .loaded_terrain_block(pos)
-            .filter(|&s| weighted_power(s) == Some(0))
-        else {
-            return;
-        };
-        let Some(weight) = Weight::of(state) else {
-            return;
-        };
-        let Some(level) = self.weighted_plate_strength(pos, weight) else {
-            return;
-        };
-        let Some(pressed) = with_weighted_power(state, level).filter(|_| level > 0) else {
-            return;
-        };
+            .filter(|&s| weighted_power(s) == Some(0))?;
+        let level = self.weighted_plate_strength(pos, Weight::of(state)?)?;
+        let pressed = with_weighted_power(state, level).filter(|_| level > 0)?;
         if !self.change_blocks_raw(ctx, &[(pos, pressed)], None) {
-            return;
+            return None;
         }
         let retained = self.schedule_button(ButtonRelease {
             kind: ReleaseKind::WeightedPlate,
@@ -749,7 +739,7 @@ impl Region {
             due,
         });
         debug_assert!(retained, "checked weighted plate admission must remain available");
-        self.notify_block_changes(ctx, &[(pos, pressed)]);
+        Some(pressed)
     }
 
     fn sample_due_weighted_plate(&mut self, ctx: &Shared<'_>, entry: ButtonRelease) {
@@ -835,25 +825,45 @@ impl Region {
         ctx: &Shared<'_>,
         changes: &[(BlockPos, BlockState)],
     ) -> Vec<(BlockPos, BlockState)> {
-        use super::block::plate_state::{contact_above_support, powered};
+        use super::block::plate_state::{contact_above_support, idle_plate_edit, powered, weighted_power};
         if changes.len() > 32 {
             return Vec::new();
         }
+        let allow_weighted = ctx.config.experimental_weighted_plates;
         let mut candidates: Vec<_> = changes
             .iter()
-            .filter_map(|&(pos, support)| contact_above_support(pos, support, ctx.world.max_y()))
+            .filter_map(|&(pos, state)| {
+                if idle_plate_edit(state, allow_weighted) {
+                    self.may_use(pos.chunk())
+                        .then(|| self.chunks.loaded_terrain_block(pos))
+                        .flatten()
+                        .filter(|&current| current == state)
+                        .map(|_| pos)
+                } else {
+                    contact_above_support(pos, state, ctx.world.max_y())
+                }
+            })
             .collect();
         candidates.sort_unstable_by_key(|pos| (pos.x, pos.y, pos.z));
         candidates.dedup();
         let mut pressed = Vec::new();
         for pos in candidates {
-            if !self.may_use(pos.chunk())
-                || self.chunks.loaded_terrain_block(pos).and_then(powered) != Some(false)
-                || !self.players.iter().any(|p| Self::plate_occupant(p, pos))
-            {
+            if !self.may_use(pos.chunk()) {
                 continue;
             }
-            if let Some(state) = self.press_loaded_plate(ctx, pos) {
+            let Some(state) = self.chunks.loaded_terrain_block(pos) else {
+                continue;
+            };
+            let next = if powered(state) == Some(false)
+                && self.players.iter().any(|p| Self::plate_occupant(p, pos))
+            {
+                self.press_loaded_plate(ctx, pos)
+            } else if allow_weighted && weighted_power(state) == Some(0) {
+                self.press_loaded_weighted_plate(ctx, pos)
+            } else {
+                None
+            };
+            if let Some(state) = next {
                 pressed.push((pos, state));
             }
         }

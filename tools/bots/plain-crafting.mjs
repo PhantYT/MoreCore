@@ -31,7 +31,9 @@ const testWorkbenchTripwire = process.env.MC_PLAIN_WORKBENCH_TRIPWIRE === '1'
 const testWorkbenchIronUtilities = process.env.MC_PLAIN_WORKBENCH_IRON_UTILITIES === '1'
 const testWorkbenchIronBars = testWorkbenchIronUtilities || process.env.MC_PLAIN_WORKBENCH_IRON_BARS === '1'
 const testWorkbenchBowl = process.env.MC_PLAIN_WORKBENCH_BOWL_STEW === '1'
-const testWorkbenchCampfire = process.env.MC_PLAIN_WORKBENCH_CAMPFIRE === '1'
+const testWorkbenchWoodenDoors = process.env.MC_PLAIN_WORKBENCH_WOODEN_DOORS === '1'
+// The same oak-log start and attested material tracking serve the door fixture.
+const testWorkbenchCampfire = testWorkbenchWoodenDoors || process.env.MC_PLAIN_WORKBENCH_CAMPFIRE === '1'
 const testWorkbenchRepeater = process.env.MC_PLAIN_WORKBENCH_REPEATER === '1'
 const testWorkbenchGlassPane = process.env.MC_PLAIN_WORKBENCH_GLASS_PANE === '1'
 const testWorkbenchSandstoneSlab = process.env.MC_PLAIN_WORKBENCH_SANDSTONE_SLAB === '1'
@@ -1818,6 +1820,46 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'oak_planks:1', 38: 'mushroom_stew:1', 44: 'bowl:3' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: log to planks to four bowls to a real mushroom stew; no extra debits or ground entities.`)
+      return
+    }
+
+    if (testWorkbenchWoodenDoors) {
+      await receiveFurnaceMaterial('spruce_log', 2, 37, true)
+      const personal = async (slot, options, changes, label) => {
+        const expected = { ...liveState(), ...changes }
+        for (const [key, value] of Object.entries(expected)) if (value === null) delete expected[key]
+        await perform(slot, options, true, expected, label)
+      }
+      await personal(36, {}, { 36: null, cursor: 'oak_log:4' }, 'lift four trusted logs')
+      await personal(1, {}, { 0: 'oak_planks:4', 1: 'oak_log:4', cursor: null }, 'set plain oak recipe')
+      await personal(0, { mode: 1 }, { 0: null, 1: null, 44: 'oak_planks:16' }, 'make actual oak planks')
+      await personal(44, {}, { 44: null, cursor: 'oak_planks:16' }, 'lift oak output')
+      await personal(38, {}, { 38: 'oak_planks:16', cursor: null }, 'retain oak in a distinct source slot')
+      await personal(37, {}, { 37: null, cursor: 'spruce_log:2' }, 'lift trusted spruce logs')
+      await personal(1, {}, { 0: 'spruce_planks:4', 1: 'spruce_log:2', cursor: null }, 'set spruce recipe')
+      await personal(0, { mode: 1 }, { 0: null, 1: null, 44: 'spruce_planks:8' }, 'make actual spruce planks')
+
+      const stage = async (window, source, cells) => {
+        let live = await action(window, source, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return action(live, source, 0, 0)
+      }
+      const rightDoor = [2, 3, 5, 6, 8, 9]
+      let live = await stage(await open(), 39, rightDoor.slice(0, -1))
+      live = await stage(live, 45, [9])
+      assert.equal(itemName(live.items[0]), null, 'mixed oak and spruce must not preview')
+      await close(await action(live, 0, 1, 0, false))
+      assert.deepEqual(liveState(), { 38: 'oak_planks:16', 44: 'spruce_planks:8' })
+      live = await stage(await open(), 39, rightDoor)
+      assert.equal(itemName(live.items[0]), 'oak_door:3')
+      await close(await action(live, 0, 1, 0))
+      live = await stage(await open(), 45, [4, 5, 6, 7, 8, 9])
+      assert.equal(itemName(live.items[0]), 'spruce_trapdoor:2')
+      live = await action(live, 0, 1, 0)
+      await close(await action(live, 0, 1, 0, false))
+      assert.deepEqual(liveState(), { 38: 'oak_planks:10', 42: 'spruce_trapdoor:2', 43: 'oak_door:3', 44: 'spruce_planks:2' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: shifted single-species shapes craft three oak doors and two spruce trapdoors with exact spares.`)
       return
     }
 
