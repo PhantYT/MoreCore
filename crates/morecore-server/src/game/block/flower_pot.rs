@@ -2,7 +2,7 @@
 
 use morecore_data::{BlockState, item_by_name};
 
-const PLANTS: [(&str, &str); 29] = [
+const PLANTS: [(&str, &str); 31] = [
     ("poppy", "potted_poppy"),
     ("dandelion", "potted_dandelion"),
     ("blue_orchid", "potted_blue_orchid"),
@@ -32,6 +32,8 @@ const PLANTS: [(&str, &str); 29] = [
     ("warped_fungus", "potted_warped_fungus"),
     ("crimson_roots", "potted_crimson_roots"),
     ("warped_roots", "potted_warped_roots"),
+    ("azalea", "potted_azalea_bush"),
+    ("flowering_azalea", "potted_flowering_azalea_bush"),
 ];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -72,6 +74,34 @@ pub fn plan(state: BlockState, held: Option<&str>) -> Option<PotUse> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_azalea_shrubs_round_trip_their_registered_bush_states() {
+        let empty = BlockState::default_of("flower_pot").unwrap();
+        for (item, potted) in [
+            ("azalea", "potted_azalea_bush"),
+            ("flowering_azalea", "potted_flowering_azalea_bush"),
+        ] {
+            let variant = BlockState::default_of(potted).unwrap();
+            assert_eq!(
+                plan(empty, Some(item)),
+                Some(PotUse::Edit {
+                    replacement: variant,
+                    reward: None
+                })
+            );
+            assert_eq!(plan(variant, Some(item)), Some(PotUse::Occupied));
+            assert_eq!(
+                plan(variant, None),
+                Some(PotUse::Edit {
+                    replacement: empty,
+                    reward: item_by_name(item)
+                })
+            );
+        }
+        assert_eq!(plan(empty, Some("azalea_leaves")), None);
+        assert_eq!(plan(empty, Some("flowering_azalea_leaves")), None);
+    }
 
     #[test]
     fn exact_known_pot_round_trips_one_matching_item_without_replacement() {

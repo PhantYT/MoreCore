@@ -388,12 +388,9 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
     for (name, subdir) in DIMENSIONS {
         let dir = root.join(subdir);
         let region_dir = dir.join("region");
+        let expected_y_pos = if name == "minecraft:overworld" { -4 } else { 0 };
         let regions = match checked_directory(&dir) {
-            Ok(true) => scan_regions(
-                &region_dir,
-                deep,
-                if name == "minecraft:overworld" { -4 } else { 0 },
-            ),
+            Ok(true) => scan_regions(&region_dir, deep, expected_y_pos),
             Ok(false) => Ok(None),
             Err(error) => Err(error),
         }
@@ -409,9 +406,14 @@ fn inspect_impl(root: &Path, deep: bool) -> Result<String, String> {
                 writeln!(&mut report, "{name} ({region_dir:?}): {stats}").unwrap();
                 if let Some(deep) = &stats.deep {
                     write_edit_estimate(&mut report, name, &stats, deep);
-                    if name != "minecraft:overworld" {
-                        write_alt_readiness(&mut report, name, version, pregen_level_ready, &stats, deep);
-                    }
+                    write_readiness(
+                        &mut report,
+                        name,
+                        version,
+                        pregen_level_ready,
+                        &stats,
+                        expected_y_pos,
+                    );
                 }
                 Ok::<(), fmt::Error>(())
             }
@@ -562,14 +564,15 @@ fn write_edit_estimate(report: &mut String, name: &str, region: &RegionStats, de
     .unwrap();
 }
 
-fn write_alt_readiness(
+fn write_readiness(
     report: &mut String,
     name: &str,
     version: Option<i32>,
     pregen_level_ready: bool,
     region: &RegionStats,
-    deep: &DeepStats,
+    expected_y_pos: i32,
 ) {
+    let Some(deep) = &region.deep else { return };
     let status = if region.records == 0 && !region.truncated {
         "no chunk records"
     } else if deep.examined != region.records || region.truncated || deep.skipped != 0 {
@@ -580,7 +583,7 @@ fn write_alt_readiness(
         "noncanonical DataVersion; conversion or review required"
     } else if !pregen_level_ready {
         "source level metadata blocked"
-    } else if deep.noncanonical != 0 || deep.alternate_geometry != deep.examined {
+    } else if deep.noncanonical != 0 || deep.matching_geometry != deep.examined {
         "status/section-origin review required"
     } else if deep.full == 0 {
         "no canonical finished chunks"
@@ -589,8 +592,8 @@ fn write_alt_readiness(
     };
     writeln!(
         report,
-        "{name} readiness: {status}; canonical FULL {}, known proto {}, noncanonical/unknown {}; section origin 0 in {} payloads; metadata check only (block payloads, entities and POI not validated for import).",
-        deep.full, deep.proto, deep.noncanonical, deep.alternate_geometry,
+        "{name} readiness: {status}; canonical FULL {}, known proto {}, noncanonical/unknown {}; section origin {expected_y_pos} in {} payloads; metadata check only (block payloads, entities and POI not validated for import).",
+        deep.full, deep.proto, deep.noncanonical, deep.matching_geometry,
     ).unwrap();
 }
 
@@ -613,7 +616,7 @@ struct DeepStats {
     full: usize,
     proto: usize,
     noncanonical: usize,
-    alternate_geometry: usize,
+    matching_geometry: usize,
     read_only: BTreeMap<&'static str, usize>,
     without_edit_blocker: usize,
     edit_unknown: usize,
@@ -809,7 +812,7 @@ fn count_records(
                     bytes,
                     input_bytes,
                     status,
-                    alternate_geometry,
+                    matching_geometry,
                     edit,
                     external,
                 } => {
@@ -822,7 +825,7 @@ fn count_records(
                         ChunkStatus::Proto => deep.proto += 1,
                         ChunkStatus::Noncanonical => deep.noncanonical += 1,
                     }
-                    deep.alternate_geometry += usize::from(alternate_geometry);
+                    deep.matching_geometry += usize::from(matching_geometry);
                     if external {
                         deep.external += 1;
                         deep.sidecars_present += 1;
@@ -864,7 +867,7 @@ enum Payload {
         bytes: usize,
         input_bytes: usize,
         status: ChunkStatus,
-        alternate_geometry: bool,
+        matching_geometry: bool,
         edit: EditEstimate,
         external: bool,
     },
@@ -1072,13 +1075,13 @@ impl DeepReader {
                 _ => ChunkStatus::Noncanonical,
             }
         };
-        let alternate_geometry = chunk.get("yPos") == Some(&Tag::Int(0));
+        let matching_geometry = chunk.get("yPos") == Some(&Tag::Int(self.expected_y_pos));
         let edit = if external {
             EditEstimate::NotApplicable
         } else {
             match status {
                 ChunkStatus::Full if duplicate_keys => EditEstimate::ReadOnly("duplicate NBT key"),
-                ChunkStatus::Full if chunk.get("yPos") == Some(&Tag::Int(self.expected_y_pos)) => {
+                ChunkStatus::Full if matching_geometry => {
                     match morecore_server::game::world_disk::terrain_edit_blocker(chunk) {
                         Ok(Some(reason)) => EditEstimate::ReadOnly(reason),
                         Ok(None) => EditEstimate::AllowedByMetadata,
@@ -1094,7 +1097,7 @@ impl DeepReader {
             bytes: nbt.len(),
             input_bytes: payload_len,
             status,
-            alternate_geometry,
+            matching_geometry,
             edit,
             external,
         })
@@ -1679,7 +1682,7 @@ mod tests {
         let level = LevelData::from_root(String::new(), Compound::new().with("Data", level_data)).unwrap();
         let level_bytes = level.encode_gzip().unwrap();
         fs::write(root.0.join("level.dat"), &level_bytes).unwrap();
-        let payload = |x, status| {
+        let payload = |x, y, status| {
             let mut out = Vec::new();
             morecore_nbt::write_named(
                 &mut out,
@@ -1688,19 +1691,30 @@ mod tests {
                     .with("DataVersion", DATA_VERSION_1_21_11)
                     .with("xPos", x)
                     .with("zPos", 0i32)
-                    .with("yPos", 0i32)
+                    .with("yPos", y)
                     .with("Status", status),
             )
             .unwrap();
             out
         };
+        fs::create_dir_all(root.0.join("region")).unwrap();
         fs::create_dir_all(root.0.join("DIM-1/region")).unwrap();
         fs::create_dir_all(root.0.join("DIM1/region")).unwrap();
+        let overworld = root.0.join("region/r.0.0.mca");
+        let mut overworld_region = vec![0; 3 * SECTOR as usize];
+        set_record(
+            &mut overworld_region,
+            0,
+            2,
+            3,
+            &payload(0i32, -4i32, "minecraft:full"),
+        );
+        fs::write(&overworld, &overworld_region).unwrap();
         let nether = root.0.join("DIM-1/region/r.0.0.mca");
         let end = root.0.join("DIM1/region/r.0.0.mca");
         let mut good = vec![0; 4 * SECTOR as usize];
-        set_record(&mut good, 0, 2, 3, &payload(0i32, "minecraft:full"));
-        set_record(&mut good, 1, 3, 3, &payload(1i32, "minecraft:features"));
+        set_record(&mut good, 0, 2, 3, &payload(0i32, 0i32, "minecraft:full"));
+        set_record(&mut good, 1, 3, 3, &payload(1i32, 0i32, "minecraft:features"));
         fs::write(&nether, &good).unwrap();
         let mut partial = good.clone();
         set_record(&mut partial, 1, 3, 0x82, &[]);
@@ -1760,6 +1774,23 @@ mod tests {
         fs::write(root.0.join("level.dat"), &level_bytes).unwrap();
         let report = inspect_deep(&root.0).unwrap();
         assert!(report.contains("Pregen-only level metadata: prerequisite passed"));
+        assert!(report.contains("minecraft:overworld readiness: canonical finished metadata found; canonical FULL 1, known proto 0, noncanonical/unknown 0; section origin -4 in 1 payloads"));
+        assert_eq!(fs::read(&overworld).unwrap(), overworld_region);
+        let mut overworld_wrong_origin = overworld_region.clone();
+        set_record(
+            &mut overworld_wrong_origin,
+            0,
+            2,
+            3,
+            &payload(0i32, 0i32, "minecraft:full"),
+        );
+        fs::write(&overworld, &overworld_wrong_origin).unwrap();
+        let wrong_origin = inspect_deep(&root.0).unwrap();
+        assert!(
+            wrong_origin.contains("minecraft:overworld readiness: status/section-origin review required")
+        );
+        assert_eq!(fs::read(&overworld).unwrap(), overworld_wrong_origin);
+        fs::write(overworld, &overworld_region).unwrap();
         assert!(report.contains("minecraft:the_nether readiness: canonical finished metadata found; canonical FULL 1, known proto 1"));
         assert!(report.contains("minecraft:the_end readiness: partial sample; readiness unknown"));
         assert!(report.contains("metadata check only"));

@@ -13,6 +13,10 @@ const PEACEFUL_FOOD_INTERVAL_TICKS: u64 = 10;
 const REGEN_SATURATED_INTERVAL_TICKS: u64 = 10;
 const REGEN_EXHAUSTION: f32 = 6.0;
 const STARVATION_INTERVAL_TICKS: u64 = 80;
+const VOID_DEPTH: f64 = 64.0;
+const VOID_HURT_INTERVAL_TICKS: u64 = 10;
+pub(super) const VOID_DAMAGE: f32 = 4.0;
+
 pub(super) const CAMPFIRE_CONTACT_HEIGHT: f64 = 7.0 / 16.0;
 const HOT_FLOOR_INTERVAL_TICKS: u64 = 10;
 const HOT_FLOOR_SAMPLE_TICKS: u64 = 25;
@@ -56,6 +60,7 @@ pub(super) struct Vitals {
     last_hot_floor_damage: Option<u64>,
     water_position_sample: Option<u64>,
     drowning: Option<Drowning>,
+    last_void_hurt: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,11 +173,29 @@ impl Default for Vitals {
             last_hot_floor_damage: None,
             water_position_sample: None,
             drowning: None,
+            last_void_hurt: None,
         }
     }
 }
 
 impl Vitals {
+    /// One pulse for a live player strictly below the dimension's void boundary.
+    /// The caller validates game mode and transition state independently.
+    pub(super) fn void_hurt_due(&mut self, now: u64, y: f64, min_y: i32) -> bool {
+        if !self.is_alive()
+            || !y.is_finite()
+            || y >= f64::from(min_y) - VOID_DEPTH
+            || self.last_void_hurt.is_some_and(|last| {
+                now.checked_sub(last)
+                    .is_none_or(|age| age < VOID_HURT_INTERVAL_TICKS)
+            })
+        {
+            return false;
+        }
+        self.last_void_hurt = Some(now);
+        true
+    }
+
     /// Restore a living checkpoint exactly, without processing pending exhaustion.
     /// A malformed record is not a request to clamp values or respawn a player.
     pub fn from_saved(health: f32, food: i32, saturation: f32, exhaustion: f32) -> Option<Self> {
@@ -196,6 +219,7 @@ impl Vitals {
             last_hot_floor_damage: None,
             water_position_sample: None,
             drowning: None,
+            last_void_hurt: None,
         })
     }
 
@@ -579,6 +603,20 @@ fn valid_amount(amount: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn void_hurt_is_strictly_below_dimension_boundary_and_never_reticks_early() {
+        let mut vitals = Vitals::default();
+        assert!(!vitals.void_hurt_due(10, -128.0, -64));
+        assert!(!vitals.void_hurt_due(10, f64::NEG_INFINITY, -64));
+        assert!(vitals.void_hurt_due(10, -128.01, -64));
+        assert!(!vitals.void_hurt_due(10, -128.01, -64));
+        assert!(!vitals.void_hurt_due(19, -129.0, -64));
+        assert!(!vitals.void_hurt_due(20, -128.0, -64));
+        assert!(vitals.void_hurt_due(20, -65.0, 0));
+        assert_eq!(vitals.hurt_lethal(20.0), VitalDamage::Died);
+        assert!(!vitals.void_hurt_due(30, -65.0, 0));
+    }
 
     #[test]
     fn slab_sprint_rejects_airborne_and_height_changes_before_charging() {

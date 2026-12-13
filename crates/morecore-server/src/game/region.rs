@@ -1123,6 +1123,7 @@ impl Region {
                 self.tick_campfire_contact(ctx);
             }
             self.tick_drowning(ctx);
+            self.tick_void(ctx);
         }
         if ctx.config.experimental_chests || ctx.config.experimental_retained_chest_view {
             self.validate_chest_views();
@@ -2078,6 +2079,34 @@ impl Region {
         }
         for index in hurt {
             tracker::broadcast_environmental_hurt(self, ctx, index, "minecraft:hot_floor");
+        }
+    }
+
+    /// Tick confirmed Survival/Adventure players below the dimension's void
+    /// threshold without reading chunks or demanding movement packet spam.
+    fn tick_void(&mut self, ctx: &Shared<'_>) {
+        use morecore_types::GameMode;
+
+        let mut hurt = Vec::new();
+        for (index, player) in self.players.iter_mut().enumerate() {
+            if !player.removed
+                && player.awaiting_teleport.is_none()
+                && !player.dimension_switch_pending
+                && matches!(player.game_mode, GameMode::Survival | GameMode::Adventure)
+                && player
+                    .vitals
+                    .void_hurt_due(ctx.tick, player.pos[1], ctx.world.min_y())
+                && player.apply_hurt(
+                    super::vitals::VOID_DAMAGE,
+                    ctx.config.experimental_death,
+                    "You fell out of the world.",
+                )
+            {
+                hurt.push(index);
+            }
+        }
+        for index in hurt {
+            tracker::broadcast_environmental_hurt(self, ctx, index, "minecraft:out_of_world");
         }
     }
 

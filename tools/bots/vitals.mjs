@@ -23,6 +23,7 @@ const testPeaceful = process.env.MC_VITALS_PEACEFUL === '1'
 const testStarvation = process.env.MC_VITALS_STARVATION === '1'
 const testEnvironmentalHurt = process.env.MC_VITALS_ENVIRONMENT_HURT === '1'
 const testFenceFall = process.env.MC_VITALS_OAK_FENCE_FALL === '1'
+const testVoidDamage = process.env.MC_VITALS_VOID_DAMAGE === '1'
 const testFarmlandFall = process.env.MC_VITALS_FARMLAND_FALL === '1'
 const testCarpetFall = process.env.MC_VITALS_WOOL_CARPET_FALL === '1'
 const testUpperSlabFall = process.env.MC_VITALS_UPPER_SLAB_FALL === '1'
@@ -953,6 +954,35 @@ async function check (server, state, index, enabled) {
     await sendFence()
     expectUnchanged(after, 'repeated landing cannot charge a second fall')
     console.log(`PASS ${state.version}: known dry cardinal crossing ${enabled ? 'keeps one exact fall trace, not diagonal' : 'keeps fall damage disabled'}.`)
+    return
+  }
+
+  if (testVoidDamage) {
+    await mode('creative')
+    let baseline = state.health.length
+    await tele(-129)
+    await sleep(600)
+    expectUnchanged(baseline, 'Creative must not be sampled by bounded Survival void damage')
+    await tele(4)
+    await mode('survival')
+    baseline = state.health.length
+    await tele(-128)
+    await sleep(600)
+    expectUnchanged(baseline, 'exact below-world boundary is still safe')
+    await tele(-129)
+    if (enabled) {
+      await wait(() => state.health.slice(baseline).some(p => same(p, [12, 20, 5])),
+        'stationary confirmed player did not receive successive void pulses')
+      assert.deepEqual(state.health.slice(baseline, baseline + 2), [[16, 20, 5], [12, 20, 5]])
+    } else {
+      await sleep(700)
+      expectUnchanged(baseline, 'void damage must default off')
+    }
+    await tele(4)
+    const escaped = state.health.length
+    await sleep(650)
+    expectUnchanged(escaped, 'void damage may not follow an escaped player')
+    console.log(`PASS ${state.version}: exact void boundary, stationary ${enabled ? 'four-point pulses' : 'default-off'}, safe escape.`)
     return
   }
 
