@@ -221,6 +221,14 @@ fn main() {
         "OK READY\nOK LOAD\nOK ENABLE\nOK EVENT join\nOK SCHEDULE\nOK TICK idle\nERR CALLBACK\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nOK EVENTS 1 1 0\nOK TRACE 1 1 0 0 1\nOK STOP\n",
     );
     println!("J0 owned event failure: listener, message route and pending task revoked before teardown");
+    transcript(
+        &java,
+        &classes,
+        b"HELLO J0-1\nLOG info\nLOAD\nENABLE\nLOG info\nLOG warning\nLOG arbitrary\nDISABLE\nLOG warning\nLOGTRACE\nSTOP\n",
+        true,
+        "OK READY\nERR STATE\nOK LOAD\nOK ENABLE\nOK LOG\nOK LOG\nERR OPCODE\nOK DISABLE\nERR STATE\nOK LOGTRACE 1 1\nOK STOP\n",
+    );
+    println!("J0 owned logger: fixed INFO/WARNING captured privately without contaminating the wire");
     transcript(&java, &classes, b"HELLO J0-1\n\xff\n", false, "OK READY\n");
     let mut oversized = b"HELLO J0-1\n".to_vec();
     oversized.extend_from_slice(&[b'X'; 65]);

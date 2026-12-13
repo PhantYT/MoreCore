@@ -2,6 +2,10 @@
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 public final class J0LifecycleWorker {
     private enum State { NEW, READY, LOADED, ENABLING, ENABLED, DISABLED, FAILED_LOAD, STOPPED }
@@ -16,9 +20,38 @@ public final class J0LifecycleWorker {
         private static final long serialVersionUID = 1L;
     }
 
+    private static final class FixtureLog extends Handler {
+        int infos, warnings;
+
+        @Override public void publish(LogRecord record) {
+            if (record.getLevel() == Level.INFO && record.getMessage().equals("fixture ready")) ++infos;
+            else if (record.getLevel() == Level.WARNING && record.getMessage().equals("fixture warning")) ++warnings;
+            else throw new IllegalStateException("unexpected owned log record");
+        }
+
+        @Override public void flush() {}
+        @Override public void close() {}
+    }
+
     private static final class FixtureHooks {
         int loaded, enabled, commands, scheduled, disabled;
         int joins, chats, quits;
+        private final FixtureLog log = new FixtureLog();
+        // Private logger, not a process/global log sink or an extension point.
+        private final Logger logger = new Logger("morecore-owned-fixture", null) {};
+
+        FixtureHooks() {
+            logger.setUseParentHandlers(false);
+            logger.setLevel(Level.ALL);
+            logger.addHandler(log);
+        }
+
+        void onLog(boolean warning) {
+            if (warning) logger.warning("fixture warning");
+            else logger.info("fixture ready");
+        }
+
+        String logTrace() { return "OK LOGTRACE " + log.infos + " " + log.warnings; }
         void onLoad(boolean fail) {
             ++loaded;
             if (fail) throw new FixtureCallbackFailure();
@@ -112,6 +145,15 @@ public final class J0LifecycleWorker {
             case "EVENTS" -> {
                 if (state == State.NEW || state == State.STOPPED) yield "ERR STATE";
                 yield hooks.eventTrace();
+            }
+            case "LOG info", "LOG warning" -> {
+                if (state != State.ENABLED) yield "ERR STATE";
+                hooks.onLog(command.equals("LOG warning"));
+                yield "OK LOG";
+            }
+            case "LOGTRACE" -> {
+                if (state == State.NEW || state == State.STOPPED) yield "ERR STATE";
+                yield hooks.logTrace();
             }
             case "SCHEDULE 2", "SCHEDULE repeat", "SCHEDULE repeat-fail" -> {
                 if (state != State.ENABLED) yield "ERR STATE";

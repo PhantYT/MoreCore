@@ -42,6 +42,7 @@ enum Ingredient {
     Plank,
     Iron,
     Gold,
+    GoldNugget,
     Redstone,
     Quartz,
     RedstoneTorch,
@@ -74,6 +75,7 @@ impl Ingredient {
             "stick" => Some(Self::Stick),
             "iron_ingot" => Some(Self::Iron),
             "gold_ingot" => Some(Self::Gold),
+            "gold_nugget" => Some(Self::GoldNugget),
             "redstone" => Some(Self::Redstone),
             "quartz" => Some(Self::Quartz),
             "redstone_torch" => Some(Self::RedstoneTorch),
@@ -286,6 +288,14 @@ impl Workbench {
                 .all(|ingredient| materials.contains(&Some(ingredient))) =>
             {
                 ("rabbit_stew", 1)
+            }
+            CELLS
+                if materials[4] == Some(Ingredient::Carrot)
+                    && [0, 1, 2, 3, 5, 6, 7, 8]
+                        .into_iter()
+                        .all(|index| materials[index] == Some(Ingredient::GoldNugget)) =>
+            {
+                ("golden_carrot", 1)
             }
             CELLS if uniform(Ingredient::Wheat) => ("hay_block", 1),
             CELLS if uniform(Ingredient::Coal) => ("coal_block", 1),
@@ -1654,6 +1664,35 @@ mod tests {
         assert_eq!(plan.backpack[28], Some(item("redstone", 1)));
         assert_eq!(plan.backpack[35], Some(item("dropper", 1)));
         assert_eq!(bench.backpack, backpack);
+    }
+
+    #[test]
+    fn exact_golden_carrot_debits_eight_nuggets_and_one_center_carrot() {
+        for center in [4, 5] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("gold_nugget", 9));
+            backpack[28] = Some(item("carrot", 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for cell in (1..=9).filter(|&cell| cell != center) {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert!(bench.result().is_none());
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(center, 1));
+            assert!(bench.pickup(38, 0));
+            if center != 5 {
+                assert!(bench.result().is_none());
+                assert!(bench.craft_plan(false).is_none());
+                continue;
+            }
+            assert_eq!(bench.result(), Some(item("golden_carrot", 1)));
+            let plan = bench.craft_plan(false).unwrap();
+            assert_eq!(plan.backpack[27], Some(item("gold_nugget", 1)));
+            assert_eq!(plan.backpack[28], Some(item("carrot", 1)));
+            assert_eq!(plan.backpack[35], Some(item("golden_carrot", 1)));
+        }
     }
 
     #[test]

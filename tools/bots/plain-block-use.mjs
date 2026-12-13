@@ -144,7 +144,8 @@ const hopperLeverFixture = process.env.MC_PLAIN_HOPPER_SIDE_LEVER === '1'
 const hopperButtonFixture = process.env.MC_PLAIN_HOPPER_SIDE_BUTTON === '1'
 const hopperLockFixture = hopperButtonFixture || hopperLeverFixture || process.env.MC_PLAIN_HOPPER_DIRECT_LOCK === '1'
 const railPowerPairFixture = process.env.MC_PLAIN_DIRECT_RAIL_PAIR === '1'
-const railPowerFixture = railPowerPairFixture || process.env.MC_PLAIN_DIRECT_POWERED_RAILS === '1'
+const railLeverFixture = process.env.MC_PLAIN_POWERED_RAIL_LEVER === '1'
+const railPowerFixture = railLeverFixture || railPowerPairFixture || process.env.MC_PLAIN_DIRECT_POWERED_RAILS === '1'
 const poweredLeverSupportFixture = process.env.MC_PLAIN_POWERED_LEVER_SUPPORT === '1'
 const poweredButtonSlabFixture = process.env.MC_PLAIN_POWERED_BUTTON_SLAB_SUPPORT === '1'
 const poweredButtonSupportFixture = poweredButtonSlabFixture || process.env.MC_PLAIN_POWERED_BUTTON_SUPPORT === '1'
@@ -294,7 +295,7 @@ async function launch (label, experimental) {
       (concreteWetSlabFixture ? 'experimental-water-bucket-slab = true\n' : '') +
       (concreteFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       ((concreteFixture || concreteWetSlabFixture) && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
-      (experimental || trapdoorLeverFixture || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
+      (experimental || railLeverFixture || trapdoorLeverFixture || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
       (liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || (notePowerFixture && (experimental || !noteSwitchFixture)) || (trapdoorPowerFixture && (experimental || !trapdoorLeverFixture)) || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
       (hopperLockFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
@@ -4156,6 +4157,19 @@ async function check (server, actor, viewer, enabled) {
       assert.ok(exact(enabled), 'one redundant source break changed rail geometry or power')
       await mine(second)
       await wait(() => exact(false), 'last direct source loss did not unpower the rail')
+      if (railLeverFixture) {
+        await place('lever', 1, first)
+        assert.ok(prop(first, 'face', 'floor') && prop(first, 'powered', false) && exact(false))
+        const toggle = () => { select(4); use(first, 1, [0.5, 1, 0.5]) }
+        toggle()
+        await wait(() => prop(first, 'powered', true), 'actual attached lever did not switch on')
+        console.log(`CONTROL ${actor.version}: real powered floor lever beside a dry ${name} after ordinary source checks.`)
+        await wait(() => exact(enabled), 'adjacent pressed lever did not power the dry rail')
+        toggle()
+        await wait(() => prop(first, 'powered', false) && exact(false),
+          'actual adjacent lever release did not clear the rail state')
+        await mine(first)
+      }
       await place('redstone_block', 1, first)
       await wait(() => exact(enabled), 'rail did not return to selected powered state')
       await mine(floor)

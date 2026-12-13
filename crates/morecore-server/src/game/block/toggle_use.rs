@@ -461,7 +461,7 @@ pub(in crate::game) fn direct_note_power(
 }
 
 /// Only an isolated dry flat powered/activator rail above known stone
-/// follows adjacent redstone blocks. No rail-to-rail power propagation.
+/// follows adjacent redstone blocks and powered levers, not a rail chain.
 pub(in crate::game) fn direct_powered_rail(
     state: BlockState,
     neighbors: [Option<BlockState>; 6],
@@ -484,7 +484,11 @@ pub(in crate::game) fn direct_powered_rail(
     {
         return None;
     }
-    let next = if adjacent_redstone_block(neighbors)? {
+    let powered_lever = neighbors
+        .iter()
+        .flatten()
+        .any(|s| s.block().name == "lever" && s.get("powered") == Some("true"));
+    let next = if powered_lever || adjacent_redstone_block(neighbors)? {
         "true"
     } else {
         "false"
@@ -1431,6 +1435,44 @@ mod tests {
             }
         }
         assert_eq!(use_copper(parse("iron_bars"), CopperUse::Wax), None);
+    }
+
+    #[test]
+    fn exact_adjacent_lever_controls_only_isolated_dry_flat_powered_rail_families() {
+        use Direction::{Down, East, North, South, Up, West};
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let lever = parse("lever[face=floor,powered=true]");
+        let lever_off = lever.with("powered", "false").unwrap();
+        for name in ["powered_rail", "activator_rail"] {
+            for shape in ["north_south", "east_west"] {
+                let dry = parse(&format!("{name}[shape={shape},powered=false,waterlogged=false]"));
+                let on = dry.with("powered", "true").unwrap();
+                for side in [North, East, South, West, Up] {
+                    let mut nearby = [Some(BlockState::AIR); 6];
+                    nearby[Down.id() as usize] = Some(parse("stone"));
+                    nearby[side.id() as usize] = Some(lever);
+                    assert_eq!(direct_powered_rail(dry, nearby), Some(on));
+                    assert_eq!(direct_powered_rail(on, nearby), None);
+                    assert_eq!(
+                        direct_powered_rail(dry.with("waterlogged", "true").unwrap(), nearby),
+                        None
+                    );
+                    nearby[side.id() as usize] = Some(lever_off);
+                    assert_eq!(direct_powered_rail(on, nearby), Some(dry));
+                    nearby[Down.id() as usize] = None;
+                    assert_eq!(direct_powered_rail(on, nearby), None);
+                }
+            }
+        }
+        let mut nearby = [Some(BlockState::AIR); 6];
+        nearby[Down.id() as usize] = Some(parse("stone"));
+        nearby[North.id() as usize] = Some(lever);
+        assert_eq!(
+            direct_powered_rail(parse("powered_rail[shape=ascending_north]"), nearby),
+            None
+        );
+        nearby[East.id() as usize] = Some(parse("powered_rail"));
+        assert_eq!(direct_powered_rail(parse("powered_rail"), nearby), None);
     }
 
     #[test]
