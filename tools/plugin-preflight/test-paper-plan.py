@@ -60,6 +60,12 @@ def run(binary, yaml, jdk):
                     "Declared classpath (Server): A -> B = true",
                     "Declared classpath (Server): A -> Optional = false"]
         execute([b, a], expected)
+        execute(["--target-api", "1.21.11", b, a], expected)
+        execute(["--target-api", "1.21.4", b, a], expected)
+        assert "newer than target API 1.21.3" in execute(["--target-api", "1.21.3", b, a]).stderr
+        for bad in ["LEGACY", "1.21.999.0", "1.+21", "1"]:
+            execute(["--target-api", bad, b, a])
+        execute(["--target-api", "1.21", "--target-api", "1.21", b, a])
         windows = root / "windows.txt"
         windows.write_bytes(a.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
         execute([windows, b], expected)

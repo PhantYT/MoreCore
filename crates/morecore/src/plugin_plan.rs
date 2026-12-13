@@ -74,7 +74,7 @@ pub(super) fn class_ok(s: &str) -> bool {
         })
 }
 
-fn numeric_api(value: &str) -> Option<[u16; 3]> {
+pub(super) fn numeric_api(value: &str) -> Option<[u16; 3]> {
     fn number(part: &str) -> Option<u16> {
         if (1..=3).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit()) {
             part.parse().ok()

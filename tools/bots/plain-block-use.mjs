@@ -185,6 +185,7 @@ const woodFixture = process.env.MC_PLAIN_WOOD_USE === '1'
 const multipartCollision = process.env.MC_PLAIN_MULTIPART_COLLISION === '1'
 const cakeOffhandFixture = process.env.MC_PLAIN_CAKE_OFFHAND_FOOD === '1'
 const cakeHeldFixture = cakeOffhandFixture || process.env.MC_PLAIN_CAKE_HELD_FOOD === '1'
+const railBucketFixture = process.env.MC_PLAIN_RAIL_BUCKET === '1'
 const wetRailFloorFixture = process.env.MC_PLAIN_WET_RAIL_FLOOR === '1'
 const signDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_STANDING_SIGN === '1'
 const pickleDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_SEA_PICKLE === '1'
@@ -278,7 +279,7 @@ async function launch (label, experimental) {
       (lilyIceFixture && experimental ? 'experimental-lily-pad-ice = true\n' : '') +
       (stoneSlabBucketFixture && experimental ? 'experimental-water-bucket-slab = true\n' : '') +
       (slabDrainFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:stone,minecraft:${drainSlabName}[waterlogged=true]"\n` : '') +
-      ((slabDrainFixture || campfireDrainFixture || candleDrainFixture || seededContainedDrain) && experimental ? 'experimental-empty-bucket-slab = true\n' : '') +
+      ((slabDrainFixture || campfireDrainFixture || candleDrainFixture || seededContainedDrain || railBucketFixture) && experimental ? 'experimental-empty-bucket-slab = true\n' : '') +
       (spongeFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
       ((spongeFixture && experimental) || survivalSpongeFixture ? 'experimental-sponge-source-pockets = true\n' : '') +
       (survivalSpongeFixture ? 'experimental-ground-items = true\nexperimental-plain-inventory = true\nexperimental-plain-crafting = true\n' : '') +
@@ -314,7 +315,7 @@ async function launch (label, experimental) {
       (lavaWetSlabFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:lava[level=0]"\nexperimental-water-bucket-slab = true\n' : '') +
       ((lavaFixture || lavaWetSlabFixture) && experimental ? 'experimental-lava-water-contact = true\n' : '') +
       (lavaFixture && experimental && lavaCobble ? 'experimental-flowing-lava-water-contact = true\n' : '') +
-      (concreteWetSlabFixture ? 'experimental-water-bucket-slab = true\n' : '') +
+      ((concreteWetSlabFixture || (railBucketFixture && experimental)) ? 'experimental-water-bucket-slab = true\n' : '') +
       ((concreteFixture || concreteWetLanternFixture) ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       ((concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture || concreteWetCandleFixture) && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
       (experimental || candleDrainFixture || seededContainedDrain || poweredFloorBellSwitchFixture || concreteWetCandleFixture || railButtonFixture || railLeverFixture || trapdoorLeverFixture || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
@@ -5432,6 +5433,69 @@ async function check (server, actor, viewer, enabled) {
       }
     }
     console.log(`PASS ${actor.version}: new wood doors, trapdoors and gates honor opt-in; manual iron still refused (block-use flag ${enabled}).`)
+    return
+  }
+  if (railBucketFixture) {
+    const cells = [[at(0, 2), 'north_south', 0], [at(-2, 1), 'east_west', 90]]
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const equip = (name, slot) => {
+      const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
+      actor.bot.inventory.updateSlot(36 + slot, item)
+      actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
+      select(slot)
+    }
+    const filled = () => actor.bot.inventory.slots.slice(5, 46)
+      .reduce((n, item) => n + (item?.name === 'water_bucket' ? item.count : 0), 0)
+    const lift = async pos => {
+      const above = [pos.x + 0.5, 6, pos.z + 0.5]
+      const before = actor.positions
+      actor.bot.chat('/tp ' + above.join(' '))
+      await wait(() => actor.positions > before && equal(actor.position, above), 'bucket eye-column teleport failed')
+      positionPacket(actor, above, false)
+      await sendFence()
+    }
+    const ground = onGround => actor.legacy ? { onGround } :
+      { flags: { onGround, hasHorizontalCollision: false } }
+    const trigger = pitch => {
+      actor.bot._client.write('look', { yaw: 0, pitch, ...ground(false) })
+      actor.bot._client.write('use_item', { hand: 0, sequence: ++actor.sequence, rotation: { x: 0, y: pitch } })
+    }
+    const exact = (pos, shape, wet) => have(pos, 'rail') && prop(pos, 'shape', shape) &&
+      (actor.legacy || prop(pos, 'waterlogged', wet)) && have(pos.offset(0, 1, 0), 'air')
+    for (const [pos, shape, yaw] of cells) {
+      const floor = pos.offset(0, -1, 0)
+      actor.bot._client.write('block_dig', { status: 0, location: floor, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(floor, 'air'), 'grass did not clear for exact rail support')
+      await place('stone', 0, floor)
+      actor.bot._client.write('look', { yaw, pitch: 0, ...ground(true) })
+      await place('rail', 5, pos)
+      assert.ok(exact(pos, shape, false), 'actual independent dry ordinary rail shape missing')
+    }
+    const wet = enabled && !actor.legacy
+    equip('water_bucket', 6)
+    for (const [pos, shape] of cells) {
+      await lift(pos)
+      trigger(0)
+      await sendFence()
+      assert.ok(exact(pos, shape, false), 'horizontal fill changed the rail')
+      console.log(`CONTROL ${actor.version}: actual dry ordinary ${shape} rail survives horizontal bucket (flag ${enabled}).`)
+      trigger(90)
+      await sendFence()
+      assert.ok(exact(pos, shape, wet) && filled() === 1,
+        'vertical water bucket did not preserve the shape and apply exact contained water')
+    }
+    actor.bot.inventory.updateSlot(42, null)
+    actor.bot._client.write('set_creative_slot', { slot: 42, item: Item.toNotch(null) })
+    equip('bucket', 4)
+    for (const [pos, shape] of cells) {
+      await lift(pos)
+      trigger(90)
+      await sendFence()
+      assert.ok(exact(pos, shape, false) && filled() === Number(wet) && actor.bot.inventory.slots[40]?.name === 'bucket',
+        'vertical empty bucket did not drain without altering the rail or duplicating buckets')
+    }
+    console.log(`PASS ${actor.version}: native straight rails honor bucket roundtrip and exact shape (flag ${enabled}).`)
     return
   }
   if (candleDrainFixture || seededContainedDrain) {

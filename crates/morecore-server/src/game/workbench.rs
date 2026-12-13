@@ -141,6 +141,7 @@ enum Ingredient {
     String,
     Flint,
     Paper,
+    Compass,
     Leather,
     Wool,
     Obsidian,
@@ -263,6 +264,7 @@ impl Ingredient {
             "leather" => Some(Self::Leather),
             "flint" => Some(Self::Flint),
             "paper" => Some(Self::Paper),
+            "compass" => Some(Self::Compass),
             "string" => Some(Self::String),
             "book" => Some(Self::Book),
             "bookshelf" => Some(Self::Bookshelf),
@@ -572,6 +574,22 @@ impl Workbench {
                     && materials[6..] == [Some(Ingredient::Obsidian); 3] =>
             {
                 ("beacon", 1)
+            }
+            CELLS
+                if materials[4] == Some(Ingredient::Compass)
+                    && [0, 1, 2, 3, 5, 6, 7, 8]
+                        .into_iter()
+                        .all(|index| materials[index] == Some(Ingredient::Paper)) =>
+            {
+                ("map", 1)
+            }
+            0b111_010_111
+                if materials[7] == Some(Ingredient::SmoothStoneSlab)
+                    && [0, 1, 2, 4, 6, 8]
+                        .into_iter()
+                        .all(|index| materials[index] == Some(Stick)) =>
+            {
+                ("armor_stand", 1)
             }
             HOLLOW_RING if uniform(Cobble) => ("furnace", 1),
             HOLLOW_RING if uniform(Plank) => ("chest", 1),
@@ -2371,6 +2389,45 @@ mod tests {
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_map_and_armor_stand_recipes_reject_wrong_parts() {
+        for (outer, insert, cells, middle, output) in [
+            ("paper", "compass", &[1, 2, 3, 4, 6, 7, 8, 9][..], 5, Some("map")),
+            ("paper", "diamond", &[1, 2, 3, 4, 6, 7, 8, 9][..], 5, None),
+            (
+                "stick",
+                "smooth_stone_slab",
+                &[1, 2, 3, 5, 7, 9][..],
+                8,
+                Some("armor_stand"),
+            ),
+            ("stick", "stone_slab", &[1, 2, 3, 5, 7, 9][..], 8, None),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item(outer, cells.len() as i32 + 1));
+            backpack[28] = Some(item(insert, 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for &cell in cells {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert!(bench.result().is_none());
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(middle, 1));
+            assert!(bench.pickup(38, 0));
+            assert_eq!(bench.result(), output.map(|name| item(name, 1)));
+            if let Some(output) = output {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item(output, 1)));
+                assert_eq!(plan.backpack[27], Some(item(outer, 1)));
+                assert_eq!(plan.backpack[28], Some(item(insert, 1)));
+            } else {
+                assert!(bench.craft_plan(false).is_none());
             }
         }
     }

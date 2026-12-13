@@ -1005,7 +1005,7 @@ fn is_rail_name(name: &str) -> bool {
 
 /// Rails need a rigid perimeter, not just central support. On known
 /// slab/stair shapes the full top and rigid perimeter tests agree.
-fn known_rail_floor(support: BlockState) -> Option<bool> {
+pub(super) fn known_rail_floor(support: BlockState) -> Option<bool> {
     if !support.is_valid() {
         return None;
     }

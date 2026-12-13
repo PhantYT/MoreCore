@@ -3,7 +3,7 @@
 use morecore_data::BlockState;
 use morecore_types::{BlockPos, Direction};
 
-pub fn aimed_dry_slab(
+pub fn aimed_dry_block(
     eye: [f64; 3],
     pitch: f32,
     loaded: impl FnMut(BlockPos) -> Option<BlockState>,
@@ -53,6 +53,19 @@ fn aimed_transition(
                 Some("bottom") => 0.5,
                 _ => return None,
             },
+            "rail" if matches!(hit.get("shape"), Some("north_south" | "east_west")) => {
+                let below = loaded(pos.relative(Direction::Down))?;
+                if super::place::known_rail_floor(below) != Some(true) {
+                    return None;
+                }
+                // A fill hit clips the flat rail outline; empty-bucket use
+                // instead reaches the source fluid above that low outline.
+                if fill {
+                    2.0 / 16.0
+                } else {
+                    f64::from(8.0_f32 / 9.0)
+                }
+            }
             "campfire" | "soul_campfire" if allow_campfire && !fill => 7.0 / 16.0,
             _ if !fill => {
                 let dry = hit.with("waterlogged", "false")?;
@@ -105,7 +118,7 @@ mod tests {
             let dry = BlockState::parse(&format!("oak_slab[type={half},waterlogged=false]")).unwrap();
             let wet = dry.with("waterlogged", "true").unwrap();
             assert_eq!(
-                aimed_dry_slab(eye, 90.0, |q| Some(if q == p { dry } else { BlockState::AIR })),
+                aimed_dry_block(eye, 90.0, |q| Some(if q == p { dry } else { BlockState::AIR })),
                 Some((p, wet))
             );
             assert_eq!(
@@ -119,7 +132,7 @@ mod tests {
         }
         let double = BlockState::parse("oak_slab[type=double,waterlogged=false]").unwrap();
         assert_eq!(
-            aimed_dry_slab(eye, 90.0, |q| Some(if q == p { double } else { BlockState::AIR })),
+            aimed_dry_block(eye, 90.0, |q| Some(if q == p { double } else { BlockState::AIR })),
             None
         );
     }
@@ -346,6 +359,61 @@ mod tests {
     }
 
     #[test]
+    fn exact_flat_rail_has_outline_for_fill_and_source_surface_for_drain() {
+        let p = BlockPos::new(0, 3, 0);
+        let floor = p.relative(Direction::Down);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let stone = parse("stone");
+        let fill_eye = [0.5, 8.125, 0.5];
+        let drain_eye = [0.5, f64::from(p.y) + f64::from(8.0_f32 / 9.0) + 5.0, 0.5];
+        for shape in ["east_west", "north_south"] {
+            let dry = parse(&format!("rail[shape={shape},waterlogged=false]"));
+            let wet = dry.with("waterlogged", "true").unwrap();
+            let lookup = |q, state| {
+                Some(if q == p {
+                    state
+                } else if q == floor {
+                    stone
+                } else {
+                    BlockState::AIR
+                })
+            };
+            assert_eq!(
+                aimed_dry_block(fill_eye, 90.0, |q| lookup(q, dry)),
+                Some((p, wet))
+            );
+            assert_eq!(aimed_dry_block(drain_eye, 90.0, |q| lookup(q, dry)), None);
+            assert_eq!(
+                aimed_wet_block(drain_eye, 90.0, false, |q| lookup(q, wet)),
+                Some((p, dry))
+            );
+            assert_eq!(
+                aimed_wet_block(drain_eye, 90.0, false, |q| {
+                    if q == floor { None } else { lookup(q, wet) }
+                }),
+                None
+            );
+        }
+        for other in [
+            "rail[shape=ascending_east]",
+            "rail[shape=north_west]",
+            "powered_rail",
+        ] {
+            let dry = parse(other).with("waterlogged", "false").unwrap();
+            assert_eq!(
+                aimed_dry_block(fill_eye, 90.0, |q| Some(if q == p {
+                    dry
+                } else if q == floor {
+                    stone
+                } else {
+                    BlockState::AIR
+                })),
+                None
+            );
+        }
+    }
+
+    #[test]
     fn contained_campfire_drain_keeps_exact_facing_signal_and_extinguished_state() {
         let p = BlockPos::new(0, 3, 0);
         let eye = [0.5, 8.4375, 0.5];
@@ -413,17 +481,17 @@ mod tests {
         for dry in [bottom, top] {
             let wet = dry.with("waterlogged", "true").unwrap();
             let read = |q| Some(if q == p { dry } else { BlockState::AIR });
-            assert_eq!(aimed_dry_slab(eye, 90.0, read), Some((p, wet)));
-            assert_eq!(aimed_dry_slab(eye, 0.0, read), None);
-            assert_eq!(aimed_dry_slab(eye, 90.0, |_| None), None);
+            assert_eq!(aimed_dry_block(eye, 90.0, read), Some((p, wet)));
+            assert_eq!(aimed_dry_block(eye, 0.0, read), None);
+            assert_eq!(aimed_dry_block(eye, 90.0, |_| None), None);
             assert_eq!(
-                aimed_dry_slab(eye, 90.0, |q| if q.y == 4 { Some(dry) } else { read(q) }),
+                aimed_dry_block(eye, 90.0, |q| if q.y == 4 { Some(dry) } else { read(q) }),
                 Some((BlockPos::new(4, 4, 5), wet))
             );
         }
         let read = |q| Some(if q == p { top } else { BlockState::AIR });
-        assert!(aimed_dry_slab([4.5, 9.0, 5.5], 90.0, read).is_some());
-        assert_eq!(aimed_dry_slab([4.5, 9.1, 5.5], 90.0, read), None);
+        assert!(aimed_dry_block([4.5, 9.0, 5.5], 90.0, read).is_some());
+        assert_eq!(aimed_dry_block([4.5, 9.1, 5.5], 90.0, read), None);
         for b in [
             "stone",
             "stone_slab[type=double,waterlogged=false]",
@@ -431,7 +499,7 @@ mod tests {
         ] {
             let blocked = BlockState::parse(b).unwrap();
             assert_eq!(
-                aimed_dry_slab(eye, 90.0, |q| Some(if q.y == 4 {
+                aimed_dry_block(eye, 90.0, |q| Some(if q.y == 4 {
                     blocked
                 } else if q == p {
                     bottom

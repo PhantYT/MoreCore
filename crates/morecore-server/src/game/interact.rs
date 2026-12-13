@@ -5891,6 +5891,10 @@ impl Region {
         ) else {
             return true;
         };
+        if dry.block().name == "rail" && p.version == ProtocolVersion::V1_16_5 {
+            // This client has no waterlogged rail state.
+            return true;
+        }
         let Some(water_bucket) = morecore_data::item_by_name("water_bucket") else {
             return true;
         };
@@ -5910,7 +5914,12 @@ impl Region {
         true
     }
 
-    pub(super) fn try_fill_plain_stone_slab(&mut self, ctx: &Shared<'_>, player: usize, hand: Hand) -> bool {
+    pub(super) fn try_fill_plain_contained_water(
+        &mut self,
+        ctx: &Shared<'_>,
+        player: usize,
+        hand: Hand,
+    ) -> bool {
         let p = &self.players[player];
         if hand != Hand::Main
             || p.game_mode != GameMode::Creative
@@ -5930,7 +5939,7 @@ impl Region {
             return false;
         }
         let eye = [p.pos[0], p.pos[1] + eye_height(p), p.pos[2]];
-        let Some((pos, wet)) = block::bucket_slab::aimed_dry_slab(eye, p.pitch, |pos| {
+        let Some((pos, wet)) = block::bucket_slab::aimed_dry_block(eye, p.pitch, |pos| {
             ((ctx.world.min_y()..=ctx.world.max_y()).contains(&pos.y)
                 && self.may_use(pos.chunk())
                 && p.view.sent.contains(&pos.chunk()))
@@ -5939,6 +5948,9 @@ impl Region {
         }) else {
             return true;
         };
+        if wet.block().name == "rail" && p.version == ProtocolVersion::V1_16_5 {
+            return true;
+        }
         if self.vetted_terrain_item_target(ctx, player, pos) {
             self.change_blocks(ctx, &[(pos, wet)], None);
         }

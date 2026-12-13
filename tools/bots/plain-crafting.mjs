@@ -73,7 +73,8 @@ const testWorkbenchStations = process.env.MC_PLAIN_WORKBENCH_STATIONS === '1'
 const testWorkbenchWoodShops = process.env.MC_PLAIN_WORKBENCH_WOOD_SHOPS === '1'
 const testWorkbenchEnderChest = process.env.MC_PLAIN_WORKBENCH_ENDER_CHEST === '1'
 const testWorkbenchBeacon = process.env.MC_PLAIN_WORKBENCH_BEACON === '1'
-const testWorkbenchCoalBlock = testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
+const testWorkbenchExploration = process.env.MC_PLAIN_WORKBENCH_EXPLORATION === '1'
+const testWorkbenchCoalBlock = testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -1672,6 +1673,39 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 38: 'redstone:1', 40: 'note_block:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: eight 2×2-crafted planks surround center dust, yielding exactly one note block into the numbered hotbar slot.`)
+      return
+    }
+
+    if (testWorkbenchExploration) {
+      for (const [ingredient, count, slot] of [
+        ['iron_ingot', 5, 37], ['redstone', 2, 38], ['paper', 9, 39], ['smooth_stone', 4, 40], ['stick', 7, 41]
+      ]) await receiveFurnaceMaterial(ingredient, count, slot, true)
+      const stage = async (window, source, cells, spare = true) => {
+        let live = await action(window, source, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return spare ? action(live, source, 0, 0) : live
+      }
+      let live = await stage(await open(), 38, [2, 4, 6, 8])
+      live = await stage(live, 39, [5])
+      assert.equal(itemName(live.items[0]), 'compass:1')
+      await close(await action(live, 0, 1, 0))
+      live = await stage(await open(), 40, [1, 2, 3, 4, 6, 7, 8, 9])
+      assert.equal(itemName(live.items[0]), null, 'paper ring alone must not preview')
+      live = await stage(live, 45, [5], false)
+      assert.equal(itemName(live.items[0]), 'map:1')
+      await close(await action(live, 0, 1, 0))
+      live = await stage(await open(), 41, [1, 2, 3])
+      assert.equal(itemName(live.items[0]), 'smooth_stone_slab:6')
+      await close(await action(live, 0, 1, 0))
+      live = await stage(await open(), 42, [1, 2, 3, 5, 7, 9])
+      live = await stage(live, 44, [8])
+      assert.equal(itemName(live.items[0]), 'armor_stand:1')
+      await close(await action(live, 0, 1, 0))
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'iron_ingot:1', 38: 'redstone:1',
+        39: 'paper:1', 40: 'smooth_stone:1', 41: 'stick:1', 42: 'armor_stand:1',
+        43: 'smooth_stone_slab:5', 44: 'map:1' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: a paid compass becomes a blank map and a paid smooth slab becomes an armor stand.`)
       return
     }
 

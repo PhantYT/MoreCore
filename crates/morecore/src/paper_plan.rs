@@ -7,7 +7,7 @@ use morecore_server::paper_preflight::{
     PaperDependency, PaperOrder, PaperPhase, PaperPlugin, plan_paper_plugins,
 };
 
-use crate::plugin_plan::{MAX_EXPORT, MAX_INPUTS, class_ok, name_ok, read_export, versions_ok};
+use crate::plugin_plan::{MAX_EXPORT, MAX_INPUTS, class_ok, name_ok, numeric_api, read_export, versions_ok};
 
 const HEADER: [&str; 8] = [
     "format",
@@ -19,10 +19,12 @@ const HEADER: [&str; 8] = [
     "bootstrapper",
     "loader",
 ];
-pub const USAGE: &str = "Usage: morecore paper-plan <paper-report> [<paper-report> ...]";
+pub const USAGE: &str =
+    "Usage: morecore paper-plan [--target-api <major.minor[.patch]>] <paper-report> [<paper-report> ...]";
 
 struct PaperExport<'a> {
     identity: &'a str,
+    api: &'a str,
     bootstrapper: bool,
     bootstrap: Vec<PaperDependency<'a>>,
     server: Vec<PaperDependency<'a>>,
@@ -123,6 +125,7 @@ fn parse(text: &str) -> Result<PaperExport<'_>, &'static str> {
     }
     let mut report = PaperExport {
         identity,
+        api,
         bootstrapper: !bootstrapper.is_empty(),
         bootstrap: Vec::new(),
         server: Vec::new(),
@@ -142,6 +145,21 @@ fn parse(text: &str) -> Result<PaperExport<'_>, &'static str> {
 }
 
 pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
+    let mut args = args.peekable();
+    let target_api = if args.next_if(|arg| arg == "--target-api").is_some() {
+        let target = args
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .ok_or_else(|| USAGE.to_owned())?;
+        let number =
+            numeric_api(&target).ok_or("Target API must be a numeric major.minor[.patch] version")?;
+        if args.peek().is_some_and(|arg| arg == "--target-api") {
+            return Err(USAGE.to_owned());
+        }
+        Some((number, target))
+    } else {
+        None
+    };
     let paths: Vec<_> = args.take(MAX_INPUTS + 1).collect();
     if paths.is_empty() || paths.len() > MAX_INPUTS {
         return Err(USAGE.to_owned());
@@ -155,6 +173,17 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
         .enumerate()
         .map(|(i, s)| parse(s).map_err(|e| format!("Paper report {}: {e}", i + 1)))
         .collect::<Result<Vec<_>, _>>()?;
+    if let Some((number, target)) = target_api {
+        if let Some(plugin) = reports
+            .iter()
+            .find(|p| numeric_api(p.api).is_some_and(|api| api > number))
+        {
+            return Err(format!(
+                "Paper plugin {} declares API {}, newer than target API {target}",
+                plugin.identity, plugin.api
+            ));
+        }
+    }
     let metadata: Vec<_> = reports.iter().map(PaperExport::metadata).collect();
     let plan = plan_paper_plugins(&metadata).map_err(|e| format!("Paper plan refused: {e:?}"))?;
     let mut out = String::from("Offline Paper order (metadata only; no plugins loaded):\nBootstrap:\n");
