@@ -57,7 +57,8 @@ const expandedPotFixture = process.env.MC_PLAIN_EXPANDED_FLOWER_POTS === '1'
 const classicBloomPotFixture = process.env.MC_PLAIN_CLASSIC_BLOOM_POTS === '1'
 const foliagePotFixture = process.env.MC_PLAIN_FOLIAGE_FLOWER_POTS === '1'
 const flowerPotFixture = process.env.MC_PLAIN_FLOWER_POTS === '1'
-const firstCompostFixture = process.env.MC_PLAIN_COMPOSTER_FIRST_SEEDS === '1'
+const firstPlantsCompostFixture = process.env.MC_PLAIN_COMPOSTER_FIRST_PLANTS === '1'
+const firstCompostFixture = firstPlantsCompostFixture || process.env.MC_PLAIN_COMPOSTER_FIRST_SEEDS === '1'
 const heldCompostExtractFixture = process.env.MC_PLAIN_COMPOSTER_HELD_EXTRACT === '1'
 const composterFixture = heldCompostExtractFixture || firstCompostFixture || process.env.MC_PLAIN_COMPOSTERS === '1'
 const survivalSpongeFixture = process.env.MC_PLAIN_SURVIVAL_SPONGE_POCKET === '1'
@@ -2295,6 +2296,16 @@ async function check (server, actor, viewer, enabled) {
       actor.bot._client.write('block_dig', { status: 0, location: stale, face: 1, sequence: ++actor.sequence })
       await wait(() => have(stale, 'air'), 'ordinary pie control composter did not break')
       const firstSeeds = ['wheat_seeds', 'beetroot_seeds', 'melon_seeds', 'pumpkin_seeds']
+      const plantInputs = ['hanging_roots', 'spore_blossom']
+      if (firstPlantsCompostFixture) {
+        for (const plant of plantInputs) {
+          if (!actor.bot.registry.itemsByName[plant]) {
+            assert.ok(actor.legacy, `${plant} unexpectedly missing on modern client`)
+            continue
+          }
+          firstSeeds.push(plant)
+        }
+      }
       for (const [i, seeds] of firstSeeds.entries()) {
         await place('composter', 0, pot)
         assert.ok(level(pot, 0), 'first-layer scenario was not an empty composter')
@@ -2305,7 +2316,9 @@ async function check (server, actor, viewer, enabled) {
         hold(seeds, 1, 2)
         clicks(pot)
         await sendFence()
-        if (i === 0) console.log(`CONTROL ${actor.version}: actual Creative wheat-seed use on empty composter; pie control matched flag.`)
+        if (i === 0 || plantInputs.includes(seeds)) {
+          console.log(`CONTROL ${actor.version}: actual Creative ${seeds} use on empty composter; pie control matched flag.`)
+        }
         await wait(() => level(pot, enabled ? 1 : 0), `${seeds} did not fill exactly the first composter layer`)
         if (enabled) assert.ok(have(pot.offset(0, 1, 0), 'air'), 'first-layer use placed an unexpected crop')
         clicks(pot)
@@ -2318,7 +2331,7 @@ async function check (server, actor, viewer, enabled) {
           await wait(() => have(pot, 'air'), 'composter did not break for the next exact seed')
         }
       }
-      console.log(`PASS ${actor.version}: all four seeds obey the guaranteed first layer only (flag ${enabled}).`)
+      console.log(`PASS ${actor.version}: recognized ingredients obey the guaranteed first layer only (flag ${enabled}).`)
       if (!enabled) return
       hold('pumpkin_pie', 1, 6)
     } else {

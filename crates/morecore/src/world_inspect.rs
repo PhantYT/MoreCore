@@ -575,6 +575,10 @@ fn write_readiness(
     let Some(deep) = &region.deep else { return };
     let status = if deep.unreferenced_sidecars != 0 {
         "unreferenced external sidecars; import refuses"
+    } else if deep.sidecars_missing != 0 {
+        "missing referenced external sidecars; import refuses"
+    } else if deep.sidecars_invalid != 0 {
+        "unusable referenced external sidecars; import refuses"
     } else if region.records == 0 && !region.truncated {
         "no chunk records"
     } else if deep.examined != region.records || region.truncated || deep.skipped != 0 {
@@ -1784,6 +1788,58 @@ mod tests {
     }
 
     #[test]
+    fn deep_readiness_distinguishes_blocked_sidecars_from_unknown_payloads() {
+        let root = Temp::new();
+        let region = root.0.join("r.0.0.mca");
+        let sidecar = root.0.join("c.0.0.mcc");
+        let mut bytes = vec![0; 3 * SECTOR as usize];
+        for (marker, data, expected, missing, invalid) in [
+            (
+                0x82,
+                None,
+                "missing referenced external sidecars; import refuses",
+                1,
+                0,
+            ),
+            (
+                0x82,
+                Some(&[][..]),
+                "unusable referenced external sidecars; import refuses",
+                0,
+                1,
+            ),
+            (0xff, Some(&[42][..]), "partial sample; readiness unknown", 0, 0),
+        ] {
+            set_record(&mut bytes, 0, 2, marker, &[]);
+            fs::write(&region, &bytes).unwrap();
+            if let Some(data) = data {
+                fs::write(&sidecar, data).unwrap();
+            }
+            let stats = scan_regions(&root.0, true, -4).unwrap().unwrap();
+            let deep = stats.deep.as_ref().unwrap();
+            assert_eq!((deep.sidecars_missing, deep.sidecars_invalid), (missing, invalid));
+            assert_eq!((deep.skipped, deep.unreferenced_sidecars), (1, 0));
+            let mut report = String::new();
+            write_readiness(
+                &mut report,
+                "minecraft:overworld",
+                Some(DATA_VERSION_1_21_11),
+                true,
+                &stats,
+                -4,
+            );
+            assert!(report.contains(&format!("readiness: {expected};")), "{report}");
+            assert_eq!(fs::read(&region).unwrap(), bytes);
+            if let Some(data) = data {
+                assert_eq!(fs::read(&sidecar).unwrap(), data);
+                fs::remove_file(&sidecar).unwrap();
+            } else {
+                assert!(!sidecar.exists());
+            }
+        }
+    }
+
+    #[test]
     fn deep_inspection_admits_partial_edge_regions_but_rejects_outside_slots() {
         let root = Temp::new();
         let coords = (58_593, -58_594);
@@ -2016,7 +2072,11 @@ mod tests {
         assert_eq!(fs::read(&overworld).unwrap(), overworld_wrong_origin);
         fs::write(overworld, &overworld_region).unwrap();
         assert!(report.contains("minecraft:the_nether readiness: canonical finished metadata found; canonical FULL 1, known proto 1"));
-        assert!(report.contains("minecraft:the_end readiness: partial sample; readiness unknown"));
+        assert!(
+            report.contains(
+                "minecraft:the_end readiness: missing referenced external sidecars; import refuses"
+            )
+        );
         assert!(report.contains("metadata check only"));
         assert!(!inspect(&root.0).unwrap().contains("readiness:"));
         assert_eq!(fs::read(nether).unwrap(), good);

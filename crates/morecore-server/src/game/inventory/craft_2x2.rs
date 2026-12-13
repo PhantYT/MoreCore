@@ -113,6 +113,7 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         0b1111 if materials == [Some("brick"); 4] => ("bricks", 1),
         0b1111 if materials == [Some("clay_ball"); 4] => ("clay", 1),
         0b1111 if materials == [Some("glowstone_dust"); 4] => ("glowstone", 1),
+        0b1111 if materials == [Some("quartz"); 4] => ("quartz_block", 1),
         0b1111 if materials == [Some("nether_brick"); 4] => ("nether_bricks", 1),
         0b1111
             if matches!(
@@ -599,6 +600,28 @@ mod tests {
         for other in ["melon", "carved_pumpkin", "jack_o_lantern"] {
             assert_eq!(plan([None, Some(item(other, 1)), None, None]), None);
         }
+    }
+
+    #[test]
+    fn exact_quartz_block_requires_four_distinct_plain_quartz_cells() {
+        let grid = [
+            Some(item("quartz", 2)),
+            Some(item("quartz", 1)),
+            Some(item("quartz", 3)),
+            Some(item("quartz", 1)),
+        ];
+        let result = plan(grid).unwrap();
+        assert_eq!(result.output, item("quartz_block", 1));
+        assert_eq!(
+            result.remaining,
+            [Some(item("quartz", 1)), None, Some(item("quartz", 2)), None]
+        );
+        let mut wrong = grid;
+        wrong[3] = None;
+        assert_eq!(plan(wrong), None);
+        wrong[3] = Some(item("quartz_block", 1));
+        assert_eq!(plan(wrong), None);
+        assert_eq!(plan([Some(item("quartz", 4)), None, None, None]), None);
     }
 
     #[test]

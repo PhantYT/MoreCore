@@ -1,4 +1,4 @@
-//! A small deterministic composter: guaranteed ingredients and first-layer seeds only.
+//! A small deterministic composter: guaranteed ingredients and a bounded first-layer subset.
 
 use morecore_data::{BlockState, ITEMS};
 use morecore_protocol::packets::play::ItemStack;
@@ -37,12 +37,19 @@ pub fn plan(state: BlockState, item: Option<&str>) -> Option<Use> {
     }
     let level = state.get("level")?;
     let old = LEVELS.iter().position(|&n| n == level)?;
-    let seed = matches!(
+    let first_only = matches!(
         item,
-        Some("wheat_seeds" | "beetroot_seeds" | "melon_seeds" | "pumpkin_seeds")
+        Some(
+            "wheat_seeds"
+                | "beetroot_seeds"
+                | "melon_seeds"
+                | "pumpkin_seeds"
+                | "hanging_roots"
+                | "spore_blossom"
+        )
     );
     let guaranteed = matches!(item, Some("cake" | "pumpkin_pie"));
-    if old == 8 && (item.is_none() || seed || guaranteed) {
+    if old == 8 && (item.is_none() || first_only || guaranteed) {
         return Some(Use::Extract {
             replacement: state.with("level", "0")?,
         });
@@ -51,11 +58,11 @@ pub fn plan(state: BlockState, item: Option<&str>) -> Option<Use> {
         return Some(Use::Unchanged);
     }
     // A recognized but unsupported random input still belongs to this
-    // interaction. Passing it through could plant a crop above the pot.
-    if seed && old != 0 {
+    // interaction. Passing it through could place a held block above the pot.
+    if first_only && old != 0 {
         return Some(Use::Unchanged);
     }
-    if !(seed || guaranteed) {
+    if !(first_only || guaranteed) {
         return None;
     }
     if old >= 7 {
@@ -121,6 +128,36 @@ mod tests {
             }
         }
         assert_eq!(plan(parse("composter[level=0]"), Some("stick")), None);
+    }
+
+    #[test]
+    fn hanging_roots_and_spore_blossom_fill_only_the_guaranteed_empty_layer() {
+        let empty = BlockState::default_of("composter").unwrap();
+        let layer_one = empty.with("level", "1").unwrap();
+        for ingredient in ["hanging_roots", "spore_blossom"] {
+            assert_eq!(
+                plan(empty, Some(ingredient)),
+                Some(Use::Fill {
+                    replacement: layer_one,
+                    maturation: None
+                })
+            );
+            for level in &LEVELS[1..8] {
+                assert_eq!(
+                    plan(empty.with("level", level).unwrap(), Some(ingredient)),
+                    Some(Use::Unchanged)
+                );
+            }
+            let ready = empty.with("level", "8").unwrap();
+            assert_eq!(
+                plan(ready, Some(ingredient)),
+                Some(Use::Extract { replacement: empty })
+            );
+            let stack = ItemStack::new(morecore_data::item_by_name(ingredient).unwrap(), 1);
+            assert!(needs_ground_id(ready, Some(stack)));
+            assert!(!needs_ground_id(layer_one, Some(stack)));
+        }
+        assert_eq!(plan(empty, Some("rooted_dirt")), None);
     }
 
     #[test]
