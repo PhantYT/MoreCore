@@ -376,6 +376,7 @@ pub(in crate::game) fn plain_note_instrument(base: BlockState) -> Option<&'stati
         "emerald_block" => Some("bit"),
         "hay_block" => Some("banjo"),
         "glowstone" => Some("pling"),
+        "bookshelf" | "chiseled_bookshelf" | "jukebox" => Some("bass"),
         _ if morecore_data::block_has_tag(base.block_id(), "planks") => Some("bass"),
         _ if morecore_data::block_has_tag(base.block_id(), "wool") => Some("guitar"),
         _ => None,
@@ -1753,6 +1754,23 @@ mod tests {
         for name in ["red_carpet", "oak_slab", "red_concrete"] {
             assert_eq!(plain_note_instrument(BlockState::default_of(name).unwrap()), None);
         }
+    }
+
+    #[test]
+    fn exact_bookshelf_and_jukebox_substrates_choose_bass_regardless_of_contents() {
+        let read = |s: &str| BlockState::parse(s).unwrap();
+        for name in [
+            "bookshelf",
+            "chiseled_bookshelf[facing=east,slot_5_occupied=true]",
+            "jukebox[has_record=false]",
+            "jukebox[has_record=true]",
+        ] {
+            assert_eq!(plain_note_instrument(read(name)), Some("bass"));
+        }
+        let note = read("note_block[instrument=harp,note=17,powered=true]");
+        let expected = note.with("instrument", "bass");
+        assert_eq!(learn_plain_note_base(note, read("bookshelf")), expected);
+        assert_eq!(plain_note_instrument(read("lectern")), None);
     }
 
     #[test]

@@ -32,6 +32,8 @@ const testCardinalFall = process.env.MC_VITALS_CARDINAL_FALL === '1'
 const testJumpCost = process.env.MC_VITALS_JUMP_COST === '1'
 const testSlabJump = process.env.MC_VITALS_SLAB_JUMP === '1'
 const testCardinalJump = process.env.MC_VITALS_CARDINAL_JUMP === '1'
+const testCampfire = process.env.MC_VITALS_CAMPFIRE ?? null
+assert.ok(testCampfire === null || ['campfire', 'soul_campfire'].includes(testCampfire), 'choose a campfire variant')
 const testHotFloorExhaustion = process.env.MC_VITALS_HOT_FLOOR_EXHAUSTION === '1'
 const testHotFloor = testHotFloorExhaustion || process.env.MC_VITALS_HOT_FLOOR === '1'
 const testAirRecovery = process.env.MC_VITALS_AIR_RECOVERY === '1'
@@ -83,6 +85,7 @@ async function launch (label, experimental, starvation) {
   if (experimental || testDrowning) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (experimental ? 'experimental-vitals = true\n' : '') +
+      (experimental && testCampfire ? 'experimental-campfire-contact = true\n' : '') +
       (experimental && testPlainHelmetAir ? 'experimental-melee = true\nexperimental-combat-gear = true\n' : '') +
       (testDrowning ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block,3*minecraft:water"\n' : '') +
       (starvation?.enabled ? 'experimental-starvation = true\n' : '') +
@@ -678,6 +681,70 @@ async function check (server, state, index, enabled) {
       expectUnchanged(mark, 'jump cost disabled without experimental vitals')
     }
     console.log(`PASS ${state.version}: 21 verified sprint takeoffs ${enabled ? 'spent one saturation' : 'remain free with opt-in off'}; tiny and repeat-airborne packets did not add cost.`)
+    return
+  }
+
+  if (testCampfire) {
+    await mode('creative')
+    await tele(6)
+    const Item = prismarineItem(state.bot.registry)
+    await state.bot.creative.setInventorySlot(36, new Item(state.bot.registry.itemsByName[testCampfire].id, 1))
+    state.bot.setQuickBarSlot(0)
+    const ground = new Vec3(Math.floor(x), 3, Math.floor(z))
+    const surface = ground.offset(0, 1, 0)
+    state.bot._client.write('block_place', {
+      hand: 0, location: ground, direction: 1, cursorX: 0.5, cursorY: 1, cursorZ: 0.5,
+      insideBlock: false, worldBorderHit: false, sequence: 1
+    })
+    await wait(() => {
+      const placed = state.bot.blockAt(surface)
+      return placed?.name === testCampfire && placed.getProperties().lit === true &&
+        placed.getProperties().waterlogged === false
+    }, 'actual lit dry campfire missing')
+    const contact = (grounded, offset = 0) => positionPacket(state, [x, 4 + 7 / 16 + offset, z], grounded)
+    const exit = () => positionPacket(state, [x + 1, 4, z], true)
+    const quiet = async (label, action) => {
+      const mark = state.health.length
+      action()
+      await sleep(600)
+      await sendFence()
+      expectUnchanged(mark, label)
+    }
+    await quiet('Creative center should be immune', () => contact(true))
+    exit()
+    await sendFence()
+    await mode('survival')
+    await quiet('airborne contact is not confirmed standing contact', () => contact(false))
+    await quiet('wrong height is not campfire support', () => contact(true, 0.015))
+    if (enabled) {
+      await command('exhaust 3.85', null, 'two contact fees should cross the exhaustion threshold only on the second hit')
+      if (state.legacy) {
+        state.bot._client.write('entity_action', {
+          entityId: state.bot.entity.id, actionId: 'start_sneaking', jumpBoost: 0
+        })
+      } else {
+        state.bot._client.write('player_input', { inputs: { shift: true } })
+      }
+      const amount = testCampfire === 'soul_campfire' ? 2 : 1
+      const mark = state.health.length
+      const hurtStart = state.hurt.length
+      contact(true)
+      await wait(() => same(state.health.at(-1), [20 - amount, 20, 5]), 'first exact campfire contact did not hurt while sneaking')
+      const first = performance.now()
+      await wait(() => same(state.health.at(-1), [20 - 2 * amount, 20, 4]), 'second exact contact did not repeat with the damage-source exhaustion')
+      assert.ok(performance.now() - first >= 380, 'campfire contact bypassed the ten-tick cadence')
+      exit()
+      await quiet('leaving campfire must stop damage', () => {})
+      assert.deepEqual(state.health.slice(mark), [[20 - amount, 20, 5], [20 - 2 * amount, 20, 4]])
+      const hits = state.hurt.slice(hurtStart).filter(p => p.entityId === state.bot.entity?.id)
+      assert.equal(hits.length, 2, 'two real health changes must have two damage notifications')
+      if (!state.legacy) {
+        for (const hit of hits) {
+          assert.deepEqual([hit.sourceTypeId, hit.sourceCauseId, hit.sourceDirectId], [3, 0, 0])
+        }
+      }
+    } else await quiet('campfire damage stays off by default', () => contact(true))
+    console.log(`PASS ${state.version}: exact dry ${testCampfire} center ${enabled ? 'hurts even sneaking, with cadence and exhaustion' : 'is disabled by default'}.`)
     return
   }
 

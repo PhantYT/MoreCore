@@ -379,6 +379,23 @@ impl LevelData {
         }
     }
 
+    /// Move an existing managed 1.21.11 spawn without re-encoding its
+    /// validated dimension, rotation, or retained metadata.
+    pub(super) fn set_checkpoint_spawn_position(&mut self, pos: BlockPos) -> Result<(), LevelDataError> {
+        if self.data_version() != Some(DATA_VERSION_1_21_11) {
+            return Err(LevelDataError::UnsupportedSpawnVersion(self.data_version()));
+        }
+        self.spawn().ok_or(LevelDataError::Field("spawn"))?;
+        let Some(Tag::Compound(spawn)) = self.data_mut().get_mut("spawn") else {
+            return Err(LevelDataError::Field("spawn"));
+        };
+        let Some(Tag::IntArray(coords) | Tag::List(List::Int(coords))) = spawn.get_mut("pos") else {
+            return Err(LevelDataError::Field("spawn position"));
+        };
+        coords.copy_from_slice(&[pos.x, pos.y, pos.z]);
+        Ok(())
+    }
+
     /// Replace only spawn fields; keep other data and the source version.
     /// Old versions cannot represent dimension-specific or pitched world spawn.
     pub fn set_spawn(&mut self, spawn: LevelSpawn) -> Result<(), LevelDataError> {
@@ -686,6 +703,28 @@ mod tests {
                 .with("spawn", modern_spawn),
         );
         assert_eq!(current.spawn().unwrap().position, BlockPos::new(-20, 64, -137));
+    }
+
+    #[test]
+    fn managed_spawn_move_preserves_exact_rotation_and_position_shape() {
+        let spawn = Compound::new()
+            .with("dimension", "minecraft:overworld")
+            .with("pos", Tag::List(List::Int(vec![0, 4, 0])))
+            .with("yaw", 45.125f64)
+            .with("pitch", -0.0f32)
+            .with("CustomSpawn", 91i32);
+        let data = Compound::new()
+            .with("DataVersion", DATA_VERSION_1_21_11)
+            .with("spawn", spawn.clone());
+        let mut level = LevelData::from_root("Owned".into(), Compound::new().with("Data", data)).unwrap();
+        let position = BlockPos::new(-8, 63, 24);
+        level.set_checkpoint_spawn_position(position).unwrap();
+        let reopened = LevelData::decode_gzip(&level.encode_gzip().unwrap()).unwrap();
+        assert_eq!(reopened.spawn().unwrap().position, position);
+        assert_eq!(reopened.spawn().unwrap().pitch.to_bits(), (-0.0f32).to_bits());
+        let actual = reopened.data().get_compound("spawn").unwrap();
+        assert_eq!(actual, &spawn.with("pos", Tag::List(List::Int(vec![-8, 63, 24]))));
+        assert!(matches!(actual.get("yaw"), Some(Tag::Double(n)) if n.to_bits() == 45.125f64.to_bits()));
     }
 
     #[test]

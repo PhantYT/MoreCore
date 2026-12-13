@@ -412,11 +412,7 @@ fn updated_metadata(
 ) -> Result<LevelData, PersistentLevelError> {
     let mut next = level.clone();
     if metadata.spawn != previous.spawn {
-        let mut spawn = next
-            .spawn()
-            .ok_or(PersistentLevelError::Metadata("world spawn"))?;
-        spawn.position = metadata.spawn;
-        next.set_spawn(spawn)?;
+        next.set_checkpoint_spawn_position(metadata.spawn)?;
     }
     if (metadata.age, metadata.day_time) != (previous.age, previous.day_time) {
         next.set_checkpoint_clocks(metadata.age, metadata.day_time);

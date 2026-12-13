@@ -13,8 +13,25 @@ const PEACEFUL_FOOD_INTERVAL_TICKS: u64 = 10;
 const REGEN_SATURATED_INTERVAL_TICKS: u64 = 10;
 const REGEN_EXHAUSTION: f32 = 6.0;
 const STARVATION_INTERVAL_TICKS: u64 = 80;
+pub(super) const CAMPFIRE_CONTACT_HEIGHT: f64 = 7.0 / 16.0;
 const HOT_FLOOR_INTERVAL_TICKS: u64 = 10;
 const HOT_FLOOR_SAMPLE_TICKS: u64 = 25;
+/// Exact ordinary collision top of unwaterlogged, lit campfires.
+pub(super) fn campfire_contact_damage(
+    name: &str,
+    lit: Option<&str>,
+    waterlogged: Option<&str>,
+) -> Option<f32> {
+    if lit != Some("true") || waterlogged != Some("false") {
+        return None;
+    }
+    match name {
+        "campfire" => Some(1.0),
+        "soul_campfire" => Some(2.0),
+        _ => None,
+    }
+}
+
 const WATER_SAMPLE_TICKS: u64 = 25;
 const MAX_AIR: i16 = 300;
 const AIR_RESTORE: i16 = 4;
@@ -810,6 +827,19 @@ mod tests {
         assert!(!vitals.drowning_due(721, AirMedium::Uncertain));
         vitals.sample_water_position(Some(722));
         assert!(!vitals.drowning_due(722, AirMedium::Submerged));
+    }
+
+    #[test]
+    fn only_lit_dry_normal_and_soul_campfires_have_exact_contact_damage() {
+        let damage = |name| campfire_contact_damage(name, Some("true"), Some("false"));
+        assert_eq!(damage("campfire"), Some(1.0));
+        assert_eq!(damage("soul_campfire"), Some(2.0));
+        assert_eq!(damage("magma_block"), None);
+        for name in ["campfire", "soul_campfire"] {
+            assert_eq!(campfire_contact_damage(name, Some("false"), Some("false")), None);
+            assert_eq!(campfire_contact_damage(name, Some("true"), Some("true")), None);
+            assert_eq!(campfire_contact_damage(name, Some("true"), None), None);
+        }
     }
 
     #[test]

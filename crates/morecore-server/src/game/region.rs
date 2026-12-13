@@ -1119,6 +1119,9 @@ impl Region {
         }
         if ctx.config.experimental_vitals {
             self.tick_hot_floor(ctx);
+            if ctx.config.experimental_campfire_contact {
+                self.tick_campfire_contact(ctx);
+            }
             self.tick_drowning(ctx);
         }
         if ctx.config.experimental_chests || ctx.config.experimental_retained_chest_view {
@@ -2075,6 +2078,66 @@ impl Region {
         }
         for index in hurt {
             tracker::broadcast_environmental_hurt(self, ctx, index, "minecraft:hot_floor");
+        }
+    }
+
+    /// Damage on the exact dry center of an already-sent campfire. The
+    /// existing hot-contact cadence is shared, so crossing to magma cannot double-hit.
+    fn tick_campfire_contact(&mut self, ctx: &Shared<'_>) {
+        use morecore_types::{Direction, GameMode};
+
+        let mut hurt = Vec::new();
+        for (index, player) in self.players.iter_mut().enumerate() {
+            if player.removed
+                || !player.vitals.is_alive()
+                || player.awaiting_teleport.is_some()
+                || player.dimension_switch_pending
+                || !player.on_ground
+                || !matches!(player.game_mode, GameMode::Survival | GameMode::Adventure)
+                || !player.vitals.has_recent_hot_floor_sample(ctx.tick)
+            {
+                continue;
+            }
+            let [x, y, z] = player.pos;
+            if !super::fall::partial_landing_height(x, y, z, super::vitals::CAMPFIRE_CONTACT_HEIGHT) {
+                continue;
+            }
+            let cell = BlockPos::new(x.floor() as i32, y.floor() as i32, z.floor() as i32);
+            let chunk = cell.chunk();
+            if !self.sections.owns(SectionPos::of(chunk)) || !player.view.sent.contains(&chunk) {
+                continue;
+            }
+            let Some(state) = self.chunks.loaded_terrain_block(cell) else {
+                continue;
+            };
+            let Some(damage) = super::vitals::campfire_contact_damage(
+                state.block().name,
+                state.get("lit"),
+                state.get("waterlogged"),
+            ) else {
+                continue;
+            };
+            if self
+                .chunks
+                .loaded_terrain_block(cell.relative(Direction::Up))
+                .is_some_and(BlockState::is_air)
+                && self
+                    .chunks
+                    .loaded_terrain_block(cell.relative(Direction::Up).relative(Direction::Up))
+                    .is_some_and(BlockState::is_air)
+                && player.vitals.hot_floor_due(ctx.tick)
+                && player.apply_hurt_with_exhaustion(
+                    damage,
+                    ctx.config.experimental_death,
+                    "You walked into a campfire.",
+                    Some(0.1),
+                )
+            {
+                hurt.push(index);
+            }
+        }
+        for index in hurt {
+            tracker::broadcast_environmental_hurt(self, ctx, index, "minecraft:campfire");
         }
     }
 

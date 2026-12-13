@@ -50,6 +50,8 @@ experimental-comparators = false
 experimental-ground-items = false
 # Optional destructive contact of ordinary dropped items fully inside known cactus.
 experimental-cactus-item-contact = false
+# Exact centered contact with a lit dry campfire. Requires volatile experimental vitals.
+experimental-campfire-contact = false
 # Merge eligible exact-position static item drops within a volatile region.
 experimental-static-item-merging = false
 # 3x3 workbench furnace slice. Requires volatile experimental plain inventory.
@@ -324,6 +326,7 @@ pub struct WorldSection {
     pub experimental_furnace_shift_stack: bool,
     pub experimental_furnace_retain_heat: bool,
     pub experimental_vitals: bool,
+    pub experimental_campfire_contact: bool,
     pub experimental_starvation: bool,
     pub experimental_melee: bool,
     pub experimental_combat_gear: bool,
@@ -500,6 +503,7 @@ impl Default for WorldSection {
             experimental_furnace_shift_stack: false,
             experimental_furnace_retain_heat: false,
             experimental_vitals: false,
+            experimental_campfire_contact: false,
             experimental_starvation: false,
             experimental_melee: false,
             experimental_combat_gear: false,

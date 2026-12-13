@@ -225,6 +225,7 @@ pub struct ServerConfig {
     pub experimental_furnace_shift_stack: bool,
     pub experimental_furnace_retain_heat: bool,
     pub experimental_vitals: bool,
+    pub experimental_campfire_contact: bool,
     pub experimental_starvation: bool,
     pub experimental_melee: bool,
     pub experimental_combat_gear: bool,
@@ -799,6 +800,9 @@ impl ServerConfig {
             experimental_plain_inventory: core.world.experimental_plain_inventory && !core.world.persistent,
             experimental_vitals: core.world.experimental_vitals
                 && (!core.world.persistent || core.world.experimental_persistent_vitals),
+            experimental_campfire_contact: core.world.experimental_campfire_contact
+                && core.world.experimental_vitals
+                && !core.world.persistent,
             experimental_starvation: core.world.experimental_starvation
                 && core.world.experimental_vitals
                 && !core.world.persistent,
