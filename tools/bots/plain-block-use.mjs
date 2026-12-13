@@ -70,7 +70,8 @@ const survivalSpongeFixture = process.env.MC_PLAIN_SURVIVAL_SPONGE_POCKET === '1
 const spongeLadderFixture = process.env.MC_PLAIN_SPONGE_LADDER === '1'
 const spongeRailFixture = process.env.MC_PLAIN_SPONGE_RAIL === '1'
 const spongeCandleFixture = process.env.MC_PLAIN_SPONGE_CANDLE === '1'
-const spongeLanternFixture = process.env.MC_PLAIN_SPONGE_FLOOR_LANTERN === '1'
+const spongeHangingLanternFixture = process.env.MC_PLAIN_SPONGE_HANGING_LANTERN === '1'
+const spongeLanternFixture = spongeHangingLanternFixture || process.env.MC_PLAIN_SPONGE_FLOOR_LANTERN === '1'
 const spongePickleFixture = process.env.MC_PLAIN_SPONGE_SEA_PICKLE === '1'
 const spongeSlabFixture = process.env.MC_PLAIN_SPONGE_WET_SLAB === '1'
 const spongePlantFixture = process.env.MC_PLAIN_SPONGE_SEAGRASS === '1'
@@ -2323,7 +2324,7 @@ async function check (server, actor, viewer, enabled) {
     const lampName = actor.bot.registry.itemsByName.waxed_oxidized_copper_lantern
       ? 'waxed_oxidized_copper_lantern' : actor.legacy ? 'lantern' : 'soul_lantern'
     const mountedLamp = wet => have(source, lampName) && both(state =>
-      property(state, source, 'hanging') === 'false' && property(state, source, 'waterlogged') === String(wet))
+      property(state, source, 'hanging') === String(spongeHangingLanternFixture) && property(state, source, 'waterlogged') === String(wet))
     const mountedLadder = wet => have(source, 'ladder') && both(state =>
       property(state, source, 'facing') === 'north' && property(state, source, 'waterlogged') === String(wet))
     if (spongeLadderFixture) {
@@ -2361,9 +2362,19 @@ async function check (server, actor, viewer, enabled) {
       }
     }
     if (spongeLanternFixture) {
-      await place(lampName, 0, source)
-      assert.ok(mountedLamp(true), 'actual standing lantern did not retain the exact source')
-      console.log(`CONTROL ${actor.version}: actual wet standing ${lampName} holds the sole enclosed water (flag ${enabled}).`)
+      if (spongeHangingLanternFixture) {
+        const cap = source.offset(0, 1, 0)
+        actor.bot.chat(`/setblock ${cap.x} ${cap.y} ${cap.z} stone`)
+        await wait(() => have(cap, 'stone'), 'stone ceiling was not replicated')
+        const item = new Item(actor.bot.registry.itemsByName[lampName].id, 1)
+        actor.bot._client.write('set_creative_slot', { slot: 36, item: Item.toNotch(item) })
+        select(0)
+        use(cap, 0, [0.5, 0, 0.5])
+      } else {
+        await place(lampName, 0, source)
+      }
+      await wait(() => mountedLamp(true), 'actual mounted lantern did not retain the exact source')
+      console.log(`CONTROL ${actor.version}: actual wet ${spongeHangingLanternFixture ? 'hanging' : 'standing'} ${lampName} holds the sole enclosed water (flag ${enabled}).`)
     }
     if (spongePickleFixture) {
       await place('sea_pickle', 0, source)

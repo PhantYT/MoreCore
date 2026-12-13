@@ -250,7 +250,7 @@ public final class J0LifecycleWorker {
         }
     }
 
-    private int run() {
+    private int run(boolean hangAfterReady) throws InterruptedException {
         try {
             for (int frames = 0; frames < 64; ++frames) {
                 String command = request();
@@ -270,6 +270,8 @@ public final class J0LifecycleWorker {
                 // Protocol bytes must not depend on the JVM's default encoding.
                 System.out.writeBytes((output + "\n").getBytes(StandardCharsets.UTF_8));
                 System.out.flush();
+                // Fixed owned transport control: emit READY, then leave the next request unanswered.
+                if (hangAfterReady && output.equals("OK READY")) Thread.sleep(60_000);
                 if (state == State.STOPPED) return 0;
             }
         } catch (IOException ignored) {
@@ -286,7 +288,8 @@ public final class J0LifecycleWorker {
             Thread.sleep(60_000);
             return;
         }
-        if (args.length != 0) System.exit(2);
-        System.exit(new J0LifecycleWorker().run());
+        boolean hangAfterReady = args.length == 1 && args[0].equals("--fixture-hang-after-ready");
+        if (args.length != 0 && !hangAfterReady) System.exit(2);
+        System.exit(new J0LifecycleWorker().run(hangAfterReady));
     }
 }

@@ -555,9 +555,9 @@ fn block_state(
             && button_or_lever_support(support, face))
         .then_some(s);
     }
-    // Sea lanterns and carved-pumpkin lanterns are ordinary full blocks,
-    // not the two hangable lantern variants.
-    if matches!(name, "lantern" | "soul_lantern") {
+    // The exact hanging-lantern families share the same centered mount.
+    // Sea lanterns and carved-pumpkin lights remain ordinary full blocks.
+    if is_known_lantern(s) {
         let hanging = match ctx.face {
             Down => true,
             Up => false,
@@ -2954,7 +2954,18 @@ mod soil_tests {
     fn lanterns_require_vertical_center_support_on_partial_blocks() {
         let support = BlockPos::new(8, 4, 8);
         let mut world = rustc_hash::FxHashMap::default();
-        for name in ["lantern", "soul_lantern"] {
+        for name in [
+            "lantern",
+            "soul_lantern",
+            "copper_lantern",
+            "exposed_copper_lantern",
+            "weathered_copper_lantern",
+            "oxidized_copper_lantern",
+            "waxed_copper_lantern",
+            "waxed_exposed_copper_lantern",
+            "waxed_weathered_copper_lantern",
+            "waxed_oxidized_copper_lantern",
+        ] {
             let item = super::super::item_block(item_by_name(name).unwrap()).unwrap();
             for (base, up, down) in [
                 ("oak_slab[type=top]", true, false),

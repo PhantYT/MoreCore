@@ -3,6 +3,10 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -146,10 +150,17 @@ fn chat_reply_handoff(java: &Path, classes: &Path) {
     );
 }
 
-fn interactive_chat_reply(java: &Path, classes: &Path) {
-    let mut worker = worker_command(java, classes, false)
-        .spawn()
-        .expect("owned Java worker");
+fn interactive_chat_reply(
+    java: &Path,
+    classes: &Path,
+    timeout: Duration,
+    hang_after_ready: bool,
+) -> Result<(Option<usize>, bool), String> {
+    let mut command = worker_command(java, classes, false);
+    if hang_after_ready {
+        command.arg("--fixture-hang-after-ready");
+    }
+    let mut worker = command.spawn().map_err(|e| e.to_string())?;
     let mut stdin = worker.stdin.take().expect("piped stdin");
     let mut stdout = BufReader::new(worker.stdout.take().expect("piped stdout"));
     let stderr = worker.stderr.take().expect("piped stderr");
@@ -158,6 +169,8 @@ fn interactive_chat_reply(java: &Path, classes: &Path) {
         stderr.take(CAP + 1).read_to_end(&mut bytes).unwrap();
         bytes
     });
+    let ready = Arc::new(AtomicBool::new(false));
+    let observed_ready = Arc::clone(&ready);
     let requests = thread::spawn(move || -> Result<usize, String> {
         let mut replies = |request: &str| -> Result<String, String> {
             // Send a new request only after consuming exactly one complete reply.
@@ -186,6 +199,9 @@ fn interactive_chat_reply(java: &Path, classes: &Path) {
             if replies(request)? != expected {
                 return Err(format!("invalid reply to {request}"));
             }
+            if request == "HELLO J0-1" {
+                observed_ready.store(true, Ordering::Relaxed);
+            }
         }
         let mut deliveries = 0;
         for (request, expected) in [("CHAT allow", 1), ("CHAT cancel", 1), ("CHAT allow", 2)] {
@@ -204,24 +220,31 @@ fn interactive_chat_reply(java: &Path, classes: &Path) {
         }
         Ok(deliveries)
     });
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + timeout;
     let status = loop {
-        if let Some(status) = worker.try_wait().expect("worker status") {
-            break status;
+        match worker.try_wait() {
+            Ok(Some(status)) => break Ok(Some(status)),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            Ok(None) => break Ok(None),
+            Err(error) => break Err(error.to_string()),
         }
-        if Instant::now() >= deadline {
-            let _ = worker.kill();
-            worker.wait().expect("wait for stopped worker");
-            let _ = requests.join();
-            let _ = err_reader.join();
-            panic!("interactive owned worker deadline");
-        }
-        thread::sleep(Duration::from_millis(10));
     };
-    assert!(status.success());
-    assert_eq!(requests.join().unwrap().unwrap(), 2);
-    assert!(err_reader.join().unwrap().is_empty());
-    println!("J0 interactive owned worker: one request/reply at a time, two deliveries, no trailing frames");
+    if !matches!(status, Ok(Some(_))) {
+        let _ = worker.kill();
+        worker.wait().map_err(|e| e.to_string())?;
+    }
+    let replies = requests
+        .join()
+        .map_err(|_| "worker reply thread failed".to_owned())?;
+    let stderr = err_reader
+        .join()
+        .map_err(|_| "worker stderr thread failed".to_owned())?;
+    let status = status?;
+    if !stderr.is_empty() || status.as_ref().is_some_and(|s| !s.success()) {
+        return Err("interactive worker stopped with unexpected output or status".into());
+    }
+    let deliveries = if status.is_some() { Some(replies?) } else { None };
+    Ok((deliveries, ready.load(Ordering::Relaxed)))
 }
 
 fn main() {
@@ -343,7 +366,16 @@ fn main() {
         "J0 owned cancelable chat: fixture monitor saw all three callbacks; two reached the downstream effect"
     );
     chat_reply_handoff(&java, &classes);
-    interactive_chat_reply(&java, &classes);
+    assert_eq!(
+        interactive_chat_reply(&java, &classes, Duration::from_secs(8), false).unwrap(),
+        (Some(2), true)
+    );
+    println!("J0 interactive owned worker: one request/reply at a time, two deliveries, no trailing frames");
+    assert_eq!(
+        interactive_chat_reply(&java, &classes, Duration::from_secs(2), true).unwrap(),
+        (None, true)
+    );
+    println!("J0 interactive owned deadline: READY received, unanswered LOAD timed out and worker reaped");
     transcript(
         &java,
         &classes,

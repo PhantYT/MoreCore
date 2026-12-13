@@ -83,7 +83,8 @@ const testWorkbenchChiseled = process.env.MC_PLAIN_WORKBENCH_CHISELED === '1'
 const testWorkbenchNetherMasonry = process.env.MC_PLAIN_WORKBENCH_NETHER_MASONRY === '1'
 const testWorkbenchQuartzMasonry = process.env.MC_PLAIN_WORKBENCH_QUARTZ_MASONRY === '1'
 const testWorkbenchStainedGlass = process.env.MC_PLAIN_WORKBENCH_STAINED_GLASS === '1'
-const testWorkbenchCoalBlock = testWorkbenchStainedGlass || testWorkbenchQuartzMasonry || testWorkbenchNetherMasonry || testWorkbenchChiseled || testWorkbenchMossyBricks || testWorkbenchMossy || testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
+const testWorkbenchDirectDye = process.env.MC_PLAIN_WORKBENCH_DIRECT_DYE === '1'
+const testWorkbenchCoalBlock = testWorkbenchDirectDye || testWorkbenchStainedGlass || testWorkbenchQuartzMasonry || testWorkbenchNetherMasonry || testWorkbenchChiseled || testWorkbenchMossyBricks || testWorkbenchMossy || testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -1682,6 +1683,37 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 38: 'redstone:1', 40: 'note_block:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: eight 2×2-crafted planks surround center dust, yielding exactly one note block into the numbered hotbar slot.`)
+      return
+    }
+
+    if (testWorkbenchDirectDye) {
+      for (const [ingredient, count, slot] of [
+        ['glass', 7, 37], ['terracotta', 9, 38], ['red_dye', 2, 39], ['blue_dye', 2, 40]
+      ]) await receiveFurnaceMaterial(ingredient, count, slot, true)
+      const stage = async (window, source, cells) => {
+        let live = await action(window, source, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return action(live, source, 0, 0)
+      }
+      let live = await stage(await open(), 38, [4, 5, 6, 7, 8, 9])
+      assert.equal(itemName(live.items[0]), 'glass_pane:16')
+      await close(await action(live, 0, 1, 0))
+      const ring = [1, 2, 3, 4, 6, 7, 8, 9]
+      live = await stage(await open(), 45, ring.slice(0, 7))
+      live = await stage(live, 39, [9])
+      live = await stage(live, 40, [5])
+      assert.equal(itemName(live.items[0]), null, 'terracotta cannot replace a clear pane in the ring')
+      await close(await action(live, 0, 1, 0, false))
+      for (const [source, dye, output] of [[45, 40, 'red_stained_glass_pane:8'], [39, 41, 'blue_terracotta:8']]) {
+        live = await stage(await open(), source, ring)
+        live = await stage(live, dye, [5])
+        assert.equal(itemName(live.items[0]), output)
+        await close(await action(live, 0, 1, 0))
+      }
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'glass:1', 38: 'terracotta:1', 39: 'red_dye:1',
+        40: 'blue_dye:1', 42: 'blue_terracotta:8', 43: 'red_stained_glass_pane:8', 44: 'glass_pane:8' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: real clear panes and terracotta dye directly in separate exact rings.`)
       return
     }
 

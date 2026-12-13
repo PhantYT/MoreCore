@@ -11,9 +11,9 @@ use super::concrete_contact::free_source;
 const MAX_SOURCES: usize = 8;
 const MAX_DEPTH: u8 = 6;
 
-type FloorSupport = fn(BlockState, BlockState, Direction) -> bool;
+type MountSupport = fn(BlockState, BlockState, Direction) -> bool;
 
-fn contained_decoration_floor(state: BlockState) -> Option<FloorSupport> {
+fn contained_decoration_mount(state: BlockState) -> Option<(Direction, MountSupport)> {
     use super::place::{
         dry_floor_candle_uses_support, dry_lantern_uses_support, dry_sea_pickle_uses_support,
         is_known_lantern,
@@ -22,11 +22,16 @@ fn contained_decoration_floor(state: BlockState) -> Option<FloorSupport> {
         return None;
     }
     if state.block().name == "sea_pickle" {
-        Some(dry_sea_pickle_uses_support)
-    } else if is_known_lantern(state) && state.get("hanging") == Some("false") {
-        Some(dry_lantern_uses_support)
+        Some((Direction::Up, dry_sea_pickle_uses_support))
+    } else if is_known_lantern(state) {
+        let face = match state.get("hanging") {
+            Some("true") => Direction::Down,
+            Some("false") => Direction::Up,
+            _ => return None,
+        };
+        Some((face, dry_lantern_uses_support))
     } else if state.get("lit") == Some("false") && morecore_data::block_has_tag(state.block_id(), "candles") {
-        Some(dry_floor_candle_uses_support)
+        Some((Direction::Up, dry_floor_candle_uses_support))
     } else {
         None
     }
@@ -83,10 +88,10 @@ pub fn absorb(
                 // Reuse the same mounted wet-ladder scope as exact support recovery.
                 super::place::wet_ladder_after_support_loss(state, backing, out)?;
                 state.with("waterlogged", "false")?
-            } else if let Some(supported_on) = contained_decoration_floor(state) {
+            } else if let Some((face, supported_on)) = contained_decoration_mount(state) {
                 let dry = state.with("waterlogged", "false")?;
-                let floor = loaded(neighbor.relative(Direction::Down)).filter(|floor| floor.is_valid())?;
-                if !supported_on(dry, floor, Direction::Up) {
+                let mount = loaded(neighbor.relative(face.opposite())).filter(|mount| mount.is_valid())?;
+                if !supported_on(dry, mount, face) {
                     // A possibly unsupported decoration is not a trusted
                     // part of the all-or-nothing pocket.
                     return None;
@@ -374,6 +379,39 @@ mod tests {
         assert_eq!(plan(wet, None), None);
         assert_eq!(plan(wet, Some(BlockState::AIR)), None);
         assert_eq!(plan(wet.with("facing", "south").unwrap(), Some(stone)), None);
+    }
+
+    #[test]
+    fn exact_wet_hanging_lantern_drains_only_with_confirmed_ceiling() {
+        let start = BlockPos::new(8, 40, 8);
+        let lamp = start.relative(Direction::East);
+        let ceiling = lamp.relative(Direction::Up);
+        let next = lamp.relative(Direction::East);
+        let parse = |s| BlockState::parse(s).unwrap();
+        let stone = parse("stone");
+        let water = parse("water[level=0]");
+        let wet = parse("waxed_oxidized_copper_lantern[hanging=true,waterlogged=true]");
+        let dry = wet.with("waterlogged", "false").unwrap();
+        let plan = |cap| {
+            absorb(start, |p| {
+                if p == lamp {
+                    Some(wet)
+                } else if p == ceiling {
+                    cap
+                } else if p == next {
+                    Some(water)
+                } else {
+                    Some(BlockState::AIR)
+                }
+            })
+        };
+        assert_eq!(
+            plan(Some(stone)),
+            Some(vec![(lamp, dry), (next, BlockState::AIR)])
+        );
+        assert_eq!(plan(Some(parse("stone_slab[type=top]"))), None);
+        assert_eq!(plan(Some(BlockState::AIR)), None);
+        assert_eq!(plan(None), None);
     }
 
     #[test]
