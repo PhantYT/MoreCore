@@ -13,7 +13,19 @@ with tempfile.TemporaryDirectory(prefix="morecore-bridge-doctor-") as tmp:
     home = root / "synthetic JDK"
     for relative in ("bin", "lib/server"):
         (home / relative).mkdir(parents=True)
-    (home / "lib/modules").write_bytes(b"fixture")
+    modules = home / "lib/modules"
+    with (real / "lib/modules").open("rb") as file:
+        image_header = file.read(28)
+    _, _, _, _, table, locations, strings = struct.unpack("<7I", image_header)
+    image_index_end = 28 + 8 * table + locations + strings
+
+    def synthetic_image(header, length):
+        with modules.open("wb") as file:
+            file.write(header)
+            file.truncate(length)
+
+    # The test admits only the header and declared shape; it does not fabricate valid modules.
+    synthetic_image(image_header, image_index_end + 1)
     for launcher in ("java", "javac"):
         # Copy trusted local native bytes for the otherwise synthetic layout.
         path = home / "bin" / launcher
@@ -49,6 +61,17 @@ with tempfile.TemporaryDirectory(prefix="morecore-bridge-doctor-") as tmp:
         assert invoke(home).returncode == 1
     release.write_text(template)
 
+    synthetic_image(image_header, image_index_end)
+    assert invoke(home).returncode == 1
+    synthetic_image(b"not an image", 12)
+    assert invoke(home).returncode == 1
+    wrong = bytearray(image_header)
+    struct.pack_into("<I", wrong, 4, 0x00010001)
+    synthetic_image(wrong, image_index_end + 1)
+    assert invoke(home).returncode == 1
+    synthetic_image(image_header, image_index_end + 1)
+    assert invoke(home).returncode == 0
+
     struct.pack_into("<H", header, 18, 0)
     native.write_bytes(header)
     assert invoke(home).returncode == 1
@@ -73,4 +96,4 @@ with tempfile.TemporaryDirectory(prefix="morecore-bridge-doctor-") as tmp:
     assert invoke(home).returncode == 1
     assert not (root / "launched").exists()
 
-print("Offline JDK doctor: real Linux JDK, native launcher and rejection cases passed")
+print("Offline JDK doctor: real Linux JDK, native launcher, JIMAGE and rejection cases passed")

@@ -47,20 +47,49 @@ const REPEATER: [Ingredient; 6] = [
 ];
 const CAMPFIRE_MASK: u16 = CELLS ^ ((1 << 0) | (1 << 2));
 const CLOCK_OR_COMPASS_CROSS: u16 = (1 << 1) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 7);
+const COPPER_GRATE_SHAPE: u16 = CLOCK_OR_COMPASS_CROSS ^ (1 << 4);
 pub(super) const WORKBENCH_SLOTS: usize = FIRST_BACKPACK + BACKPACK;
 pub(super) type Backpack = [Option<ItemStack>; BACKPACK];
 
 /// Exact full-block matching, not the storage unpack or stonecutter recipe.
 pub(super) fn cut_copper_result(name: &str) -> Option<&'static str> {
+    Some(full_copper_forms(name)?[0])
+}
+
+fn full_copper_forms(name: &str) -> Option<[&'static str; 3]> {
     Some(match name {
-        "copper_block" => "cut_copper",
-        "exposed_copper" => "exposed_cut_copper",
-        "weathered_copper" => "weathered_cut_copper",
-        "oxidized_copper" => "oxidized_cut_copper",
-        "waxed_copper_block" => "waxed_cut_copper",
-        "waxed_exposed_copper" => "waxed_exposed_cut_copper",
-        "waxed_weathered_copper" => "waxed_weathered_cut_copper",
-        "waxed_oxidized_copper" => "waxed_oxidized_cut_copper",
+        "copper_block" => ["cut_copper", "copper_bulb", "copper_grate"],
+        "exposed_copper" => [
+            "exposed_cut_copper",
+            "exposed_copper_bulb",
+            "exposed_copper_grate",
+        ],
+        "weathered_copper" => [
+            "weathered_cut_copper",
+            "weathered_copper_bulb",
+            "weathered_copper_grate",
+        ],
+        "oxidized_copper" => [
+            "oxidized_cut_copper",
+            "oxidized_copper_bulb",
+            "oxidized_copper_grate",
+        ],
+        "waxed_copper_block" => ["waxed_cut_copper", "waxed_copper_bulb", "waxed_copper_grate"],
+        "waxed_exposed_copper" => [
+            "waxed_exposed_cut_copper",
+            "waxed_exposed_copper_bulb",
+            "waxed_exposed_copper_grate",
+        ],
+        "waxed_weathered_copper" => [
+            "waxed_weathered_cut_copper",
+            "waxed_weathered_copper_bulb",
+            "waxed_weathered_copper_grate",
+        ],
+        "waxed_oxidized_copper" => [
+            "waxed_oxidized_cut_copper",
+            "waxed_oxidized_copper_bulb",
+            "waxed_oxidized_copper_grate",
+        ],
         _ => return None,
     })
 }
@@ -353,6 +382,8 @@ impl Workbench {
                 .zip(&materials)
                 .all(|(cell, material)| cell.is_none() || *material == Some(ingredient))
         };
+        let full_copper =
+            |ingredient| matches!(ingredient, Ingredient::CopperBlock | Ingredient::CuttableCopper);
         let (output, count) = match mask {
             SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
                 if uniform(Ingredient::CopperBlock) || uniform(Ingredient::CuttableCopper) =>
@@ -461,6 +492,20 @@ impl Workbench {
             BUCKET_UPPER | BUCKET_LOWER if uniform(Ingredient::Glass) => ("glass_bottle", 3),
             BUCKET_UPPER | BUCKET_LOWER if uniform(Iron) => ("bucket", 1),
             BUCKET_UPPER | BUCKET_LOWER if uniform(Plank) => ("bowl", 4),
+            COPPER_GRATE_SHAPE if uniform(Ingredient::CopperBlock) || uniform(Ingredient::CuttableCopper) => {
+                let name = self.exact_material(&materials, full_copper)?;
+                (full_copper_forms(name)?[2], 4)
+            }
+            CLOCK_OR_COMPASS_CROSS
+                if materials[4] == Some(Ingredient::BlazeRod)
+                    && materials[7] == Some(Redstone)
+                    && [1, 3, 5]
+                        .into_iter()
+                        .all(|index| materials[index].is_some_and(full_copper)) =>
+            {
+                let name = self.exact_material(&materials, full_copper)?;
+                (full_copper_forms(name)?[1], 4)
+            }
             CLOCK_OR_COMPASS_CROSS if materials[4] == Some(Redstone) => {
                 let metal = materials[1]?;
                 if ![3, 5, 7].into_iter().all(|index| materials[index] == Some(metal)) {
@@ -474,6 +519,9 @@ impl Workbench {
                     },
                     1,
                 )
+            }
+            TRIPWIRE_COLUMN | TRIPWIRE_MIDDLE | TRIPWIRE_RIGHT if uniform(Ingredient::Copper) => {
+                ("lightning_rod", 1)
             }
             TRIPWIRE_COLUMN | TRIPWIRE_MIDDLE | TRIPWIRE_RIGHT
                 if {
@@ -1955,6 +2003,82 @@ mod tests {
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_copper_mechanism_patterns_conserve_ingredients_and_finishes() {
+        for (prefix, block) in [
+            ("", "copper_block"),
+            ("exposed_", "exposed_copper"),
+            ("weathered_", "weathered_copper"),
+            ("oxidized_", "oxidized_copper"),
+            ("waxed_", "waxed_copper_block"),
+            ("waxed_exposed_", "waxed_exposed_copper"),
+            ("waxed_weathered_", "waxed_weathered_copper"),
+            ("waxed_oxidized_", "waxed_oxidized_copper"),
+        ] {
+            for (cells, part, extra) in [
+                (&[2, 4, 6, 8][..], "grate", false),
+                (&[2, 4, 6][..], "bulb", true),
+            ] {
+                let other = if block == "copper_block" {
+                    "waxed_copper_block"
+                } else {
+                    "copper_block"
+                };
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item(block, 5));
+                backpack[28] = Some(item("blaze_rod", 2));
+                backpack[29] = Some(item("redstone", 2));
+                backpack[30] = Some(item(other, 1));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                assert!(bench.pickup(37, 0));
+                for &cell in &cells[..cells.len() - 1] {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(37, 0));
+                let last = *cells.last().unwrap();
+                assert!(bench.pickup(40, 0));
+                assert!(bench.pickup(last, 0));
+                if extra {
+                    for (source, cell) in [(38, 5), (39, 8)] {
+                        assert!(bench.pickup(source, 0));
+                        assert!(bench.pickup(cell, 1));
+                        assert!(bench.pickup(source, 0));
+                    }
+                }
+                assert!(bench.craft_plan(false).is_none());
+                assert!(bench.pickup(last, 0));
+                assert!(bench.pickup(40, 0));
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(last, 1));
+                assert!(bench.pickup(37, 0));
+                let output = item(&format!("{prefix}copper_{part}"), 4);
+                assert_eq!(bench.result(), Some(output));
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(output));
+                assert_eq!(plan.backpack[27], Some(item(block, 5 - cells.len() as i32)));
+                assert_eq!(plan.backpack[28], Some(item("blaze_rod", 2 - i32::from(extra))));
+                assert_eq!(plan.backpack[29], Some(item("redstone", 2 - i32::from(extra))));
+            }
+        }
+        for cells in [[1, 4, 7], [2, 5, 8], [3, 6, 9], [1, 2, 3]] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("copper_ingot", 4));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for cell in cells {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            if cells[1] == 2 {
+                assert!(bench.craft_plan(false).is_none());
+            } else {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item("lightning_rod", 1)));
+                assert_eq!(plan.backpack[27], Some(item("copper_ingot", 1)));
             }
         }
     }

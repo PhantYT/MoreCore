@@ -324,6 +324,42 @@ fn native_header(
     Ok(())
 }
 
+/// Inspect only the native-endian v1 JIMAGE header and declared index size.
+fn modules_header(mut image: impl Read + Seek) -> Result<(), &'static str> {
+    const HEADER_BYTES: usize = 7 * 4;
+    let mut header = [0; HEADER_BYTES];
+    image
+        .read_exact(&mut header)
+        .map_err(|_| "truncated JDK modules header")?;
+    // The currently supported JDK architectures are both little-endian.
+    let [magic, version, flags, resources, table, locations, strings] = std::array::from_fn(|i| {
+        u32::from_le_bytes(
+            header[i * 4..(i + 1) * 4]
+                .try_into()
+                .expect("fixed JIMAGE header"),
+        )
+    });
+    if magic != 0xcafe_dada || version != 0x0001_0000 || flags != 0 {
+        return Err("expected native JIMAGE 1.0 modules header");
+    }
+    // Redirect and offset tables each contain one 32-bit value per slot.
+    // OpenJDK represents the total index size as a signed Java int.
+    let index = HEADER_BYTES as u64 + 8 * u64::from(table) + u64::from(locations) + u64::from(strings);
+    let len = image
+        .seek(SeekFrom::End(0))
+        .map_err(|_| "cannot determine JDK modules size")?;
+    if resources == 0
+        || resources > table
+        || locations == 0
+        || strings == 0
+        || index > i32::MAX as u64
+        || index >= len
+    {
+        return Err("JDK modules index is invalid or truncated");
+    }
+    Ok(())
+}
+
 pub fn inspect(home: &Path) -> Result<String, &'static str> {
     let host = os(std::env::consts::OS).ok_or("unsupported JDK layout platform")?;
     let cpu = arch(std::env::consts::ARCH).ok_or("unsupported JDK layout architecture")?;
@@ -353,7 +389,7 @@ pub fn inspect(home: &Path) -> Result<String, &'static str> {
     };
     launcher(&bin.join(java), host, cpu)?;
     launcher(&bin.join(javac), host, cpu)?;
-    open(&lib.join("modules"))?;
+    modules_header(open(&lib.join("modules"))?)?;
     jvm_header(open(&server.join(jvm))?, host, cpu)?;
     Ok(format!(
         "JDK {version} static layout OK ({}/{}). No JVM was launched or loaded.\n",
@@ -459,6 +495,40 @@ mod tests {
             let mut count = sample;
             count[4..8].copy_from_slice(&(MAX_FAT_SLICES + 1).to_be_bytes());
             assert!(check(&count, Arch::X64).is_err());
+        }
+    }
+
+    #[test]
+    fn modules_image_header_requires_native_version_and_bounded_index() {
+        let header = [0xcafe_dada_u32, 0x0001_0000, 0, 1, 2, 4, 4];
+        let image = |header: [u32; 7], length| {
+            let mut out = vec![0; length];
+            for (at, field) in header.into_iter().enumerate() {
+                out[at * 4..at * 4 + 4].copy_from_slice(&field.to_le_bytes());
+            }
+            out
+        };
+        let valid = image(header, 53);
+        assert!(modules_header(Cursor::new(&valid)).is_ok());
+        assert!(modules_header(Cursor::new(&valid[..52])).is_err());
+        assert!(modules_header(Cursor::new(&valid[..27])).is_err());
+        for (index, replacement) in [
+            (0, 0xdada_feca),
+            (1, 0x0001_0001),
+            (2, 1),
+            (3, 0),
+            (3, 3),
+            (4, u32::MAX),
+            (5, 0),
+            (5, u32::MAX),
+            (6, 0),
+        ] {
+            let mut wrong = header;
+            wrong[index] = replacement;
+            assert!(
+                modules_header(Cursor::new(image(wrong, 53))).is_err(),
+                "field {index}"
+            );
         }
     }
 

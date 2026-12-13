@@ -1081,6 +1081,22 @@ pub(in crate::game) fn isolated_rail_uses_floor(
         })
 }
 
+/// A simple waterlogged rail losing a known rigid floor leaves its source.
+pub(in crate::game) fn wet_rail_after_floor_loss(
+    rail: BlockState,
+    support: BlockState,
+    face: Direction,
+    neighbor: impl FnMut(Direction, i32) -> Option<BlockState>,
+) -> Option<BlockState> {
+    if !rail.is_valid() || rail.block().name != "rail" || rail.get("waterlogged") != Some("true") {
+        return None;
+    }
+    let dry = rail.with("waterlogged", "false")?;
+    isolated_rail_uses_floor(dry, support, face, false, neighbor)
+        .then(|| BlockState::parse("water[level=0]"))
+        .flatten()
+}
+
 /// An exact known horizontal backing face can peel a vine under open air.
 /// A vine above can relay lateral attachment, so do not edit under a cover.
 pub(in crate::game) fn dry_vine_after_support_loss(
@@ -3117,6 +3133,42 @@ mod soil_tests {
                     }));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn isolated_wet_ordinary_rail_recovers_source_on_known_floor_loss() {
+        let block = |name| BlockState::parse(name).unwrap();
+        let wet = block("rail[shape=east_west,waterlogged=true]");
+        let stone = block("stone");
+        let empty = |_, _| Some(BlockState::AIR);
+        assert_eq!(
+            wet_rail_after_floor_loss(wet, stone, Up, empty),
+            Some(block("water[level=0]"))
+        );
+        for other in [
+            "rail[shape=ascending_east,waterlogged=true]",
+            "rail[shape=east_west,waterlogged=false]",
+            "powered_rail[shape=east_west,waterlogged=true]",
+        ] {
+            assert_eq!(wet_rail_after_floor_loss(block(other), stone, Up, empty), None);
+        }
+        assert_eq!(wet_rail_after_floor_loss(wet, stone, East, empty), None);
+        assert_eq!(
+            wet_rail_after_floor_loss(wet, block("stone_slab[type=bottom]"), Up, empty),
+            None
+        );
+        for unknown_or_connected in [None, Some(block("rail"))] {
+            assert_eq!(
+                wet_rail_after_floor_loss(wet, stone, Up, |side, dy| {
+                    if side == North && dy == -1 {
+                        unknown_or_connected
+                    } else {
+                        empty(side, dy)
+                    }
+                }),
+                None
+            );
         }
     }
 

@@ -2002,6 +2002,20 @@ impl Region {
                 };
                 let pos = BlockPos::new(support.x, y, support.z);
                 if let Some(attachment) = self.chunks.loaded_terrain_block(pos) {
+                    let rail_neighbor = |side: Direction, dy: i32| {
+                        let [dx, _, dz] = side.normal();
+                        let y = pos.y.checked_add(dy)?;
+                        // Outside build height no rail can exist. In-bounds unknown or unowned
+                        // terrain is not evidence that the track is isolated.
+                        if !(min_y..=max_y).contains(&y) {
+                            return Some(BlockState::AIR);
+                        }
+                        let neighbor = BlockPos::new(pos.x.checked_add(dx)?, y, pos.z.checked_add(dz)?);
+                        if !self.may_use(neighbor.chunk()) {
+                            return None;
+                        }
+                        self.chunks.loaded_terrain_block(neighbor)
+                    };
                     if (block::dry_lantern_uses_support(attachment, before, face)
                         || block::dry_floor_candle_uses_support(attachment, before, face)
                         || block::standing_torch_uses_support(attachment, before, face)
@@ -2046,21 +2060,7 @@ impl Region {
                             before,
                             face,
                             ctx.config.experimental_direct_powered_rails,
-                            |side, dy| {
-                                let [dx, _, dz] = side.normal();
-                                let y = pos.y.checked_add(dy)?;
-                                // Outside build height no rail can exist. In-bounds unknown or unowned
-                                // terrain is not evidence that the track is isolated.
-                                if !(min_y..=max_y).contains(&y) {
-                                    return Some(BlockState::AIR);
-                                }
-                                let neighbor =
-                                    BlockPos::new(pos.x.checked_add(dx)?, y, pos.z.checked_add(dz)?);
-                                if !self.may_use(neighbor.chunk()) {
-                                    return None;
-                                }
-                                self.chunks.loaded_terrain_block(neighbor)
-                            },
+                            rail_neighbor,
                         )
                         || block::pressure_plate_uses_support(attachment, before, face)
                         || ((block::inactive_switch_uses_face(attachment, face)
@@ -2073,6 +2073,9 @@ impl Region {
                     } else if let Some(water) =
                         block::wet_amethyst_after_full_face_loss(attachment, before, face)
                             .or_else(|| block::wet_floor_candle_after_support_loss(attachment, before, face))
+                            .or_else(|| {
+                                block::wet_rail_after_floor_loss(attachment, before, face, rail_neighbor)
+                            })
                         && !changes.iter().any(|&(changed, _)| changed == pos)
                         && self.may_build_at(ctx, player, pos)
                     {

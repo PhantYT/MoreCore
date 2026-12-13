@@ -48,7 +48,8 @@ const testWorkbenchPaper = process.env.MC_PLAIN_WORKBENCH_PAPER === '1'
 const testWorkbenchHay = process.env.MC_PLAIN_WORKBENCH_HAY === '1'
 const testWorkbenchCutCopper = process.env.MC_PLAIN_WORKBENCH_CUT_COPPER === '1'
 const testWorkbenchCopperShapes = process.env.MC_PLAIN_WORKBENCH_COPPER_SHAPES === '1'
-const fixtureStorageMetal = testWorkbenchCutCopper || testWorkbenchCopperShapes ? 'copper' : (process.env.MC_PLAIN_WORKBENCH_METAL_STORAGE ?? null)
+const testWorkbenchCopperMechanisms = process.env.MC_PLAIN_WORKBENCH_COPPER_MECHANISMS === '1'
+const fixtureStorageMetal = testWorkbenchCutCopper || testWorkbenchCopperShapes || testWorkbenchCopperMechanisms ? 'copper' : (process.env.MC_PLAIN_WORKBENCH_METAL_STORAGE ?? null)
 assert.ok(fixtureStorageMetal === null || ['iron', 'gold', 'copper', 'raw_copper'].includes(fixtureStorageMetal),
   'Choose iron, gold, copper or raw_copper for storage crafting')
 // The metal variants use the same material tracking and compact/unpack fixture.
@@ -1651,6 +1652,44 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 38: 'redstone:1', 40: 'note_block:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: eight 2×2-crafted planks surround center dust, yielding exactly one note block into the numbered hotbar slot.`)
+      return
+    }
+
+    if (testWorkbenchCopperMechanisms) {
+      const prefix = state.version === '1.21.4' ? '' : 'waxed_exposed_'
+      const block = prefix ? 'waxed_exposed_copper' : 'copper_block'
+      const bulb = `${prefix}copper_bulb:4`
+      const grate = `${prefix}copper_grate:4`
+      await receiveFurnaceMaterial(block, 8, 37, true)
+      await receiveFurnaceMaterial('blaze_rod', 2, 38, true)
+      await receiveFurnaceMaterial('redstone', 2, 39, true)
+      await receiveFurnaceMaterial('copper_ingot', 4, 40, true)
+      const stage = async (window, source, cells) => {
+        let live = await action(window, source, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return action(live, source, 0, 0)
+      }
+      let live = await stage(await open(), 38, [2, 4, 6])
+      live = await stage(live, 39, [8])
+      live = await stage(live, 40, [5])
+      assert.equal(itemName(live.items[0]), null, 'swapped bulb components must not preview')
+      await close(await action(live, 0, 1, 0, false))
+      live = await stage(await open(), 38, [2, 4, 6])
+      live = await stage(live, 39, [5])
+      live = await stage(live, 40, [8])
+      assert.equal(itemName(live.items[0]), bulb)
+      await close(await action(live, 0, 1, 0))
+      live = await stage(await open(), 38, [2, 4, 6, 8])
+      assert.equal(itemName(live.items[0]), grate)
+      await close(await action(live, 0, 1, 0))
+      live = await stage(await open(), 41, [3, 6, 9])
+      assert.equal(itemName(live.items[0]), 'lightning_rod:1')
+      live = await action(live, 0, 1, 0)
+      await close(await action(live, 0, 1, 0, false))
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: `${block}:1`, 38: 'blaze_rod:1', 39: 'redstone:1',
+        40: 'copper_ingot:1', 42: 'lightning_rod:1', 43: grate, 44: bulb })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: exact full-copper patterns produce bulbs, grates and a vertical lightning rod, with one of each ingredient spared.`)
       return
     }
 

@@ -1036,6 +1036,8 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "raw_copper",
     "cut_copper",
     "waxed_exposed_cut_copper",
+    "copper_block",
+    "waxed_exposed_copper",
     "gold_ingot",
     "gold_nugget",
     "flint",
