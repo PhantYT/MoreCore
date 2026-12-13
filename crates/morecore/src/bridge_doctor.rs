@@ -110,7 +110,13 @@ fn open(path: &Path) -> Result<File, &'static str> {
     Ok(file)
 }
 
-fn launcher(path: &Path) -> Result<(), &'static str> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NativeKind {
+    Library,
+    Launcher,
+}
+
+fn launcher(path: &Path, host: Os, cpu: Arch) -> Result<(), &'static str> {
     let meta = ordinary(path)?;
     #[cfg(unix)]
     {
@@ -121,7 +127,7 @@ fn launcher(path: &Path) -> Result<(), &'static str> {
     }
     #[cfg(not(unix))]
     let _ = meta;
-    Ok(())
+    native_header(open(path)?, host, cpu, NativeKind::Launcher)
 }
 
 const FAT_MAGIC: [u8; 4] = [0xca, 0xfe, 0xba, 0xbe];
@@ -135,20 +141,25 @@ fn mach_cpu(cpu: Arch) -> u32 {
     }
 }
 
-fn thin_mach_dylib(header: &[u8; 64], cpu: Arch, subtype: Option<u32>) -> bool {
+fn thin_mach_image(header: &[u8; 64], cpu: Arch, subtype: Option<u32>, kind: NativeKind) -> bool {
     let le32 = |i| u32::from_le_bytes(header[i..i + 4].try_into().expect("fixed Mach-O fields"));
     header.starts_with(&[0xcf, 0xfa, 0xed, 0xfe])
         && le32(4) == mach_cpu(cpu)
         && subtype.is_none_or(|value| le32(8) == value)
-        && le32(12) == 6
+        && le32(12)
+            == match kind {
+                NativeKind::Library => 6,  // MH_DYLIB
+                NativeKind::Launcher => 2, // MH_EXECUTE
+            }
 }
 
-fn fat_mach_dylib(
+fn fat_mach_image(
     file: &mut (impl Read + Seek),
     outer_header: &[u8; 64],
     cpu: Arch,
+    kind: NativeKind,
 ) -> Result<(), &'static str> {
-    let bad = "invalid or ambiguous universal Mach-O JVM library";
+    let bad = "invalid or ambiguous universal Mach-O JDK image";
     // The canonical fat header/records are big-endian even for little-endian dylib slices.
     let wide = outer_header.starts_with(&FAT_MAGIC_64);
     let count = u32::from_be_bytes(outer_header[4..8].try_into().expect("fixed count"));
@@ -194,17 +205,63 @@ fn fat_mach_dylib(
     if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
         return Err(bad);
     }
-    let (offset, subtype) = selected.ok_or("universal Mach-O has no matching JVM slice")?;
+    let (offset, subtype) = selected.ok_or("universal Mach-O has no matching JDK slice")?;
     file.seek(SeekFrom::Start(offset)).map_err(|_| bad)?;
     let mut header = [0; 64];
     file.read_exact(&mut header).map_err(|_| bad)?;
-    if !thin_mach_dylib(&header, cpu, Some(subtype)) {
+    if !thin_mach_image(&header, cpu, Some(subtype), kind) {
         return Err(bad);
     }
     Ok(())
 }
 
-fn jvm_header(mut file: impl Read + Seek, host: Os, cpu: Arch) -> Result<(), &'static str> {
+fn check_elf_launcher(file: &mut (impl Read + Seek), header: &[u8; 64]) -> Result<(), &'static str> {
+    let bad = "Linux JDK launcher needs a bounded ELF interpreter program header";
+    let ph_offset = u64::from_le_bytes(header[32..40].try_into().expect("fixed ELF offset"));
+    let ph_size = u16::from_le_bytes(header[54..56].try_into().expect("fixed ELF record length"));
+    let ph_count = u16::from_le_bytes(header[56..58].try_into().expect("fixed ELF record count"));
+    if !(64..=16_384).contains(&ph_offset) || ph_size != 56 || !(1..=128).contains(&ph_count) {
+        return Err(bad);
+    }
+    let file_size = file.seek(SeekFrom::End(0)).map_err(|_| bad)?;
+    if ph_offset + u64::from(ph_size) * u64::from(ph_count) > file_size {
+        return Err(bad);
+    }
+    file.seek(SeekFrom::Start(ph_offset)).map_err(|_| bad)?;
+    let mut interpreter = false;
+    for _ in 0..ph_count {
+        let mut ph = [0; 56];
+        file.read_exact(&mut ph).map_err(|_| bad)?;
+        if u32::from_le_bytes(ph[..4].try_into().expect("fixed ELF type")) != 3 {
+            continue;
+        }
+        let start = u64::from_le_bytes(ph[8..16].try_into().expect("fixed ELF interpreter offset"));
+        let size = u64::from_le_bytes(ph[32..40].try_into().expect("fixed ELF interpreter size"));
+        if interpreter
+            || start < 64
+            || !(2..=4096).contains(&size)
+            || start.checked_add(size).is_none_or(|end| end > file_size)
+        {
+            return Err(bad);
+        }
+        interpreter = true;
+    }
+    if !interpreter {
+        return Err(bad);
+    }
+    Ok(())
+}
+
+fn jvm_header(file: impl Read + Seek, host: Os, cpu: Arch) -> Result<(), &'static str> {
+    native_header(file, host, cpu, NativeKind::Library)
+}
+
+fn native_header(
+    mut file: impl Read + Seek,
+    host: Os,
+    cpu: Arch,
+    kind: NativeKind,
+) -> Result<(), &'static str> {
     fn le16(h: &[u8], i: usize) -> u16 {
         u16::from_le_bytes([h[i], h[i + 1]])
     }
@@ -213,36 +270,46 @@ fn jvm_header(mut file: impl Read + Seek, host: Os, cpu: Arch) -> Result<(), &'s
     }
     let mut h = [0; 64];
     file.read_exact(&mut h)
-        .map_err(|_| "truncated JVM library header")?;
+        .map_err(|_| "truncated native JDK image header")?;
     let valid = match host {
         Os::Linux => {
-            h.starts_with(b"\x7fELF\x02\x01")
-                && le16(&h, 16) == 3
+            let image_type = le16(&h, 16);
+            let valid = h.starts_with(b"\x7fELF\x02\x01")
+                && (image_type == 3 || (kind == NativeKind::Launcher && image_type == 2))
                 && le16(&h, 18)
                     == match cpu {
                         Arch::X64 => 62,
                         Arch::Arm64 => 183,
-                    }
+                    };
+            if valid && kind == NativeKind::Launcher {
+                check_elf_launcher(&mut file, &h)?;
+            }
+            valid
         }
         Os::Mac => {
             if h.starts_with(&FAT_MAGIC) || h.starts_with(&FAT_MAGIC_64) {
-                return fat_mach_dylib(&mut file, &h, cpu);
+                return fat_mach_image(&mut file, &h, cpu, kind);
             }
-            thin_mach_dylib(&h, cpu, None)
+            thin_mach_image(&h, cpu, None, kind)
         }
         Os::Windows => {
             let off = le32(&h, 60);
             if !h.starts_with(b"MZ") || !(64..=16_384).contains(&off) {
-                return Err("invalid PE JVM library header");
+                return Err("invalid PE JDK image header");
             }
             file.seek(SeekFrom::Start(u64::from(off)))
-                .map_err(|_| "invalid PE JVM library offset")?;
+                .map_err(|_| "invalid PE JDK image offset")?;
             let mut pe = [0; 26];
             file.read_exact(&mut pe)
-                .map_err(|_| "truncated PE JVM library header")?;
+                .map_err(|_| "truncated PE JDK image header")?;
+            let flags = le16(&pe, 22);
+            let image_kind = match kind {
+                NativeKind::Library => flags & 0x2000 != 0,
+                NativeKind::Launcher => flags & 0x2002 == 0x0002,
+            };
             pe.starts_with(b"PE\0\0")
                 && le16(&pe, 20) >= 2
-                && le16(&pe, 22) & 0x2000 != 0
+                && image_kind
                 && le16(&pe, 24) == 0x20b
                 && le16(&pe, 4)
                     == match cpu {
@@ -252,7 +319,7 @@ fn jvm_header(mut file: impl Read + Seek, host: Os, cpu: Arch) -> Result<(), &'s
         }
     };
     if !valid {
-        return Err("expected a native matching ELF, PE or Mach-O JVM library");
+        return Err("expected a matching native ELF, PE or Mach-O JDK image");
     }
     Ok(())
 }
@@ -284,8 +351,8 @@ pub fn inspect(home: &Path) -> Result<String, &'static str> {
         Os::Mac => ("java", "javac", "libjvm.dylib"),
         Os::Windows => ("java.exe", "javac.exe", "jvm.dll"),
     };
-    launcher(&bin.join(java))?;
-    launcher(&bin.join(javac))?;
+    launcher(&bin.join(java), host, cpu)?;
+    launcher(&bin.join(javac), host, cpu)?;
     open(&lib.join("modules"))?;
     jvm_header(open(&server.join(jvm))?, host, cpu)?;
     Ok(format!(
@@ -393,6 +460,49 @@ mod tests {
             count[4..8].copy_from_slice(&(MAX_FAT_SLICES + 1).to_be_bytes());
             assert!(check(&count, Arch::X64).is_err());
         }
+    }
+
+    #[test]
+    fn jdk_launchers_require_matched_native_executable_headers() {
+        let check =
+            |bytes: &[u8], host, cpu| native_header(Cursor::new(bytes), host, cpu, NativeKind::Launcher);
+
+        let mut elf = [0; 128];
+        elf[..6].copy_from_slice(b"\x7fELF\x02\x01");
+        elf[16..18].copy_from_slice(&3_u16.to_le_bytes()); // PIE
+        elf[18..20].copy_from_slice(&62_u16.to_le_bytes());
+        elf[32..40].copy_from_slice(&64_u64.to_le_bytes());
+        elf[54..56].copy_from_slice(&56_u16.to_le_bytes());
+        elf[56..58].copy_from_slice(&1_u16.to_le_bytes());
+        elf[64..68].copy_from_slice(&3_u32.to_le_bytes()); // PT_INTERP
+        elf[72..80].copy_from_slice(&120_u64.to_le_bytes());
+        elf[96..104].copy_from_slice(&8_u64.to_le_bytes());
+        assert!(check(&elf, Os::Linux, Arch::X64).is_ok());
+        assert!(check(&elf, Os::Linux, Arch::Arm64).is_err());
+        assert!(check(&elf[..127], Os::Linux, Arch::X64).is_err());
+        elf[64] = 1;
+        assert!(check(&elf, Os::Linux, Arch::X64).is_err());
+
+        let mut pe = [0; 90];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[60..64].copy_from_slice(&64_u32.to_le_bytes());
+        pe[64..68].copy_from_slice(b"PE\0\0");
+        pe[68..70].copy_from_slice(&0xaa64_u16.to_le_bytes());
+        pe[84..86].copy_from_slice(&2_u16.to_le_bytes());
+        pe[86..88].copy_from_slice(&2_u16.to_le_bytes());
+        pe[88..90].copy_from_slice(&0x20b_u16.to_le_bytes());
+        assert!(check(&pe, Os::Windows, Arch::Arm64).is_ok());
+        assert!(check(&pe, Os::Windows, Arch::X64).is_err());
+        pe[86..88].copy_from_slice(&0x2002_u16.to_le_bytes());
+        assert!(check(&pe, Os::Windows, Arch::Arm64).is_err());
+
+        let mut macho = universal_fixture(true);
+        assert!(check(&macho, Os::Mac, Arch::Arm64).is_err());
+        macho[0x20c..0x210].copy_from_slice(&2_u32.to_le_bytes());
+        assert!(check(&macho, Os::Mac, Arch::Arm64).is_ok());
+        assert!(check(&macho, Os::Mac, Arch::X64).is_err());
+        assert!(check(&macho[0x200..], Os::Mac, Arch::Arm64).is_ok());
+        assert!(jvm_header(Cursor::new(&macho), Os::Mac, Arch::Arm64).is_err());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 """Loopback-free CLI fixture for the JDK layout command; no launcher is executed."""
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -14,9 +15,9 @@ with tempfile.TemporaryDirectory(prefix="morecore-bridge-doctor-") as tmp:
         (home / relative).mkdir(parents=True)
     (home / "lib/modules").write_bytes(b"fixture")
     for launcher in ("java", "javac"):
-        # If accidentally executed in this working directory, the marker invalidates the run.
+        # Copy trusted local native bytes for the otherwise synthetic layout.
         path = home / "bin" / launcher
-        path.write_text("#!/bin/sh\ntouch launched\n")
+        shutil.copyfile(real / "bin" / launcher, path)
         path.chmod(0o755)
     release = home / "release"
     template = (real / "release").read_text()
@@ -56,6 +57,14 @@ with tempfile.TemporaryDirectory(prefix="morecore-bridge-doctor-") as tmp:
     native.write_bytes((real / "lib/server/libjvm.so").open("rb").read(64))
 
     javac = home / "bin/javac"
+    # Executable text must be rejected structurally, never executed.
+    javac.write_text("#!/bin/sh\ntouch launched\n")
+    assert invoke(home).returncode == 1
+    # A renamed native JVM library has no PT_INTERP launcher record.
+    shutil.copyfile(real / "lib/server/libjvm.so", javac)
+    assert invoke(home).returncode == 1
+    shutil.copyfile(real / "bin/javac", javac)
+    assert invoke(home).returncode == 0
     javac.chmod(0o644)
     assert invoke(home).returncode == 1
     javac.unlink()
@@ -64,4 +73,4 @@ with tempfile.TemporaryDirectory(prefix="morecore-bridge-doctor-") as tmp:
     assert invoke(home).returncode == 1
     assert not (root / "launched").exists()
 
-print("Offline JDK doctor: real Linux JDK, bounded synthetic metadata and rejection cases passed")
+print("Offline JDK doctor: real Linux JDK, native launcher and rejection cases passed")

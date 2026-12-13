@@ -47,7 +47,8 @@ const testWorkbenchBread = process.env.MC_PLAIN_WORKBENCH_BREAD === '1'
 const testWorkbenchPaper = process.env.MC_PLAIN_WORKBENCH_PAPER === '1'
 const testWorkbenchHay = process.env.MC_PLAIN_WORKBENCH_HAY === '1'
 const testWorkbenchCutCopper = process.env.MC_PLAIN_WORKBENCH_CUT_COPPER === '1'
-const fixtureStorageMetal = testWorkbenchCutCopper ? 'copper' : (process.env.MC_PLAIN_WORKBENCH_METAL_STORAGE ?? null)
+const testWorkbenchCopperShapes = process.env.MC_PLAIN_WORKBENCH_COPPER_SHAPES === '1'
+const fixtureStorageMetal = testWorkbenchCutCopper || testWorkbenchCopperShapes ? 'copper' : (process.env.MC_PLAIN_WORKBENCH_METAL_STORAGE ?? null)
 assert.ok(fixtureStorageMetal === null || ['iron', 'gold', 'copper', 'raw_copper'].includes(fixtureStorageMetal),
   'Choose iron, gold, copper or raw_copper for storage crafting')
 // The metal variants use the same material tracking and compact/unpack fixture.
@@ -1650,6 +1651,30 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 38: 'redstone:1', 40: 'note_block:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: eight 2×2-crafted planks surround center dust, yielding exactly one note block into the numbered hotbar slot.`)
+      return
+    }
+
+    if (testWorkbenchCopperShapes) {
+      const cut = state.version === '1.21.4' ? 'cut_copper' : 'waxed_exposed_cut_copper'
+      await receiveFurnaceMaterial(cut, 10, 37, true)
+      const stage = async (window, cells) => {
+        let live = await action(window, 38, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return action(live, 38, 0, 0)
+      }
+      let live = await stage(await open(), [1, 4, 7])
+      assert.equal(itemName(live.items[0]), null, 'vertical row cannot form copper slabs')
+      await close(await action(live, 0, 1, 0, false))
+      live = await stage(await open(), [7, 8, 9])
+      assert.equal(itemName(live.items[0]), `${cut}_slab:6`)
+      await close(await action(live, 0, 1, 0))
+      live = await stage(await open(), [3, 5, 6, 7, 8, 9])
+      assert.equal(itemName(live.items[0]), `${cut}_stairs:4`)
+      live = await action(live, 0, 1, 0)
+      await close(await action(live, 0, 1, 0, false))
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: `${cut}:1`, 43: `${cut}_stairs:4`, 44: `${cut}_slab:6` })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: shifted slab row and mirrored stairs keep the ${cut} finish and the exact spare.`)
       return
     }
 

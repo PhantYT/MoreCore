@@ -15,6 +15,8 @@ const SQUARE_TOP_LEFT: u16 = 0b011_011;
 const SQUARE_TOP_RIGHT: u16 = SQUARE_TOP_LEFT << 1;
 const SQUARE_BOTTOM_LEFT: u16 = SQUARE_TOP_LEFT << 3;
 const SQUARE_BOTTOM_RIGHT: u16 = SQUARE_TOP_LEFT << 4;
+const STAIRS_LEFT: u16 = 0b111_011_001;
+const STAIRS_RIGHT: u16 = 0b111_110_100;
 const CAULDRON_U: u16 = CELLS ^ ((1 << 1) | (1 << 4));
 const HOPPER_V: u16 = CAULDRON_U ^ ((1 << 4) | (1 << 6) | (1 << 8));
 const LADDER_H: u16 = CELLS ^ ((1 << 1) | (1 << 7));
@@ -63,6 +65,26 @@ pub(super) fn cut_copper_result(name: &str) -> Option<&'static str> {
     })
 }
 
+fn cut_copper_shapes(name: &str) -> Option<(&'static str, &'static str)> {
+    Some(match name {
+        "cut_copper" => ("cut_copper_slab", "cut_copper_stairs"),
+        "exposed_cut_copper" => ("exposed_cut_copper_slab", "exposed_cut_copper_stairs"),
+        "weathered_cut_copper" => ("weathered_cut_copper_slab", "weathered_cut_copper_stairs"),
+        "oxidized_cut_copper" => ("oxidized_cut_copper_slab", "oxidized_cut_copper_stairs"),
+        "waxed_cut_copper" => ("waxed_cut_copper_slab", "waxed_cut_copper_stairs"),
+        "waxed_exposed_cut_copper" => ("waxed_exposed_cut_copper_slab", "waxed_exposed_cut_copper_stairs"),
+        "waxed_weathered_cut_copper" => (
+            "waxed_weathered_cut_copper_slab",
+            "waxed_weathered_cut_copper_stairs",
+        ),
+        "waxed_oxidized_cut_copper" => (
+            "waxed_oxidized_cut_copper_slab",
+            "waxed_oxidized_cut_copper_stairs",
+        ),
+        _ => return None,
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ingredient {
     Cobble,
@@ -79,6 +101,7 @@ enum Ingredient {
     CopperBlock,
     RawCopperBlock,
     CuttableCopper,
+    CutCopper,
     Redstone,
     Quartz,
     BrewingStone,
@@ -132,6 +155,7 @@ impl Ingredient {
             "copper_block" => Some(Self::CopperBlock),
             "raw_copper_block" => Some(Self::RawCopperBlock),
             name if cut_copper_result(name).is_some() => Some(Self::CuttableCopper),
+            name if cut_copper_shapes(name).is_some() => Some(Self::CutCopper),
             "redstone" => Some(Self::Redstone),
             "quartz" => Some(Self::Quartz),
             "blackstone" | "cobbled_deepslate" => Some(Self::BrewingStone),
@@ -366,6 +390,16 @@ impl Workbench {
                 ("dropper", 1)
             }
             LADDER_H if uniform(Stick) => ("ladder", 3),
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::CutCopper) => {
+                let name =
+                    self.exact_material(&materials, |ingredient| ingredient == Ingredient::CutCopper)?;
+                (cut_copper_shapes(name)?.0, 6)
+            }
+            STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::CutCopper) => {
+                let name =
+                    self.exact_material(&materials, |ingredient| ingredient == Ingredient::CutCopper)?;
+                (cut_copper_shapes(name)?.1, 4)
+            }
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::Sandstone) => ("sandstone_slab", 6),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::RedSandstone) => {
                 ("red_sandstone_slab", 6)
@@ -1921,6 +1955,59 @@ mod tests {
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_cut_copper_slabs_and_stairs_preserve_all_finishes_and_mirroring() {
+        for cut in [
+            "cut_copper",
+            "exposed_cut_copper",
+            "weathered_cut_copper",
+            "oxidized_cut_copper",
+            "waxed_cut_copper",
+            "waxed_exposed_cut_copper",
+            "waxed_weathered_cut_copper",
+            "waxed_oxidized_cut_copper",
+        ] {
+            for (cells, part, amount) in [
+                (&[1, 2, 3][..], "slab", 6),
+                (&[4, 5, 6][..], "slab", 6),
+                (&[7, 8, 9][..], "slab", 6),
+                (&[1, 4, 5, 7, 8, 9][..], "stairs", 4),
+                (&[3, 5, 6, 7, 8, 9][..], "stairs", 4),
+            ] {
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item(cut, 7));
+                let other = if cut == "cut_copper" {
+                    "waxed_cut_copper"
+                } else {
+                    "cut_copper"
+                };
+                backpack[28] = Some(item(other, 1));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                assert!(bench.pickup(37, 0));
+                for &cell in &cells[..cells.len() - 1] {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(37, 0));
+                let last = *cells.last().unwrap();
+                assert!(bench.pickup(38, 0));
+                assert!(bench.pickup(last, 0));
+                assert!(bench.result().is_none());
+                assert!(bench.craft_plan(false).is_none());
+                assert!(bench.pickup(last, 0));
+                assert!(bench.pickup(38, 0));
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(last, 1));
+                assert!(bench.pickup(37, 0));
+                let output = item(&format!("{cut}_{part}"), amount);
+                assert_eq!(bench.result(), Some(output));
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(output));
+                assert_eq!(plan.backpack[27], Some(item(cut, 7 - cells.len() as i32)));
+                assert_eq!(plan.backpack[28], backpack[28]);
             }
         }
     }

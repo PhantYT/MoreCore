@@ -153,8 +153,9 @@ const hopperLeverFixture = process.env.MC_PLAIN_HOPPER_SIDE_LEVER === '1'
 const hopperButtonFixture = process.env.MC_PLAIN_HOPPER_SIDE_BUTTON === '1'
 const hopperLockFixture = hopperButtonFixture || hopperLeverFixture || process.env.MC_PLAIN_HOPPER_DIRECT_LOCK === '1'
 const railPowerPairFixture = process.env.MC_PLAIN_DIRECT_RAIL_PAIR === '1'
+const railButtonFixture = process.env.MC_PLAIN_POWERED_RAIL_BUTTON === '1'
 const railLeverFixture = process.env.MC_PLAIN_POWERED_RAIL_LEVER === '1'
-const railPowerFixture = railLeverFixture || railPowerPairFixture || process.env.MC_PLAIN_DIRECT_POWERED_RAILS === '1'
+const railPowerFixture = railButtonFixture || railLeverFixture || railPowerPairFixture || process.env.MC_PLAIN_DIRECT_POWERED_RAILS === '1'
 const poweredLeverSupportFixture = process.env.MC_PLAIN_POWERED_LEVER_SUPPORT === '1'
 const poweredButtonSlabFixture = process.env.MC_PLAIN_POWERED_BUTTON_SLAB_SUPPORT === '1'
 const poweredButtonSupportFixture = poweredButtonSlabFixture || process.env.MC_PLAIN_POWERED_BUTTON_SUPPORT === '1'
@@ -304,7 +305,7 @@ async function launch (label, experimental) {
       (concreteWetSlabFixture ? 'experimental-water-bucket-slab = true\n' : '') +
       ((concreteFixture || concreteWetLanternFixture) ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       ((concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture) && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
-      (experimental || railLeverFixture || trapdoorLeverFixture || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
+      (experimental || railButtonFixture || railLeverFixture || trapdoorLeverFixture || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
       (liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || (notePowerFixture && (experimental || !noteSwitchFixture)) || (trapdoorPowerFixture && (experimental || !trapdoorLeverFixture)) || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
       (hopperLockFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
@@ -4333,6 +4334,17 @@ async function check (server, actor, viewer, enabled) {
       assert.ok(exact(enabled), 'one redundant source break changed rail geometry or power')
       await mine(second)
       await wait(() => exact(false), 'last direct source loss did not unpower the rail')
+      if (railButtonFixture) {
+        await place('oak_button', 1, first)
+        assert.ok(prop(first, 'face', 'floor') && prop(first, 'powered', false) && exact(false))
+        const tap = () => { select(4); use(first, 1, [0.5, 1, 0.5]) }
+        tap()
+        await wait(() => prop(first, 'powered', true), 'actual attached button did not press')
+        console.log(`CONTROL ${actor.version}: actual adjacent floor button commits powered beside dry ${name}.`)
+        await wait(() => prop(first, 'powered', true) && exact(enabled), 'timed button did not power exact isolated rail', 1000)
+        await wait(() => prop(first, 'powered', false) && exact(false), 'ordinary button timer did not release its rail')
+        await mine(first)
+      }
       if (railLeverFixture) {
         await place('lever', 1, first)
         assert.ok(prop(first, 'face', 'floor') && prop(first, 'powered', false) && exact(false))

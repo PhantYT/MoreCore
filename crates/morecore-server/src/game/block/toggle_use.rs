@@ -461,7 +461,7 @@ pub(in crate::game) fn direct_note_power(
 }
 
 /// Only an isolated dry flat powered/activator rail above known stone
-/// follows adjacent redstone blocks and powered levers, not a rail chain.
+/// follows adjacent redstone blocks and powered switches, not a rail chain.
 pub(in crate::game) fn direct_powered_rail(
     state: BlockState,
     neighbors: [Option<BlockState>; 6],
@@ -484,11 +484,11 @@ pub(in crate::game) fn direct_powered_rail(
     {
         return None;
     }
-    let powered_lever = neighbors
-        .iter()
-        .flatten()
-        .any(|s| s.block().name == "lever" && s.get("powered") == Some("true"));
-    let next = if powered_lever || adjacent_redstone_block(neighbors)? {
+    let powered_switch = neighbors.iter().flatten().copied().any(|source| {
+        (source.block().name == "lever" && source.get("powered") == Some("true"))
+            || press_button(source) == Some(ButtonPress::AlreadyPowered)
+    });
+    let next = if powered_switch || adjacent_redstone_block(neighbors)? {
         "true"
     } else {
         "false"
@@ -867,6 +867,43 @@ mod tests {
         assert_eq!(direct_fence_gate_power(opened, sources, true), Some(gate));
         sources[Direction::West.id() as usize] = None;
         assert_eq!(direct_fence_gate_power(opened, sources, true), None);
+    }
+
+    #[test]
+    fn exact_timed_buttons_power_only_isolated_dry_flat_special_rails() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let down = Direction::Down.id() as usize;
+        let side = Direction::East.id() as usize;
+        let other = Direction::West.id() as usize;
+        for kind in ["powered_rail", "activator_rail"] {
+            let ready = parse(&format!(
+                "{kind}[shape=east_west,powered=false,waterlogged=false]"
+            ));
+            let on = ready.with("powered", "true").unwrap();
+            for name in ["stone_button", "oak_button", "pale_oak_button"] {
+                let button = parse(name);
+                let mut adjacent = [Some(BlockState::AIR); 6];
+                adjacent[down] = Some(parse("stone"));
+                adjacent[side] = button.with("powered", "true");
+                assert_eq!(direct_powered_rail(ready, adjacent), Some(on));
+                assert_eq!(direct_powered_rail(on, adjacent), None);
+                assert_eq!(
+                    direct_powered_rail(ready.with("waterlogged", "true").unwrap(), adjacent),
+                    None
+                );
+                assert_eq!(
+                    direct_powered_rail(ready.with("shape", "ascending_east").unwrap(), adjacent),
+                    None
+                );
+                adjacent[other] = Some(ready);
+                assert_eq!(direct_powered_rail(ready, adjacent), None);
+                adjacent[other] = Some(parse("redstone_block"));
+                adjacent[side] = Some(button);
+                assert_eq!(direct_powered_rail(on, adjacent), None);
+                adjacent[other] = Some(BlockState::AIR);
+                assert_eq!(direct_powered_rail(on, adjacent), Some(ready));
+            }
+        }
     }
 
     #[test]
