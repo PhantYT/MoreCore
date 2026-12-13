@@ -1214,7 +1214,12 @@ pub fn import_pregen_group(
     import_pregen_group_at_spawns(source, destination, None, nether_spawn, end_spawn)
 }
 
-fn check_group_spawn_record(source: &Path, dimension: Dimension, spawn: BlockPos) -> Result<(), String> {
+fn check_group_spawn_record(
+    source: &Path,
+    dimension: Dimension,
+    spawn: BlockPos,
+    explicit: bool,
+) -> Result<(), String> {
     use morecore_world::anvil::{ChunkPayload, RegionFile, RegionPos};
 
     let chunk = spawn.chunk();
@@ -1239,11 +1244,32 @@ fn check_group_spawn_record(source: &Path, dimension: Dimension, spawn: BlockPos
         .read_chunk(chunk)
         .map_err(|e| at_spawn(&e))?
         .ok_or_else(|| at_spawn(&"no Anvil slot record"))?;
-    if let ChunkPayload::External { file_name } = record.payload {
-        require_file(&dir.join(&file_name))
-            .map_err(|e| at_spawn(&format_args!("missing or unavailable sidecar {file_name}: {e}")))?;
-    }
-    Ok(())
+    let encoded = match record.payload {
+        ChunkPayload::Inline(data) => data,
+        ChunkPayload::External { file_name } => {
+            let from = dir.join(&file_name);
+            require_file(&from)
+                .map_err(|e| at_spawn(&format_args!("missing or unavailable sidecar {file_name}: {e}")))?;
+            let revision = from
+                .symlink_metadata()
+                .and_then(ImportRegionRevision::of)
+                .map_err(|e| at_spawn(&e))?;
+            if revision.len == 0 || revision.len > super::world_disk::MAX_COMPRESSED as u64 {
+                return Err(at_spawn(&format_args!(
+                    "invalid size of external terrain sidecar {file_name}"
+                )));
+            }
+            read_import_sidecar(&from, &revision).map_err(|e| at_spawn(&e))?
+        }
+    };
+    verify_source_spawn_payload(
+        record.compression,
+        encoded,
+        dimension,
+        spawn,
+        explicit,
+        import_default_biome(dimension, FlatSettings::default().biome),
+    )
 }
 
 /// As above, optionally validate a replacement Overworld landing before publishing the group.
@@ -1273,10 +1299,15 @@ pub fn import_pregen_group_at_spawns(
         }
     }
 
-    // A quick bounded read for each member avoids copying prior dimensions when a later
-    // dimension is missing terrain. Each member still reruns full validation at import.
+    // A bounded spawn check for each member avoids copying prior dimensions when a later
+    // member has unusable terrain. Each copied member is still validated in full.
     for (dimension, spawn) in selections {
-        check_group_spawn_record(&source, dimension, spawn.unwrap_or(metadata.spawn))?;
+        check_group_spawn_record(
+            &source,
+            dimension,
+            spawn.unwrap_or(metadata.spawn),
+            spawn.is_some(),
+        )?;
     }
 
     if !create_root(&destination).map_err(|e| fmt(&e))? {
@@ -1498,6 +1529,48 @@ fn read_import_sidecar(from: &Path, revision: &ImportRegionRevision) -> io::Resu
     Ok(encoded)
 }
 
+fn import_default_biome(dimension: Dimension, overworld: u16) -> u16 {
+    match dimension {
+        Dimension::Overworld => overworld,
+        Dimension::Nether => morecore_data::biome_by_name("nether_wastes").expect("built-in biome"),
+        Dimension::End => morecore_data::biome_by_name("the_end").expect("built-in biome"),
+    }
+}
+
+fn verify_source_spawn_payload(
+    compression: morecore_world::anvil::Compression,
+    encoded: Vec<u8>,
+    dimension: Dimension,
+    spawn: BlockPos,
+    explicit: bool,
+    default_biome: u16,
+) -> Result<(), String> {
+    use super::world_disk::inflate;
+    use morecore_world::chunk_nbt::ChunkNbt;
+
+    let chunk = spawn.chunk();
+    let at_spawn = |e: &dyn std::fmt::Display| {
+        format!("spawn chunk {}, {} in {}: {e}", chunk.x, chunk.z, dimension.key())
+    };
+    let raw = inflate(compression, encoded).map_err(|e| at_spawn(&e))?;
+    let terrain = canonical_import_record_in_dimension(&raw, chunk, false, dimension)
+        .map_err(|e| at_spawn(&e))?
+        .ok_or("spawn is not in a fully generated chunk; pregen-only cannot generate a spawn")?;
+    if explicit {
+        let verified = ChunkNbt::decode_in_dimension(
+            &terrain,
+            chunk,
+            dimension.min_y(),
+            dimension.height(),
+            default_biome,
+            dimension,
+        )
+        .map_err(|e| at_spawn(&e))?;
+        check_requested_import_spawn(verified.chunk(), spawn, dimension)?;
+    }
+    Ok(())
+}
+
 fn checked_import_spawn_metadata(
     mut metadata: WorldMetadata,
     spawn: BlockPos,
@@ -1558,11 +1631,7 @@ fn import_selected(
     if let Some(spawn) = requested_spawn {
         metadata = checked_import_spawn_metadata(metadata, spawn, dimension)?;
     }
-    let default_biome = match dimension {
-        Dimension::Overworld => flat.biome,
-        Dimension::Nether => morecore_data::biome_by_name("nether_wastes").expect("built-in biome"),
-        Dimension::End => morecore_data::biome_by_name("the_end").expect("built-in biome"),
-    };
+    let default_biome = import_default_biome(dimension, flat.biome);
     let source_terrain = dimension_terrain_root(&source, dimension);
     require_dir(&source_terrain).map_err(|e| fmt(&e))?;
     let source_region_dir = source_terrain.join("region");
@@ -1614,8 +1683,9 @@ fn import_selected(
         return Err("source contains no pregenerated terrain regions".into());
     }
     regions.sort_by_key(|(pos, _, _)| (pos.z, pos.x));
-    if pregen_only {
-        // Avoid copying potentially gigabytes when the spawn record is missing or unusable. This is only an early rejection: verify actual copied data below.
+    if pregen_only && group_source.is_none() {
+        // Avoid copying gigabytes when the spawn record is missing or unusable.
+        // Verify actual copied data below.
         let chunk = metadata.spawn.chunk();
         let wanted = RegionPos::from_chunk(chunk);
         let missing = || {
@@ -1652,22 +1722,14 @@ fn import_selected(
                 read_import_sidecar(from, revision).map_err(|e| at_spawn(&e))?
             }
         };
-        let raw = inflate(record.compression, encoded).map_err(|e| at_spawn(&e))?;
-        let terrain = canonical_import_record_in_dimension(&raw, chunk, false, dimension)
-            .map_err(|e| at_spawn(&e))?
-            .ok_or("spawn is not in a fully generated chunk; pregen-only cannot generate a spawn")?;
-        if let Some(spawn) = requested_spawn {
-            let verified = ChunkNbt::decode_in_dimension(
-                &terrain,
-                chunk,
-                dimension.min_y(),
-                dimension.height(),
-                default_biome,
-                dimension,
-            )
-            .map_err(|e| at_spawn(&e))?;
-            check_requested_import_spawn(verified.chunk(), spawn, dimension)?;
-        }
+        verify_source_spawn_payload(
+            record.compression,
+            encoded,
+            dimension,
+            metadata.spawn,
+            requested_spawn.is_some(),
+            default_biome,
+        )?;
         revision
             .verify(path.symlink_metadata().map_err(|e| fmt(&e))?)
             .map_err(|e| fmt(&e))?;
@@ -3095,16 +3157,11 @@ mod tests {
                 .unwrap_err()
                 .contains("clear feet/head")
         );
-        assert!(!partial.join("morecore.toml").exists());
-        assert!(!partial.join(MULTIWORLD_DIRECTORY).exists());
+        assert!(
+            !partial.exists(),
+            "a blocked explicit spawn must fail before creating the destination or staging worlds"
+        );
         assert!(open_pregen_group(&partial).is_err());
-        for dim in [Dimension::Overworld, Dimension::Nether] {
-            let stage = partial
-                .join(".pregen-import-staging")
-                .join(managed_directory(dim));
-            assert!(stage.exists());
-            assert!(!stage.join("morecore.toml").exists());
-        }
 
         // Change just the selected owned source slot to its external Anvil layout.
         // The encoded full chunk image is kept verbatim in the sidecar.

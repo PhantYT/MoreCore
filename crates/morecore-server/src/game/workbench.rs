@@ -136,6 +136,7 @@ enum Ingredient {
     Cobble,
     Stick,
     Plank,
+    WoodenSlab,
     Iron,
     Gold,
     GoldNugget,
@@ -193,6 +194,7 @@ enum WoodenRecipe {
     Gate,
     Sign,
     Boat,
+    Slab,
 }
 
 impl Ingredient {
@@ -248,6 +250,11 @@ impl Ingredient {
             "baked_potato" => Some(Self::BakedPotato),
             "cooked_rabbit" => Some(Self::CookedRabbit),
             "brown_mushroom" | "red_mushroom" => Some(Self::OrdinaryMushroom),
+            name if name.ends_with("_slab")
+                && block_by_name(name).is_some_and(|id| block_has_tag(id, "wooden_slabs")) =>
+            {
+                Some(Self::WoodenSlab)
+            }
             // These canonical plank blocks share names with the matching vanilla
             // item tag. The caller has already checked the client's real item IDs.
             name if name.ends_with("_planks")
@@ -356,6 +363,7 @@ impl Workbench {
                 "oak_fence_gate",
                 "oak_sign",
                 "oak_boat",
+                "oak_slab",
             ],
             "spruce_planks" => [
                 "spruce_door",
@@ -364,6 +372,7 @@ impl Workbench {
                 "spruce_fence_gate",
                 "spruce_sign",
                 "spruce_boat",
+                "spruce_slab",
             ],
             "birch_planks" => [
                 "birch_door",
@@ -372,6 +381,7 @@ impl Workbench {
                 "birch_fence_gate",
                 "birch_sign",
                 "birch_boat",
+                "birch_slab",
             ],
             "jungle_planks" => [
                 "jungle_door",
@@ -380,6 +390,7 @@ impl Workbench {
                 "jungle_fence_gate",
                 "jungle_sign",
                 "jungle_boat",
+                "jungle_slab",
             ],
             "acacia_planks" => [
                 "acacia_door",
@@ -388,6 +399,7 @@ impl Workbench {
                 "acacia_fence_gate",
                 "acacia_sign",
                 "acacia_boat",
+                "acacia_slab",
             ],
             "dark_oak_planks" => [
                 "dark_oak_door",
@@ -396,6 +408,7 @@ impl Workbench {
                 "dark_oak_fence_gate",
                 "dark_oak_sign",
                 "dark_oak_boat",
+                "dark_oak_slab",
             ],
             _ => return None,
         };
@@ -566,6 +579,16 @@ impl Workbench {
                 } =>
             {
                 ("grindstone", 1)
+            }
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Plank) => {
+                (self.wooden_output(&materials, WoodenRecipe::Slab)?, 6)
+            }
+            CELLS
+                if materials[..3] == [Some(Ingredient::Glass); 3]
+                    && materials[3..6] == [Some(Ingredient::Quartz); 3]
+                    && materials[6..] == [Some(Ingredient::WoodenSlab); 3] =>
+            {
+                ("daylight_detector", 1)
             }
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::Stone) => ("stone_slab", 6),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::SmoothStone) => ("smooth_stone_slab", 6),
@@ -2200,6 +2223,49 @@ mod tests {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
             }
+        }
+    }
+
+    #[test]
+    fn exact_wooden_slabs_and_daylight_detector_preserve_ingredient_counts() {
+        for (alternate, expected) in [("oak_planks", Some("oak_slab")), ("birch_planks", None)] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("oak_planks", 3));
+            backpack[28] = Some(item(alternate, 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (source, cells) in [(37, &[4, 5][..]), (38, &[6][..])] {
+                assert!(bench.pickup(source, 0));
+                for &cell in cells {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(source, 0));
+            }
+            assert_eq!(bench.result(), expected.map(|name| item(name, 6)));
+        }
+        let mut backpack = [None; BACKPACK];
+        let parts = [
+            ("glass", &[1, 2, 3][..]),
+            ("quartz", &[4, 5, 6][..]),
+            ("oak_slab", &[7, 9][..]),
+            ("birch_slab", &[8][..]),
+        ];
+        for (i, (name, cells)) in parts.iter().enumerate() {
+            backpack[27 + i] = Some(item(name, cells.len() as i32 + 1));
+        }
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        for (i, (_, cells)) in parts.iter().enumerate() {
+            assert!(bench.result().is_none());
+            let source = 37 + i as i16;
+            assert!(bench.pickup(source, 0));
+            for &cell in *cells {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(source, 0));
+        }
+        let plan = bench.craft_plan(false).unwrap();
+        assert_eq!(plan.backpack[35], Some(item("daylight_detector", 1)));
+        for (i, (name, _)) in parts.iter().enumerate() {
+            assert_eq!(plan.backpack[27 + i], Some(item(name, 1)));
         }
     }
 

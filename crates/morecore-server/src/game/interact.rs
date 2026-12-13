@@ -2728,24 +2728,7 @@ impl Region {
             }
             self.chunks.loaded_terrain_block(neighbor)
         });
-        let mut analog = Some(false);
-        if ctx.config.experimental_comparators {
-            for (side, source) in Direction::ALL.into_iter().zip(observers) {
-                let Some(source) = source else { continue };
-                let toward = side.opposite();
-                if block::comparator_state::output_direction(source) != Some(toward) {
-                    continue;
-                }
-                match self.comparator_strength_at(pos.relative(side), source, toward) {
-                    Some(level) if level > 0 => {
-                        analog = Some(true);
-                        break;
-                    }
-                    Some(_) => (),
-                    None => analog = None,
-                }
-            }
-        }
+        let analog = self.direct_comparator_power(ctx, pos, observers);
         if let Some(replacement) = block::toggle_use::direct_hopper_lock(
             state,
             observers,
@@ -2759,6 +2742,60 @@ impl Region {
         ) {
             self.change_blocks_raw(ctx, &[(pos, replacement)], None);
         }
+    }
+
+    fn direct_comparator_power(
+        &self,
+        ctx: &Shared<'_>,
+        pos: BlockPos,
+        neighbors: [Option<BlockState>; 6],
+    ) -> Option<bool> {
+        let mut analog = Some(false);
+        if ctx.config.experimental_comparators {
+            for (side, source) in Direction::ALL.into_iter().zip(neighbors) {
+                let Some(source) = source else { continue };
+                let toward = side.opposite();
+                if block::comparator_state::output_direction(source) != Some(toward) {
+                    continue;
+                }
+                let from = pos.relative(side);
+                if from.chunk() != pos.chunk() {
+                    analog = None;
+                    continue;
+                }
+                match self.comparator_strength_at(from, source, toward) {
+                    Some(level) if level > 0 => {
+                        analog = Some(true);
+                        break;
+                    }
+                    Some(_) => (),
+                    None => analog = None,
+                }
+            }
+        }
+        analog
+    }
+
+    fn refresh_direct_bulb_at(
+        &mut self,
+        ctx: &Shared<'_>,
+        pos: BlockPos,
+        state: BlockState,
+        neighbors: [Option<BlockState>; 6],
+    ) -> Option<BlockState> {
+        let replacement = block::toggle_use::direct_copper_bulb_power(
+            state,
+            neighbors,
+            block::toggle_use::BulbPowerSources {
+                repeaters: ctx.config.experimental_repeaters,
+                ordinary_plates: ctx.config.experimental_pressure_plates,
+                weighted_plates: ctx.config.experimental_weighted_plates,
+                torches: ctx.config.experimental_redstone_torches,
+                comparator: self.direct_comparator_power(ctx, pos, neighbors),
+            },
+        )?;
+        self.change_blocks_raw(ctx, &[(pos, replacement)], None)
+            .then_some(replacement)
     }
 
     fn refresh_direct_block_power(
@@ -2911,19 +2948,7 @@ impl Region {
             }
             let neighbors = Direction::ALL.map(|side| read(pos.relative(side)));
             if bulb {
-                let Some(replacement) = block::toggle_use::direct_copper_bulb_power(
-                    state,
-                    neighbors,
-                    block::toggle_use::BulbPowerSources {
-                        repeaters: ctx.config.experimental_repeaters,
-                        ordinary_plates: ctx.config.experimental_pressure_plates,
-                        weighted_plates: ctx.config.experimental_weighted_plates,
-                        torches: ctx.config.experimental_redstone_torches,
-                    },
-                ) else {
-                    continue;
-                };
-                if self.change_blocks_raw(ctx, &[(pos, replacement)], None) {
+                if let Some(replacement) = self.refresh_direct_bulb_at(ctx, pos, state, neighbors) {
                     bulbs.push((pos, replacement));
                 }
                 continue;
@@ -3894,23 +3919,39 @@ impl Region {
         changed: &[(BlockPos, BlockState)],
     ) {
         for batch in changed.chunks(32) {
-            if ctx.config.experimental_direct_hopper_lock {
-                for &(origin, comparator) in batch {
-                    let Some(side) = block::comparator_state::output_direction(comparator) else {
-                        continue;
-                    };
-                    let pos = origin.relative(side);
-                    if pos.chunk() == origin.chunk()
-                        && self.may_use(pos.chunk())
-                        && let Some(hopper) = self
-                            .chunks
-                            .loaded_terrain_block(pos)
-                            .filter(|s| s.is_valid() && s.block().name == "hopper")
-                    {
-                        self.refresh_direct_hopper_at(ctx, pos, hopper);
+            let mut bulbs = Vec::new();
+            for &(origin, comparator) in batch {
+                let Some(side) = block::comparator_state::output_direction(comparator) else {
+                    continue;
+                };
+                let pos = origin.relative(side);
+                if pos.chunk() != origin.chunk() || !self.may_use(pos.chunk()) {
+                    continue;
+                }
+                let Some(state) = self.chunks.loaded_terrain_block(pos).filter(|s| s.is_valid()) else {
+                    continue;
+                };
+                if ctx.config.experimental_direct_hopper_lock && state.block().name == "hopper" {
+                    self.refresh_direct_hopper_at(ctx, pos, state);
+                } else if block::toggle_use::is_copper_bulb(state) {
+                    let neighbors = Direction::ALL.map(|direction| {
+                        let at = pos.relative(direction);
+                        if !(ctx.world.min_y()..=ctx.world.max_y()).contains(&at.y) {
+                            Some(BlockState::AIR)
+                        } else {
+                            self.may_use(at.chunk())
+                                .then(|| self.chunks.loaded_terrain_block(at))
+                                .flatten()
+                        }
+                    });
+                    if let Some(replacement) = self.refresh_direct_bulb_at(ctx, pos, state, neighbors) {
+                        bulbs.push((pos, replacement));
                     }
                 }
             }
+            // A bulb feeding another comparator schedules its next output;
+            // it does not recursively run a comparator update in this phase.
+            self.refresh_comparators(ctx, &bulbs);
             let wire = if ctx.config.experimental_flat_wire {
                 self.refresh_flat_wire(ctx, batch)
             } else {

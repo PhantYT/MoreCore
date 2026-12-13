@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const comparatorBulbFixture = process.env.MC_PLAIN_COMPARATOR_COPPER_BULB === '1'
 const hopperFixture = process.env.MC_PLAIN_COMPARATOR_HOPPER_LOCK === '1'
 const bulbRepeaterFixture = process.env.MC_PLAIN_COPPER_BULB_REPEATER === '1'
 const bulbWeightedPlateFixture = process.env.MC_PLAIN_COPPER_BULB_WEIGHTED_PLATE === '1'
@@ -252,6 +253,30 @@ async function check (server, actor, viewer, enabled) {
   await place('comparator', 0, comparator)
   assert.ok(prop(comparator, 'facing', 'north') && prop(comparator, 'mode', 'compare') &&
     powered(false), 'unexpected initial comparator geometry or mode')
+  if (comparatorBulbFixture) {
+    const hasBulb = !!actor.bot.registry.itemsByName.waxed_oxidized_copper_bulb
+    const rear = (lit, latch) => prop(output, 'lit', lit) && prop(output, 'powered', latch)
+    const sideDark = () => prop(side, 'lit', false) && prop(side, 'powered', false)
+    if (hasBulb) {
+      await place('waxed_oxidized_copper_bulb', 1, output)
+      await place('copper_bulb', 1, side)
+      assert.ok(rear(false, false) && sideDark(), 'native output and side bulbs must start dark')
+    } else assert.equal(actor.version, '1.16.5')
+    await place('cake', 2, input)
+    await wait(() => powered(enabled), 'actual comparator did not match opt-in with rear cake')
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: actual north-facing comparator with rear cake and output-side modern bulb (flag ${enabled}).`)
+    if (hasBulb) await wait(() => rear(enabled, enabled) && sideDark(), 'known analog failed to toggle only the output bulb')
+    select(4)
+    await dig(input)
+    await wait(() => powered(false) && (!hasBulb || (rear(enabled, false) && sideDark())),
+      'zero analog did not clear bulb latch while retaining light')
+    await place('cake', 2, input)
+    await wait(() => powered(enabled) && (!hasBulb || (rear(false, enabled) && sideDark())),
+      'fresh comparator rise did not toggle bulb light off')
+    console.log(`PASS ${actor.version}: scheduled comparator analog drives only an aimed bulb, once per rising edge (flag ${enabled}).`)
+    return
+  }
   if (hopperFixture) {
     await place('hopper', 1, output)
     await place('hopper', 1, side)

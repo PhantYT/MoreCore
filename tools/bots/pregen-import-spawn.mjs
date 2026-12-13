@@ -216,8 +216,7 @@ try {
   await writeFile(endRegion, alternate)
   const blockedGroup = join(root, 'blocked-group')
   assert.match(run(groupAt([4, 80, 3], 79, blockedGroup), 1).stderr, /clear feet\/head/)
-  await absent(join(blockedGroup, 'morecore.toml'))
-  await absent(join(blockedGroup, 'morecore-multiworld', '.morecore-pregen-group-v1'))
+  await absent(blockedGroup)
   const grouped = join(root, 'grouped')
   assert.match(run(groupAt([4, 80, 3], 80, grouped), 0).stdout, /Imported grouped pregen terrain/)
   assert.match(await readFile(join(grouped, 'morecore.toml'), 'utf8'), /multiworld = true/)
@@ -238,7 +237,7 @@ try {
     assert.deepEqual(await readFile(join(source, rel)), sourceRegion)
   }
   assert.deepEqual(await readFile(join(source, 'level.dat')), level)
-  console.log('Native grouped import: checked three spawns; late End failure left no runnable group; exact source and terrain bytes preserved.')
+  console.log('Native grouped import: checked three spawns; blocked End stopped before staging; exact source and terrain bytes preserved.')
 
   for (const [label, changedLevel] of [
     ['large_biomes', levelWithSettings('minecraft:large_biomes')],

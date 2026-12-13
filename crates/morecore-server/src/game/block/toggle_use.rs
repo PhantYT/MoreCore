@@ -649,12 +649,14 @@ pub(in crate::game) fn is_copper_bulb(state: BlockState) -> bool {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(in crate::game) struct BulbPowerSources {
     pub repeaters: bool,
     pub ordinary_plates: bool,
     pub weighted_plates: bool,
     pub torches: bool,
+    /// None means an aimed comparator's committed analog sample is unknown.
+    pub comparator: Option<bool>,
 }
 
 /// Rising power toggles stored light. Falling power clears only the edge latch.
@@ -683,7 +685,17 @@ pub(in crate::game) fn direct_copper_bulb_power(
         && Direction::ALL.into_iter().zip(neighbors).any(|(side, neighbor)| {
             neighbor.is_some_and(|source| super::torch_state::emits_towards(source, side.opposite()))
         });
-    let next = repeater_powers || switch_powers || torch_powers || adjacent_redstone_block(neighbors)?;
+    let next = if repeater_powers
+        || switch_powers
+        || torch_powers
+        || sources.comparator == Some(true)
+        || adjacent_redstone_block(neighbors)?
+    {
+        true
+    } else {
+        // A missing analog sample cannot clear an existing edge latch.
+        sources.comparator?
+    };
 
     (old != next).then_some(())?;
     if next {
@@ -895,6 +907,7 @@ mod tests {
         ordinary_plates: false,
         weighted_plates: false,
         torches: false,
+        comparator: Some(false),
     };
     const BULB_REPEATER: BulbPowerSources = BulbPowerSources {
         repeaters: true,
@@ -908,6 +921,32 @@ mod tests {
         weighted_plates: true,
         ..BULB_PLATE
     };
+
+    #[test]
+    fn sampled_comparator_bulb_power_preserves_edges_when_analog_is_unknown() {
+        let parse = |s| BlockState::parse(s).unwrap();
+        let dark = parse("copper_bulb[powered=false,lit=false]");
+        let latched_on = dark.with("powered", "true").unwrap().with("lit", "true").unwrap();
+        let idle_on = latched_on.with("powered", "false").unwrap();
+        let supplied = BulbPowerSources {
+            comparator: Some(true),
+            ..BULB_BASIC
+        };
+        let unknown = BulbPowerSources {
+            comparator: None,
+            ..BULB_BASIC
+        };
+        let mut cells = [Some(BlockState::AIR); 6];
+        assert_eq!(direct_copper_bulb_power(dark, cells, supplied), Some(latched_on));
+        assert_eq!(direct_copper_bulb_power(latched_on, cells, supplied), None);
+        assert_eq!(direct_copper_bulb_power(latched_on, cells, unknown), None);
+        assert_eq!(
+            direct_copper_bulb_power(latched_on, cells, BULB_BASIC),
+            Some(idle_on)
+        );
+        cells[Direction::North.id() as usize] = Some(parse("redstone_block"));
+        assert_eq!(direct_copper_bulb_power(dark, cells, unknown), Some(latched_on));
+    }
 
     #[test]
     fn directed_torch_output_can_toggle_bulb_but_not_its_backing() {
