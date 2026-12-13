@@ -37,8 +37,9 @@ def run(library, jdk):
                     jar.writestr(*entry)
             return path
 
-        def expect(path, lines=None, paper=False, entrypoint=False, reason=None):
-            mode = ["--paper"] if paper else ["--entrypoint"] if entrypoint else []
+        def expect(path, lines=None, paper=False, entrypoint=False, reason=None, paper_entrypoints=False):
+            mode = (["--paper"] if paper else ["--entrypoint"] if entrypoint else
+                    ["--paper-entrypoints"] if paper_entrypoints else [])
             p = subprocess.run(command + mode + [str(path)], capture_output=True, text=True, timeout=10)
             if lines is None:
                 assert p.returncode == 1 and not p.stdout and p.stderr.startswith(
@@ -212,6 +213,30 @@ dependencies:
                report, paper=True)
         expect(archive("dual-report", [("plugin.yml", b"not parsed"), ("paper-plugin.yml", modern)]),
                [report[0], "legacy-descriptor-present=true", *report[2:]], paper=True)
+        role_classes = [(entry_name, compiled)]
+        for role in ("Init", "Loader"):
+            java_source = root / f"{role}.java"
+            java_source.write_text(f"package net.acme; public final class {role} {{}}", encoding="utf-8")
+            subprocess.run([javac, "--release", "17", "-d", str(destination), str(java_source)],
+                           check=True, timeout=30)
+            class_path = f"net/acme/{role}.class"
+            role_classes.append((class_path, (destination / class_path).read_bytes()))
+        paper_yml = ("paper-plugin.yml", modern)
+        paper_headers = ["format=paper-base-entrypoints", "main=net.acme.LogicNet,major:61,minor:0",
+                         "bootstrapper=net.acme.Init,major:61,minor:0", "loader=net.acme.Loader,major:61,minor:0"]
+        expect(archive("paper-all-base-classes", [paper_yml] + role_classes), paper_headers, paper_entrypoints=True)
+        expect(archive("paper-dual-base-classes", [("plugin.yml", b"not parsed"), paper_yml] + role_classes),
+               paper_headers, paper_entrypoints=True)
+        paper_minimal = ("paper-plugin.yml", VALID[:VALID.index(b"depend:")])
+        expect(archive("paper-main-only", [paper_minimal, role_classes[0]]),
+               paper_headers[:2], paper_entrypoints=True)
+        expect(archive("paper-bootstrap-duplicate", [paper_yml, role_classes[1]] + role_classes),
+               paper_entrypoints=True, reason="bootstrapper: duplicate-or-invalid-base-main-class")
+        expect(archive("paper-loader-absent", [paper_yml] + role_classes[:2]), paper_entrypoints=True,
+               reason="loader: missing-base-main-class")
+        expect(archive("paper-loader-bad-header", [paper_yml] + role_classes[:2] +
+                       [("net/acme/Loader.class", b"bad class")]), paper_entrypoints=True,
+               reason="loader: invalid-main-class-magic")
         paper_cases = [
             ("paper-absent-root", [root_yml]),
             ("paper-duplicate-root", [("paper-plugin.yml", modern), ("paper-plugin.yml", modern)]),
@@ -225,7 +250,7 @@ dependencies:
         ]
         for name, entries in paper_cases:
             expect(archive(name, entries), paper=True)
-        print(f"Plugin descriptor inspector: {19 + len(zip_cases) + len(yaml_cases) + len(paper_cases) + 1} offline cases passed")
+        print(f"Plugin descriptor inspector: {25 + len(zip_cases) + len(yaml_cases) + len(paper_cases) + 1} offline cases passed")
 
 
 if __name__ == "__main__":

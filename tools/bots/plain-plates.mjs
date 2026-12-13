@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const weightedFloorLoss = process.env.MC_PLAIN_WEIGHTED_FLOOR_LOSS === '1'
 const weightedFixture = process.env.MC_PLAIN_WEIGHTED_PLATES === '1'
 const supportFixture = process.env.MC_PLAIN_PLATE_SUPPORT_RESTORE === '1'
 const woodContactFixture = process.env.MC_PLAIN_WOOD_PRESSURE_PLATES === '1'
@@ -60,9 +61,10 @@ async function launch (label, experimental) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\n' +
-    (experimental || weightedFixture ? 'experimental-pressure-plates = true\n' : '') +
+    (experimental || weightedFixture || weightedFloorLoss ? 'experimental-pressure-plates = true\n' : '') +
     (weightedFixture ? 'experimental-flat-wire = true\n' : '') +
-    (weightedFixture && experimental ? 'experimental-weighted-plates = true\n' : ''))
+    ((weightedFloorLoss || (weightedFixture && experimental)) ? 'experimental-weighted-plates = true\n' : '') +
+    (weightedFloorLoss && experimental ? 'experimental-neighbor-connections = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -192,6 +194,47 @@ async function check (server, actor, viewer, enabled) {
   const foot = [plate.x + 0.5, plate.y + 0.0625, plate.z + 0.5]
   const plateOn = expected => prop(plate, 'powered', expected)
   const lampOn = expected => prop(lamp, 'lit', expected)
+  if (weightedFloorLoss) {
+    const names = (pos, name) => both(state => block(state, pos)?.name === name)
+    const fixtures = [
+      ['light_weighted_pressure_plate', plate],
+      ['heavy_weighted_pressure_plate', plate.offset(0, 0, -3)]
+    ]
+    for (const [kind, support] of fixtures) {
+      const mounted = support.offset(0, 1, 0)
+      const indicator = mounted.offset(1, 0, 0)
+      const contact = [mounted.x + 0.5, mounted.y + 0.0625, mounted.z + 0.5]
+      await place('stone', 0, support)
+      await place('stone', 0, indicator.offset(0, -1, 0))
+      await place(kind, 1, mounted)
+      await place('redstone_lamp', 2, indicator)
+      await wait(() => prop(mounted, 'power', 0) && prop(indicator, 'lit', false), 'new plate is not idle')
+      positionPacket(viewer, contact, true)
+      await wait(() => prop(mounted, 'power', 1) && prop(indicator, 'lit', true), 'actual weighted activation did not drive lamp')
+      await sendFence(viewer)
+      console.log(`CONTROL ${actor.version}: actual occupied ${kind} lit its neighbor before Creative support loss.`)
+      select(4)
+      actor.bot._client.write('block_dig', { status: 0, location: support, face: 1, sequence: ++actor.sequence })
+      await wait(() => names(support, 'air'), 'support removal was not visible')
+      await wait(() => names(mounted, enabled ? 'air' : kind) && prop(indicator, 'lit', false),
+        'weighted support loss failed to detach or clear its lamp', 3000)
+      positionPacket(viewer, observer, true)
+      await sendFence(viewer)
+      assert.ok(names(mounted, enabled ? 'air' : kind) && prop(indicator, 'lit', false),
+        'former weighted timer resurrected a removed source')
+      if (enabled) {
+        await place('stone', 0, support)
+        await place(kind, 1, mounted)
+        positionPacket(viewer, contact, true)
+        await wait(() => prop(mounted, 'power', 1) && prop(indicator, 'lit', true),
+          'replacement could not acquire its own weighted timer')
+        positionPacket(viewer, observer, true)
+        await wait(() => prop(mounted, 'power', 0) && prop(indicator, 'lit', false), 'replacement timer did not settle')
+      }
+    }
+    console.log(`PASS ${actor.version}: active weighted plates detach with their former support (flag ${enabled}) and leave no stale timer.`)
+    return
+  }
   if (weightedFixture) {
     const near = plate.offset(1, 0, 0)
     const far = plate.offset(2, 0, 0)

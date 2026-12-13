@@ -1463,12 +1463,15 @@ pub(in crate::game) fn wool_carpet_uses_support(
 
 /// A pressure plate depends on the face immediately below. For these known
 /// shapes, its centered upper support also covers the rigid-face cases.
-pub(in crate::game) fn simple_pressure_plate_uses_support(
+pub(in crate::game) fn pressure_plate_uses_support(
     plate: BlockState,
     support: BlockState,
     face: Direction,
 ) -> bool {
-    if face != Up || !super::plate_state::is_plate(plate) || !support.is_valid() {
+    if face != Up
+        || !(super::plate_state::is_plate(plate) || super::plate_state::weighted_power(plate).is_some())
+        || !support.is_valid()
+    {
         return false;
     }
     let base = support.block().name;
@@ -4015,6 +4018,38 @@ mod soil_tests {
     }
 
     #[test]
+    fn weighted_pressure_plates_share_known_upper_support_at_all_power_levels() {
+        let block = |name: &str| BlockState::parse(name).unwrap();
+        for kind in ["light_weighted_pressure_plate", "heavy_weighted_pressure_plate"] {
+            for power in 0..=15 {
+                let plate = block(&format!("{kind}[power={power}]"));
+                for support in [
+                    "stone",
+                    "stone_slab[type=top]",
+                    "oak_stairs[half=top]",
+                    "iron_chain[axis=y]",
+                ] {
+                    assert!(pressure_plate_uses_support(plate, block(support), Up));
+                    assert!(!pressure_plate_uses_support(plate, block(support), Down));
+                }
+                for support in [
+                    "air",
+                    "stone_slab[type=bottom]",
+                    "oak_stairs[half=bottom]",
+                    "iron_chain[axis=x]",
+                ] {
+                    assert!(!pressure_plate_uses_support(plate, block(support), Up));
+                }
+            }
+        }
+        assert!(!pressure_plate_uses_support(
+            BlockState(u16::MAX),
+            block("stone"),
+            Up
+        ));
+    }
+
+    #[test]
     fn ordinary_pressure_plate_support_requires_known_upper_face() {
         let block = |name: &str| BlockState::parse(name).unwrap();
         let chain = if BlockState::parse("iron_chain").is_some() {
@@ -4033,34 +4068,28 @@ mod soil_tests {
                 "oak_slab[type=top]",
                 "oak_stairs[half=top]",
             ] {
-                assert!(simple_pressure_plate_uses_support(plate, block(support), Up));
-                assert!(!simple_pressure_plate_uses_support(plate, block(support), Down));
+                assert!(pressure_plate_uses_support(plate, block(support), Up));
+                assert!(!pressure_plate_uses_support(plate, block(support), Down));
             }
-            assert!(simple_pressure_plate_uses_support(
+            assert!(pressure_plate_uses_support(
                 plate,
                 block(&format!("{chain}[axis=y]")),
                 Up
             ));
-            assert!(!simple_pressure_plate_uses_support(
+            assert!(!pressure_plate_uses_support(
                 plate,
                 block(&format!("{chain}[axis=x]")),
                 Up
             ));
             for support in ["air", "oak_slab[type=bottom]", "oak_stairs[half=bottom]"] {
-                assert!(!simple_pressure_plate_uses_support(plate, block(support), Up));
+                assert!(!pressure_plate_uses_support(plate, block(support), Up));
             }
         }
-        for other in [
-            "light_weighted_pressure_plate",
-            "heavy_weighted_pressure_plate",
-            "stone_button",
-        ] {
-            assert!(!simple_pressure_plate_uses_support(
-                block(other),
-                block("stone"),
-                Up
-            ));
-        }
+        assert!(!pressure_plate_uses_support(
+            block("stone_button"),
+            block("stone"),
+            Up
+        ));
     }
 
     #[test]

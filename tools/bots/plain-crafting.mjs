@@ -28,7 +28,8 @@ const testWorkbenchPickup = process.env.MC_PLAIN_WORKBENCH_OPEN_PICKUP === '1'
 const testTrappedChest = process.env.MC_PLAIN_WORKBENCH_TRAPPED_CHEST === '1'
 const testWorkbenchChest = testTrappedChest || process.env.MC_PLAIN_WORKBENCH_CHEST === '1'
 const testWorkbenchTripwire = process.env.MC_PLAIN_WORKBENCH_TRIPWIRE === '1'
-const testWorkbenchIronBars = process.env.MC_PLAIN_WORKBENCH_IRON_BARS === '1'
+const testWorkbenchIronUtilities = process.env.MC_PLAIN_WORKBENCH_IRON_UTILITIES === '1'
+const testWorkbenchIronBars = testWorkbenchIronUtilities || process.env.MC_PLAIN_WORKBENCH_IRON_BARS === '1'
 const testWorkbenchBowl = process.env.MC_PLAIN_WORKBENCH_BOWL_STEW === '1'
 const testWorkbenchCampfire = process.env.MC_PLAIN_WORKBENCH_CAMPFIRE === '1'
 const testWorkbenchRepeater = process.env.MC_PLAIN_WORKBENCH_REPEATER === '1'
@@ -1885,6 +1886,50 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'stone:1', 44: 'repeater:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: 2×2 crafted torches make one true 3×3 repeater; wrong dust position refused and exact inputs conserved.`)
+      return
+    }
+
+    if (testWorkbenchIronUtilities) {
+      await receiveFurnaceMaterial('oak_log', 2, 37, true)
+      const personal = async (slot, options, changes, label) => {
+        const expected = { ...liveState(), ...changes }
+        for (const [key, value] of Object.entries(expected)) if (value === null) delete expected[key]
+        await perform(slot, options, true, expected, label)
+      }
+      await personal(37, {}, { 37: null, cursor: 'oak_log:2' }, 'lift two trusted logs')
+      await personal(1, {}, { 0: 'oak_planks:4', 1: 'oak_log:2', cursor: null }, 'set plain plank recipe')
+      await personal(0, { mode: 1 }, { 0: null, 1: null, 44: 'oak_planks:8' }, 'produce eight actual planks')
+      const stage = async (window, source, cells, spare) => {
+        let live = await action(window, source, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        if (spare) live = await action(live, source, 0, 0)
+        return live
+      }
+      let live = await stage(await open(), 45, [1, 2, 3, 4, 6, 7, 8, 9], false)
+      assert.equal(itemName(live.items[0]), 'chest:1', 'plain chest recipe not visible')
+      await close(await action(live, 0, 1, 0))
+      assert.equal(itemName(state.slots[44]), 'chest:1', 'no authoritative crafted chest')
+
+      live = await stage(await open(), 37, [1, 3, 4, 6, 7, 9], true)
+      assert.equal(itemName(live.items[0]), null, 'open cauldron bottom must not preview')
+      await close(await action(live, 0, 1, 0, false))
+      assert.deepEqual(liveState(), { 36: 'iron_ingot:13', 44: 'chest:1' })
+      live = await stage(await open(), 37, [1, 3, 4, 6, 7, 8, 9], true)
+      assert.equal(itemName(live.items[0]), 'cauldron:1', 'exact U of seven ingots must preview')
+      live = await action(live, 0, 0, 0)
+      await verifyCursor(live, 'cauldron:1')
+      await close(await action(live, 10, 0, 0))
+      assert.deepEqual(liveState(), { 9: 'cauldron:1', 36: 'iron_ingot:6', 44: 'chest:1' })
+
+      live = await stage(await open(), 37, [1, 3, 4, 6, 8], true)
+      assert.equal(itemName(live.items[0]), null, 'hopper requires the center chest')
+      live = await stage(live, 45, [5], false)
+      assert.equal(itemName(live.items[0]), 'hopper:1')
+      live = await action(live, 0, 1, 0)
+      await close(await action(live, 0, 1, 0, false))
+      assert.deepEqual(liveState(), { 9: 'cauldron:1', 36: 'iron_ingot:1', 44: 'hopper:1' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: seven iron craft a cauldron, five plus a real crafted chest make a hopper, and one spare is conserved.`)
       return
     }
 

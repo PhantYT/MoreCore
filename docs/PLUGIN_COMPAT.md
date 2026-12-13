@@ -94,8 +94,16 @@ morecore plugin-plan fixture.txt other-fixture.txt
 
 ## Отдельный отчёт Paper
 
-Для `paper-plugin.yml` нужна явная опция `--paper` перед архивом.
-Отчёт указывает, присутствует ли также `plugin.yml`, но не разбирает его
+Для отчёта о метаданных `paper-plugin.yml` нужна явная опция `--paper` перед архивом.
+Отдельная опция `--paper-entrypoints` проверяет заголовки базовых
+записей `main`, `bootstrapper` и `loader`, если они объявлены. При отсутствии
+или ошибке любой записи частичного отчёта нет. Это проверка формата
+заголовков без запуска или выбора версий из multi-release JAR.
+
+```bash
+java -cp /trusted/snakeyaml-2.6.jar tools/plugin-preflight/PluginDescriptorInspect.java --paper-entrypoints /path/to/fixture.jar
+```
+Отчёт `--paper` указывает, присутствует ли также `plugin.yml`, но не разбирает его
 в этом режиме. Описатели `bootstrap` и `server` не смешиваются; для
 каждой зависимости выводятся отдельно порядок, обязательность и доступ
 к classpath. Неуказанный порядок сохраняется как `UNSPECIFIED`.

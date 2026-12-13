@@ -2057,7 +2057,7 @@ impl Region {
                                 self.chunks.loaded_terrain_block(neighbor)
                             },
                         )
-                        || block::simple_pressure_plate_uses_support(attachment, before, face)
+                        || block::pressure_plate_uses_support(attachment, before, face)
                         || ((block::inactive_switch_uses_face(attachment, face)
                             || block::dry_amethyst_uses_face(attachment, face))
                             && block::known_full_attachment_face(before, face)))

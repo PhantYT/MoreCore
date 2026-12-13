@@ -71,6 +71,10 @@ public final class PluginDescriptorInspect {
 
     private record DescriptorText(String text, boolean legacyPresent) { }
     private record PaperDependency(String phase, String name, String order, boolean required, boolean joinClasspath) { }
+    private record PaperMetadata(String name, String main, String version, String api, String bootstrapper,
+                                 String loader, List<PaperDependency> dependencies) { }
+    private record ClassHeader(int major, int minor) { }
+    private record PaperEntrypoint(String role, String className, ClassHeader header) { }
 
     private static ZipFile openArchive(Path path) throws Exception {
         // Intended for a stable, caller-supplied fixture path, not a watched directory.
@@ -114,9 +118,9 @@ public final class PluginDescriptorInspect {
         return new DescriptorText(text, legacy != null);
     }
 
-    private static void reportEntrypoint(ZipFile jar, Metadata metadata) throws Exception {
+    private static ClassHeader baseClassHeader(ZipFile jar, String name) throws Exception {
         // This is the base entry only. Do not select multi-release variants or define a class.
-        String wanted = metadata.main().replace('.', '/') + ".class";
+        String wanted = name.replace('.', '/') + ".class";
         ZipEntry chosen = null;
         var entries = jar.entries();
         while (entries.hasMoreElements()) {
@@ -138,8 +142,35 @@ public final class PluginDescriptorInspect {
         int minor = Short.toUnsignedInt(header.getShort());
         int major = Short.toUnsignedInt(header.getShort());
         require(major >= 45, "invalid-main-class-major");
+        return new ClassHeader(major, minor);
+    }
+
+    private static void reportEntrypoint(ZipFile jar, Metadata metadata) throws Exception {
+        var header = baseClassHeader(jar, metadata.main());
         System.out.printf("base-entrypoint=%s%nclassfile-major=%d%nclassfile-minor=%d%n",
-            metadata.main(), major, minor);
+            metadata.main(), header.major(), header.minor());
+    }
+
+    private static PaperEntrypoint paperEntrypoint(ZipFile jar, String role, String name) throws Exception {
+        try {
+            return new PaperEntrypoint(role, name, baseClassHeader(jar, name));
+        } catch (Refused e) {
+            // Fixed role and fixed reason only, never raw archive bytes.
+            throw new Refused(role + ": " + e.getMessage());
+        }
+    }
+
+    private static void reportPaperEntrypoints(ZipFile jar, PaperMetadata metadata) throws Exception {
+        var entries = new ArrayList<PaperEntrypoint>(3);
+        entries.add(paperEntrypoint(jar, "main", metadata.main()));
+        if (!metadata.bootstrapper().isEmpty()) entries.add(paperEntrypoint(jar, "bootstrapper", metadata.bootstrapper()));
+        if (!metadata.loader().isEmpty()) entries.add(paperEntrypoint(jar, "loader", metadata.loader()));
+        // Validate every declared role before emitting any report.
+        System.out.println("format=paper-base-entrypoints");
+        for (var entry : entries) {
+            System.out.printf("%s=%s,major:%d,minor:%d%n", entry.role(), entry.className(),
+                entry.header().major(), entry.header().minor());
+        }
     }
 
     private static String scalar(Node node, Pattern pattern, int maxLength, boolean numericVersion)
@@ -379,8 +410,8 @@ public final class PluginDescriptorInspect {
         return node == null ? "" : scalar(node, CLASS, 256, false);
     }
 
-    private static void reportPaper(DescriptorText descriptor) throws Refused {
-        var values = map(compose(descriptor.text()), PAPER_FIELDS, PAPER_FIELDS.size());
+    private static PaperMetadata parsePaper(String text) throws Refused {
+        var values = map(compose(text), PAPER_FIELDS, PAPER_FIELDS.size());
         informative(values);
         String name = scalar(values.get("name"), NAME, 64, false);
         String main = scalar(values.get("main"), CLASS, 256, false);
@@ -406,10 +437,15 @@ public final class PluginDescriptorInspect {
                 }
             }
         }
+        return new PaperMetadata(name, main, version, api, bootstrapper, loader, deps);
+    }
+
+    private static void reportPaper(DescriptorText descriptor, PaperMetadata metadata) {
         // Separate report prefix: the legacy Rust planner must reject this format.
         System.out.printf("format=paper-report%nlegacy-descriptor-present=%s%nname=%s%nmain=%s%nversion=%s%napi-version=%s%nbootstrapper=%s%nloader=%s%n",
-            descriptor.legacyPresent(), name, main, version, api, bootstrapper, loader);
-        for (var dependency : deps) {
+            descriptor.legacyPresent(), metadata.name(), metadata.main(), metadata.version(),
+            metadata.api(), metadata.bootstrapper(), metadata.loader());
+        for (var dependency : metadata.dependencies()) {
             System.out.printf("dependency.%s=%s,load:%s,required:%s,join-classpath:%s%n", dependency.phase(),
                 dependency.name(), dependency.order(), dependency.required(), dependency.joinClasspath());
         }
@@ -418,14 +454,17 @@ public final class PluginDescriptorInspect {
     public static void main(String[] args) {
         boolean reportPaper = args.length == 2 && args[0].equals("--paper");
         boolean entrypoint = args.length == 2 && args[0].equals("--entrypoint");
-        if (args.length != 1 && !reportPaper && !entrypoint) {
-            System.err.println("Usage: PluginDescriptorInspect.java [--paper | --entrypoint] <jar>");
+        boolean paperEntrypoints = args.length == 2 && args[0].equals("--paper-entrypoints");
+        if (args.length != 1 && !reportPaper && !entrypoint && !paperEntrypoints) {
+            System.err.println("Usage: PluginDescriptorInspect.java [--paper | --entrypoint | --paper-entrypoints] <jar>");
             System.exit(2);
         }
-        try (var jar = openArchive(Path.of(args[reportPaper || entrypoint ? 1 : 0]))) {
-            var descriptor = descriptor(jar, reportPaper);
-            if (reportPaper) {
-                reportPaper(descriptor);
+        try (var jar = openArchive(Path.of(args[args.length - 1]))) {
+            var descriptor = descriptor(jar, reportPaper || paperEntrypoints);
+            if (reportPaper || paperEntrypoints) {
+                var metadata = parsePaper(descriptor.text());
+                if (paperEntrypoints) reportPaperEntrypoints(jar, metadata);
+                else reportPaper(descriptor, metadata);
                 return;
             }
             var m = parse(descriptor.text());

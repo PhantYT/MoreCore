@@ -11,6 +11,8 @@ const BACKPACK: usize = 36;
 const MAX_SHIFT_CRAFTS: i32 = 64;
 const CELLS: u16 = (1 << GRID) - 1;
 const HOLLOW_RING: u16 = CELLS ^ (1 << 4);
+const CAULDRON_U: u16 = CELLS ^ ((1 << 1) | (1 << 4));
+const HOPPER_V: u16 = CAULDRON_U ^ ((1 << 4) | (1 << 6) | (1 << 8));
 const LADDER_H: u16 = CELLS ^ ((1 << 1) | (1 << 7));
 const BUCKET_UPPER: u16 = (1 << 0) | (1 << 2) | (1 << 4);
 const BUCKET_LOWER: u16 = BUCKET_UPPER << 3;
@@ -198,6 +200,15 @@ impl Workbench {
         let (output, count) = match mask {
             HOLLOW_RING if uniform(Cobble) => ("furnace", 1),
             HOLLOW_RING if uniform(Plank) => ("chest", 1),
+            CAULDRON_U if uniform(Iron) => ("cauldron", 1),
+            HOPPER_V
+                if materials[4] == Some(Ingredient::Chest)
+                    && [0, 2, 3, 5, 7]
+                        .into_iter()
+                        .all(|index| materials[index] == Some(Iron)) =>
+            {
+                ("hopper", 1)
+            }
             CELLS
                 if materials[4] == Some(Redstone)
                     && [0, 1, 2, 3, 5, 6, 7, 8]
@@ -1448,6 +1459,44 @@ mod tests {
                 .flatten()
                 .all(|stack| stack.item == item("gold_nugget", 1).item)
         );
+    }
+
+    #[test]
+    fn exact_cauldron_and_hopper_keep_distinct_shapes_and_iron_debits() {
+        for (cells, chest_pos, result, remainder) in [
+            (&[1, 3, 4, 6, 7, 8, 9][..], None, Some("cauldron"), 1),
+            (&[1, 3, 4, 6, 8][..], Some(5), Some("hopper"), 3),
+            (&[1, 3, 4, 6, 7, 9][..], None, None, 2),
+            (&[1, 3, 4, 6, 8][..], Some(7), None, 3),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("iron_ingot", 8));
+            backpack[28] = Some(item("chest", 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for &slot in cells {
+                assert!(bench.pickup(slot, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            if let Some(slot) = chest_pos {
+                assert!(bench.pickup(38, 0));
+                assert!(bench.pickup(slot, 1));
+                assert!(bench.pickup(38, 0));
+            }
+            assert_eq!(bench.result(), result.map(|name| item(name, 1)));
+            if let Some(result) = result {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item(result, 1)));
+                assert_eq!(plan.backpack[27], Some(item("iron_ingot", remainder)));
+                assert_eq!(
+                    plan.backpack[28],
+                    Some(item("chest", if chest_pos.is_some() { 1 } else { 2 }))
+                );
+            } else {
+                assert!(bench.craft_plan(false).is_none());
+                assert_eq!(bench.backpack, backpack);
+            }
+        }
     }
 
     #[test]
