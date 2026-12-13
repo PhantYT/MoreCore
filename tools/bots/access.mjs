@@ -18,7 +18,16 @@ const fixtures = [
   { prefix: 'expired', joined: true, whitelist: true, expires: '2000-12-10 09:00:00 +0300' },
   { prefix: 'ipBan', reason: /banned_ip\.reason.*address fixture/, whitelist: true, source: '127.0.0.2' }
 ]
-const cases = versions.flatMap((version, i) => fixtures.map(f => ({ ...f, version, name: `${f.prefix}_${i}` })))
+const testCap = process.env.MC_ACCESS_CAP_BYPASS === '1'
+const capacityFixtures = [
+  { prefix: 'CapOrdinary', reason: /server_full/ },
+  { prefix: 'CapUnflagged', op: true, reason: /server_full/ },
+  { prefix: 'CapFlagged', op: true, bypass: true, joined: true },
+  { prefix: 'CapBanned', op: true, bypass: true, expires: 'forever', reason: /banned\.reason.*permanent fixture/ },
+  { prefix: 'CapIpBanned', op: true, bypass: true, source: '127.0.0.2', reason: /banned_ip\.reason.*address fixture/ }
+]
+const cases = versions.flatMap((version, i) => (testCap ? capacityFixtures : fixtures)
+  .map(f => ({ ...f, version, name: `${f.prefix}_${i}` })))
 
 function profile (name) {
   const b = createHash('md5').update(`OfflinePlayer:${name}`).digest()
@@ -43,9 +52,13 @@ async function until (ready, ms, message) {
 try {
   const writeJson = (file, value) => writeFile(join(dir, file), JSON.stringify(value))
   await writeFile(join(dir, 'eula.txt'), 'eula=true\n')
-  await writeFile(join(dir, 'server.properties'), 'online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nview-distance=2\nwhite-list=true\n')
+  await writeFile(join(dir, 'server.properties'),
+    'online-mode=false\nserver-ip=127.0.0.1\nserver-port=0\nview-distance=2\n' +
+    (testCap ? 'white-list=false\nmax-players=1\n' : 'white-list=true\n'))
   await writeJson('whitelist.json', cases.filter(c => c.whitelist).map(c => profile(c.name)))
-  await writeJson('ops.json', cases.filter(c => c.op).map(c => ({ ...profile(c.name), level: 4 })))
+  await writeJson('ops.json', cases.filter(c => c.op).map(c => ({
+    ...profile(c.name), level: 4, ...(c.bypass ? { bypassesPlayerLimit: true } : {})
+  })))
   await writeJson('banned-players.json', cases.filter(c => c.expires).map(c => ({
     ...profile(c.name), expires: c.expires, source: 'Test',
     reason: c.expires === 'forever' ? 'permanent fixture' : 'temporary fixture'
@@ -66,10 +79,18 @@ try {
     })
   }
   await until(() => port, 10_000, 'Fixture did not bind')
-  for (const c of cases) clients.push(openClient(port, c.version, c.name, c.source))
-  await until(() => clients.every(c => c.ended || c.centerChunkReady), 15_000, 'Client attempts did not complete')
+  let occupant
+  if (testCap) {
+    occupant = openClient(port, versions[0], 'CapOccupant')
+    clients.push(occupant)
+    await until(() => occupant.ended || occupant.centerChunkReady, 15_000, 'Capacity occupant did not finish login')
+    assert.ok(occupant.joined && occupant.centerChunkReady && !occupant.ended, occupant.error)
+  }
+  const attempts = cases.map(c => openClient(port, c.version, c.name, c.source))
+  clients.push(...attempts)
+  await until(() => attempts.every(c => c.ended || c.centerChunkReady), 15_000, 'Client attempts did not complete')
   for (const [i, expected] of cases.entries()) {
-    const c = clients[i]
+    const c = attempts[i]
     if (expected.joined) {
       assert.ok(c.joined && c.centerChunkReady && !c.ended, `${c.version} ${c.username} did not enter: ${c.error}`)
     } else {
@@ -77,7 +98,12 @@ try {
       assert.match(c.error ?? '', expected.reason, `${c.version} ${c.username} gave the wrong reason`)
     }
   }
-  console.log(`Login access: ${cases.length} verified outcomes on all 3 versions.`)
+  if (testCap) {
+    assert.ok(occupant && !occupant.ended, 'Flagged joins must not displace the current player')
+    console.log(`Login capacity: ${cases.length} verified outcomes on all 3 versions; occupant stayed and bans prevailed.`)
+  } else {
+    console.log(`Login access: ${cases.length} verified outcomes on all 3 versions.`)
+  }
 } finally {
   for (const c of clients) if (!c.ended) c.client.end('access test finished')
   if (server?.pid && server.exitCode === null && server.signalCode === null) {

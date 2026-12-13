@@ -35,6 +35,7 @@ const testWorkbenchRepeater = process.env.MC_PLAIN_WORKBENCH_REPEATER === '1'
 const testWorkbenchGlassPane = process.env.MC_PLAIN_WORKBENCH_GLASS_PANE === '1'
 const testWorkbenchSandstoneSlab = process.env.MC_PLAIN_WORKBENCH_SANDSTONE_SLAB === '1'
 const testWorkbenchRedSandstoneSlab = process.env.MC_PLAIN_WORKBENCH_RED_SANDSTONE_SLAB === '1'
+const testWorkbenchBread = process.env.MC_PLAIN_WORKBENCH_BREAD === '1'
 const testWorkbenchPaper = process.env.MC_PLAIN_WORKBENCH_PAPER === '1'
 const testWorkbenchCoalBlock = process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
@@ -101,7 +102,7 @@ const testWorkbenchHotbarGrid = process.env.MC_PLAIN_WORKBENCH_HOTBAR_GRID === '
 const testWorkbenchBackpackSplit = process.env.MC_PLAIN_WORKBENCH_BACKPACK_SPLIT === '1'
 const testWorkbenchShiftReturn = process.env.MC_PLAIN_WORKBENCH_SHIFT_RETURN === '1'
 const testWorkbenchShiftStage = process.env.MC_PLAIN_WORKBENCH_SHIFT_STAGE === '1'
-const testWorkbench = testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchCoalBlock || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchGlassPane || testWorkbenchShiftStage || testWorkbenchShiftReturn || testWorkbenchBackpackSplit || testWorkbenchNoteBlock || testWorkbenchRepeater || testWorkbenchChest || testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchPickup || testWorkbenchCursorRemainder || testWorkbenchOutput ||
+const testWorkbench = testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchCoalBlock || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchGlassPane || testWorkbenchShiftStage || testWorkbenchShiftReturn || testWorkbenchBackpackSplit || testWorkbenchNoteBlock || testWorkbenchRepeater || testWorkbenchChest || testWorkbenchTripwire || testWorkbenchIronBars || testWorkbenchCompass || testWorkbenchBucket || testWorkbenchLadder || testWorkbenchMulti || testWorkbenchPickup || testWorkbenchCursorRemainder || testWorkbenchOutput ||
   testWorkbenchGridStack || testWorkbenchShiftRemainder || testWorkbenchShiftStack || testWorkbenchPiston || testWorkbenchDropper || testWorkbenchHotbarGrid || process.env.MC_PLAIN_WORKBENCH === '1'
 const servers = []
 const clients = new Set()
@@ -223,7 +224,7 @@ function enter (server, profile) {
     if (p.type === bot.registry.entitiesByName.item.id) state.drops.push(p)
   })
   bot._client.on('entity_destroy', p => state.removals.push(...p.entityIds))
-  if (testInputThrow || testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock) {
+  if (testInputThrow || testOutputThrow || testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock) {
     state.dropItems = new Map()
     bot._client.on('entity_metadata', p => {
       const item = p.metadata?.find(entry => entry.key === (state.legacy ? 7 : 8))?.value
@@ -380,8 +381,8 @@ async function check (server, state, index, enabled, stems) {
 
   if (testWorkbench || testFurnace) {
     const stacked = testWorkbenchCursorRemainder || testWorkbenchOutput || testWorkbenchGridStack || testWorkbenchShiftRemainder || testWorkbenchShiftStack
-    const initial = (testFurnaceReuse || testFurnaceOutput || testFurnaceStack) ? 3 : testFurnace ? 2 : testWorkbenchBowl && enabled ? 1 : testWorkbenchCampfire && enabled ? 4 : testWorkbenchPaper ? 7 : testWorkbenchRepeater ? 4 : testWorkbenchTripwire ? 3 : testWorkbenchIronBars ? 13 : testWorkbenchCompass ? 5 : testWorkbenchBucket ? 7 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
-    const input = testFurnace && enabled ? (testFurnaceSmoothStone ? 'cobblestone' : testFurnaceCharcoalRecipe ? 'oak_log' : testFurnacePotato ? 'potato' : testFurnaceKelp ? 'kelp' : testFurnaceSalmon ? 'salmon' : testFurnaceCod ? 'cod' : testFurnacePork ? 'porkchop' : (rawAnimal ?? 'beef')) : (testWorkbenchBowl || testWorkbenchCampfire) && enabled ? 'oak_log' : testWorkbenchPaper && enabled ? 'sugar_cane' : testWorkbenchRepeater && enabled ? 'stone' : testWorkbenchClock && enabled ? 'gold_ingot' : (testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire) && enabled ? 'iron_ingot' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
+    const initial = (testFurnaceReuse || testFurnaceOutput || testFurnaceStack) ? 3 : testFurnace ? 2 : testWorkbenchBowl && enabled ? 1 : testWorkbenchCampfire && enabled ? 4 : (testWorkbenchBread || testWorkbenchPaper) ? 7 : testWorkbenchRepeater ? 4 : testWorkbenchTripwire ? 3 : testWorkbenchIronBars ? 13 : testWorkbenchCompass ? 5 : testWorkbenchBucket ? 7 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
+    const input = testFurnace && enabled ? (testFurnaceSmoothStone ? 'cobblestone' : testFurnaceCharcoalRecipe ? 'oak_log' : testFurnacePotato ? 'potato' : testFurnaceKelp ? 'kelp' : testFurnaceSalmon ? 'salmon' : testFurnaceCod ? 'cod' : testFurnacePork ? 'porkchop' : (rawAnimal ?? 'beef')) : (testWorkbenchBowl || testWorkbenchCampfire) && enabled ? 'oak_log' : testWorkbenchBread && enabled ? 'wheat' : testWorkbenchPaper && enabled ? 'sugar_cane' : testWorkbenchRepeater && enabled ? 'stone' : testWorkbenchClock && enabled ? 'gold_ingot' : (testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire) && enabled ? 'iron_ingot' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
     // Other bots' fixtures can be visible at shared login spawn. Entering the
     // isolated plot starts our accounting; a respawn of the same ID is not a
     // duplicate item. Require each known ingredient's metadata AND real pickup.
@@ -411,7 +412,7 @@ async function check (server, state, index, enabled, stems) {
       })), [], 'unexpected ground item in isolated furnace plot')
       assert.deepEqual(new Set(observed.map(drop => drop.entityId)), furnaceFixtureIds)
     }
-    if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock) await receiveFurnaceMaterial(input, initial, 36)
+    if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock) await receiveFurnaceMaterial(input, initial, 36)
     else await receive(input, initial)
     const table = { x: Math.floor(x + 2), y: 3, z: 5 }
     const interact = (location = table) => state.bot._client.write('block_place', {
@@ -426,7 +427,7 @@ async function check (server, state, index, enabled, stems) {
       await teleport(server, state, [x + 2, 4, 5.5])
       assert.equal(since(first, 'open_window'), undefined, 'menu opt-in must default to off')
       assert.equal(itemName(state.slots[36]), `cobblestone:${initial}`)
-      if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock) assertFurnaceGround()
+      if (testFurnace || testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire || testWorkbenchChest || testWorkbenchBowl || testWorkbenchCampfire || testWorkbenchRepeater || testWorkbenchNoteBlock || testWorkbenchBackpackSplit || testWorkbenchShiftReturn || testWorkbenchShiftStage || testWorkbenchGlassPane || testWorkbenchBread || testWorkbenchPaper || testWorkbenchRedSandstoneSlab || testWorkbenchSandstoneSlab || testWorkbenchCoalBlock) assertFurnaceGround()
       console.log(`PASS ${state.version}: no ${testFurnace ? 'furnace' : 'crafting-table'} screen without explicit opt-in.`)
       return
     }
@@ -1611,7 +1612,10 @@ async function check (server, state, index, enabled, stems) {
       return
     }
 
-    if (testWorkbenchPaper) {
+    if (testWorkbenchBread || testWorkbenchPaper) {
+      const source = testWorkbenchBread ? 'wheat' : 'sugar_cane'
+      const output = testWorkbenchBread ? 'bread' : 'paper'
+      const each = testWorkbenchBread ? 1 : 3
       const stage = async (window, cells, copies) => {
         let live = await action(window, 37, 0, 0)
         for (const cell of cells) {
@@ -1620,21 +1624,21 @@ async function check (server, state, index, enabled, stems) {
         return action(live, 37, 0, 0)
       }
       let live = await stage(await open(), [1, 4, 7], 1)
-      assert.equal(itemName(live.items[0]), null, 'vertical cane cannot preview paper')
+      assert.equal(itemName(live.items[0]), null, 'vertical placement cannot preview ' + output)
       live = await action(live, 0, 1, 0, false)
       await close(live)
-      assert.deepEqual(liveState(), { 36: 'sugar_cane:7' })
+      assert.deepEqual(liveState(), { 36: source + ":7" })
       live = await stage(await open(), [4, 5, 6], 2)
-      assert.equal(itemName(live.items[0]), 'paper:3', 'one horizontal row must preview exactly three paper')
+      assert.equal(itemName(live.items[0]), output + ":" + each, 'one horizontal row must preview its exact output count')
       live = await action(live, 0, 1, 0)
       assert.equal(itemName(live.items[0]), null)
-      assert.equal(itemName(live.items[45]), 'paper:6')
+      assert.equal(itemName(live.items[45]), output + ":" + each * 2)
       await verifyCursor(live, null)
       live = await action(live, 0, 1, 0, false)
       await close(live)
-      assert.deepEqual(liveState(), { 36: 'sugar_cane:1', 44: 'paper:6' })
+      assert.deepEqual(liveState(), { 36: source + ":1", 44: output + ":" + each * 2 })
       assertFurnaceGround()
-      console.log(`PASS ${state.version}: horizontal cane made two whole paper batches; vertical shape and repeated take rejected.`)
+      console.log(`PASS ${state.version}: horizontal ${source} made two whole ${output} batches; vertical shape and repeated take rejected.`)
       return
     }
 

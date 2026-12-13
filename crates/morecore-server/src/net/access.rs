@@ -816,6 +816,10 @@ impl AccessControl {
         self.state.load().ops.level(uuid)
     }
 
+    pub(crate) fn player_limit_reached(&self, uuid: u128, online: usize, limit: u32) -> bool {
+        self.state.load().ops.player_limit_reached(uuid, online, limit)
+    }
+
     pub(crate) fn has_operators(&self) -> bool {
         !self.state.load().ops.is_empty()
     }

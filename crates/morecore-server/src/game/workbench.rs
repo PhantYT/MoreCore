@@ -49,6 +49,7 @@ enum Ingredient {
     Sandstone,
     RedSandstone,
     SugarCane,
+    Wheat,
     Coal,
     Charcoal,
     OakLog,
@@ -73,6 +74,7 @@ impl Ingredient {
             "sandstone" => Some(Self::Sandstone),
             "red_sandstone" => Some(Self::RedSandstone),
             "sugar_cane" => Some(Self::SugarCane),
+            "wheat" => Some(Self::Wheat),
             "coal" => Some(Self::Coal),
             "charcoal" => Some(Self::Charcoal),
             "oak_log" => Some(Self::OakLog),
@@ -196,6 +198,7 @@ impl Workbench {
                 ("red_sandstone_slab", 6)
             }
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::SugarCane) => ("paper", 3),
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::Wheat) => ("bread", 1),
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Iron) => ("iron_bars", 16),
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::Glass) => ("glass_pane", 16),
             IRON_BARS_UPPER | IRON_BARS_LOWER
@@ -1341,6 +1344,33 @@ mod tests {
             assert_eq!(plan.backpack[27], Some(item("red_sandstone", 1)));
             assert_eq!(plan.backpack[28], Some(item("sandstone", 1)));
             assert_eq!(plan.backpack[35], Some(item("red_sandstone_slab", 6)));
+        }
+    }
+
+    #[test]
+    fn bread_requires_one_complete_horizontal_row_of_exact_wheat() {
+        for offset in [0_i16, 3, 6] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("wheat", 4));
+            backpack[28] = Some(item("sugar_cane", 1));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for cell in [1, 2] {
+                assert!(bench.pickup(cell + offset, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(3 + offset, 0));
+            assert!(bench.result().is_none());
+            assert!(bench.shift_return_grid(3 + offset));
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(3 + offset, 1));
+            assert!(bench.pickup(37, 0));
+            assert_eq!(bench.result(), Some(item("bread", 1)));
+            let plan = bench.craft_plan(false).unwrap();
+            assert_eq!(plan.backpack[27], Some(item("wheat", 1)));
+            assert_eq!(plan.backpack[28], Some(item("sugar_cane", 1)));
+            assert_eq!(plan.backpack[35], Some(item("bread", 1)));
         }
     }
 

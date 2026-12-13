@@ -2818,7 +2818,11 @@ impl Game {
             reject_join(&mut req, reason);
             return;
         }
-        if self.config.max_players > 0 && self.index.len() >= self.config.max_players as usize {
+        if self
+            .net
+            .access
+            .player_limit_reached(req.profile.uuid, self.index.len(), self.config.max_players)
+        {
             reject_join(
                 &mut req,
                 Text::translatable("multiplayer.disconnect.server_full", Vec::new()),

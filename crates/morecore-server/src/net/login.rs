@@ -122,7 +122,10 @@ pub async fn login(
     }
 
     let online = shared.status.load().online;
-    if config.max_players > 0 && online >= config.max_players {
+    if shared
+        .access
+        .player_limit_reached(profile.uuid, online as usize, config.max_players)
+    {
         return Err(reject("multiplayer.disconnect.server_full"));
     }
 

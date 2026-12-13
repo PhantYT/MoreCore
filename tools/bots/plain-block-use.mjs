@@ -29,7 +29,8 @@ const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1' || seagras
 const seaPickleBucketFixture = process.env.MC_PLAIN_SEA_PICKLE_BUCKET === '1'
 const seaPickleSandFixture = process.env.MC_PLAIN_WET_SEA_PICKLE_SAND_SUPPORT === '1'
 const seaPickleWetFixture = seaPickleSandFixture || process.env.MC_PLAIN_WET_SEA_PICKLE_SUPPORT === '1'
-const wetLanternFixture = process.env.MC_PLAIN_WET_LANTERN_SUPPORT === '1'
+const wetCopperLanternFixture = process.env.MC_PLAIN_WET_COPPER_LANTERN_SUPPORT === '1'
+const wetLanternFixture = wetCopperLanternFixture || process.env.MC_PLAIN_WET_LANTERN_SUPPORT === '1'
 const wetWallSignFixture = process.env.MC_PLAIN_WET_WALL_SIGN_SUPPORT === '1'
 const wetWallHangingSignFixture = process.env.MC_PLAIN_WET_WALL_HANGING_SIGN_SUPPORT === '1'
 const wetStandingSignFixture = wetWallHangingSignFixture || wetWallSignFixture || process.env.MC_PLAIN_WET_STANDING_SIGN_SUPPORT === '1'
@@ -3086,6 +3087,9 @@ async function check (server, actor, viewer, enabled) {
     return
   }
   if (wetLanternFixture) {
+    const copper = wetCopperLanternFixture && Boolean(actor.bot.registry.itemsByName.waxed_oxidized_copper_lantern)
+    const floorName = copper ? 'copper_lantern' : 'lantern'
+    const ceilName = copper ? 'waxed_oxidized_copper_lantern' : 'soul_lantern'
     const standing = at(0, 2).offset(0, -1, 0)
     const hanging = at(0, -2).offset(0, -1, 0)
     const dry = at(2, 0)
@@ -3099,28 +3103,29 @@ async function check (server, actor, viewer, enabled) {
     }
     await mine(ground)
     await place('stone', 0, ground)
-    await place('lantern', 1, standing)
+    await place(floorName, 1, standing)
     await wait(() => prop(standing, 'waterlogged', true) && prop(standing, 'hanging', false),
       'real standing wet lantern did not appear')
     actor.bot.chat(`/setblock ${ceil.x} ${ceil.y} ${ceil.z} stone`)
     await wait(() => have(ceil, 'stone'), 'wet lantern stone ceiling did not appear')
     actor.bot._client.write('set_creative_slot', {
-      slot: 37, item: Item.toNotch(new Item(actor.bot.registry.itemsByName.soul_lantern.id, 1))
+      slot: 37, item: Item.toNotch(new Item(actor.bot.registry.itemsByName[ceilName].id, 1))
     })
     select(1)
     use(ceil, 0, [0.5, 0, 0.5])
-    await wait(() => have(hanging, 'soul_lantern') && prop(hanging, 'waterlogged', true) &&
+    await wait(() => have(hanging, ceilName) && prop(hanging, 'waterlogged', true) &&
       prop(hanging, 'hanging', true), 'real hanging wet soul lantern did not appear')
     await place('stone', 0, dry.offset(0, -1, 0))
     await place('lantern', 1, dry)
     await mine(dry.offset(0, -1, 0))
     assert.ok(have(dry, 'lantern') && prop(dry, 'waterlogged', false), 'wet experiment changed the dry input')
+    if (copper) console.log(`CONTROL ${actor.version}: placed both wet copper lanterns natively in their exact orientations.`)
     await mine(ground)
-    await wait(() => enabled ? have(standing, 'water') && prop(standing, 'level', 0) : have(standing, 'lantern'),
+    await wait(() => enabled ? have(standing, 'water') && prop(standing, 'level', 0) : have(standing, floorName),
       'standing waterlogged lantern did not restore one exact water source')
-    assert.ok(have(hanging, 'soul_lantern') && prop(hanging, 'hanging', true), 'standing support edit also touched hanging lantern')
+    assert.ok(have(hanging, ceilName) && prop(hanging, 'hanging', true), 'standing support edit also touched hanging lantern')
     await mine(ceil)
-    await wait(() => enabled ? have(hanging, 'water') && prop(hanging, 'level', 0) : have(hanging, 'soul_lantern'),
+    await wait(() => enabled ? have(hanging, 'water') && prop(hanging, 'level', 0) : have(hanging, ceilName),
       'hanging waterlogged lantern did not restore one exact water source')
     console.log(`PASS ${actor.version}: ${enabled ? 'standing and hanging wet lanterns restore source only when their actual mounting block breaks' : 'wet lantern support changes remain disabled'}.`)
     return

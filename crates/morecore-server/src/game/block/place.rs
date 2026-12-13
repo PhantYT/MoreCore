@@ -699,7 +699,19 @@ pub(in crate::game) fn dry_lantern_uses_support(
     );
     let base = support.block().name;
     stands_on_face
-        && matches!(lantern.block().name, "lantern" | "soul_lantern")
+        && matches!(
+            lantern.block().name,
+            "lantern"
+                | "soul_lantern"
+                | "copper_lantern"
+                | "exposed_copper_lantern"
+                | "weathered_copper_lantern"
+                | "oxidized_copper_lantern"
+                | "waxed_copper_lantern"
+                | "waxed_exposed_copper_lantern"
+                | "waxed_weathered_copper_lantern"
+                | "waxed_oxidized_copper_lantern"
+        )
         && lantern.get("waterlogged") == Some("false")
         && (matches!(base, "stone" | "chain" | "iron_chain") || is_slab(support) || base.ends_with("_stairs"))
         && lantern_support(support, face)
@@ -2108,6 +2120,34 @@ mod soil_tests {
         }
         assert_eq!(wet_ladder_after_support_loss(dry, stone, East), None);
         assert_eq!(wet_ladder_after_support_loss(wet, BlockState::AIR, East), None);
+    }
+
+    #[test]
+    fn exact_copper_lanterns_lose_only_their_actual_mount_with_water_preserved() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let stone = parse("stone");
+        let water = Some(parse("water[level=0]"));
+        for name in [
+            "copper_lantern",
+            "exposed_copper_lantern",
+            "weathered_copper_lantern",
+            "oxidized_copper_lantern",
+            "waxed_copper_lantern",
+            "waxed_exposed_copper_lantern",
+            "waxed_weathered_copper_lantern",
+            "waxed_oxidized_copper_lantern",
+        ] {
+            for (face, hanging) in [(Up, false), (Down, true)] {
+                let dry = parse(&format!("{name}[hanging={hanging},waterlogged=false]"));
+                let wet = dry.with("waterlogged", "true").unwrap();
+                assert!(dry_lantern_uses_support(dry, stone, face));
+                assert!(!dry_lantern_uses_support(dry, stone, face.opposite()));
+                assert_eq!(wet_lantern_after_support_loss(wet, stone, face), water);
+                assert_eq!(wet_lantern_after_support_loss(wet, stone, face.opposite()), None);
+                assert_eq!(wet_lantern_after_support_loss(wet, BlockState::AIR, face), None);
+                assert_eq!(wet_lantern_after_support_loss(dry, stone, face), None);
+            }
+        }
     }
 
     #[test]
