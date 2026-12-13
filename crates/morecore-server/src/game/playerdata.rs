@@ -131,6 +131,22 @@ impl PlayerData {
         !self.opaque_inventory
     }
 
+    /// Anonymous payload rule for offline staging of a freshly decoded profile.
+    /// The caller still checks its filename, source metadata, budgets and destination.
+    pub fn offline_staging_blocker(&self) -> Option<&'static str> {
+        if self.retained_duplicate_keys {
+            Some("duplicate NBT keys")
+        } else if self.dimension != "minecraft:overworld" {
+            Some("non-Overworld profile")
+        } else if self.saved_vitals().is_err() {
+            Some("invalid saved vitals")
+        } else if self.retained_plain_main_inventory().is_none() {
+            Some("no strict component-free inventory proof")
+        } else {
+            None
+        }
+    }
+
     /// Identify metadata groups outside the plain restore subset without exposing any values.
     pub fn inspection_flags(&self) -> InspectionFlags {
         let mut flags = InspectionFlags {

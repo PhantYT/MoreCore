@@ -33,8 +33,9 @@ const testWorkbenchIronBars = testWorkbenchIronUtilities || process.env.MC_PLAIN
 const testWorkbenchBowl = process.env.MC_PLAIN_WORKBENCH_BOWL_STEW === '1'
 const testWorkbenchWoodenDoors = process.env.MC_PLAIN_WORKBENCH_WOODEN_DOORS === '1'
 const testWorkbenchWoodenFences = process.env.MC_PLAIN_WORKBENCH_WOODEN_FENCES === '1'
+const testWorkbenchWoodenSignsBoats = process.env.MC_PLAIN_WORKBENCH_WOODEN_SIGNS_BOATS === '1'
 // The same oak-log start and attested material tracking serve the door fixture.
-const testWorkbenchCampfire = testWorkbenchWoodenDoors || testWorkbenchWoodenFences ||
+const testWorkbenchCampfire = testWorkbenchWoodenDoors || testWorkbenchWoodenFences || testWorkbenchWoodenSignsBoats ||
   process.env.MC_PLAIN_WORKBENCH_CAMPFIRE === '1'
 const testWorkbenchRepeater = process.env.MC_PLAIN_WORKBENCH_REPEATER === '1'
 const testWorkbenchGlassPane = process.env.MC_PLAIN_WORKBENCH_GLASS_PANE === '1'
@@ -1825,7 +1826,7 @@ async function check (server, state, index, enabled, stems) {
       return
     }
 
-    if (testWorkbenchWoodenDoors || testWorkbenchWoodenFences) {
+    if (testWorkbenchWoodenDoors || testWorkbenchWoodenFences || testWorkbenchWoodenSignsBoats) {
       await receiveFurnaceMaterial('spruce_log', 2, 37, true)
       const personal = async (slot, options, changes, label) => {
         const expected = { ...liveState(), ...changes }
@@ -1845,6 +1846,31 @@ async function check (server, state, index, enabled, stems) {
         let live = await action(window, source, 0, 0)
         for (const cell of cells) live = await action(live, cell, 0, 1)
         return action(live, source, 0, 0)
+      }
+      if (testWorkbenchWoodenSignsBoats) {
+        await receiveFurnaceMaterial('stick', 2, 36, true)
+        const signHead = [1, 2, 3, 4, 5, 6]
+        let live = await stage(await open(), 39, signHead)
+        live = await stage(live, 37, [7])
+        assert.equal(itemName(live.items[0]), null, 'side stick cannot preview signs')
+        await close(await action(live, 0, 1, 0, false))
+        live = await stage(await open(), 39, signHead)
+        live = await stage(live, 37, [8])
+        assert.equal(itemName(live.items[0]), 'oak_sign:3')
+        await close(await action(live, 0, 1, 0))
+        const lowerBoat = [4, 6, 7, 8, 9]
+        live = await stage(await open(), 45, lowerBoat.slice(0, -1))
+        live = await stage(live, 39, [9])
+        assert.equal(itemName(live.items[0]), null, 'mixed planks cannot craft a boat')
+        await close(await action(live, 0, 1, 0, false))
+        live = await stage(await open(), 45, lowerBoat)
+        assert.equal(itemName(live.items[0]), 'spruce_boat:1')
+        live = await action(live, 0, 1, 0)
+        await close(await action(live, 0, 1, 0, false))
+        assert.deepEqual(liveState(), { 36: 'stick:1', 38: 'oak_planks:10', 42: 'spruce_boat:1', 43: 'oak_sign:3', 44: 'spruce_planks:3' })
+        assertFurnaceGround()
+        console.log(`PASS ${state.version}: real single-species planks craft three signs and a shifted-row boat with exact spares.`)
+        return
       }
       if (testWorkbenchWoodenFences) {
         await receiveFurnaceMaterial('stick', 7, 36, true)

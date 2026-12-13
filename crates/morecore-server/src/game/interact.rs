@@ -2783,7 +2783,11 @@ impl Region {
                         .then(|| read(neighbor))
                         .flatten()
                 });
-                if let Some(replacement) = block::toggle_use::direct_hopper_lock(state, neighbors) {
+                if let Some(replacement) = block::toggle_use::direct_hopper_lock(
+                    state,
+                    neighbors,
+                    ctx.config.experimental_pressure_plates,
+                ) {
                     self.change_blocks_raw(ctx, &[(pos, replacement)], None);
                 }
                 continue;

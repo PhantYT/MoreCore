@@ -26,6 +26,9 @@ const IRON_BARS_UPPER: u16 = (1 << 6) - 1;
 const IRON_BARS_LOWER: u16 = IRON_BARS_UPPER << 3;
 const DOOR_LEFT: u16 = 0b011_011_011;
 const DOOR_RIGHT: u16 = DOOR_LEFT << 1;
+const SIGN_SHAPE: u16 = IRON_BARS_UPPER | (1 << 7);
+const BOAT_TOP: u16 = 0b111_101;
+const BOAT_BOTTOM: u16 = BOAT_TOP << 3;
 const REPEATER: [Ingredient; 6] = [
     Ingredient::RedstoneTorch,
     Ingredient::Redstone,
@@ -80,6 +83,8 @@ enum WoodenRecipe {
     Trapdoor,
     Fence,
     Gate,
+    Sign,
+    Boat,
 }
 
 impl Ingredient {
@@ -208,31 +213,53 @@ impl Workbench {
             return None;
         }
         let outputs = match ITEMS.get(usize::from(item))?.name {
-            "oak_planks" => ["oak_door", "oak_trapdoor", "oak_fence", "oak_fence_gate"],
+            "oak_planks" => [
+                "oak_door",
+                "oak_trapdoor",
+                "oak_fence",
+                "oak_fence_gate",
+                "oak_sign",
+                "oak_boat",
+            ],
             "spruce_planks" => [
                 "spruce_door",
                 "spruce_trapdoor",
                 "spruce_fence",
                 "spruce_fence_gate",
+                "spruce_sign",
+                "spruce_boat",
             ],
-            "birch_planks" => ["birch_door", "birch_trapdoor", "birch_fence", "birch_fence_gate"],
+            "birch_planks" => [
+                "birch_door",
+                "birch_trapdoor",
+                "birch_fence",
+                "birch_fence_gate",
+                "birch_sign",
+                "birch_boat",
+            ],
             "jungle_planks" => [
                 "jungle_door",
                 "jungle_trapdoor",
                 "jungle_fence",
                 "jungle_fence_gate",
+                "jungle_sign",
+                "jungle_boat",
             ],
             "acacia_planks" => [
                 "acacia_door",
                 "acacia_trapdoor",
                 "acacia_fence",
                 "acacia_fence_gate",
+                "acacia_sign",
+                "acacia_boat",
             ],
             "dark_oak_planks" => [
                 "dark_oak_door",
                 "dark_oak_trapdoor",
                 "dark_oak_fence",
                 "dark_oak_fence_gate",
+                "dark_oak_sign",
+                "dark_oak_boat",
             ],
             _ => return None,
         };
@@ -293,6 +320,15 @@ impl Workbench {
             }
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::SugarCane) => ("paper", 3),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::Wheat) => ("bread", 1),
+            SIGN_SHAPE
+                if materials[7] == Some(Stick)
+                    && materials[..6].iter().all(|&material| material == Some(Plank)) =>
+            {
+                (self.wooden_output(&materials, WoodenRecipe::Sign)?, 3)
+            }
+            BOAT_TOP | BOAT_BOTTOM if uniform(Plank) => {
+                (self.wooden_output(&materials, WoodenRecipe::Boat)?, 1)
+            }
             DOOR_LEFT | DOOR_RIGHT if uniform(Plank) => {
                 (self.wooden_output(&materials, WoodenRecipe::Door)?, 3)
             }
@@ -1542,6 +1578,67 @@ mod tests {
                 .flatten()
                 .all(|stack| stack.item == item("gold_nugget", 1).item)
         );
+    }
+
+    #[test]
+    fn exact_classic_signs_and_boats_require_correct_geometry_and_one_species() {
+        for wood in ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak"] {
+            let planks = format!("{wood}_planks");
+            for (cells, stick, part, count) in [
+                (&[1, 2, 3, 4, 5, 6][..], Some(8), "sign", 3),
+                (&[1, 3, 4, 5, 6][..], None, "boat", 1),
+                (&[4, 6, 7, 8, 9][..], None, "boat", 1),
+            ] {
+                for mixed in [true, false] {
+                    let mut backpack = [None; BACKPACK];
+                    backpack[27] = Some(item(&planks, 7));
+                    backpack[28] = Some(item("stick", 2));
+                    backpack[29] = Some(item(
+                        if wood == "oak" {
+                            "spruce_planks"
+                        } else {
+                            "oak_planks"
+                        },
+                        2,
+                    ));
+                    let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                    assert!(bench.pickup(37, 0));
+                    for &cell in &cells[..cells.len() - usize::from(mixed)] {
+                        assert!(bench.pickup(cell, 1));
+                    }
+                    assert!(bench.pickup(37, 0));
+                    if mixed {
+                        assert!(bench.pickup(39, 0));
+                        assert!(bench.pickup(*cells.last().unwrap(), 1));
+                        assert!(bench.pickup(39, 0));
+                    }
+                    if let Some(slot) = stick {
+                        assert!(bench.pickup(38, 0));
+                        assert!(bench.pickup(slot - 1, 1));
+                        assert!(bench.pickup(38, 0));
+                        assert!(bench.result().is_none());
+                        assert!(bench.pickup(slot - 1, 0));
+                        assert!(bench.pickup(slot, 0));
+                    }
+                    if mixed {
+                        assert!(bench.result().is_none());
+                        assert!(bench.craft_plan(false).is_none());
+                        assert_eq!(bench.backpack, backpack);
+                    } else {
+                        let output = item(&format!("{wood}_{part}"), count);
+                        assert_eq!(bench.result(), Some(output));
+                        let plan = bench.craft_plan(false).unwrap();
+                        assert_eq!(plan.backpack[35], Some(output));
+                        assert_eq!(plan.backpack[27], Some(item(&planks, 7 - cells.len() as i32)));
+                        assert_eq!(
+                            plan.backpack[28],
+                            Some(item("stick", 2 - i32::from(stick.is_some())))
+                        );
+                        assert_eq!(plan.backpack[29], backpack[29]);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

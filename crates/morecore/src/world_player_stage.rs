@@ -222,18 +222,8 @@ fn read_plain(path: &Path, uuid: u128, input: &mut u64, nbt: &mut usize) -> Resu
     if data.uuid() != uuid {
         return Err("filename UUID mismatch");
     }
-    let flags = data.inspection_flags();
-    if flags.duplicate_keys {
-        return Err("duplicate NBT keys");
-    }
-    if data.dimension != "minecraft:overworld" {
-        return Err("non-Overworld profile");
-    }
-    if flags.invalid_opt_in_vitals {
-        return Err("invalid saved vitals");
-    }
-    if data.retained_plain_main_inventory().is_none() {
-        return Err("no strict component-free inventory proof");
+    if let Some(reason) = data.offline_staging_blocker() {
+        return Err(reason);
     }
     Ok(bytes)
 }

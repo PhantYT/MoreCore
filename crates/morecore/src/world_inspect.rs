@@ -68,6 +68,7 @@ struct PlayerStats {
     other_version: usize,
     decoded: usize,
     plain: usize,
+    strict_staging_payload: usize,
     opaque_inventory: usize,
     custom_dimension: usize,
     duplicate_keys: usize,
@@ -113,6 +114,7 @@ impl PlayerStats {
         let flags = data.inspection_flags();
         self.decoded += 1;
         self.plain += usize::from(plain_inventory && built_in_dimension && !flags.duplicate_keys);
+        self.strict_staging_payload += usize::from(data.offline_staging_blocker().is_none());
         self.opaque_inventory += usize::from(!plain_inventory);
         self.custom_dimension += usize::from(!built_in_dimension);
         self.duplicate_keys += usize::from(flags.duplicate_keys);
@@ -280,6 +282,11 @@ pub fn inspect_players(root: &Path) -> Result<String, String> {
         stats.decoded, stats.plain
     )
     .unwrap();
+    writeln!(
+        report,
+        "Strict standalone-stage payload candidates among sampled profiles: {}; source level, complete set and destination not checked by this count.",
+        stats.strict_staging_payload,
+    ).unwrap();
     writeln!(report, "Canonical concerns (may overlap): opaque inventory/equipment {}; custom dimension {}; duplicate NBT keys {}; invalid opt-in vitals {}.", stats.opaque_inventory, stats.custom_dimension, stats.duplicate_keys, stats.invalid_vitals).unwrap();
     writeln!(
         report,
@@ -1415,7 +1422,69 @@ mod tests {
         assert!(inspected_player_name(Path::new("other.DAT")).is_none());
     }
 
-    #[cfg(target_os = "linux")]
+    #[test]
+    fn player_report_distinguishes_strict_staging_payload_from_broad_plain_count() {
+        use morecore_nbt::List;
+
+        let root = Temp::new();
+        let source = root.0.join("source");
+        fs::create_dir(&source).unwrap();
+        let level_bytes = level(&source, DATA_VERSION_1_21_11);
+        let players = source.join("playerdata");
+        fs::create_dir(&players).unwrap();
+        let plain_inventory = || List::Compound(Vec::new());
+        let byte_fixtures = [
+            (
+                1,
+                player_fixture(1, DATA_VERSION_1_21_11, "minecraft:overworld")
+                    .with("Inventory", plain_inventory()),
+            ),
+            (2, player_fixture(2, DATA_VERSION_1_21_11, "minecraft:overworld")),
+            (
+                3,
+                player_fixture(3, DATA_VERSION_1_21_11, "minecraft:the_nether")
+                    .with("Inventory", plain_inventory()),
+            ),
+            (
+                4,
+                player_fixture(4, DATA_VERSION_1_21_11, "minecraft:overworld")
+                    .with("Inventory", plain_inventory())
+                    .with("Health", 20f32),
+            ),
+        ]
+        .map(|(id, root)| {
+            (
+                players.join(format!("{}.dat", uuid_string(id))),
+                gzip_player(&root),
+            )
+        });
+        for (path, bytes) in &byte_fixtures {
+            fs::write(path, bytes).unwrap();
+        }
+        let report = inspect_players(&source).unwrap();
+        assert!(
+            report.contains("matching filename UUID: 4; plain subset candidates: 4"),
+            "{report}"
+        );
+        assert!(report.contains("Strict standalone-stage payload candidates among sampled profiles: 1; source level, complete set and destination not checked by this count."), "{report}");
+        let destination = root.0.join("stage");
+        let refused = crate::world_player_stage::stage(&source, &destination, false).unwrap_err();
+        for reason in [
+            "Eligible profiles: 1",
+            "no strict component-free inventory proof: 1",
+            "non-Overworld profile: 1",
+            "invalid saved vitals: 1",
+        ] {
+            assert!(refused.contains(reason), "{refused}");
+        }
+        assert!(!report.contains(&uuid_string(2)) && !refused.contains(&uuid_string(2)));
+        assert!(!destination.exists());
+        assert_eq!(fs::read(source.join("level.dat")).unwrap(), level_bytes);
+        for (path, bytes) in byte_fixtures {
+            assert_eq!(fs::read(path).unwrap(), bytes);
+        }
+    }
+
     #[test]
     fn player_report_excludes_concatenated_gzip_without_counting_first_member() {
         let world = Temp::new();
@@ -1436,6 +1505,7 @@ mod tests {
         assert_eq!(fs::read(filename(2)).unwrap(), concatenated);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn player_report_excludes_every_ambiguous_path_before_decoding() {
         let world = Temp::new();
