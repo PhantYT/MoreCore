@@ -55,6 +55,16 @@ const COPPER_GRATE_SHAPE: u16 = CLOCK_OR_COMPASS_CROSS ^ (1 << 4);
 pub(super) const WORKBENCH_SLOTS: usize = FIRST_BACKPACK + BACKPACK;
 pub(super) type Backpack = [Option<ItemStack>; BACKPACK];
 
+/// Exact outputs for two vertically paired masonry slabs.
+pub(super) fn chiseled_masonry(slab: &str) -> Option<&'static str> {
+    Some(match slab {
+        "stone_brick_slab" => "chiseled_stone_bricks",
+        "sandstone_slab" => "chiseled_sandstone",
+        "red_sandstone_slab" => "chiseled_red_sandstone",
+        _ => return None,
+    })
+}
+
 /// Exact button and pressure-plate IDs for the six shared plank species.
 pub(super) fn wooden_controls(plank: &str) -> Option<(&'static str, &'static str)> {
     Some(match plank {
@@ -178,6 +188,7 @@ enum Ingredient {
     Stone,
     SmoothStone,
     StoneSlab,
+    CarvableSlab,
     StoneBricks,
     MossyStoneBricks,
     SmoothStoneSlab,
@@ -253,6 +264,7 @@ impl Ingredient {
             "polished_blackstone" => Some(Self::PolishedBlackstone),
             "smooth_stone_slab" => Some(Self::SmoothStoneSlab),
             "stone_slab" => Some(Self::StoneSlab),
+            name if chiseled_masonry(name).is_some() => Some(Self::CarvableSlab),
             "stone_bricks" => Some(Self::StoneBricks),
             "mossy_stone_bricks" => Some(Self::MossyStoneBricks),
             "smooth_stone" => Some(Self::SmoothStone),
@@ -625,6 +637,15 @@ impl Workbench {
             } =>
             {
                 ("jack_o_lantern", 1)
+            }
+            m if {
+                let top = m.trailing_zeros() as usize;
+                top < 6 && m == (0b1001 << top) && uniform(Ingredient::CarvableSlab)
+            } =>
+            {
+                let slab =
+                    self.exact_material(&materials, |ingredient| ingredient == Ingredient::CarvableSlab)?;
+                (chiseled_masonry(slab)?, 1)
             }
             HOLLOW_RING if uniform(Cobble) => ("furnace", 1),
             HOLLOW_RING if uniform(Plank) => ("chest", 1),
@@ -2465,6 +2486,36 @@ mod tests {
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_chiseled_masonry_requires_vertical_matching_slabs() {
+        for (lower, cells, expected) in [
+            ("stone_brick_slab", [5, 8], Some("chiseled_stone_bricks")),
+            ("stone_brick_slab", [1, 4], Some("chiseled_stone_bricks")),
+            ("stone_brick_slab", [4, 5], None),
+            ("sandstone_slab", [5, 8], None),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("stone_brick_slab", 2));
+            backpack[28] = Some(item(lower, 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (i, cell) in cells.into_iter().enumerate() {
+                let source = 37 + i as i16;
+                assert!(bench.pickup(source, 0));
+                assert!(bench.pickup(cell, 1));
+                assert!(bench.pickup(source, 0));
+            }
+            assert_eq!(bench.result(), expected.map(|name| item(name, 1)));
+            if let Some(name) = expected {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item(name, 1)));
+                assert_eq!(plan.backpack[27], Some(item("stone_brick_slab", 1)));
+                assert_eq!(plan.backpack[28], Some(item(lower, 1)));
+            } else {
+                assert!(bench.craft_plan(false).is_none());
             }
         }
     }

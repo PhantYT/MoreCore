@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use morecore_server::paper_preflight::{
-    PaperDependency, PaperOrder, PaperPhase, PaperPlugin, plan_paper_plugins,
+    PaperDependency, PaperOrder, PaperPhase, PaperPlugin, PaperPreflight, plan_paper_plugins,
 };
 
 use crate::plugin_plan::{MAX_EXPORT, MAX_INPUTS, class_ok, name_ok, numeric_api, read_export, versions_ok};
@@ -19,7 +19,7 @@ const HEADER: [&str; 8] = [
     "bootstrapper",
     "loader",
 ];
-pub const USAGE: &str = "Usage: morecore paper-plan [--explain] [--target-api <major.minor[.patch]>] <paper-report> [<paper-report> ...]";
+pub const USAGE: &str = "Usage: morecore paper-plan [--dot | --explain] [--target-api <major.minor[.patch]>] <paper-report> [<paper-report> ...]";
 
 struct PaperExport<'a> {
     identity: &'a str,
@@ -143,9 +143,36 @@ fn parse(text: &str) -> Result<PaperExport<'_>, &'static str> {
     Ok(report)
 }
 
+fn graphviz(plan: &PaperPreflight<'_>) -> String {
+    let mut out = String::from("digraph paper_order {\n  rankdir=LR;\n");
+    for (phase, names) in [
+        (PaperPhase::Bootstrap, &plan.bootstrap),
+        (PaperPhase::Server, &plan.server),
+    ] {
+        out.push_str(&format!(
+            "  subgraph cluster_{phase:?} {{\n    label=\"{phase:?}\";\n"
+        ));
+        for name in names {
+            // Phase-qualified IDs keep two independent instances of the same plugin apart.
+            out.push_str(&format!("    \"{phase:?}:{name}\" [label=\"{name}\"];\n"));
+        }
+        out.push_str("  }\n");
+    }
+    for edge in &plan.ordering {
+        let (phase, before, after, owner) = (edge.phase, edge.before, edge.after, edge.owner);
+        let kind = if edge.required { "required" } else { "optional" };
+        out.push_str(&format!(
+            "  \"{phase:?}:{before}\" -> \"{phase:?}:{after}\" [label=\"{kind}: {owner}\"];\n"
+        ));
+    }
+    out.push_str("}\n");
+    out
+}
+
 pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let mut args = args.peekable();
     let mut explain = false;
+    let mut dot = false;
     let mut target_api = None;
     loop {
         if args.next_if(|arg| arg == "--explain").is_some() {
@@ -153,6 +180,11 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
                 return Err(USAGE.to_owned());
             }
             explain = true;
+        } else if args.next_if(|arg| arg == "--dot").is_some() {
+            if dot {
+                return Err(USAGE.to_owned());
+            }
+            dot = true;
         } else if args.next_if(|arg| arg == "--target-api").is_some() {
             if target_api.is_some() {
                 return Err(USAGE.to_owned());
@@ -169,7 +201,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
         }
     }
     let paths: Vec<_> = args.take(MAX_INPUTS + 1).collect();
-    if paths.is_empty() || paths.len() > MAX_INPUTS {
+    if paths.is_empty() || paths.len() > MAX_INPUTS || dot && explain {
         return Err(USAGE.to_owned());
     }
     let mut pages = Vec::with_capacity(paths.len());
@@ -194,6 +226,9 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
     }
     let metadata: Vec<_> = reports.iter().map(PaperExport::metadata).collect();
     let plan = plan_paper_plugins(&metadata).map_err(|e| format!("Paper plan refused: {e:?}"))?;
+    if dot {
+        return Ok(graphviz(&plan));
+    }
     let mut out = String::from("Offline Paper order (metadata only; no plugins loaded):\nBootstrap:\n");
     for name in plan.bootstrap {
         out.push_str(&format!("{name}\n"));

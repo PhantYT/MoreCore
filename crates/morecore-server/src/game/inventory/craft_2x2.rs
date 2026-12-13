@@ -4,7 +4,7 @@
 use morecore_data::{ITEMS, item_by_name};
 use morecore_protocol::packets::play::ItemStack;
 
-use super::super::workbench::{cut_copper_result, wooden_controls};
+use super::super::workbench::{chiseled_masonry, cut_copper_result, wooden_controls};
 
 const WOOD: [(&str, &str); 6] = [
     ("oak_log", "oak_planks"),
@@ -77,6 +77,12 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
                 && materials[2].or(materials[3]) == Some("torch") =>
         {
             ("jack_o_lantern", 1)
+        }
+        0b0101 | 0b1010
+            if materials[0].or(materials[1]) == materials[2].or(materials[3])
+                && first_material.and_then(chiseled_masonry).is_some() =>
+        {
+            (chiseled_masonry(first_material?)?, 1)
         }
         0b0110 | 0b1001 if materials.iter().flatten().all(|&item| item == "iron_ingot") => ("shears", 1),
         m if m.count_ones() == 2 && materials.contains(&Some("minecart")) => {
@@ -731,6 +737,22 @@ mod tests {
         wrong[3] = Some(item("quartz_block", 1));
         assert_eq!(plan(wrong), None);
         assert_eq!(plan([Some(item("quartz", 4)), None, None, None]), None);
+    }
+
+    #[test]
+    fn exact_chiseled_masonry_personal_outputs() {
+        for (source, output) in [
+            ("stone_brick_slab", "chiseled_stone_bricks"),
+            ("sandstone_slab", "chiseled_sandstone"),
+            ("red_sandstone_slab", "chiseled_red_sandstone"),
+        ] {
+            let slab = Some(item(source, 2));
+            let result = plan([None, slab, None, slab]).unwrap();
+            assert_eq!(result.output, item(output, 1));
+            let spare = Some(item(source, 1));
+            assert_eq!(result.remaining, [None, spare, None, spare]);
+            assert!(plan([slab, slab, None, None]).is_none());
+        }
     }
 
     #[test]

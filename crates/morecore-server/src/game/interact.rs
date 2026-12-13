@@ -2028,6 +2028,20 @@ impl Region {
                         }
                         self.chunks.loaded_terrain_block(neighbor)
                     };
+                    let topper = pos.relative(Direction::Up);
+                    if face == Direction::Up
+                        && before.is_valid()
+                        && !before.is_air()
+                        && attachment.is_valid()
+                        && attachment.block().name == "pale_moss_carpet"
+                        && dripstone_cap().is_some_and(|top| block::pale_moss_topper_pair(attachment, top))
+                        && !changes.iter().any(|&(p, _)| p == pos || p == topper)
+                        && self.may_build_at(ctx, player, pos)
+                        && self.may_build_at(ctx, player, topper)
+                    {
+                        changes.extend([(pos, BlockState::AIR), (topper, BlockState::AIR)]);
+                        continue;
+                    }
                     if (block::dry_lantern_uses_support(attachment, before, face)
                         || block::dry_floor_candle_uses_support(attachment, before, face)
                         || block::standing_torch_uses_support(attachment, before, face)
@@ -2038,6 +2052,7 @@ impl Region {
                         || block::moss_carpet_uses_support(attachment, before, face)
                         || block::plain_pale_carpet_uses_floor(attachment, before, face)
                         || block::low_pale_carpet_uses_floor(attachment, before, face, dripstone_cap)
+                        || (face == Direction::Up && block::pale_moss_topper_pair(before, attachment))
                         || block::vertical_bell_uses_support(attachment, before, face)
                         || block::cake_uses_known_floor(attachment, before, face)
                         || block::diode_uses_stone_floor(attachment, before, face)
@@ -7502,6 +7517,47 @@ impl Region {
                 .contains(&stack.count)
         {
             return false;
+        }
+        if ctx.config.experimental_neighbor_connections
+            && p.game_mode == GameMode::Creative
+            && p.version != ProtocolVersion::V1_16_5
+            && hand == Hand::Main
+            && let Some(base) = self
+                .chunks
+                .loaded_terrain_block(pos)
+                .filter(|s| s.is_valid() && s.block().name == "pale_moss_carpet")
+        {
+            let upper = pos.relative(Direction::Up);
+            let read = |cell: BlockPos| {
+                (cell.chunk() == pos.chunk() && (ctx.world.min_y()..=ctx.world.max_y()).contains(&cell.y))
+                    .then(|| self.chunks.loaded_terrain_block(cell))
+                    .flatten()
+            };
+            let horizontal = [
+                Direction::North,
+                Direction::East,
+                Direction::South,
+                Direction::West,
+            ];
+            let Some((lower, top)) = block::pale_moss_bone_meal(
+                base,
+                read(pos.relative(Direction::Down)),
+                read(upper),
+                horizontal.map(|side| read(pos.relative(side))),
+                horizontal.map(|side| read(upper.relative(side))),
+            ) else {
+                return false;
+            };
+            let [x, y, z] = p.pos;
+            return self.vetted_terrain_item_target(ctx, player, upper)
+                && clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+                    self.may_use(sample.chunk())
+                        && self
+                            .chunks
+                            .loaded_terrain_block(sample)
+                            .is_some_and(BlockState::is_air)
+                })
+                && self.change_blocks(ctx, &[(pos, lower), (upper, top)], None);
         }
         if ctx.config.experimental_seagrass_support
             && p.game_mode == GameMode::Creative

@@ -71,6 +71,24 @@ def run(binary, yaml, jdk):
             "Ordering constraint (Server): A -> B (declared by A for B, required: true)",
         ])
         execute(["--explain", "--explain", b, a])
+        execute(["--dot", "--target-api", "1.21.4", b, a], [
+            "digraph paper_order {",
+            "  rankdir=LR;",
+            "  subgraph cluster_Bootstrap {",
+            '    label="Bootstrap";',
+            '    "Bootstrap:B" [label="B"];',
+            '    "Bootstrap:A" [label="A"];',
+            "  }",
+            "  subgraph cluster_Server {",
+            '    label="Server";',
+            '    "Server:A" [label="A"];',
+            '    "Server:B" [label="B"];',
+            "  }",
+            '  "Bootstrap:B" -> "Bootstrap:A" [label="required: A"];',
+            '  "Server:A" -> "Server:B" [label="required: A"];',
+            "}",
+        ])
+        execute(["--dot", "--explain", b, a])
         windows = root / "windows.txt"
         windows.write_bytes(a.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
         execute([windows, b], expected)
@@ -93,6 +111,7 @@ def run(binary, yaml, jdk):
             failure = execute([waiter, third, first, second]).stderr
             assert f'OrderingCycle {{ phase: {phase.title()}, path: ["CycleFirst", "CycleThird", "CycleSecond", "CycleFirst"] }}' in failure
             assert "CycleWaiter" not in failure
+            execute(["--dot", waiter, third, first, second])
         invalid = root / "malformed.txt"
         invalid.write_bytes(a.read_bytes().replace(b"required:true", b"required:YES"))
         execute([b, invalid])

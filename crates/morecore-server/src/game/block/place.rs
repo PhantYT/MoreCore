@@ -1508,12 +1508,14 @@ pub(in crate::game) fn low_pale_carpet_uses_floor(
 }
 
 fn simple_pale_carpet_base(carpet: BlockState) -> bool {
-    carpet.is_valid()
-        && carpet.block().name == "pale_moss_carpet"
-        && carpet.get("bottom") == Some("true")
+    pale_carpet_base(carpet)
         && [North, South, East, West]
             .into_iter()
             .all(|side| matches!(carpet.get(side.name()), Some("none" | "low")))
+}
+
+fn pale_carpet_base(carpet: BlockState) -> bool {
+    carpet.is_valid() && carpet.block().name == "pale_moss_carpet" && carpet.get("bottom") == Some("true")
 }
 
 /// Narrow vanilla-style side growth on a base ring of exact stone and air.
@@ -1524,7 +1526,7 @@ pub(in crate::game) fn pale_moss_low_sides(
     cap: Option<BlockState>,
     neighbors: [Option<BlockState>; 4],
 ) -> Option<BlockState> {
-    if !simple_pale_carpet_base(carpet)
+    if !pale_carpet_base(carpet)
         || !floor.is_some_and(moss_carpet_floor)
         || !cap.is_some_and(|s| s.is_valid() && s.is_air())
     {
@@ -1543,6 +1545,78 @@ pub(in crate::game) fn pale_moss_low_sides(
         next = next.with(side.name(), new)?;
     }
     (next != carpet).then_some(next)
+}
+
+/// A low base can grow one matching upper sprig only on exact stacked stone faces.
+pub(in crate::game) fn pale_moss_bone_meal(
+    base: BlockState,
+    floor: Option<BlockState>,
+    target: Option<BlockState>,
+    lower_walls: [Option<BlockState>; 4],
+    upper_walls: [Option<BlockState>; 4],
+) -> Option<(BlockState, BlockState)> {
+    if !simple_pale_carpet_base(base)
+        || !floor.is_some_and(moss_carpet_floor)
+        || !target.is_some_and(|s| s.is_valid() && s.is_air())
+    {
+        return None;
+    }
+    let mut lower = base;
+    let mut upper = BlockState::default_of("pale_moss_carpet")?.with("bottom", "false")?;
+    let mut placed = false;
+    for ((side, lower_wall), upper_wall) in [North, East, South, West]
+        .into_iter()
+        .zip(lower_walls)
+        .zip(upper_walls)
+    {
+        let known = |cell: Option<BlockState>| {
+            let state = cell.filter(|s| s.is_valid())?;
+            if state.block().name == "stone" {
+                Some(true)
+            } else if state.is_air() {
+                Some(false)
+            } else {
+                None
+            }
+        };
+        let attached = known(lower_wall)?;
+        let taller = known(upper_wall)? && attached;
+        let key = side.name();
+        lower = lower.with(
+            key,
+            if taller {
+                "tall"
+            } else if attached {
+                "low"
+            } else {
+                "none"
+            },
+        )?;
+        upper = upper.with(key, if taller { "low" } else { "none" })?;
+        placed |= taller;
+    }
+    placed.then_some((lower, upper))
+}
+
+/// Only matching tall lower faces and low upper faces form this bounded pair.
+pub(in crate::game) fn pale_moss_topper_pair(base: BlockState, top: BlockState) -> bool {
+    if !pale_carpet_base(base)
+        || !top.is_valid()
+        || top.block_id() != base.block_id()
+        || top.get("bottom") != Some("false")
+    {
+        return false;
+    }
+    let mut joined = false;
+    for side in [North, East, South, West] {
+        let side = side.name();
+        match (base.get(side), top.get(side)) {
+            (Some("tall"), Some("low")) => joined = true,
+            (Some("none" | "low"), Some("none")) => {}
+            _ => return false,
+        }
+    }
+    joined
 }
 
 /// Wool carpets survive on any known non-air block directly beneath them.
@@ -4112,7 +4186,7 @@ mod soil_tests {
         let tall = north.with("north", "tall").unwrap();
         assert_eq!(
             pale_moss_low_sides(tall, stone, air, [stone, air, air, air]),
-            None
+            Some(north)
         );
         assert_eq!(
             pale_moss_low_sides(base, stone, None, [stone, air, air, air]),
@@ -4121,6 +4195,27 @@ mod soil_tests {
         assert!(!low_pale_carpet_uses_floor(tall, stone_block, Up, || air));
         assert!(!low_pale_carpet_uses_floor(north, stone_block, Up, || Some(base)));
         assert!(low_pale_carpet_uses_floor(north, stone_block, Up, || air));
+    }
+
+    #[test]
+    fn exact_pale_carpet_bone_meal_creates_a_matching_pair_only_on_stacked_stone() {
+        let read = |s| BlockState::parse(s).unwrap();
+        let base = read("pale_moss_carpet[bottom=true,north=low]");
+        let stone = Some(read("stone"));
+        let air = Some(BlockState::AIR);
+        let ring = [stone, air, air, air];
+        let (lower, upper) = pale_moss_bone_meal(base, stone, air, ring, ring).unwrap();
+        assert_eq!(lower, base.with("north", "tall").unwrap());
+        assert_eq!(upper, base.with("bottom", "false").unwrap());
+        assert!(pale_moss_topper_pair(lower, upper));
+        assert!(!pale_moss_topper_pair(base, upper));
+        assert!(!pale_moss_topper_pair(lower, upper.with("south", "low").unwrap()));
+        assert_eq!(pale_moss_bone_meal(base, stone, stone, ring, ring), None);
+        assert_eq!(pale_moss_bone_meal(base, stone, air, ring, [air; 4]), None);
+        assert_eq!(
+            pale_moss_bone_meal(base, stone, air, ring, [None, air, air, air]),
+            None
+        );
     }
 
     #[test]

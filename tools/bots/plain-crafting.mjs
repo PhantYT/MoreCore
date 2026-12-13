@@ -79,7 +79,8 @@ const testWorkbenchClassicStairs = process.env.MC_PLAIN_WORKBENCH_CLASSIC_STAIRS
 const testWorkbenchStoneBricks = process.env.MC_PLAIN_WORKBENCH_STONE_BRICKS === '1'
 const testWorkbenchMossy = process.env.MC_PLAIN_WORKBENCH_MOSSY === '1'
 const testWorkbenchMossyBricks = process.env.MC_PLAIN_WORKBENCH_MOSSY_BRICKS === '1'
-const testWorkbenchCoalBlock = testWorkbenchMossyBricks || testWorkbenchMossy || testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
+const testWorkbenchChiseled = process.env.MC_PLAIN_WORKBENCH_CHISELED === '1'
+const testWorkbenchCoalBlock = testWorkbenchChiseled || testWorkbenchMossyBricks || testWorkbenchMossy || testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -1678,6 +1679,38 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 38: 'redstone:1', 40: 'note_block:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: eight 2×2-crafted planks surround center dust, yielding exactly one note block into the numbered hotbar slot.`)
+      return
+    }
+
+    if (testWorkbenchChiseled) {
+      for (const [ingredient, slot] of [['stone_bricks', 37], ['sandstone', 38], ['red_sandstone', 39]]) {
+        await receiveFurnaceMaterial(ingredient, 4, slot, true)
+      }
+      const stage = async (window, source, cells) => {
+        let live = await action(window, source, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return action(live, source, 0, 0)
+      }
+      for (const [source, craftedSlot, slab, output] of [
+        [38, 45, 'stone_brick_slab', 'chiseled_stone_bricks'],
+        [39, 43, 'sandstone_slab', 'chiseled_sandstone'],
+        [40, 41, 'red_sandstone_slab', 'chiseled_red_sandstone']
+      ]) {
+        let live = await stage(await open(), source, [1, 2, 3])
+        assert.equal(itemName(live.items[0]), `${slab}:6`)
+        await close(await action(live, 0, 1, 0))
+        live = await stage(await open(), craftedSlot, [8, 9])
+        assert.equal(itemName(live.items[0]), null, 'a horizontal pair cannot make chiseled masonry')
+        await close(await action(live, 0, 1, 0, false))
+        live = await stage(await open(), craftedSlot, [5, 8])
+        assert.equal(itemName(live.items[0]), `${output}:1`)
+        await close(await action(live, 0, 1, 0))
+      }
+      assert.deepEqual(liveState(), { 35: 'chiseled_red_sandstone:1', 36: 'cobblestone:9', 37: 'stone_bricks:1',
+        38: 'sandstone:1', 39: 'red_sandstone:1', 40: 'red_sandstone_slab:4', 41: 'chiseled_sandstone:1',
+        42: 'sandstone_slab:4', 43: 'chiseled_stone_bricks:1', 44: 'stone_brick_slab:4' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: three paid slab crafts supply their exact chiseled finishes and leave four slabs each.`)
       return
     }
 

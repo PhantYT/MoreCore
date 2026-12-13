@@ -18,8 +18,9 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-shapes-'))
 const binary = process.env.MC_PLAIN_SHAPES_BINARY
   ? resolve(process.env.MC_PLAIN_SHAPES_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const paleCarpetMealFixture = process.env.MC_PLAIN_PALE_MOSS_CARPET_MEAL === '1'
 const paleCarpetWallFixture = process.env.MC_PLAIN_PALE_MOSS_CARPET_WALL === '1'
-const paleCarpetFixture = paleCarpetWallFixture || process.env.MC_PLAIN_PALE_MOSS_CARPET === '1'
+const paleCarpetFixture = paleCarpetMealFixture || paleCarpetWallFixture || process.env.MC_PLAIN_PALE_MOSS_CARPET === '1'
 const fullLanterns = process.env.MC_PLAIN_FULL_LANTERN_PLACEMENT === '1'
 const wetDripstoneFloor = process.env.MC_PLAIN_WET_DRIPSTONE_FLOOR === '1'
 const dripstoneLoss = process.env.MC_PLAIN_DRIPSTONE_FLOOR_LOSS === '1'
@@ -78,6 +79,7 @@ async function launch (label, experimental) {
   if (experimental || wetDripstoneFloor || torchHarvest || pickleHarvest || tallFlowerHarvest || wetLichenSupport || cakeSlabFloor) await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
     (experimental ? 'experimental-neighbor-connections = true\nexperimental-crop-soil = true\n' : '') +
     (selectedHarvests ? 'experimental-ground-items = true\n' : '') +
+    (paleCarpetMealFixture && experimental ? 'experimental-crop-fertilization = true\n' : '') +
     (cakeSlabFloor ? 'experimental-block-use = true\n' : '') +
     (torchHarvest && experimental ? 'experimental-torch-harvest = true\n' : '') +
     (flowerHarvest && experimental ? 'experimental-small-flower-harvest = true\n' : '') +
@@ -295,6 +297,41 @@ async function check (server, actor, viewer, enabled) {
       return
     }
     const props = { bottom: true, north: 'none', south: 'none', east: 'none', west: 'none' }
+    if (paleCarpetMealFixture) {
+      const wall = target.offset(0, 0, 1)
+      const upperWall = wall.offset(0, 1, 0)
+      const cap = target.offset(0, 1, 0)
+      for (const pos of [floor, wall.offset(0, -1, 0), wall, upperWall]) await place('stone', 0, pos)
+      await place('pale_moss_carpet', 1, target)
+      positionPacket(actor, [target.x + 0.5, target.y + 2.0, target.z + 0.5], false)
+      await sendFence()
+      assert.ok(have(cap, 'air') && have(upperWall, 'stone'), 'actual known second wall and air cap missing')
+      const meal = () => ladder(target, 1, 'bone_meal')
+      meal()
+      console.log(`CONTROL ${actor.version}: actual bone meal used on a pale moss base beside two stone rows (flag ${enabled}).`)
+      await sendFence()
+      if (!enabled) {
+        assert.ok(have(cap, 'air') && matches(target, props), 'disabled fertilizer created a moss topper')
+      } else {
+        const pair = async () => {
+          await checkProps(target, { ...props, south: 'tall' }, 'fertilizer did not promote the south side')
+          await checkProps(cap, { ...props, bottom: false, south: 'low' }, 'matching upper sprig did not form')
+          assert.ok(have(cap.offset(0, 1, 0), 'air'))
+        }
+        await pair()
+        await dig(cap)
+        await checkProps(target, { ...props, south: 'low' }, 'removing exact topper did not restore base side')
+        meal()
+        await pair()
+        positionPacket(actor, anchor, true)
+        await sendFence()
+        await dig(floor)
+        await wait(() => have(target, 'air') && have(cap, 'air'), 'removing actual floor did not retire the matching pair')
+        assert.ok(have(wall, 'stone') && have(upperWall, 'stone'))
+      }
+      console.log(`PASS ${actor.version}: bone meal makes only one supported topper and exact breaks clean up (flag ${enabled}).`)
+      return
+    }
     if (paleCarpetWallFixture) {
       const north = target.offset(0, 0, -1)
       const south = target.offset(0, 0, 1)
