@@ -1170,6 +1170,8 @@ impl Region {
                 && super::mining::ordinary_shroomlight(sample.state)
             {
                 p.mining.start_shroomlight(ctx.tick, sample)
+            } else if ctx.config.experimental_sponge_harvest && super::mining::ordinary_sponge(sample.state) {
+                p.mining.start_sponge(ctx.tick, sample)
             } else {
                 p.mining.start(ctx.tick, sample)
             };
@@ -1293,6 +1295,8 @@ impl Region {
             super::mining::clay_drop(state)
         } else if super::mining::ordinary_shroomlight(state) {
             super::mining::shroomlight_drop(state)
+        } else if super::mining::ordinary_sponge(state) {
+            super::mining::sponge_drop(state)
         } else {
             super::mining::ripe_fruit_drop(state, rng.gen_range(3..=7))
         }?;
@@ -1699,14 +1703,14 @@ impl Region {
         }
         if ctx.config.experimental_door_floor_loss
             && changes[0].1.is_air()
-            && state.block().name == "stone"
+            && block::door_use::known_door_floor(state)
             && self.may_use(pos.chunk())
         {
             let (min_y, max_y) = self.build_limits(ctx, &self.players[i]);
             if let Some(y) = pos.y.checked_add(2).filter(|y| (min_y..=max_y).contains(y)) {
                 let lower = BlockPos::new(pos.x, y - 1, pos.z);
                 let upper = BlockPos::new(pos.x, y, pos.z);
-                if block::door_use::door_loses_stone_floor(
+                if block::door_use::door_loses_known_floor(
                     state,
                     self.chunks.loaded_terrain_block(lower),
                     self.chunks.loaded_terrain_block(upper),

@@ -85,7 +85,8 @@ const campfireFlowing = process.env.MC_PLAIN_CAMPFIRE_FLOWING === '1'
 const ironDoorPowerFixture = process.env.MC_PLAIN_IRON_DOOR_POWER === '1'
 const woodenDoorPowerFixture = process.env.MC_PLAIN_WOOD_DOOR_POWER === '1'
 const copperDoorFloorFixture = process.env.MC_PLAIN_COPPER_DOOR_FLOOR_LOSS === '1'
-const doorFloorFixture = copperDoorFloorFixture || process.env.MC_PLAIN_DOOR_FLOOR_LOSS === '1'
+const doorSlabFloorFixture = process.env.MC_PLAIN_DOOR_SLAB_FLOOR_LOSS === '1'
+const doorFloorFixture = doorSlabFloorFixture || copperDoorFloorFixture || process.env.MC_PLAIN_DOOR_FLOOR_LOSS === '1'
 const flatRailFixture = process.env.MC_PLAIN_FLAT_ORDINARY_RAILS === '1'
 const vineSupportFixture = process.env.MC_PLAIN_VINE_SUPPORT_LOSS === '1'
 const netherVineExtendFixture = process.env.MC_PLAIN_NETHER_VINE_EXTENSION === '1'
@@ -3927,7 +3928,14 @@ async function check (server, actor, viewer, enabled) {
       await wait(() => have(pos, 'air'), 'expected real support edit did not commit')
     }
     for (const { name, support, lower, upper } of fixtures) {
-      await place('stone', 0, support)
+      if (doorSlabFloorFixture) {
+        await place('stone_slab', 0, support)
+        use(support, 1, [0.5, 0.5, 0.5])
+        await wait(() => both(state => property(state, support, 'type') === 'double' &&
+          property(state, support, 'waterlogged') === 'false'), 'actual door floor did not merge into dry double slab')
+      } else {
+        await place('stone', 0, support)
+      }
       await place(name, 1, lower, upper)
     }
     const flank = fixtures[0].support.offset(-1, 0, 0)
@@ -3936,7 +3944,7 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(fixtures.every(intact), 'unrelated side block removed a door')
     for (const [i, fixture] of fixtures.entries()) {
       await mine(fixture.support)
-      console.log(`CONTROL ${actor.version}: direct stone floor below an exact ${fixture.name} broke.`)
+      console.log(`CONTROL ${actor.version}: direct ${doorSlabFloorFixture ? "double stone slab" : "stone"} floor below an exact ${fixture.name} broke.`)
       await sendFence()
       if (enabled) {
         await wait(() => have(fixture.lower, 'air') && have(fixture.upper, 'air'),

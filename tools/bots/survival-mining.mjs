@@ -22,10 +22,12 @@ const testLanternCost = process.env.MC_SURVIVAL_MINING_SEA_LANTERN_EXHAUSTION ==
 const testLantern = testLanternCost || process.env.MC_SURVIVAL_MINING_SEA_LANTERN === '1'
 const testSlabFloor = process.env.MC_SURVIVAL_MINING_SLAB_FLOOR === '1'
 const testGlass = process.env.MC_SURVIVAL_MINING_GLASS === '1'
+const spongeBlock = process.env.MC_SURVIVAL_MINING_SPONGE ?? null
+assert.ok(spongeBlock === null || ['sponge', 'wet_sponge'].includes(spongeBlock), 'choose a sponge variant')
 const testShroomlight = process.env.MC_SURVIVAL_MINING_SHROOMLIGHT === '1'
 const testClay = process.env.MC_SURVIVAL_MINING_CLAY === '1'
-const testExactHarvest = testClay || testShroomlight
-const initialBlock = testShroomlight ? 'shroomlight' : testClay ? 'clay' : testGlass ? 'glass' : testLantern ? 'sea_lantern' : 'stone'
+const testExactHarvest = testClay || testShroomlight || spongeBlock !== null
+const initialBlock = spongeBlock ?? (testShroomlight ? 'shroomlight' : testClay ? 'clay' : testGlass ? 'glass' : testLantern ? 'sea_lantern' : 'stone')
 const servers = []
 const clients = new Set()
 // Stone requires 150 authoritative ticks (nominally 7.5 s). Give loopback fixtures margin.
@@ -71,7 +73,8 @@ async function launch (label, experimental) {
       ((testLanternCost || testGlass) ? 'experimental-vitals = true\n' : '') +
       (experimental && testLantern ? 'experimental-sea-lantern-harvest = true\n' : '') +
       (experimental && testClay ? 'experimental-clay-harvest = true\n' : '') +
-      (experimental && testShroomlight ? 'experimental-shroomlight-harvest = true\n' : ''))
+      (experimental && testShroomlight ? 'experimental-shroomlight-harvest = true\n' : '') +
+      (experimental && spongeBlock ? 'experimental-sponge-harvest = true\n' : ''))
   }
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -219,7 +222,7 @@ async function setup (server, profile) {
     state.anchor = [base + 5.5, 4.5, 2.5]
   }
   bot.setQuickBarSlot(2)
-  if (testShroomlight) await bot.creative.setInventorySlot(36, null)
+  if (testShroomlight || spongeBlock) await bot.creative.setInventorySlot(36, null)
   await gameMode(server, state, 'survival')
   assert.equal(bot.heldItem, null, label + ': mining hand is not empty')
   return state
@@ -360,8 +363,8 @@ async function checkOptIn (server, state) {
 
 async function checkExactHarvest (server, state, enabled) {
   const { bot, first, second } = state
-  const itemName = testShroomlight ? 'shroomlight' : 'clay_ball'
-  const expected = testShroomlight ? 1 : 4
+  const itemName = spongeBlock ?? (testShroomlight ? 'shroomlight' : 'clay_ball')
+  const expected = testShroomlight || spongeBlock ? 1 : 4
   const label = state.version + ': '
   const wait = (ready, message) => until(ready, label + message, () => problem(server, state))
   const ids = () => state.itemSpawns.filter(p =>

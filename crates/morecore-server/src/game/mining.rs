@@ -142,11 +142,23 @@ pub(super) fn shroomlight_drop(state: BlockState) -> Option<ItemStack> {
     Some(ItemStack::new(item_by_name("shroomlight")?, 1))
 }
 
+pub(super) fn ordinary_sponge(state: BlockState) -> bool {
+    state.is_valid() && matches!(state.block().name, "sponge" | "wet_sponge")
+}
+
+pub(super) fn sponge_drop(state: BlockState) -> Option<ItemStack> {
+    if !ordinary_sponge(state) {
+        return None;
+    }
+    Some(ItemStack::new(item_by_name(state.block().name)?, 1))
+}
+
 pub(super) fn plain_harvest_drops(config: &crate::config::ServerConfig, state: BlockState) -> bool {
     (config.experimental_ripe_fruit_harvest && ripe_fruit(state))
         || (config.experimental_sea_lantern_harvest && sea_lantern(state))
         || (config.experimental_clay_harvest && ordinary_clay(state))
         || (config.experimental_shroomlight_harvest && ordinary_shroomlight(state))
+        || (config.experimental_sponge_harvest && ordinary_sponge(state))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -197,6 +209,11 @@ impl MiningState {
     pub(super) fn start_shroomlight(&mut self, tick: u64, sample: MiningSample) -> bool {
         // Hardness 1, no harvest-tool requirement: 30 ticks with a dry grounded empty hand.
         self.start_with_budget(tick, sample, ordinary_shroomlight(sample.state).then_some(30))
+    }
+
+    pub(super) fn start_sponge(&mut self, tick: u64, sample: MiningSample) -> bool {
+        // Both normal forms have 0.6 hardness and no correct-tool requirement.
+        self.start_with_budget(tick, sample, ordinary_sponge(sample.state).then_some(18))
     }
 
     fn start_with_budget(&mut self, tick: u64, sample: MiningSample, budget: Option<u64>) -> bool {
@@ -428,6 +445,34 @@ mod tests {
         assert!(!mining.finish(209, sample));
         for other in ["glass_pane", "white_stained_glass", "white_stained_glass_pane"] {
             assert!(empty_hand_break_ticks(BlockState::parse(other).unwrap()).is_none());
+        }
+    }
+
+    #[test]
+    fn exact_dry_or_wet_sponge_preserves_its_item_and_needs_the_entire_hand_budget() {
+        let block = |name| BlockState::default_of(name).unwrap();
+        assert_eq!(sponge_drop(block("clay")), None);
+        for (name, other) in [("sponge", "wet_sponge"), ("wet_sponge", "sponge")] {
+            let this = MiningSample {
+                state: block(name),
+                ..sample()
+            };
+            let replaced = MiningSample {
+                state: block(other),
+                ..this
+            };
+            assert_eq!(
+                sponge_drop(this.state),
+                Some(ItemStack::new(item_by_name(name).unwrap(), 1))
+            );
+            let mut mining = MiningState::default();
+            assert!(mining.start_sponge(10, this));
+            assert!(!mining.finish(27, this));
+            assert!(mining.start_sponge(30, this));
+            assert!(!mining.finish(48, replaced));
+            assert!(mining.start_sponge(50, this));
+            assert!(mining.finish(68, this));
+            assert!(!mining.finish(69, this));
         }
     }
 

@@ -56,14 +56,22 @@ pub(in crate::game) fn toggle_door(
     Some(if lower { [a, b] } else { [b, a] })
 }
 
-/// Only an initially known stone floor and an exact wooden, iron or copper door
+pub(in crate::game) fn known_door_floor(floor: BlockState) -> bool {
+    floor.is_valid()
+        && (floor.block().name == "stone"
+            || (floor.block().name == "stone_slab"
+                && floor.get("waterlogged") == Some("false")
+                && matches!(floor.get("type"), Some("top" | "double"))))
+}
+
+/// Only a known full upper stone face and an exact wooden, iron or copper door
 /// pair are in scope. Never infer the missing half from the visible half.
-pub(in crate::game) fn door_loses_stone_floor(
+pub(in crate::game) fn door_loses_known_floor(
     floor: BlockState,
     lower: Option<BlockState>,
     upper: Option<BlockState>,
 ) -> bool {
-    if !floor.is_valid() || floor.block().name != "stone" {
+    if !known_door_floor(floor) {
         return false;
     }
     let Some(lower) = lower.filter(|state| state.is_valid()) else {
@@ -164,6 +172,21 @@ mod tests {
     }
 
     #[test]
+    fn exact_paired_door_loses_dry_upper_slab_but_not_partial_or_wet_floor() {
+        for name in ["oak_door", "iron_door", "waxed_copper_door"] {
+            let lower = door(name);
+            let upper = lower.with("half", "upper");
+            for half in ["top", "bottom", "double"] {
+                let dry = BlockState::parse(&format!("stone_slab[type={half},waterlogged=false]")).unwrap();
+                assert_eq!(door_loses_known_floor(dry, Some(lower), upper), half != "bottom");
+                assert!(!door_loses_known_floor(dry, Some(lower), None));
+            }
+            let wet = BlockState::parse("stone_slab[type=top,waterlogged=true]").unwrap();
+            assert!(!door_loses_known_floor(wet, Some(lower), upper));
+        }
+    }
+
+    #[test]
     fn exact_wooden_iron_and_copper_pairs_lose_only_a_known_stone_floor() {
         let stone = BlockState::default_of("stone").unwrap();
         for name in [
@@ -181,24 +204,24 @@ mod tests {
         ] {
             let lower = door(name);
             let upper = lower.with("half", "upper");
-            assert!(door_loses_stone_floor(stone, Some(lower), upper));
-            assert!(!door_loses_stone_floor(BlockState::AIR, Some(lower), upper));
-            assert!(!door_loses_stone_floor(stone, None, upper));
-            assert!(!door_loses_stone_floor(stone, Some(lower), None));
-            assert!(!door_loses_stone_floor(stone, upper, Some(lower)));
-            assert!(!door_loses_stone_floor(
+            assert!(door_loses_known_floor(stone, Some(lower), upper));
+            assert!(!door_loses_known_floor(BlockState::AIR, Some(lower), upper));
+            assert!(!door_loses_known_floor(stone, None, upper));
+            assert!(!door_loses_known_floor(stone, Some(lower), None));
+            assert!(!door_loses_known_floor(stone, upper, Some(lower)));
+            assert!(!door_loses_known_floor(
                 stone,
                 Some(lower),
                 upper.unwrap().with("open", "false")
             ));
-            assert!(!door_loses_stone_floor(
+            assert!(!door_loses_known_floor(
                 stone,
                 Some(lower),
                 upper.unwrap().with("hinge", "left")
             ));
         }
         let copper = door("copper_door");
-        assert!(!door_loses_stone_floor(
+        assert!(!door_loses_known_floor(
             stone,
             Some(copper),
             door("waxed_copper_door").with("half", "upper")

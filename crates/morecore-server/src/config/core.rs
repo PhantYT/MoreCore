@@ -78,6 +78,7 @@ experimental-ripe-fruit-harvest = false
 # Timed empty-hand clay ball harvest; needs volatile mining and ground items.
 experimental-clay-harvest = false
 experimental-shroomlight-harvest = false
+experimental-sponge-harvest = false
 # Optional attested Survival sugar-cane planting on real wet substrate.
 experimental-survival-cane-planting = false
 experimental-survival-cactus-planting = false
@@ -346,6 +347,7 @@ pub struct WorldSection {
     pub experimental_sea_lantern_harvest: bool,
     pub experimental_clay_harvest: bool,
     pub experimental_shroomlight_harvest: bool,
+    pub experimental_sponge_harvest: bool,
     pub dimension: String,
     pub generator: String,
     pub multiworld: bool,
@@ -368,6 +370,7 @@ impl Default for WorldSection {
             experimental_sea_lantern_harvest: false,
             experimental_clay_harvest: false,
             experimental_shroomlight_harvest: false,
+            experimental_sponge_harvest: false,
             experimental_ground_items: false,
             experimental_cactus_item_contact: false,
             experimental_static_item_merging: false,
