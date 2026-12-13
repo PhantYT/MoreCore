@@ -93,13 +93,19 @@ const testFurnaceMeal = animalMeal !== null || testFurnacePork || testFurnaceCod
 const testFurnaceRightSplit = process.env.MC_PLAIN_FURNACE_RIGHT_SPLIT === '1'
 const testFurnaceShiftWhole = process.env.MC_PLAIN_FURNACE_SHIFT_STACK === '1'
 const testFurnaceStack = testFurnaceShiftWhole || testFurnaceMeal || testFurnaceRightSplit || testFurnacePotato || process.env.MC_PLAIN_FURNACE_STACK === '1'
-const testFurnaceOakPlanks = process.env.MC_PLAIN_FURNACE_OAK_PLANKS === '1'
+const furnacePlankWood = process.env.MC_PLAIN_FURNACE_PLANKS_WOOD ??
+  (process.env.MC_PLAIN_FURNACE_OAK_PLANKS === '1' ? 'oak' : null)
+assert.ok(furnacePlankWood === null || ['oak', 'spruce', 'birch', 'jungle', 'acacia', 'dark_oak'].includes(furnacePlankWood),
+  'Choose a supported classic plank species')
+const testFurnaceWoodenPlanks = furnacePlankWood !== null
+const fixtureLog = `${furnacePlankWood}_log`
+const fixturePlanks = `${furnacePlankWood}_planks`
 const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnaceKelpBlock = process.env.MC_PLAIN_FURNACE_KELP_BLOCK === '1'
 const testFurnaceCoalBlock = process.env.MC_PLAIN_FURNACE_COAL_BLOCK === '1'
 const testFurnaceSolidFuelCraft = testFurnaceKelpBlock || testFurnaceCoalBlock
 const testFurnace = testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceSolidFuelCraft || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothStone || testFurnaceSmoothQuartz ||
-  testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceOakPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
+  testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceWoodenPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchGoldConversion = process.env.MC_PLAIN_WORKBENCH_GOLD_CONVERSION === '1'
 const testWorkbenchGoldenCarrot = process.env.MC_PLAIN_WORKBENCH_GOLDEN_CARROT === '1'
 const testWorkbenchRabbitStew = process.env.MC_PLAIN_WORKBENCH_RABBIT_STEW === '1'
@@ -553,14 +559,14 @@ async function check (server, state, index, enabled, stems) {
         console.log(`PASS ${state.version}: ${fuel} crafted in game buys ${fuelDuration} heat ticks once; two real furnace portions conserve the spare ingredient.`)
         return
       }
-      if (testFurnaceOakPlanks) {
-        await receiveFurnaceMaterial('oak_log', 1, 37, true)
+      if (testFurnaceWoodenPlanks) {
+        await receiveFurnaceMaterial(fixtureLog, 1, 37, true)
         const beef = itemName(state.slots[36])
-        await perform(37, {}, true, { 36: beef, cursor: 'oak_log:1' }, 'lift trusted log')
-        await perform(1, {}, true, { 0: 'oak_planks:4', 1: 'oak_log:1', 36: beef },
+        await perform(37, {}, true, { 36: beef, cursor: `${fixtureLog}:1` }, 'lift trusted log')
+        await perform(1, {}, true, { 0: `${fixturePlanks}:4`, 1: `${fixtureLog}:1`, 36: beef },
           'show real crafting preview')
-        await perform(0, {}, true, { 36: beef, cursor: 'oak_planks:4' }, 'craft ordinary oak planks')
-        await perform(37, {}, true, { 36: beef, 37: 'oak_planks:4' }, 'store crafted fuel')
+        await perform(0, {}, true, { 36: beef, cursor: `${fixturePlanks}:4` }, 'craft ordinary planks')
+        await perform(37, {}, true, { 36: beef, 37: `${fixturePlanks}:4` }, 'store crafted fuel')
       } else {
         await receiveFurnaceMaterial(testFurnaceCharcoal ? 'charcoal' : 'coal', 2, 37, true)
       }
@@ -1026,7 +1032,7 @@ async function check (server, state, index, enabled, stems) {
         console.log(`PASS ${state.version}: backed stacked ${input} cooks twice from one coal without restaging, unspent input and reserved result reconcile exactly on close; right split=${testFurnaceRightSplit}.`)
         return
       }
-      if (testFurnaceOakPlanks) {
+      if (testFurnaceWoodenPlanks) {
         state.bot.chat('/give @s minecraft:dirt 1')
         await wait(() => itemName(state.slots[38]) === 'dirt:1', 'non-fuel fixture missing')
         let live = await open()
@@ -1036,16 +1042,16 @@ async function check (server, state, index, enabled, stems) {
         const first = state.packets.length
         const firstStarted = performance.now()
         live = await action(live, 31, 1, 0)
-        assert.equal(itemName(live.items[1]), 'oak_planks:1')
+        assert.equal(itemName(live.items[1]), `${fixturePlanks}:1`)
         const id = live.windowId
         const sinceFirst = predicate => state.packets.slice(first).find(p => p.windowId === id && predicate(p))
         const tracked = (property, value) => sinceFirst(p =>
           p.name === 'craft_progress_bar' && p.property === property && p.value === value)
-        await wait(() => tracked(1, 300), 'wrong oak plank fuel duration')
+        await wait(() => tracked(1, 300), 'wrong plank fuel duration')
         const done = () => sinceFirst(p => p.name === 'window_items' && itemName(p.items[2]) === 'cooked_beef:1')
-        await wait(done, 'oak plank cook did not complete')
-        assert.ok(performance.now() - firstStarted > 9000, 'oak plank cook completed early')
-        await wait(() => tracked(0, 100), 'oak plank should leave 100 paid heat ticks')
+        await wait(done, 'plank cook did not complete')
+        assert.ok(performance.now() - firstStarted > 9000, 'plank cook completed early')
+        await wait(() => tracked(0, 100), 'plank should leave 100 paid heat ticks')
         live = await action(done(), 2, 1, 0)
         const second = state.packets.length
         live = await action(live, 30, 1, 0)
@@ -1057,11 +1063,11 @@ async function check (server, state, index, enabled, stems) {
           p.windowId === id && itemName(p.items[2]) !== null), 'insufficient heat cooked a second portion')
         await close(live)
         assert.equal(itemName(state.slots[36]), 'beef:1')
-        assert.equal(itemName(state.slots[37]), 'oak_planks:3')
+        assert.equal(itemName(state.slots[37]), `${fixturePlanks}:3`)
         assert.equal(itemName(state.slots[38]), 'dirt:1')
         assert.equal(itemName(state.slots[44]), 'cooked_beef:1')
         assertFurnaceGround()
-        console.log(`PASS ${state.version}: oak planks pay 300 heat ticks, 100 decays without a second portion; wrong fuel refused and exact inventory conserved.`)
+        console.log(`PASS ${state.version}: planks pay 300 heat ticks, 100 decays without a second portion; wrong fuel refused and exact inventory conserved.`)
         return
       }
       if (testFurnaceCharcoal) {

@@ -361,6 +361,24 @@ pub(in crate::game) fn grow_naturally(
     state.with("age", AGES[next_age])
 }
 
+/// The first bone-meal use grows a small-leaf stalk above a supported
+/// sapling, then replaces that sapling with a default leafless stalk.
+pub(in crate::game) fn bamboo_sapling_bone_meal(
+    sapling: BlockState,
+    floor: Option<BlockState>,
+    above: Option<BlockState>,
+) -> Option<(BlockState, BlockState)> {
+    if !sapling.is_valid()
+        || sapling.block().name != "bamboo_sapling"
+        || !floor.is_some_and(super::crop_soil::bamboo_sapling_floor)
+        || !above.is_some_and(|s| s.is_valid() && s.is_air())
+    {
+        return None;
+    }
+    let base = BlockState::default_of("bamboo")?;
+    Some((base, base.with("leaves", "small")?))
+}
+
 /// A rooted dirt block grows one static hanging root only into witnessed
 /// air directly beneath it. The original rooted dirt remains untouched.
 pub(in crate::game) fn rooted_dirt_bone_meal(
@@ -376,6 +394,37 @@ pub(in crate::game) fn rooted_dirt_bone_meal(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exact_first_bamboo_fertilizer_grows_two_supported_stalk_states() {
+        let sapling = block("bamboo_sapling");
+        let grass = Some(block("grass_block"));
+        let air = Some(BlockState::AIR);
+        assert_eq!(
+            bamboo_sapling_bone_meal(sapling, grass, air),
+            Some((
+                block("bamboo[age=0,leaves=none,stage=0]"),
+                block("bamboo[age=0,leaves=small,stage=0]")
+            ))
+        );
+        for floor in [
+            None,
+            Some(block("stone")),
+            Some(block("bamboo")),
+            Some(BlockState(u16::MAX)),
+        ] {
+            assert_eq!(bamboo_sapling_bone_meal(sapling, floor, air), None);
+        }
+        for above in [
+            None,
+            Some(block("water[level=0]")),
+            Some(block("bamboo")),
+            Some(BlockState(u16::MAX)),
+        ] {
+            assert_eq!(bamboo_sapling_bone_meal(sapling, grass, above), None);
+        }
+        assert_eq!(bamboo_sapling_bone_meal(block("bamboo"), grass, air), None);
+    }
+
     #[test]
     fn exact_rooted_dirt_bone_meal_only_adds_hanging_roots_to_known_air() {
         let block = |s: &str| BlockState::parse(s).unwrap();

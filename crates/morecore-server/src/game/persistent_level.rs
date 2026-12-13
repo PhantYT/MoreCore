@@ -1763,6 +1763,14 @@ fn safe_import_spawn(chunk: &morecore_world::Chunk, p: BlockPos) -> bool {
                 | "obsidian"
                 | "crying_obsidian"
                 | "stone"
+                | "granite"
+                | "diorite"
+                | "andesite"
+                | "deepslate"
+                | "tuff"
+                | "calcite"
+                | "sandstone"
+                | "red_sandstone"
                 | "cobblestone"
                 | "blackstone"
                 | "basalt"
@@ -2236,6 +2244,43 @@ mod tests {
             384,
             BlockPos::new(-1, 319, 0)
         ));
+    }
+
+    #[test]
+    fn imported_spawn_accepts_stable_natural_stone_but_not_hazards_or_partial_floors() {
+        use morecore_types::ChunkPos;
+        use morecore_world::Chunk;
+
+        let mut chunk = Chunk::new(ChunkPos::new(0, 0), -64, 384, 0);
+        let spawn = BlockPos::new(3, -18, 3);
+        for floor in [
+            "granite",
+            "diorite",
+            "andesite",
+            "deepslate",
+            "tuff",
+            "calcite",
+            "sandstone",
+            "red_sandstone",
+        ] {
+            chunk
+                .set_block(3, -19, 3, BlockState::parse(floor).unwrap())
+                .unwrap();
+            assert!(safe_import_spawn(&chunk, spawn), "{floor}");
+        }
+        for floor in ["sand", "gravel", "magma_block", "sandstone_slab", "water"] {
+            chunk
+                .set_block(3, -19, 3, BlockState::parse(floor).unwrap())
+                .unwrap();
+            assert!(!safe_import_spawn(&chunk, spawn), "{floor}");
+        }
+        chunk
+            .set_block(3, -19, 3, BlockState::parse("deepslate").unwrap())
+            .unwrap();
+        chunk
+            .set_block(3, -17, 3, BlockState::parse("water").unwrap())
+            .unwrap();
+        assert!(!safe_import_spawn(&chunk, spawn));
     }
 
     #[test]

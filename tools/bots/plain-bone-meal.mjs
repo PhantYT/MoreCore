@@ -18,10 +18,11 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-bone-meal-'))
 const binary = process.env.MC_PLAIN_BONE_MEAL_BINARY
   ? resolve(process.env.MC_PLAIN_BONE_MEAL_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const bambooMeal = process.env.MC_PLAIN_BAMBOO_SAPLING_BONE_MEAL === '1'
 const rootedMeal = process.env.MC_PLAIN_ROOTED_DIRT_BONE_MEAL === '1'
 const berryMeal = process.env.MC_PLAIN_BERRY_BONE_MEAL === '1'
 const stemHarvest = process.env.MC_PLAIN_STEM_HARVEST === '1'
-assert.ok([rootedMeal, berryMeal, stemHarvest].filter(Boolean).length <= 1, 'choose one specialized bone meal fixture')
+assert.ok([bambooMeal, rootedMeal, berryMeal, stemHarvest].filter(Boolean).length <= 1, 'choose one specialized bone meal fixture')
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -189,6 +190,38 @@ async function check (server, actor, viewer, enabled) {
     hand: 0, location: support, direction, cursorX: direction === 5 ? 1 : 0.5, cursorY, cursorZ: 0.5,
     insideBlock: false, worldBorderHit: false, sequence
   })
+  if (bambooMeal) {
+    const open = corner
+    const blocked = open.offset(2, 0, 0)
+    const cap = blocked.offset(0, 1, 0)
+    const top = open.offset(0, 1, 0)
+    for (const pos of [open, blocked]) {
+      provision('bamboo', 0)
+      use(pos.offset(0, -1, 0))
+      await wait(() => has(pos, 'bamboo_sapling'), 'actual bamboo sapling did not place on grass')
+    }
+    actor.bot.chat(`/setblock ${cap.x} ${cap.y} ${cap.z} stone`)
+    await wait(() => has(cap, 'stone'), 'cannot prepare occupied upper cell')
+    provision('bone_meal', 2, 2)
+    use(blocked)
+    await sendFence()
+    assert.ok(has(blocked, 'bamboo_sapling') && has(cap, 'stone'), 'fertilizer overwrote occupied sky')
+    use(open)
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: actual bone meal used on a bamboo sapling above grass and below confirmed air.`)
+    const stalk = (pos, leaves) => has(pos, 'bamboo') && clients.every(state => {
+      const props = state.bot.blockAt(pos)?.getProperties()
+      return String(props?.age) === '0' && props?.leaves === leaves && String(props?.stage) === '0'
+    })
+    await wait(() => enabled ? stalk(open, 'none') && stalk(top, 'small') :
+      has(open, 'bamboo_sapling') && has(top, 'air'), 'first bamboo fertilizer did not match the opt-in rule')
+    use(open)
+    await sendFence()
+    assert.ok(has(top.offset(0, 1, 0), 'air') && (enabled ? stalk(open, 'none') && stalk(top, 'small') :
+      has(open, 'bamboo_sapling') && has(top, 'air')), 'fertilizer changed beyond the first two stalk states')
+    console.log(`PASS ${actor.version}: first bamboo stalk transition and occupied upper control (flag ${enabled}).`)
+    return
+  }
   if (rootedMeal) {
     const soil = corner
     if (!actor.bot.registry.itemsByName.rooted_dirt) {

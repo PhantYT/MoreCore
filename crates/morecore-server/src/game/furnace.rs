@@ -12,7 +12,7 @@ const COOK_TICKS: i16 = 200;
 const COAL_TICKS: i16 = 1600;
 const COAL_BLOCK_TICKS: i16 = 16_000;
 const DRIED_KELP_BLOCK_TICKS: i16 = 4_000;
-const OAK_PLANKS_TICKS: i16 = 300;
+const WOODEN_PLANKS_TICKS: i16 = 300;
 const FIRST_BACKPACK: usize = 3;
 pub(super) const SLOTS: usize = FIRST_BACKPACK + 36;
 const RECIPES: &[(&str, &str)] = &[
@@ -48,7 +48,8 @@ fn fuel_ticks(item: u16) -> Option<i16> {
         "coal" | "charcoal" => Some(COAL_TICKS),
         "coal_block" => Some(COAL_BLOCK_TICKS),
         "dried_kelp_block" => Some(DRIED_KELP_BLOCK_TICKS),
-        "oak_planks" => Some(OAK_PLANKS_TICKS),
+        "oak_planks" | "spruce_planks" | "birch_planks" | "jungle_planks" | "acacia_planks"
+        | "dark_oak_planks" => Some(WOODEN_PLANKS_TICKS),
         _ => None,
     }
 }
@@ -1405,6 +1406,44 @@ mod tests {
         assert_eq!(f.backpack[27], Some(item(raw, 1)));
         assert_eq!(f.backpack[28], Some(item("coal", 1)));
         assert_eq!(f.backpack[35], Some(item(cooked, 2)));
+    }
+
+    #[test]
+    fn classic_wooden_planks_pay_300_ticks_but_nether_planks_do_not_burn() {
+        for name in [
+            "oak_planks",
+            "spruce_planks",
+            "birch_planks",
+            "jungle_planks",
+            "acacia_planks",
+            "dark_oak_planks",
+        ] {
+            let plank = item(name, 1);
+            let mut backpack = [None; 36];
+            backpack[27] = Some(item("beef", 1));
+            backpack[28] = Some(item(name, 2));
+            let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert_eq!(fuel_ticks(plank.item), Some(300));
+            assert!(f.click(30, 1, 0));
+            assert!(f.click(31, 1, 0));
+            for tick in 0..200 {
+                assert!(f.tick(tick).is_none());
+            }
+            let done = f.tick(200).unwrap();
+            f.adopt(done);
+            assert_eq!(f.properties(200), [100, 300, 0, 200]);
+            assert_eq!(f.backpack[28], Some(plank));
+            assert_eq!(f.contents().0[2], Some(item("cooked_beef", 1)));
+        }
+        for name in ["crimson_planks", "warped_planks", "dirt"] {
+            let fuel = item(name, 1);
+            let mut backpack = [None; 36];
+            backpack[28] = Some(fuel);
+            let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert_eq!(fuel_ticks(fuel.item), None);
+            assert!(!f.click(31, 1, 0));
+            assert_eq!(f.backpack[28], Some(fuel));
+        }
     }
 
     #[test]

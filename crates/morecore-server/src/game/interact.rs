@@ -7320,6 +7320,36 @@ impl Region {
             .is_some_and(|(bottom, top)| self.change_blocks(ctx, &[(pos, bottom), (upper, top)], None));
         }
         if p.game_mode == GameMode::Creative
+            && hand == Hand::Main
+            && let Some(sapling) = self
+                .chunks
+                .loaded_terrain_block(pos)
+                .filter(|s| s.is_valid() && s.block().name == "bamboo_sapling")
+        {
+            let Some(y) = pos.y.checked_add(1).filter(|&y| y <= ctx.world.max_y()) else {
+                return false;
+            };
+            let above = BlockPos::new(pos.x, y, pos.z);
+            let floor = pos.relative(Direction::Down);
+            let Some((base, top)) = block::crop_grow::bamboo_sapling_bone_meal(
+                sapling,
+                self.chunks.loaded_terrain_block(floor),
+                self.chunks.loaded_terrain_block(above),
+            ) else {
+                return false;
+            };
+            let [x, y, z] = p.pos;
+            return self.vetted_terrain_item_target(ctx, player, above)
+                && clear_mining_ray([x, y + eye_height(p), z], pos, face, |sample| {
+                    self.may_use(sample.chunk())
+                        && self
+                            .chunks
+                            .loaded_terrain_block(sample)
+                            .is_some_and(BlockState::is_air)
+                })
+                && self.change_blocks(ctx, &[(pos, base), (above, top)], None);
+        }
+        if p.game_mode == GameMode::Creative
             && p.version != ProtocolVersion::V1_16_5
             && hand == Hand::Main
             && let Some(rooted) = self

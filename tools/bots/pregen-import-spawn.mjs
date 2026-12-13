@@ -55,7 +55,7 @@ const level = gzipSync(nbt.writeUncompressed(nbt.comp({
   })
 })))
 
-function syntheticRegion (bottom) {
+function syntheticRegion (bottom, floor) {
   const payload = nbt.writeUncompressed(nbt.comp({
     DataVersion: nbt.int(dataVersion),
     xPos: nbt.int(0),
@@ -64,7 +64,7 @@ function syntheticRegion (bottom) {
     Status: nbt.string('minecraft:full'),
     sections: nbt.list(nbt.comp([{
       Y: nbt.byte(4),
-      block_states: nbt.comp({ palette: nbt.list(nbt.comp([{ Name: nbt.string('minecraft:stone') }])) })
+      block_states: nbt.comp({ palette: nbt.list(nbt.comp([{ Name: nbt.string(floor) }])) })
     }]))
   }))
   assert.ok(payload.length + 5 <= sector)
@@ -75,7 +75,7 @@ function syntheticRegion (bottom) {
   payload.copy(region, 2 * sector + 5)
   return region
 }
-const region = syntheticRegion(-4)
+const region = syntheticRegion(-4, 'minecraft:deepslate')
 
 function run (args, status) {
   const result = spawnSync(binary, args, { cwd: root, encoding: 'utf8', timeout: 15_000 })
@@ -140,9 +140,9 @@ try {
   assert.deepEqual(await readdir(join(source, 'region')), ['r.0.0.mca'])
   assert.deepEqual(await readFile(join(source, 'level.dat')), level)
   assert.deepEqual(await readFile(join(source, 'region', 'r.0.0.mca')), region)
-  console.log('Native spawn import: safe override persisted; blocked, absent, and existing destinations refused; source bytes unchanged.')
+  console.log('Native spawn import: safe override on deepslate persisted; blocked, absent, and existing destinations refused; source bytes unchanged.')
 
-  const alternate = syntheticRegion(0)
+  const alternate = syntheticRegion(0, 'minecraft:stone')
   for (const dir of ['DIM-1', 'DIM1']) {
     await mkdir(join(source, dir, 'region'), { recursive: true })
     await writeFile(join(source, dir, 'region', 'r.0.0.mca'), alternate)
