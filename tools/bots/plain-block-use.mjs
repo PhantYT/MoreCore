@@ -67,12 +67,13 @@ const firstCompostFixture = firstPlantsCompostFixture || process.env.MC_PLAIN_CO
 const heldCompostExtractFixture = process.env.MC_PLAIN_COMPOSTER_HELD_EXTRACT === '1'
 const composterFixture = heldCompostExtractFixture || firstCompostFixture || process.env.MC_PLAIN_COMPOSTERS === '1'
 const survivalSpongeFixture = process.env.MC_PLAIN_SURVIVAL_SPONGE_POCKET === '1'
+const spongeRailFixture = process.env.MC_PLAIN_SPONGE_RAIL === '1'
 const spongeCandleFixture = process.env.MC_PLAIN_SPONGE_CANDLE === '1'
 const spongeLanternFixture = process.env.MC_PLAIN_SPONGE_FLOOR_LANTERN === '1'
 const spongePickleFixture = process.env.MC_PLAIN_SPONGE_SEA_PICKLE === '1'
 const spongeSlabFixture = process.env.MC_PLAIN_SPONGE_WET_SLAB === '1'
 const spongePlantFixture = process.env.MC_PLAIN_SPONGE_SEAGRASS === '1'
-const spongeFixture = spongeCandleFixture || spongeLanternFixture || spongePickleFixture || survivalSpongeFixture || spongePlantFixture || spongeSlabFixture || process.env.MC_PLAIN_SPONGE_POCKETS === '1'
+const spongeFixture = spongeRailFixture || spongeCandleFixture || spongeLanternFixture || spongePickleFixture || survivalSpongeFixture || spongePlantFixture || spongeSlabFixture || process.env.MC_PLAIN_SPONGE_POCKETS === '1'
 const lilyFixture = process.env.MC_PLAIN_LILY_PADS === '1'
 const lilyFrostFixture = process.env.MC_PLAIN_LILY_PADS_FROSTED_ICE === '1'
 const lilyIceFixture = lilyFrostFixture || process.env.MC_PLAIN_LILY_PADS_ICE === '1'
@@ -283,7 +284,7 @@ async function launch (label, experimental) {
       (stoneSlabBucketFixture && experimental ? 'experimental-water-bucket-slab = true\n' : '') +
       (slabDrainFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:stone,minecraft:${drainSlabName}[waterlogged=true]"\n` : '') +
       ((slabDrainFixture || campfireDrainFixture || candleDrainFixture || seededContainedDrain || railBucketFixture) && experimental ? 'experimental-empty-bucket-slab = true\n' : '') +
-      (spongeFixture ? `flat-layers = "minecraft:bedrock,${(spongePickleFixture || spongeLanternFixture || spongeCandleFixture) ? 'minecraft:dirt,minecraft:stone' : '2*minecraft:dirt'},minecraft:water[level=0]"\n` : '') +
+      (spongeFixture ? `flat-layers = "minecraft:bedrock,${(spongePickleFixture || spongeLanternFixture || spongeCandleFixture || spongeRailFixture) ? 'minecraft:dirt,minecraft:stone' : '2*minecraft:dirt'},minecraft:water[level=0]"\n` : '') +
       ((spongeFixture && experimental) || survivalSpongeFixture ? 'experimental-sponge-source-pockets = true\n' : '') +
       (survivalSpongeFixture ? 'experimental-ground-items = true\nexperimental-plain-inventory = true\nexperimental-plain-crafting = true\n' : '') +
       (survivalSpongeFixture && experimental ? 'experimental-survival-sponge-pockets = true\n' : '') +
@@ -2322,6 +2323,17 @@ async function check (server, actor, viewer, enabled) {
       ? 'waxed_oxidized_copper_lantern' : actor.legacy ? 'lantern' : 'soul_lantern'
     const mountedLamp = wet => have(source, lampName) && both(state =>
       property(state, source, 'hanging') === 'false' && property(state, source, 'waterlogged') === String(wet))
+    const hasWetRails = spongeRailFixture && !actor.legacy
+    let trackShape
+    const track = wet => have(source, 'rail') && both(state =>
+      property(state, source, 'shape') === trackShape && property(state, source, 'waterlogged') === String(wet))
+    if (hasWetRails) {
+      await place('rail', 0, source)
+      trackShape = property(actor, source, 'shape')
+      assert.ok(['north_south', 'east_west'].includes(trackShape) && track(true),
+        'actual held rail did not contain the exact source')
+      console.log(`CONTROL ${actor.version}: actual wet straight rail holds the sole enclosed water (flag ${enabled}).`)
+    }
     const hasCandles = spongeCandleFixture && Boolean(actor.bot.registry.itemsByName.red_candle)
     const candleStack = wet => have(source, 'red_candle') && both(state =>
       property(state, source, 'candles') === '2' && property(state, source, 'lit') === 'false' &&
@@ -2413,11 +2425,11 @@ async function check (server, actor, viewer, enabled) {
     select(1)
     use(center.offset(0, -1, 0), 1, [0.5, 1, 0.5])
     if (enabled) {
-      await wait(() => have(center, 'wet_sponge') && (spongeSlabFixture ? slab(false) : spongePickleFixture ? pickles(false) : spongeLanternFixture ? mountedLamp(false) : hasCandles ? candleStack(false) : have(source, 'air')),
+      await wait(() => have(center, 'wet_sponge') && (spongeSlabFixture ? slab(false) : spongePickleFixture ? pickles(false) : spongeLanternFixture ? mountedLamp(false) : hasWetRails ? track(false) : hasCandles ? candleStack(false) : have(source, 'air')),
         'bounded pocket did not absorb its exact water cells atomically')
     } else {
       await wait(() => have(center, 'sponge'), 'default off did not leave the sponge dry')
-      assert.ok(spongeSlabFixture ? slab(true) : spongePickleFixture ? pickles(true) : spongeLanternFixture ? mountedLamp(true) : hasCandles ? candleStack(true) : spongePlantFixture ? have(source, 'seagrass') : isSource(source), 'default off drained neighboring source')
+      assert.ok(spongeSlabFixture ? slab(true) : spongePickleFixture ? pickles(true) : spongeLanternFixture ? mountedLamp(true) : hasWetRails ? track(true) : hasCandles ? candleStack(true) : spongePlantFixture ? have(source, 'seagrass') : isSource(source), 'default off drained neighboring source')
     }
     await place('sponge', 1, open)
     await sendFence()

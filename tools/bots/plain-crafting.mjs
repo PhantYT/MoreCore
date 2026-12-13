@@ -81,7 +81,8 @@ const testWorkbenchMossy = process.env.MC_PLAIN_WORKBENCH_MOSSY === '1'
 const testWorkbenchMossyBricks = process.env.MC_PLAIN_WORKBENCH_MOSSY_BRICKS === '1'
 const testWorkbenchChiseled = process.env.MC_PLAIN_WORKBENCH_CHISELED === '1'
 const testWorkbenchNetherMasonry = process.env.MC_PLAIN_WORKBENCH_NETHER_MASONRY === '1'
-const testWorkbenchCoalBlock = testWorkbenchNetherMasonry || testWorkbenchChiseled || testWorkbenchMossyBricks || testWorkbenchMossy || testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
+const testWorkbenchQuartzMasonry = process.env.MC_PLAIN_WORKBENCH_QUARTZ_MASONRY === '1'
+const testWorkbenchCoalBlock = testWorkbenchQuartzMasonry || testWorkbenchNetherMasonry || testWorkbenchChiseled || testWorkbenchMossyBricks || testWorkbenchMossy || testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -1680,6 +1681,36 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 38: 'redstone:1', 40: 'note_block:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: eight 2×2-crafted planks surround center dust, yielding exactly one note block into the numbered hotbar slot.`)
+      return
+    }
+
+    if (testWorkbenchQuartzMasonry) {
+      await receiveFurnaceMaterial('quartz_block', 10, 37, true)
+      await receiveFurnaceMaterial('smooth_quartz', 10, 38, true)
+      const stage = async (window, source, cells) => {
+        let live = await action(window, source, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return action(live, source, 0, 0)
+      }
+      let live = await stage(await open(), 38, [1, 2])
+      live = await stage(live, 39, [3])
+      assert.equal(itemName(live.items[0]), null, 'smooth and ordinary quartz must not mix')
+      await close(await action(live, 0, 1, 0, false))
+      for (const [source, prefix] of [[38, 'quartz'], [39, 'smooth_quartz']]) {
+        for (const [cells, product] of [[[7, 8, 9], 'slab:6'], [[3, 5, 6, 7, 8, 9], 'stairs:4']]) {
+          live = await stage(await open(), source, cells)
+          assert.equal(itemName(live.items[0]), `${prefix}_${product}`)
+          await close(await action(live, 0, 1, 0))
+        }
+      }
+      live = await stage(await open(), 45, [5, 8])
+      assert.equal(itemName(live.items[0]), 'chiseled_quartz_block:1')
+      await close(await action(live, 0, 1, 0))
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'quartz_block:1', 38: 'smooth_quartz:1',
+        40: 'chiseled_quartz_block:1', 41: 'smooth_quartz_stairs:4', 42: 'smooth_quartz_slab:6',
+        43: 'quartz_stairs:4', 44: 'quartz_slab:4' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: quartz and smooth quartz shape separately, and two crafted quartz slabs make a chiseled block.`)
       return
     }
 

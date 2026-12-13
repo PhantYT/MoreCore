@@ -97,6 +97,50 @@ fn transcript(java: &Path, classes: &Path, frames: &[u8], success: bool, expect:
     assert_eq!(normalized, expect);
 }
 
+/// Decode only the fixed owned event reply. The downstream fixture must
+/// not act on a state error, a different opcode, or a partial frame.
+fn apply_owned_chat_reply(frame: &str, deliveries: &mut usize) -> Result<(), &'static str> {
+    match frame {
+        "OK CHAT delivered" => *deliveries += 1,
+        "OK CHAT cancelled" => {}
+        _ => return Err("not an owned chat outcome"),
+    }
+    Ok(())
+}
+
+fn chat_reply_handoff(java: &Path, classes: &Path) {
+    let (ok, output) = run_worker(
+        java,
+        classes,
+        b"HELLO J0-1\nLOAD\nENABLE\nEVENT join\nCHAT allow\nCHAT cancel\nCHAT allow\nDISABLE\nSTOP\n",
+        Duration::from_secs(8),
+        false,
+    )
+    .expect("worker I/O")
+    .expect("normal fixture timed out");
+    assert!(ok);
+    let output = String::from_utf8(output).unwrap();
+    let replies: Vec<_> = output.lines().collect();
+    assert_eq!(replies.len(), 9);
+    assert_eq!(
+        &replies[..4],
+        ["OK READY", "OK LOAD", "OK ENABLE", "OK EVENT join"]
+    );
+    assert_eq!(&replies[7..], ["OK DISABLE", "OK STOP"]);
+    let mut deliveries = 0;
+    for (&reply, expected) in replies[4..7].iter().zip([1, 1, 2]) {
+        apply_owned_chat_reply(reply, &mut deliveries).unwrap();
+        assert_eq!(deliveries, expected);
+    }
+    for bad in ["ERR STATE", "OK EVENT chat", "OK CHAT", "OK CHAT delivered extra"] {
+        assert!(apply_owned_chat_reply(bad, &mut deliveries).is_err());
+    }
+    assert_eq!(deliveries, 2);
+    println!(
+        "J0 owned chat reply handoff: Rust applies two deliveries, no cancellation or unrelated response"
+    );
+}
+
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let java = args.next().expect("trusted JDK java path");
@@ -215,6 +259,7 @@ fn main() {
     println!(
         "J0 owned cancelable chat: fixture monitor saw all three callbacks; two reached the downstream effect"
     );
+    chat_reply_handoff(&java, &classes);
     transcript(
         &java,
         &classes,

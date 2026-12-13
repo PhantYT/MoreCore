@@ -743,6 +743,7 @@ mod tests {
     fn exact_chiseled_masonry_personal_outputs() {
         for (source, output) in [
             ("stone_brick_slab", "chiseled_stone_bricks"),
+            ("quartz_slab", "chiseled_quartz_block"),
             ("sandstone_slab", "chiseled_sandstone"),
             ("red_sandstone_slab", "chiseled_red_sandstone"),
         ] {

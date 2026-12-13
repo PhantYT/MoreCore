@@ -58,6 +58,7 @@ pub(super) type Backpack = [Option<ItemStack>; BACKPACK];
 /// Exact outputs for two vertically paired masonry slabs.
 pub(super) fn chiseled_masonry(slab: &str) -> Option<&'static str> {
     Some(match slab {
+        "quartz_slab" => "chiseled_quartz_block",
         "stone_brick_slab" => "chiseled_stone_bricks",
         "sandstone_slab" => "chiseled_sandstone",
         "red_sandstone_slab" => "chiseled_red_sandstone",
@@ -174,6 +175,8 @@ enum Ingredient {
     CutCopper,
     Redstone,
     Quartz,
+    OrdinaryQuartzMasonry,
+    SmoothQuartz,
     GlowstoneDust,
     Glowstone,
     Torch,
@@ -254,6 +257,8 @@ impl Ingredient {
             "glowstone_dust" => Some(Self::GlowstoneDust),
             "glowstone" => Some(Self::Glowstone),
             "quartz" => Some(Self::Quartz),
+            "quartz_block" | "quartz_pillar" | "chiseled_quartz_block" => Some(Self::OrdinaryQuartzMasonry),
+            "smooth_quartz" => Some(Self::SmoothQuartz),
             "torch" => Some(Self::Torch),
             "soul_torch" => Some(Self::SoulTorch),
             "blackstone" | "cobbled_deepslate" => Some(Self::BrewingStone),
@@ -730,6 +735,14 @@ impl Workbench {
                     self.exact_material(&materials, |ingredient| ingredient == Ingredient::CutCopper)?;
                 (cut_copper_shapes(name)?.0, 6)
             }
+            STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::OrdinaryQuartzMasonry) => {
+                // Older clients expose the alternatives as independent recipes.
+                self.exact_material(&materials, |ingredient| {
+                    ingredient == Ingredient::OrdinaryQuartzMasonry
+                })?;
+                ("quartz_stairs", 4)
+            }
+            STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::SmoothQuartz) => ("smooth_quartz_stairs", 4),
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Plank) => {
                 (self.wooden_output(&materials, WoodenRecipe::Stairs)?, 4)
             }
@@ -855,6 +868,15 @@ impl Workbench {
                 ("red_nether_brick_slab", 6)
             }
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::StoneBricks) => ("stone_brick_wall", 6),
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::OrdinaryQuartzMasonry) => {
+                self.exact_material(&materials, |ingredient| {
+                    ingredient == Ingredient::OrdinaryQuartzMasonry
+                })?;
+                ("quartz_slab", 6)
+            }
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::SmoothQuartz) => {
+                ("smooth_quartz_slab", 6)
+            }
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::StoneBricks) => ("stone_brick_slab", 6),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::Stone) => ("stone_slab", 6),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::SmoothStone) => ("smooth_stone_slab", 6),
@@ -2508,6 +2530,48 @@ mod tests {
                 assert_eq!(bench.backpack, backpack);
             }
         }
+    }
+
+    #[test]
+    fn exact_quartz_masonry_outputs_keep_smooth_separate() {
+        for (source, prefix) in [
+            ("quartz_block", "quartz"),
+            ("chiseled_quartz_block", "quartz"),
+            ("quartz_pillar", "quartz"),
+            ("smooth_quartz", "smooth_quartz"),
+        ] {
+            for (cells, suffix, count) in [
+                (&[7, 8, 9][..], "slab", 6),
+                (&[3, 5, 6, 7, 8, 9][..], "stairs", 4),
+            ] {
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item(source, cells.len() as i32 + 1));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                assert!(bench.pickup(37, 0));
+                for &cell in cells {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(37, 0));
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(
+                    plan.backpack[35],
+                    Some(item(&format!("{prefix}_{suffix}"), count))
+                );
+                assert_eq!(plan.backpack[27], Some(item(source, 1)));
+            }
+        }
+        let mut backpack = [None; BACKPACK];
+        backpack[27] = Some(item("quartz_block", 3));
+        backpack[28] = Some(item("smooth_quartz", 2));
+        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+        assert!(bench.pickup(37, 0));
+        assert!(bench.pickup(1, 1));
+        assert!(bench.pickup(2, 1));
+        assert!(bench.pickup(37, 0));
+        assert!(bench.pickup(38, 0));
+        assert!(bench.pickup(3, 1));
+        assert!(bench.pickup(38, 0));
+        assert!(bench.craft_plan(false).is_none());
     }
 
     #[test]

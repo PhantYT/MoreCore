@@ -58,6 +58,19 @@ pub fn absorb(
                 && matches!(state.get("type"), Some("top" | "bottom"))
             {
                 state.with("waterlogged", "false")?
+            } else if state.block().name == "rail" && state.get("waterlogged") == Some("true") {
+                if !matches!(state.get("shape"), Some("north_south" | "east_west")) {
+                    return None;
+                }
+                let dry = state.with("waterlogged", "false")?;
+                let floor = loaded(neighbor.relative(Direction::Down)).filter(|floor| floor.is_valid())?;
+                if !super::place::isolated_rail_uses_floor(dry, floor, Direction::Up, false, |side, dy| {
+                    let p = neighbor.relative(side).offset(0, dy, 0);
+                    (p.chunk() == center.chunk()).then(|| loaded(p)).flatten()
+                }) {
+                    return None;
+                }
+                dry
             } else if let Some(supported_on) = contained_decoration_floor(state) {
                 let dry = state.with("waterlogged", "false")?;
                 let floor = loaded(neighbor.relative(Direction::Down)).filter(|floor| floor.is_valid())?;
@@ -277,6 +290,44 @@ mod tests {
                 None
             );
             assert_eq!(absorb(start, |p| loaded(p, wet, None)), None);
+        }
+    }
+
+    #[test]
+    fn exact_wet_straight_rail_drains_only_on_known_isolated_track() {
+        let start = BlockPos::new(8, 40, 8);
+        let rail = start.relative(Direction::East);
+        let floor = rail.relative(Direction::Down);
+        let other = rail.relative(Direction::East);
+        let parse = |s| BlockState::parse(s).unwrap();
+        let stone = parse("stone");
+        let water = parse("water[level=0]");
+        let wet = parse("rail[shape=east_west,waterlogged=true]");
+        let dry = wet.with("waterlogged", "false").unwrap();
+        let plan = |track, support, beside| {
+            absorb(start, |p| {
+                if p == rail {
+                    Some(track)
+                } else if p == floor {
+                    support
+                } else if p == other {
+                    beside
+                } else {
+                    Some(BlockState::AIR)
+                }
+            })
+        };
+        assert_eq!(
+            plan(wet, Some(stone), Some(water)),
+            Some(vec![(rail, dry), (other, BlockState::AIR)])
+        );
+        assert_eq!(plan(wet, Some(stone), Some(dry)), None);
+        assert_eq!(plan(wet, None, Some(water)), None);
+        for shape in ["ascending_east", "south_east"] {
+            assert_eq!(
+                plan(wet.with("shape", shape).unwrap(), Some(stone), Some(water)),
+                None
+            );
         }
     }
 
