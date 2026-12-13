@@ -88,7 +88,8 @@ def run(library, jdk):
   example.guest:
     default: not op
 """
-        expect(archive("permissions-with-inert-metadata", [("plugin.yml", VALID + permissions)]), OUTPUT)
+        expect(archive("permissions-with-inert-metadata",
+                       [("plugin.yml", VALID + b"default-permission: not op\n" + permissions)]), OUTPUT)
         zip_cases = [
             ("nested-only", [("nested/plugin.yml", VALID)]),
             ("duplicate-descriptor", [root_yml, root_yml]),
@@ -111,6 +112,9 @@ def run(library, jdk):
             ("explicit-null-command", VALID + b"commands: {ping: null}\n"),
             ("tagged-empty-command", VALID + b"commands: {ping: !!null ''}\n"),
             ("quoted-empty-command", VALID + b"commands: {ping: ''}\n"),
+            ("plugin-default-coerced-boolean", VALID + b"default-permission: yes\n"),
+            ("plugin-default-nested-object", VALID + b"default-permission: {default: op}\n"),
+            ("plugin-default-unsupported", VALID + b"default-permission: moderator\n"),
             ("duplicate-permission-name", VALID + b"permissions: {Example.Use: {}, example.use: {}}\n"),
             ("duplicate-child-permission", VALID +
                 b"permissions: {example.*: {children: {Example.Use: true, example.use: false}}}\n"),

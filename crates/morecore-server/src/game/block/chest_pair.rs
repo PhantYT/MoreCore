@@ -92,14 +92,17 @@ pub(in crate::game) fn reset_single(state: BlockState) -> Option<BlockState> {
     state.with("type", "single")
 }
 
-/// Admit clear and stained full glass cubes, not panes or other covers.
-/// Unknown and opaque blocks still block both single and paired lids.
+/// Admit the proved non-conducting glass and ice full cubes. Tinted
+/// glass blocks light but not vanilla chest lids. Unknown covers stay
+/// blocked rather than inferring redstone conductivity from appearance.
 pub(in crate::game) fn clear_lid(above: BlockState) -> bool {
     if !above.is_valid() {
         return false;
     }
     let cover = above.block().name;
-    above.is_air() || cover == "glass" || cover.ends_with("_stained_glass")
+    above.is_air()
+        || matches!(cover, "glass" | "tinted_glass" | "ice" | "frosted_ice")
+        || cover.ends_with("_stained_glass")
 }
 
 #[cfg(test)]
@@ -120,10 +123,15 @@ mod tests {
     }
 
     #[test]
-    fn clear_and_all_stained_glass_cubes_do_not_obstruct_chest_lids() {
+    fn proved_glass_and_nonconducting_ice_cubes_do_not_obstruct_chest_lids() {
         let block = |s: &str| BlockState::parse(s).unwrap();
         assert!(clear_lid(BlockState::AIR));
-        assert!(clear_lid(block("glass")));
+        for cover in ["glass", "tinted_glass", "ice"] {
+            assert!(clear_lid(block(cover)), "{cover}");
+        }
+        for age in 0..=3 {
+            assert!(clear_lid(block(&format!("frosted_ice[age={age}]"))));
+        }
         for color in [
             "white",
             "orange",
@@ -149,7 +157,8 @@ mod tests {
             "stone",
             "dirt",
             "oak_slab[type=top]",
-            "tinted_glass",
+            "packed_ice",
+            "blue_ice",
             "glass_pane",
             "barrier",
         ] {

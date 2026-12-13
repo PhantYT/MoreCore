@@ -1008,6 +1008,7 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "dirt",
     "gravel",
     "nether_brick",
+    "netherrack",
     "nether_wart",
     "oak_log",
     "coal",

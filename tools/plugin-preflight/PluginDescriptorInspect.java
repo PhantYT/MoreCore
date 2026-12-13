@@ -42,7 +42,7 @@ public final class PluginDescriptorInspect {
     private static final Set<String> FIELDS = Set.of(
         "name", "main", "version", "api-version", "depend", "softdepend", "loadbefore", "provides", "load",
         "description", "prefix", "author", "authors", "contributors", "website", "libraries", "commands", "permissions",
-        "folia-supported"
+        "folia-supported", "default-permission"
     );
     private static final Set<String> COMMAND_FIELDS = Set.of(
         "description", "usage", "aliases", "permission", "permission-message"
@@ -276,6 +276,14 @@ public final class PluginDescriptorInspect {
             && (s.getValue().equals("true") || s.getValue().equals("false"));
     }
 
+    private static void permissionDefault(Node value) throws Refused {
+        if (value == null || literalYamlBoolean(value)) return;
+        require(value instanceof ScalarNode && value.getTag().equals(Tag.STR),
+            "literal-permission-default-required");
+        String text = ((ScalarNode) value).getValue();
+        require(text.equals("op") || text.equals("not op"), "unsupported-permission-default");
+    }
+
     private static void permissions(Node node) throws Refused {
         if (node == null) return;
         var entries = map(node, null, 64, PERMISSION_NAME);
@@ -284,13 +292,7 @@ public final class PluginDescriptorInspect {
             require(names.add(entry.getKey().toLowerCase(Locale.ROOT)), "duplicate-permission-name");
             var fields = map(entry.getValue(), PERMISSION_FIELDS, PERMISSION_FIELDS.size());
             info(fields.get("description"), 512, false);
-            var defaultValue = fields.get("default");
-            if (defaultValue != null && !literalYamlBoolean(defaultValue)) {
-                require(defaultValue instanceof ScalarNode && defaultValue.getTag().equals(Tag.STR),
-                    "literal-permission-default-required");
-                String value = ((ScalarNode) defaultValue).getValue();
-                require(value.equals("op") || value.equals("not op"), "unsupported-permission-default");
-            }
+            permissionDefault(fields.get("default"));
             var children = fields.get("children");
             if (children == null) continue;
             var seen = new HashSet<String>();
@@ -307,6 +309,8 @@ public final class PluginDescriptorInspect {
         informative(values);
         commands(values.get("commands"));
         permissions(values.get("permissions"));
+        // Bukkit's plugin-wide default is inspected, never applied or exported.
+        permissionDefault(values.get("default-permission"));
         Node folia = values.get("folia-supported");
         // Validate the plugin.yml declaration without treating it as proof of
         // thread safety or exporting an execution mode to the offline planner.

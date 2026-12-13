@@ -16,7 +16,8 @@ import nbt from 'prismarine-nbt'
 import { versions } from './local-client.mjs'
 
 const stainedCoverFixture = process.env.MC_PLAIN_CHEST_STAINED_GLASS === '1'
-const glassCoverFixture = stainedCoverFixture || process.env.MC_PLAIN_CHEST_GLASS_COVER === '1'
+const iceTintedCoverFixture = process.env.MC_PLAIN_CHEST_ICE_TINTED_COVER === '1'
+const glassCoverFixture = iceTintedCoverFixture || stainedCoverFixture || process.env.MC_PLAIN_CHEST_GLASS_COVER === '1'
 const coverMode = process.env.MC_PLAIN_CHEST_GLASS_ONLY
 if (coverMode && (!glassCoverFixture || !['single', 'double'].includes(coverMode))) {
   throw new Error('MC_PLAIN_CHEST_GLASS_ONLY requires the glass fixture and single or double')
@@ -287,9 +288,17 @@ async function check (server, actor, viewer, enabled) {
       builder.bot._client.write('held_item_slot', { slotId: 2 })
       use(builder, fixtureBacking, 2, [0.5, 0.5, 0])
       await wait(() => [actor, viewer].every(state => state.bot.blockAt(cap)?.name === name),
-        'actual stained glass placement did not replicate')
+        'actual test cover placement did not replicate')
       builder.bot._client.write('set_creative_slot', { slot: 38, item: Item.toNotch(null) })
       builder.bot._client.write('held_item_slot', { slotId: 4 })
+      await mode(builder, 'survival')
+    }
+    const removePlacedCover = async builder => {
+      await mode(builder, 'creative')
+      builder.bot._client.write('held_item_slot', { slotId: 4 })
+      builder.bot._client.write('block_dig', { status: 0, location: cap, face: 1, sequence: ++builder.sequence })
+      await wait(() => [actor, viewer].every(state => state.bot.blockAt(cap)?.name === 'air'),
+        'genuine Creative dig did not remove the test cover')
       await mode(builder, 'survival')
     }
     const interact = (state, pos) => use(state, pos, 2, [0.5, 0.5, 0])
@@ -328,6 +337,15 @@ async function check (server, actor, viewer, enabled) {
       assert.ok(!actor.packets.slice(since).some(p => p.name === 'close_window' && p.windowId === passed.windowId),
         'stained glass incorrectly closed a valid active chest window')
     }
+    const coverName = iceTintedCoverFixture && (actor.bot.registry.itemsByName.tinted_glass ? 'tinted_glass' : 'ice')
+    if (coverName) {
+      const since = actor.packets.length
+      await coverStained(viewer, coverName)
+      console.log(`CONTROL ${actor.version}: installed actual ${coverName} above an active ${enabled ? 'double' : 'single'} chest window.`)
+      await sleep(250)
+      assert.ok(!actor.packets.slice(since).some(p => p.name === 'close_window' && p.windowId === passed.windowId),
+        `${coverName} incorrectly closed a valid active chest window`)
+    }
     await close(actor, passed)
     const other = await open(viewer, partner)
     snapshot(other, 0, 0, 'same glass-cap chest from the other viewer')
@@ -336,6 +354,13 @@ async function check (server, actor, viewer, enabled) {
       await coverStained(actor, 'blue_stained_glass')
       assert.ok(!viewer.packets.slice(since).some(p => p.name === 'close_window' && p.windowId === other.windowId),
         'changing stained glass color incorrectly closed the active chest window')
+    }
+    if (coverName) {
+      const since = viewer.packets.length
+      await removePlacedCover(actor)
+      await sendFence(viewer)
+      assert.ok(!viewer.packets.slice(since).some(p => p.name === 'close_window' && p.windowId === other.windowId),
+        'removing the nonblocking cover unexpectedly closed the active view')
     }
     // Changing to a stone cap must also close an active exact window.
     if (stainedCoverFixture) {
@@ -353,7 +378,7 @@ async function check (server, actor, viewer, enabled) {
     const reopened = await open(actor, covered)
     snapshot(reopened, 0, 5, 'reopened after clearing the cap')
     await close(actor, reopened)
-    console.log(`PASS ${actor.version}: ${enabled ? 'both joined lids' : 'single lid'} recognize ${stainedCoverFixture ? 'plain and stained glass' : 'plain glass'}, refuse stone and reopen after clearing.`)
+    console.log(`PASS ${actor.version}: ${enabled ? 'both joined lids' : 'single lid'} recognize ${coverName || (stainedCoverFixture ? 'plain and stained glass' : 'plain glass')}, refuse stone and reopen after clearing.`)
     return
   }
   const shift = (state, window, slot) => {
