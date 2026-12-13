@@ -30,6 +30,8 @@ pub fn absorb(
                 continue;
             }
             let state = loaded(neighbor).filter(|s| s.is_valid())?;
+            let floor_lantern =
+                super::place::is_known_lantern(state) && state.get("hanging") == Some("false");
             let replacement = if free_source(state) || state.block().name == "seagrass" {
                 BlockState::AIR
             } else if state.block().name == "stone_slab"
@@ -37,12 +39,19 @@ pub fn absorb(
                 && matches!(state.get("type"), Some("top" | "bottom"))
             {
                 state.with("waterlogged", "false")?
-            } else if state.block().name == "sea_pickle" && state.get("waterlogged") == Some("true") {
+            } else if (floor_lantern || state.block().name == "sea_pickle")
+                && state.get("waterlogged") == Some("true")
+            {
                 let dry = state.with("waterlogged", "false")?;
                 let floor = loaded(neighbor.relative(Direction::Down)).filter(|floor| floor.is_valid())?;
-                if !super::place::dry_sea_pickle_uses_support(dry, floor, Direction::Up) {
-                    // A possibly unsupported plant is not a trusted part of
-                    // the all-or-nothing pocket.
+                let supported = if floor_lantern {
+                    super::place::dry_lantern_uses_support(dry, floor, Direction::Up)
+                } else {
+                    super::place::dry_sea_pickle_uses_support(dry, floor, Direction::Up)
+                };
+                if !supported {
+                    // A possibly unsupported decoration is not a trusted
+                    // part of the all-or-nothing pocket.
                     return None;
                 }
                 dry
@@ -181,6 +190,44 @@ mod tests {
                 }),
                 None
             );
+        }
+    }
+
+    #[test]
+    fn exact_floor_lantern_counts_as_one_source_without_changing_finish() {
+        let start = BlockPos::new(8, 40, 8);
+        let lamp = start.relative(Direction::East);
+        let floor = lamp.relative(Direction::Down);
+        let next = lamp.relative(Direction::East);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let water = parse("water[level=0]");
+        let stone = parse("stone");
+        for name in ["lantern", "soul_lantern", "waxed_oxidized_copper_lantern"] {
+            let wet = parse(&format!("{name}[waterlogged=true,hanging=false]"));
+            let dry = wet.with("waterlogged", "false").unwrap();
+            let loaded = |p, lamp_state, below| {
+                if p == floor {
+                    below
+                } else if p == lamp {
+                    Some(lamp_state)
+                } else if p == next {
+                    Some(water)
+                } else {
+                    Some(BlockState::AIR)
+                }
+            };
+            assert_eq!(
+                absorb(start, |p| loaded(p, wet, Some(stone))),
+                Some(vec![(lamp, dry), (next, BlockState::AIR)])
+            );
+            let hanging = wet.with("hanging", "true").unwrap();
+            assert_eq!(absorb(start, |p| loaded(p, hanging, Some(stone))), None);
+            assert_eq!(absorb(start, |p| loaded(p, dry, Some(stone))), None);
+            assert_eq!(
+                absorb(start, |p| loaded(p, wet, Some(parse("stone_slab[type=bottom]")))),
+                None
+            );
+            assert_eq!(absorb(start, |p| loaded(p, wet, None)), None);
         }
     }
 

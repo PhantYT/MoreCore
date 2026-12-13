@@ -210,6 +210,7 @@ enum WoodenRecipe {
     Sign,
     Boat,
     Slab,
+    Stairs,
 }
 
 impl Ingredient {
@@ -398,6 +399,7 @@ impl Workbench {
                 "oak_sign",
                 "oak_boat",
                 "oak_slab",
+                "oak_stairs",
             ],
             "spruce_planks" => [
                 "spruce_door",
@@ -407,6 +409,7 @@ impl Workbench {
                 "spruce_sign",
                 "spruce_boat",
                 "spruce_slab",
+                "spruce_stairs",
             ],
             "birch_planks" => [
                 "birch_door",
@@ -416,6 +419,7 @@ impl Workbench {
                 "birch_sign",
                 "birch_boat",
                 "birch_slab",
+                "birch_stairs",
             ],
             "jungle_planks" => [
                 "jungle_door",
@@ -425,6 +429,7 @@ impl Workbench {
                 "jungle_sign",
                 "jungle_boat",
                 "jungle_slab",
+                "jungle_stairs",
             ],
             "acacia_planks" => [
                 "acacia_door",
@@ -434,6 +439,7 @@ impl Workbench {
                 "acacia_sign",
                 "acacia_boat",
                 "acacia_slab",
+                "acacia_stairs",
             ],
             "dark_oak_planks" => [
                 "dark_oak_door",
@@ -443,6 +449,7 @@ impl Workbench {
                 "dark_oak_sign",
                 "dark_oak_boat",
                 "dark_oak_slab",
+                "dark_oak_stairs",
             ],
             _ => return None,
         };
@@ -690,6 +697,11 @@ impl Workbench {
                     self.exact_material(&materials, |ingredient| ingredient == Ingredient::CutCopper)?;
                 (cut_copper_shapes(name)?.0, 6)
             }
+            STAIRS_LEFT | STAIRS_RIGHT if uniform(Plank) => {
+                (self.wooden_output(&materials, WoodenRecipe::Stairs)?, 4)
+            }
+            STAIRS_LEFT | STAIRS_RIGHT if uniform(Cobble) => ("cobblestone_stairs", 4),
+            STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::Stone) => ("stone_stairs", 4),
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::CutCopper) => {
                 let name =
                     self.exact_material(&materials, |ingredient| ingredient == Ingredient::CutCopper)?;
@@ -2409,6 +2421,43 @@ mod tests {
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_classic_stairs_keep_species_and_allow_both_mirrors() {
+        for (outer, final_part, result) in [
+            ("oak_planks", "oak_planks", Some("oak_stairs")),
+            ("birch_planks", "birch_planks", Some("birch_stairs")),
+            ("stone", "stone", Some("stone_stairs")),
+            ("cobblestone", "cobblestone", Some("cobblestone_stairs")),
+            ("oak_planks", "birch_planks", None),
+            ("stone", "cobblestone", None),
+        ] {
+            for cells in [[1, 4, 5, 7, 8], [3, 5, 6, 7, 8]] {
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item(outer, 6));
+                backpack[28] = Some(item(final_part, 2));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                assert!(bench.pickup(37, 0));
+                for cell in cells {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(37, 0));
+                assert!(bench.result().is_none());
+                assert!(bench.pickup(38, 0));
+                assert!(bench.pickup(9, 1));
+                assert!(bench.pickup(38, 0));
+                assert_eq!(bench.result(), result.map(|name| item(name, 4)));
+                if let Some(name) = result {
+                    let plan = bench.craft_plan(false).unwrap();
+                    assert_eq!(plan.backpack[35], Some(item(name, 4)));
+                    assert_eq!(plan.backpack[27], Some(item(outer, 1)));
+                    assert_eq!(plan.backpack[28], Some(item(final_part, 1)));
+                } else {
+                    assert!(bench.craft_plan(false).is_none());
+                }
             }
         }
     }

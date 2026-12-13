@@ -66,6 +66,11 @@ def run(binary, yaml, jdk):
         for bad in ["LEGACY", "1.21.999.0", "1.+21", "1"]:
             execute(["--target-api", bad, b, a])
         execute(["--target-api", "1.21", "--target-api", "1.21", b, a])
+        execute(["--explain", "--target-api", "1.21.4", b, a], expected + [
+            "Ordering constraint (Bootstrap): B -> A (declared by A for B, required: true)",
+            "Ordering constraint (Server): A -> B (declared by A for B, required: true)",
+        ])
+        execute(["--explain", "--explain", b, a])
         windows = root / "windows.txt"
         windows.write_bytes(a.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
         execute([windows, b], expected)

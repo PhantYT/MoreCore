@@ -19,8 +19,7 @@ const HEADER: [&str; 8] = [
     "bootstrapper",
     "loader",
 ];
-pub const USAGE: &str =
-    "Usage: morecore paper-plan [--target-api <major.minor[.patch]>] <paper-report> [<paper-report> ...]";
+pub const USAGE: &str = "Usage: morecore paper-plan [--explain] [--target-api <major.minor[.patch]>] <paper-report> [<paper-report> ...]";
 
 struct PaperExport<'a> {
     identity: &'a str,
@@ -146,20 +145,29 @@ fn parse(text: &str) -> Result<PaperExport<'_>, &'static str> {
 
 pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let mut args = args.peekable();
-    let target_api = if args.next_if(|arg| arg == "--target-api").is_some() {
-        let target = args
-            .next()
-            .and_then(|s| s.into_string().ok())
-            .ok_or_else(|| USAGE.to_owned())?;
-        let number =
-            numeric_api(&target).ok_or("Target API must be a numeric major.minor[.patch] version")?;
-        if args.peek().is_some_and(|arg| arg == "--target-api") {
-            return Err(USAGE.to_owned());
+    let mut explain = false;
+    let mut target_api = None;
+    loop {
+        if args.next_if(|arg| arg == "--explain").is_some() {
+            if explain {
+                return Err(USAGE.to_owned());
+            }
+            explain = true;
+        } else if args.next_if(|arg| arg == "--target-api").is_some() {
+            if target_api.is_some() {
+                return Err(USAGE.to_owned());
+            }
+            let target = args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .ok_or_else(|| USAGE.to_owned())?;
+            let number =
+                numeric_api(&target).ok_or("Target API must be a numeric major.minor[.patch] version")?;
+            target_api = Some((number, target));
+        } else {
+            break;
         }
-        Some((number, target))
-    } else {
-        None
-    };
+    }
     let paths: Vec<_> = args.take(MAX_INPUTS + 1).collect();
     if paths.is_empty() || paths.len() > MAX_INPUTS {
         return Err(USAGE.to_owned());
@@ -218,6 +226,14 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
         out.push_str(&format!(
             "Declared classpath ({phase:?}): {owner} -> {target} = {join}\n"
         ));
+    }
+    if explain {
+        for edge in plan.ordering {
+            out.push_str(&format!(
+                "Ordering constraint ({:?}): {} -> {} (declared by {} for {}, required: {})\n",
+                edge.phase, edge.before, edge.after, edge.owner, edge.dependency, edge.required
+            ));
+        }
     }
     Ok(out)
 }

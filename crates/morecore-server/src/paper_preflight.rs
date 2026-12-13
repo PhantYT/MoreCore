@@ -36,11 +36,23 @@ pub struct PaperPlugin<'a> {
     pub server: &'a [PaperDependency<'a>],
 }
 
+/// A declaration that contributed a real ordering edge in one phase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PaperOrdering<'a> {
+    pub phase: PaperPhase,
+    pub before: &'a str,
+    pub after: &'a str,
+    pub owner: &'a str,
+    pub dependency: &'a str,
+    pub required: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaperPreflight<'a> {
     pub bootstrap: Vec<&'a str>,
     pub server: Vec<&'a str>,
     pub absent_optional: Vec<(PaperPhase, &'a str, &'a str)>,
+    pub ordering: Vec<PaperOrdering<'a>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,6 +107,7 @@ pub fn plan_paper_plugins<'a>(
         all.insert(p.name, p);
     }
     let mut missing = BTreeSet::new();
+    let mut ordering = BTreeSet::new();
     let mut phase_order = |phase| {
         let eligible = |p: &&PaperPlugin<'_>| phase == PaperPhase::Server || p.declares_bootstrapper;
         let mut edges = Edges::new();
@@ -137,6 +150,14 @@ pub fn plan_paper_plugins<'a>(
                     PaperOrder::After => (p.name, d.name),
                     PaperOrder::Omit | PaperOrder::Unspecified => continue,
                 };
+                ordering.insert(PaperOrdering {
+                    phase,
+                    before,
+                    after,
+                    owner: p.name,
+                    dependency: d.name,
+                    required: d.required,
+                });
                 edges.get_mut(before).expect("known nodes").insert(after);
             }
         }
@@ -148,6 +169,7 @@ pub fn plan_paper_plugins<'a>(
         bootstrap,
         server,
         absent_optional: missing.into_iter().collect(),
+        ordering: ordering.into_iter().collect(),
     })
 }
 
