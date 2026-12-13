@@ -4,7 +4,7 @@
 use morecore_data::{ITEMS, item_by_name};
 use morecore_protocol::packets::play::ItemStack;
 
-use super::super::workbench::cut_copper_result;
+use super::super::workbench::{cut_copper_result, wooden_controls};
 
 const WOOD: [(&str, &str); 6] = [
     ("oak_log", "oak_planks"),
@@ -41,6 +41,7 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
             .iter()
             .find_map(|&(log, plank)| (log == item.name).then_some(plank));
     }
+    let first_material = materials.into_iter().flatten().next();
     let (result, count) = match mask {
         0b0101 | 0b1010 if planks => ("stick", 4),
         0b0101 | 0b1010 if materials.iter().flatten().all(|&item| item == "quartz_block") => {
@@ -172,6 +173,16 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         {
             ("book", 1)
         }
+        0b0011 | 0b1100
+            if planks
+                && materials
+                    .iter()
+                    .flatten()
+                    .all(|&name| Some(name) == first_material) =>
+        {
+            (wooden_controls(first_material?)?.1, 1)
+        }
+        m if m.count_ones() == 1 && planks => (wooden_controls(first_material?)?.0, 1),
         0b0011 | 0b1100 if materials.iter().flatten().all(|&item| item == "stone") => {
             ("stone_pressure_plate", 1)
         }
@@ -689,6 +700,33 @@ mod tests {
     }
 
     #[test]
+    fn exact_wooden_control_recipes_in_personal_grid() {
+        for species in ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak"] {
+            let input = Some(item(&format!("{species}_planks"), 2));
+            assert_eq!(
+                plan([None, input, None, None]).unwrap().output,
+                item(&format!("{species}_button"), 1)
+            );
+            let result = plan([None, None, input, input]).unwrap();
+            assert_eq!(result.output, item(&format!("{species}_pressure_plate"), 1));
+            let spare = Some(item(&format!("{species}_planks"), 1));
+            assert_eq!(result.remaining, [None, None, spare, spare]);
+            let sticks = plan([input, None, input, None]).unwrap();
+            assert_eq!(sticks.output, item("stick", 4));
+            assert_eq!(sticks.remaining, [spare, None, spare, None]);
+        }
+        assert!(
+            plan([
+                Some(item("oak_planks", 1)),
+                Some(item("birch_planks", 1)),
+                None,
+                None
+            ])
+            .is_none()
+        );
+    }
+
+    #[test]
     fn exact_masonry_and_weighted_controls_in_personal_grid() {
         for (source, output) in [
             ("polished_blackstone", "polished_blackstone_pressure_plate"),
@@ -1023,7 +1061,7 @@ mod tests {
         let log = Some(item("oak_log", 1));
         for grid in [
             [None; 4],
-            [plank, plank, None, None],
+            [plank, Some(item("birch_planks", 1)), None, None],
             [plank, None, None, plank],
             [plank, plank, plank, None],
             [plank, None, log, None],

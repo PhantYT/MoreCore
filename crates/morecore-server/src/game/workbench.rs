@@ -53,6 +53,19 @@ const COPPER_GRATE_SHAPE: u16 = CLOCK_OR_COMPASS_CROSS ^ (1 << 4);
 pub(super) const WORKBENCH_SLOTS: usize = FIRST_BACKPACK + BACKPACK;
 pub(super) type Backpack = [Option<ItemStack>; BACKPACK];
 
+/// Exact button and pressure-plate IDs for the six shared plank species.
+pub(super) fn wooden_controls(plank: &str) -> Option<(&'static str, &'static str)> {
+    Some(match plank {
+        "oak_planks" => ("oak_button", "oak_pressure_plate"),
+        "spruce_planks" => ("spruce_button", "spruce_pressure_plate"),
+        "birch_planks" => ("birch_button", "birch_pressure_plate"),
+        "jungle_planks" => ("jungle_button", "jungle_pressure_plate"),
+        "acacia_planks" => ("acacia_button", "acacia_pressure_plate"),
+        "dark_oak_planks" => ("dark_oak_button", "dark_oak_pressure_plate"),
+        _ => return None,
+    })
+}
+
 /// Exact full-block matching, not the storage unpack or stonecutter recipe.
 pub(super) fn cut_copper_result(name: &str) -> Option<&'static str> {
     Some(full_copper_forms(name)?[0])
@@ -451,6 +464,16 @@ impl Workbench {
                     && rail_sides(Iron) =>
             {
                 ("activator_rail", 6)
+            }
+            0b000_000_011 | 0b000_000_110 | 0b000_011_000 | 0b000_110_000 | 0b011_000_000 | 0b110_000_000
+                if uniform(Plank) =>
+            {
+                let name = self.exact_material(&materials, |ingredient| ingredient == Plank)?;
+                (wooden_controls(name)?.1, 1)
+            }
+            m if m.count_ones() == 1 && uniform(Plank) => {
+                let name = self.exact_material(&materials, |ingredient| ingredient == Plank)?;
+                (wooden_controls(name)?.0, 1)
             }
             HOLLOW_RING if uniform(Cobble) => ("furnace", 1),
             HOLLOW_RING if uniform(Plank) => ("chest", 1),
@@ -2136,6 +2159,32 @@ mod tests {
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_wooden_control_recipes_keep_the_plank_species() {
+        for (alternate, expected) in [("oak_planks", Some("oak_pressure_plate")), ("birch_planks", None)] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("oak_planks", 2));
+            backpack[28] = Some(item(alternate, 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(8, 1));
+            assert!(bench.pickup(37, 0));
+            assert_eq!(bench.result(), Some(item("oak_button", 1)));
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(9, 1));
+            assert!(bench.pickup(38, 0));
+            assert_eq!(bench.result(), expected.map(|name| item(name, 1)));
+            if let Some(name) = expected {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item(name, 1)));
+                assert_eq!(plan.backpack[27], Some(item("oak_planks", 1)));
+                assert_eq!(plan.backpack[28], Some(item(alternate, 1)));
+            } else {
+                assert!(bench.craft_plan(false).is_none());
             }
         }
     }

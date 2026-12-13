@@ -16,7 +16,8 @@ import { versions } from './local-client.mjs'
 
 const hopperFixture = process.env.MC_PLAIN_COMPARATOR_HOPPER_LOCK === '1'
 const bulbRepeaterFixture = process.env.MC_PLAIN_COPPER_BULB_REPEATER === '1'
-const bulbPlateFixture = process.env.MC_PLAIN_COPPER_BULB_PLATE === '1'
+const bulbWeightedPlateFixture = process.env.MC_PLAIN_COPPER_BULB_WEIGHTED_PLATE === '1'
+const bulbPlateFixture = bulbWeightedPlateFixture || process.env.MC_PLAIN_COPPER_BULB_PLATE === '1'
 const bulbButtonFixture = process.env.MC_PLAIN_COPPER_BULB_BUTTON === '1'
 const bulbLeverFixture = process.env.MC_PLAIN_COPPER_BULB_LEVER === '1'
 const bulbFixture = bulbPlateFixture || bulbButtonFixture || bulbLeverFixture || process.env.MC_PLAIN_COPPER_BULB === '1'
@@ -76,6 +77,7 @@ async function launch (label, experimental) {
     (composterSignalFixture && experimental ? 'experimental-composter-comparator = true\n' : '') +
     (!bulbFixture || experimental ? 'experimental-direct-redstone = true\n' : '') +
     (bulbPlateFixture ? 'experimental-pressure-plates = true\n' : '') +
+    (bulbWeightedPlateFixture ? 'experimental-weighted-plates = true\n' : '') +
     (hopperFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
     (experimental || composterSignalFixture || hopperFixture ? 'experimental-comparators = true\nexperimental-chests = true\n' +
       'experimental-chest-transfer = true\nexperimental-ground-items = true\n' : '') +
@@ -337,11 +339,11 @@ async function check (server, actor, viewer, enabled) {
   }
   if (bulbPlateFixture) {
     const plate = input.offset(-1, 0, 0)
-    const plateOn = value => prop(plate, 'powered', value)
+    const plateOn = value => bulbWeightedPlateFixture ? prop(plate, 'power', value ? 1 : 0) : prop(plate, 'powered', value)
     const rear = (lit, latch) => prop(input, 'lit', lit) && prop(input, 'powered', latch)
     const analog = lit => powered(lit) && prop(output, 'power', lit ? 15 : 0)
     const hasBulb = !!actor.bot.registry.itemsByName.waxed_oxidized_copper_bulb
-    await place('stone_pressure_plate', 3, plate)
+    await place(bulbWeightedPlateFixture ? 'light_weighted_pressure_plate' : 'stone_pressure_plate', 3, plate)
     if (hasBulb) {
       await place('redstone', 1, output, 'redstone_wire')
       await place('waxed_oxidized_copper_bulb', 2, input)
@@ -350,9 +352,27 @@ async function check (server, actor, viewer, enabled) {
     const step = () => positionPacket(actor, [plate.x + 0.5, plate.y, plate.z + 0.5], true)
     const leave = () => positionPacket(actor, anchor, true)
     step()
+    if (bulbWeightedPlateFixture && !enabled) {
+      // The resolver disables weighted runtime together with direct redstone.
+      await sendFence()
+      assert.ok(plateOn(false) && (!hasBulb || (rear(false, false) && analog(false))),
+        'weighted plate or experimental bulb changed with direct redstone disabled')
+      console.log(`PASS ${actor.version}: weighted plate and bulb stay inactive with shared redstone opt-in disabled.`)
+      return
+    }
     await wait(() => plateOn(true), 'actual pressure plate did not register the step')
-    console.log(`CONTROL ${actor.version}: direct player step committed adjacent ordinary pressure plate (flag ${enabled}).`)
+    console.log(`CONTROL ${actor.version}: direct player step committed adjacent ${bulbWeightedPlateFixture ? 'weighted' : 'ordinary'} pressure plate (flag ${enabled}).`)
     if (hasBulb) await wait(() => rear(enabled, enabled) && analog(enabled), 'first plate edge did not toggle bulb and comparator')
+    if (bulbWeightedPlateFixture) {
+      positionPacket(viewer, [plate.x + 0.75, plate.y, plate.z + 0.75], true)
+      await wait(() => prop(plate, 'power', 2), 'second actual player did not increase light plate strength')
+      assert.ok(!hasBulb || (rear(enabled, enabled) && analog(enabled)),
+        'nonzero plate strength change reset the bulb latch or light')
+      positionPacket(viewer, [x + 3, floorY, 10.5], true)
+      await wait(() => plateOn(true), 'light plate did not return to strength one with first player still there')
+      assert.ok(!hasBulb || (rear(enabled, enabled) && analog(enabled)),
+        'decreasing nonzero plate strength reset the bulb latch or light')
+    }
     leave()
     await wait(() => plateOn(false), 'actual pressure plate did not release')
     if (hasBulb) await wait(() => rear(enabled, false) && analog(enabled), 'plate release changed light instead of only the latch')

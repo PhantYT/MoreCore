@@ -31,6 +31,9 @@ with tempfile.TemporaryDirectory(prefix="morecore-bridge-doctor-") as tmp:
         path = home / "bin" / launcher
         shutil.copyfile(real / "bin" / launcher, path)
         path.chmod(0o755)
+    jli = home / "lib/libjli.so"
+    real_jli = real / "lib/libjli.so"
+    shutil.copyfile(real_jli, jli)
     release = home / "release"
     template = (real / "release").read_text()
     release.write_text(template)
@@ -79,6 +82,18 @@ with tempfile.TemporaryDirectory(prefix="morecore-bridge-doctor-") as tmp:
     assert invoke(home).returncode == 1
     native.write_bytes((real / "lib/server/libjvm.so").open("rb").read(64))
 
+    jli.unlink()
+    run = invoke(home)
+    assert "libjli.so" in run.stderr and run.returncode == 1
+    jli.symlink_to(real_jli)
+    assert invoke(home).returncode == 1
+    jli.unlink()
+    with real_jli.open("rb") as file:
+        jli.write_bytes(file.read(16))
+    assert invoke(home).returncode == 1
+    shutil.copyfile(real_jli, jli)
+    assert invoke(home).returncode == 0
+
     javac = home / "bin/javac"
     # Executable text must be rejected structurally, never executed.
     javac.write_text("#!/bin/sh\ntouch launched\n")
@@ -96,4 +111,4 @@ with tempfile.TemporaryDirectory(prefix="morecore-bridge-doctor-") as tmp:
     assert invoke(home).returncode == 1
     assert not (root / "launched").exists()
 
-print("Offline JDK doctor: real Linux JDK, native launcher, JIMAGE and rejection cases passed")
+print("Offline JDK doctor: real Linux JDK, native launcher, Linux libjli, JIMAGE and rejection cases passed")

@@ -647,6 +647,7 @@ pub(in crate::game) fn direct_copper_bulb_power(
     neighbors: [Option<BlockState>; 6],
     allow_repeaters: bool,
     allow_plates: bool,
+    allow_weighted: bool,
 ) -> Option<BlockState> {
     if !is_copper_bulb(state) {
         return None;
@@ -660,7 +661,9 @@ pub(in crate::game) fn direct_copper_bulb_power(
         source.is_valid()
             && ((source.block().name == "lever" && source.get("powered") == Some("true"))
                 || press_button(source) == Some(ButtonPress::AlreadyPowered)
-                || (allow_plates && super::plate_state::powered(source) == Some(true)))
+                || (allow_plates && super::plate_state::powered(source) == Some(true))
+                || (allow_weighted
+                    && super::plate_state::weighted_power(source).is_some_and(|level| level > 0)))
     });
     let next = repeater_powers || switch_powers || adjacent_redstone_block(neighbors)?;
 
@@ -872,6 +875,36 @@ mod tests {
     }
 
     #[test]
+    fn weighted_plate_strength_does_not_retrigger_powered_copper_bulb() {
+        let parse = |s| BlockState::parse(s).unwrap();
+        let dark = parse("waxed_oxidized_copper_bulb[powered=false,lit=false]");
+        let latched_on = dark.with("powered", "true").unwrap().with("lit", "true").unwrap();
+        let idle_on = latched_on.with("powered", "false").unwrap();
+        let mut cells = [Some(BlockState::AIR); 6];
+        let west = Direction::West.id() as usize;
+        for plate in ["light_weighted_pressure_plate", "heavy_weighted_pressure_plate"] {
+            cells[west] = parse(plate).with("power", "1");
+            assert_eq!(direct_copper_bulb_power(dark, cells, false, true, false), None);
+            assert_eq!(
+                direct_copper_bulb_power(dark, cells, false, true, true),
+                Some(latched_on)
+            );
+            for level in ["2", "15"] {
+                cells[west] = parse(plate).with("power", level);
+                assert_eq!(
+                    direct_copper_bulb_power(latched_on, cells, false, true, true),
+                    None
+                );
+            }
+            cells[west] = parse(plate).with("power", "0");
+            assert_eq!(
+                direct_copper_bulb_power(latched_on, cells, false, true, true),
+                Some(idle_on)
+            );
+        }
+    }
+
+    #[test]
     fn ordinary_plate_toggles_exact_copper_bulb_only_on_active_edges_with_opt_in() {
         let parse = |s| BlockState::parse(s).unwrap();
         let dark = parse("waxed_oxidized_copper_bulb[powered=false,lit=false]");
@@ -886,24 +919,27 @@ mod tests {
             "oak_pressure_plate",
         ] {
             cells[west] = parse(plate).with("powered", "true");
-            assert_eq!(direct_copper_bulb_power(dark, cells, false, false), None);
+            assert_eq!(direct_copper_bulb_power(dark, cells, false, false, false), None);
             assert_eq!(
-                direct_copper_bulb_power(dark, cells, false, true),
+                direct_copper_bulb_power(dark, cells, false, true, false),
                 Some(latched_on)
             );
-            assert_eq!(direct_copper_bulb_power(latched_on, cells, false, true), None);
             assert_eq!(
-                direct_copper_bulb_power(idle_on, cells, false, true),
+                direct_copper_bulb_power(latched_on, cells, false, true, false),
+                None
+            );
+            assert_eq!(
+                direct_copper_bulb_power(idle_on, cells, false, true, false),
                 Some(latched_off)
             );
             cells[west] = Some(parse(plate));
             assert_eq!(
-                direct_copper_bulb_power(latched_on, cells, false, true),
+                direct_copper_bulb_power(latched_on, cells, false, true, false),
                 Some(idle_on)
             );
         }
         cells[west] = Some(parse("light_weighted_pressure_plate[power=1]"));
-        assert_eq!(direct_copper_bulb_power(dark, cells, false, true), None);
+        assert_eq!(direct_copper_bulb_power(dark, cells, false, true, false), None);
     }
 
     #[test]
@@ -1667,24 +1703,33 @@ mod tests {
             let latched_off = dark.with("powered", "true").unwrap();
             assert!(is_copper_bulb(dark));
             assert_eq!(
-                direct_copper_bulb_power(dark, active, false, false),
+                direct_copper_bulb_power(dark, active, false, false, false),
                 Some(latched_on)
             );
-            assert_eq!(direct_copper_bulb_power(latched_on, active, false, false), None);
-            assert_eq!(direct_copper_bulb_power(latched_on, unknown, false, false), None);
-            assert_eq!(direct_copper_bulb_power(latched_on, dry, false, false), Some(on));
-            assert_eq!(direct_copper_bulb_power(on, dry, false, false), None);
             assert_eq!(
-                direct_copper_bulb_power(on, active, false, false),
+                direct_copper_bulb_power(latched_on, active, false, false, false),
+                None
+            );
+            assert_eq!(
+                direct_copper_bulb_power(latched_on, unknown, false, false, false),
+                None
+            );
+            assert_eq!(
+                direct_copper_bulb_power(latched_on, dry, false, false, false),
+                Some(on)
+            );
+            assert_eq!(direct_copper_bulb_power(on, dry, false, false, false), None);
+            assert_eq!(
+                direct_copper_bulb_power(on, active, false, false, false),
                 Some(latched_off)
             );
             assert_eq!(
-                direct_copper_bulb_power(latched_off, dry, false, false),
+                direct_copper_bulb_power(latched_off, dry, false, false, false),
                 Some(dark)
             );
         }
         let lamp = BlockState::default_of("redstone_lamp").unwrap();
-        assert_eq!(direct_copper_bulb_power(lamp, active, false, false), None);
+        assert_eq!(direct_copper_bulb_power(lamp, active, false, false, false), None);
     }
 
     #[test]
@@ -1803,27 +1848,39 @@ mod tests {
                 let mut adjacent = [Some(BlockState::AIR); 6];
                 adjacent[index] = Some(held);
                 assert_eq!(
-                    direct_copper_bulb_power(dark, adjacent, false, false),
+                    direct_copper_bulb_power(dark, adjacent, false, false, false),
                     Some(lit_active)
                 );
-                assert_eq!(direct_copper_bulb_power(lit_active, adjacent, false, false), None);
                 assert_eq!(
-                    direct_copper_bulb_power(lit_idle, adjacent, false, false),
+                    direct_copper_bulb_power(lit_active, adjacent, false, false, false),
+                    None
+                );
+                assert_eq!(
+                    direct_copper_bulb_power(lit_idle, adjacent, false, false, false),
                     Some(dark_active)
                 );
                 adjacent[index] = Some(at_rest);
                 assert_eq!(
-                    direct_copper_bulb_power(lit_active, adjacent, false, false),
+                    direct_copper_bulb_power(lit_active, adjacent, false, false, false),
                     Some(lit_idle)
                 );
                 adjacent[(index + 1) % 6] = Some(parse("redstone_block"));
-                assert_eq!(direct_copper_bulb_power(lit_active, adjacent, false, false), None);
+                assert_eq!(
+                    direct_copper_bulb_power(lit_active, adjacent, false, false, false),
+                    None
+                );
                 adjacent[(index + 1) % 6] = None;
-                assert_eq!(direct_copper_bulb_power(lit_active, adjacent, false, false), None);
+                assert_eq!(
+                    direct_copper_bulb_power(lit_active, adjacent, false, false, false),
+                    None
+                );
             }
         }
         let plate = Some(parse("oak_pressure_plate[powered=true]"));
-        assert_eq!(direct_copper_bulb_power(dark, [plate; 6], false, false), None);
+        assert_eq!(
+            direct_copper_bulb_power(dark, [plate; 6], false, false, false),
+            None
+        );
     }
 
     #[test]
@@ -1840,28 +1897,28 @@ mod tests {
             let mut neighbors = [None; 6];
             neighbors[i] = Some(lever);
             assert_eq!(
-                direct_copper_bulb_power(dark, neighbors, false, false),
+                direct_copper_bulb_power(dark, neighbors, false, false, false),
                 Some(latched_on)
             );
             assert_eq!(
-                direct_copper_bulb_power(retained, neighbors, false, false),
+                direct_copper_bulb_power(retained, neighbors, false, false, false),
                 Some(latched_off)
             );
             neighbors[i] = Some(off);
             assert_eq!(
-                direct_copper_bulb_power(latched_on, neighbors, false, false),
+                direct_copper_bulb_power(latched_on, neighbors, false, false, false),
                 None
             );
             neighbors = [Some(BlockState::AIR); 6];
             neighbors[i] = Some(off);
             neighbors[(i + 1) % 6] = Some(stone);
             assert_eq!(
-                direct_copper_bulb_power(latched_on, neighbors, false, false),
+                direct_copper_bulb_power(latched_on, neighbors, false, false, false),
                 None
             );
             neighbors[(i + 1) % 6] = Some(BlockState::AIR);
             assert_eq!(
-                direct_copper_bulb_power(latched_on, neighbors, false, false),
+                direct_copper_bulb_power(latched_on, neighbors, false, false, false),
                 Some(retained)
             );
         }
@@ -1876,20 +1933,29 @@ mod tests {
         let at = |side| Direction::ALL.into_iter().position(|d| d == side).unwrap();
         let mut neighbors = [None; 6];
         neighbors[at(Direction::West)] = Some(repeater);
-        assert_eq!(direct_copper_bulb_power(dark, neighbors, true, false), Some(on));
-        assert_eq!(direct_copper_bulb_power(dark, neighbors, false, false), None);
+        assert_eq!(
+            direct_copper_bulb_power(dark, neighbors, true, false, false),
+            Some(on)
+        );
+        assert_eq!(
+            direct_copper_bulb_power(dark, neighbors, false, false, false),
+            None
+        );
         neighbors = [Some(BlockState::AIR); 6];
         neighbors[at(Direction::East)] = Some(repeater);
-        assert_eq!(direct_copper_bulb_power(dark, neighbors, true, false), None);
         assert_eq!(
-            direct_copper_bulb_power(on, neighbors, true, false),
+            direct_copper_bulb_power(dark, neighbors, true, false, false),
+            None
+        );
+        assert_eq!(
+            direct_copper_bulb_power(on, neighbors, true, false, false),
             Some(retained)
         );
         neighbors[at(Direction::West)] = Some(repeater);
         neighbors[at(Direction::North)] = BlockState::default_of("redstone_block");
-        assert_eq!(direct_copper_bulb_power(on, neighbors, true, false), None);
+        assert_eq!(direct_copper_bulb_power(on, neighbors, true, false, false), None);
         neighbors[at(Direction::North)] = Some(BlockState::AIR);
-        assert_eq!(direct_copper_bulb_power(on, neighbors, true, false), None);
+        assert_eq!(direct_copper_bulb_power(on, neighbors, true, false, false), None);
     }
 
     #[test]

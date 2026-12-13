@@ -389,6 +389,13 @@ pub fn inspect(home: &Path) -> Result<String, &'static str> {
     };
     launcher(&bin.join(java), host, cpu)?;
     launcher(&bin.join(javac), host, cpu)?;
+    if host == Os::Linux {
+        // Standard OpenJDK Linux launchers depend on the bundled libjli.so.
+        // Validate the local library without resolving or loading dependencies.
+        let jli = open(&lib.join("libjli.so"))
+            .map_err(|_| "missing or unreadable Linux JDK launcher library libjli.so")?;
+        jvm_header(jli, host, cpu).map_err(|_| "invalid Linux JDK launcher library libjli.so")?;
+    }
     modules_header(open(&lib.join("modules"))?)?;
     jvm_header(open(&server.join(jvm))?, host, cpu)?;
     Ok(format!(

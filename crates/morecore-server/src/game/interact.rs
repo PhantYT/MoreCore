@@ -2913,6 +2913,7 @@ impl Region {
                     neighbors,
                     ctx.config.experimental_repeaters,
                     ctx.config.experimental_pressure_plates,
+                    ctx.config.experimental_weighted_plates,
                 ) else {
                     continue;
                 };

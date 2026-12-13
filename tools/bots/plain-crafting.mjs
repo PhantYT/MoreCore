@@ -62,7 +62,8 @@ const testWorkbenchRails = process.env.MC_PLAIN_WORKBENCH_RAILS === '1'
 const testWorkbenchStorageMinecarts = process.env.MC_PLAIN_WORKBENCH_STORAGE_MINECARTS === '1'
 const testWorkbenchMinecart = testWorkbenchStorageMinecarts || process.env.MC_PLAIN_WORKBENCH_MINECART === '1'
 const testWorkbenchPressureControls = process.env.MC_PLAIN_WORKBENCH_PRESSURE_CONTROLS === '1'
-const testWorkbenchCoalBlock = testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
+const testWorkbenchWoodControls = process.env.MC_PLAIN_WORKBENCH_WOOD_CONTROLS === '1'
+const testWorkbenchCoalBlock = testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -1661,6 +1662,35 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 38: 'redstone:1', 40: 'note_block:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: eight 2×2-crafted planks surround center dust, yielding exactly one note block into the numbered hotbar slot.`)
+      return
+    }
+
+    if (testWorkbenchWoodControls) {
+      await receiveFurnaceMaterial('oak_planks', 4, 37, true)
+      await receiveFurnaceMaterial('birch_planks', 4, 38, true)
+      const stage = async (window, source, cells) => {
+        let live = await action(window, source, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return action(live, source, 0, 0)
+      }
+      let live = await stage(await open(), 38, [8])
+      live = await stage(live, 39, [9])
+      assert.equal(itemName(live.items[0]), null, 'mixed wooden plates must not preview')
+      await close(await action(live, 0, 1, 0, false))
+      for (const [source, cells, expected] of [
+        [38, [8, 9], 'oak_pressure_plate:1'],
+        [39, [5, 6], 'birch_pressure_plate:1'],
+        [38, [9], 'oak_button:1'],
+        [39, [1], 'birch_button:1']
+      ]) {
+        live = await stage(await open(), source, cells)
+        assert.equal(itemName(live.items[0]), expected)
+        await close(await action(live, 0, 1, 0))
+      }
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'oak_planks:1', 38: 'birch_planks:1',
+        41: 'birch_button:1', 42: 'oak_button:1', 43: 'birch_pressure_plate:1', 44: 'oak_pressure_plate:1' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: adjacent planks must match species and the selected species controls each result.`)
       return
     }
 
