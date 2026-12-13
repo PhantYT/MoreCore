@@ -361,9 +361,38 @@ pub(in crate::game) fn grow_naturally(
     state.with("age", AGES[next_age])
 }
 
+pub(in crate::game) fn is_two_cell_bone_meal_plant(plant: BlockState) -> bool {
+    plant.is_valid() && matches!(plant.block().name, "bamboo_sapling" | "short_grass" | "fern")
+}
+
+/// Exact fertilizer transitions that replace the clicked plant and one air
+/// cell above it. This does not seed a patch or extend established plants.
+pub(in crate::game) fn two_cell_bone_meal(
+    plant: BlockState,
+    floor: Option<BlockState>,
+    above: Option<BlockState>,
+) -> Option<(BlockState, BlockState)> {
+    if !is_two_cell_bone_meal_plant(plant) {
+        return None;
+    }
+    let grown = match plant.block().name {
+        "bamboo_sapling" => return bamboo_sapling_bone_meal(plant, floor, above),
+        "short_grass" => "tall_grass",
+        "fern" => "large_fern",
+        _ => return None,
+    };
+    if !floor.is_some_and(super::crop_soil::tall_flower_floor)
+        || !above.is_some_and(|s| s.is_valid() && s.is_air())
+    {
+        return None;
+    }
+    let lower = BlockState::default_of(grown)?.with("half", "lower")?;
+    Some((lower, lower.with("half", "upper")?))
+}
+
 /// The first bone-meal use grows a small-leaf stalk above a supported
 /// sapling, then replaces that sapling with a default leafless stalk.
-pub(in crate::game) fn bamboo_sapling_bone_meal(
+fn bamboo_sapling_bone_meal(
     sapling: BlockState,
     floor: Option<BlockState>,
     above: Option<BlockState>,
@@ -394,6 +423,44 @@ pub(in crate::game) fn rooted_dirt_bone_meal(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn small_grass_and_fern_fertilizer_builds_only_matching_pairs() {
+        let air = Some(BlockState::AIR);
+        for (short, grown) in [("short_grass", "tall_grass"), ("fern", "large_fern")] {
+            let short = block(short);
+            for floor in ["grass_block", "farmland", "podzol"] {
+                assert_eq!(
+                    two_cell_bone_meal(short, Some(block(floor)), air),
+                    Some((
+                        block(&format!("{grown}[half=lower]")),
+                        block(&format!("{grown}[half=upper]")),
+                    ))
+                );
+            }
+            assert_eq!(two_cell_bone_meal(short, Some(block("stone")), air), None);
+            assert_eq!(two_cell_bone_meal(short, None, air), None);
+            for covered in [
+                None,
+                Some(block("water[level=0]")),
+                Some(block(grown)),
+                Some(BlockState(u16::MAX)),
+            ] {
+                assert_eq!(
+                    two_cell_bone_meal(short, Some(block("grass_block")), covered),
+                    None
+                );
+            }
+            assert_eq!(
+                two_cell_bone_meal(block(grown), Some(block("grass_block")), air),
+                None
+            );
+        }
+        assert_eq!(
+            two_cell_bone_meal(block("potted_fern"), Some(block("grass_block")), air),
+            None
+        );
+    }
+
     #[test]
     fn exact_first_bamboo_fertilizer_grows_two_supported_stalk_states() {
         let sapling = block("bamboo_sapling");

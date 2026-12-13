@@ -7321,18 +7321,18 @@ impl Region {
         }
         if p.game_mode == GameMode::Creative
             && hand == Hand::Main
-            && let Some(sapling) = self
+            && let Some(plant) = self
                 .chunks
                 .loaded_terrain_block(pos)
-                .filter(|s| s.is_valid() && s.block().name == "bamboo_sapling")
+                .filter(|&s| block::crop_grow::is_two_cell_bone_meal_plant(s))
         {
             let Some(y) = pos.y.checked_add(1).filter(|&y| y <= ctx.world.max_y()) else {
                 return false;
             };
             let above = BlockPos::new(pos.x, y, pos.z);
             let floor = pos.relative(Direction::Down);
-            let Some((base, top)) = block::crop_grow::bamboo_sapling_bone_meal(
-                sapling,
+            let Some((base, top)) = block::crop_grow::two_cell_bone_meal(
+                plant,
                 self.chunks.loaded_terrain_block(floor),
                 self.chunks.loaded_terrain_block(above),
             ) else {

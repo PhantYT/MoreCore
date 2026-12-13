@@ -18,11 +18,12 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-bone-meal-'))
 const binary = process.env.MC_PLAIN_BONE_MEAL_BINARY
   ? resolve(process.env.MC_PLAIN_BONE_MEAL_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const grassFernMeal = process.env.MC_PLAIN_GRASS_FERN_BONE_MEAL === '1'
 const bambooMeal = process.env.MC_PLAIN_BAMBOO_SAPLING_BONE_MEAL === '1'
 const rootedMeal = process.env.MC_PLAIN_ROOTED_DIRT_BONE_MEAL === '1'
 const berryMeal = process.env.MC_PLAIN_BERRY_BONE_MEAL === '1'
 const stemHarvest = process.env.MC_PLAIN_STEM_HARVEST === '1'
-assert.ok([bambooMeal, rootedMeal, berryMeal, stemHarvest].filter(Boolean).length <= 1, 'choose one specialized bone meal fixture')
+assert.ok([grassFernMeal, bambooMeal, rootedMeal, berryMeal, stemHarvest].filter(Boolean).length <= 1, 'choose one specialized bone meal fixture')
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -190,6 +191,39 @@ async function check (server, actor, viewer, enabled) {
     hand: 0, location: support, direction, cursorX: direction === 5 ? 1 : 0.5, cursorY, cursorZ: 0.5,
     insideBlock: false, worldBorderHit: false, sequence
   })
+  if (grassFernMeal) {
+    const grass = actor.legacy ? 'grass' : 'short_grass'
+    const varieties = [[grass, 'tall_grass', corner], ['fern', 'large_fern', corner.offset(-1, 0, 1)]]
+    const occupied = corner.offset(2, 0, 0)
+    const cap = occupied.offset(0, 1, 0)
+    for (const [plant, , pos] of [...varieties, ['fern', 'large_fern', occupied]]) {
+      provision(plant, 0)
+      use(pos.offset(0, -1, 0))
+      await wait(() => has(pos, plant), `actual ${plant} did not place on grass`)
+    }
+    actor.bot.chat(`/setblock ${cap.x} ${cap.y} ${cap.z} stone`)
+    await wait(() => has(cap, 'stone'), 'cannot prepare occupied upper cell')
+    provision('bone_meal', 2, 2)
+    use(occupied)
+    await sendFence()
+    assert.ok(has(occupied, 'fern') && has(cap, 'stone'), 'fertilizer overwrote an occupied upper cell')
+    const half = (pos, name, selected) => has(pos, name) &&
+      clients.every(state => state.bot.blockAt(pos)?.getProperties()?.half === selected)
+    for (const [plant, tall, pos] of varieties) {
+      const above = pos.offset(0, 1, 0)
+      use(pos)
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: actual bone meal used on visible ${plant} with an empty upper cell.`)
+      const result = () => enabled ? half(pos, tall, 'lower') && half(above, tall, 'upper') :
+        has(pos, plant) && has(above, 'air')
+      await wait(result, `fertilizer did not produce both halves for ${plant}`)
+      use(pos)
+      await sendFence()
+      assert.ok(result() && has(pos.offset(0, 2, 0), 'air'), 'repeat fertilizer changed a matching pair')
+    }
+    console.log(`PASS ${actor.version}: grass and fern use exact two-cell fertilizer transitions (flag ${enabled}).`)
+    return
+  }
   if (bambooMeal) {
     const open = corner
     const blocked = open.offset(2, 0, 0)

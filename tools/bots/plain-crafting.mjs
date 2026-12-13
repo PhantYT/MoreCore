@@ -72,7 +72,12 @@ const testFurnaceOutputHotbar = process.env.MC_PLAIN_FURNACE_OUTPUT_HOTBAR === '
 const testFurnaceHotbarReturn = process.env.MC_PLAIN_FURNACE_HOTBAR_RETURN === '1'
 const testFurnaceHotbar = testFurnaceHotbarReturn || testFurnaceOutputHotbar || process.env.MC_PLAIN_FURNACE_HOTBAR === '1'
 const testFurnaceRetainHeat = process.env.MC_PLAIN_FURNACE_RETAIN_HEAT === '1'
-const testFurnaceCharcoalRecipe = testFurnaceRetainHeat || process.env.MC_PLAIN_FURNACE_CHARCOAL_RECIPE === '1'
+const charcoalWood = process.env.MC_PLAIN_FURNACE_CHARCOAL_WOOD ??
+  (testFurnaceRetainHeat || process.env.MC_PLAIN_FURNACE_CHARCOAL_RECIPE === '1' ? 'oak' : null)
+assert.ok(charcoalWood === null || ['oak', 'spruce', 'birch', 'jungle', 'acacia', 'dark_oak'].includes(charcoalWood),
+  'Choose a supported classic log species')
+const testFurnaceCharcoalRecipe = charcoalWood !== null
+const fixtureCharcoalLog = `${charcoalWood}_log`
 const testFurnacePotato = process.env.MC_PLAIN_FURNACE_POTATO === '1'
 const testFurnacePork = process.env.MC_PLAIN_FURNACE_PORK === '1'
 const testFurnaceCod = process.env.MC_PLAIN_FURNACE_COD === '1'
@@ -399,7 +404,7 @@ async function check (server, state, index, enabled, stems) {
   if (testWorkbench || testFurnace) {
     const stacked = testWorkbenchCursorRemainder || testWorkbenchOutput || testWorkbenchGridStack || testWorkbenchShiftRemainder || testWorkbenchShiftStack
     const initial = (testFurnaceReuse || testFurnaceOutput || testFurnaceStack) ? 3 : testFurnace ? 2 : testWorkbenchBowl && enabled ? 1 : testWorkbenchCampfire && enabled ? 4 : (testWorkbenchBread || testWorkbenchPaper) ? 7 : testWorkbenchRepeater ? 4 : testWorkbenchTripwire ? 3 : testWorkbenchIronBars ? 13 : testWorkbenchCompass ? 5 : testWorkbenchBucket ? 7 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
-    const input = testFurnace && enabled ? (testFurnaceSmoothStone ? 'cobblestone' : testFurnaceCharcoalRecipe ? 'oak_log' : testFurnacePotato ? 'potato' : testFurnaceKelp ? 'kelp' : testFurnaceSalmon ? 'salmon' : testFurnaceCod ? 'cod' : testFurnacePork ? 'porkchop' : (rawAnimal ?? 'beef')) : (testWorkbenchBowl || testWorkbenchCampfire) && enabled ? 'oak_log' : testWorkbenchBread && enabled ? 'wheat' : testWorkbenchPaper && enabled ? 'sugar_cane' : testWorkbenchRepeater && enabled ? 'stone' : testWorkbenchClock && enabled ? 'gold_ingot' : (testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire) && enabled ? 'iron_ingot' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
+    const input = testFurnace && enabled ? (testFurnaceSmoothStone ? 'cobblestone' : testFurnaceCharcoalRecipe ? fixtureCharcoalLog : testFurnacePotato ? 'potato' : testFurnaceKelp ? 'kelp' : testFurnaceSalmon ? 'salmon' : testFurnaceCod ? 'cod' : testFurnacePork ? 'porkchop' : (rawAnimal ?? 'beef')) : (testWorkbenchBowl || testWorkbenchCampfire) && enabled ? 'oak_log' : testWorkbenchBread && enabled ? 'wheat' : testWorkbenchPaper && enabled ? 'sugar_cane' : testWorkbenchRepeater && enabled ? 'stone' : testWorkbenchClock && enabled ? 'gold_ingot' : (testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire) && enabled ? 'iron_ingot' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
     // Other bots' fixtures can be visible at shared login spawn. Entering the
     // isolated plot starts our accounting; a respawn of the same ID is not a
     // duplicate item. Require each known ingredient's metadata AND real pickup.
@@ -678,7 +683,7 @@ async function check (server, state, index, enabled, stems) {
         }
         let live = await open()
         live = await action(live, 30, 1, 0)
-        assert.equal(itemName(live.items[0]), 'oak_log:1')
+        assert.equal(itemName(live.items[0]), `${fixtureCharcoalLog}:1`)
         let first = state.packets.length
         let started = performance.now()
         live = await action(live, 31, 1, 0)
@@ -688,7 +693,7 @@ async function check (server, state, index, enabled, stems) {
         await verifyCursor(live, 'charcoal:1')
         assert.equal(itemName(live.items[38]), null, 'cursor charcoal also exposed in backpack')
         await close(live)
-        assert.equal(itemName(state.slots[36]), 'oak_log:1')
+        assert.equal(itemName(state.slots[36]), `${fixtureCharcoalLog}:1`)
         assert.equal(itemName(state.slots[37]), 'coal:1')
         assert.equal(itemName(state.slots[38]), 'beef:2')
         assert.equal(itemName(state.slots[44]), 'charcoal:1')
@@ -720,7 +725,7 @@ async function check (server, state, index, enabled, stems) {
             p.windowId === id && p.property === 0 && p.value === 1400), 'smelted charcoal did not pay full heat')
         }
         await close(live)
-        assert.equal(itemName(state.slots[36]), 'oak_log:1')
+        assert.equal(itemName(state.slots[36]), `${fixtureCharcoalLog}:1`)
         assert.equal(itemName(state.slots[37]), 'coal:1', 'fresh cook spent the spare coal')
         assert.equal(itemName(state.slots[38]), 'beef:1')
         if (testFurnaceRetainHeat) {

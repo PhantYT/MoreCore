@@ -25,6 +25,11 @@ const RECIPES: &[(&str, &str)] = &[
     ("clay_ball", "brick"),
     ("potato", "baked_potato"),
     ("oak_log", "charcoal"),
+    ("spruce_log", "charcoal"),
+    ("birch_log", "charcoal"),
+    ("jungle_log", "charcoal"),
+    ("acacia_log", "charcoal"),
+    ("dark_oak_log", "charcoal"),
     ("porkchop", "cooked_porkchop"),
     ("chicken", "cooked_chicken"),
     ("mutton", "cooked_mutton"),
@@ -1332,6 +1337,35 @@ mod tests {
         expired.restore_heat(saved, 200);
         assert_eq!(expired.properties(200)[0], 0);
         assert!(expired.cooling_heat(200).is_none());
+    }
+
+    #[test]
+    fn exact_classic_overworld_logs_make_one_charcoal_not_nether_stems_or_planks() {
+        for name in [
+            "oak_log",
+            "spruce_log",
+            "birch_log",
+            "jungle_log",
+            "acacia_log",
+            "dark_oak_log",
+        ] {
+            let mut backpack = [None; 36];
+            backpack[27] = Some(item(name, 2));
+            backpack[28] = Some(item("coal", 2));
+            let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+            stage(&mut f);
+            for tick in 0..200 {
+                assert!(f.tick(tick).is_none());
+            }
+            let done = f.tick(200).unwrap();
+            f.adopt(done);
+            assert_eq!(f.contents().0[2], Some(item("charcoal", 1)));
+            assert_eq!(f.backpack[27], Some(item(name, 1)));
+            assert_eq!(f.backpack[28], Some(item("coal", 1)));
+        }
+        for name in ["crimson_stem", "warped_stem", "oak_planks", "spruce_planks"] {
+            assert_eq!(recipe_output(item(name, 1).item), None);
+        }
     }
 
     #[test]

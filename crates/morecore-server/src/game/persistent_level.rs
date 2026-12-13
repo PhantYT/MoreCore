@@ -1254,20 +1254,7 @@ pub fn import_pregen_group_at_spawns(
             fs::remove_dir(child).map_err(|e| fmt(&e))?;
         }
         fs::remove_dir(&staging).map_err(|e| fmt(&e))?;
-        let manifest = pregen_group_manifest(&group).map_err(|e| fmt(&e))?;
-        create_owned_file(&group.join(PREGEN_GROUP_MARKER), manifest.as_bytes()).map_err(|e| fmt(&e))?;
-        sync_import_directory(&group).map_err(|e| fmt(&e))?;
-        verify_group_import_sources(&source_terrain).map_err(|e| fmt(&e))?;
-        if !LevelData::read(&source_level)
-            .map_err(|e| fmt(&e))?
-            .same_nbt(&before)
-        {
-            return Err("source level.dat changed; stop vanilla before importing".into());
-        }
-        publish_import_config(&destination.join("morecore.toml"),
-            b"[world]\ndimension = \"overworld\"\nmultiworld = true\npersistent = true\ngenerator = \"pregen-only\"\n",
-        ).map_err(|e| fmt(&e))?;
-        sync_dir(&destination);
+        publish_verified_pregen_group(&destination, &group, &source_level, &before, &source_terrain)?;
         Ok(format!(
             "{report}Imported grouped pregen terrain into {}. Start MoreCore there after manually accepting the EULA. Players, entities and POI were not imported.\n",
             destination.display()
@@ -1279,6 +1266,32 @@ pub fn import_pregen_group_at_spawns(
             destination.display()
         )
     })
+}
+
+/// Revalidate the stopped source before making copied members recognizable as a ready group.
+fn publish_verified_pregen_group(
+    destination: &Path,
+    group: &Path,
+    source_level: &Path,
+    before: &LevelData,
+    source_terrain: &[ImportedSourceTerrain],
+) -> Result<(), String> {
+    let fmt = |e: &dyn std::fmt::Display| e.to_string();
+    verify_group_import_sources(source_terrain).map_err(|e| fmt(&e))?;
+    if !LevelData::read(source_level)
+        .map_err(|e| fmt(&e))?
+        .same_nbt(before)
+    {
+        return Err("source level.dat changed; stop vanilla before importing".into());
+    }
+    let manifest = pregen_group_manifest(group).map_err(|e| fmt(&e))?;
+    create_owned_file(&group.join(PREGEN_GROUP_MARKER), manifest.as_bytes()).map_err(|e| fmt(&e))?;
+    sync_import_directory(group).map_err(|e| fmt(&e))?;
+    publish_import_config(&destination.join("morecore.toml"),
+        b"[world]\ndimension = \"overworld\"\nmultiworld = true\npersistent = true\ngenerator = \"pregen-only\"\n",
+    ).map_err(|e| fmt(&e))?;
+    sync_dir(destination);
+    Ok(())
 }
 
 #[derive(PartialEq, Eq)]
@@ -2221,6 +2234,68 @@ mod tests {
         fs::write(&group[0].regions[0].0, b"first dimension was written again").unwrap();
         let error = verify_group_import_sources(&group).unwrap_err().to_string();
         assert!(error.contains("overworld") && error.contains("source region changed"));
+    }
+
+    #[test]
+    fn changed_source_stops_group_publication_before_ready_marker() {
+        let source = Fixture::new();
+        let destination = Fixture::new();
+        let group = destination.0.join(MULTIWORLD_DIRECTORY);
+        fs::create_dir(&group).unwrap();
+        let source_level = source.0.join(LEVEL_FILE);
+        let flat = FlatSettings::default();
+        let mut before = new_level(
+            &flat,
+            flat_profile(&flat, Dimension::Overworld).unwrap(),
+            "before",
+            GameMode::Survival,
+            "fixture-owner",
+            Dimension::Overworld,
+        )
+        .unwrap();
+        before.write_atomic(&source_level).unwrap();
+
+        // Disk fixtures establish that verification, not a missing member manifest, decides first.
+        let copied_group_members = [Dimension::Overworld, Dimension::Nether, Dimension::End];
+        for dimension in copied_group_members {
+            fs::create_dir(group.join(managed_directory(dimension))).unwrap();
+        }
+        let terrain = source.0.join("region");
+        fs::create_dir(&terrain).unwrap();
+        let region = terrain.join("r.0.0.mca");
+        fs::write(&region, b"saved before copy").unwrap();
+        let captured = ImportedSourceTerrain {
+            dir: terrain,
+            regions: vec![(
+                region.clone(),
+                ImportRegionRevision::of(region.symlink_metadata().unwrap()).unwrap(),
+            )],
+        };
+        let recheck = |terrain: &[ImportedSourceTerrain], original: &LevelData| {
+            let error =
+                publish_verified_pregen_group(&destination.0, &group, &source_level, original, terrain)
+                    .unwrap_err();
+            assert!(!group.join(PREGEN_GROUP_MARKER).exists());
+            assert!(!destination.0.join("morecore.toml").exists());
+            for dimension in copied_group_members {
+                assert!(group.join(managed_directory(dimension)).is_dir());
+            }
+            error
+        };
+        fs::write(&region, b"changed after the copied region was verified").unwrap();
+        assert!(recheck(&[captured], &before).contains("source region changed"));
+        let original = before.clone();
+        before.set_level_name("changed after copy".into());
+        before.write_atomic(&source_level).unwrap();
+        assert!(recheck(&[], &original).contains("source level.dat changed"));
+        assert_eq!(
+            fs::read(&region).unwrap(),
+            b"changed after the copied region was verified"
+        );
+        assert_eq!(
+            LevelData::read(&source_level).unwrap().level_name(),
+            Some("changed after copy")
+        );
     }
 
     #[test]
