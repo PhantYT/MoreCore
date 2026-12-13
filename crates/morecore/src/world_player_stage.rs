@@ -4,7 +4,7 @@ use std::{
     collections::BTreeMap,
     fs::{self, DirBuilder, OpenOptions},
     io::{self, Read, Write},
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 use morecore_server::{
@@ -23,6 +23,9 @@ use crate::world_inspect::{
 
 const MARKER: &str = "PLAYER_STAGING_COMPLETE.txt";
 const MARKER_DRAFT: &str = ".morecore-player-stage-complete.tmp";
+const MARKER_PREFIX: &str = "Standalone offline copies only. ";
+const MARKER_SUFFIX: &str = ". No live import, profile activation or identity transfer was performed. Verify authentication, destination and game state separately before any future import.\n";
+const MAX_MARKER_BYTES: u64 = 1024;
 
 #[derive(Default)]
 struct Plan {
@@ -38,13 +41,16 @@ impl Plan {
         *self.rejected.entry(reason).or_default() += 1;
     }
 
-    fn summary(&self) -> String {
+    fn summary_prefix(&self) -> String {
         format!(
-            "Eligible profiles: {}; compressed bytes: {}; non-profile files ignored: {}",
+            "Eligible profiles: {}; compressed bytes: {}; non-profile files ignored: ",
             self.records.len(),
             self.bytes,
-            self.ignored,
         )
+    }
+
+    fn summary(&self) -> String {
+        format!("{}{}", self.summary_prefix(), self.ignored)
     }
 
     fn preflight(source: &Path) -> Result<Self, String> {
@@ -126,8 +132,13 @@ impl Plan {
     fn verify_source(&self, source: &Path) -> io::Result<()> {
         let changed = || io::Error::other("source profile set or bytes changed");
         compare_source_file(&source.join("level.dat"), &self.level_bytes)?;
-        let dir = source.join("playerdata");
-        if !checked_directory(&dir)? {
+        self.verify_profile_set(&source.join("playerdata"), false)
+            .map_err(|_| changed())
+    }
+
+    fn verify_profile_set(&self, dir: &Path, exact: bool) -> io::Result<()> {
+        let changed = || io::Error::other("profile set or bytes differ");
+        if !checked_directory(dir)? {
             return Err(changed());
         }
         let mut expected = self
@@ -149,6 +160,8 @@ impl Plan {
                     .and_then(|name| expected.remove(name))
                     .ok_or_else(changed)?;
                 compare_source_file(&path, bytes)?;
+            } else if exact {
+                return Err(changed());
             }
         }
         if !expected.is_empty() {
@@ -336,7 +349,7 @@ fn publish_completion_marker_with(
     result
 }
 
-pub fn stage(source: &Path, destination: &Path, write: bool) -> Result<String, String> {
+fn checked_stage_paths(source: &Path, destination: &Path) -> Result<(PathBuf, PathBuf), String> {
     if source
         .components()
         .chain(destination.components())
@@ -365,11 +378,33 @@ pub fn stage(source: &Path, destination: &Path, write: bool) -> Result<String, S
         return Err("Destination must be outside source or existing world/server directories.".into());
     }
     let dest = parent.join(name);
+    Ok((source, dest))
+}
+
+pub fn stage(source: &Path, destination: &Path, write: bool) -> Result<String, String> {
+    let (source, dest) = checked_stage_paths(source, destination)?;
     match fs::symlink_metadata(&dest) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         _ => return Err("Staging destination exists or cannot be verified.".into()),
     }
-    let plan = Plan::preflight(&source)?;
+    let plan = eligible_plan(&source)?;
+    let summary = plan.summary();
+    if !write {
+        return Ok(format!(
+            "Dry run. {summary}. No files written. Use --write to stage exact copies to a new directory.\n"
+        ));
+    }
+    new_directory(&dest)
+        .map_err(|_| "Could not exclusively create new staging directory. No profiles written.")?;
+    let parent = dest.parent().expect("checked staging path has a parent");
+    publish_stage(&source, &dest, parent, &plan, &summary)?;
+    Ok(format!(
+        "Staged exact copies. {summary}. No profile was imported, changed or activated.\n"
+    ))
+}
+
+fn eligible_plan(source: &Path) -> Result<Plan, String> {
+    let plan = Plan::preflight(source)?;
     let summary = plan.summary();
     if !plan.rejected.is_empty() {
         let reasons = plan
@@ -387,16 +422,69 @@ pub fn stage(source: &Path, destination: &Path, write: bool) -> Result<String, S
             "Source contains no eligible current profiles. {summary}. No files written."
         ));
     }
-    if !write {
-        return Ok(format!(
-            "Dry run. {summary}. No files written. Use --write to stage exact copies to a new directory.\n"
-        ));
+    Ok(plan)
+}
+
+fn verify_marker(path: &Path, plan: &Plan) -> io::Result<()> {
+    let invalid = || io::Error::other("invalid staging completion marker");
+    let mut text = String::new();
+    open_file(path)?
+        .take(MAX_MARKER_BYTES + 1)
+        .read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_MARKER_BYTES {
+        return Err(invalid());
     }
-    new_directory(&dest)
-        .map_err(|_| "Could not exclusively create new staging directory. No profiles written.")?;
-    publish_stage(&source, &dest, &parent, &plan, &summary)?;
+    let prefix = format!("{MARKER_PREFIX}{}", plan.summary_prefix());
+    let ignored = text
+        .strip_prefix(&prefix)
+        .and_then(|rest| rest.strip_suffix(MARKER_SUFFIX))
+        .ok_or_else(invalid)?;
+    let count = ignored.parse::<usize>().map_err(|_| invalid())?;
+    if count > MAX_PLAYER_DIR_ENTRIES || ignored != count.to_string() {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn verify_staged_layout(stage: &Path, plan: &Plan) -> io::Result<()> {
+    let invalid = || io::Error::other("not an exact standalone staging directory");
+    if !checked_directory(stage)? {
+        return Err(invalid());
+    }
+    let mut marker = false;
+    let mut profiles = false;
+    for entry in fs::read_dir(stage)? {
+        let entry = entry?;
+        match entry.file_name().to_str() {
+            Some(MARKER) if !marker => {
+                verify_marker(&entry.path(), plan)?;
+                marker = true;
+            }
+            Some("playerdata") if !profiles => {
+                plan.verify_profile_set(&entry.path(), true)?;
+                profiles = true;
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    if !marker || !profiles {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Compare a completed standalone stage against the selected stopped source; never activate profiles.
+pub fn verify(source: &Path, existing_stage: &Path) -> Result<String, String> {
+    let (source, stage) = checked_stage_paths(source, existing_stage)?;
+    let plan = eligible_plan(&source)?;
+    verify_staged_layout(&stage, &plan).map_err(
+        |_| "Stage does not have the expected completion marker and exact profile files. No files written.",
+    )?;
+    plan.verify_source(&source)
+        .map_err(|_| "Source profile files or level.dat changed while verifying. No files written.")?;
     Ok(format!(
-        "Staged exact copies. {summary}. No profile was imported, changed or activated.\n"
+        "Verified exact standalone copies. {}. No files written and no profiles imported.\n",
+        plan.summary()
     ))
 }
 
@@ -425,12 +513,11 @@ fn publish_stage(
     })?;
     publish_completion_marker_with(
         dest,
-        format!(
-            "Standalone offline copies only. {summary}. No live import, profile activation or identity transfer was performed. Verify authentication, destination and game state separately before any future import.\n"
-        ).as_bytes(),
+        format!("{MARKER_PREFIX}{summary}{MARKER_SUFFIX}").as_bytes(),
         |draft, marker| fs::hard_link(draft, marker),
         flush_dir,
-    ).map_err(|_| INCOMPLETE)
+    )
+    .map_err(|_| INCOMPLETE)
 }
 
 #[cfg(test)]
@@ -530,6 +617,66 @@ mod tests {
             assert_eq!(fs::metadata(&dest).unwrap().permissions().mode() & 0o077, 0);
             assert_eq!(fs::metadata(&copied).unwrap().permissions().mode() & 0o077, 0);
         }
+    }
+
+    #[test]
+    fn read_only_stage_verification_matches_exact_membership_and_compressed_bytes() {
+        let temp = Temp::new();
+        let source = source(&temp.0);
+        let bytes = player(84, "minecraft:overworld", vec![item()]);
+        let original = save(&source, 84, &bytes);
+        let dest = temp.0.join("stage");
+        stage(&source, &dest, true).unwrap();
+        let marker = dest.join(MARKER);
+        let marker_bytes = fs::read(&marker).unwrap();
+        let copy = dest.join("playerdata").join(original.file_name().unwrap());
+
+        // Stage provenance concerns current profile bytes, not separately ignored backup files.
+        fs::write(original.with_extension("dat_old"), b"new ignored backup").unwrap();
+        let report = verify(&source, &dest).unwrap();
+        assert!(report.contains("Verified exact standalone copies. Eligible profiles: 1"));
+        assert!(!report.contains(&uuid_string(84)));
+        assert_eq!(fs::read(&marker).unwrap(), marker_bytes);
+        assert_eq!(fs::read(&original).unwrap(), bytes);
+
+        let different = |path: &Path| {
+            let error = verify(&source, path).unwrap_err();
+            assert!(error.contains("No files written"), "{error}");
+            assert!(!error.contains(&uuid_string(84)), "{error}");
+        };
+        let mut changed = bytes.clone();
+        let end = changed.len() - 1;
+        changed[end] ^= 1;
+        fs::write(&copy, &changed).unwrap();
+        different(&dest);
+        assert_eq!(fs::read(&copy).unwrap(), changed);
+        fs::write(&copy, &bytes).unwrap();
+
+        let extra = dest.join("playerdata/extra.dat_old");
+        fs::write(&extra, b"not part of stage").unwrap();
+        different(&dest);
+        assert!(extra.exists());
+        fs::remove_file(extra).unwrap();
+        fs::remove_file(&copy).unwrap();
+        different(&dest);
+        fs::write(&copy, &bytes).unwrap();
+
+        fs::write(&marker, b"not a completion marker").unwrap();
+        different(&dest);
+        assert_eq!(fs::read(&marker).unwrap(), b"not a completion marker");
+        fs::remove_file(&marker).unwrap();
+        different(&dest);
+        assert!(!marker.exists());
+        fs::write(&marker, &marker_bytes).unwrap();
+
+        let unready = dest.join(MARKER_DRAFT);
+        fs::write(&unready, b"unpublished draft").unwrap();
+        different(&dest);
+        assert!(unready.exists());
+        fs::remove_file(unready).unwrap();
+        verify(&source, &dest).unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), bytes);
+        assert_eq!(fs::read(marker).unwrap(), marker_bytes);
     }
 
     #[test]

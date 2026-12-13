@@ -107,22 +107,28 @@ fn main() {
         Some("world-player-stage") => {
             fn usage() -> ! {
                 eprintln!(
-                    "Usage: morecore world-player-stage [--write | --dry-run] <source-world> <new-directory>"
+                    "Usage: morecore world-player-stage [--write | --dry-run] <source-world> <new-directory>\n       morecore world-player-stage --verify <source-world> <existing-stage>"
                 );
                 std::process::exit(2)
             }
             let first = args.next();
             let write = first.as_deref() == Some(std::ffi::OsStr::new("--write"));
             let explicit_dry = first.as_deref() == Some(std::ffi::OsStr::new("--dry-run"));
-            let source = if write || explicit_dry { args.next() } else { first };
+            let verify = first.as_deref() == Some(std::ffi::OsStr::new("--verify"));
+            let source = if write || explicit_dry || verify {
+                args.next()
+            } else {
+                first
+            };
             let (Some(source), Some(destination), None) = (source, args.next(), args.next()) else {
                 usage();
             };
-            Some(world_player_stage::stage(
-                Path::new(&source),
-                Path::new(&destination),
-                write,
-            ))
+            let (source, destination) = (Path::new(&source), Path::new(&destination));
+            Some(if verify {
+                world_player_stage::verify(source, destination)
+            } else {
+                world_player_stage::stage(source, destination, write)
+            })
         }
         Some("world-import") => {
             fn usage() -> ! {

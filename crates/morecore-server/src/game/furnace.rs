@@ -23,6 +23,9 @@ const RECIPES: &[(&str, &str)] = &[
     ("iron_ore", "iron_ingot"),
     ("deepslate_iron_ore", "iron_ingot"),
     ("raw_iron", "iron_ingot"),
+    ("copper_ore", "copper_ingot"),
+    ("deepslate_copper_ore", "copper_ingot"),
+    ("raw_copper", "copper_ingot"),
     ("sand", "glass"),
     ("red_sand", "glass"),
     ("clay_ball", "brick"),
@@ -1020,6 +1023,39 @@ mod tests {
             assert!(f.tick(402).is_none());
         }
         for wrong in ["raw_iron_block", "iron_block", "iron_ingot"] {
+            assert_eq!(recipe_output(item(wrong, 1).item), None);
+        }
+    }
+
+    #[test]
+    fn exact_copper_ore_variants_each_smelt_one_ingot_on_paid_heat() {
+        for name in ["copper_ore", "deepslate_copper_ore", "raw_copper"] {
+            let mut backpack = [None; 36];
+            backpack[27] = Some(item("beef", 2));
+            backpack[28] = Some(item("coal", 2));
+            backpack[29] = Some(item(name, 2));
+            let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+            stage(&mut f);
+            for tick in 0..200 {
+                assert!(f.tick(tick).is_none());
+            }
+            let cooked_beef = f.tick(200).unwrap();
+            f.adopt(cooked_beef);
+            assert!(f.click(2, 1, 0));
+            assert!(f.click(32, 1, 0));
+            for tick in 201..401 {
+                assert!(f.tick(tick).is_none());
+            }
+            let ingot = f.tick(401).unwrap();
+            f.adopt(ingot);
+            assert_eq!(f.contents().0[2], Some(item("copper_ingot", 1)));
+            assert!(f.click(2, 1, 0));
+            assert_eq!(f.backpack[28], Some(item("coal", 1)));
+            assert_eq!(f.backpack[29], Some(item(name, 1)));
+            assert_eq!(f.backpack[34], Some(item("copper_ingot", 1)));
+            assert!(f.tick(402).is_none());
+        }
+        for wrong in ["raw_copper_block", "copper_block", "copper_ingot"] {
             assert_eq!(recipe_output(item(wrong, 1).item), None);
         }
     }

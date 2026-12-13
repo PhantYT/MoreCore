@@ -59,7 +59,10 @@ pub fn powder_water_source(state: BlockState) -> bool {
 /// The actual face of a changed neighbor that can wake nearby powder.
 pub fn powder_contact_face(state: BlockState, side: Direction) -> bool {
     powder_free_water(state)
-        || (side.is_horizontal() && exposed_wet_stone_slab(state))
+        // A top slab's lower face exposes water to the powder beneath it;
+        // the lower slab instead presents a full solid lower face.
+        || (exposed_wet_stone_slab(state)
+            && (side.is_horizontal() || (side == Direction::Up && state.get("type") == Some("top"))))
         || (side != Direction::Down && (wet_lantern(state) || wet_amethyst_growth(state)))
 }
 
@@ -88,7 +91,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exact_waterlogged_stone_slab_hardens_only_a_lateral_face_and_preserves_color() {
+    fn exact_waterlogged_stone_slab_hardens_exposed_faces_and_preserves_color() {
         let p = BlockPos::new(8, 4, 8);
         let parse = |s: &str| BlockState::parse(s).unwrap();
         let powder = parse("blue_concrete_powder");
@@ -102,12 +105,50 @@ mod tests {
                 let read = |state| move |q| (q == p.relative(face)).then_some(state);
                 assert_eq!(
                     harden(p, powder, None, read(wet)),
-                    if face.is_horizontal() { blue } else { None }
+                    if face.is_horizontal() || (face == Direction::Up && half == "top") {
+                        blue
+                    } else {
+                        None
+                    }
                 );
                 assert_eq!(harden(p, powder, None, read(dry)), None);
             }
             assert_eq!(harden(p, powder, Some(wet), |_| None), None);
         }
+    }
+
+    #[test]
+    fn only_a_wet_top_stone_slab_exposes_water_directly_to_powder_below() {
+        let p = BlockPos::new(8, 4, 8);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let powder = parse("red_concrete_powder");
+        for (slab, accepts) in [
+            ("stone_slab[type=top,waterlogged=true]", true),
+            ("stone_slab[type=top,waterlogged=false]", false),
+            ("stone_slab[type=bottom,waterlogged=true]", false),
+            ("stone_slab[type=double]", false),
+            ("oak_slab[type=top,waterlogged=true]", false),
+        ] {
+            let wet = parse(slab);
+            for (at, face) in [
+                (p.relative(Direction::Up), Direction::Up),
+                (p.relative(Direction::Down), Direction::Down),
+            ] {
+                let allowed = accepts && face == Direction::Up;
+                assert_eq!(powder_contact_face(wet, face), allowed);
+                assert_eq!(
+                    harden(p, powder, None, |q| (q == at).then_some(wet)),
+                    allowed.then(|| parse("red_concrete"))
+                );
+            }
+        }
+        let edge = BlockPos::new(15, 4, 4);
+        let top = parse("stone_slab[type=top,waterlogged=true]");
+        assert_eq!(
+            harden(edge, powder, None, |q| (q == edge.relative(Direction::East))
+                .then_some(top)),
+            None
+        );
     }
 
     #[test]

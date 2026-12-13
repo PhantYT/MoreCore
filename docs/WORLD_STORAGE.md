@@ -278,6 +278,7 @@ node playerdata-preflight.mjs
 ```bash
 morecore world-player-stage /path/to/stopped-vanilla-world /path/to/new-stage
 morecore world-player-stage --write /path/to/stopped-vanilla-world /path/to/new-stage
+morecore world-player-stage --verify /path/to/stopped-vanilla-world /path/to/existing-stage
 ```
 
 Первая команда выполняет только проверку. Вторая сохраняет исходные байты
@@ -291,6 +292,13 @@ morecore world-player-stage --write /path/to/stopped-vanilla-world /path/to/new-
 назначения должна поддерживать эту операцию. Это не готовый сервер и не импорт: режим не
 активирует профили, не подбирает соответствия аккаунтов и не трогает
 исходник. Запускать только для остановленного мира или офлайн-копии.
+
+`--verify` повторно проверяет остановленный источник и сравнивает
+с ним готовую staging-папку: отметку, полный состав и точные сжатые
+байты текущих профилей. Это проверка текущего совпадения с переданной
+копией, не подтверждение её истории. Лишние или недостающие записи в
+staging отклоняются; резервные файлы в исходнике по-прежнему игнорируются.
+Команда не пишет ни в одну папку.
 
 Условия строже, чем в диагностике `--players`: Java 1.21.11
 (DataVersion 4671), канонический UUID имени файла должен совпасть с NBT,

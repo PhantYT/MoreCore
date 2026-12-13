@@ -81,6 +81,7 @@ const testFurnaceStone = process.env.MC_PLAIN_FURNACE_STONE === '1'
 const testFurnaceSmoothStone = process.env.MC_PLAIN_FURNACE_SMOOTH_STONE === '1'
 const testFurnaceSmoothQuartz = process.env.MC_PLAIN_FURNACE_SMOOTH_QUARTZ === '1'
 const testFurnaceIron = process.env.MC_PLAIN_FURNACE_IRON === '1'
+const testFurnaceCopper = process.env.MC_PLAIN_FURNACE_COPPER === '1'
 const testFurnaceShiftStage = process.env.MC_PLAIN_FURNACE_SHIFT_STAGE === '1'
 const testFurnaceOutputHotbar = process.env.MC_PLAIN_FURNACE_OUTPUT_HOTBAR === '1'
 const testFurnaceHotbarReturn = process.env.MC_PLAIN_FURNACE_HOTBAR_RETURN === '1'
@@ -123,7 +124,7 @@ const testFurnaceCharcoal = process.env.MC_PLAIN_FURNACE_CHARCOAL === '1'
 const testFurnaceKelpBlock = process.env.MC_PLAIN_FURNACE_KELP_BLOCK === '1'
 const testFurnaceCoalBlock = process.env.MC_PLAIN_FURNACE_COAL_BLOCK === '1'
 const testFurnaceSolidFuelCraft = testFurnaceKelpBlock || testFurnaceCoalBlock
-const testFurnace = testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceSolidFuelCraft || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothStone || testFurnaceSmoothQuartz || testFurnaceIron ||
+const testFurnace = testFurnaceActivePickup || testFurnaceFuelClock || testFurnacePickupHeat || testFurnaceCursorClock || testFurnaceSolidFuelCraft || testFurnaceReuse || testFurnaceOutput || testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothStone || testFurnaceSmoothQuartz || testFurnaceIron || testFurnaceCopper ||
   testFurnaceShiftStage || testFurnaceCharcoal || testFurnaceWoodenPlanks || testFurnaceStack || testFurnaceCharcoalRecipe || testFurnaceHotbar || process.env.MC_PLAIN_FURNACE === '1'
 const testWorkbenchIronConversion = process.env.MC_PLAIN_WORKBENCH_IRON_CONVERSION === '1'
 const testWorkbenchMetalConversion = testWorkbenchIronConversion ||
@@ -189,7 +190,7 @@ async function launch (label, experimental, stems) {
     (testClayRepack && experimental ? 'experimental-survival-mining = true\nexperimental-clay-harvest = true\n' : '') +
     (testFurnaceClay && experimental ? 'experimental-survival-mining = true\nexperimental-clay-harvest = true\n' : '') +
     (testFurnaceSponge && experimental ? 'experimental-survival-mining = true\nexperimental-sponge-harvest = true\n' : '') +
-    ((testWorkbenchObserver || testQuartzBlock || testQuartzFinishes || testFurnaceSmoothQuartz) && experimental ? 'experimental-survival-mining = true\nexperimental-pickaxe-mining = true\n' : '') +
+    ((testWorkbenchObserver || testQuartzBlock || testQuartzFinishes || testFurnaceSmoothQuartz || testFurnaceCopper) && experimental ? 'experimental-survival-mining = true\nexperimental-pickaxe-mining = true\n' : '') +
     ((testWorkbenchRabbitStew || testWorkbenchGoldenCarrot) && experimental ? 'experimental-vitals = true\nexperimental-food = true\n' : '') +
     (testFurnaceShiftWhole && label === 'opt-in' ? 'experimental-furnace-shift-stack = true\n' : '') +
     (testFurnaceRetainHeat && experimental ? 'experimental-furnace-retain-heat = true\n' : '') +
@@ -1229,14 +1230,15 @@ async function check (server, state, index, enabled, stems) {
         return
       }
 
-      if (testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothQuartz || testFurnaceIron) {
+      if (testFurnaceStone || testFurnaceGlass || testFurnaceClay || testFurnaceSponge || testFurnaceCactus || testFurnaceNetherrack || testFurnaceSmoothQuartz || testFurnaceIron || testFurnaceCopper) {
         const ironIngredient = { '1.16.5': 'iron_ore', '1.21.4': 'deepslate_iron_ore', '1.21.11': 'raw_iron' }[state.version]
-        const ingredient = testFurnaceIron ? ironIngredient : testFurnaceSmoothQuartz ? 'quartz_block' : testFurnaceNetherrack ? 'netherrack' : testFurnaceCactus ? 'cactus' : testFurnaceSponge ? 'wet_sponge' : testFurnaceClay ? 'clay_ball' : testFurnaceRedSand ? 'red_sand' : testFurnaceGlass ? 'sand' : 'cobblestone'
-        const smelted = testFurnaceIron ? 'iron_ingot' : testFurnaceSmoothQuartz ? 'smooth_quartz' : testFurnaceNetherrack ? 'nether_brick' : testFurnaceCactus ? 'green_dye' : testFurnaceSponge ? 'sponge' : testFurnaceClay ? 'brick' : testFurnaceGlass ? 'glass' : 'stone'
-        const remainder = testFurnaceSponge || testFurnaceSmoothQuartz ? 0 : testFurnaceClay ? 3 : 1
-        if (testFurnaceClay || testFurnaceSponge || testFurnaceSmoothQuartz) {
-          const minedBlock = testFurnaceSmoothQuartz ? 'quartz_block' : testFurnaceSponge ? 'wet_sponge' : 'clay'
-          const exactStack = `${ingredient}:${remainder + 1}`
+        const ingredient = testFurnaceCopper ? 'raw_copper' : testFurnaceIron ? ironIngredient : testFurnaceSmoothQuartz ? 'quartz_block' : testFurnaceNetherrack ? 'netherrack' : testFurnaceCactus ? 'cactus' : testFurnaceSponge ? 'wet_sponge' : testFurnaceClay ? 'clay_ball' : testFurnaceRedSand ? 'red_sand' : testFurnaceGlass ? 'sand' : 'cobblestone'
+        const smelted = testFurnaceCopper ? 'copper_ingot' : testFurnaceIron ? 'iron_ingot' : testFurnaceSmoothQuartz ? 'smooth_quartz' : testFurnaceNetherrack ? 'nether_brick' : testFurnaceCactus ? 'green_dye' : testFurnaceSponge ? 'sponge' : testFurnaceClay ? 'brick' : testFurnaceGlass ? 'glass' : 'stone'
+        let remainder = testFurnaceSponge || testFurnaceSmoothQuartz ? 0 : testFurnaceClay ? 3 : 1
+        if (testFurnaceClay || testFurnaceSponge || testFurnaceSmoothQuartz || testFurnaceCopper) {
+          const copperOre = state.version === '1.21.4' ? 'copper_ore' : 'deepslate_copper_ore'
+          const minedBlock = testFurnaceCopper ? copperOre : testFurnaceSmoothQuartz ? 'quartz_block' : testFurnaceSponge ? 'wet_sponge' : 'clay'
+          let exactStack = `${ingredient}:${remainder + 1}`
           const bot = state.bot
           const mode = async mode => {
             bot.chat('/gamemode ' + mode)
@@ -1263,39 +1265,48 @@ async function check (server, state, index, enabled, stems) {
           await bot.creative.setInventorySlot(42, null)
           await mode('survival')
           await wait(() => itemName(state.slots[42]) === null, 'Creative supply not cleared')
-          if (testFurnaceSmoothQuartz) {
-            bot.chat('/morecore test-pickaxe wooden_pickaxe')
-            await wait(() => itemName(state.slots[42]) === 'wooden_pickaxe:1', 'trusted quartz tool missing')
+          if (testFurnaceSmoothQuartz || testFurnaceCopper) {
+            const tool = testFurnaceCopper ? 'stone_pickaxe' : 'wooden_pickaxe'
+            bot.chat('/morecore test-pickaxe ' + tool)
+            await wait(() => itemName(state.slots[42]) === `${tool}:1`, 'trusted mining tool missing')
           }
-          await teleport(server, state, [x + 3, 4, testFurnaceSmoothQuartz ? 4.5 : 5.5])
+          await teleport(server, state, [x + 3, 4, testFurnaceSmoothQuartz || testFurnaceCopper ? 4.5 : 5.5])
           const dig = status => bot._client.write('block_dig', {
             location: harvestBlock, face: 2, status, sequence: ++state.action
           })
-          const beforeClay = state.drops.length
+          const beforeHarvest = state.drops.length
           dig(0)
-          await sleep(1150)
+          await sleep(testFurnaceCopper ? 2400 : 1150)
           dig(2)
-          const drop = () => state.drops.slice(beforeClay).find(d =>
-            d.x === harvestBlock.x + 0.5 && d.y === harvestBlock.y + 0.125 && d.z === harvestBlock.z + 0.5 &&
-            itemName(state.dropItems.get(d.entityId)) === exactStack)
+          const drop = () => state.drops.slice(beforeHarvest).find(d => {
+            if (d.x !== harvestBlock.x + 0.5 || d.y !== harvestBlock.y + 0.125 || d.z !== harvestBlock.z + 0.5) return false
+            const stack = itemName(state.dropItems.get(d.entityId))
+            return testFurnaceCopper ? /^raw_copper:[2-5]$/.test(stack) : stack === exactStack
+          })
           await wait(() => bot.blockAt(harvestBlock)?.name === 'air' && drop(), 'real mined ingredient drop missing')
           const id = drop().entityId
+          if (testFurnaceCopper) {
+            const stack = state.dropItems.get(id)
+            exactStack = itemName(stack)
+            remainder = stack.itemCount - 1
+          }
           assert.ok(!furnaceFixtureIds.has(id), 'harvest reused a fixture entity ID')
           positionPacket(state, [harvestBlock.x + 0.5, 4, harvestBlock.z + 0.5])
           await wait(() => state.removals.includes(id) && itemName(state.slots[38]) === exactStack,
             'mined ingredient did not enter the authoritative backpack through pickup')
           furnaceFixtureIds.add(id)
-          if (testFurnaceSmoothQuartz) {
+          if (testFurnaceSmoothQuartz || testFurnaceCopper) {
             // The narrow furnace snapshot excludes trusted tools in the backpack.
+            const tool = testFurnaceCopper ? 'stone_pickaxe' : 'wooden_pickaxe'
             // Keep the mined pickaxe intact in the offhand for the whole furnace job.
             const minedTool = state.slots[42]
             bot._client.write('block_dig', {
               status: 6, location: harvestBlock, face: 2, sequence: ++state.action
             })
-            await wait(() => !itemName(state.slots[42]) && itemName(state.slots[45]) === 'wooden_pickaxe:1',
+            await wait(() => !itemName(state.slots[42]) && itemName(state.slots[45]) === `${tool}:1`,
               'mining tool did not move to the offhand before smelting')
             assert.deepEqual(state.slots[45], minedTool)
-            state.smoothQuartzFixtureTool = minedTool
+            state.smeltingFixtureTool = minedTool
           }
           await teleport(server, state, [x + 2, 4, 5.5])
         } else {
@@ -1338,12 +1349,13 @@ async function check (server, state, index, enabled, stems) {
         assert.equal(itemName(live.items[2]), null)
         live = await action(live, 2, 1, 0, false)
         await close(live)
-        if (testFurnaceSmoothQuartz) {
-          assert.deepEqual(state.slots[45], state.smoothQuartzFixtureTool)
+        if (testFurnaceSmoothQuartz || testFurnaceCopper) {
+          const tool = testFurnaceCopper ? 'stone_pickaxe' : 'wooden_pickaxe'
+          assert.deepEqual(state.slots[45], state.smeltingFixtureTool)
           state.bot._client.write('block_dig', { status: 6, location: table, face: 1, sequence: ++state.action })
-          await wait(() => !itemName(state.slots[45]) && itemName(state.slots[42]) === 'wooden_pickaxe:1',
+          await wait(() => !itemName(state.slots[45]) && itemName(state.slots[42]) === `${tool}:1`,
             'mining tool did not return intact after smelting')
-          assert.deepEqual(state.slots[42], state.smoothQuartzFixtureTool)
+          assert.deepEqual(state.slots[42], state.smeltingFixtureTool)
         }
         assert.equal(itemName(state.slots[36]), 'beef:1')
         assert.equal(itemName(state.slots[37]), 'coal:1')
@@ -3819,7 +3831,8 @@ try {
         : [['default-off', false], ['opt-in', true]]
   for (const [label, enabled, stems] of cases) {
     const server = await launch(label, enabled, stems)
-    await Promise.all(profiles.map((profile, index) => check(server, enter(server, profile), index, enabled, stems)))
+    const selected = profiles.filter(profile => !testFurnaceCopper || !enabled || profile.version !== '1.16.5')
+    await Promise.all(selected.map(profile => check(server, enter(server, profile), profile.index, enabled, stems)))
     await stop(server, true)
   }
 } catch (error) {

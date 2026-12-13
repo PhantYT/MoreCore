@@ -16,7 +16,8 @@ import { versions } from './local-client.mjs'
 
 const concreteWetAmethystFixture = process.env.MC_PLAIN_CONCRETE_WET_AMETHYST === '1'
 const concreteWetLanternFixture = concreteWetAmethystFixture || process.env.MC_PLAIN_CONCRETE_WET_LANTERN === '1'
-const concreteWetSlabFixture = process.env.MC_PLAIN_CONCRETE_WET_SLAB === '1'
+const concreteSlabUnderside = process.env.MC_PLAIN_CONCRETE_SLAB_UNDERSIDE === '1'
+const concreteWetSlabFixture = concreteSlabUnderside || process.env.MC_PLAIN_CONCRETE_WET_SLAB === '1'
 const concreteFixture = process.env.MC_PLAIN_CONCRETE_WATER === '1'
 const concreteFlowing = process.env.MC_PLAIN_CONCRETE_FLOWING === '1'
 const basaltFixture = process.env.MC_PLAIN_LAVA_BASALT === '1'
@@ -3581,6 +3582,52 @@ async function check (server, actor, viewer, enabled) {
     }
     assert.ok(have(untouched, 'lava'), 'unrelated generated contact was activated')
     console.log(`PASS ${actor.version}: ${enabled ? 'opt-in' : 'default-off'} direct lava/water contact (${lavaCobble ? 'horizontal flow to cobblestone' : lavaFlowing ? 'flowing lava negative' : 'source, contained, untouched controls'}).`)
+    return
+  }
+  if (concreteSlabUnderside) {
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const hold = (name, slot) => {
+      const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
+      actor.bot._client.write('set_creative_slot', { slot: 36 + slot, item: Item.toNotch(item) })
+      select(slot)
+    }
+    const cells = [['top', at(0, 2), 'red'], ['bottom', at(-2, 0), 'blue']]
+    for (const [half, powder, color] of cells) {
+      const slab = powder.offset(0, 1, 0)
+      const pillar = powder.offset(1, 0, 0)
+      const adjacent = pillar.offset(0, 1, 0)
+      await place('stone', 0, pillar)
+      await place('stone', 0, adjacent)
+      hold('stone_slab', 1)
+      use(adjacent, 4, [0, half === 'top' ? 0.875 : 0.25, 0.5])
+      await wait(() => have(slab, 'stone_slab') && prop(slab, 'type', half) &&
+        prop(slab, 'waterlogged', false), 'actual dry overhang did not form')
+      await place(`${color}_concrete_powder`, 2, powder)
+    }
+    const verify = async ([half, powder, color]) => {
+      const slab = powder.offset(0, 1, 0)
+      const sky = [slab.x + 0.5, 6.5, slab.z + 0.5]
+      const before = actor.positions
+      actor.bot.chat('/tp ' + sky.join(' '))
+      await wait(() => actor.positions > before && equal(actor.position, sky), 'missing overhang bucket teleport')
+      positionPacket(actor, sky, false)
+      const flags = actor.legacy ? { onGround: false } :
+        { flags: { onGround: false, hasHorizontalCollision: false } }
+      hold('water_bucket', 3)
+      actor.bot._client.write('look', { yaw: 0, pitch: 90, ...flags })
+      actor.bot._client.write('use_item', { hand: 0, sequence: ++actor.sequence, rotation: { x: 0, y: 90 } })
+      await wait(() => have(slab, 'stone_slab') && prop(slab, 'type', half) &&
+        prop(slab, 'waterlogged', true), 'actual bucket did not wet exact overhang')
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: actual wet ${half} stone slab directly above ${color} powder.`)
+      await wait(() => have(powder, enabled && half === 'top' ? `${color}_concrete` : `${color}_concrete_powder`),
+        'vertical powder hardening did not respect the exposed underside of the exact slab')
+      assert.ok(prop(slab, 'waterlogged', true) && prop(slab, 'type', half), 'contact changed the slab or drained its water')
+    }
+    await verify(cells[1])
+    await verify(cells[0])
+    console.log(`PASS ${actor.version}: vertical contained water is exposed under only the top stone slab (flag ${enabled}).`)
     return
   }
   if (concreteWetLanternFixture) {
