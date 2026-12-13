@@ -332,6 +332,7 @@ impl PickaxeMiningOutcome {
         let max_bonus = match self.state.block().name {
             "redstone_ore" => 1,
             "lapis_ore" => 5,
+            "nether_gold_ore" => 4,
             _ => return self.drop,
         };
         ItemStack::new(
@@ -718,6 +719,35 @@ mod tests {
         };
         assert!(hand.start(0, by_hand));
         assert!(hand.finish(300, by_hand)); // Existing no-drop path remains available.
+    }
+
+    #[test]
+    fn exact_nether_gold_mines_once_with_wood_and_pays_two_to_six_nuggets() {
+        let ore = BlockState::default_of("nether_gold_ore").unwrap();
+        let item = |name| ItemStack::new(item_by_name(name).unwrap(), 1);
+        let worn = item("wooden_pickaxe");
+        assert_eq!(tool::pickaxe_break_ticks(ore, worn), Some(45));
+        assert_eq!(loot::resolve(ore, Some(worn), false), None);
+        let sample = PickaxeMiningSample {
+            state: ore,
+            ..pickaxe_sample(PickaxeIdentity::from_trusted_slot(0, 1, worn).unwrap())
+        };
+        let mut mining = PickaxeMiningState::default();
+        assert!(mining.start(10, Some(sample)));
+        assert_eq!(mining.finish(54, Some(sample)), None);
+        assert!(mining.start(60, Some(sample)));
+        let plan = mining.finish(105, Some(sample)).unwrap();
+        assert_eq!(plan.tool_after, Some(worn.with_damage(1)));
+        for amount in 0..=4 {
+            assert_eq!(
+                plan.ground_drop(|max| {
+                    assert_eq!(max, 4);
+                    amount
+                }),
+                ItemStack::new(item_by_name("gold_nugget").unwrap(), 2 + amount)
+            );
+        }
+        assert_eq!(mining.finish(106, Some(sample)), None);
     }
 
     #[test]

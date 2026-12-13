@@ -684,6 +684,24 @@ fn bell_mount(
     }
 }
 
+/// The exact registered ordinary, soul and copper lantern families.
+pub(super) fn is_known_lantern(lantern: BlockState) -> bool {
+    lantern.is_valid()
+        && matches!(
+            lantern.block().name,
+            "lantern"
+                | "soul_lantern"
+                | "copper_lantern"
+                | "exposed_copper_lantern"
+                | "weathered_copper_lantern"
+                | "oxidized_copper_lantern"
+                | "waxed_copper_lantern"
+                | "waxed_exposed_copper_lantern"
+                | "waxed_weathered_copper_lantern"
+                | "waxed_oxidized_copper_lantern"
+        )
+}
+
 /// Whether the named dry lantern is held by this known support face.
 pub(in crate::game) fn dry_lantern_uses_support(
     lantern: BlockState,
@@ -699,19 +717,7 @@ pub(in crate::game) fn dry_lantern_uses_support(
     );
     let base = support.block().name;
     stands_on_face
-        && matches!(
-            lantern.block().name,
-            "lantern"
-                | "soul_lantern"
-                | "copper_lantern"
-                | "exposed_copper_lantern"
-                | "weathered_copper_lantern"
-                | "oxidized_copper_lantern"
-                | "waxed_copper_lantern"
-                | "waxed_exposed_copper_lantern"
-                | "waxed_weathered_copper_lantern"
-                | "waxed_oxidized_copper_lantern"
-        )
+        && is_known_lantern(lantern)
         && lantern.get("waterlogged") == Some("false")
         && (matches!(base, "stone" | "chain" | "iron_chain") || is_slab(support) || base.ends_with("_stairs"))
         && lantern_support(support, face)

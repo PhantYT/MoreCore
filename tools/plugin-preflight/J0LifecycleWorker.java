@@ -42,7 +42,10 @@ public final class J0LifecycleWorker {
             if (fail) throw new FixtureCallbackFailure();
         }
         void onJoin() { ++joins; }
-        void onChat() { ++chats; }
+        void onChat(boolean fail) {
+            ++chats;
+            if (fail) throw new FixtureCallbackFailure();
+        }
         void onQuit() { ++quits; }
         String eventTrace() { return "OK EVENTS " + joins + " " + chats + " " + quits; }
         String trace() {
@@ -91,9 +94,9 @@ public final class J0LifecycleWorker {
                 hooks.onJoin();
                 yield "OK EVENT join";
             }
-            case "EVENT chat" -> {
+            case "EVENT chat", "EVENT chat-fail" -> {
                 if (state != State.ENABLED || !fixturePresent) yield "ERR STATE";
-                hooks.onChat();
+                hooks.onChat(command.equals("EVENT chat-fail"));
                 yield "OK EVENT chat";
             }
             case "EVENT quit" -> {

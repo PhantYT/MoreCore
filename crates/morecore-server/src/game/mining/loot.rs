@@ -24,6 +24,7 @@ pub fn resolve(
         "coal_ore" => "coal",
         "diamond_ore" => "diamond",
         "nether_quartz_ore" => "quartz",
+        "nether_gold_ore" => return Some(ItemStack::new(item_by_name("gold_nugget")?, 2)),
         "emerald_ore" => "emerald",
         "lapis_ore" => return Some(ItemStack::new(item_by_name("lapis_lazuli")?, 4)),
         "redstone_ore" => return Some(ItemStack::new(item_by_name("redstone")?, 4)),
@@ -285,7 +286,7 @@ mod tests {
         assert_eq!(resolve(ore, Some(wood), false), None);
         assert_eq!(resolve(ore, None, true), None);
         assert_eq!(resolve(ore, Some(item("wooden_axe", 1)), true), None);
-        assert_eq!(resolve(state("nether_gold_ore"), Some(wood), true), None);
+        assert_eq!(resolve(state("gold_ore"), Some(wood), true), None);
     }
 
     #[test]

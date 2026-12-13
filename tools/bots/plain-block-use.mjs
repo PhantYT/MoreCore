@@ -29,6 +29,7 @@ const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1' || seagras
 const seaPickleBucketFixture = process.env.MC_PLAIN_SEA_PICKLE_BUCKET === '1'
 const seaPickleSandFixture = process.env.MC_PLAIN_WET_SEA_PICKLE_SAND_SUPPORT === '1'
 const seaPickleWetFixture = seaPickleSandFixture || process.env.MC_PLAIN_WET_SEA_PICKLE_SUPPORT === '1'
+const bucketLanternFixture = process.env.MC_PLAIN_LANTERN_WATER_BUCKET === '1'
 const wetCopperLanternFixture = process.env.MC_PLAIN_WET_COPPER_LANTERN_SUPPORT === '1'
 const wetLanternFixture = wetCopperLanternFixture || process.env.MC_PLAIN_WET_LANTERN_SUPPORT === '1'
 const wetWallSignFixture = process.env.MC_PLAIN_WET_WALL_SIGN_SUPPORT === '1'
@@ -3114,6 +3115,49 @@ async function check (server, actor, viewer, enabled) {
     await wait(() => enabled ? have(wet, 'water') && prop(wet, 'level', 0) : have(wet, 'oak_sign'),
       'waterlogged standing sign did not restore its source after the exact floor broke')
     console.log(`PASS ${actor.version}: ${enabled ? 'wet sign restores its exact source after stone floor loss' : 'wet standing sign support remains disabled'}.`)
+    return
+  }
+  if (bucketLanternFixture) {
+    const standing = at(2, 0)
+    const hanging = at(0, 2)
+    const ceiling = hanging.offset(0, 1, 0)
+    const control = at(0, -2)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
+    const ceilingName = actor.bot.registry.itemsByName.waxed_oxidized_copper_lantern
+      ? 'waxed_oxidized_copper_lantern' : 'soul_lantern'
+    const exact = wet => have(standing, 'lantern') && prop(standing, 'hanging', false) &&
+      prop(standing, 'waterlogged', wet) && have(hanging, ceilingName) &&
+      prop(hanging, 'hanging', true) && prop(hanging, 'waterlogged', wet)
+    await place('cauldron', 0, control)
+    await place('lantern', 1, standing)
+    actor.bot.chat(`/setblock ${ceiling.x} ${ceiling.y} ${ceiling.z} stone`)
+    await wait(() => have(ceiling, 'stone'), 'actual hanging lantern support did not place')
+    const ceilingItem = new Item(actor.bot.registry.itemsByName[ceilingName].id, 1)
+    actor.bot._client.write('set_creative_slot', { slot: 38, item: Item.toNotch(ceilingItem) })
+    select(2)
+    use(ceiling, 0, [0.5, 0, 0.5])
+    await wait(() => exact(false), 'native lanterns did not replicate with exact dry mounts')
+    const water = new Item(actor.bot.registry.itemsByName.water_bucket.id, 1)
+    actor.bot.inventory.updateSlot(42, water)
+    actor.bot._client.write('set_creative_slot', { slot: 42, item: Item.toNotch(water) })
+    const fill = (pos, face, cursor) => { select(6); use(pos, face, cursor) }
+    fill(control, 1, [0.5, 1, 0.5])
+    await wait(() => have(control, enabled && !actor.legacy ? 'water_cauldron' : 'cauldron') &&
+      (enabled ? prop(control, 'level', 3) : !actor.legacy || prop(control, 'level', 0)),
+    'ordinary bucket/cauldron control did not match block-use setting')
+    fill(standing, 1, [0.5, 1, 0.5])
+    fill(hanging, 2, [0.5, 0.5, 0])
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: actual bucket used on dry standing lantern and hanging ${ceilingName} after cauldron control.`)
+    await wait(() => exact(enabled), 'water bucket did not preserve both exact mounts while waterlogging')
+    fill(standing, 1, [0.5, 1, 0.5])
+    fill(hanging, 2, [0.5, 0.5, 0])
+    await sendFence()
+    assert.ok(exact(enabled) && have(ceiling, 'stone') &&
+      have(standing.offset(0, 1, 0), 'air') && actor.bot.inventory.slots[42]?.name === 'water_bucket',
+    'repeat use changed the support, emitted free water, or consumed Creative bucket')
+    console.log(`PASS ${actor.version}: ${enabled ? 'bucket fills lanterns without altering mounts' : 'lantern bucket use remains disabled'}.`)
     return
   }
   if (wetLanternFixture) {

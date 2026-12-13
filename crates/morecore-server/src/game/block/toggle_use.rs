@@ -751,6 +751,16 @@ pub(in crate::game) fn bucket_waterlog_candle(state: BlockState) -> Option<Block
     state.with("waterlogged", "true")?.with("lit", "false")
 }
 
+/// A held Creative bucket waterlogs a registered lantern without changing
+/// its copper finish, light family, or how it hangs from the mount.
+pub(in crate::game) fn bucket_waterlog_lantern(state: BlockState) -> Option<BlockState> {
+    (super::place::is_known_lantern(state)
+        && state.get("waterlogged") == Some("false")
+        && matches!(state.get("hanging"), Some("true" | "false")))
+    .then(|| state.with("waterlogged", "true"))
+    .flatten()
+}
+
 /// Fill the contained source in an exact ordinary sea-pickle stack.
 pub(in crate::game) fn bucket_waterlog_sea_pickle(state: BlockState) -> Option<BlockState> {
     (state.is_valid() && state.block().name == "sea_pickle" && state.get("waterlogged") == Some("false"))
@@ -1375,6 +1385,27 @@ mod tests {
             }
         }
         assert_eq!(use_copper(parse("redstone_lamp[lit=true]"), CopperUse::Wax), None);
+    }
+
+    #[test]
+    fn exact_bucket_fills_lantern_without_changing_mount_or_variety() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        for name in [
+            "lantern",
+            "soul_lantern",
+            "copper_lantern",
+            "waxed_oxidized_copper_lantern",
+        ] {
+            for hanging in [false, true] {
+                let dry = parse(&format!("{name}[hanging={hanging},waterlogged=false]"));
+                let wet = dry.with("waterlogged", "true").unwrap();
+                assert_eq!(bucket_waterlog_lantern(dry), Some(wet));
+                assert_eq!(bucket_waterlog_lantern(wet), None);
+            }
+        }
+        for state in [parse("jack_o_lantern"), parse("iron_chain"), BlockState(u16::MAX)] {
+            assert_eq!(bucket_waterlog_lantern(state), None);
+        }
     }
 
     #[test]

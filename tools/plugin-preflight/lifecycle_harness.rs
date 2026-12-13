@@ -213,6 +213,14 @@ fn main() {
         "OK READY\nOK LOAD\nOK ENABLE\nERR STATE\nOK EVENT join\nERR OPCODE\nOK MESSAGE Привет, игрок! 🌍\nOK EVENT quit\nERR STATE\nOK DISABLE\nOK STOP\n",
     );
     println!("J0 owned message: fixed UTF-8 text reaches only an active fixture participant");
+    transcript(
+        &java,
+        &classes,
+        b"HELLO J0-1\nLOAD\nENABLE\nEVENT join\nSCHEDULE repeat\nTICK\nEVENT chat-fail\nEVENT chat\nEVENT quit\nMESSAGE greet\nTICK\nDISABLE\nEVENTS\nTRACE\nSTOP\n",
+        true,
+        "OK READY\nOK LOAD\nOK ENABLE\nOK EVENT join\nOK SCHEDULE\nOK TICK idle\nERR CALLBACK\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nERR STATE\nOK EVENTS 1 1 0\nOK TRACE 1 1 0 0 1\nOK STOP\n",
+    );
+    println!("J0 owned event failure: listener, message route and pending task revoked before teardown");
     transcript(&java, &classes, b"HELLO J0-1\n\xff\n", false, "OK READY\n");
     let mut oversized = b"HELLO J0-1\n".to_vec();
     oversized.extend_from_slice(&[b'X'; 65]);
