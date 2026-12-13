@@ -54,6 +54,10 @@ const testWorkbenchIronLights = process.env.MC_PLAIN_WORKBENCH_IRON_LIGHTS === '
 assert.ok(fixtureMetalAccess === null || ['iron', 'copper'].includes(fixtureMetalAccess),
   'Choose iron or copper for workbench access recipes')
 const fixtureStorageMetal = testWorkbenchCutCopper || testWorkbenchCopperShapes || testWorkbenchCopperMechanisms ? 'copper' : (testWorkbenchIronLights ? 'iron' : (fixtureMetalAccess ?? process.env.MC_PLAIN_WORKBENCH_METAL_STORAGE ?? null))
+const fixtureStorageGems = process.env.MC_PLAIN_WORKBENCH_GEM_STORAGE ?? null
+const fixtureGems = { diamond: 'diamond', emerald: 'emerald', lapis: 'lapis_lazuli' }
+assert.ok(fixtureStorageGems === null || Object.hasOwn(fixtureGems, fixtureStorageGems),
+  'Choose diamond, emerald or lapis for gem storage crafting')
 assert.ok(fixtureStorageMetal === null || ['iron', 'gold', 'copper', 'raw_copper'].includes(fixtureStorageMetal),
   'Choose iron, gold, copper or raw_copper for storage crafting')
 // The metal variants use the same material tracking and compact/unpack fixture.
@@ -85,7 +89,7 @@ const testWorkbenchQuartzMasonry = process.env.MC_PLAIN_WORKBENCH_QUARTZ_MASONRY
 const testWorkbenchStainedGlass = process.env.MC_PLAIN_WORKBENCH_STAINED_GLASS === '1'
 const testWorkbenchDirectDye = process.env.MC_PLAIN_WORKBENCH_DIRECT_DYE === '1'
 const testWorkbenchConcrete = process.env.MC_PLAIN_WORKBENCH_CONCRETE_POWDER === '1'
-const testWorkbenchCoalBlock = testWorkbenchConcrete || testWorkbenchDirectDye || testWorkbenchStainedGlass || testWorkbenchQuartzMasonry || testWorkbenchNetherMasonry || testWorkbenchChiseled || testWorkbenchMossyBricks || testWorkbenchMossy || testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
+const testWorkbenchCoalBlock = fixtureStorageGems !== null || testWorkbenchConcrete || testWorkbenchDirectDye || testWorkbenchStainedGlass || testWorkbenchQuartzMasonry || testWorkbenchNetherMasonry || testWorkbenchChiseled || testWorkbenchMossyBricks || testWorkbenchMossy || testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -2630,9 +2634,11 @@ async function check (server, state, index, enabled, stems) {
     }
 
     if (testWorkbenchCoalBlock || testWorkbenchHay) {
-      const source = fixtureStorageMetal === 'raw_copper' ? fixtureStorageMetal
-        : fixtureStorageMetal ? `${fixtureStorageMetal}_ingot` : testWorkbenchHay ? 'wheat' : 'coal'
-      const block = fixtureStorageMetal ? `${fixtureStorageMetal}_block` : testWorkbenchHay ? 'hay_block' : 'coal_block'
+      const source = fixtureStorageGems ? fixtureGems[fixtureStorageGems]
+        : fixtureStorageMetal === 'raw_copper' ? fixtureStorageMetal
+          : fixtureStorageMetal ? `${fixtureStorageMetal}_ingot` : testWorkbenchHay ? 'wheat' : 'coal'
+      const block = fixtureStorageGems ? `${fixtureStorageGems}_block`
+        : fixtureStorageMetal ? `${fixtureStorageMetal}_block` : testWorkbenchHay ? 'hay_block' : 'coal_block'
       const blockStack = block + ':1'
       await receiveFurnaceMaterial(source, testWorkbenchCutCopper ? 37 : 10, 37, true)
       if (testWorkbenchCutCopper) {

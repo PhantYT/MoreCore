@@ -41,29 +41,31 @@ public final class J0ClassIsolationFixture {
         return (int) type.getMethod("advance", int.class, int.class).invoke(null, expected, next);
     }
 
-    // Only the two exact owned callbacks are reachable. Give them their own
-    // context just for the call, never for a later callback or the host.
-    private static int scopedAdvance(Class<?> type, int expected, int next) throws ReflectiveOperationException {
+    @FunctionalInterface
+    private interface OwnedCall<T> {
+        T run() throws ReflectiveOperationException;
+    }
+
+    // Only fixed owned callbacks are reachable. Nested invocations must restore
+    // the immediate previous context, not a process-wide or default loader.
+    private static <T> T scoped(Class<?> type, OwnedCall<T> call) throws ReflectiveOperationException {
         Thread caller = Thread.currentThread();
         ClassLoader saved = caller.getContextClassLoader();
         try {
             caller.setContextClassLoader(type.getClassLoader());
             require((boolean) type.getMethod("ownsThreadContext").invoke(null));
-            return advance(type, expected, next);
+            return call.run();
         } finally {
             caller.setContextClassLoader(saved);
         }
     }
 
+    private static int scopedAdvance(Class<?> type, int expected, int next) throws ReflectiveOperationException {
+        return scoped(type, () -> advance(type, expected, next));
+    }
+
     private static String scopedConfig(Class<?> type) throws ReflectiveOperationException {
-        Thread caller = Thread.currentThread();
-        ClassLoader saved = caller.getContextClassLoader();
-        try {
-            caller.setContextClassLoader(type.getClassLoader());
-            return (String) type.getMethod("readOwnedConfig").invoke(null);
-        } finally {
-            caller.setContextClassLoader(saved);
-        }
+        return scoped(type, () -> (String) type.getMethod("readOwnedConfig").invoke(null));
     }
 
     public static void main(String[] args) throws Exception {
@@ -116,11 +118,30 @@ public final class J0ClassIsolationFixture {
         }
         System.out.println("J0 owned config: identical resource name isolated per loader; wrong context refused");
 
+        require(scoped(left, () -> {
+            require(caller.getContextClassLoader() == a);
+            try {
+                scopedAdvance(right, 0, 15);
+                throw new IllegalStateException("unexpected nested transition");
+            } catch (InvocationTargetException expected) {
+                require(expected.getCause() instanceof IllegalStateException);
+            }
+            require(caller.getContextClassLoader() == a);
+            require("mode=right".equals(scopedConfig(right)));
+            require(caller.getContextClassLoader() == a);
+            require("mode=left".equals(left.getMethod("readOwnedConfig").invoke(null)));
+            return advance(left, 6, 7);
+        }) == 7);
+        require(caller.getContextClassLoader() == original);
+        require(scopedAdvance(right, 14, 15) == 15);
+        require(caller.getContextClassLoader() == original);
+        System.out.println("J0 owned nested context: failed and successful inner calls restore the outer loader");
+
         try {
             a.loadClass("morecore.bridgefixture.NotOwned");
             throw new IllegalStateException("unexpected extra class");
         } catch (ClassNotFoundException expected) {
-            System.out.println("J0 owned class identity: repeated stable; isolated phase 5/13; platform shared");
+            System.out.println("J0 owned class identity: repeated stable; static state isolated; platform shared");
         }
     }
 }

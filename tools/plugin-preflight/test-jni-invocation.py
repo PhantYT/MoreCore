@@ -92,7 +92,8 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
     expected = [
         "J0 owned callback context: isolated on entry, restored after success and failure",
         "J0 owned config: identical resource name isolated per loader; wrong context refused",
-        "J0 owned class identity: repeated stable; isolated phase 5/13; platform shared",
+        "J0 owned nested context: failed and successful inner calls restore the outer loader",
+        "J0 owned class identity: repeated stable; static state isolated; platform shared",
     ]
     assert isolated.returncode == 0 and not isolated.stderr and isolated.stdout.splitlines() == expected, (
         isolated.stdout, isolated.stderr

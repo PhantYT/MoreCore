@@ -275,6 +275,11 @@ enum Ingredient {
     Obsidian,
     NetherStar,
     Diamond,
+    DiamondBlock,
+    Emerald,
+    EmeraldBlock,
+    Lapis,
+    LapisBlock,
     Bookshelf,
     Iron,
     Gold,
@@ -426,6 +431,11 @@ impl Ingredient {
             "obsidian" => Some(Self::Obsidian),
             "nether_star" => Some(Self::NetherStar),
             "diamond" => Some(Self::Diamond),
+            "diamond_block" => Some(Self::DiamondBlock),
+            "emerald" => Some(Self::Emerald),
+            "emerald_block" => Some(Self::EmeraldBlock),
+            "lapis_lazuli" => Some(Self::Lapis),
+            "lapis_block" => Some(Self::LapisBlock),
             "leather" => Some(Self::Leather),
             "flint" => Some(Self::Flint),
             "paper" => Some(Self::Paper),
@@ -1293,6 +1303,9 @@ impl Workbench {
             }
             CELLS if uniform(Ingredient::IronNugget) => ("iron_ingot", 1),
             CELLS if uniform(Ingredient::Iron) => ("iron_block", 1),
+            CELLS if uniform(Ingredient::Diamond) => ("diamond_block", 1),
+            CELLS if uniform(Ingredient::Emerald) => ("emerald_block", 1),
+            CELLS if uniform(Ingredient::Lapis) => ("lapis_block", 1),
             CELLS if uniform(Ingredient::Gold) => ("gold_block", 1),
             CELLS if uniform(Ingredient::Copper) => ("copper_block", 1),
             CELLS if uniform(Ingredient::RawCopper) => ("raw_copper_block", 1),
@@ -1301,6 +1314,9 @@ impl Workbench {
             CELLS if uniform(Ingredient::DriedKelp) => ("dried_kelp_block", 1),
             m if m.count_ones() == 1 && uniform(Ingredient::Gold) => ("gold_nugget", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::Iron) => ("iron_nugget", 9),
+            m if m.count_ones() == 1 && uniform(Ingredient::DiamondBlock) => ("diamond", 9),
+            m if m.count_ones() == 1 && uniform(Ingredient::EmeraldBlock) => ("emerald", 9),
+            m if m.count_ones() == 1 && uniform(Ingredient::LapisBlock) => ("lapis_lazuli", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::IronBlock) => ("iron_ingot", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::GoldBlock) => ("gold_ingot", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::CopperBlock) => ("copper_ingot", 9),
@@ -4295,6 +4311,35 @@ mod tests {
                     .flatten()
                     .all(|stack| stack.item == item(ingot, 1).item)
             );
+        }
+    }
+
+    #[test]
+    fn exact_gem_storage_recipes_preserve_every_same_kind_item() {
+        for (gem, block) in [
+            ("diamond", "diamond_block"),
+            ("emerald", "emerald_block"),
+            ("lapis_lazuli", "lapis_block"),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item(gem, 10));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for cell in 1..=8 {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.result().is_none());
+            assert!(bench.pickup(9, 1));
+            assert!(bench.pickup(37, 0));
+            let plan = bench.craft_plan(false).unwrap();
+            assert_eq!(plan.backpack[35], Some(item(block, 1)));
+            assert_eq!(plan.backpack[27], Some(item(gem, 1)));
+            let mut opened = Workbench::new(2, BlockPos::new(0, 0, 0), plan.backpack);
+            assert!(opened.pickup(45, 0));
+            assert!(opened.pickup(3, 0));
+            let plan = opened.craft_plan(false).unwrap();
+            assert_eq!(plan.backpack[27], Some(item(gem, 10)));
+            assert_eq!(plan.backpack[35], None);
         }
     }
 

@@ -103,6 +103,30 @@ pub fn absorb(
                     return None;
                 }
                 dry
+            } else if matches!(state.block().name, "glow_lichen" | "sculk_vein")
+                && state.get("waterlogged") == Some("true")
+            {
+                let mut attached = false;
+                for side in Direction::ALL {
+                    if state.get(side.name()) != Some("true") {
+                        continue;
+                    }
+                    let support = neighbor.relative(side);
+                    if support.chunk() != center.chunk() {
+                        return None;
+                    }
+                    let backing = loaded(support).filter(|s| s.is_valid())?;
+                    if backing.get("waterlogged") == Some("true")
+                        || !super::place::known_full_attachment_face(backing, side.opposite())
+                    {
+                        return None;
+                    }
+                    attached = true;
+                }
+                if !attached {
+                    return None;
+                }
+                state.with("waterlogged", "false")?
             } else if let Some((face, supported_on)) = contained_decoration_mount(state) {
                 let dry = state.with("waterlogged", "false")?;
                 let mount = loaded(neighbor.relative(face.opposite())).filter(|mount| mount.is_valid())?;
@@ -511,6 +535,57 @@ mod tests {
             plan(wet.with("vertical_direction", "down").unwrap(), Some(stone), air),
             None
         );
+    }
+
+    #[test]
+    fn exact_multiface_wet_growth_drains_only_with_all_confirmed_backing_faces() {
+        let start = BlockPos::new(8, 40, 8);
+        let growth = start.relative(Direction::East);
+        let north = growth.relative(Direction::North);
+        let south = growth.relative(Direction::South);
+        let next = growth.relative(Direction::East);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let stone = parse("stone");
+        let water = parse("water[level=0]");
+        for name in ["glow_lichen", "sculk_vein"] {
+            let wet = parse(&format!("{name}[north=true,south=true,waterlogged=true]"));
+            let dry = wet.with("waterlogged", "false").unwrap();
+            let plan = |mounted, support| {
+                absorb(start, |p| {
+                    if p == growth {
+                        Some(mounted)
+                    } else if p == north {
+                        support
+                    } else if p == south {
+                        Some(stone)
+                    } else if p == next {
+                        Some(water)
+                    } else {
+                        Some(BlockState::AIR)
+                    }
+                })
+            };
+            assert_eq!(
+                plan(wet, Some(stone)),
+                Some(vec![(growth, dry), (next, BlockState::AIR)])
+            );
+            assert_eq!(plan(wet, Some(BlockState::AIR)), None);
+            assert_eq!(
+                plan(wet, Some(parse("stone_slab[type=double,waterlogged=true]"))),
+                None
+            );
+            assert_eq!(plan(wet, None), None);
+            assert_eq!(
+                plan(
+                    wet.with("north", "false")
+                        .unwrap()
+                        .with("south", "false")
+                        .unwrap(),
+                    Some(stone)
+                ),
+                None
+            );
+        }
     }
 
     #[test]
