@@ -63,6 +63,12 @@ pub fn absorb(
                 && matches!(state.get("type"), Some("top" | "bottom"))
             {
                 state.with("waterlogged", "false")?
+            } else if state.block().name == "stone_stairs" && state.get("waterlogged") == Some("true") {
+                if state.get("shape") != Some("straight") {
+                    return None;
+                }
+                // Straight stone stairs have no support or block-entity state.
+                state.with("waterlogged", "false")?
             } else if state.block().name == "rail" && state.get("waterlogged") == Some("true") {
                 if !matches!(state.get("shape"), Some("north_south" | "east_west")) {
                     return None;
@@ -586,6 +592,38 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn exact_straight_stone_stairs_keep_half_and_orientation_when_drained() {
+        let start = BlockPos::new(8, 40, 8);
+        let stair = start.relative(Direction::East);
+        let next = stair.relative(Direction::East);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let water = parse("water[level=0]");
+        let plan = |step| {
+            absorb(start, |p| {
+                Some(if p == stair {
+                    step
+                } else if p == next {
+                    water
+                } else {
+                    BlockState::AIR
+                })
+            })
+        };
+        for half in ["bottom", "top"] {
+            for facing in ["north", "east", "south", "west"] {
+                let wet = parse(&format!(
+                    "stone_stairs[half={half},facing={facing},shape=straight,waterlogged=true]"
+                ));
+                let dry = wet.with("waterlogged", "false").unwrap();
+                assert_eq!(plan(wet), Some(vec![(stair, dry), (next, BlockState::AIR)]));
+                assert_eq!(plan(dry), None);
+                assert_eq!(plan(wet.with("shape", "inner_left").unwrap()), None);
+            }
+        }
+        assert_eq!(plan(parse("cobblestone_stairs[waterlogged=true]")), None);
     }
 
     #[test]

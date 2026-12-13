@@ -336,6 +336,10 @@ enum Ingredient {
     OakLog,
     CoalBlock,
     DriedKelp,
+    DriedKelpBlock,
+    RedstoneBlock,
+    BoneMeal,
+    BoneBlock,
     Chest,
     Minecart,
     Hopper,
@@ -428,6 +432,10 @@ impl Ingredient {
             "oak_log" => Some(Self::OakLog),
             "coal_block" => Some(Self::CoalBlock),
             "dried_kelp" => Some(Self::DriedKelp),
+            "dried_kelp_block" => Some(Self::DriedKelpBlock),
+            "redstone_block" => Some(Self::RedstoneBlock),
+            "bone_meal" => Some(Self::BoneMeal),
+            "bone_block" => Some(Self::BoneBlock),
             "obsidian" => Some(Self::Obsidian),
             "nether_star" => Some(Self::NetherStar),
             "diamond" => Some(Self::Diamond),
@@ -1311,9 +1319,14 @@ impl Workbench {
             CELLS if uniform(Ingredient::RawCopper) => ("raw_copper_block", 1),
             CELLS if uniform(Ingredient::Wheat) => ("hay_block", 1),
             CELLS if uniform(Ingredient::Coal) => ("coal_block", 1),
+            CELLS if uniform(Ingredient::BoneMeal) => ("bone_block", 1),
+            CELLS if uniform(Redstone) => ("redstone_block", 1),
             CELLS if uniform(Ingredient::DriedKelp) => ("dried_kelp_block", 1),
             m if m.count_ones() == 1 && uniform(Ingredient::Gold) => ("gold_nugget", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::Iron) => ("iron_nugget", 9),
+            m if m.count_ones() == 1 && uniform(Ingredient::BoneBlock) => ("bone_meal", 9),
+            m if m.count_ones() == 1 && uniform(Ingredient::RedstoneBlock) => ("redstone", 9),
+            m if m.count_ones() == 1 && uniform(Ingredient::DriedKelpBlock) => ("dried_kelp", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::DiamondBlock) => ("diamond", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::EmeraldBlock) => ("emerald", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::LapisBlock) => ("lapis_lazuli", 9),
@@ -4311,6 +4324,35 @@ mod tests {
                     .flatten()
                     .all(|stack| stack.item == item(ingot, 1).item)
             );
+        }
+    }
+
+    #[test]
+    fn exact_bulk_resource_storage_preserves_surplus_and_unpacks() {
+        for (resource, block) in [
+            ("bone_meal", "bone_block"),
+            ("redstone", "redstone_block"),
+            ("dried_kelp", "dried_kelp_block"),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item(resource, 10));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for cell in 1..=8 {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.result().is_none());
+            assert!(bench.pickup(9, 1));
+            assert!(bench.pickup(37, 0));
+            let plan = bench.craft_plan(false).unwrap();
+            assert_eq!(plan.backpack[35], Some(item(block, 1)));
+            assert_eq!(plan.backpack[27], Some(item(resource, 1)));
+            let mut bench = Workbench::new(2, BlockPos::new(0, 0, 0), plan.backpack);
+            assert!(bench.pickup(45, 0));
+            assert!(bench.pickup(7, 0));
+            let plan = bench.craft_plan(false).unwrap();
+            assert_eq!(plan.backpack[27], Some(item(resource, 10)));
+            assert_eq!(plan.backpack[35], None);
         }
     }
 

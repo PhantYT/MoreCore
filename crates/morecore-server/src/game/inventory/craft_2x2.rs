@@ -249,6 +249,8 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         _ if mask.count_ones() == 1 && materials.contains(&Some("bone_block")) => ("bone_meal", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("gold_ingot")) => ("gold_nugget", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("iron_ingot")) => ("iron_nugget", 9),
+        _ if mask.count_ones() == 1 && materials.contains(&Some("redstone_block")) => ("redstone", 9),
+        _ if mask.count_ones() == 1 && materials.contains(&Some("dried_kelp_block")) => ("dried_kelp", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("diamond_block")) => ("diamond", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("emerald_block")) => ("emerald", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("lapis_block")) => ("lapis_lazuli", 9),
@@ -740,6 +742,21 @@ mod tests {
         wrong[3] = Some(item("quartz_block", 1));
         assert_eq!(plan(wrong), None);
         assert_eq!(plan([Some(item("quartz", 4)), None, None, None]), None);
+    }
+
+    #[test]
+    fn exact_bulk_resource_storage_personal_unpack() {
+        for (resource, block) in [
+            ("bone_meal", "bone_block"),
+            ("redstone", "redstone_block"),
+            ("dried_kelp", "dried_kelp_block"),
+        ] {
+            let block = Some(item(block, 2));
+            let result = plan([None, block, None, None]).unwrap();
+            assert_eq!(result.output, item(resource, 9));
+            assert_eq!(result.remaining[1].unwrap().count, 1);
+            assert!(plan([None, block, Some(item(resource, 1)), None]).is_none());
+        }
     }
 
     #[test]

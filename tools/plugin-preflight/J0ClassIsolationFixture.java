@@ -4,6 +4,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.BrokenBarrierException;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 public final class J0ClassIsolationFixture {
     private static final String OWNED = "morecore.bridgefixture.FixedJniCallback";
@@ -66,6 +71,34 @@ public final class J0ClassIsolationFixture {
 
     private static String scopedConfig(Class<?> type) throws ReflectiveOperationException {
         return scoped(type, () -> (String) type.getMethod("readOwnedConfig").invoke(null));
+    }
+
+    private static void meet(CyclicBarrier rendezvous) {
+        try {
+            rendezvous.await(3, TimeUnit.SECONDS);
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("owned callback rendezvous interrupted", stopped);
+        } catch (BrokenBarrierException | TimeoutException failed) {
+            throw new IllegalStateException("owned callbacks did not overlap", failed);
+        }
+    }
+
+    private static int overlappingOwnedCall(
+        Class<?> type, String config, int from, int to, CyclicBarrier rendezvous
+    ) throws ReflectiveOperationException {
+        Thread caller = Thread.currentThread();
+        ClassLoader saved = caller.getContextClassLoader();
+        int updated = scoped(type, () -> {
+            meet(rendezvous); // both threads now have different context loaders installed
+            require(caller.getContextClassLoader() == type.getClassLoader());
+            require(config.equals(type.getMethod("readOwnedConfig").invoke(null)));
+            int phase = advance(type, from, to);
+            meet(rendezvous); // neither exits its scoped context before the other's verification
+            return phase;
+        });
+        require(caller.getContextClassLoader() == saved);
+        return updated;
     }
 
     public static void main(String[] args) throws Exception {
@@ -136,6 +169,22 @@ public final class J0ClassIsolationFixture {
         require(scopedAdvance(right, 14, 15) == 15);
         require(caller.getContextClassLoader() == original);
         System.out.println("J0 owned nested context: failed and successful inner calls restore the outer loader");
+
+        var rendezvous = new CyclicBarrier(2);
+        var callers = Executors.newFixedThreadPool(2);
+        try {
+            var leftCall = callers.submit(() -> overlappingOwnedCall(left, "mode=left", 7, 9, rendezvous));
+            var rightCall = callers.submit(() -> overlappingOwnedCall(right, "mode=right", 15, 17, rendezvous));
+            require(leftCall.get(7, TimeUnit.SECONDS) == 9);
+            require(rightCall.get(7, TimeUnit.SECONDS) == 17);
+        } finally {
+            callers.shutdownNow();
+            require(callers.awaitTermination(3, TimeUnit.SECONDS));
+        }
+        require(caller.getContextClassLoader() == original);
+        require(scopedAdvance(left, 9, 10) == 10);
+        require(scopedAdvance(right, 17, 18) == 18);
+        System.out.println("J0 owned overlapping contexts: threads retain separate loaders, config and static state");
 
         try {
             a.loadClass("morecore.bridgefixture.NotOwned");
