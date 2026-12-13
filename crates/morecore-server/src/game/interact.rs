@@ -2705,6 +2705,47 @@ impl Region {
         }
     }
 
+    fn refresh_direct_hopper_at(&mut self, ctx: &Shared<'_>, pos: BlockPos, state: BlockState) {
+        let observers = Direction::ALL.map(|side| {
+            let neighbor = pos.relative(side);
+            if neighbor.chunk() != pos.chunk() {
+                return None;
+            }
+            if !(ctx.world.min_y()..=ctx.world.max_y()).contains(&neighbor.y) {
+                return Some(BlockState::AIR);
+            }
+            self.chunks.loaded_terrain_block(neighbor)
+        });
+        let mut analog = Some(false);
+        if ctx.config.experimental_comparators {
+            for (side, source) in Direction::ALL.into_iter().zip(observers) {
+                let Some(source) = source else { continue };
+                let toward = side.opposite();
+                if block::comparator_state::output_direction(source) != Some(toward) {
+                    continue;
+                }
+                match self.comparator_strength_at(pos.relative(side), source, toward) {
+                    Some(level) if level > 0 => {
+                        analog = Some(true);
+                        break;
+                    }
+                    Some(_) => (),
+                    None => analog = None,
+                }
+            }
+        }
+        if let Some(replacement) = block::toggle_use::direct_hopper_lock(
+            state,
+            observers,
+            ctx.config.experimental_pressure_plates,
+            ctx.config.experimental_redstone_torches,
+            ctx.config.experimental_repeaters,
+            analog,
+        ) {
+            self.change_blocks_raw(ctx, &[(pos, replacement)], None);
+        }
+    }
+
     fn refresh_direct_block_power(
         &mut self,
         ctx: &Shared<'_>,
@@ -2783,21 +2824,7 @@ impl Region {
                 continue;
             }
             if ctx.config.experimental_direct_hopper_lock && state.block().name == "hopper" {
-                let neighbors = Direction::ALL.map(|side| {
-                    let neighbor = pos.relative(side);
-                    (neighbor.chunk() == pos.chunk())
-                        .then(|| read(neighbor))
-                        .flatten()
-                });
-                if let Some(replacement) = block::toggle_use::direct_hopper_lock(
-                    state,
-                    neighbors,
-                    ctx.config.experimental_pressure_plates,
-                    ctx.config.experimental_redstone_torches,
-                    ctx.config.experimental_repeaters,
-                ) {
-                    self.change_blocks_raw(ctx, &[(pos, replacement)], None);
-                }
+                self.refresh_direct_hopper_at(ctx, pos, state);
                 continue;
             }
             if ctx.config.experimental_direct_fence_gates
@@ -3825,6 +3852,23 @@ impl Region {
         changed: &[(BlockPos, BlockState)],
     ) {
         for batch in changed.chunks(32) {
+            if ctx.config.experimental_direct_hopper_lock {
+                for &(origin, comparator) in batch {
+                    let Some(side) = block::comparator_state::output_direction(comparator) else {
+                        continue;
+                    };
+                    let pos = origin.relative(side);
+                    if pos.chunk() == origin.chunk()
+                        && self.may_use(pos.chunk())
+                        && let Some(hopper) = self
+                            .chunks
+                            .loaded_terrain_block(pos)
+                            .filter(|s| s.is_valid() && s.block().name == "hopper")
+                    {
+                        self.refresh_direct_hopper_at(ctx, pos, hopper);
+                    }
+                }
+            }
             let wire = if ctx.config.experimental_flat_wire {
                 self.refresh_flat_wire(ctx, batch)
             } else {

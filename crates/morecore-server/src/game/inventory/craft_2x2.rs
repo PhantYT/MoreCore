@@ -4,6 +4,8 @@
 use morecore_data::{ITEMS, item_by_name};
 use morecore_protocol::packets::play::ItemStack;
 
+use super::super::workbench::cut_copper_result;
+
 const WOOD: [(&str, &str); 6] = [
     ("oak_log", "oak_planks"),
     ("spruce_log", "spruce_planks"),
@@ -178,6 +180,7 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         _ if mask.count_ones() == 1 && materials.contains(&Some("pumpkin")) => ("pumpkin_seeds", 4),
         _ if mask.count_ones() == 1 && materials.contains(&Some("beetroot")) => ("red_dye", 1),
         _ if mask.count_ones() == 1 && materials.contains(&Some("bone_meal")) => ("white_dye", 1),
+        0b1111 if materials == [materials[0]; 4] => (cut_copper_result(materials[0]?)?, 4),
         _ if mask.count_ones() == 1 => (matching_planks?, 4),
         _ => return None,
     };
@@ -705,6 +708,33 @@ mod tests {
             grid[(slot + 1) % 4] = Some(item("charcoal", 1));
             assert!(plan(grid).is_none());
         }
+    }
+
+    #[test]
+    fn exact_cut_copper_square_retains_age_and_wax_without_mixing() {
+        for (block, cut) in [
+            ("copper_block", "cut_copper"),
+            ("exposed_copper", "exposed_cut_copper"),
+            ("weathered_copper", "weathered_cut_copper"),
+            ("oxidized_copper", "oxidized_cut_copper"),
+            ("waxed_copper_block", "waxed_cut_copper"),
+            ("waxed_exposed_copper", "waxed_exposed_cut_copper"),
+            ("waxed_weathered_copper", "waxed_weathered_cut_copper"),
+            ("waxed_oxidized_copper", "waxed_oxidized_cut_copper"),
+        ] {
+            let source = Some(item(block, 2));
+            let out = plan([source; 4]).unwrap();
+            assert_eq!(out.output, item(cut, 4));
+            assert_eq!(out.remaining, [Some(item(block, 1)); 4]);
+            let other = if block == "copper_block" {
+                "waxed_copper_block"
+            } else {
+                "copper_block"
+            };
+            assert_eq!(plan([source, source, source, Some(item(other, 1))]), None);
+            assert_eq!(plan([source, source, source, None]), None);
+        }
+        assert_eq!(plan([Some(item("raw_copper_block", 1)); 4]), None);
     }
 
     #[test]

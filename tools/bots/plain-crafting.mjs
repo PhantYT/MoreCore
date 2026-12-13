@@ -46,7 +46,8 @@ const testWorkbenchRedSandstoneSlab = process.env.MC_PLAIN_WORKBENCH_RED_SANDSTO
 const testWorkbenchBread = process.env.MC_PLAIN_WORKBENCH_BREAD === '1'
 const testWorkbenchPaper = process.env.MC_PLAIN_WORKBENCH_PAPER === '1'
 const testWorkbenchHay = process.env.MC_PLAIN_WORKBENCH_HAY === '1'
-const fixtureStorageMetal = process.env.MC_PLAIN_WORKBENCH_METAL_STORAGE ?? null
+const testWorkbenchCutCopper = process.env.MC_PLAIN_WORKBENCH_CUT_COPPER === '1'
+const fixtureStorageMetal = testWorkbenchCutCopper ? 'copper' : (process.env.MC_PLAIN_WORKBENCH_METAL_STORAGE ?? null)
 assert.ok(fixtureStorageMetal === null || ['iron', 'gold', 'copper', 'raw_copper'].includes(fixtureStorageMetal),
   'Choose iron, gold, copper or raw_copper for storage crafting')
 // The metal variants use the same material tracking and compact/unpack fixture.
@@ -1657,7 +1658,35 @@ async function check (server, state, index, enabled, stems) {
         : fixtureStorageMetal ? `${fixtureStorageMetal}_ingot` : testWorkbenchHay ? 'wheat' : 'coal'
       const block = fixtureStorageMetal ? `${fixtureStorageMetal}_block` : testWorkbenchHay ? 'hay_block' : 'coal_block'
       const blockStack = block + ':1'
-      await receiveFurnaceMaterial(source, 10, 37, true)
+      await receiveFurnaceMaterial(source, testWorkbenchCutCopper ? 37 : 10, 37, true)
+      if (testWorkbenchCutCopper) {
+        let live = await open()
+        live = await action(live, 38, 0, 0)
+        for (let cell = 1; cell <= 9; cell++) {
+          for (let each = 0; each < 4; each++) live = await action(live, cell, 0, 1)
+        }
+        live = await action(live, 38, 0, 0)
+        assert.equal(itemName(live.items[0]), 'copper_block:1')
+        await close(await action(live, 0, 1, 0))
+        assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'copper_ingot:1', 44: 'copper_block:4' })
+        const personal = async (slot, options, changes, label, accepted = true) => {
+          const expected = { ...liveState(), ...changes }
+          for (const [key, value] of Object.entries(expected)) if (value === null) delete expected[key]
+          await perform(slot, options, accepted, expected, label)
+        }
+        await personal(44, {}, { 44: null, cursor: 'copper_block:4' }, 'lift the four actual compacted copper blocks')
+        for (let slot = 1; slot <= 4; slot++) {
+          const left = 4 - slot
+          await personal(slot, { mouseButton: 1 }, { [slot]: 'copper_block:1', cursor: left ? `copper_block:${left}` : null,
+            0: slot === 1 ? 'copper_ingot:9' : left ? null : 'cut_copper:4' }, 'build exact copper square')
+        }
+        await personal(0, { mode: 1 }, { 0: null, 1: null, 2: null, 3: null, 4: null, 44: 'cut_copper:4' }, 'settle cut copper')
+        await personal(0, { mode: 1 }, {}, 'refuse a duplicate result', false)
+        assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'copper_ingot:1', 44: 'cut_copper:4' })
+        assertFurnaceGround()
+        console.log(`PASS ${state.version}: 36 trusted ingots craft four blocks, then four cut blocks with one spare ingot.`)
+        return
+      }
       const stage = async (window, cells) => {
         let live = await action(window, 38, 0, 0)
         for (const cell of cells) live = await action(live, cell, 0, 1)

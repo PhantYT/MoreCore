@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const hopperFixture = process.env.MC_PLAIN_COMPARATOR_HOPPER_LOCK === '1'
 const bulbRepeaterFixture = process.env.MC_PLAIN_COPPER_BULB_REPEATER === '1'
 const bulbButtonFixture = process.env.MC_PLAIN_COPPER_BULB_BUTTON === '1'
 const bulbLeverFixture = process.env.MC_PLAIN_COPPER_BULB_LEVER === '1'
@@ -73,7 +74,8 @@ async function launch (label, experimental) {
     (composterSignalFixture ? 'experimental-plain-composters = true\n' : '') +
     (composterSignalFixture && experimental ? 'experimental-composter-comparator = true\n' : '') +
     (!bulbFixture || experimental ? 'experimental-direct-redstone = true\n' : '') +
-    (experimental || composterSignalFixture ? 'experimental-comparators = true\nexperimental-chests = true\n' +
+    (hopperFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
+    (experimental || composterSignalFixture || hopperFixture ? 'experimental-comparators = true\nexperimental-chests = true\n' +
       'experimental-chest-transfer = true\nexperimental-ground-items = true\n' : '') +
     ((endFrameSignalFixture || anchorFixture || cauldronFixture || composterSignalFixture || honeySignalFixture || bulbFixture || bulbRepeaterFixture) && !cakeFixture ? 'experimental-flat-wire = true\n' : '') +
     (bulbRepeaterFixture && experimental ? 'experimental-repeaters = true\n' : '') +
@@ -246,6 +248,25 @@ async function check (server, actor, viewer, enabled) {
   await place('comparator', 0, comparator)
   assert.ok(prop(comparator, 'facing', 'north') && prop(comparator, 'mode', 'compare') &&
     powered(false), 'unexpected initial comparator geometry or mode')
+  if (hopperFixture) {
+    await place('hopper', 1, output)
+    await place('hopper', 1, side)
+    const hopperReady = (pos, ready) => both(state => block(state, pos)?.name === 'hopper') &&
+      prop(pos, 'enabled', ready) && prop(pos, 'facing', 'down')
+    assert.ok(hopperReady(output, true) && hopperReady(side, true))
+    await place('cake', 2, input)
+    await wait(() => powered(true), 'actual comparator never emitted from rear cake')
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: actual powered north-facing comparator with rear cake and independent side hopper.`)
+    await wait(() => hopperReady(output, !enabled) && hopperReady(side, true),
+      'only the exact analog-facing hopper should lock', 2500)
+    select(4)
+    await dig(input)
+    await wait(() => powered(false) && hopperReady(output, true) && hopperReady(side, true),
+      'scheduled zero comparator output did not clear the hopper lock')
+    console.log(`PASS ${actor.version}: aligned known analog output locks the hopper and its zero clears the lock (flag ${enabled}).`)
+    return
+  }
   if (composterSignalFixture) {
     await place('redstone', 1, output, 'redstone_wire')
     await place('composter', 2, side)

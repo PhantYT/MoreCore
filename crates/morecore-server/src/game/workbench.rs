@@ -11,6 +11,10 @@ const BACKPACK: usize = 36;
 const MAX_SHIFT_CRAFTS: i32 = 64;
 const CELLS: u16 = (1 << GRID) - 1;
 const HOLLOW_RING: u16 = CELLS ^ (1 << 4);
+const SQUARE_TOP_LEFT: u16 = 0b011_011;
+const SQUARE_TOP_RIGHT: u16 = SQUARE_TOP_LEFT << 1;
+const SQUARE_BOTTOM_LEFT: u16 = SQUARE_TOP_LEFT << 3;
+const SQUARE_BOTTOM_RIGHT: u16 = SQUARE_TOP_LEFT << 4;
 const CAULDRON_U: u16 = CELLS ^ ((1 << 1) | (1 << 4));
 const HOPPER_V: u16 = CAULDRON_U ^ ((1 << 4) | (1 << 6) | (1 << 8));
 const LADDER_H: u16 = CELLS ^ ((1 << 1) | (1 << 7));
@@ -44,6 +48,21 @@ const CLOCK_OR_COMPASS_CROSS: u16 = (1 << 1) | (1 << 3) | (1 << 4) | (1 << 5) | 
 pub(super) const WORKBENCH_SLOTS: usize = FIRST_BACKPACK + BACKPACK;
 pub(super) type Backpack = [Option<ItemStack>; BACKPACK];
 
+/// Exact full-block matching, not the storage unpack or stonecutter recipe.
+pub(super) fn cut_copper_result(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "copper_block" => "cut_copper",
+        "exposed_copper" => "exposed_cut_copper",
+        "weathered_copper" => "weathered_cut_copper",
+        "oxidized_copper" => "oxidized_cut_copper",
+        "waxed_copper_block" => "waxed_cut_copper",
+        "waxed_exposed_copper" => "waxed_exposed_cut_copper",
+        "waxed_weathered_copper" => "waxed_weathered_cut_copper",
+        "waxed_oxidized_copper" => "waxed_oxidized_cut_copper",
+        _ => return None,
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ingredient {
     Cobble,
@@ -59,6 +78,7 @@ enum Ingredient {
     RawCopper,
     CopperBlock,
     RawCopperBlock,
+    CuttableCopper,
     Redstone,
     Quartz,
     BrewingStone,
@@ -111,6 +131,7 @@ impl Ingredient {
             "raw_copper" => Some(Self::RawCopper),
             "copper_block" => Some(Self::CopperBlock),
             "raw_copper_block" => Some(Self::RawCopperBlock),
+            name if cut_copper_result(name).is_some() => Some(Self::CuttableCopper),
             "redstone" => Some(Self::Redstone),
             "quartz" => Some(Self::Quartz),
             "blackstone" | "cobbled_deepslate" => Some(Self::BrewingStone),
@@ -207,17 +228,17 @@ impl Workbench {
         true
     }
 
-    /// Species-specific recipes share one exact plank ID; sticks are not planks.
-    fn wooden_output(
+    /// Return the exact ordinary item shared by the selected ingredient slots.
+    fn exact_material(
         &self,
         materials: &[Option<Ingredient>; GRID],
-        recipe: WoodenRecipe,
+        include: impl Fn(Ingredient) -> bool,
     ) -> Option<&'static str> {
         let mut ids = self
             .grid
             .iter()
             .zip(materials)
-            .filter(|&(_, material)| *material == Some(Ingredient::Plank))
+            .filter(|&(_, material)| material.is_some_and(&include))
             .map(|(cell, _)| {
                 cell.and_then(|cell| self.backpack[cell.source])
                     .map(|stack| stack.item)
@@ -226,7 +247,16 @@ impl Workbench {
         if !ids.all(|id| id == Some(item)) {
             return None;
         }
-        let outputs = match ITEMS.get(usize::from(item))?.name {
+        Some(ITEMS.get(usize::from(item))?.name)
+    }
+
+    /// Species-specific recipes share one exact plank ID; sticks are not planks.
+    fn wooden_output(
+        &self,
+        materials: &[Option<Ingredient>; GRID],
+        recipe: WoodenRecipe,
+    ) -> Option<&'static str> {
+        let outputs = match self.exact_material(materials, |ingredient| ingredient == Ingredient::Plank)? {
             "oak_planks" => [
                 "oak_door",
                 "oak_trapdoor",
@@ -300,6 +330,14 @@ impl Workbench {
                 .all(|(cell, material)| cell.is_none() || *material == Some(ingredient))
         };
         let (output, count) = match mask {
+            SQUARE_TOP_LEFT | SQUARE_TOP_RIGHT | SQUARE_BOTTOM_LEFT | SQUARE_BOTTOM_RIGHT
+                if uniform(Ingredient::CopperBlock) || uniform(Ingredient::CuttableCopper) =>
+            {
+                let name = self.exact_material(&materials, |ingredient| {
+                    matches!(ingredient, Ingredient::CopperBlock | Ingredient::CuttableCopper)
+                })?;
+                (cut_copper_result(name)?, 4)
+            }
             HOLLOW_RING if uniform(Cobble) => ("furnace", 1),
             HOLLOW_RING if uniform(Plank) => ("chest", 1),
             CAULDRON_U if uniform(Iron) => ("cauldron", 1),
@@ -1883,6 +1921,40 @@ mod tests {
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_cut_copper_workbench_squares_allow_shifts_not_mixed_finishes() {
+        for (block, cut) in [
+            ("copper_block", "cut_copper"),
+            ("waxed_exposed_copper", "waxed_exposed_cut_copper"),
+            ("oxidized_copper", "oxidized_cut_copper"),
+        ] {
+            for cells in [[1, 2, 4, 5], [2, 3, 5, 6], [4, 5, 7, 8], [5, 6, 8, 9]] {
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item(block, 5));
+                backpack[28] = Some(item("exposed_copper", 1));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                assert!(bench.pickup(37, 0));
+                for cell in &cells[..3] {
+                    assert!(bench.pickup(*cell, 1));
+                }
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(38, 0));
+                assert!(bench.pickup(cells[3], 0));
+                assert!(bench.craft_plan(false).is_none());
+                assert!(bench.pickup(cells[3], 0));
+                assert!(bench.pickup(38, 0));
+                assert!(bench.pickup(37, 0));
+                assert!(bench.pickup(cells[3], 1));
+                assert!(bench.pickup(37, 0));
+                assert_eq!(bench.result(), Some(item(cut, 4)));
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item(cut, 4)));
+                assert_eq!(plan.backpack[27], Some(item(block, 1)));
+                assert_eq!(plan.backpack[28], backpack[28]);
             }
         }
     }

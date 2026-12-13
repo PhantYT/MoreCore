@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -120,9 +121,16 @@ function botError (bot) {
 }
 
 async function joinPlayer (server, f) {
+  const host = '127.0.0.1'
   const bot = mineflayer.createBot({
-    host: '127.0.0.1', port: server.port, version: f.version, username: f.name,
-    auth: 'offline', logErrors: false, hideErrors: true, physicsEnabled: false
+    host, port: server.port, version: f.version, username: f.name,
+    auth: 'offline', logErrors: false, hideErrors: true, physicsEnabled: false,
+    // Wait for Mineflayer's built-in game plugin to subscribe to registry_data.
+    // On a fast reconnect it can otherwise miss the dimension codec before login.
+    connect: () => {},
+    plugins: {
+      fixtureTransport: bot => bot._client.setSocket(connect({ host, port: server.port }))
+    }
   })
   clients.add(bot)
   bot.once('end', reason => {

@@ -124,6 +124,86 @@ fn launcher(path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
+const FAT_MAGIC: [u8; 4] = [0xca, 0xfe, 0xba, 0xbe];
+const FAT_MAGIC_64: [u8; 4] = [0xca, 0xfe, 0xba, 0xbf];
+const MAX_FAT_SLICES: u32 = 16;
+
+fn mach_cpu(cpu: Arch) -> u32 {
+    match cpu {
+        Arch::X64 => 0x0100_0007,
+        Arch::Arm64 => 0x0100_000c,
+    }
+}
+
+fn thin_mach_dylib(header: &[u8; 64], cpu: Arch, subtype: Option<u32>) -> bool {
+    let le32 = |i| u32::from_le_bytes(header[i..i + 4].try_into().expect("fixed Mach-O fields"));
+    header.starts_with(&[0xcf, 0xfa, 0xed, 0xfe])
+        && le32(4) == mach_cpu(cpu)
+        && subtype.is_none_or(|value| le32(8) == value)
+        && le32(12) == 6
+}
+
+fn fat_mach_dylib(
+    file: &mut (impl Read + Seek),
+    outer_header: &[u8; 64],
+    cpu: Arch,
+) -> Result<(), &'static str> {
+    let bad = "invalid or ambiguous universal Mach-O JVM library";
+    // The canonical fat header/records are big-endian even for little-endian dylib slices.
+    let wide = outer_header.starts_with(&FAT_MAGIC_64);
+    let count = u32::from_be_bytes(outer_header[4..8].try_into().expect("fixed count"));
+    if !(1..=MAX_FAT_SLICES).contains(&count) {
+        return Err(bad);
+    }
+    let record_len = if wide { 32 } else { 20 };
+    let table_end = 8 + u64::from(count) * record_len as u64;
+    let length = file.seek(SeekFrom::End(0)).map_err(|_| bad)?;
+    if table_end > length {
+        return Err(bad);
+    }
+    file.seek(SeekFrom::Start(8)).map_err(|_| bad)?;
+    let mut ranges = Vec::with_capacity(count as usize);
+    let mut selected = None;
+    for _ in 0..count {
+        let mut record = [0_u8; 32];
+        file.read_exact(&mut record[..record_len]).map_err(|_| bad)?;
+        let be32 = |i| u32::from_be_bytes(record[i..i + 4].try_into().expect("fixed fat fields"));
+        let be64 = |i| u64::from_be_bytes(record[i..i + 8].try_into().expect("fixed fat fields"));
+        let (start, size, exponent) = if wide {
+            if be32(28) != 0 {
+                return Err(bad);
+            }
+            (be64(8), be64(16), be32(24))
+        } else {
+            (u64::from(be32(8)), u64::from(be32(12)), be32(16))
+        };
+        let end = start.checked_add(size).ok_or(bad)?;
+        let alignment = 1_u64.checked_shl(exponent).ok_or(bad)?;
+        if size == 0 || start < table_end || end > length || start & (alignment - 1) != 0 {
+            return Err(bad);
+        }
+        ranges.push((start, end));
+        if be32(0) == mach_cpu(cpu) {
+            if selected.is_some() || size < 64 {
+                return Err(bad);
+            }
+            selected = Some((start, be32(4)));
+        }
+    }
+    ranges.sort_unstable();
+    if ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+        return Err(bad);
+    }
+    let (offset, subtype) = selected.ok_or("universal Mach-O has no matching JVM slice")?;
+    file.seek(SeekFrom::Start(offset)).map_err(|_| bad)?;
+    let mut header = [0; 64];
+    file.read_exact(&mut header).map_err(|_| bad)?;
+    if !thin_mach_dylib(&header, cpu, Some(subtype)) {
+        return Err(bad);
+    }
+    Ok(())
+}
+
 fn jvm_header(mut file: impl Read + Seek, host: Os, cpu: Arch) -> Result<(), &'static str> {
     fn le16(h: &[u8], i: usize) -> u16 {
         u16::from_le_bytes([h[i], h[i + 1]])
@@ -145,13 +225,10 @@ fn jvm_header(mut file: impl Read + Seek, host: Os, cpu: Arch) -> Result<(), &'s
                     }
         }
         Os::Mac => {
-            h.starts_with(&[0xcf, 0xfa, 0xed, 0xfe])
-                && le32(&h, 12) == 6
-                && le32(&h, 4)
-                    == match cpu {
-                        Arch::X64 => 0x0100_0007,
-                        Arch::Arm64 => 0x0100_000c,
-                    }
+            if h.starts_with(&FAT_MAGIC) || h.starts_with(&FAT_MAGIC_64) {
+                return fat_mach_dylib(&mut file, &h, cpu);
+            }
+            thin_mach_dylib(&h, cpu, None)
         }
         Os::Windows => {
             let off = le32(&h, 60);
@@ -175,7 +252,7 @@ fn jvm_header(mut file: impl Read + Seek, host: Os, cpu: Arch) -> Result<(), &'s
         }
     };
     if !valid {
-        return Err("expected a native matching ELF, PE or thin Mach-O JVM library");
+        return Err("expected a native matching ELF, PE or Mach-O JVM library");
     }
     Ok(())
 }
@@ -238,6 +315,83 @@ mod tests {
             format!("{RELEASE} JAVA_VERSION=\"25\"\n"),
         ] {
             assert!(release(&malformed, Os::Linux, Arch::X64).is_err());
+        }
+    }
+
+    fn universal_fixture(wide: bool) -> Vec<u8> {
+        let record_len = if wide { 32 } else { 20 };
+        let mut bytes = vec![0; 0x280];
+        bytes[..4].copy_from_slice(if wide { &FAT_MAGIC_64 } else { &FAT_MAGIC });
+        bytes[4..8].copy_from_slice(&2_u32.to_be_bytes());
+        for (index, (cpu, subtype)) in [(Arch::X64, 3_u32), (Arch::Arm64, 0)].into_iter().enumerate() {
+            let at = 8 + index * record_len;
+            let offset = (index + 1) * 0x100;
+            bytes[at..at + 4].copy_from_slice(&mach_cpu(cpu).to_be_bytes());
+            bytes[at + 4..at + 8].copy_from_slice(&subtype.to_be_bytes());
+            if wide {
+                bytes[at + 8..at + 16].copy_from_slice(&(offset as u64).to_be_bytes());
+                bytes[at + 16..at + 24].copy_from_slice(&128_u64.to_be_bytes());
+                bytes[at + 24..at + 28].copy_from_slice(&8_u32.to_be_bytes());
+            } else {
+                bytes[at + 8..at + 12].copy_from_slice(&(offset as u32).to_be_bytes());
+                bytes[at + 12..at + 16].copy_from_slice(&128_u32.to_be_bytes());
+                bytes[at + 16..at + 20].copy_from_slice(&8_u32.to_be_bytes());
+            }
+            bytes[offset..offset + 4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+            bytes[offset + 4..offset + 8].copy_from_slice(&mach_cpu(cpu).to_le_bytes());
+            bytes[offset + 8..offset + 12].copy_from_slice(&subtype.to_le_bytes());
+            bytes[offset + 12..offset + 16].copy_from_slice(&6_u32.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn universal_mach_o_requires_a_unique_bounded_matching_dylib_slice() {
+        for wide in [false, true] {
+            let sample = universal_fixture(wide);
+            let check = |bytes: &[u8], cpu| jvm_header(Cursor::new(bytes), Os::Mac, cpu);
+            assert!(check(&sample, Arch::X64).is_ok());
+            assert!(check(&sample, Arch::Arm64).is_ok());
+            assert!(jvm_header(Cursor::new(&sample), Os::Linux, Arch::Arm64).is_err());
+            assert!(check(&sample[..0x230], Arch::Arm64).is_err());
+
+            let len = if wide { 32 } else { 20 };
+            let second = 8 + len;
+            let mut duplicate = sample.clone();
+            duplicate[second..second + 4].copy_from_slice(&mach_cpu(Arch::X64).to_be_bytes());
+            assert!(check(&duplicate, Arch::X64).is_err());
+            assert!(check(&duplicate, Arch::Arm64).is_err());
+
+            let mut overlap = sample.clone();
+            let offset_bytes = if wide { 8 } else { 4 };
+            let start = 0x100_u64.to_be_bytes();
+            overlap[second + 8..second + 8 + offset_bytes].copy_from_slice(&start[8 - offset_bytes..]);
+            assert!(check(&overlap, Arch::X64).is_err());
+
+            let mut overflow = sample.clone();
+            overflow[second + 8..second + 8 + offset_bytes].fill(0xff);
+            assert!(check(&overflow, Arch::X64).is_err());
+
+            let mut wrong_type = sample.clone();
+            wrong_type[0x20c..0x210].copy_from_slice(&2_u32.to_le_bytes());
+            assert!(check(&wrong_type, Arch::Arm64).is_err());
+            assert!(check(&wrong_type, Arch::X64).is_ok());
+
+            let mut wrong_inner = sample.clone();
+            wrong_inner[0x204..0x208].copy_from_slice(&mach_cpu(Arch::X64).to_le_bytes());
+            assert!(check(&wrong_inner, Arch::Arm64).is_err());
+            let mut wrong_subtype = sample.clone();
+            wrong_subtype[0x208..0x20c].copy_from_slice(&3_u32.to_le_bytes());
+            assert!(check(&wrong_subtype, Arch::Arm64).is_err());
+
+            let mut bad_alignment = sample.clone();
+            let exponent = second + if wide { 24 } else { 16 };
+            bad_alignment[exponent..exponent + 4].copy_from_slice(&63_u32.to_be_bytes());
+            assert!(check(&bad_alignment, Arch::Arm64).is_err());
+
+            let mut count = sample;
+            count[4..8].copy_from_slice(&(MAX_FAT_SLICES + 1).to_be_bytes());
+            assert!(check(&count, Arch::X64).is_err());
         }
     }
 
