@@ -1,5 +1,8 @@
 package morecore.bridgefixture;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+
 /** Owned fixture for the isolated native probe, never used by the game server. */
 public final class FixedJniCallback {
     private static volatile int phase;
@@ -16,6 +19,17 @@ public final class FixedJniCallback {
         var type = FixedJniCallback.class;
         var loader = Thread.currentThread().getContextClassLoader();
         return loader == type.getClassLoader() && Class.forName(type.getName(), false, loader) == type;
+    }
+
+    public static String readOwnedConfig() throws IOException, ClassNotFoundException {
+        if (!ownsThreadContext()) throw new IOException("fixture context does not own config");
+        var loader = Thread.currentThread().getContextClassLoader();
+        try (var stream = loader.getResourceAsStream("morecore/bridgefixture/fixed-config.txt")) {
+            if (stream == null) throw new IOException("missing fixture config");
+            var bytes = stream.readNBytes(17);
+            if (bytes.length == 0 || bytes.length > 16) throw new IOException("invalid fixture config length");
+            return new String(bytes, StandardCharsets.US_ASCII);
+        }
     }
 
     public static int advance(int expected, int next) {

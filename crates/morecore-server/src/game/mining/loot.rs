@@ -24,6 +24,7 @@ pub fn resolve(
         "coal_ore" => "coal",
         "diamond_ore" => "diamond",
         "emerald_ore" => "emerald",
+        "lapis_ore" => return Some(ItemStack::new(item_by_name("lapis_lazuli")?, 4)),
         "redstone_ore" => return Some(ItemStack::new(item_by_name("redstone")?, 4)),
         "deepslate" => "cobbled_deepslate",
         name @ ("cobblestone"

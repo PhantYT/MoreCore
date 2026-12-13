@@ -541,11 +541,11 @@ pub(in crate::game) fn direct_fence_gate_power(
         && Direction::ALL.into_iter().zip(neighbors).any(|(side, source)| {
             source.is_some_and(|s| super::repeater_state::powers_toward(s, side.opposite()))
         });
-    let lever = neighbors
-        .iter()
-        .flatten()
-        .any(|source| source.block().name == "lever" && source.get("powered") == Some("true"));
-    let input = if directed || lever || adjacent_redstone_block(neighbors)? {
+    let pressed_switch = neighbors.iter().flatten().copied().any(|source| {
+        (source.block().name == "lever" && source.get("powered") == Some("true"))
+            || press_button(source) == Some(ButtonPress::AlreadyPowered)
+    });
+    let input = if directed || pressed_switch || adjacent_redstone_block(neighbors)? {
         "true"
     } else {
         "false"
@@ -1989,6 +1989,30 @@ mod tests {
             assert_eq!(direct_fence_gate_power(manually_shut, cells, false), None);
             cells[(face + 1) % 6] = Some(BlockState::AIR);
             assert_eq!(direct_fence_gate_power(opened, cells, false), Some(shut));
+        }
+    }
+
+    #[test]
+    fn exact_pressed_buttons_open_and_release_gate_without_repeating_unchanged_input() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let shut = parse("oak_fence_gate[facing=east,in_wall=true,open=false,powered=false]");
+        let opened = parse("oak_fence_gate[facing=east,in_wall=true,open=true,powered=true]");
+        let manually_shut = opened.with("open", "false").unwrap();
+        for button in ["stone_button", "oak_button", "polished_blackstone_button"] {
+            let on = parse(&format!("{button}[face=floor,powered=true]"));
+            let off = on.with("powered", "false").unwrap();
+            for side in 0..6 {
+                let mut adjacent = [Some(BlockState::AIR); 6];
+                adjacent[side] = Some(on);
+                assert_eq!(direct_fence_gate_power(shut, adjacent, false), Some(opened));
+                assert_eq!(direct_fence_gate_power(manually_shut, adjacent, false), None);
+                adjacent[side] = Some(off);
+                assert_eq!(direct_fence_gate_power(opened, adjacent, false), Some(shut));
+                adjacent[side] = None;
+                assert_eq!(direct_fence_gate_power(opened, adjacent, false), None);
+                adjacent[side] = Some(parse("tripwire_hook[powered=true]"));
+                assert_eq!(direct_fence_gate_power(opened, adjacent, false), Some(shut));
+            }
         }
     }
 

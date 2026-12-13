@@ -1186,6 +1186,8 @@ impl Region {
         p.cancel_mining();
         let actor = p.id;
         if let Some(plan) = tool_finished {
+            use rand::Rng;
+
             let Some(id) = ctx.ground_drop_id.and_then(|ids| ids.at(0)) else {
                 return false;
             };
@@ -1216,7 +1218,7 @@ impl Region {
                 id,
                 rand::random::<u128>().max(1),
                 drop_pos,
-                plan.ground_drop(rand::random::<bool>),
+                plan.ground_drop(|max| rand::thread_rng().gen_range(0..=max)),
                 ctx.tick,
                 ctx.world.min_y(),
                 ctx.world.max_y(),

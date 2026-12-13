@@ -1,6 +1,9 @@
 // Fixed repository-owned classloader proof; no plugin archives or variable class names.
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.InvocationTargetException;
+import java.nio.charset.StandardCharsets;
 
 public final class J0ClassIsolationFixture {
     private static final String OWNED = "morecore.bridgefixture.FixedJniCallback";
@@ -9,10 +12,18 @@ public final class J0ClassIsolationFixture {
 
     private static final class OwnedLoader extends ClassLoader {
         private final byte[] fixture;
+        private final byte[] config;
 
-        OwnedLoader(byte[] fixture) {
+        OwnedLoader(byte[] fixture, String config) {
             super(null); // retain access to bootstrap platform classes only
             this.fixture = fixture;
+            this.config = config.getBytes(StandardCharsets.US_ASCII);
+        }
+
+        @Override
+        public InputStream getResourceAsStream(String name) {
+            if (name.equals("morecore/bridgefixture/fixed-config.txt")) return new ByteArrayInputStream(config);
+            return super.getResourceAsStream(name);
         }
 
         @Override
@@ -44,6 +55,17 @@ public final class J0ClassIsolationFixture {
         }
     }
 
+    private static String scopedConfig(Class<?> type) throws ReflectiveOperationException {
+        Thread caller = Thread.currentThread();
+        ClassLoader saved = caller.getContextClassLoader();
+        try {
+            caller.setContextClassLoader(type.getClassLoader());
+            return (String) type.getMethod("readOwnedConfig").invoke(null);
+        } finally {
+            caller.setContextClassLoader(saved);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         require(args.length == 0);
         byte[] image;
@@ -52,8 +74,8 @@ public final class J0ClassIsolationFixture {
             image = source.readNBytes(LIMIT + 1);
             require(image.length > 0 && image.length <= LIMIT);
         }
-        var a = new OwnedLoader(image);
-        var b = new OwnedLoader(image);
+        var a = new OwnedLoader(image, "mode=left");
+        var b = new OwnedLoader(image, "mode=right");
         Class<?> left = a.loadClass(OWNED);
         Class<?> right = b.loadClass(OWNED);
         require(left == a.loadClass(OWNED));
@@ -80,6 +102,19 @@ public final class J0ClassIsolationFixture {
         require(scopedAdvance(right, 13, 14) == 14);
         require(caller.getContextClassLoader() == original);
         System.out.println("J0 owned callback context: isolated on entry, restored after success and failure");
+
+        require("mode=left".equals(scopedConfig(left)));
+        require("mode=right".equals(scopedConfig(right)));
+        require("mode=left".equals(scopedConfig(left)));
+        require(caller.getContextClassLoader() == original);
+        require(a.getResourceAsStream("J0ClassIsolationFixture.class") == null);
+        try {
+            left.getMethod("readOwnedConfig").invoke(null);
+            throw new IllegalStateException("config callback unexpectedly ran without its context");
+        } catch (InvocationTargetException expected) {
+            require(expected.getCause() instanceof IOException);
+        }
+        System.out.println("J0 owned config: identical resource name isolated per loader; wrong context refused");
 
         try {
             a.loadClass("morecore.bridgefixture.NotOwned");

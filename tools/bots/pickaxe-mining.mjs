@@ -22,14 +22,14 @@ const testCoalTorch = process.env.MC_PICKAXE_MINING_COAL_TORCH === '1'
 const mineTarget = process.env.MC_PICKAXE_MINING_BLOCK ?? (testCoalTorch ? 'coal_ore' : 'stone')
 assert.ok(!testCoalTorch || mineTarget === 'coal_ore', 'Torch progression requires an actual coal ore block')
 const tierRocks = ['obsidian', 'crying_obsidian', 'ancient_debris', 'netherite_block']
-const stoneTierStorage = ['iron_block', 'lapis_block'].includes(mineTarget)
+const stoneTierStorage = ['iron_block', 'lapis_block', 'lapis_ore'].includes(mineTarget)
 const ironTierTargets = ['gold_block', 'diamond_block', 'emerald_block', 'diamond_ore', 'emerald_ore', 'redstone_ore'].includes(mineTarget)
 const highTierRock = tierRocks.includes(mineTarget)
 const modernRocks = [
   'deepslate', 'cobbled_deepslate', 'polished_deepslate', 'deepslate_bricks', 'deepslate_tiles'
 ]
 assert.ok([
-  'stone', 'coal_ore', 'diamond_ore', 'emerald_ore', 'redstone_ore', 'smooth_stone', 'stone_bricks', 'polished_andesite', 'polished_granite', 'polished_diorite',
+  'stone', 'coal_ore', 'diamond_ore', 'emerald_ore', 'redstone_ore', 'lapis_ore', 'smooth_stone', 'stone_bricks', 'polished_andesite', 'polished_granite', 'polished_diorite',
   'cracked_stone_bricks', 'mossy_stone_bricks', 'chiseled_stone_bricks',
   'prismarine', 'prismarine_bricks', 'dark_prismarine',
   'polished_blackstone', 'polished_blackstone_bricks',
@@ -46,6 +46,7 @@ const minedDrop = new Map([
   ['diamond_ore', 'diamond'],
   ['emerald_ore', 'emerald'],
   ['redstone_ore', 'redstone'],
+  ['lapis_ore', 'lapis_lazuli'],
   ['deepslate', 'cobbled_deepslate']
 ]).get(mineTarget) ?? mineTarget
 const testMiningExhaustion = process.env.MC_PICKAXE_MINING_EXHAUSTION === '1'
@@ -461,7 +462,7 @@ async function checkOptIn (server, state) {
   const atTarget = () => state.stacks.filter(p => p.entityId === itemId).flatMap(p => p.metadata)
     .find(entry => entry.key === (state.legacy ? 7 : 8) &&
       entry.value?.itemId === bot.registry.itemsByName[minedDrop].id &&
-      (mineTarget === 'redstone_ore' ? [4, 5] : [1]).includes(entry.value.itemCount))
+      (mineTarget === 'lapis_ore' ? [4, 5, 6, 7, 8, 9] : mineTarget === 'redstone_ore' ? [4, 5] : [1]).includes(entry.value.itemCount))
   await until(atTarget, label + 'expected real matching item stack metadata', fail)
   const expectedLoot = atTarget().value.itemCount
   assert.equal(inventoryCount(state, minedDrop), 0, label + 'drop reached inventory before pickup')
@@ -493,7 +494,7 @@ async function checkOptIn (server, state) {
   const damages = toolSlotUpdates(state, toolSlot).map(p => damage(state, p.item))
   assert.deepEqual(damages, [0, 1], label + 'tool should wear exactly once')
   if (testCoalTorch) await craftTorchFromMinedCoal(server, state)
-  console.log(`PASS ${state.version}: opt-in trusted pickaxe only, early stop neutral, ${mineTarget} → one ${minedDrop}; durability incremented once, pickup removes entity, replay is harmless.`)
+  console.log(`PASS ${state.version}: opt-in trusted pickaxe only, early stop neutral, ${mineTarget} → ${expectedLoot} ${minedDrop}; durability incremented once, pickup removes entity, replay is harmless.`)
 }
 
 async function check (label, enabled) {

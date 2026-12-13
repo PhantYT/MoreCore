@@ -326,14 +326,18 @@ pub struct PickaxeMiningOutcome {
 }
 
 impl PickaxeMiningOutcome {
-    /// Unenchanted ordinary redstone ore picks uniformly between four and
-    /// five dust. Keep entropy separate from the reusable eligibility plan.
-    pub(super) fn ground_drop(self, bonus: impl FnOnce() -> bool) -> ItemStack {
-        if self.state.block().name == "redstone_ore" && bonus() {
-            ItemStack::new(self.drop.item, self.drop.count + 1)
-        } else {
-            self.drop
-        }
+    /// Sample a bounded uniform bonus only once, on commit. Fixed loot does
+    /// not request entropy, and neither authorization nor the base drop uses it.
+    pub(super) fn ground_drop(self, bonus: impl FnOnce(i32) -> i32) -> ItemStack {
+        let max_bonus = match self.state.block().name {
+            "redstone_ore" => 1,
+            "lapis_ore" => 5,
+            _ => return self.drop,
+        };
+        ItemStack::new(
+            self.drop.item,
+            self.drop.count + bonus(max_bonus).clamp(0, max_bonus),
+        )
     }
 }
 
@@ -717,6 +721,36 @@ mod tests {
     }
 
     #[test]
+    fn exact_lapis_ore_requires_stone_tier_and_materializes_four_to_nine_once() {
+        let ore = BlockState::default_of("lapis_ore").unwrap();
+        let item = |name| ItemStack::new(item_by_name(name).unwrap(), 1);
+        assert_eq!(tool::pickaxe_break_ticks(ore, item("wooden_pickaxe")), None);
+        let worn = item("stone_pickaxe");
+        assert_eq!(tool::pickaxe_break_ticks(ore, worn), Some(23));
+        assert_eq!(loot::resolve(ore, Some(worn), false), None);
+        let sample = PickaxeMiningSample {
+            state: ore,
+            ..pickaxe_sample(PickaxeIdentity::from_trusted_slot(0, 1, worn).unwrap())
+        };
+        let mut mining = PickaxeMiningState::default();
+        assert!(mining.start(10, Some(sample)));
+        assert_eq!(mining.finish(32, Some(sample)), None);
+        assert!(mining.start(40, Some(sample)));
+        let plan = mining.finish(63, Some(sample)).unwrap();
+        assert_eq!(plan.tool_after, Some(worn.with_damage(1)));
+        for amount in 0..=5 {
+            assert_eq!(
+                plan.ground_drop(|max| {
+                    assert_eq!(max, 5);
+                    amount
+                }),
+                ItemStack::new(item_by_name("lapis_lazuli").unwrap(), 4 + amount)
+            );
+        }
+        assert_eq!(mining.finish(64, Some(sample)), None);
+    }
+
+    #[test]
     fn exact_redstone_ore_requires_iron_tier_and_materializes_four_or_five_dust_once() {
         let ore = BlockState::parse("redstone_ore[lit=true]").unwrap();
         let item = |name| ItemStack::new(item_by_name(name).unwrap(), 1);
@@ -735,15 +769,15 @@ mod tests {
         assert!(mining.start(30, Some(sample)));
         let plan = mining.finish(45, Some(sample)).unwrap();
         assert_eq!(plan.tool_after, Some(worn.with_damage(1)));
-        assert_eq!(plan.ground_drop(|| false), ItemStack::new(dust, 4));
-        assert_eq!(plan.ground_drop(|| true), ItemStack::new(dust, 5));
+        assert_eq!(plan.ground_drop(|_| 0), ItemStack::new(dust, 4));
+        assert_eq!(plan.ground_drop(|max| max), ItemStack::new(dust, 5));
         assert_eq!(mining.finish(46, Some(sample)), None);
         let stone = PickaxeMiningOutcome {
             state: BlockState::default_of("stone").unwrap(),
             ..plan
         };
         assert_eq!(
-            stone.ground_drop(|| panic!("fixed loot has no entropy")),
+            stone.ground_drop(|_| panic!("fixed loot has no entropy")),
             plan.drop
         );
     }

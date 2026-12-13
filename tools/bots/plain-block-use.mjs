@@ -137,7 +137,8 @@ const gateRepeaterFixture = process.env.MC_PLAIN_GATE_REPEATER === '1'
 const diodeSlabFloorFixture = process.env.MC_PLAIN_DIODE_SLAB_FLOOR === '1'
 const diodeFloorFixture = diodeSlabFloorFixture || process.env.MC_PLAIN_DIODE_STONE_FLOOR === '1'
 const gateLeverFixture = process.env.MC_PLAIN_FENCE_GATE_LEVER === '1'
-const gatePowerFixture = gateLeverFixture || gateRepeaterFixture || process.env.MC_PLAIN_FENCE_GATE_POWER === '1'
+const gateButtonFixture = process.env.MC_PLAIN_FENCE_GATE_BUTTON === '1'
+const gatePowerFixture = gateButtonFixture || gateLeverFixture || gateRepeaterFixture || process.env.MC_PLAIN_FENCE_GATE_POWER === '1'
 const hopperLeverFixture = process.env.MC_PLAIN_HOPPER_SIDE_LEVER === '1'
 const hopperButtonFixture = process.env.MC_PLAIN_HOPPER_SIDE_BUTTON === '1'
 const hopperLockFixture = hopperButtonFixture || hopperLeverFixture || process.env.MC_PLAIN_HOPPER_DIRECT_LOCK === '1'
@@ -4385,6 +4386,21 @@ async function check (server, actor, viewer, enabled) {
       switchLever()
       await wait(() => prop(first, 'powered', false) && exact(false, false), 'ordinary lever release did not close the gate')
       assert.ok(prop(gate, 'facing', facing) && prop(gate, 'in_wall', inWall), 'lever changed geometry')
+    }
+    if (gateButtonFixture) {
+      await place('stone_button', 1, first)
+      await place('oak_button', 1, redundant)
+      for (const pos of [first, redundant]) {
+        assert.ok(prop(pos, 'powered', false) && exact(false, false))
+        select(4)
+        use(pos, 1, [0.5, 1, 0.5])
+        await wait(() => prop(pos, 'powered', true), 'actual attached gate button did not switch on')
+        console.log(`CONTROL ${actor.version}: actual adjacent ${block(actor, pos).name} pressed after manual and redstone-block controls.`)
+        await wait(() => exact(enabled, enabled), 'adjacent pressed button did not open and power the gate')
+        await wait(() => prop(pos, 'powered', false) && exact(false, false),
+          'natural adjacent button release did not close the gate and clear its latch')
+        assert.ok(prop(gate, 'facing', facing) && prop(gate, 'in_wall', inWall), 'button changed gate geometry')
+      }
     }
     console.log(`PASS ${actor.version}: ${enabled ? 'direct rising/falling gate edges preserve manual no-edge and redundant-source behavior' : 'direct gate power remains disabled'}.`)
     return
