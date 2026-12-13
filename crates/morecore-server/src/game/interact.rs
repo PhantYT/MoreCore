@@ -2787,14 +2787,20 @@ impl Region {
             let Some(state) = read(pos).filter(|s| s.is_valid()) else {
                 continue;
             };
-            if ctx.config.experimental_floor_bell_ring && state.block().name == "bell" {
+            if state.block().name == "bell"
+                && match state.get("attachment") {
+                    Some("floor") => ctx.config.experimental_floor_bell_ring,
+                    Some("ceiling") => ctx.config.experimental_ceiling_bell_ring,
+                    _ => false,
+                }
+            {
                 let adjacent = Direction::ALL.map(|side| {
                     let neighbor = pos.relative(side);
                     (neighbor.chunk() == pos.chunk())
                         .then(|| read(neighbor))
                         .flatten()
                 });
-                if let Some((replacement, strike)) = block::bell_ring::direct_floor_power(state, adjacent)
+                if let Some((replacement, strike)) = block::bell_ring::direct_vertical_power(state, adjacent)
                     && self.change_blocks_raw(ctx, &[(pos, replacement)], None)
                     && let Some(face) = strike
                 {

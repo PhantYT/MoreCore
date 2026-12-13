@@ -117,6 +117,7 @@ const bubbleSupport = magmaBubbleFixture ? 'magma_block' : 'soul_sand'
 const bubbleCounterSupport = magmaBubbleFixture ? 'soul_sand' : 'magma_block'
 const bubbleDirection = magmaBubbleFixture ? 'downward' : 'upward'
 const soulBubbleFlowing = process.env.MC_PLAIN_SOUL_BUBBLE_FLOWING === '1'
+const poweredCeilingBellFixture = process.env.MC_PLAIN_POWERED_CEILING_BELL === '1'
 const poweredFloorBellSwitchFixture = process.env.MC_PLAIN_POWERED_FLOOR_BELL_SWITCH === '1'
 const poweredFloorBellFixture = poweredFloorBellSwitchFixture || process.env.MC_PLAIN_POWERED_FLOOR_BELL === '1'
 const floorBellFixture = process.env.MC_PLAIN_FLOOR_BELL_RING === '1'
@@ -231,7 +232,7 @@ async function launch (label, experimental) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (wetRailFloorFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:stone,minecraft:water"\n' : '') +
       ((floorBellFixture || poweredFloorBellFixture) && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
-      (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
+      ((ceilingBellFixture || poweredCeilingBellFixture) && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
       (wallBellFixture && experimental ? 'experimental-wall-bell-ring = true\n' : '') +
       (doorFloorFixture && experimental ? 'experimental-door-floor-loss = true\n' : '') +
       (flatRailFixture && experimental ? 'experimental-flat-plain-rails = true\n' : '') +
@@ -311,7 +312,7 @@ async function launch (label, experimental) {
       ((concreteFixture || concreteWetLanternFixture) ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       ((concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture || concreteWetCandleFixture) && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
       (experimental || poweredFloorBellSwitchFixture || concreteWetCandleFixture || railButtonFixture || railLeverFixture || trapdoorLeverFixture || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
-      ((poweredFloorBellFixture && experimental) || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || (notePowerFixture && (experimental || !noteSwitchFixture)) || (trapdoorPowerFixture && (experimental || !trapdoorLeverFixture)) || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
+      (((poweredFloorBellFixture || poweredCeilingBellFixture) && experimental) || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || (notePowerFixture && (experimental || !noteSwitchFixture)) || (trapdoorPowerFixture && (experimental || !trapdoorLeverFixture)) || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
       (hopperLockFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
       (railPowerFixture && experimental ? 'experimental-direct-powered-rails = true\n' : '') +
@@ -1047,7 +1048,7 @@ async function check (server, actor, viewer, enabled) {
     console.log(`PASS ${actor.version}: ${enabled ? 'visible perpendicular low ceiling bell strike sounds once; invalid and unsupported controls silent' : 'ceiling bell interaction remains disabled'}.`)
     return
   }
-  if (poweredFloorBellFixture) {
+  if (poweredFloorBellFixture || poweredCeilingBellFixture) {
     const floor = at(-2, 2)
     const bell = floor.offset(0, 1, 0)
     const north = bell.offset(0, 0, -1)
@@ -1078,9 +1079,19 @@ async function check (server, actor, viewer, enabled) {
     const ground = actor.legacy ? { onGround: true } :
       { flags: { onGround: true, hasHorizontalCollision: false } }
     actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
-    await place('bell', 1, bell)
-    assert.ok(powered(false) && both(state => property(state, bell, 'attachment') === 'floor' &&
-      property(state, bell, 'facing') === 'south'), 'actual unpowered south-facing floor bell missing')
+    const mount = poweredCeilingBellFixture ? 'ceiling' : 'floor'
+    if (poweredCeilingBellFixture) {
+      const ceiling = bell.offset(0, 1, 0)
+      actor.bot.chat(`/setblock ${ceiling.x} ${ceiling.y} ${ceiling.z} stone`)
+      await wait(() => have(ceiling, 'stone'), 'verified stone ceiling fixture missing')
+      actor.bot._client.write('set_creative_slot', { slot: 37,
+        item: Item.toNotch(new Item(actor.bot.registry.itemsByName.bell.id, 1)) })
+      select(1)
+      use(ceiling, 0, [0.5, 0, 0.5])
+      await wait(() => have(bell, 'bell'), 'real bell below the ceiling did not mount')
+    } else await place('bell', 1, bell)
+    assert.ok(powered(false) && both(state => property(state, bell, 'attachment') === mount &&
+      property(state, bell, 'facing') === 'south'), `actual unpowered south-facing ${mount} bell missing`)
     if (poweredFloorBellSwitchFixture) {
       await place('oak_button', 2, north)
       await place('lever', 3, west)
@@ -1114,7 +1125,7 @@ async function check (server, actor, viewer, enabled) {
     await sendFence()
     assert.ok(powered(false) && rings(0), 'diagonal source affected floor bell')
     await place('redstone_block', 2, north)
-    console.log(`CONTROL ${actor.version}: actual redstone block placed north beside a south-facing floor bell (flag ${enabled}).`)
+    console.log(`CONTROL ${actor.version}: actual redstone block placed north beside a south-facing ${mount} bell (flag ${enabled}).`)
     await sendFence()
     await wait(() => powered(enabled) && rings(enabled ? 1 : 0), 'direct source did not reconcile power and ring on the rise')
     await place('redstone_block', 2, west)

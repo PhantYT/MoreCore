@@ -17,6 +17,8 @@ const SQUARE_BOTTOM_LEFT: u16 = SQUARE_TOP_LEFT << 3;
 const SQUARE_BOTTOM_RIGHT: u16 = SQUARE_TOP_LEFT << 4;
 const STAIRS_LEFT: u16 = 0b111_011_001;
 const STAIRS_RIGHT: u16 = 0b111_110_100;
+const MINECART_TOP: u16 = 0b000_111_101;
+const MINECART_BOTTOM: u16 = MINECART_TOP << 3;
 const CAULDRON_U: u16 = CELLS ^ ((1 << 1) | (1 << 4));
 const HOPPER_V: u16 = CAULDRON_U ^ ((1 << 4) | (1 << 6) | (1 << 8));
 const LADDER_H: u16 = CELLS ^ ((1 << 1) | (1 << 7));
@@ -446,6 +448,7 @@ impl Workbench {
             }
             HOLLOW_RING if uniform(Cobble) => ("furnace", 1),
             HOLLOW_RING if uniform(Plank) => ("chest", 1),
+            MINECART_TOP | MINECART_BOTTOM if uniform(Iron) => ("minecart", 1),
             CAULDRON_U if uniform(Iron) => ("cauldron", 1),
             HOPPER_V
                 if materials[4] == Some(Ingredient::Chest)
@@ -2092,6 +2095,34 @@ mod tests {
                     Some(item("chest", if chest_pos.is_some() { 1 } else { 2 }))
                 );
             } else {
+                assert!(bench.craft_plan(false).is_none());
+                assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_minecart_shape_accepts_two_offsets_without_consuming_extra_iron() {
+        for (cells, valid) in [
+            ([1, 3, 4, 5, 6], true),
+            ([4, 6, 7, 8, 9], true),
+            ([4, 5, 6, 7, 9], false),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item("iron_ingot", 6));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for cell in cells {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            if valid {
+                assert_eq!(bench.result(), Some(item("minecart", 1)));
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item("minecart", 1)));
+                assert_eq!(plan.backpack[27], Some(item("iron_ingot", 1)));
+            } else {
+                assert!(bench.result().is_none());
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
             }

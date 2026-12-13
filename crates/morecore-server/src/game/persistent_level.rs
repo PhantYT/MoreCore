@@ -1533,6 +1533,39 @@ fn import_selected(
         return Err("source contains no pregenerated terrain regions".into());
     }
     regions.sort_by_key(|(pos, _, _)| (pos.z, pos.x));
+    if pregen_only {
+        // Avoid copying potentially gigabytes when there is not even a source record for the
+        // selected spawn. This is only an early rejection: verify actual copied data below.
+        let chunk = metadata.spawn.chunk();
+        let wanted = RegionPos::from_chunk(chunk);
+        let missing = || {
+            format!(
+                "spawn is not in a fully generated chunk; chunk {}, {} in {} has no record in {}",
+                chunk.x,
+                chunk.z,
+                dimension.key(),
+                wanted.file_name()
+            )
+        };
+        let (_, path, revision) = regions
+            .iter()
+            .find(|(pos, _, _)| *pos == wanted)
+            .ok_or_else(missing)?;
+        revision
+            .verify(path.symlink_metadata().map_err(|e| fmt(&e))?)
+            .map_err(|e| fmt(&e))?;
+        let mut region = RegionFile::open(path, wanted).map_err(|e| format!("{}: {e}", path.display()))?;
+        if region
+            .read_chunk(chunk)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .is_none()
+        {
+            return Err(missing());
+        }
+        revision
+            .verify(path.symlink_metadata().map_err(|e| fmt(&e))?)
+            .map_err(|e| fmt(&e))?;
+    }
     if !create_root(&destination).map_err(|e| fmt(&e))? {
         return Err("destination already exists; choose an unused directory".into());
     }

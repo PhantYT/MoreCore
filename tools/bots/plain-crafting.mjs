@@ -59,7 +59,8 @@ assert.ok(fixtureStorageMetal === null || ['iron', 'gold', 'copper', 'raw_copper
 // The metal variants use the same material tracking and compact/unpack fixture.
 const testWorkbenchGlowstoneLamp = process.env.MC_PLAIN_WORKBENCH_GLOWSTONE_LAMP === '1'
 const testWorkbenchRails = process.env.MC_PLAIN_WORKBENCH_RAILS === '1'
-const testWorkbenchCoalBlock = testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
+const testWorkbenchMinecart = process.env.MC_PLAIN_WORKBENCH_MINECART === '1'
+const testWorkbenchCoalBlock = testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -1658,6 +1659,27 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 38: 'redstone:1', 40: 'note_block:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: eight 2×2-crafted planks surround center dust, yielding exactly one note block into the numbered hotbar slot.`)
+      return
+    }
+
+    if (testWorkbenchMinecart) {
+      await receiveFurnaceMaterial('iron_ingot', 11, 37, true)
+      const stage = async cells => {
+        let live = await action(await open(), 38, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return action(live, 38, 0, 0)
+      }
+      let live = await stage([4, 5, 6, 7, 9])
+      assert.equal(itemName(live.items[0]), null, 'an upside-down minecart shape must not preview')
+      await close(await action(live, 0, 1, 0, false))
+      for (const cells of [[1, 3, 4, 5, 6], [4, 6, 7, 8, 9]]) {
+        live = await stage(cells)
+        assert.equal(itemName(live.items[0]), 'minecart:1')
+        await close(await action(live, 0, 1, 0))
+      }
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'iron_ingot:1', 43: 'minecart:1', 44: 'minecart:1' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: both minecart offsets craft a nonstacking result, while the inverted shape is refused.`)
       return
     }
 
