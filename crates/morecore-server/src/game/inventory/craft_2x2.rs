@@ -175,6 +175,23 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         0b0011 | 0b1100 if materials.iter().flatten().all(|&item| item == "stone") => {
             ("stone_pressure_plate", 1)
         }
+        0b0011 | 0b1100
+            if materials
+                .iter()
+                .flatten()
+                .all(|&item| item == "polished_blackstone") =>
+        {
+            ("polished_blackstone_pressure_plate", 1)
+        }
+        0b0011 | 0b1100 if materials.iter().flatten().all(|&item| item == "iron_ingot") => {
+            ("heavy_weighted_pressure_plate", 1)
+        }
+        0b0011 | 0b1100 if materials.iter().flatten().all(|&item| item == "gold_ingot") => {
+            ("light_weighted_pressure_plate", 1)
+        }
+        _ if mask.count_ones() == 1 && materials.contains(&Some("polished_blackstone")) => {
+            ("polished_blackstone_button", 1)
+        }
         _ if mask.count_ones() == 1 && materials.contains(&Some("stone")) => ("stone_button", 1),
         _ if mask.count_ones() == 1 && materials.contains(&Some("sugar_cane")) => ("sugar", 1),
         _ if mask.count_ones() == 1 && materials.contains(&Some("bone")) => ("bone_meal", 3),
@@ -672,6 +689,38 @@ mod tests {
     }
 
     #[test]
+    fn exact_masonry_and_weighted_controls_in_personal_grid() {
+        for (source, output) in [
+            ("polished_blackstone", "polished_blackstone_pressure_plate"),
+            ("iron_ingot", "heavy_weighted_pressure_plate"),
+            ("gold_ingot", "light_weighted_pressure_plate"),
+        ] {
+            let input = Some(item(source, 2));
+            let result = plan([None, None, input, input]).unwrap();
+            assert_eq!(result.output, item(output, 1));
+            assert_eq!(
+                result.remaining,
+                [None, None, Some(item(source, 1)), Some(item(source, 1))]
+            );
+        }
+        assert_eq!(
+            plan([None, None, None, Some(item("polished_blackstone", 1))])
+                .unwrap()
+                .output,
+            item("polished_blackstone_button", 1),
+        );
+        assert!(
+            plan([
+                None,
+                None,
+                Some(item("polished_blackstone", 1)),
+                Some(item("stone", 1))
+            ])
+            .is_none()
+        );
+    }
+
+    #[test]
     fn exact_storage_minecart_personal_recipes_are_shapeless_and_bounded() {
         let cart = Some(item("minecart", 1));
         for (source, output) in [("chest", "chest_minecart"), ("hopper", "hopper_minecart")] {
@@ -941,7 +990,7 @@ mod tests {
             }
         }
         let iron = Some(item("iron_ingot", 1));
-        assert_eq!(plan([iron, iron, None, None]), None);
+        assert_eq!(plan([iron, None, iron, None]), None);
         assert_eq!(plan([iron, None, None, Some(item("iron_nugget", 1))]), None);
     }
 

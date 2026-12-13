@@ -1437,6 +1437,20 @@ fn copy_import_file(from: &Path, to: &Path, revision: &ImportRegionRevision) -> 
     output.sync_all()
 }
 
+fn read_import_sidecar(from: &Path, revision: &ImportRegionRevision) -> io::Result<Vec<u8>> {
+    revision.verify(from.symlink_metadata()?)?;
+    let mut input = File::open(from)?;
+    revision.verify(input.metadata()?)?;
+    let mut encoded = Vec::new();
+    (&mut input).take(revision.len + 1).read_to_end(&mut encoded)?;
+    if encoded.len() as u64 != revision.len {
+        return Err(io::Error::other("source terrain sidecar changed during import"));
+    }
+    revision.verify(input.metadata()?)?;
+    revision.verify(from.symlink_metadata()?)?;
+    Ok(encoded)
+}
+
 fn import_selected(
     source: &Path,
     destination: &Path,
@@ -1558,26 +1572,34 @@ fn import_selected(
             .read_chunk(chunk)
             .map_err(|e| format!("{}: {e}", path.display()))?
             .ok_or_else(missing)?;
-        if let ChunkPayload::Inline(encoded) = record.payload {
-            // Inline payloads are bounded. External payloads still use the existing
-            // separately verified copy path, including its sidecar revision checks.
-            let at_spawn = |e: &dyn std::fmt::Display| format!("spawn chunk {}, {}: {e}", chunk.x, chunk.z);
-            let raw = inflate(record.compression, encoded).map_err(|e| at_spawn(&e))?;
-            let terrain = canonical_import_record_in_dimension(&raw, chunk, false, dimension)
-                .map_err(|e| at_spawn(&e))?
-                .ok_or("spawn is not in a fully generated chunk; pregen-only cannot generate a spawn")?;
-            if let Some(spawn) = requested_spawn {
-                let verified = ChunkNbt::decode_in_dimension(
-                    &terrain,
-                    chunk,
-                    dimension.min_y(),
-                    dimension.height(),
-                    default_biome,
-                    dimension,
-                )
-                .map_err(|e| at_spawn(&e))?;
-                check_requested_import_spawn(verified.chunk(), spawn, dimension)?;
+        let at_spawn = |e: &dyn std::fmt::Display| format!("spawn chunk {}, {}: {e}", chunk.x, chunk.z);
+        let encoded = match record.payload {
+            ChunkPayload::Inline(encoded) => encoded,
+            ChunkPayload::External { file_name } => {
+                let (from, revision) = sidecars.get(&chunk).ok_or_else(|| {
+                    format!(
+                        "spawn chunk {}, {}: missing referenced external terrain sidecar {file_name}",
+                        chunk.x, chunk.z
+                    )
+                })?;
+                read_import_sidecar(from, revision).map_err(|e| at_spawn(&e))?
             }
+        };
+        let raw = inflate(record.compression, encoded).map_err(|e| at_spawn(&e))?;
+        let terrain = canonical_import_record_in_dimension(&raw, chunk, false, dimension)
+            .map_err(|e| at_spawn(&e))?
+            .ok_or("spawn is not in a fully generated chunk; pregen-only cannot generate a spawn")?;
+        if let Some(spawn) = requested_spawn {
+            let verified = ChunkNbt::decode_in_dimension(
+                &terrain,
+                chunk,
+                dimension.min_y(),
+                dimension.height(),
+                default_biome,
+                dimension,
+            )
+            .map_err(|e| at_spawn(&e))?;
+            check_requested_import_spawn(verified.chunk(), spawn, dimension)?;
         }
         revision
             .verify(path.symlink_metadata().map_err(|e| fmt(&e))?)

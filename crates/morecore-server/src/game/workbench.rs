@@ -144,6 +144,7 @@ enum Ingredient {
     RedstoneTorch,
     StonePressurePlate,
     Stone,
+    PolishedBlackstone,
     Glass,
     Sandstone,
     RedSandstone,
@@ -204,6 +205,7 @@ impl Ingredient {
             "blaze_rod" => Some(Self::BlazeRod),
             "stone_pressure_plate" => Some(Self::StonePressurePlate),
             "redstone_torch" => Some(Self::RedstoneTorch),
+            "polished_blackstone" => Some(Self::PolishedBlackstone),
             "stone" => Some(Self::Stone),
             "glass" => Some(Self::Glass),
             "sandstone" => Some(Self::Sandstone),
@@ -452,6 +454,30 @@ impl Workbench {
             }
             HOLLOW_RING if uniform(Cobble) => ("furnace", 1),
             HOLLOW_RING if uniform(Plank) => ("chest", 1),
+            0b000_000_011 | 0b000_000_110 | 0b000_011_000 | 0b000_110_000 | 0b011_000_000 | 0b110_000_000
+                if uniform(Ingredient::Stone) =>
+            {
+                ("stone_pressure_plate", 1)
+            }
+            0b000_000_011 | 0b000_000_110 | 0b000_011_000 | 0b000_110_000 | 0b011_000_000 | 0b110_000_000
+                if uniform(Ingredient::PolishedBlackstone) =>
+            {
+                ("polished_blackstone_pressure_plate", 1)
+            }
+            0b000_000_011 | 0b000_000_110 | 0b000_011_000 | 0b000_110_000 | 0b011_000_000 | 0b110_000_000
+                if uniform(Ingredient::Iron) =>
+            {
+                ("heavy_weighted_pressure_plate", 1)
+            }
+            0b000_000_011 | 0b000_000_110 | 0b000_011_000 | 0b000_110_000 | 0b011_000_000 | 0b110_000_000
+                if uniform(Ingredient::Gold) =>
+            {
+                ("light_weighted_pressure_plate", 1)
+            }
+            m if m.count_ones() == 1 && uniform(Ingredient::Stone) => ("stone_button", 1),
+            m if m.count_ones() == 1 && uniform(Ingredient::PolishedBlackstone) => {
+                ("polished_blackstone_button", 1)
+            }
             MINECART_TOP | MINECART_BOTTOM if uniform(Iron) => ("minecart", 1),
             CAULDRON_U if uniform(Iron) => ("cauldron", 1),
             HOPPER_V
@@ -2111,6 +2137,56 @@ mod tests {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
             }
+        }
+    }
+
+    #[test]
+    fn exact_masonry_and_weighted_controls() {
+        for (input, output) in [
+            ("stone", "stone_pressure_plate"),
+            ("polished_blackstone", "polished_blackstone_pressure_plate"),
+            ("iron_ingot", "heavy_weighted_pressure_plate"),
+            ("gold_ingot", "light_weighted_pressure_plate"),
+        ] {
+            for (cells, valid) in [
+                ([1, 2], true),
+                ([2, 3], true),
+                ([4, 5], true),
+                ([5, 6], true),
+                ([7, 8], true),
+                ([8, 9], true),
+                ([2, 5], false),
+                ([1, 3], false),
+            ] {
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item(input, 3));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                assert!(bench.pickup(37, 0));
+                for cell in cells {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(37, 0));
+                assert_eq!(bench.result(), valid.then(|| item(output, 1)));
+                if valid {
+                    let plan = bench.craft_plan(false).unwrap();
+                    assert_eq!(plan.backpack[35], Some(item(output, 1)));
+                    assert_eq!(plan.backpack[27], Some(item(input, 1)));
+                }
+            }
+        }
+        for (input, output) in [
+            ("stone", "stone_button"),
+            ("polished_blackstone", "polished_blackstone_button"),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item(input, 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(9, 1));
+            assert!(bench.pickup(37, 0));
+            let plan = bench.craft_plan(false).unwrap();
+            assert_eq!(plan.backpack[35], Some(item(output, 1)));
+            assert_eq!(plan.backpack[27], Some(item(input, 1)));
         }
     }
 

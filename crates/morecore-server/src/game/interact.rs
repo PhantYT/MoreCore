@@ -2912,6 +2912,7 @@ impl Region {
                     state,
                     neighbors,
                     ctx.config.experimental_repeaters,
+                    ctx.config.experimental_pressure_plates,
                 ) else {
                     continue;
                 };

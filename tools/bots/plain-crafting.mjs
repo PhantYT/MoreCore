@@ -61,7 +61,8 @@ const testWorkbenchGlowstoneLamp = process.env.MC_PLAIN_WORKBENCH_GLOWSTONE_LAMP
 const testWorkbenchRails = process.env.MC_PLAIN_WORKBENCH_RAILS === '1'
 const testWorkbenchStorageMinecarts = process.env.MC_PLAIN_WORKBENCH_STORAGE_MINECARTS === '1'
 const testWorkbenchMinecart = testWorkbenchStorageMinecarts || process.env.MC_PLAIN_WORKBENCH_MINECART === '1'
-const testWorkbenchCoalBlock = testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
+const testWorkbenchPressureControls = process.env.MC_PLAIN_WORKBENCH_PRESSURE_CONTROLS === '1'
+const testWorkbenchCoalBlock = testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -1660,6 +1661,39 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 38: 'redstone:1', 40: 'note_block:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: eight 2×2-crafted planks surround center dust, yielding exactly one note block into the numbered hotbar slot.`)
+      return
+    }
+
+    if (testWorkbenchPressureControls) {
+      for (const [ingredient, count, slot] of [
+        ['stone', 4, 37], ['polished_blackstone', 4, 38], ['iron_ingot', 3, 39], ['gold_ingot', 3, 40]
+      ]) await receiveFurnaceMaterial(ingredient, count, slot, true)
+      const stage = async (slot, cells) => {
+        let live = await action(await open(), slot, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return action(live, slot, 0, 0)
+      }
+      let live = await stage(39, [2, 5])
+      assert.equal(itemName(live.items[0]), null, 'a vertical blackstone pair must not preview')
+      await close(await action(live, 0, 1, 0, false))
+      for (const [source, cells, expected] of [
+        [38, [8, 9], 'stone_pressure_plate:1'],
+        [39, [5, 6], 'polished_blackstone_pressure_plate:1'],
+        [40, [4, 5], 'heavy_weighted_pressure_plate:1'],
+        [41, [1, 2], 'light_weighted_pressure_plate:1'],
+        [38, [9], 'stone_button:1'],
+        [39, [1], 'polished_blackstone_button:1']
+      ]) {
+        live = await stage(source, cells)
+        assert.equal(itemName(live.items[0]), expected)
+        await close(await action(live, 0, 1, 0))
+      }
+      assert.deepEqual(liveState(), { 34: 'polished_blackstone_button:1', 35: 'stone_button:1',
+        36: 'cobblestone:9', 37: 'stone:1', 38: 'polished_blackstone:1', 39: 'iron_ingot:1', 40: 'gold_ingot:1',
+        41: 'light_weighted_pressure_plate:1', 42: 'heavy_weighted_pressure_plate:1',
+        43: 'polished_blackstone_pressure_plate:1', 44: 'stone_pressure_plate:1' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: four horizontal plate recipes and two one-block buttons preserve one of each ingredient.`)
       return
     }
 

@@ -16,9 +16,10 @@ import { versions } from './local-client.mjs'
 
 const hopperFixture = process.env.MC_PLAIN_COMPARATOR_HOPPER_LOCK === '1'
 const bulbRepeaterFixture = process.env.MC_PLAIN_COPPER_BULB_REPEATER === '1'
+const bulbPlateFixture = process.env.MC_PLAIN_COPPER_BULB_PLATE === '1'
 const bulbButtonFixture = process.env.MC_PLAIN_COPPER_BULB_BUTTON === '1'
 const bulbLeverFixture = process.env.MC_PLAIN_COPPER_BULB_LEVER === '1'
-const bulbFixture = bulbButtonFixture || bulbLeverFixture || process.env.MC_PLAIN_COPPER_BULB === '1'
+const bulbFixture = bulbPlateFixture || bulbButtonFixture || bulbLeverFixture || process.env.MC_PLAIN_COPPER_BULB === '1'
 const anchorFixture = process.env.MC_PLAIN_COMPARATORS_ANCHOR === '1'
 const composterSignalFixture = process.env.MC_PLAIN_COMPARATORS_COMPOSTER === '1'
 const honeySignalFixture = process.env.MC_PLAIN_COMPARATORS_HONEY === '1'
@@ -74,6 +75,7 @@ async function launch (label, experimental) {
     (composterSignalFixture ? 'experimental-plain-composters = true\n' : '') +
     (composterSignalFixture && experimental ? 'experimental-composter-comparator = true\n' : '') +
     (!bulbFixture || experimental ? 'experimental-direct-redstone = true\n' : '') +
+    (bulbPlateFixture ? 'experimental-pressure-plates = true\n' : '') +
     (hopperFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
     (experimental || composterSignalFixture || hopperFixture ? 'experimental-comparators = true\nexperimental-chests = true\n' +
       'experimental-chest-transfer = true\nexperimental-ground-items = true\n' : '') +
@@ -331,6 +333,35 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(bulb(false, enabled), 'fresh repeater edge did not toggle bulb off')
     await wait(() => analog(false), 'dark bulb did not retire analog output')
     console.log(`PASS ${actor.version}: scheduled repeater edges drive the bulb latch and comparator, only when aimed (flag ${enabled}).`)
+    return
+  }
+  if (bulbPlateFixture) {
+    const plate = input.offset(-1, 0, 0)
+    const plateOn = value => prop(plate, 'powered', value)
+    const rear = (lit, latch) => prop(input, 'lit', lit) && prop(input, 'powered', latch)
+    const analog = lit => powered(lit) && prop(output, 'power', lit ? 15 : 0)
+    const hasBulb = !!actor.bot.registry.itemsByName.waxed_oxidized_copper_bulb
+    await place('stone_pressure_plate', 3, plate)
+    if (hasBulb) {
+      await place('redstone', 1, output, 'redstone_wire')
+      await place('waxed_oxidized_copper_bulb', 2, input)
+      assert.ok(rear(false, false) && analog(false), 'actual initial dark bulb and comparator fixture missing')
+    } else assert.equal(actor.version, '1.16.5')
+    const step = () => positionPacket(actor, [plate.x + 0.5, plate.y, plate.z + 0.5], true)
+    const leave = () => positionPacket(actor, anchor, true)
+    step()
+    await wait(() => plateOn(true), 'actual pressure plate did not register the step')
+    console.log(`CONTROL ${actor.version}: direct player step committed adjacent ordinary pressure plate (flag ${enabled}).`)
+    if (hasBulb) await wait(() => rear(enabled, enabled) && analog(enabled), 'first plate edge did not toggle bulb and comparator')
+    leave()
+    await wait(() => plateOn(false), 'actual pressure plate did not release')
+    if (hasBulb) await wait(() => rear(enabled, false) && analog(enabled), 'plate release changed light instead of only the latch')
+    step()
+    await wait(() => plateOn(true), 'actual second step did not press the plate')
+    if (hasBulb) await wait(() => rear(false, enabled) && analog(false), 'second plate edge did not reset the light and comparator')
+    leave()
+    await wait(() => plateOn(false) && (!hasBulb || rear(false, false)), 'second release did not settle dark/idle')
+    console.log(`PASS ${actor.version}: plate contact/leave and fresh edge obey bulb opt-in (flag ${enabled}).`)
     return
   }
   if (bulbFixture) {
