@@ -55,6 +55,10 @@ enum Ingredient {
     IronNugget,
     IronBlock,
     GoldBlock,
+    Copper,
+    RawCopper,
+    CopperBlock,
+    RawCopperBlock,
     Redstone,
     Quartz,
     BrewingStone,
@@ -103,6 +107,10 @@ impl Ingredient {
             "iron_nugget" => Some(Self::IronNugget),
             "iron_block" => Some(Self::IronBlock),
             "gold_block" => Some(Self::GoldBlock),
+            "copper_ingot" => Some(Self::Copper),
+            "raw_copper" => Some(Self::RawCopper),
+            "copper_block" => Some(Self::CopperBlock),
+            "raw_copper_block" => Some(Self::RawCopperBlock),
             "redstone" => Some(Self::Redstone),
             "quartz" => Some(Self::Quartz),
             "blackstone" | "cobbled_deepslate" => Some(Self::BrewingStone),
@@ -455,6 +463,8 @@ impl Workbench {
             CELLS if uniform(Ingredient::IronNugget) => ("iron_ingot", 1),
             CELLS if uniform(Ingredient::Iron) => ("iron_block", 1),
             CELLS if uniform(Ingredient::Gold) => ("gold_block", 1),
+            CELLS if uniform(Ingredient::Copper) => ("copper_block", 1),
+            CELLS if uniform(Ingredient::RawCopper) => ("raw_copper_block", 1),
             CELLS if uniform(Ingredient::Wheat) => ("hay_block", 1),
             CELLS if uniform(Ingredient::Coal) => ("coal_block", 1),
             CELLS if uniform(Ingredient::DriedKelp) => ("dried_kelp_block", 1),
@@ -462,6 +472,8 @@ impl Workbench {
             m if m.count_ones() == 1 && uniform(Ingredient::Iron) => ("iron_nugget", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::IronBlock) => ("iron_ingot", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::GoldBlock) => ("gold_ingot", 9),
+            m if m.count_ones() == 1 && uniform(Ingredient::CopperBlock) => ("copper_ingot", 9),
+            m if m.count_ones() == 1 && uniform(Ingredient::RawCopperBlock) => ("raw_copper", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::HayBale) => ("wheat", 9),
             m if m.count_ones() == 1 && uniform(Ingredient::CoalBlock) => ("coal", 9),
             _ => return None,
@@ -1872,6 +1884,54 @@ mod tests {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
             }
+        }
+    }
+
+    #[test]
+    fn exact_copper_storage_squares_never_mix_raw_and_refined_copper() {
+        for (source, block, other) in [
+            ("copper_ingot", "copper_block", "raw_copper"),
+            ("raw_copper", "raw_copper_block", "copper_ingot"),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item(source, 10));
+            backpack[28] = Some(item(other, 1));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for cell in 1..=8 {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert!(bench.result().is_none());
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(9, 0));
+            assert!(bench.craft_plan(false).is_none());
+            assert!(bench.pickup(9, 0));
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(9, 1));
+            assert!(bench.pickup(37, 0));
+            assert_eq!(bench.result(), Some(item(block, 1)));
+            let plan = bench.craft_plan(false).unwrap();
+            assert_eq!(plan.backpack[27], Some(item(source, 1)));
+            assert_eq!(plan.backpack[28], Some(item(other, 1)));
+            assert_eq!(plan.backpack[35], Some(item(block, 1)));
+
+            let mut unpack = Workbench::new(1, BlockPos::new(0, 0, 0), plan.backpack);
+            assert!(unpack.pickup(45, 0));
+            assert!(unpack.pickup(9, 0));
+            assert_eq!(unpack.result(), Some(item(source, 9)));
+            let plan = unpack.craft_plan(false).unwrap();
+            assert_eq!(plan.backpack[28], Some(item(other, 1)));
+            assert_eq!(
+                plan.backpack
+                    .iter()
+                    .flatten()
+                    .filter(|stack| stack.item == item(source, 1).item)
+                    .map(|stack| stack.count)
+                    .sum::<i32>(),
+                10
+            );
         }
     }
 

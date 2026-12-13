@@ -170,6 +170,8 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         _ if mask.count_ones() == 1 && materials.contains(&Some("iron_ingot")) => ("iron_nugget", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("iron_block")) => ("iron_ingot", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("gold_block")) => ("gold_ingot", 9),
+        _ if mask.count_ones() == 1 && materials.contains(&Some("copper_block")) => ("copper_ingot", 9),
+        _ if mask.count_ones() == 1 && materials.contains(&Some("raw_copper_block")) => ("raw_copper", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("hay_block")) => ("wheat", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("coal_block")) => ("coal", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("melon_slice")) => ("melon_seeds", 1),
@@ -703,6 +705,29 @@ mod tests {
             grid[(slot + 1) % 4] = Some(item("charcoal", 1));
             assert!(plan(grid).is_none());
         }
+    }
+
+    #[test]
+    fn exact_copper_blocks_unpack_raw_and_smelted_material_separately() {
+        for (block, ingredient) in [
+            ("copper_block", "copper_ingot"),
+            ("raw_copper_block", "raw_copper"),
+        ] {
+            for at in 0..4 {
+                let mut grid = [None; 4];
+                grid[at] = Some(item(block, 2));
+                let out = plan(grid).unwrap();
+                assert_eq!(out.output, item(ingredient, 9));
+                assert_eq!(out.remaining[at], Some(item(block, 1)));
+                grid[(at + 1) % 4] = Some(item("raw_copper", 1));
+                assert_eq!(plan(grid), None);
+            }
+        }
+        assert_eq!(plan([Some(item("exposed_copper", 1)), None, None, None]), None);
+        assert_eq!(
+            plan([Some(item("waxed_copper_block", 1)), None, None, None]),
+            None
+        );
     }
 
     #[test]

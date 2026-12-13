@@ -47,8 +47,8 @@ const testWorkbenchBread = process.env.MC_PLAIN_WORKBENCH_BREAD === '1'
 const testWorkbenchPaper = process.env.MC_PLAIN_WORKBENCH_PAPER === '1'
 const testWorkbenchHay = process.env.MC_PLAIN_WORKBENCH_HAY === '1'
 const fixtureStorageMetal = process.env.MC_PLAIN_WORKBENCH_METAL_STORAGE ?? null
-assert.ok(fixtureStorageMetal === null || ['iron', 'gold'].includes(fixtureStorageMetal),
-  'Choose iron or gold for storage crafting')
+assert.ok(fixtureStorageMetal === null || ['iron', 'gold', 'copper', 'raw_copper'].includes(fixtureStorageMetal),
+  'Choose iron, gold, copper or raw_copper for storage crafting')
 // The metal variants use the same material tracking and compact/unpack fixture.
 const testWorkbenchCoalBlock = fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
@@ -1653,7 +1653,8 @@ async function check (server, state, index, enabled, stems) {
     }
 
     if (testWorkbenchCoalBlock || testWorkbenchHay) {
-      const source = fixtureStorageMetal ? `${fixtureStorageMetal}_ingot` : testWorkbenchHay ? 'wheat' : 'coal'
+      const source = fixtureStorageMetal === 'raw_copper' ? fixtureStorageMetal
+        : fixtureStorageMetal ? `${fixtureStorageMetal}_ingot` : testWorkbenchHay ? 'wheat' : 'coal'
       const block = fixtureStorageMetal ? `${fixtureStorageMetal}_block` : testWorkbenchHay ? 'hay_block' : 'coal_block'
       const blockStack = block + ':1'
       await receiveFurnaceMaterial(source, 10, 37, true)
@@ -3831,7 +3832,8 @@ try {
         : [['default-off', false], ['opt-in', true]]
   for (const [label, enabled, stems] of cases) {
     const server = await launch(label, enabled, stems)
-    const selected = profiles.filter(profile => !testFurnaceCopper || !enabled || profile.version !== '1.16.5')
+    const needsModernMaterials = testFurnaceCopper || ['copper', 'raw_copper'].includes(fixtureStorageMetal)
+    const selected = profiles.filter(profile => !needsModernMaterials || !enabled || profile.version !== '1.16.5')
     await Promise.all(selected.map(profile => check(server, enter(server, profile), profile.index, enabled, stems)))
     await stop(server, true)
   }

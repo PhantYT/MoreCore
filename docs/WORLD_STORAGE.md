@@ -300,6 +300,12 @@ morecore world-player-stage --verify /path/to/stopped-vanilla-world /path/to/exi
 staging отклоняются; резервные файлы в исходнике по-прежнему игнорируются.
 Команда не пишет ни в одну папку.
 
+Локальная синтетическая проверка всех трёх режимов (без Minecraft):
+
+```bash
+MC_PLAYER_STAGE_BINARY=/path/to/morecore node tools/bots/player-stage-cli.mjs
+```
+
 Условия строже, чем в диагностике `--players`: Java 1.21.11
 (DataVersion 4671), канонический UUID имени файла должен совпасть с NBT,
 только Overworld, известный инвентарь без компонентов с доказуемыми

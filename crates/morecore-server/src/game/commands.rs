@@ -1032,6 +1032,8 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "iron_ore",
     "deepslate_iron_ore",
     "raw_iron",
+    "copper_ingot",
+    "raw_copper",
     "gold_ingot",
     "gold_nugget",
     "flint",

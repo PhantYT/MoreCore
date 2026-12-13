@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const hopperFixture = process.env.MC_PLAIN_REPEATER_HOPPER_LOCK === '1'
 const rearFixture = process.env.MC_PLAIN_REPEATER_REAR_COMPARATOR === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-repeater-lock-'))
 const binary = process.env.MC_PLAIN_REPEATER_LOCK_BINARY
@@ -56,7 +57,8 @@ async function launch (label, experimental) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\nexperimental-flat-wire = true\nexperimental-comparators = true\n' +
-    (experimental ? 'experimental-repeaters = true\n' : ''))
+    ((experimental || hopperFixture) ? 'experimental-repeaters = true\n' : '') +
+    (experimental && hopperFixture ? 'experimental-direct-hopper-lock = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
   })
@@ -197,6 +199,24 @@ async function check (server, actor, viewer, enabled) {
   await place('repeater', 0, repeater)
   assert.ok(prop(repeater, 'facing', 'north') && prop(repeater, 'delay', 1) &&
     locked(false) && powered(false), 'unexpected target repeater geometry, lock or delay')
+  if (hopperFixture) {
+    await place('hopper', 1, output)
+    await place('hopper', 1, side)
+    const ready = (pos, expected) => both(state => block(state, pos)?.name === 'hopper') &&
+      prop(pos, 'enabled', expected) && prop(pos, 'facing', 'down')
+    assert.ok(ready(output, true) && ready(side, true), 'unpowered repeater changed hopper')
+    await place('redstone_block', 2, input)
+    await wait(() => powered(true), 'actual north-facing repeater did not power on schedule')
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: actual delayed repeater emits south into one hopper with a simultaneous side hopper.`)
+    await wait(() => ready(output, !enabled) && ready(side, true),
+      'only the output-facing hopper should lock', 2500)
+    await dig(input)
+    await wait(() => powered(false) && ready(output, true) && ready(side, true),
+      'scheduled falling edge did not release its hopper')
+    console.log(`PASS ${actor.version}: only aimed repeater locks on its scheduled edge without changing hopper facing (flag ${enabled}).`)
+    return
+  }
   await place('redstone_lamp', 1, output)
   assert.ok(lit(false))
 
