@@ -22,12 +22,11 @@ const KEYS: [&str; 7] = [
     "softdepend",
     "loadbefore",
 ];
-pub const USAGE: &str =
-    "Usage: morecore plugin-plan [--library-versions] <descriptor-export> [<descriptor-export> ...]";
+pub const USAGE: &str = "Usage: morecore plugin-plan [--library-versions] [--target-api <major.minor[.patch]>] <descriptor-export> [<descriptor-export> ...]";
 
 struct Export<'a> {
     identity: &'a str,
-    legacy: bool,
+    api: &'a str,
     hard: Vec<&'a str>,
     soft: Vec<&'a str>,
     before: Vec<&'a str>,
@@ -75,17 +74,31 @@ pub(super) fn class_ok(s: &str) -> bool {
         })
 }
 
+fn numeric_api(value: &str) -> Option<[u16; 3]> {
+    fn number(part: &str) -> Option<u16> {
+        if (1..=3).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit()) {
+            part.parse().ok()
+        } else {
+            None
+        }
+    }
+    let mut parts = value.split('.');
+    let major = number(parts.next()?)?;
+    let minor = number(parts.next()?)?;
+    let patch = match parts.next() {
+        Some(part) => number(part)?,
+        None => 0,
+    };
+    parts.next().is_none().then_some([major, minor, patch])
+}
+
 pub(super) fn versions_ok(version: &str, api: &str) -> bool {
-    let numbered_api = (2..=3).contains(&api.split('.').count())
-        && api
-            .split('.')
-            .all(|v| (1..=3).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit()));
     version.len() <= 64
         && version.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && version
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'+'))
-        && (api == "LEGACY" || numbered_api)
+        && (api == "LEGACY" || numeric_api(api).is_some())
 }
 
 fn dependencies(value: &str) -> Result<Vec<&str>, &'static str> {
@@ -174,7 +187,7 @@ fn parse(text: &str) -> Result<Export<'_>, &'static str> {
     }
     Ok(Export {
         identity,
-        legacy: api == "LEGACY",
+        api,
         hard: dependencies(hard)?,
         soft: dependencies(soft)?,
         before: dependencies(before)?,
@@ -240,7 +253,29 @@ fn append_library_version_differences(out: &mut String, declarations: &[(&str, &
 
 pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
     let mut args = args.peekable();
-    let library_versions = args.next_if(|arg| arg == "--library-versions").is_some();
+    let mut library_versions = false;
+    let mut target_api = None;
+    loop {
+        if args.next_if(|arg| arg == "--library-versions").is_some() {
+            if library_versions {
+                return Err(USAGE.to_owned());
+            }
+            library_versions = true;
+        } else if args.next_if(|arg| arg == "--target-api").is_some() {
+            if target_api.is_some() {
+                return Err(USAGE.to_owned());
+            }
+            let target = args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .ok_or_else(|| USAGE.to_owned())?;
+            let number =
+                numeric_api(&target).ok_or("Target API must be a numeric major.minor[.patch] version")?;
+            target_api = Some((number, target));
+        } else {
+            break;
+        }
+    }
     let paths: Vec<_> = args.take(MAX_INPUTS + 1).collect();
     if paths.is_empty() || paths.len() > MAX_INPUTS {
         return Err(USAGE.to_owned());
@@ -254,6 +289,17 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
         .enumerate()
         .map(|(i, s)| parse(s).map_err(|e| format!("Export {}: {e}", i + 1)))
         .collect::<Result<Vec<_>, _>>()?;
+    if let Some((number, target)) = target_api {
+        if let Some(plugin) = parsed
+            .iter()
+            .find(|p| numeric_api(p.api).is_some_and(|api| api > number))
+        {
+            return Err(format!(
+                "Plugin {} declares API {}, newer than target API {target}",
+                plugin.identity, plugin.api
+            ));
+        }
+    }
     let metadata: Vec<_> = parsed.iter().map(Export::metadata).collect();
     let plan = plan_plugins(&metadata).map_err(|e| format!("Dependency plan refused: {e:?}"))?;
     let mut out = String::from("Offline order (metadata only; no plugins loaded):\n");
@@ -271,7 +317,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
     }
     for name in parsed
         .iter()
-        .filter(|item| item.legacy)
+        .filter(|item| item.api == "LEGACY")
         .map(|item| item.identity)
         .collect::<BTreeSet<_>>()
     {
@@ -301,11 +347,12 @@ mod tests {
         assert_eq!(data.soft, vec!["Reports"]);
         assert_eq!(data.before, vec!["After"]);
         assert!(data.aliases.is_empty());
-        assert!(!data.legacy);
-        assert!(
+        assert_eq!(data.api, "1.21");
+        assert_eq!(
             parse(&VALID.replace("api-version=1.21", "api-version=LEGACY"))
                 .unwrap()
-                .legacy
+                .api,
+            "LEGACY"
         );
         assert!(parse(&VALID.replace("api-version=1.21", "api-version=legacy")).is_err());
         assert_eq!(data.phase, PluginPhase::PostWorld);

@@ -55,6 +55,11 @@ def run(binary, yaml, jdk):
         vocabulary, reports, after = export("Vocabulary"), export("Reports"), export("After")
         inputs = [after, vocabulary, logic, reports]
         execute(inputs, EXPECTED)
+        execute(["--target-api", "1.21.4", *inputs], EXPECTED)
+        execute(["--target-api", "1.21.11", *inputs], EXPECTED)
+        assert "newer than target API 1.21.3" in execute(["--target-api", "1.21.3", *inputs]).stderr
+        for bad in ["LEGACY", "1.21.999.0", "1.+21", "1"]:
+            execute(["--target-api", bad, *inputs])
         windows = root / "windows.txt"
         windows.write_bytes(logic.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
         execute([after, vocabulary, windows, reports], EXPECTED)
@@ -97,13 +102,15 @@ def run(binary, yaml, jdk):
         execute([needs, distinct], [EXPECTED[0], "STARTUP:", "DependsLib", "POSTWORLD:", "AIndependent",
                                    "Unresolved library: DependsLib -> io.netty:netty-all:4.1.110.Final",
                                    "Unresolved library: DependsLib -> org.postgresql:postgresql:42.7.3"])
+        execute(["--target-api", "1.21", legacy], [EXPECTED[0], "LegacyInfo",
+                "Legacy descriptor (API not declared): LegacyInfo"])
         version_a = export("FirstVersion", b"libraries: [org.example:shared:1.0,org.example:equal:9.0]\n")
         version_b = export("OtherVersion", b"libraries: [org.example:shared:2.0,org.example:equal:9.0]\n")
         version_c = export("SameVersion", b"libraries: [org.example:shared:1.0]\n")
         declarations = [version_c, version_b, version_a]
         regular = subprocess.run([str(binary), "plugin-plan", *map(str, declarations)], cwd=root,
                                  capture_output=True, check=True, text=True, timeout=10)
-        execute(["--library-versions", *declarations], regular.stdout.splitlines() + [
+        execute(["--library-versions", "--target-api", "1.21.4", *declarations], regular.stdout.splitlines() + [
             "Different declared library versions: org.example:shared -> 1.0 (FirstVersion, SameVersion); 2.0 (OtherVersion)",
         ])
         broken = root / "forged-library.txt"

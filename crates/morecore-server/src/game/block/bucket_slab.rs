@@ -62,6 +62,9 @@ fn aimed_transition(
                 } else if hit.block().name == "sea_pickle" {
                     let below = loaded(pos.relative(Direction::Down))?;
                     super::place::dry_sea_pickle_uses_support(dry, below, Direction::Up)
+                } else if hit.block().name.ends_with("_sign") && hit.get("rotation").is_some() {
+                    let below = loaded(pos.relative(Direction::Down))?;
+                    super::place::dry_standing_sign_uses_support(dry, below, Direction::Up)
                 } else if hit.get("lit") == Some("false")
                     && morecore_data::block_has_tag(hit.block_id(), "candles")
                 {
@@ -280,6 +283,63 @@ mod tests {
                         lookup(q)
                     }
                 }),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn contained_standing_sign_drain_keeps_exact_wood_and_rotation() {
+        let p = BlockPos::new(0, 3, 0);
+        let floor = p.relative(Direction::Down);
+        let eye = [0.5, 6.0, 0.5];
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let stone = parse("stone");
+        for name in ["oak_sign", "spruce_sign"] {
+            for i in [0, 7, 15] {
+                let wet = parse(&format!("{name}[rotation={i},waterlogged=true]"));
+                let dry = wet.with("waterlogged", "false").unwrap();
+                let lookup = |q| {
+                    Some(if q == p {
+                        wet
+                    } else if q == floor {
+                        stone
+                    } else {
+                        BlockState::AIR
+                    })
+                };
+                assert_eq!(aimed_wet_block(eye, 90.0, false, lookup), Some((p, dry)));
+                assert_eq!(aimed_wet_block(eye, 80.0, false, lookup), None);
+                assert_eq!(
+                    aimed_wet_block(eye, 90.0, false, |q| {
+                        if q == floor {
+                            Some(parse("stone_slab[type=bottom]"))
+                        } else {
+                            lookup(q)
+                        }
+                    }),
+                    None
+                );
+                assert_eq!(
+                    aimed_wet_block(eye, 90.0, false, |q| {
+                        if q == floor { None } else { lookup(q) }
+                    }),
+                    None
+                );
+            }
+        }
+        for other in [
+            "oak_wall_sign[waterlogged=true]",
+            "oak_hanging_sign[waterlogged=true]",
+        ] {
+            assert_eq!(
+                aimed_wet_block(eye, 90.0, false, |q| Some(if q == p {
+                    parse(other)
+                } else if q == floor {
+                    stone
+                } else {
+                    BlockState::AIR
+                })),
                 None
             );
         }

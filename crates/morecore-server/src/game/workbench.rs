@@ -144,6 +144,7 @@ enum Ingredient {
     Leather,
     Wool,
     Obsidian,
+    NetherStar,
     Diamond,
     Bookshelf,
     Iron,
@@ -257,6 +258,7 @@ impl Ingredient {
             "coal_block" => Some(Self::CoalBlock),
             "dried_kelp" => Some(Self::DriedKelp),
             "obsidian" => Some(Self::Obsidian),
+            "nether_star" => Some(Self::NetherStar),
             "diamond" => Some(Self::Diamond),
             "leather" => Some(Self::Leather),
             "flint" => Some(Self::Flint),
@@ -561,6 +563,15 @@ impl Workbench {
                 && materials.contains(&Some(Ingredient::EnderPearl)) =>
             {
                 ("ender_eye", 1)
+            }
+            CELLS
+                if materials[4] == Some(Ingredient::NetherStar)
+                    && [0, 1, 2, 3, 5]
+                        .into_iter()
+                        .all(|index| materials[index] == Some(Ingredient::Glass))
+                    && materials[6..] == [Some(Ingredient::Obsidian); 3] =>
+            {
+                ("beacon", 1)
             }
             HOLLOW_RING if uniform(Cobble) => ("furnace", 1),
             HOLLOW_RING if uniform(Plank) => ("chest", 1),
@@ -2357,6 +2368,46 @@ mod tests {
                     plan.backpack[28],
                     Some(item("chest", if chest_pos.is_some() { 1 } else { 2 }))
                 );
+            } else {
+                assert!(bench.craft_plan(false).is_none());
+                assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_beacon_recipe_places_only_one_star_in_the_center() {
+        for (center, base, expected) in [
+            ("nether_star", "obsidian", Some("beacon")),
+            ("diamond", "obsidian", None),
+            ("nether_star", "glass", None),
+        ] {
+            let parts = [
+                ("glass", &[1, 2, 3, 4, 6][..]),
+                (base, &[7, 8, 9][..]),
+                (center, &[5][..]),
+            ];
+            let mut backpack = [None; BACKPACK];
+            for (i, (name, cells)) in parts.iter().enumerate() {
+                backpack[27 + i] = Some(item(name, cells.len() as i32 + 1));
+            }
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (i, (_, cells)) in parts.iter().enumerate() {
+                assert!(bench.result().is_none());
+                let source = 37 + i as i16;
+                assert!(bench.pickup(source, 0));
+                for &cell in *cells {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(source, 0));
+            }
+            assert_eq!(bench.result(), expected.map(|name| item(name, 1)));
+            if let Some(output) = expected {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item(output, 1)));
+                for (i, (name, _)) in parts.iter().enumerate() {
+                    assert_eq!(plan.backpack[27 + i], Some(item(name, 1)));
+                }
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);

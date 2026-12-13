@@ -186,10 +186,11 @@ const multipartCollision = process.env.MC_PLAIN_MULTIPART_COLLISION === '1'
 const cakeOffhandFixture = process.env.MC_PLAIN_CAKE_OFFHAND_FOOD === '1'
 const cakeHeldFixture = cakeOffhandFixture || process.env.MC_PLAIN_CAKE_HELD_FOOD === '1'
 const wetRailFloorFixture = process.env.MC_PLAIN_WET_RAIL_FLOOR === '1'
+const signDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_STANDING_SIGN === '1'
 const pickleDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_SEA_PICKLE === '1'
 const lanternDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_LANTERN === '1'
 const candleDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_CANDLE === '1'
-const seededContainedDrain = lanternDrainFixture || pickleDrainFixture
+const seededContainedDrain = signDrainFixture || lanternDrainFixture || pickleDrainFixture
 const wetCandleFloorFixture = process.env.MC_PLAIN_WET_CANDLE_FLOOR === '1'
 const candleBucketFixture = wetCandleFloorFixture || process.env.MC_PLAIN_CANDLE_WATER_BUCKET === '1'
 const cakeFixture = cakeHeldFixture || process.env.MC_PLAIN_CAKE_USE === '1'
@@ -5436,16 +5437,18 @@ async function check (server, actor, viewer, enabled) {
   if (candleDrainFixture || seededContainedDrain) {
     const lantern = actor.bot.registry.itemsByName.waxed_oxidized_copper_lantern
       ? 'waxed_oxidized_copper_lantern' : 'soul_lantern'
-    const fixtures = pickleDrainFixture
-      ? [['sea_pickle', at(0, 2).offset(0, -1, 0), 4], ['sea_pickle', at(-2, 1).offset(0, -1, 0), 1]]
-      : lanternDrainFixture
-        ? [['lantern', at(0, 2).offset(0, -1, 0), 1], [lantern, at(-2, 1).offset(0, -1, 0), 1]]
-        : [['red_candle', at(0, 2), 2], ['candle', at(-2, 1), 1]]
+    const wetFirst = at(0, 2).offset(0, -1, 0)
+    const wetSecond = at(-2, 1).offset(0, -1, 0)
+    const fixtures = signDrainFixture ? [['oak_sign', wetFirst, 8], ['spruce_sign', wetSecond, 12]]
+      : pickleDrainFixture ? [['sea_pickle', wetFirst, 4], ['sea_pickle', wetSecond, 1]]
+        : lanternDrainFixture ? [['lantern', wetFirst, 1], [lantern, wetSecond, 1]]
+          : [['red_candle', at(0, 2), 2], ['candle', at(-2, 1), 1]]
     const have = (pos, b) => both(state => block(state, pos)?.name === b)
     const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
-    const detail = (pos, count) => pickleDrainFixture ? prop(pos, 'pickles', count)
-      : lanternDrainFixture ? prop(pos, 'hanging', false)
-        : prop(pos, 'candles', count) && prop(pos, 'lit', false)
+    const detail = (pos, expected) => signDrainFixture ? prop(pos, 'rotation', expected)
+      : pickleDrainFixture ? prop(pos, 'pickles', expected)
+        : lanternDrainFixture ? prop(pos, 'hanging', false)
+          : prop(pos, 'candles', expected) && prop(pos, 'lit', false)
     const equip = (name, slot) => {
       const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
       actor.bot.inventory.updateSlot(36 + slot, item)
@@ -5480,6 +5483,11 @@ async function check (server, actor, viewer, enabled) {
       if (seededContainedDrain) {
         assert.ok(have(pos, 'water') && prop(pos, 'level', 0) && have(floor, 'stone'),
           'exact seeded source and stone support must be visible')
+        if (signDrainFixture) {
+          const ground = actor.legacy ? { onGround: true } :
+            { flags: { onGround: true, hasHorizontalCollision: false } }
+          actor.bot._client.write('look', { yaw: (stack - 8) * 22.5, pitch: 0, ...ground })
+        }
         await place(name, 5, pos)
         if (pickleDrainFixture) for (let count = 2; count <= stack; count++) {
           use(pos, 1)
@@ -5514,7 +5522,7 @@ async function check (server, actor, viewer, enabled) {
       trigger(0)
       await sendFence()
       assert.ok(prop(pos, 'waterlogged', true) && filled() === seen, 'horizontal empty bucket drained the target')
-      console.log(`CONTROL ${actor.version}: native wet ${name} (count ${count}) survives a horizontal bucket (flag ${enabled}).`)
+      console.log(`CONTROL ${actor.version}: native wet ${name} (fixture detail ${count}) survives a horizontal bucket (flag ${enabled}).`)
       trigger(90)
       await sendFence()
       assert.ok(have(pos, name) && prop(pos, 'waterlogged', !enabled) && detail(pos, count) && filled() === Number(enabled) &&
