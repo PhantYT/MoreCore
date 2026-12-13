@@ -31,6 +31,11 @@ pub fn resolve(
         "deepslate" => "cobbled_deepslate",
         name @ ("cobblestone"
         | "smooth_stone"
+        | "quartz_block"
+        | "quartz_bricks"
+        | "quartz_pillar"
+        | "chiseled_quartz_block"
+        | "smooth_quartz"
         | "granite"
         | "diorite"
         | "andesite"
@@ -109,6 +114,23 @@ mod tests {
         ] {
             assert_eq!(resolve(state(name), tool, true), None);
         }
+    }
+
+    #[test]
+    fn full_quartz_variants_drop_exactly_themselves() {
+        let tool = Some(item("wooden_pickaxe", 1));
+        for name in [
+            "quartz_block",
+            "quartz_bricks",
+            "quartz_pillar",
+            "chiseled_quartz_block",
+            "smooth_quartz",
+        ] {
+            assert_eq!(resolve(state(name), tool, true), Some(item(name, 1)));
+            assert_eq!(resolve(state(name), tool, false), None);
+        }
+        assert_eq!(resolve(state("quartz_slab"), tool, true), None);
+        assert_eq!(resolve(state("smooth_quartz_stairs"), tool, true), None);
     }
 
     #[test]

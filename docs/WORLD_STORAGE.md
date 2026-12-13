@@ -340,6 +340,7 @@ MoreCore. Права на команды, правила игры и прогр�
 
 ```bash
 morecore world-import --pregen-only /path/to/vanilla-world /path/to/new-server
+morecore world-import --pregen-only --dimension overworld --spawn X Y Z /path/to/vanilla-world /path/to/new-server
 ```
 
 Команда сохраняет настройки генерации рельефа и переносит завершённые
@@ -354,6 +355,12 @@ morecore world-import --pregen-only /path/to/vanilla-world /path/to/new-server
 Импорт этой командой создаёт отдельный Overworld. Для трёх измерений
 используй групповой импорт. В режиме `pregen-only` недоступны команда
 `/morecore pregen` и настройка `portal-preload`.
+
+Без координат импорта Overworld сохраняет точку появления из `level.dat`.
+С `--dimension overworld --spawn X Y Z` задаётся другая точка в готовом
+чанке; нужна сухая прочная опора и свободное место для ног и головы.
+Поворот из исходного `level.dat` сохраняется. Этот вариант пригодится,
+если прежняя точка находится за пределами перенесённых готовых чанков.
 
 ### Отдельный Nether или End из Java 1.21.11
 

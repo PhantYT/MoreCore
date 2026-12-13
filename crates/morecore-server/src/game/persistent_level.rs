@@ -1136,9 +1136,11 @@ fn publish_pregen_identity(
     managed.set_time(metadata.age, metadata.day_time);
     managed.copy_native_environment_from(original);
     let spawn = if dimension == Dimension::Overworld {
-        original
+        let mut spawn = original
             .spawn()
-            .ok_or(PersistentLevelError::Metadata("world spawn"))?
+            .ok_or(PersistentLevelError::Metadata("world spawn"))?;
+        spawn.position = metadata.spawn;
+        spawn
     } else {
         LevelSpawn {
             dimension: Identifier::parse(dimension.key()).expect("built-in dimension id"),
@@ -1167,7 +1169,7 @@ pub fn import_pregen_overworld(source: &Path, destination: &Path) -> Result<Stri
     import_selected(source, destination, true, Dimension::Overworld, None, None)
 }
 
-/// Import only the finished terrain of an alternate vanilla dimension. The explicit spawn is
+/// Import only the finished terrain of one vanilla dimension. The explicit spawn is
 /// checked in the copied fully generated chunk; no portal, player or other dimension is imported.
 pub fn import_pregen_dimension(
     source: &Path,
@@ -1176,9 +1178,6 @@ pub fn import_pregen_dimension(
     spawn: [i32; 3],
 ) -> Result<String, String> {
     let dimension = selected.parse::<Dimension>().map_err(|e| e.to_string())?;
-    if dimension == Dimension::Overworld {
-        return Err("alternate pregen-only import requires nether or end".into());
-    }
     import_selected(
         source,
         destination,
@@ -2478,7 +2477,11 @@ mod tests {
         );
         source_gen.insert("dimensions", stems.clone());
         data.insert("WorldGenSettings", source_gen.clone());
-        let original = LevelData::from_root(String::new(), Compound::new().with("Data", data)).unwrap();
+        let mut original = LevelData::from_root(String::new(), Compound::new().with("Data", data)).unwrap();
+        let mut source_spawn = original.spawn().unwrap();
+        source_spawn.yaw = 27.0;
+        source_spawn.pitch = 11.0;
+        original.set_spawn(source_spawn.clone()).unwrap();
         let with_data =
             |d: Compound| LevelData::from_root(String::new(), Compound::new().with("Data", d)).unwrap();
         let pack_override = original.data().clone().with(
@@ -2568,8 +2571,41 @@ mod tests {
         assert!(import_flat_overworld(&vanilla.0, &destination).is_err());
         let mut disk = WorldDisk::open(&vanilla.0).unwrap();
         let mut chunk = Chunk::new(ChunkPos::new(0, 0), -64, 384, flat.biome);
-        chunk.set_block(1, 4, 2, BlockState::parse("stone").unwrap());
+        let stone = BlockState::parse("stone").unwrap();
+        chunk.set_block(1, 4, 2, stone);
+        chunk.set_block(3, 69, 3, stone);
+        chunk.set_block(4, 69, 3, stone);
+        chunk.set_block(4, 71, 3, stone);
         disk.save_chunk(&mut StoredChunk::new(chunk)).unwrap();
+        let source_region = vanilla.0.join("region/r.0.0.mca");
+        let source_bytes = fs::read(&source_region).unwrap();
+        let override_out = server.0.join("overworld-override");
+        assert!(
+            import_pregen_dimension(&vanilla.0, &override_out, "overworld", [3, 70, 3])
+                .unwrap()
+                .contains("Imported 1")
+        );
+        let override_opened = PersistentLevel::open_pregen(&override_out, name, GameMode::Survival).unwrap();
+        let expected = LevelSpawn {
+            position: BlockPos::new(3, 70, 3),
+            ..source_spawn.clone()
+        };
+        assert_eq!(override_opened.level.spawn(), Some(expected));
+        drop(override_opened);
+        for (dir, coords, reason) in [
+            ("overworld-obstructed", [4, 70, 3], "clear feet/head"),
+            ("overworld-absent", [32, 70, 3], "not in a fully generated chunk"),
+        ] {
+            let rejected = server.0.join(dir);
+            assert!(
+                import_pregen_dimension(&vanilla.0, &rejected, "overworld", coords)
+                    .unwrap_err()
+                    .contains(reason)
+            );
+            assert!(!rejected.join("morecore.toml").exists());
+            assert!(!rejected.join(WORLD_DIRECTORY).join(OWNER_FILE).exists());
+        }
+        assert_eq!(fs::read(&source_region).unwrap(), source_bytes);
         assert!(
             import_pregen_overworld(&vanilla.0, &destination)
                 .unwrap()
@@ -2589,6 +2625,7 @@ mod tests {
             ))
         ));
         let mut opened = PersistentLevel::open_pregen(&destination, name, GameMode::Survival).unwrap();
+        assert_eq!(opened.level.spawn(), Some(source_spawn));
         assert_eq!(
             opened.level.data().get_compound("WorldGenSettings"),
             Some(&source_gen)

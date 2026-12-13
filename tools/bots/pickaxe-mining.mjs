@@ -25,6 +25,7 @@ const tierRocks = ['obsidian', 'crying_obsidian', 'ancient_debris', 'netherite_b
 const stoneTierStorage = ['iron_block', 'lapis_block', 'lapis_ore'].includes(mineTarget)
 const ironTierTargets = ['gold_block', 'diamond_block', 'emerald_block', 'diamond_ore', 'emerald_ore', 'redstone_ore'].includes(mineTarget)
 const highTierRock = tierRocks.includes(mineTarget)
+const quartzRocks = ['quartz_block', 'quartz_bricks', 'quartz_pillar', 'chiseled_quartz_block', 'smooth_quartz']
 const modernRocks = [
   'deepslate', 'cobbled_deepslate', 'polished_deepslate', 'deepslate_bricks', 'deepslate_tiles'
 ]
@@ -37,7 +38,7 @@ assert.ok([
   'basalt', 'polished_basalt', 'blackstone', 'terracotta', 'red_terracotta', 'end_stone', 'end_stone_bricks',
   'nether_bricks', 'red_nether_bricks', 'chiseled_nether_bricks', 'cracked_nether_bricks',
   'iron_block', 'lapis_block', 'gold_block', 'diamond_block', 'emerald_block', 'redstone_block',
-  ...modernRocks, ...tierRocks
+  ...modernRocks, ...tierRocks, ...quartzRocks
 ].includes(mineTarget), 'unsupported fixture target')
 const newerRock = modernRocks.includes(mineTarget)
 const minedDrop = new Map([
@@ -57,7 +58,7 @@ const clients = new Set()
 const allowedTools = highTierRock ? ['diamond_pickaxe', 'netherite_pickaxe']
   : ironTierTargets ? ['iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']
     : stoneTierStorage ? ['stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']
-      : ['nether_quartz_ore', 'nether_gold_ore', 'coal_ore'].includes(mineTarget) ? ['wooden_pickaxe', 'stone_pickaxe']
+      : (quartzRocks.includes(mineTarget) || ['nether_quartz_ore', 'nether_gold_ore', 'coal_ore'].includes(mineTarget)) ? ['wooden_pickaxe', 'stone_pickaxe']
         : ['golden_pickaxe', 'copper_pickaxe']
 const requestedTool = process.env.MC_PICKAXE_MINING_TOOL ?? allowedTools[0]
 assert.ok(allowedTools.includes(requestedTool), 'unsupported fixture tool')
@@ -65,7 +66,8 @@ const highTierTicks = Math.ceil(30 * (mineTarget === 'ancient_debris' ? 30 : 50)
   (requestedTool === 'netherite_pickaxe' ? 9 : 8))
 const toolWaitMs = highTierRock ? highTierTicks * 50 + 550 : ['diamond_ore', 'emerald_ore', 'redstone_ore'].includes(mineTarget) ? 1100 :
   stoneTierStorage || ironTierTargets || ['nether_quartz_ore', 'nether_gold_ore', 'coal_ore'].includes(mineTarget) ? 2500
-    : newerRock || mineTarget.startsWith('end_stone') || mineTarget === 'redstone_block' ? 1500 : 700
+    : quartzRocks.includes(mineTarget) ? 1850
+      : newerRock || mineTarget.startsWith('end_stone') || mineTarget === 'redstone_block' ? 1500 : 700
 const toolFor = state => requestedTool === 'copper_pickaxe' && state.version !== '1.21.11' ? 'golden_pickaxe' : requestedTool
 const profiles = versions.map((version, index) => ({ version, index, name: `PickTest${index}` }))
   .filter(profile => !newerRock || profile.version !== '1.16.5')

@@ -127,7 +127,7 @@ fn main() {
         Some("world-import") => {
             fn usage() -> ! {
                 eprintln!(
-                    "Usage: morecore world-import [--pregen-only [--dimension nether|end --spawn X Y Z | --multiworld --nether-spawn X Y Z --end-spawn X Y Z]] <source-world> <new-destination-directory>"
+                    "Usage: morecore world-import [--pregen-only [--dimension overworld|nether|end --spawn X Y Z | --multiworld --nether-spawn X Y Z --end-spawn X Y Z]] <source-world> <new-destination-directory>"
                 );
                 std::process::exit(2)
             }
@@ -139,7 +139,7 @@ fn main() {
                     .next()
                     .and_then(|s| s.into_string().ok())
                     .unwrap_or_else(|| usage());
-                if !matches!(dimension.as_str(), "nether" | "end")
+                if !matches!(dimension.as_str(), "overworld" | "nether" | "end")
                     || args.next().as_deref() != Some(std::ffi::OsStr::new("--spawn"))
                 {
                     usage();
@@ -153,7 +153,7 @@ fn main() {
                 let (Some(source), Some(destination), None) = (args.next(), args.next(), args.next()) else {
                     usage();
                 };
-                Some(world_import::import_alternate(
+                Some(world_import::import_dimension_at_spawn(
                     Path::new(&source),
                     Path::new(&destination),
                     &dimension,

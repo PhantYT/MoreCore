@@ -95,6 +95,11 @@ pub fn is_supported_pickaxe_target(state: BlockState) -> bool {
                     | "redstone_ore"
                     | "lapis_ore"
                     | "nether_quartz_ore"
+                    | "quartz_block"
+                    | "quartz_bricks"
+                    | "quartz_pillar"
+                    | "chiseled_quartz_block"
+                    | "smooth_quartz"
                     | "nether_gold_ore"
                     | "smooth_stone"
                     | "granite"
@@ -175,6 +180,14 @@ pub fn pickaxe_break_ticks(state: BlockState, tool: ItemStack) -> Option<u64> {
         return None;
     }
     let tier = PickaxeTier::from_stack(tool)?;
+    // These four full blocks have nominal hardness 0.8: using their f32
+    // approximation as f64 would round correct divisors (e.g. 24/2) up a tick.
+    if matches!(
+        state.block().name,
+        "quartz_block" | "quartz_bricks" | "quartz_pillar" | "chiseled_quartz_block"
+    ) {
+        return Some(24u64.div_ceil(u64::from(tier.speed())));
+    }
     let ticks = (30.0 * f64::from(state.block().hardness) / f64::from(tier.speed())).ceil();
     (1.0..=600.0).contains(&ticks).then_some(ticks as u64)
 }
@@ -353,6 +366,34 @@ mod tests {
                 "{target}"
             );
             assert_eq!(pickaxe_break_ticks(state, item(rejected)), None, "{target}");
+        }
+    }
+
+    #[test]
+    fn exact_full_quartz_budgets_exclude_partial_blocks_and_wrong_tools() {
+        for name in [
+            "quartz_block",
+            "quartz_bricks",
+            "quartz_pillar",
+            "chiseled_quartz_block",
+        ] {
+            let state = rock(name);
+            assert_eq!(pickaxe_break_ticks(state, item("wooden_pickaxe")), Some(12));
+            assert_eq!(pickaxe_break_ticks(state, item("stone_pickaxe")), Some(6));
+            assert_eq!(pickaxe_break_ticks(state, item("diamond_pickaxe")), Some(3));
+            assert_eq!(pickaxe_break_ticks(state, item("golden_pickaxe")), Some(2));
+            assert_eq!(pickaxe_break_ticks(state, item("wooden_axe")), None);
+        }
+        let smooth = rock("smooth_quartz");
+        assert_eq!(pickaxe_break_ticks(smooth, item("wooden_pickaxe")), Some(30));
+        assert_eq!(pickaxe_break_ticks(smooth, item("golden_pickaxe")), Some(5));
+        for name in [
+            "quartz_slab",
+            "quartz_stairs",
+            "smooth_quartz_slab",
+            "smooth_quartz_stairs",
+        ] {
+            assert_eq!(pickaxe_break_ticks(rock(name), item("wooden_pickaxe")), None);
         }
     }
 

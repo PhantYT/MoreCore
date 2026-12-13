@@ -36,6 +36,21 @@ const PLANTS: [(&str, &str); 31] = [
     ("flowering_azalea", "potted_flowering_azalea_bush"),
 ];
 
+const MODERN_PLANTS: [(&str, &str); 6] = [
+    ("cherry_sapling", "potted_cherry_sapling"),
+    ("mangrove_propagule", "potted_mangrove_propagule"),
+    ("pale_oak_sapling", "potted_pale_oak_sapling"),
+    ("torchflower", "potted_torchflower"),
+    ("open_eyeblossom", "potted_open_eyeblossom"),
+    ("closed_eyeblossom", "potted_closed_eyeblossom"),
+];
+
+fn plants(modern: bool) -> impl Iterator<Item = (&'static str, &'static str)> {
+    PLANTS
+        .into_iter()
+        .chain(MODERN_PLANTS.into_iter().filter(move |_| modern))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum PotUse {
     Edit {
@@ -46,25 +61,24 @@ pub enum PotUse {
     Occupied,
 }
 
-pub fn plan(state: BlockState, held: Option<&str>) -> Option<PotUse> {
+pub fn plan(state: BlockState, held: Option<&str>, modern: bool) -> Option<PotUse> {
     if !state.is_valid() {
         return None;
     }
     let old = state.block().name;
     if let Some(held) = held {
-        let (_, new) = PLANTS.into_iter().find(|&(item, _)| item == held)?;
+        let (_, new) = plants(modern).find(|&(item, _)| item == held)?;
         if old == "flower_pot" {
             return Some(PotUse::Edit {
                 replacement: BlockState::default_of(new)?,
                 reward: None,
             });
         }
-        return PLANTS
-            .iter()
-            .any(|&(_, pot)| pot == old)
+        return plants(modern)
+            .any(|(_, pot)| pot == old)
             .then_some(PotUse::Occupied);
     }
-    let (item, _) = PLANTS.into_iter().find(|&(_, pot)| pot == old)?;
+    let (item, _) = plants(modern).find(|&(_, pot)| pot == old)?;
     Some(PotUse::Edit {
         replacement: BlockState::default_of("flower_pot")?,
         reward: Some(item_by_name(item)?),
@@ -75,6 +89,39 @@ pub fn plan(state: BlockState, held: Option<&str>) -> Option<PotUse> {
 mod tests {
     use super::*;
 
+    fn modern_plan(state: BlockState, held: Option<&str>) -> Option<PotUse> {
+        plan(state, held, true)
+    }
+
+    #[test]
+    fn exact_six_post_legacy_plants_use_native_pots_and_refuse_legacy_access() {
+        let empty = BlockState::default_of("flower_pot").unwrap();
+        for (item, potted) in MODERN_PLANTS {
+            let filled = BlockState::default_of(potted).unwrap();
+            let id = item_by_name(item).unwrap();
+            assert_eq!(plan(empty, Some(item), false), None);
+            assert_eq!(plan(filled, None, false), None);
+            assert_eq!(
+                modern_plan(empty, Some(item)),
+                Some(PotUse::Edit {
+                    replacement: filled,
+                    reward: None
+                })
+            );
+            assert_eq!(modern_plan(filled, Some("poppy")), Some(PotUse::Occupied));
+            assert_eq!(
+                modern_plan(filled, None),
+                Some(PotUse::Edit {
+                    replacement: empty,
+                    reward: Some(id)
+                })
+            );
+        }
+        assert_eq!(modern_plan(empty, Some("cherry_leaves")), None);
+        assert_eq!(modern_plan(empty, Some("torchflower_seeds")), None);
+        assert_eq!(modern_plan(empty, Some("cactus_flower")), None);
+    }
+
     #[test]
     fn exact_azalea_shrubs_round_trip_their_registered_bush_states() {
         let empty = BlockState::default_of("flower_pot").unwrap();
@@ -84,23 +131,23 @@ mod tests {
         ] {
             let variant = BlockState::default_of(potted).unwrap();
             assert_eq!(
-                plan(empty, Some(item)),
+                modern_plan(empty, Some(item)),
                 Some(PotUse::Edit {
                     replacement: variant,
                     reward: None
                 })
             );
-            assert_eq!(plan(variant, Some(item)), Some(PotUse::Occupied));
+            assert_eq!(modern_plan(variant, Some(item)), Some(PotUse::Occupied));
             assert_eq!(
-                plan(variant, None),
+                modern_plan(variant, None),
                 Some(PotUse::Edit {
                     replacement: empty,
                     reward: item_by_name(item)
                 })
             );
         }
-        assert_eq!(plan(empty, Some("azalea_leaves")), None);
-        assert_eq!(plan(empty, Some("flowering_azalea_leaves")), None);
+        assert_eq!(modern_plan(empty, Some("azalea_leaves")), None);
+        assert_eq!(modern_plan(empty, Some("flowering_azalea_leaves")), None);
     }
 
     #[test]
@@ -109,26 +156,26 @@ mod tests {
         for (item, variant) in PLANTS {
             let filled = BlockState::default_of(variant).unwrap();
             assert_eq!(
-                plan(empty, Some(item)),
+                modern_plan(empty, Some(item)),
                 Some(PotUse::Edit {
                     replacement: filled,
                     reward: None
                 })
             );
             assert_eq!(
-                plan(filled, None),
+                modern_plan(filled, None),
                 Some(PotUse::Edit {
                     replacement: empty,
                     reward: item_by_name(item)
                 })
             );
-            assert_eq!(plan(filled, Some("poppy")), Some(PotUse::Occupied));
-            assert_eq!(plan(filled, Some("stone")), None);
+            assert_eq!(modern_plan(filled, Some("poppy")), Some(PotUse::Occupied));
+            assert_eq!(modern_plan(filled, Some("stone")), None);
         }
-        assert_eq!(plan(BlockState::AIR, Some("poppy")), None);
-        assert_eq!(plan(BlockState(u16::MAX), Some("poppy")), None);
-        assert_eq!(plan(empty, None), None);
-        assert_eq!(plan(empty, Some("cocoa_beans")), None);
-        assert_eq!(plan(empty, Some("sugar_cane")), None);
+        assert_eq!(modern_plan(BlockState::AIR, Some("poppy")), None);
+        assert_eq!(modern_plan(BlockState(u16::MAX), Some("poppy")), None);
+        assert_eq!(modern_plan(empty, None), None);
+        assert_eq!(modern_plan(empty, Some("cocoa_beans")), None);
+        assert_eq!(modern_plan(empty, Some("sugar_cane")), None);
     }
 }

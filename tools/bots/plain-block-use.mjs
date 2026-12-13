@@ -53,6 +53,7 @@ const deadBushSoilFixture = process.env.MC_PLAIN_DEAD_BUSH_SOIL === '1'
 const extractPotFixture = process.env.MC_PLAIN_SURVIVAL_FLOWER_POT_EXTRACT === '1'
 const survivalPotFixture = process.env.MC_PLAIN_SURVIVAL_FLOWER_POT === '1'
 const azaleaPotFixture = process.env.MC_PLAIN_AZALEA_POTS === '1'
+const modernPotFixture = process.env.MC_PLAIN_MODERN_FLOWER_POTS === '1'
 const expandedPotFixture = process.env.MC_PLAIN_EXPANDED_FLOWER_POTS === '1'
 const classicBloomPotFixture = process.env.MC_PLAIN_CLASSIC_BLOOM_POTS === '1'
 const foliagePotFixture = process.env.MC_PLAIN_FOLIAGE_FLOWER_POTS === '1'
@@ -266,7 +267,7 @@ async function launch (label, experimental) {
       (survivalSpongeFixture ? 'experimental-ground-items = true\nexperimental-plain-inventory = true\nexperimental-plain-crafting = true\n' : '') +
       (survivalSpongeFixture && experimental ? 'experimental-survival-sponge-pockets = true\n' : '') +
       (composterFixture && experimental ? 'experimental-plain-composters = true\nexperimental-ground-items = true\n' : '') +
-      (((flowerPotFixture || azaleaPotFixture || expandedPotFixture || foliagePotFixture || classicBloomPotFixture) && experimental) || survivalPotFixture || extractPotFixture ? 'experimental-plain-flower-pots = true\n' : '') +
+      (((flowerPotFixture || modernPotFixture || azaleaPotFixture || expandedPotFixture || foliagePotFixture || classicBloomPotFixture) && experimental) || survivalPotFixture || extractPotFixture ? 'experimental-plain-flower-pots = true\n' : '') +
       (survivalPotFixture ? 'experimental-crop-soil = true\nexperimental-small-flower-harvest = true\nexperimental-ground-items = true\n' : '') +
       ((((survivalPotFixture || azaleaPotFixture) && experimental) || extractPotFixture) ? 'experimental-survival-flower-pot-insert = true\n' : '') +
       ((extractPotFixture || azaleaPotFixture) && experimental ? 'experimental-survival-flower-pot-extract = true\n' : '') +
@@ -2503,7 +2504,7 @@ async function check (server, actor, viewer, enabled) {
     console.log(`PASS ${actor.version}: trusted Survival flowers fill exact empty pots, spend once, and refuse occupied/untrusted inputs.`)
     return
   }
-  if (azaleaPotFixture || expandedPotFixture || foliagePotFixture || classicBloomPotFixture) {
+  if (modernPotFixture || azaleaPotFixture || expandedPotFixture || foliagePotFixture || classicBloomPotFixture) {
     const pot = at(0, 2)
     const have = (pos, name) => both(state => block(state, pos)?.name === name)
     const click = () => use(pot, 1, [0.5, 1, 0.5])
@@ -2513,7 +2514,9 @@ async function check (server, actor, viewer, enabled) {
       select(slot)
     }
     await place('flower_pot', 0, pot)
-    const plants = azaleaPotFixture
+    const plants = modernPotFixture
+      ? (actor.legacy ? ['fern'] : ['cherry_sapling', 'mangrove_propagule', 'pale_oak_sapling', 'torchflower', 'open_eyeblossom', 'closed_eyeblossom'])
+      : azaleaPotFixture
       ? (actor.bot.registry.itemsByName.azalea ? ['azalea', 'flowering_azalea'] : ['fern'])
       : classicBloomPotFixture
       ? ['blue_orchid', 'allium', 'azure_bluet', 'red_tulip', 'orange_tulip', 'white_tulip', 'pink_tulip', 'oxeye_daisy', 'cornflower', 'lily_of_the_valley', 'wither_rose', 'dead_bush']
@@ -2523,7 +2526,7 @@ async function check (server, actor, viewer, enabled) {
     const potName = plant => `potted_${plant}${plant.endsWith('azalea') ? '_bush' : ''}`
     hold(plants[0], 1, 2)
     click()
-    if (classicBloomPotFixture || azaleaPotFixture) console.log(`CONTROL ${actor.version}: actual ${plants[0]} item used over empty flower pot.`)
+    if (modernPotFixture || classicBloomPotFixture || azaleaPotFixture) console.log(`CONTROL ${actor.version}: actual ${plants[0]} item used over empty flower pot.`)
     if (!enabled) {
       await sendFence()
       assert.ok(have(pot, 'flower_pot'), 'default off unexpectedly filled the pot')

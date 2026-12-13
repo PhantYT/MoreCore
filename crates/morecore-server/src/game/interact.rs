@@ -6188,7 +6188,8 @@ impl Region {
         let Some(old) = self.chunks.loaded_terrain_block(pos) else {
             return false;
         };
-        let Some(plan) = block::flower_pot::plan(old, held) else {
+        let modern = p.version != ProtocolVersion::V1_16_5;
+        let Some(plan) = block::flower_pot::plan(old, held, modern) else {
             return false;
         };
         let PotUse::Edit { replacement, reward } = plan else {
