@@ -33,7 +33,11 @@ python3 tools/plugin-preflight/test-inspector.py /trusted/snakeyaml-2.6.jar
 заголовок. Отчёт содержит числовые major/minor версии class-файла.
 Он не загружает класс, не читает методы, не выбирает multi-release
 вариант и не гарантирует, что архив можно запускать. Обычный экспорт
-для планировщика от этого режима не меняется.
+для планировщика от этого режима не меняется. В обоих режимах проверки
+заголовков можно после имени режима указать `--target-java N`
+(`N` от 8 до 99). С ним проверяются только верхняя граница major для
+указанного Java и отсутствие preview-заголовка. Это не проверка всей
+структуры класса, зависимостей или фактической загрузки.
 
 ```bash
 java -cp /trusted/snakeyaml-2.6.jar tools/plugin-preflight/PluginDescriptorInspect.java --entrypoint /path/to/fixture.jar

@@ -145,28 +145,41 @@ public final class PluginDescriptorInspect {
         return new ClassHeader(major, minor);
     }
 
-    private static void reportEntrypoint(ZipFile jar, Metadata metadata) throws Exception {
+    private static void checkJavaTarget(ClassHeader header, Integer release) throws Refused {
+        if (release == null) return;
+        // A feature release N >= 8 supports classfile majors through N + 44.
+        // This is a header-only check for the stock JVM without preview flags.
+        require(header.major() <= release + 44, "classfile-major-above-target-java");
+        require(header.minor() != 65535, "preview-classfile-not-supported-by-target-check");
+    }
+
+    private static void reportEntrypoint(ZipFile jar, Metadata metadata, Integer release) throws Exception {
         var header = baseClassHeader(jar, metadata.main());
+        checkJavaTarget(header, release);
+        if (release != null) System.out.printf("target-java=%d%n", release);
         System.out.printf("base-entrypoint=%s%nclassfile-major=%d%nclassfile-minor=%d%n",
             metadata.main(), header.major(), header.minor());
     }
 
-    private static PaperEntrypoint paperEntrypoint(ZipFile jar, String role, String name) throws Exception {
+    private static PaperEntrypoint paperEntrypoint(ZipFile jar, String role, String name, Integer release) throws Exception {
         try {
-            return new PaperEntrypoint(role, name, baseClassHeader(jar, name));
+            var header = baseClassHeader(jar, name);
+            checkJavaTarget(header, release);
+            return new PaperEntrypoint(role, name, header);
         } catch (Refused e) {
             // Fixed role and fixed reason only, never raw archive bytes.
             throw new Refused(role + ": " + e.getMessage());
         }
     }
 
-    private static void reportPaperEntrypoints(ZipFile jar, PaperMetadata metadata) throws Exception {
+    private static void reportPaperEntrypoints(ZipFile jar, PaperMetadata metadata, Integer release) throws Exception {
         var entries = new ArrayList<PaperEntrypoint>(3);
-        entries.add(paperEntrypoint(jar, "main", metadata.main()));
-        if (!metadata.bootstrapper().isEmpty()) entries.add(paperEntrypoint(jar, "bootstrapper", metadata.bootstrapper()));
-        if (!metadata.loader().isEmpty()) entries.add(paperEntrypoint(jar, "loader", metadata.loader()));
+        entries.add(paperEntrypoint(jar, "main", metadata.main(), release));
+        if (!metadata.bootstrapper().isEmpty()) entries.add(paperEntrypoint(jar, "bootstrapper", metadata.bootstrapper(), release));
+        if (!metadata.loader().isEmpty()) entries.add(paperEntrypoint(jar, "loader", metadata.loader(), release));
         // Validate every declared role before emitting any report.
         System.out.println("format=paper-base-entrypoints");
+        if (release != null) System.out.printf("target-java=%d%n", release);
         for (var entry : entries) {
             System.out.printf("%s=%s,major:%d,minor:%d%n", entry.role(), entry.className(),
                 entry.header().major(), entry.header().minor());
@@ -453,23 +466,35 @@ public final class PluginDescriptorInspect {
 
     public static void main(String[] args) {
         boolean reportPaper = args.length == 2 && args[0].equals("--paper");
-        boolean entrypoint = args.length == 2 && args[0].equals("--entrypoint");
-        boolean paperEntrypoints = args.length == 2 && args[0].equals("--paper-entrypoints");
-        if (args.length != 1 && !reportPaper && !entrypoint && !paperEntrypoints) {
-            System.err.println("Usage: PluginDescriptorInspect.java [--paper | --entrypoint | --paper-entrypoints] <jar>");
+        boolean entrypoint = args.length >= 2 && args[0].equals("--entrypoint");
+        boolean paperEntrypoints = args.length >= 2 && args[0].equals("--paper-entrypoints");
+        boolean readHeaders = entrypoint || paperEntrypoints;
+        boolean target = readHeaders && args.length == 4 && args[1].equals("--target-java");
+        boolean singleArchive = args.length == 1 && !args[0].startsWith("--");
+        boolean plainHeader = readHeaders && args.length == 2 && !args[1].equals("--target-java");
+        if (!(singleArchive || reportPaper || plainHeader || target)) {
+            System.err.println("Usage: PluginDescriptorInspect.java [--paper | (--entrypoint | --paper-entrypoints) [--target-java <8..99>]] <jar>");
             System.exit(2);
+        }
+        Integer release = null;
+        if (target) {
+            if (!args[2].matches("[1-9][0-9]?") || Integer.parseInt(args[2]) < 8) {
+                System.err.println("Target Java release must be an integer from 8 to 99.");
+                System.exit(2);
+            }
+            release = Integer.parseInt(args[2]);
         }
         try (var jar = openArchive(Path.of(args[args.length - 1]))) {
             var descriptor = descriptor(jar, reportPaper || paperEntrypoints);
             if (reportPaper || paperEntrypoints) {
                 var metadata = parsePaper(descriptor.text());
-                if (paperEntrypoints) reportPaperEntrypoints(jar, metadata);
+                if (paperEntrypoints) reportPaperEntrypoints(jar, metadata, release);
                 else reportPaper(descriptor, metadata);
                 return;
             }
             var m = parse(descriptor.text());
             if (entrypoint) {
-                reportEntrypoint(jar, m);
+                reportEntrypoint(jar, m, release);
                 return;
             }
             System.out.printf("name=%s%nmain=%s%nversion=%s%napi-version=%s%ndepend=%s%nsoftdepend=%s%nloadbefore=%s%n",

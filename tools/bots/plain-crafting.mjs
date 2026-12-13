@@ -38,7 +38,9 @@ const testWorkbenchWoodenSignsBoats = process.env.MC_PLAIN_WORKBENCH_WOODEN_SIGN
 const testWorkbenchCampfire = testWorkbenchWoodenDoors || testWorkbenchWoodenFences || testWorkbenchWoodenSignsBoats ||
   process.env.MC_PLAIN_WORKBENCH_CAMPFIRE === '1'
 const testWorkbenchRepeater = process.env.MC_PLAIN_WORKBENCH_REPEATER === '1'
-const testWorkbenchGlassPane = process.env.MC_PLAIN_WORKBENCH_GLASS_PANE === '1'
+const testWorkbenchBrewingTools = process.env.MC_PLAIN_WORKBENCH_BREWING_TOOLS === '1'
+// The same glass fixture and material tracking also cover brewing tools.
+const testWorkbenchGlassPane = testWorkbenchBrewingTools || process.env.MC_PLAIN_WORKBENCH_GLASS_PANE === '1'
 const testWorkbenchSandstoneSlab = process.env.MC_PLAIN_WORKBENCH_SANDSTONE_SLAB === '1'
 const testWorkbenchRedSandstoneSlab = process.env.MC_PLAIN_WORKBENCH_RED_SANDSTONE_SLAB === '1'
 const testWorkbenchBread = process.env.MC_PLAIN_WORKBENCH_BREAD === '1'
@@ -1747,6 +1749,35 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 40: `${slab}:6`, 44: `${sandstone}:1` })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: real 2×2 ${sandstone} becomes exactly six slabs, rejecting diagonal layout and replay.`)
+      return
+    }
+
+    if (testWorkbenchBrewingTools) {
+      state.bot.chat('/give @s minecraft:glass 4')
+      await wait(() => itemName(state.slots[37]) === 'glass:4', 'authoritative glass stock not initialized')
+      await receiveFurnaceMaterial('blaze_rod', 2, 38, true)
+      const stage = async (window, source, cells) => {
+        let live = await action(window, source, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return action(live, source, 0, 0)
+      }
+      let live = await stage(await open(), 38, [1, 3, 4])
+      assert.equal(itemName(live.items[0]), null, 'off-center glass cannot preview bottles')
+      await close(await action(live, 0, 1, 0, false))
+      live = await stage(await open(), 38, [4, 6, 8])
+      assert.equal(itemName(live.items[0]), 'glass_bottle:3')
+      await close(await action(live, 0, 1, 0))
+      live = await stage(await open(), 37, [7, 8, 9])
+      live = await stage(live, 39, [4])
+      assert.equal(itemName(live.items[0]), null, 'off-center rod cannot preview a brewing stand')
+      live = await action(live, 4, 0, 0)
+      live = await action(live, 5, 0, 0)
+      assert.equal(itemName(live.items[0]), 'brewing_stand:1')
+      live = await action(live, 0, 1, 0)
+      await close(await action(live, 0, 1, 0, false))
+      assert.deepEqual(liveState(), { 36: 'cobblestone:6', 37: 'glass:1', 38: 'blaze_rod:1', 43: 'brewing_stand:1', 44: 'glass_bottle:3' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: shifted V glass makes three bottles, the centered rod over cobblestone yields a brewing stand, and spares are conserved.`)
       return
     }
 

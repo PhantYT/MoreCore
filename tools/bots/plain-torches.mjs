@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const hopperTorchFixture = process.env.MC_PLAIN_TORCH_HOPPER_LOCK === '1'
 const repeaterFixture = process.env.MC_PLAIN_TORCH_REPEATER === '1'
 const plateFixture = process.env.MC_PLAIN_TORCH_PLATE === '1'
 const comparatorFixture = process.env.MC_PLAIN_TORCH_COMPARATOR === '1'
@@ -62,7 +63,8 @@ async function launch (label, experimental) {
     (comparatorFixture ? 'experimental-comparators = true\n' : '') +
     (plateFixture ? 'experimental-pressure-plates = true\n' : '') +
     (repeaterFixture ? 'experimental-repeaters = true\n' : '') +
-    ((experimental || stoneBackingFixture) ? 'experimental-redstone-torches = true\n' : '') +
+    ((experimental || stoneBackingFixture || hopperTorchFixture) ? 'experimental-redstone-torches = true\n' : '') +
+    (experimental && hopperTorchFixture ? 'experimental-direct-hopper-lock = true\n' : '') +
     (experimental && stoneBackingFixture ? 'experimental-neighbor-connections = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -190,6 +192,30 @@ async function check (server, actor, viewer, enabled) {
   const lamp = support.offset(2, 0, 0)
   await place('stone', 0, support)
   await place('redstone_torch', 1, torch, [support, 5, [1, 0.5, 0.5]])
+  if (hopperTorchFixture) {
+    const hopper = lamp
+    const decoy = hopper.offset(0, 0, -2)
+    const ready = (pos, expected) => both(state => block(state, pos)?.name === 'hopper') &&
+      prop(pos, 'enabled', expected) && prop(pos, 'facing', 'down')
+    await place('hopper', 2, hopper)
+    await place('hopper', 2, decoy)
+    await place('lever', 3, lever)
+    await wait(() => prop(torch, 'lit', true) && prop(torch, 'facing', 'east'), 'native wall torch is not lit')
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: actual east-facing lit wall torch mounted beside the test hopper.`)
+    await wait(() => ready(hopper, !enabled) && ready(decoy, true),
+      'lit output did not lock only the directly adjacent hopper', 2500)
+    const toggle = () => { select(4); use(lever, 1, [0.5, 1, 0.5]) }
+    toggle()
+    await wait(() => prop(lever, 'powered', true) && prop(torch, 'lit', false) && ready(hopper, true),
+      'scheduled extinguish did not unlock the adjacent hopper')
+    toggle()
+    await wait(() => prop(lever, 'powered', false) && prop(torch, 'lit', true) && ready(hopper, !enabled),
+      'scheduled relight did not restore its adjacent lock')
+    assert.ok(ready(decoy, true), 'torch reached beyond its adjacent hopper')
+    console.log(`PASS ${actor.version}: direct wall-torch output locks and unlocks the hopper, not the distant control (flag ${enabled}).`)
+    return
+  }
   if (stoneBackingFixture) {
     const floorSupport = support.offset(0, 0, -4)
     const floorTorch = floorSupport.offset(0, 1, 0)

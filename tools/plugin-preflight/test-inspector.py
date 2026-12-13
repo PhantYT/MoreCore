@@ -37,9 +37,11 @@ def run(library, jdk):
                     jar.writestr(*entry)
             return path
 
-        def expect(path, lines=None, paper=False, entrypoint=False, reason=None, paper_entrypoints=False):
+        def expect(path, lines=None, paper=False, entrypoint=False, reason=None, paper_entrypoints=False, target=None):
             mode = (["--paper"] if paper else ["--entrypoint"] if entrypoint else
                     ["--paper-entrypoints"] if paper_entrypoints else [])
+            if target is not None:
+                mode += ["--target-java", str(target)]
             p = subprocess.run(command + mode + [str(path)], capture_output=True, text=True, timeout=10)
             if lines is None:
                 assert p.returncode == 1 and not p.stdout and p.stderr.startswith(
@@ -56,16 +58,25 @@ def run(library, jdk):
         entry_name = "net/acme/LogicNet.class"
         source = root / "LogicNet.java"
         source.write_text("package net.acme; public final class LogicNet {}", encoding="utf-8")
+        class_images = {}
         for release, major in ((8, 52), (17, 61)):
             destination = root / f"target-{release}"
             destination.mkdir()
             subprocess.run([javac, "--release", str(release), "-d", str(destination), str(source)],
                            check=True, timeout=30)
             compiled = (destination / entry_name).read_bytes()
-            expect(archive(f"real-class-release-{release}", [root_yml, (entry_name, compiled),
-                           (f"META-INF/versions/21/{entry_name}", b"not inspected")]),
-                   ["base-entrypoint=net.acme.LogicNet", f"classfile-major={major}", "classfile-minor=0"],
-                   entrypoint=True)
+            class_images[release] = compiled
+            fixture = archive(f"real-class-release-{release}", [root_yml, (entry_name, compiled),
+                              (f"META-INF/versions/21/{entry_name}", b"not inspected")])
+            headers = ["base-entrypoint=net.acme.LogicNet", f"classfile-major={major}", "classfile-minor=0"]
+            expect(fixture, headers, entrypoint=True)
+            expect(fixture, [f"target-java={release}", *headers], entrypoint=True, target=release)
+        expect(fixture, entrypoint=True, target=8, reason="classfile-major-above-target-java")
+        for arguments in (["--entrypoint", "--target-java", "7", str(fixture)],
+                          ["--paper", "--target-java", "17", str(fixture)],
+                          ["--entrypoint", "--target-java"]):
+            invalid = subprocess.run(command + arguments, capture_output=True, text=True, timeout=10)
+            assert invalid.returncode == 2 and not invalid.stdout, (invalid.returncode, invalid.stdout, invalid.stderr)
         for label, files, reason in [
             ("missing-main", [(f"META-INF/versions/21/{entry_name}", compiled)], "missing-base-main-class"),
             ("duplicate-main", [(entry_name, compiled), (entry_name, compiled)], "duplicate-or-invalid-base-main-class"),
@@ -74,9 +85,10 @@ def run(library, jdk):
             ("wrong-major", [(entry_name, bytes.fromhex("cafebabe0000002c"))], "invalid-main-class-major"),
         ]:
             expect(archive(label, [root_yml] + files), entrypoint=True, reason=reason)
-        expect(archive("class-preview-header-only", [root_yml, (entry_name, bytes.fromhex("cafebabeffff0041"))]),
-               ["base-entrypoint=net.acme.LogicNet", "classfile-major=65", "classfile-minor=65535"],
+        preview = archive("class-preview-header-only", [root_yml, (entry_name, bytes.fromhex("cafebabeffff0041"))])
+        expect(preview, ["base-entrypoint=net.acme.LogicNet", "classfile-major=65", "classfile-minor=65535"],
                entrypoint=True)
+        expect(preview, entrypoint=True, target=21, reason="preview-classfile-not-supported-by-target-check")
         legacy = VALID.replace(b"api-version: 1.21\n", b"")
         expect(archive("legacy", [("plugin.yml", legacy)]),
                [value if not value.startswith("api-version=") else "api-version=LEGACY" for value in OUTPUT])
@@ -224,7 +236,12 @@ dependencies:
         paper_yml = ("paper-plugin.yml", modern)
         paper_headers = ["format=paper-base-entrypoints", "main=net.acme.LogicNet,major:61,minor:0",
                          "bootstrapper=net.acme.Init,major:61,minor:0", "loader=net.acme.Loader,major:61,minor:0"]
-        expect(archive("paper-all-base-classes", [paper_yml] + role_classes), paper_headers, paper_entrypoints=True)
+        all_paper = archive("paper-all-base-classes", [paper_yml] + role_classes)
+        expect(all_paper, paper_headers, paper_entrypoints=True)
+        expect(all_paper, [paper_headers[0], "target-java=17", *paper_headers[1:]], paper_entrypoints=True, target=17)
+        mixed = ("paper-plugin.yml", VALID[:VALID.index(b"depend:")] + b"loader: net.acme.Loader\n")
+        expect(archive("paper-late-loader-too-new", [mixed, (entry_name, class_images[8]), role_classes[2]]),
+               paper_entrypoints=True, target=8, reason="loader: classfile-major-above-target-java")
         expect(archive("paper-dual-base-classes", [("plugin.yml", b"not parsed"), paper_yml] + role_classes),
                paper_headers, paper_entrypoints=True)
         paper_minimal = ("paper-plugin.yml", VALID[:VALID.index(b"depend:")])
@@ -250,7 +267,7 @@ dependencies:
         ]
         for name, entries in paper_cases:
             expect(archive(name, entries), paper=True)
-        print(f"Plugin descriptor inspector: {25 + len(zip_cases) + len(yaml_cases) + len(paper_cases) + 1} offline cases passed")
+        print(f"Plugin descriptor inspector: {34 + len(zip_cases) + len(yaml_cases) + len(paper_cases) + 1} offline cases passed")
 
 
 if __name__ == "__main__":

@@ -1046,6 +1046,7 @@ pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
     "brown_mushroom",
     "red_mushroom",
     "blaze_powder",
+    "blaze_rod",
     "stick",
     "redstone",
     "piston",

@@ -29,6 +29,8 @@ const DOOR_RIGHT: u16 = DOOR_LEFT << 1;
 const SIGN_SHAPE: u16 = IRON_BARS_UPPER | (1 << 7);
 const BOAT_TOP: u16 = 0b111_101;
 const BOAT_BOTTOM: u16 = BOAT_TOP << 3;
+const BREWING_TOP: u16 = 0b111_010;
+const BREWING_BOTTOM: u16 = BREWING_TOP << 3;
 const REPEATER: [Ingredient; 6] = [
     Ingredient::RedstoneTorch,
     Ingredient::Redstone,
@@ -55,6 +57,8 @@ enum Ingredient {
     GoldBlock,
     Redstone,
     Quartz,
+    BrewingStone,
+    BlazeRod,
     RedstoneTorch,
     Stone,
     Glass,
@@ -101,6 +105,8 @@ impl Ingredient {
             "gold_block" => Some(Self::GoldBlock),
             "redstone" => Some(Self::Redstone),
             "quartz" => Some(Self::Quartz),
+            "blackstone" | "cobbled_deepslate" => Some(Self::BrewingStone),
+            "blaze_rod" => Some(Self::BlazeRod),
             "redstone_torch" => Some(Self::RedstoneTorch),
             "stone" => Some(Self::Stone),
             "glass" => Some(Self::Glass),
@@ -361,6 +367,18 @@ impl Workbench {
             {
                 ("repeater", 1)
             }
+            BREWING_TOP | BREWING_BOTTOM
+                if {
+                    let top = mask.trailing_zeros() as usize;
+                    materials[top] == Some(Ingredient::BlazeRod)
+                        && materials[top + 2..top + 5]
+                            .iter()
+                            .all(|m| matches!(m, Some(Cobble | Ingredient::BrewingStone)))
+                } =>
+            {
+                ("brewing_stand", 1)
+            }
+            BUCKET_UPPER | BUCKET_LOWER if uniform(Ingredient::Glass) => ("glass_bottle", 3),
             BUCKET_UPPER | BUCKET_LOWER if uniform(Iron) => ("bucket", 1),
             BUCKET_UPPER | BUCKET_LOWER if uniform(Plank) => ("bowl", 4),
             CLOCK_OR_COMPASS_CROSS if materials[4] == Some(Redstone) => {
@@ -1578,6 +1596,79 @@ mod tests {
                 .flatten()
                 .all(|stack| stack.item == item("gold_nugget", 1).item)
         );
+    }
+
+    #[test]
+    fn exact_brewing_tools_require_glass_v_or_rod_over_three_crafting_stones() {
+        for row in [0, 3] {
+            for (ingredients, output, count) in [
+                (
+                    [("glass", 1), ("glass", 3), ("glass", 5), ("", 0)],
+                    Some("glass_bottle"),
+                    3,
+                ),
+                ([("glass", 1), ("glass", 3), ("glass", 4), ("", 0)], None, 0),
+                (
+                    [
+                        ("blaze_rod", 2),
+                        ("cobblestone", 4),
+                        ("blackstone", 5),
+                        ("cobbled_deepslate", 6),
+                    ],
+                    Some("brewing_stand"),
+                    1,
+                ),
+                (
+                    [
+                        ("blaze_rod", 1),
+                        ("cobblestone", 4),
+                        ("blackstone", 5),
+                        ("cobbled_deepslate", 6),
+                    ],
+                    None,
+                    0,
+                ),
+                (
+                    [
+                        ("blaze_rod", 2),
+                        ("cobblestone", 4),
+                        ("stone", 5),
+                        ("cobbled_deepslate", 6),
+                    ],
+                    None,
+                    0,
+                ),
+            ] {
+                let mut backpack = [None; BACKPACK];
+                for (i, (name, cell)) in ingredients.iter().enumerate() {
+                    if *cell != 0 {
+                        backpack[27 + i] = Some(item(name, 2));
+                    }
+                }
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                for (i, (_, cell)) in ingredients.iter().enumerate() {
+                    if *cell != 0 {
+                        let source = 37 + i as i16;
+                        assert!(bench.pickup(source, 0));
+                        assert!(bench.pickup(cell + row, 1));
+                        assert!(bench.pickup(source, 0));
+                    }
+                }
+                assert_eq!(bench.result(), output.map(|name| item(name, count)));
+                if let Some(output) = output {
+                    let plan = bench.craft_plan(false).unwrap();
+                    assert_eq!(plan.backpack[35], Some(item(output, count)));
+                    for (i, (name, cell)) in ingredients.iter().enumerate() {
+                        if *cell != 0 {
+                            assert_eq!(plan.backpack[27 + i], Some(item(name, 1)));
+                        }
+                    }
+                } else {
+                    assert!(bench.craft_plan(false).is_none());
+                    assert_eq!(bench.backpack, backpack);
+                }
+            }
+        }
     }
 
     #[test]
