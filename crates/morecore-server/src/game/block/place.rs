@@ -1253,7 +1253,7 @@ fn sea_pickle_known_floor(support: BlockState) -> Option<bool> {
     if is_slab(support) {
         return Some(matches!(support.get("type"), Some("top" | "double")));
     }
-    if name == "stone" || name.ends_with("_stairs") {
+    if matches!(name, "stone" | "dirt" | "sand" | "red_sand") || name.ends_with("_stairs") {
         return Some(true);
     }
     None
@@ -2137,12 +2137,17 @@ mod soil_tests {
         let dry = wet.with("waterlogged", "false").unwrap();
         for floor in [
             "stone",
+            "dirt",
+            "sand",
+            "red_sand",
             "stone_slab[type=top,waterlogged=false]",
             "iron_chain[axis=y,waterlogged=false]",
         ] {
             let state = BlockState::parse(floor).unwrap();
             assert_eq!(sea_pickle_after_wet_support_loss(wet, state), water);
             assert_eq!(sea_pickle_after_wet_support_loss(dry, state), None);
+            assert!(dry_sea_pickle_uses_support(dry, state, Up));
+            assert!(!dry_sea_pickle_uses_support(dry, state, West));
         }
         let bottom = BlockState::parse("stone_slab[type=bottom,waterlogged=false]").unwrap();
         assert_eq!(sea_pickle_after_wet_support_loss(wet, bottom), None);

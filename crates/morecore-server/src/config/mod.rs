@@ -147,6 +147,7 @@ pub struct ServerConfig {
     pub experimental_lava_basalt_contact: bool,
     pub experimental_seagrass_support: bool,
     pub experimental_sponge_source_pockets: bool,
+    pub experimental_survival_sponge_pockets: bool,
     pub experimental_nether_sponge_drying: bool,
     pub experimental_lily_pad_surface: bool,
     pub experimental_lily_pad_ice: bool,
@@ -596,6 +597,9 @@ impl ServerConfig {
                 && !core.world.persistent,
             experimental_seagrass_support: core.world.experimental_seagrass_support && !core.world.persistent,
             experimental_sponge_source_pockets: core.world.experimental_sponge_source_pockets
+                && !core.world.persistent,
+            experimental_survival_sponge_pockets: core.world.experimental_survival_sponge_pockets
+                && core.world.experimental_sponge_source_pockets
                 && !core.world.persistent,
             experimental_lily_pad_surface: core.world.experimental_lily_pad_surface && !core.world.persistent,
             experimental_nether_sponge_drying: core.world.experimental_nether_sponge_drying

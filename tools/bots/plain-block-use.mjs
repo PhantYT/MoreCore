@@ -25,7 +25,8 @@ const lavaFlowing = lavaCobble || process.env.MC_PLAIN_LAVA_FLOWING === '1'
 const seagrassSandFixture = process.env.MC_PLAIN_SEAGRASS_SAND_SUPPORT === '1'
 const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1' || seagrassSandFixture
 const seaPickleBucketFixture = process.env.MC_PLAIN_SEA_PICKLE_BUCKET === '1'
-const seaPickleWetFixture = process.env.MC_PLAIN_WET_SEA_PICKLE_SUPPORT === '1'
+const seaPickleSandFixture = process.env.MC_PLAIN_WET_SEA_PICKLE_SAND_SUPPORT === '1'
+const seaPickleWetFixture = seaPickleSandFixture || process.env.MC_PLAIN_WET_SEA_PICKLE_SUPPORT === '1'
 const wetLanternFixture = process.env.MC_PLAIN_WET_LANTERN_SUPPORT === '1'
 const wetWallSignFixture = process.env.MC_PLAIN_WET_WALL_SIGN_SUPPORT === '1'
 const wetWallHangingSignFixture = process.env.MC_PLAIN_WET_WALL_HANGING_SIGN_SUPPORT === '1'
@@ -53,9 +54,10 @@ const flowerPotFixture = process.env.MC_PLAIN_FLOWER_POTS === '1'
 const firstCompostFixture = process.env.MC_PLAIN_COMPOSTER_FIRST_SEEDS === '1'
 const heldCompostExtractFixture = process.env.MC_PLAIN_COMPOSTER_HELD_EXTRACT === '1'
 const composterFixture = heldCompostExtractFixture || firstCompostFixture || process.env.MC_PLAIN_COMPOSTERS === '1'
+const survivalSpongeFixture = process.env.MC_PLAIN_SURVIVAL_SPONGE_POCKET === '1'
 const spongeSlabFixture = process.env.MC_PLAIN_SPONGE_WET_SLAB === '1'
 const spongePlantFixture = process.env.MC_PLAIN_SPONGE_SEAGRASS === '1'
-const spongeFixture = spongePlantFixture || spongeSlabFixture || process.env.MC_PLAIN_SPONGE_POCKETS === '1'
+const spongeFixture = survivalSpongeFixture || spongePlantFixture || spongeSlabFixture || process.env.MC_PLAIN_SPONGE_POCKETS === '1'
 const lilyFixture = process.env.MC_PLAIN_LILY_PADS === '1'
 const lilyFrostFixture = process.env.MC_PLAIN_LILY_PADS_FROSTED_ICE === '1'
 const lilyIceFixture = lilyFrostFixture || process.env.MC_PLAIN_LILY_PADS_ICE === '1'
@@ -245,7 +247,9 @@ async function launch (label, experimental) {
       (slabDrainFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:stone,minecraft:${drainSlabName}[waterlogged=true]"\n` : '') +
       ((slabDrainFixture || campfireDrainFixture) && experimental ? 'experimental-empty-bucket-slab = true\n' : '') +
       (spongeFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
-      (spongeFixture && experimental ? 'experimental-sponge-source-pockets = true\n' : '') +
+      ((spongeFixture && experimental) || survivalSpongeFixture ? 'experimental-sponge-source-pockets = true\n' : '') +
+      (survivalSpongeFixture ? 'experimental-ground-items = true\nexperimental-plain-inventory = true\nexperimental-plain-crafting = true\n' : '') +
+      (survivalSpongeFixture && experimental ? 'experimental-survival-sponge-pockets = true\n' : '') +
       (composterFixture && experimental ? 'experimental-plain-composters = true\nexperimental-ground-items = true\n' : '') +
       (((flowerPotFixture || expandedPotFixture || foliagePotFixture || classicBloomPotFixture) && experimental) || survivalPotFixture || extractPotFixture ? 'experimental-plain-flower-pots = true\n' : '') +
       (survivalPotFixture ? 'experimental-crop-soil = true\nexperimental-small-flower-harvest = true\nexperimental-ground-items = true\n' : '') +
@@ -2115,6 +2119,53 @@ async function check (server, actor, viewer, enabled) {
       await place('seagrass', 0, source)
       console.log(`CONTROL ${actor.version}: actual short seagrass replaced the sole source in a bounded stone pocket.`)
     }
+    if (survivalSpongeFixture) {
+      const fixtureFloor = new Vec3(Math.floor(x) + 2, floorY - 1, Math.floor(anchor[2]))
+      await place('stone', 0, fixtureFloor)
+      await actor.bot.creative.setInventorySlot(44, new Item(actor.bot.registry.itemsByName.sponge.id, 1))
+      actor.bot.setQuickBarSlot(8)
+      await wait(() => actor.bot.heldItem?.name === 'sponge', 'opaque Creative control item missing')
+      actor.bot.chat('/gamemode survival')
+      await wait(() => actor.bot.game.gameMode === 'survival', 'Survival sponge fixture mode missing')
+      await sendFence()
+      const clickCenter = () => use(center.offset(0, -1, 0), 1, [0.5, 1, 0.5])
+      if (enabled) {
+        clickCenter()
+        await sendFence()
+        assert.ok(isSource(source) && isSource(center), 'opaque sponge changed the bounded pocket')
+        assert.equal(actor.bot.inventory.slots[44]?.count, 1, 'opaque refusal debited the hand')
+      }
+      const spawned = []
+      const removed = []
+      actor.bot._client.on('spawn_entity', packet => {
+        if (packet.type === actor.bot.registry.entitiesByName.item.id) spawned.push(packet)
+      })
+      actor.bot._client.on('entity_destroy', packet => removed.push(...packet.entityIds))
+      actor.bot.chat('/morecore test-item sponge 2')
+      const exact = () => spawned.find(p => p.x === fixtureFloor.x + 0.5 && p.y === floorY + 0.125 && p.z === fixtureFloor.z + 0.5)
+      await wait(exact, 'trusted sponge fixture was not spawned above the real dry floor')
+      positionPacket(actor, [fixtureFloor.x + 0.5, floorY, fixtureFloor.z + 0.5], true)
+      const slot = () => actor.bot.inventory.slots.findIndex((item, index) =>
+        index >= 36 && index < 45 && item?.name === 'sponge' && item.count === 2)
+      await wait(() => slot() >= 0 && removed.includes(exact().entityId), 'did not physically acquire the authentic sponge pair')
+      const held = slot()
+      actor.bot.setQuickBarSlot(held - 36)
+      positionPacket(actor, anchor, true)
+      await sendFence()
+      clickCenter()
+      await wait(() => have(center, enabled ? 'wet_sponge' : 'sponge') &&
+        (enabled ? have(source, 'air') : isSource(source)) &&
+        actor.bot.inventory.slots[held]?.count === 1,
+      'authenticated placement did not atomically debit one and produce the expected pocket')
+      // Reusing the same floor face cannot absorb again, even if it carries an item prediction.
+      clickCenter()
+      await sendFence()
+      assert.equal(actor.bot.inventory.slots[held]?.count, 1)
+      assert.ok(isSource(outside) && isSource(overflow))
+      assert.ok(ring.every(pos => have(pos, 'stone')), 'Survival absorption mutated ring terrain')
+      console.log(`PASS ${actor.version}: actual backed sponge debits one, absorption ${enabled ? 'stays inside the sealed pocket' : 'remains opt-in'}.`)
+      return
+    }
     const sponge = new Item(actor.bot.registry.itemsByName.sponge.id, 1)
     actor.bot._client.write('set_creative_slot', { slot: 37, item: Item.toNotch(sponge) })
     select(1)
@@ -3111,9 +3162,10 @@ async function check (server, actor, viewer, enabled) {
       use(pos, 1, [0.5, 1, 0.5])
     }
     for (const pos of [wet, control]) {
+      const material = seaPickleSandFixture && pos.equals(wet) ? 'red_sand' : 'stone'
       await mine(stoneBelow(pos))
-      await place('stone', 0, stoneBelow(pos))
-      await wait(() => have(pos, 'water') && prop(pos, 'level', 0), 'true source above stone was not preserved')
+      await place(material, 0, stoneBelow(pos))
+      await wait(() => have(pos, 'water') && prop(pos, 'level', 0), 'overlying true source was not preserved')
       await place('sea_pickle', 1, pos)
       await wait(() => prop(pos, 'waterlogged', true) && prop(pos, 'pickles', 1), 'sea pickle was not genuinely waterlogged')
     }
@@ -3126,6 +3178,7 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(have(dry, 'sea_pickle') && prop(dry, 'waterlogged', false),
       'wet-only support rule changed the dry path')
     await mine(stoneBelow(wet))
+    if (seaPickleSandFixture) console.log(`CONTROL ${actor.version}: actual red sand broken below exact two wet sea pickles (flag ${enabled}).`)
     await wait(() => enabled ? have(wet, 'water') && prop(wet, 'level', 0) :
       have(wet, 'sea_pickle') && prop(wet, 'waterlogged', true) && prop(wet, 'pickles', 2),
     'wet pickle support removal did not restore exact source water')

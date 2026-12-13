@@ -416,7 +416,14 @@ impl PlayerData {
             if self.opaque_inventory {
                 return Err(Error::UnsupportedInventory);
             }
-            write_inventory(&mut root, &self.inventory)?;
+            if !new_profile
+                && current[..ORDINARY_START] == self.slots_on_load[..ORDINARY_START]
+                && current[OFFHAND] == self.slots_on_load[OFFHAND]
+            {
+                write_changed_ordinary_slots(&mut root, &self.slots_on_load, &current)?;
+            } else {
+                write_inventory(&mut root, &self.inventory)?;
+            }
         }
         if let Some(vitals) = self.vitals_override {
             let wire = vitals.snapshot();
@@ -912,6 +919,51 @@ fn read_stack(item: &Compound) -> Option<ItemStack> {
     }
 }
 
+/// A normal main-inventory checkpoint must not normalize unrelated native
+/// equipment, count defaults, empty components or existing entry order.
+fn write_changed_ordinary_slots(
+    root: &mut Compound,
+    before: &[Option<ItemStack>; SLOTS],
+    after: &[Option<ItemStack>; SLOTS],
+) -> Result<(), Error> {
+    let source = match root.get("Inventory") {
+        Some(Tag::List(List::Compound(items))) => items.as_slice(),
+        Some(Tag::List(items)) if items.is_empty() => &[],
+        None => &[],
+        _ => return Err(Error::Invalid("Inventory")),
+    };
+    let mut entries = Vec::with_capacity(source.len());
+    let mut written = [false; 36];
+    let write = |stack, index: i8| {
+        let mut entry = write_stack(stack)?;
+        entry.insert("Slot", index);
+        Ok::<_, Error>(entry)
+    };
+    for entry in source {
+        let Some(Tag::Byte(index @ 0..=35)) = entry.get("Slot") else {
+            // Known legacy equipment entries in this list were not changed.
+            entries.push(entry.clone());
+            continue;
+        };
+        let index = *index as usize;
+        let window = window_slot(index).ok_or(Error::Invalid("Inventory slot"))?;
+        written[index] = true;
+        if before[window] == after[window] {
+            entries.push(entry.clone());
+        } else if let Some(stack) = after[window] {
+            entries.push(write(stack, index as i8)?);
+        }
+    }
+    for (index, written) in written.into_iter().enumerate() {
+        let window = window_slot(index).ok_or(Error::Invalid("Inventory slot"))?;
+        if let Some(stack) = after[window].filter(|_| !written) {
+            entries.push(write(stack, index as i8)?);
+        }
+    }
+    root.insert("Inventory", List::Compound(entries));
+    Ok(())
+}
+
 fn write_inventory(root: &mut Compound, inv: &Inventory) -> Result<(), Error> {
     // Crafting result and input slots (0–4) are not part of playerdata.
     if (0..5).any(|window| inv.get(window).is_some()) {
@@ -994,6 +1046,46 @@ mod tests {
         let mut bytes = Vec::new();
         write_named(&mut bytes, "", root).unwrap();
         PlayerData::decode(&bytes)
+    }
+
+    #[test]
+    fn ordinary_inventory_checkpoint_preserves_unedited_native_entries_and_equipment() {
+        let unchanged = Compound::new()
+            .with("Slot", 9i8)
+            .with("id", "minecraft:stone")
+            .with("components", Compound::new());
+        let legacy = Compound::new().with("Slot", 100i8).with("id", "minecraft:stone");
+        let edited = Compound::new()
+            .with("id", "minecraft:apple")
+            .with("count", 2i32)
+            .with("Slot", 0i8);
+        let equipment = Compound::new().with("offhand", Compound::new().with("id", "minecraft:shield"));
+        let mut root = nbt(&sample());
+        root.insert(
+            "Inventory",
+            List::Compound(vec![unchanged.clone(), legacy.clone(), edited]),
+        );
+        root.insert("equipment", equipment.clone());
+        let mut player = read_nbt(&root).unwrap();
+        player
+            .inventory
+            .set(crate::game::inventory::HOTBAR_START, Some(item("apple", 6)));
+        player
+            .inventory
+            .set(crate::game::inventory::HOTBAR_START + 1, Some(item("stone", 5)));
+        let reopened = PlayerData::decode_gzip(&player.encode_gzip().unwrap()).unwrap();
+        let actual = nbt(&reopened);
+        let Some(Tag::List(List::Compound(entries))) = actual.get("Inventory") else {
+            panic!("expected persisted inventory");
+        };
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0], unchanged);
+        assert_eq!(entries[1], legacy);
+        assert_eq!(entries[2].get("Slot"), Some(&Tag::Byte(0)));
+        assert_eq!(entries[2].get("count"), Some(&Tag::Int(6)));
+        assert_eq!(entries[3].get("Slot"), Some(&Tag::Byte(1)));
+        assert_eq!(entries[3].get("count"), Some(&Tag::Int(5)));
+        assert_eq!(actual.get_compound("equipment"), Some(&equipment));
     }
 
     #[test]

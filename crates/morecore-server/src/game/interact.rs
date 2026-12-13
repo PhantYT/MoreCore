@@ -526,6 +526,13 @@ impl ManualPlant {
     }
 }
 
+fn plan_dry_sponge_hand(inventory: &inventory::Inventory, hand: Hand) -> Option<inventory::PlainDropPlan> {
+    let dry = morecore_data::item_by_name("sponge")?;
+    inventory
+        .plan_plain_hand_unit(hand)
+        .filter(|plan| plan.stack().item == dry)
+}
+
 /// Whether the player's box overlaps the block cube at `pos`.
 pub(super) fn overlaps(p: &Player, pos: BlockPos) -> bool {
     let h = if p.sneaking {
@@ -7703,7 +7710,22 @@ impl Region {
             // separate source-pocket planner on this converted wet item.
             placement.parts[0].1 = dry;
         }
-        if creative && ctx.config.experimental_sponge_source_pockets && main_state.block().name == "sponge" {
+        let dry_sponge = main_state.block().name == "sponge";
+        let survival_sponge = if dry_sponge && !creative && ctx.config.experimental_survival_sponge_pockets {
+            let player = &self.players[i];
+            if player.game_mode != GameMode::Survival || !player.vitals.is_alive() {
+                return false;
+            }
+            let Some(plan) = plan_dry_sponge_hand(&player.inventory, hand) else {
+                return false;
+            };
+            Some(plan)
+        } else {
+            None
+        };
+        if dry_sponge
+            && ((creative && ctx.config.experimental_sponge_source_pockets) || survival_sponge.is_some())
+        {
             let pocket = block::sponge_pocket::absorb(main_pos, |pos| {
                 ((ctx.world.min_y()..=ctx.world.max_y()).contains(&pos.y) && self.may_use(pos.chunk()))
                     .then(|| self.chunks.loaded_terrain_block(pos))
@@ -7750,7 +7772,12 @@ impl Region {
         if let Some(new) = old_state.and_then(|old| self.chunks.block(main_pos).filter(|&new| old != new)) {
             self.broadcast_placement_sound(ctx, self.players[i].id, main_pos, new);
         }
-        if !creative {
+        if let Some(plan) = survival_sponge {
+            // Terrain publication cannot edit this actor's held slots. The
+            // preflight token remains exclusive between preparation and debit.
+            let committed = self.players[i].inventory.commit_plain_hand_unit(plan);
+            debug_assert!(committed);
+        } else if !creative {
             self.players[i].inventory.consume(hand);
         }
         true
@@ -8698,6 +8725,25 @@ mod tests {
             assert_eq!(power(region, upper), 15);
             assert_eq!(power(region, lower), if sloped { 14 } else { 0 });
         }
+    }
+
+    #[test]
+    fn exact_survival_sponge_debits_only_one_authenticated_dry_item() {
+        let dry = morecore_data::item_by_name("sponge").unwrap();
+        let wet = morecore_data::item_by_name("wet_sponge").unwrap();
+        let mut inventory = inventory::Inventory::default();
+        inventory.set(36, Some(ItemStack::new(dry, 2)));
+        assert!(super::plan_dry_sponge_hand(&inventory, Hand::Main).is_none());
+        inventory.set(36, None);
+        assert!(inventory.insert_plain(ItemStack::new(wet, 1)).is_none());
+        assert!(super::plan_dry_sponge_hand(&inventory, Hand::Main).is_none());
+        assert!(inventory.insert_plain(ItemStack::new(dry, 2)).is_none());
+        inventory.select(1);
+        let plan = super::plan_dry_sponge_hand(&inventory, Hand::Main).unwrap();
+        assert_eq!(plan.stack(), ItemStack::new(dry, 1));
+        assert!(inventory.commit_plain_hand_unit(plan));
+        assert!(!inventory.commit_plain_hand_unit(plan));
+        assert_eq!(inventory.main_hand(), Some(ItemStack::new(dry, 1)));
     }
 
     #[test]

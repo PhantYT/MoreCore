@@ -54,6 +54,8 @@ experimental-cactus-item-contact = false
 experimental-campfire-contact = false
 # Merge eligible exact-position static item drops within a volatile region.
 experimental-static-item-merging = false
+# Optional backed Survival sponge absorption. Requires volatile bounded source pockets.
+experimental-survival-sponge-pockets = false
 # 3x3 workbench furnace slice. Requires volatile experimental plain inventory.
 experimental-workbench = false
 # Session-only native furnace: beef with coal, requires volatile plain inventory.
@@ -248,6 +250,7 @@ pub struct WorldSection {
     pub experimental_lava_basalt_contact: bool,
     pub experimental_seagrass_support: bool,
     pub experimental_sponge_source_pockets: bool,
+    pub experimental_survival_sponge_pockets: bool,
     pub experimental_nether_sponge_drying: bool,
     pub experimental_lily_pad_surface: bool,
     pub experimental_lily_pad_ice: bool,
@@ -425,6 +428,7 @@ impl Default for WorldSection {
             experimental_lava_basalt_contact: false,
             experimental_seagrass_support: false,
             experimental_sponge_source_pockets: false,
+            experimental_survival_sponge_pockets: false,
             experimental_nether_sponge_drying: false,
             experimental_lily_pad_surface: false,
             experimental_lily_pad_ice: false,
