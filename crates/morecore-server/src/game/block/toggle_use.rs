@@ -643,10 +643,12 @@ pub(in crate::game) fn direct_copper_bulb_power(
         && Direction::ALL.into_iter().zip(neighbors).any(|(side, neighbor)| {
             neighbor.is_some_and(|source| super::repeater_state::powers_toward(source, side.opposite()))
         });
-    let lever_powers = neighbors.iter().flatten().any(|source| {
-        source.is_valid() && source.block().name == "lever" && source.get("powered") == Some("true")
+    let switch_powers = neighbors.iter().flatten().copied().any(|source| {
+        source.is_valid()
+            && ((source.block().name == "lever" && source.get("powered") == Some("true"))
+                || press_button(source) == Some(ButtonPress::AlreadyPowered))
     });
-    let next = repeater_powers || lever_powers || adjacent_redstone_block(neighbors)?;
+    let next = repeater_powers || switch_powers || adjacent_redstone_block(neighbors)?;
 
     (old != next).then_some(())?;
     if next {
@@ -1473,6 +1475,40 @@ mod tests {
         );
         nearby[East.id() as usize] = Some(parse("powered_rail"));
         assert_eq!(direct_powered_rail(parse("powered_rail"), nearby), None);
+    }
+
+    #[test]
+    fn directly_pressed_buttons_toggle_the_bulb_on_new_edges_only() {
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let dark = parse("waxed_oxidized_copper_bulb[lit=false,powered=false]");
+        let lit_active = parse("waxed_oxidized_copper_bulb[lit=true,powered=true]");
+        let lit_idle = lit_active.with("powered", "false").unwrap();
+        let dark_active = dark.with("powered", "true").unwrap();
+        for button in ["oak_button", "stone_button", "pale_oak_button"] {
+            let at_rest = parse(button);
+            let held = at_rest.with("powered", "true").unwrap();
+            for index in 0..6 {
+                let mut adjacent = [Some(BlockState::AIR); 6];
+                adjacent[index] = Some(held);
+                assert_eq!(direct_copper_bulb_power(dark, adjacent, false), Some(lit_active));
+                assert_eq!(direct_copper_bulb_power(lit_active, adjacent, false), None);
+                assert_eq!(
+                    direct_copper_bulb_power(lit_idle, adjacent, false),
+                    Some(dark_active)
+                );
+                adjacent[index] = Some(at_rest);
+                assert_eq!(
+                    direct_copper_bulb_power(lit_active, adjacent, false),
+                    Some(lit_idle)
+                );
+                adjacent[(index + 1) % 6] = Some(parse("redstone_block"));
+                assert_eq!(direct_copper_bulb_power(lit_active, adjacent, false), None);
+                adjacent[(index + 1) % 6] = None;
+                assert_eq!(direct_copper_bulb_power(lit_active, adjacent, false), None);
+            }
+        }
+        let plate = Some(parse("oak_pressure_plate[powered=true]"));
+        assert_eq!(direct_copper_bulb_power(dark, [plate; 6], false), None);
     }
 
     #[test]

@@ -32,8 +32,10 @@ const testWorkbenchIronUtilities = process.env.MC_PLAIN_WORKBENCH_IRON_UTILITIES
 const testWorkbenchIronBars = testWorkbenchIronUtilities || process.env.MC_PLAIN_WORKBENCH_IRON_BARS === '1'
 const testWorkbenchBowl = process.env.MC_PLAIN_WORKBENCH_BOWL_STEW === '1'
 const testWorkbenchWoodenDoors = process.env.MC_PLAIN_WORKBENCH_WOODEN_DOORS === '1'
+const testWorkbenchWoodenFences = process.env.MC_PLAIN_WORKBENCH_WOODEN_FENCES === '1'
 // The same oak-log start and attested material tracking serve the door fixture.
-const testWorkbenchCampfire = testWorkbenchWoodenDoors || process.env.MC_PLAIN_WORKBENCH_CAMPFIRE === '1'
+const testWorkbenchCampfire = testWorkbenchWoodenDoors || testWorkbenchWoodenFences ||
+  process.env.MC_PLAIN_WORKBENCH_CAMPFIRE === '1'
 const testWorkbenchRepeater = process.env.MC_PLAIN_WORKBENCH_REPEATER === '1'
 const testWorkbenchGlassPane = process.env.MC_PLAIN_WORKBENCH_GLASS_PANE === '1'
 const testWorkbenchSandstoneSlab = process.env.MC_PLAIN_WORKBENCH_SANDSTONE_SLAB === '1'
@@ -1823,7 +1825,7 @@ async function check (server, state, index, enabled, stems) {
       return
     }
 
-    if (testWorkbenchWoodenDoors) {
+    if (testWorkbenchWoodenDoors || testWorkbenchWoodenFences) {
       await receiveFurnaceMaterial('spruce_log', 2, 37, true)
       const personal = async (slot, options, changes, label) => {
         const expected = { ...liveState(), ...changes }
@@ -1843,6 +1845,29 @@ async function check (server, state, index, enabled, stems) {
         let live = await action(window, source, 0, 0)
         for (const cell of cells) live = await action(live, cell, 0, 1)
         return action(live, source, 0, 0)
+      }
+      if (testWorkbenchWoodenFences) {
+        await receiveFurnaceMaterial('stick', 7, 36, true)
+        const topFencePlanks = [1, 3, 4, 6]
+        let live = await stage(await open(), 39, topFencePlanks.slice(0, -1))
+        live = await stage(live, 45, [6])
+        live = await stage(live, 37, [2, 5])
+        assert.equal(itemName(live.items[0]), null, 'mixed planks cannot form a fence')
+        await close(await action(live, 0, 1, 0, false))
+        assert.deepEqual(liveState(), { 36: 'stick:7', 38: 'oak_planks:16', 44: 'spruce_planks:8' })
+        live = await stage(await open(), 39, topFencePlanks)
+        live = await stage(live, 37, [2, 5])
+        assert.equal(itemName(live.items[0]), 'oak_fence:3')
+        await close(await action(live, 0, 1, 0))
+        live = await stage(await open(), 45, [5, 8])
+        live = await stage(live, 37, [4, 6, 7, 9])
+        assert.equal(itemName(live.items[0]), 'spruce_fence_gate:1')
+        live = await action(live, 0, 1, 0)
+        await close(await action(live, 0, 1, 0, false))
+        assert.deepEqual(liveState(), { 36: 'stick:1', 38: 'oak_planks:12', 42: 'spruce_fence_gate:1', 43: 'oak_fence:3', 44: 'spruce_planks:6' })
+        assertFurnaceGround()
+        console.log(`PASS ${state.version}: shifted real oak fences and spruce gate preserve the exact plank and stick remainders.`)
+        return
       }
       const rightDoor = [2, 3, 5, 6, 8, 9]
       let live = await stage(await open(), 39, rightDoor.slice(0, -1))

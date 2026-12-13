@@ -54,6 +54,8 @@ pub enum Error {
     TooLarge,
     #[error("invalid gzip playerdata")]
     Gzip,
+    #[error("trailing or concatenated gzip data")]
+    TrailingGzip,
     #[error("playerdata UUID does not match the requested player")]
     WrongPlayer,
     #[error("playerdata contains duplicate NBT keys and cannot be round-tripped")]
@@ -441,6 +443,12 @@ impl PlayerData {
         Self::decode(&decompress_gzip_image(bytes)?)
     }
 
+    /// Offline migration requires an exact single gzip member, not only a
+    /// valid first member. The live loader keeps its historical tolerance.
+    pub fn decode_gzip_single_member(bytes: &[u8]) -> Result<Self, Error> {
+        Self::decode(&decompress_gzip_image_impl(bytes, true)?)
+    }
+
     pub fn encode_gzip(&self) -> Result<Vec<u8>, Error> {
         compress_gzip_image(&self.encode()?)
     }
@@ -580,6 +588,10 @@ fn regular_playerdata_path(path: &Path, directory: bool) -> Result<bool, Error> 
 }
 
 fn decompress_gzip_image(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+    decompress_gzip_image_impl(bytes, false)
+}
+
+fn decompress_gzip_image_impl(bytes: &[u8], single_member: bool) -> Result<Vec<u8>, Error> {
     if bytes.len() > MAX_FILE_BYTES {
         return Err(Error::TooLarge);
     }
@@ -596,7 +608,18 @@ fn decompress_gzip_image(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         return Err(Error::Gzip);
     }
     let mut raw = vec![0; size];
-    let written = Decompressor::new()
+    let mut decoder = Decompressor::new();
+    // Libdeflate accepts a valid first member even with a suffix. If the
+    // stream still succeeds with the last input byte removed, it is not exact.
+    // Probe first, then decode again into the same allocation to keep valid bytes.
+    if single_member
+        && decoder
+            .gzip_decompress(&bytes[..bytes.len() - 1], &mut raw)
+            .is_ok()
+    {
+        return Err(Error::TrailingGzip);
+    }
+    let written = decoder
         .gzip_decompress(bytes, &mut raw)
         .map_err(|_| Error::Gzip)?;
     if written != size {
@@ -1528,6 +1551,28 @@ mod tests {
         assert_eq!(player.inventory.get(8), Some(item("iron_boots", 1)));
         assert_eq!(player.inventory.get(5), Some(item("iron_helmet", 1)));
         assert_eq!(player.inventory.get(OFFHAND), Some(item("shield", 1)));
+    }
+
+    #[test]
+    fn offline_profile_gzip_rejects_suffix_and_extra_member_without_changing_live_decoder() {
+        let data = sample();
+        let gzip = data.encode_gzip().unwrap();
+        let parsed = PlayerData::decode_gzip_single_member(&gzip).unwrap();
+        assert_eq!(parsed.encode().unwrap(), data.encode().unwrap());
+
+        let mut suffixed = gzip.clone();
+        suffixed.extend_from_slice(b"ordinary external note");
+        suffixed.extend_from_slice(&gzip[gzip.len() - 4..]);
+        let concatenated = [gzip.as_slice(), gzip.as_slice()].concat();
+        for bytes in [suffixed, concatenated] {
+            let legacy = PlayerData::decode_gzip(&bytes).unwrap();
+            assert_eq!(legacy.encode().unwrap(), parsed.encode().unwrap());
+            assert!(matches!(
+                PlayerData::decode_gzip_single_member(&bytes),
+                Err(Error::TrailingGzip)
+            ));
+        }
+        assert!(PlayerData::decode_gzip_single_member(&gzip[..gzip.len() - 1]).is_err());
     }
 
     #[test]

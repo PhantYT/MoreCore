@@ -15,8 +15,9 @@ import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
 const bulbRepeaterFixture = process.env.MC_PLAIN_COPPER_BULB_REPEATER === '1'
+const bulbButtonFixture = process.env.MC_PLAIN_COPPER_BULB_BUTTON === '1'
 const bulbLeverFixture = process.env.MC_PLAIN_COPPER_BULB_LEVER === '1'
-const bulbFixture = bulbLeverFixture || process.env.MC_PLAIN_COPPER_BULB === '1'
+const bulbFixture = bulbButtonFixture || bulbLeverFixture || process.env.MC_PLAIN_COPPER_BULB === '1'
 const anchorFixture = process.env.MC_PLAIN_COMPARATORS_ANCHOR === '1'
 const composterSignalFixture = process.env.MC_PLAIN_COMPARATORS_COMPOSTER === '1'
 const honeySignalFixture = process.env.MC_PLAIN_COMPARATORS_HONEY === '1'
@@ -314,6 +315,15 @@ async function check (server, actor, viewer, enabled) {
   if (bulbFixture) {
     if (!actor.bot.registry.itemsByName.copper_bulb) {
       assert.equal(actor.version, '1.16.5', 'expected copper bulbs in both modern clients')
+      if (bulbButtonFixture) {
+        const button = input.offset(-1, 0, 0)
+        await place('oak_button', 1, button)
+        select(4)
+        use(button, 1, [0.5, 1, 0.5])
+        await wait(() => prop(button, 'powered', true), 'legacy actual button control did not press')
+        await wait(() => prop(button, 'powered', false), 'legacy button did not release')
+        console.log('PASS 1.16.5: actual legacy button presses and releases; copper bulb is unavailable.')
+      }
       if (bulbLeverFixture) {
         const lever = input.offset(-1, 0, 0)
         await place('lever', 1, lever)
@@ -344,6 +354,28 @@ async function check (server, actor, viewer, enabled) {
       'side bulb did not toggle or incorrectly counted as rear input')
     await clear(sideSource)
     assert.ok(bulb(side, sideName, enabled, false) && analog(false), 'side bulb light did not retain')
+    if (bulbButtonFixture) {
+      await place('oak_button', 3, first)
+      const tap = () => { select(4); use(first, 1, [0.5, 1, 0.5]) }
+      assert.ok(prop(first, 'powered', false) && rear(false, false) && analog(false))
+      tap()
+      await wait(() => prop(first, 'powered', true), 'adjacent button did not press')
+      console.log(`CONTROL ${actor.version}: actual adjacent button committed beside a native dark bulb.`)
+      await wait(() => prop(first, 'powered', true) && rear(enabled, enabled) && analog(enabled),
+        'first button rising edge did not toggle bulb and comparator', 1000)
+      tap()
+      await sendFence()
+      assert.ok(rear(enabled, enabled) && analog(enabled), 'held button toggled twice')
+      await wait(() => prop(first, 'powered', false) && rear(enabled, false) && analog(enabled),
+        'button timeout did not release latch while retaining light')
+      tap()
+      await wait(() => prop(first, 'powered', true) && rear(false, enabled) && analog(false),
+        'second fresh button pulse did not clear bulb and analog output')
+      await wait(() => prop(first, 'powered', false) && rear(false, false) && analog(false),
+        'second release did not settle to dark/idle')
+      console.log(`PASS ${actor.version}: adjacent timed button toggles the bulb once per rising edge (flag ${enabled}).`)
+      return
+    }
     if (bulbLeverFixture) {
       await place('lever', 3, first)
       const toggle = () => { select(4); use(first, 1, [0.5, 1, 0.5]) }

@@ -74,6 +74,14 @@ enum Ingredient {
     OrdinaryMushroom,
 }
 
+#[derive(Clone, Copy)]
+enum WoodenRecipe {
+    Door,
+    Trapdoor,
+    Fence,
+    Gate,
+}
+
 impl Ingredient {
     fn from_item(item: u16) -> Option<Self> {
         let name = ITEMS.get(usize::from(item))?.name;
@@ -180,26 +188,55 @@ impl Workbench {
         true
     }
 
-    /// Unlike generic plank recipes, doors and trapdoors require one exact species.
-    fn wooden_access_outputs(&self) -> Option<(&'static str, &'static str)> {
+    /// Species-specific recipes share one exact plank ID; sticks are not planks.
+    fn wooden_output(
+        &self,
+        materials: &[Option<Ingredient>; GRID],
+        recipe: WoodenRecipe,
+    ) -> Option<&'static str> {
         let mut ids = self
             .grid
             .iter()
-            .flatten()
-            .map(|cell| self.backpack[cell.source].map(|stack| stack.item));
+            .zip(materials)
+            .filter(|&(_, material)| *material == Some(Ingredient::Plank))
+            .map(|(cell, _)| {
+                cell.and_then(|cell| self.backpack[cell.source])
+                    .map(|stack| stack.item)
+            });
         let item = ids.next()??;
         if !ids.all(|id| id == Some(item)) {
             return None;
         }
-        match ITEMS.get(usize::from(item))?.name {
-            "oak_planks" => Some(("oak_door", "oak_trapdoor")),
-            "spruce_planks" => Some(("spruce_door", "spruce_trapdoor")),
-            "birch_planks" => Some(("birch_door", "birch_trapdoor")),
-            "jungle_planks" => Some(("jungle_door", "jungle_trapdoor")),
-            "acacia_planks" => Some(("acacia_door", "acacia_trapdoor")),
-            "dark_oak_planks" => Some(("dark_oak_door", "dark_oak_trapdoor")),
-            _ => None,
-        }
+        let outputs = match ITEMS.get(usize::from(item))?.name {
+            "oak_planks" => ["oak_door", "oak_trapdoor", "oak_fence", "oak_fence_gate"],
+            "spruce_planks" => [
+                "spruce_door",
+                "spruce_trapdoor",
+                "spruce_fence",
+                "spruce_fence_gate",
+            ],
+            "birch_planks" => ["birch_door", "birch_trapdoor", "birch_fence", "birch_fence_gate"],
+            "jungle_planks" => [
+                "jungle_door",
+                "jungle_trapdoor",
+                "jungle_fence",
+                "jungle_fence_gate",
+            ],
+            "acacia_planks" => [
+                "acacia_door",
+                "acacia_trapdoor",
+                "acacia_fence",
+                "acacia_fence_gate",
+            ],
+            "dark_oak_planks" => [
+                "dark_oak_door",
+                "dark_oak_trapdoor",
+                "dark_oak_fence",
+                "dark_oak_fence_gate",
+            ],
+            _ => return None,
+        };
+        Some(outputs[recipe as usize])
     }
 
     fn result(&self) -> Option<ItemStack> {
@@ -256,8 +293,28 @@ impl Workbench {
             }
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::SugarCane) => ("paper", 3),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::Wheat) => ("bread", 1),
-            DOOR_LEFT | DOOR_RIGHT if uniform(Plank) => (self.wooden_access_outputs()?.0, 3),
-            IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Plank) => (self.wooden_access_outputs()?.1, 2),
+            DOOR_LEFT | DOOR_RIGHT if uniform(Plank) => {
+                (self.wooden_output(&materials, WoodenRecipe::Door)?, 3)
+            }
+            IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Plank) => {
+                (self.wooden_output(&materials, WoodenRecipe::Trapdoor)?, 2)
+            }
+            IRON_BARS_UPPER | IRON_BARS_LOWER
+                if {
+                    let top = mask.trailing_zeros() as usize;
+                    materials[top..top + 6] == [Plank, Stick, Plank, Plank, Stick, Plank].map(Some)
+                } =>
+            {
+                (self.wooden_output(&materials, WoodenRecipe::Fence)?, 3)
+            }
+            IRON_BARS_UPPER | IRON_BARS_LOWER
+                if {
+                    let top = mask.trailing_zeros() as usize;
+                    materials[top..top + 6] == [Stick, Plank, Stick, Stick, Plank, Stick].map(Some)
+                } =>
+            {
+                (self.wooden_output(&materials, WoodenRecipe::Gate)?, 1)
+            }
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Iron) => ("iron_bars", 16),
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::Glass) => ("glass_pane", 16),
             IRON_BARS_UPPER | IRON_BARS_LOWER
@@ -1485,6 +1542,66 @@ mod tests {
                 .flatten()
                 .all(|stack| stack.item == item("gold_nugget", 1).item)
         );
+    }
+
+    #[test]
+    fn exact_classic_fences_and_gates_require_one_plank_species_and_real_sticks() {
+        for wood in ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak"] {
+            let planks = format!("{wood}_planks");
+            let other = if wood == "oak" {
+                "spruce_planks"
+            } else {
+                "oak_planks"
+            };
+            for row in [0, 3] {
+                for (plank_cells, stick_cells, part, count) in [
+                    (&[1, 3, 4, 6][..], &[2, 5][..], "fence", 3),
+                    (&[2, 5][..], &[1, 3, 4, 6][..], "fence_gate", 1),
+                ] {
+                    for mixed in [true, false] {
+                        let mut backpack = [None; BACKPACK];
+                        backpack[27] = Some(item(&planks, 6));
+                        backpack[28] = Some(item("stick", 6));
+                        backpack[29] = Some(item(other, 2));
+                        let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                        assert!(bench.pickup(37, 0));
+                        for &cell in &plank_cells[..plank_cells.len() - usize::from(mixed)] {
+                            assert!(bench.pickup(cell + row, 1));
+                        }
+                        assert!(bench.pickup(37, 0));
+                        if mixed {
+                            assert!(bench.pickup(39, 0));
+                            assert!(bench.pickup(plank_cells.last().unwrap() + row, 1));
+                            assert!(bench.pickup(39, 0));
+                        }
+                        assert!(bench.pickup(38, 0));
+                        for &cell in stick_cells {
+                            assert!(bench.pickup(cell + row, 1));
+                        }
+                        assert!(bench.pickup(38, 0));
+                        if mixed {
+                            assert!(bench.result().is_none());
+                            assert!(bench.craft_plan(false).is_none());
+                            assert_eq!(bench.backpack, backpack);
+                        } else {
+                            let output = item(&format!("{wood}_{part}"), count);
+                            assert_eq!(bench.result(), Some(output));
+                            let plan = bench.craft_plan(false).unwrap();
+                            assert_eq!(plan.backpack[35], Some(output));
+                            assert_eq!(
+                                plan.backpack[27],
+                                Some(item(&planks, 6 - plank_cells.len() as i32))
+                            );
+                            assert_eq!(
+                                plan.backpack[28],
+                                Some(item("stick", 6 - stick_cells.len() as i32))
+                            );
+                            assert_eq!(plan.backpack[29], backpack[29]);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

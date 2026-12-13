@@ -213,18 +213,9 @@ fn read_plain(path: &Path, uuid: u128, input: &mut u64, nbt: &mut usize) -> Resu
         return Err("aggregate decoded limit");
     }
     *nbt -= declared_size;
-    // The gzip API accepts the first complete member even if input follows it.
-    // Requiring the final byte rules out suffix data and concatenated members.
-    let mut scratch = vec![0; declared_size];
-    if libdeflater::Decompressor::new()
-        .gzip_decompress(&bytes[..bytes.len() - 1], &mut scratch)
-        .is_ok()
-    {
-        return Err("trailing or concatenated gzip data");
-    }
-    drop(scratch);
-    let data = match PlayerData::decode_gzip(&bytes) {
+    let data = match PlayerData::decode_gzip_single_member(&bytes) {
         Ok(data) => data,
+        Err(Error::TrailingGzip) => return Err("trailing or concatenated gzip data"),
         Err(Error::UnsupportedVersion(_)) => return Err("unsupported profile version"),
         Err(_) => return Err("malformed gzip, NBT or inventory slots"),
     };

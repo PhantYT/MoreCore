@@ -61,6 +61,7 @@ struct PlayerStats {
     unreadable: usize,
     oversized: usize,
     malformed: usize,
+    trailing_gzip: usize,
     wrong_uuid: usize,
     legacy_1165: usize,
     legacy_1214: usize,
@@ -88,6 +89,10 @@ impl PlayerStats {
                     v if v == i64::from(DATA_VERSION_1_21_4) => self.legacy_1214 += 1,
                     _ => self.other_version += 1,
                 }
+                return;
+            }
+            Err(PlayerError::TrailingGzip) => {
+                self.trailing_gzip += 1;
                 return;
             }
             Err(PlayerError::TooLarge) => {
@@ -252,7 +257,7 @@ pub fn inspect_players(root: &Path) -> Result<String, String> {
             }
             remaining_nbt -= declared_size;
         }
-        stats.record(PlayerData::decode_gzip(&bytes), uuid);
+        stats.record(PlayerData::decode_gzip_single_member(&bytes), uuid);
     }
 
     let mut report = String::new();
@@ -283,6 +288,12 @@ pub fn inspect_players(root: &Path) -> Result<String, String> {
     )
     .unwrap();
     writeln!(report, "Other exclusions: invalid/corrupt {}; filename UUID mismatch {}; oversized {}; unreadable/nonregular entries {}.", stats.malformed, stats.wrong_uuid, stats.oversized, stats.unreadable).unwrap();
+    writeln!(
+        report,
+        "Trailing or concatenated gzip exclusions: {}.",
+        stats.trailing_gzip
+    )
+    .unwrap();
     writeln!(report, "Unmodeled field groups present (decoded profiles; may overlap): ender inventory {}; experience {}; respawn {}; abilities {}; other {}.", stats.ender_items, stats.experience, stats.respawn, stats.abilities, stats.other_unmodeled).unwrap();
     writeln!(report, "Limits: 4096 directory entries, 512 candidates, 17 MiB compressed and 16 MiB decoded per file, 64 MiB total input and 128 MiB total decoded budget.").unwrap();
     writeln!(report, "Run on a stopped world or offline copy. A plain subset candidate is not an import guarantee; destination availability, authentication and unmodeled gameplay state are not checked. No profiles imported.").unwrap();
@@ -1405,6 +1416,26 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn player_report_excludes_concatenated_gzip_without_counting_first_member() {
+        let world = Temp::new();
+        let players = world.0.join("playerdata");
+        fs::create_dir(&players).unwrap();
+        let plain = |id| gzip_player(&player_fixture(id, DATA_VERSION_1_21_11, "minecraft:overworld"));
+        let valid = plain(1);
+        let member = plain(2);
+        let concatenated = [member.as_slice(), member.as_slice()].concat();
+        let filename = |id| players.join(format!("{}.dat", uuid_string(id)));
+        fs::write(filename(1), &valid).unwrap();
+        fs::write(filename(2), &concatenated).unwrap();
+        let report = inspect_players(&world.0).unwrap();
+        assert!(report.contains("matching filename UUID: 1; plain subset candidates: 1"));
+        assert!(report.contains("Trailing or concatenated gzip exclusions: 1."));
+        assert!(!report.contains(&uuid_string(2)));
+        assert_eq!(fs::read(filename(1)).unwrap(), valid);
+        assert_eq!(fs::read(filename(2)).unwrap(), concatenated);
+    }
+
     #[test]
     fn player_report_excludes_every_ambiguous_path_before_decoding() {
         let world = Temp::new();
