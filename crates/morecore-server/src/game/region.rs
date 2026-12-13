@@ -2241,6 +2241,14 @@ impl Region {
                         (9.0 / 16.0, FallSurface::Bed)
                     } else if super::mining::dry_stone_slab_floor(floor, y - y.floor()) {
                         (super::fall::DRY_LOWER_STONE_SLAB_HEIGHT, FallSurface::Landed)
+                    } else if morecore_data::block_has_tag(floor.block_id(), "wool_carpets") {
+                        let support = self.chunks.loaded_terrain_block(feet.relative(Direction::Down));
+                        return super::fall::wool_on_stone_landing(
+                            next,
+                            true,
+                            support.map(|floor| floor.block().name),
+                        )
+                        .then_some(FallSurface::Landed);
                     } else {
                         return None;
                     };

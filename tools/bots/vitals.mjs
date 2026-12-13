@@ -23,6 +23,7 @@ const testPeaceful = process.env.MC_VITALS_PEACEFUL === '1'
 const testStarvation = process.env.MC_VITALS_STARVATION === '1'
 const testEnvironmentalHurt = process.env.MC_VITALS_ENVIRONMENT_HURT === '1'
 const testFenceFall = process.env.MC_VITALS_OAK_FENCE_FALL === '1'
+const testCarpetFall = process.env.MC_VITALS_WOOL_CARPET_FALL === '1'
 const testUpperSlabFall = process.env.MC_VITALS_UPPER_SLAB_FALL === '1'
 const testSlabFall = process.env.MC_VITALS_LOWER_SLAB_FALL === '1'
 const testBedFall = process.env.MC_VITALS_BED_FALL === '1'
@@ -83,11 +84,12 @@ async function launch (label, experimental, starvation) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || testDrowning) {
+  if (experimental || testDrowning || testCarpetFall) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (experimental ? 'experimental-vitals = true\n' : '') +
       (experimental && testCampfire ? 'experimental-campfire-contact = true\n' : '') +
       (experimental && testPlainHelmetAir ? 'experimental-melee = true\nexperimental-combat-gear = true\n' : '') +
+      (testCarpetFall ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:stone"\n' : '') +
       (testDrowning ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block,3*minecraft:water"\n' : '') +
       (starvation?.enabled ? 'experimental-starvation = true\n' : '') +
       (starvation?.death ? 'experimental-death = true\n' : '') +
@@ -547,8 +549,8 @@ async function check (server, state, index, enabled) {
     const to = [x, y, z]
     state.bot.chat('/tp ' + to.join(' '))
     await wait(() => state.positions > previous && same(state.position, to), 'fixture teleport not observed')
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), 3, Math.floor(z)))?.name === 'grass_block',
-      'flat grass terrain not loaded')
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), 3, Math.floor(z)))?.name === (testCarpetFall ? 'stone' : 'grass_block'),
+      'flat fixture terrain not loaded')
     await sendFence()
   }
   const trip = async points => {
@@ -952,14 +954,17 @@ async function check (server, state, index, enabled) {
     return
   }
 
-  if (testBedFall || testSlabFall || testFenceFall || testUpperSlabFall) {
+  if (testBedFall || testSlabFall || testFenceFall || testUpperSlabFall || testCarpetFall) {
     await mode('creative')
     await tele(6)
     const Item = prismarineItem(state.bot.registry)
-    const blockName = testFenceFall ? 'oak_fence' : testSlabFall || testUpperSlabFall ? 'stone_slab' : 'red_bed'
+    const blockName = testCarpetFall ? 'white_carpet' : testFenceFall ? 'oak_fence' : testSlabFall || testUpperSlabFall ? 'stone_slab' : 'red_bed'
     const surface = new Item(state.bot.registry.itemsByName[blockName].id, 1)
     const ground = new Vec3(Math.floor(x), 3, Math.floor(z))
     const oppositeSupport = ground.offset(-1, 1, 0)
+    if (testCarpetFall) {
+      await wait(() => state.bot.blockAt(ground)?.name === 'stone', 'exact stone floor for carpet missing')
+    }
     if (testUpperSlabFall) {
       state.bot.chat(`/setblock ${oppositeSupport.x} ${oppositeSupport.y} ${oppositeSupport.z} stone`)
       await wait(() => state.bot.blockAt(oppositeSupport)?.name === 'stone', 'native side support for upper slab missing')
@@ -978,18 +983,18 @@ async function check (server, state, index, enabled) {
         (placed.getProperties().type === (testUpperSlabFall ? 'top' : 'bottom') && placed.getProperties().waterlogged === false))
     }, 'fixture landing surface not placed in the exact state')
     await mode('survival')
-    const landing = 4 + (testFenceFall ? 1.5 : testUpperSlabFall ? 1 : testSlabFall ? 0.5 : 9 / 16)
+    const landing = 4 + (testCarpetFall ? 1 / 16 : testFenceFall ? 1.5 : testUpperSlabFall ? 1 : testSlabFall ? 0.5 : 9 / 16)
     const peak = landing + 6.5
     const land = async y => {
       await tele(peak - 0.5)
       // The exact peak must be an airborne movement sample, not the teleport.
-      await trip([[peak, false], [11, false], [10, false], [8, false], [6, false], [y, true]])
+      await trip([[peak, false], [peak - 0.5, false], [peak - 1.5, false], [8, false], [6, false], [y, true]])
     }
     const before = state.health.length
     await land(landing + 0.015)
     expectUnchanged(before, 'grounded packet above the collision top should not land')
     await land(landing)
-    if (enabled) await expectLast([testSlabFall || testFenceFall || testUpperSlabFall ? 16 : 19, 20, 5], 'exact collision top must charge its proper fall damage', before)
+    if (enabled) await expectLast([testSlabFall || testFenceFall || testUpperSlabFall || testCarpetFall ? 16 : 19, 20, 5], 'exact collision top must charge its proper fall damage', before)
     else expectUnchanged(before, 'partial landing fall damage remains opt-in')
     const after = state.health.length
     await trip([[landing, true], [landing, true]])

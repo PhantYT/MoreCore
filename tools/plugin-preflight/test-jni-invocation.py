@@ -78,7 +78,7 @@ with tempfile.TemporaryDirectory(prefix="morecore-jni-probe-") as temp:
     assert lines[2] == "JNI owned upcall: 0,75,86,0; 4 calls; unregistered"
     print(lines[1])
     print(lines[2])
-    assert lines[3] == "JNI worker attachment: detached -> attached -> detached; phase 8 -> 13 -> 21"
+    assert lines[3] == "JNI worker attachment: detached -> attached -> detached; exception cleared before phase 8 -> 13 -> 21"
     print(lines[3])
 
     isolated_source = Path(__file__).with_name("J0ClassIsolationFixture.java").resolve()

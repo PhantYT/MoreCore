@@ -1409,6 +1409,25 @@ impl Region {
                     )
                 {
                     changes.push((upper, water));
+                } else if self.may_use(pos.chunk())
+                    && let Some(lower) = self
+                        .chunks
+                        .loaded_terrain_block(upper)
+                        .filter(|s| s.block().name == "tall_seagrass")
+                    && let Some(above_y) = y.checked_add(1).filter(|y| (limits.0..=limits.1).contains(y))
+                {
+                    let top = BlockPos::new(pos.x, above_y, pos.z);
+                    if [upper, top].into_iter().all(|target| {
+                        self.may_build_at(ctx, i, target)
+                            && !changes.iter().any(|&(located, _)| located == target)
+                    }) && let Some(water) = block::seagrass_support::tall_after_floor_break(
+                        lower,
+                        self.chunks.loaded_terrain_block(top),
+                        self.chunks.loaded_terrain_block(pos),
+                        changes[0].1,
+                    ) {
+                        changes.extend([(upper, water), (top, water)]);
+                    }
                 }
             }
         }

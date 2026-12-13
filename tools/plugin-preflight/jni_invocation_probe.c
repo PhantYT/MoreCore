@@ -138,12 +138,25 @@ static void *run_attached_fixture(void *input) {
     int passed = env != NULL &&
         (*vm)->GetEnv(vm, &current, JNI_VERSION_24) == JNI_OK && current == raw;
     if (passed) {
+        jclass expected = (*env)->FindClass(env, "java/lang/IllegalStateException");
+        if (expected == NULL) {
+            passed = 0;
+        } else {
+            // Recover on the same attached thread before making another call.
+            jvalue invalid[] = {{.i = 8}, {.i = 8}};
+            (void)(*env)->CallStaticIntMethodA(env, fixture->global_fixture, fixture->advance, invalid);
+            passed = take_expected_exception(env, expected);
+            (*env)->DeleteLocalRef(env, expected);
+        }
+    }
+    if (passed) {
         jvalue args[] = {{.i = 8}, {.i = 13}};
         jint result = (*env)->CallStaticIntMethodA(env, fixture->global_fixture, fixture->advance, args);
         passed = result == 13 && !(*env)->ExceptionCheck(env);
-        if ((*env)->ExceptionCheck(env)) {
-            (*env)->ExceptionClear(env);
-        }
+    }
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        passed = 0;
     }
     if ((*vm)->DetachCurrentThread(vm) != JNI_OK) {
         return NULL;
@@ -308,7 +321,7 @@ int main(int argc, char **argv) {
     if (callback) {
         puts("JNI fixture: phase 0 -> 3 -> 8; invalid transition exception caught and cleared");
         puts("JNI owned upcall: 0,75,86,0; 4 calls; unregistered");
-        puts("JNI worker attachment: detached -> attached -> detached; phase 8 -> 13 -> 21");
+        puts("JNI worker attachment: detached -> attached -> detached; exception cleared before phase 8 -> 13 -> 21");
     }
     return 0;
 }

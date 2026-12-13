@@ -53,6 +53,11 @@ pub(super) fn partial_landing_height(x: f64, y: f64, z: f64, height: f64) -> boo
     center(x) && center(z) && ((y - y.floor()) - height).abs() < 0.001
 }
 
+/// A wool carpet over known ordinary stone has an exact 1/16-block top.
+pub(super) fn wool_on_stone_landing([x, y, z]: [f64; 3], wool_carpet: bool, support: Option<&str>) -> bool {
+    wool_carpet && support == Some("stone") && partial_landing_height(x, y, z, 1.0 / 16.0)
+}
+
 /// A top slab's whole upper face supports a landing even though the
 /// block's scalar light filter is not that of an opaque full cube.
 pub(super) fn dry_upper_stone_slab(name: &str, slab_type: Option<&str>, waterlogged: Option<&str>) -> bool {
@@ -216,6 +221,17 @@ impl FallTracker {
 #[cfg(test)]
 mod tests {
     use super::{FallSurface::*, *};
+
+    #[test]
+    fn exact_wool_on_stone_landing_needs_the_carpet_top_and_known_support() {
+        let feet = [0.5, 4.0625, -0.5];
+        assert!(wool_on_stone_landing(feet, true, Some("stone")));
+        assert!(!wool_on_stone_landing([0.5, 4.08, -0.5], true, Some("stone")));
+        assert!(!wool_on_stone_landing([0.01, 4.0625, -0.5], true, Some("stone")));
+        assert!(!wool_on_stone_landing(feet, false, Some("stone")));
+        assert!(!wool_on_stone_landing(feet, true, None));
+        assert!(!wool_on_stone_landing(feet, true, Some("hay_block")));
+    }
 
     #[test]
     fn exact_dry_upper_stone_slab_support_excludes_other_types_and_water() {

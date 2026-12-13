@@ -45,9 +45,62 @@ pub fn after_floor_break(
     BlockState::default_of("water").filter(|&state| free_source(state))
 }
 
+/// A tall seagrass pair restores two contained sources together. An
+/// unknown, missing or different upper half is never reconstructed.
+pub fn tall_after_floor_break(
+    lower: BlockState,
+    upper: Option<BlockState>,
+    original_floor: Option<BlockState>,
+    new_floor: BlockState,
+) -> Option<BlockState> {
+    if !lower.is_valid()
+        || lower.block().name != "tall_seagrass"
+        || lower.get("half") != Some("lower")
+        || lower
+            .with("half", "upper")
+            .is_none_or(|expected| upper != Some(expected))
+        || !original_floor.is_some_and(known_floor)
+        || !new_floor.is_valid()
+        || !new_floor.is_air()
+    {
+        return None;
+    }
+    BlockState::parse("water[level=0]")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_tall_pair_releases_source_only_on_direct_known_floor_break() {
+        let lower = BlockState::parse("tall_seagrass[half=lower]").unwrap();
+        let upper = lower.with("half", "upper").unwrap();
+        let dirt = BlockState::default_of("dirt");
+        let water = BlockState::parse("water[level=0]");
+        assert_eq!(
+            tall_after_floor_break(lower, Some(upper), dirt, BlockState::AIR),
+            water
+        );
+        assert_eq!(
+            tall_after_floor_break(lower, Some(lower), dirt, BlockState::AIR),
+            None
+        );
+        assert_eq!(tall_after_floor_break(lower, water, dirt, BlockState::AIR), None);
+        assert_eq!(tall_after_floor_break(lower, None, dirt, BlockState::AIR), None);
+        assert_eq!(
+            tall_after_floor_break(upper, Some(lower), dirt, BlockState::AIR),
+            None
+        );
+        assert_eq!(
+            tall_after_floor_break(lower, Some(upper), None, BlockState::AIR),
+            None
+        );
+        assert_eq!(
+            tall_after_floor_break(lower, Some(upper), dirt, dirt.unwrap()),
+            None
+        );
+    }
 
     #[test]
     fn exact_short_seagrass_needs_known_upper_source_to_grow_both_halves() {

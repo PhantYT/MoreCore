@@ -22,6 +22,7 @@ const lavaWetSlabFixture = process.env.MC_PLAIN_LAVA_WET_SLAB === '1'
 const lavaFixture = process.env.MC_PLAIN_LAVA_WATER === '1'
 const lavaCobble = process.env.MC_PLAIN_LAVA_COBBLE === '1'
 const lavaFlowing = lavaCobble || process.env.MC_PLAIN_LAVA_FLOWING === '1'
+const tallSeagrassFloorFixture = process.env.MC_PLAIN_TALL_SEAGRASS_FLOOR === '1'
 const seagrassFertilizeFixture = process.env.MC_PLAIN_SEAGRASS_FERTILIZE === '1'
 const seagrassSandFixture = process.env.MC_PLAIN_SEAGRASS_SAND_SUPPORT === '1'
 const seagrassFixture = process.env.MC_PLAIN_SEAGRASS_SUPPORT === '1' || seagrassSandFixture || seagrassFertilizeFixture
@@ -206,7 +207,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || lilyFrostFixture || noteSwitchFixture || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || tallSeagrassFloorFixture || lilyFrostFixture || noteSwitchFixture || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (floorBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       (ceilingBellFixture && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
@@ -264,6 +265,8 @@ async function launch (label, experimental) {
       (farmlandWaterFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\nexperimental-farmland-tilling = true\n' : '') +
       (farmlandWaterFixture && experimental ? 'experimental-farmland-water-edits = true\n' : '') +
       (seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:${seagrassSandFixture ? 'sand' : 'dirt'},${seagrassFertilizeFixture ? '2*' : ''}minecraft:water[level=0]"\n` : '') +
+      (tallSeagrassFloorFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:tall_seagrass[half=lower],minecraft:tall_seagrass[half=upper]"\n' : '') +
+      (tallSeagrassFloorFixture && experimental ? 'experimental-seagrass-support = true\n' : '') +
       (seagrassFertilizeFixture ? 'experimental-seagrass-support = true\n' : '') +
       (seagrassFertilizeFixture && experimental ? 'experimental-crop-fertilization = true\n' : '') +
       (seagrassFixture && !seagrassFertilizeFixture && experimental ? 'experimental-seagrass-support = true\n' : '') +
@@ -401,7 +404,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : (basaltFixture || lavaWetSlabFixture) ? 'lava' : slabDrainFixture ? drainSlabName : lilyFrostFixture ? 'frosted_ice' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - 1, Math.floor(z)))?.name === (netherDrying ? 'netherrack' : (basaltFixture || lavaWetSlabFixture) ? 'lava' : slabDrainFixture ? drainSlabName : lilyFrostFixture ? 'frosted_ice' : tallSeagrassFloorFixture ? 'tall_seagrass' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -3190,6 +3193,27 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(have(control, 'sea_pickle') && prop(control, 'waterlogged', true) && prop(control, 'pickles', 1),
       'wet support update touched its separately supported neighbor')
     console.log(`PASS ${actor.version}: ${enabled ? 'waterlogged pickle pair restores source on exact floor break; dry and separate wet pickles unchanged' : 'wet sea pickle support updates remain disabled'}.`)
+    return
+  }
+  if (tallSeagrassFloorFixture) {
+    const lower = at(0, 2).offset(0, -1, 0)
+    const upper = lower.offset(0, 1, 0)
+    const floor = lower.offset(0, -1, 0)
+    const flank = lower.offset(-1, 0, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const prop = (pos, k, v) => both(state => property(state, pos, k) === String(v))
+    const exact = (pos, half) => have(pos, 'tall_seagrass') && prop(pos, 'half', half)
+    const source = pos => have(pos, 'water') && prop(pos, 'level', 0)
+    assert.ok(exact(lower, 'lower') && exact(upper, 'upper') && have(floor, 'dirt') &&
+      exact(flank, 'lower') && exact(flank.offset(0, 1, 0), 'upper'), 'exact two tall seagrass pairs required')
+    actor.bot._client.write('block_dig', { status: 0, location: floor, face: 1, sequence: ++actor.sequence })
+    await wait(() => have(floor, 'air'), 'actual soil beneath tall seagrass did not break')
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: actual soil broken beneath an exact tall seagrass pair (flag ${enabled}).`)
+    await wait(() => enabled ? source(lower) && source(upper) : exact(lower, 'lower') && exact(upper, 'upper'),
+      'exact rooted tall seagrass did not release its two sources')
+    assert.ok(exact(flank, 'lower') && exact(flank.offset(0, 1, 0), 'upper'), 'neighboring intact grass changed')
+    console.log(`PASS ${actor.version}: only confirmed tall seagrass pair follows the floor edit (flag ${enabled}).`)
     return
   }
   if (seagrassFertilizeFixture) {
