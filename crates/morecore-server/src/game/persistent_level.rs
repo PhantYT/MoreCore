@@ -1657,8 +1657,12 @@ fn import_selected(
                     )
                     .map_err(|e| at_chunk(&e))?;
                     if metadata.spawn.chunk() == pos {
-                        if requested_spawn.is_some() && !safe_import_spawn(verified.chunk(), metadata.spawn) {
-                            return Err("spawn needs a dry safe solid floor and clear feet/head in the selected terrain".into());
+                        if requested_spawn.is_some() {
+                            validate_import_spawn(verified.chunk(), metadata.spawn)
+                                .map_err(|detail| format!(
+                                    "spawn {}, {}, {} in {} needs a dry safe solid floor and clear feet/head: {detail}",
+                                    metadata.spawn.x, metadata.spawn.y, metadata.spawn.z, dimension.key()
+                                ))?;
                         }
                         have_spawn_chunk = true;
                     }
@@ -1774,15 +1778,33 @@ fn seen_import_spawn_column(chunk: morecore_types::ChunkPos, min_y: i32, height:
     chunk == p.chunk() && relative_y >= 1 && relative_y + 1 < i64::from(height)
 }
 
+#[cfg(test)]
 fn safe_import_spawn(chunk: &morecore_world::Chunk, p: BlockPos) -> bool {
+    validate_import_spawn(chunk, p).is_ok()
+}
+
+fn validate_import_spawn(chunk: &morecore_world::Chunk, p: BlockPos) -> Result<(), String> {
     // Chunk::block returns synthetic air outside its vertical range and wraps
     // local x/z. A checked import landing needs all three real cells.
     if !seen_import_spawn_column(chunk.pos(), chunk.min_y(), chunk.height(), p) {
-        return false;
+        return Err("floor, feet and head must all be inside the loaded chunk".into());
     }
     let state = |y| chunk.block(p.x, y, p.z).block().name;
-    let air = |y| matches!(state(y), "air" | "cave_air" | "void_air");
-    air(p.y) && air(p.y + 1) && stable_spawn_floor(state(p.y - 1))
+    validate_spawn_blocks(state(p.y), state(p.y + 1), state(p.y - 1))
+}
+
+fn validate_spawn_blocks(feet: &str, head: &str, floor: &str) -> Result<(), String> {
+    let air = |name| matches!(name, "air" | "cave_air" | "void_air");
+    if !air(feet) {
+        return Err(format!("feet are blocked by minecraft:{feet}"));
+    }
+    if !air(head) {
+        return Err(format!("head is blocked by minecraft:{head}"));
+    }
+    if !stable_spawn_floor(floor) {
+        return Err(format!("floor minecraft:{floor} is not a supported safe surface"));
+    }
+    Ok(())
 }
 
 fn stable_spawn_floor(name: &str) -> bool {
@@ -2354,6 +2376,23 @@ mod tests {
             384,
             BlockPos::new(-1, 319, 0)
         ));
+    }
+
+    #[test]
+    fn import_reports_which_spawn_cell_needs_changing() {
+        assert!(validate_spawn_blocks("cave_air", "void_air", "stone").is_ok());
+        assert_eq!(
+            validate_spawn_blocks("water", "air", "stone").unwrap_err(),
+            "feet are blocked by minecraft:water"
+        );
+        assert_eq!(
+            validate_spawn_blocks("air", "moss_carpet", "stone").unwrap_err(),
+            "head is blocked by minecraft:moss_carpet"
+        );
+        assert_eq!(
+            validate_spawn_blocks("air", "air", "mud").unwrap_err(),
+            "floor minecraft:mud is not a supported safe surface"
+        );
     }
 
     #[test]

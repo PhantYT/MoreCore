@@ -56,8 +56,8 @@ pub fn strike_wall(
     }
 }
 
-/// Reconcile an isolated floor bell on verified stone with adjacent redstone
-/// blocks only. The optional strike is emitted after the rising edge commits.
+/// Reconcile a floor bell on verified stone with adjacent direct sources
+/// only. The optional strike is emitted after the rising edge commits.
 pub fn direct_floor_power(
     state: BlockState,
     adjacent: [Option<BlockState>; 6],
@@ -76,10 +76,12 @@ pub fn direct_floor_power(
     let facing = Direction::ALL
         .into_iter()
         .find(|side| side.is_horizontal() && state.get("facing") == Some(side.name()))?;
-    let powered = adjacent
-        .into_iter()
-        .flatten()
-        .any(|s| s.block().name == "redstone_block");
+    let powered = adjacent.into_iter().flatten().any(|source| {
+        use super::toggle_use::{ButtonPress, press_button};
+        source.block().name == "redstone_block"
+            || (source.block().name == "lever" && source.get("powered") == Some("true"))
+            || press_button(source) == Some(ButtonPress::AlreadyPowered)
+    });
     let value = if powered { "true" } else { "false" };
     if state.get("powered")? == value {
         return None;
@@ -120,6 +122,31 @@ mod tests {
         assert_eq!(direct_floor_power(on, cells), Some((off, None)));
         cells[floor] = Some(parse("oak_slab[type=top]"));
         cells[north] = redstone;
+        assert_eq!(direct_floor_power(off, cells), None);
+    }
+
+    #[test]
+    fn floor_bell_accepts_pressed_timed_button_and_powered_lever_without_retrigger() {
+        let parse = |s| BlockState::parse(s).unwrap();
+        let off = parse("bell[attachment=floor,facing=east,powered=false]");
+        let on = off.with("powered", "true").unwrap();
+        let mut cells = [Some(BlockState::AIR); 6];
+        cells[Direction::Down.id() as usize] = Some(parse("stone"));
+        let east = Direction::East.id() as usize;
+        let north = Direction::North.id() as usize;
+        for name in ["stone_button", "oak_button", "lever"] {
+            let switch = parse(name);
+            cells[east] = Some(switch);
+            assert_eq!(direct_floor_power(off, cells), None);
+            cells[east] = switch.with("powered", "true");
+            assert_eq!(direct_floor_power(off, cells), Some((on, Some(Direction::East))));
+            cells[north] = Some(parse("redstone_block"));
+            cells[east] = Some(switch);
+            assert_eq!(direct_floor_power(on, cells), None);
+            cells[north] = Some(BlockState::AIR);
+            assert_eq!(direct_floor_power(on, cells), Some((off, None)));
+        }
+        cells[east] = Some(parse("stone_pressure_plate[powered=true]"));
         assert_eq!(direct_floor_power(off, cells), None);
     }
 

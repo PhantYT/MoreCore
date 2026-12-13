@@ -58,7 +58,8 @@ assert.ok(fixtureStorageMetal === null || ['iron', 'gold', 'copper', 'raw_copper
   'Choose iron, gold, copper or raw_copper for storage crafting')
 // The metal variants use the same material tracking and compact/unpack fixture.
 const testWorkbenchGlowstoneLamp = process.env.MC_PLAIN_WORKBENCH_GLOWSTONE_LAMP === '1'
-const testWorkbenchCoalBlock = testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
+const testWorkbenchRails = process.env.MC_PLAIN_WORKBENCH_RAILS === '1'
+const testWorkbenchCoalBlock = testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -1657,6 +1658,42 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 38: 'redstone:1', 40: 'note_block:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: eight 2×2-crafted planks surround center dust, yielding exactly one note block into the numbered hotbar slot.`)
+      return
+    }
+
+    if (testWorkbenchRails) {
+      for (const [ingredient, count, slot] of [
+        ['iron_ingot', 19, 37], ['gold_ingot', 7, 38], ['stick', 5, 39], ['redstone', 3, 40],
+        ['stone_pressure_plate', 2, 41], ['redstone_torch', 2, 42]
+      ]) await receiveFurnaceMaterial(ingredient, count, slot, true)
+      const stage = async (window, source, cells, returnSpare = true) => {
+        let live = await action(window, source, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return returnSpare ? action(live, source, 0, 0) : live
+      }
+      const sides = [1, 3, 4, 6, 7, 9]
+      let live = await stage(await open(), 38, sides)
+      live = await stage(live, 40, [5])
+      live = await stage(live, 41, [8])
+      assert.equal(itemName(live.items[0]), null, 'iron cannot substitute for powered rail gold')
+      await close(await action(live, 0, 1, 0, false))
+      for (const [metal, center, topAndBottom, expected] of [
+        [38, 40, [], 'rail:16'],
+        [39, 40, [[41, [8]]], 'powered_rail:6'],
+        [38, 42, [[41, [8]]], 'detector_rail:6'],
+        [38, 43, [[40, [2, 8]]], 'activator_rail:6']
+      ]) {
+        live = await stage(await open(), metal, sides)
+        live = await stage(live, center, [5])
+        for (const [source, cells] of topAndBottom) live = await stage(live, source, cells)
+        assert.equal(itemName(live.items[0]), expected)
+        await close(await action(live, 0, 1, 0))
+      }
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'iron_ingot:1', 38: 'gold_ingot:1',
+        39: 'stick:1', 40: 'redstone:1', 41: 'stone_pressure_plate:1', 42: 'redstone_torch:1',
+        34: 'activator_rail:6', 35: 'detector_rail:6', 43: 'powered_rail:6', 44: 'rail:16' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: four exact rail recipes accept only their own ingredients.`)
       return
     }
 

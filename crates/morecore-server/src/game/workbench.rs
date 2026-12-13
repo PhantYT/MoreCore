@@ -140,6 +140,7 @@ enum Ingredient {
     BrewingStone,
     BlazeRod,
     RedstoneTorch,
+    StonePressurePlate,
     Stone,
     Glass,
     Sandstone,
@@ -197,6 +198,7 @@ impl Ingredient {
             "soul_torch" => Some(Self::SoulTorch),
             "blackstone" | "cobbled_deepslate" => Some(Self::BrewingStone),
             "blaze_rod" => Some(Self::BlazeRod),
+            "stone_pressure_plate" => Some(Self::StonePressurePlate),
             "redstone_torch" => Some(Self::RedstoneTorch),
             "stone" => Some(Self::Stone),
             "glass" => Some(Self::Glass),
@@ -390,6 +392,11 @@ impl Workbench {
                 .zip(&materials)
                 .all(|(cell, material)| cell.is_none() || *material == Some(ingredient))
         };
+        let rail_sides = |metal| {
+            [0, 2, 3, 5, 6, 8]
+                .into_iter()
+                .all(|index| materials[index] == Some(metal))
+        };
         let full_copper =
             |ingredient| matches!(ingredient, Ingredient::CopperBlock | Ingredient::CuttableCopper);
         let (output, count) = match mask {
@@ -413,6 +420,29 @@ impl Workbench {
                         .all(|index| materials[index] == Some(Redstone)) =>
             {
                 ("redstone_lamp", 1)
+            }
+            0b101_111_101 if materials[4] == Some(Stick) && rail_sides(Iron) => ("rail", 16),
+            0b111_111_101
+                if materials[4] == Some(Stick)
+                    && materials[7] == Some(Redstone)
+                    && rail_sides(Ingredient::Gold) =>
+            {
+                ("powered_rail", 6)
+            }
+            0b111_111_101
+                if materials[4] == Some(Ingredient::StonePressurePlate)
+                    && materials[7] == Some(Redstone)
+                    && rail_sides(Iron) =>
+            {
+                ("detector_rail", 6)
+            }
+            CELLS
+                if materials[1] == Some(Stick)
+                    && materials[4] == Some(Ingredient::RedstoneTorch)
+                    && materials[7] == Some(Stick)
+                    && rail_sides(Iron) =>
+            {
+                ("activator_rail", 6)
             }
             HOLLOW_RING if uniform(Cobble) => ("furnace", 1),
             HOLLOW_RING if uniform(Plank) => ("chest", 1),
@@ -2064,6 +2094,73 @@ mod tests {
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_rail_recipes_check_both_columns_and_center() {
+        for (metal, center, top, bottom, output) in [
+            ("iron_ingot", "stick", None, None, Some(("rail", 16))),
+            (
+                "gold_ingot",
+                "stick",
+                None,
+                Some("redstone"),
+                Some(("powered_rail", 6)),
+            ),
+            (
+                "iron_ingot",
+                "stone_pressure_plate",
+                None,
+                Some("redstone"),
+                Some(("detector_rail", 6)),
+            ),
+            (
+                "iron_ingot",
+                "redstone_torch",
+                Some("stick"),
+                Some("stick"),
+                Some(("activator_rail", 6)),
+            ),
+            ("iron_ingot", "stick", None, Some("redstone"), None),
+            ("gold_ingot", "stone_pressure_plate", None, Some("redstone"), None),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item(metal, 7));
+            backpack[28] = Some(item(center, 2));
+            if let Some(name) = top {
+                backpack[29] = Some(item(name, 2));
+            } else if let Some(name) = bottom {
+                backpack[29] = Some(item(name, 1));
+            }
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for cell in [1, 3, 4, 6, 7, 9] {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            assert!(bench.pickup(38, 0));
+            assert!(bench.pickup(5, 1));
+            assert!(bench.pickup(38, 0));
+            if top.or(bottom).is_some() {
+                assert!(bench.pickup(39, 0));
+                if top.is_some() {
+                    assert!(bench.pickup(2, 1));
+                }
+                if bottom.is_some() {
+                    assert!(bench.pickup(8, 1));
+                }
+            }
+            assert_eq!(bench.result(), output.map(|(name, count)| item(name, count)));
+            if let Some((name, count)) = output {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item(name, count)));
+                assert_eq!(plan.backpack[27], Some(item(metal, 1)));
+                assert_eq!(plan.backpack[28], Some(item(center, 1)));
+                assert_eq!(plan.backpack[29], None);
+            } else {
+                assert!(bench.craft_plan(false).is_none());
             }
         }
     }

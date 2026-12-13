@@ -122,7 +122,7 @@ try {
   console.log('Default import independently rejected the saved spawn outside available terrain.')
 
   const obstructed = join(root, 'obstructed')
-  assert.match(run(at(3, 79, 3, obstructed), 1).stderr, /clear feet\/head/)
+  assert.match(run(at(3, 79, 3, obstructed), 1).stderr, /spawn 3, 79, 3 in minecraft:overworld.*feet are blocked by minecraft:deepslate/)
   await absent(join(obstructed, 'morecore.toml'))
   const outside = join(root, 'outside')
   assert.match(run(at(16, 80, 3, outside), 1).stderr, /not in a fully generated chunk/)
@@ -160,6 +160,7 @@ try {
       assert.match(result.stdout, /Imported 1/)
       assert.deepEqual(await readFile(join(out, 'morecore-world', 'region', 'r.0.0.mca')), bytes)
     } else {
+      assert.match(result.stderr, /floor minecraft:mud is not a supported safe surface/)
       await absent(join(out, 'morecore.toml'))
     }
     assert.deepEqual(await readFile(file), bytes)

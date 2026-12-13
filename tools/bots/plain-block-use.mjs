@@ -117,7 +117,8 @@ const bubbleSupport = magmaBubbleFixture ? 'magma_block' : 'soul_sand'
 const bubbleCounterSupport = magmaBubbleFixture ? 'soul_sand' : 'magma_block'
 const bubbleDirection = magmaBubbleFixture ? 'downward' : 'upward'
 const soulBubbleFlowing = process.env.MC_PLAIN_SOUL_BUBBLE_FLOWING === '1'
-const poweredFloorBellFixture = process.env.MC_PLAIN_POWERED_FLOOR_BELL === '1'
+const poweredFloorBellSwitchFixture = process.env.MC_PLAIN_POWERED_FLOOR_BELL_SWITCH === '1'
+const poweredFloorBellFixture = poweredFloorBellSwitchFixture || process.env.MC_PLAIN_POWERED_FLOOR_BELL === '1'
 const floorBellFixture = process.env.MC_PLAIN_FLOOR_BELL_RING === '1'
 const ceilingChainBellFixture = process.env.MC_PLAIN_CEILING_CHAIN_BELL_RING === '1'
 const ceilingSlabBellFixture = process.env.MC_PLAIN_CEILING_SLAB_BELL_RING === '1'
@@ -226,7 +227,7 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || concreteWetCandleFixture || wetRailFloorFixture || copperBarsWaxFixture || powderSnowyGroundFixture || tallSeagrassFloorFixture || lilyFrostFixture || noteSwitchFixture || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || poweredFloorBellSwitchFixture || concreteWetCandleFixture || wetRailFloorFixture || copperBarsWaxFixture || powderSnowyGroundFixture || tallSeagrassFloorFixture || lilyFrostFixture || noteSwitchFixture || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (wetRailFloorFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:stone,minecraft:water"\n' : '') +
       ((floorBellFixture || poweredFloorBellFixture) && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
@@ -309,7 +310,7 @@ async function launch (label, experimental) {
       (concreteWetSlabFixture ? 'experimental-water-bucket-slab = true\n' : '') +
       ((concreteFixture || concreteWetLanternFixture) ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       ((concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture || concreteWetCandleFixture) && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
-      (experimental || concreteWetCandleFixture || railButtonFixture || railLeverFixture || trapdoorLeverFixture || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
+      (experimental || poweredFloorBellSwitchFixture || concreteWetCandleFixture || railButtonFixture || railLeverFixture || trapdoorLeverFixture || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
       ((poweredFloorBellFixture && experimental) || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || (notePowerFixture && (experimental || !noteSwitchFixture)) || (trapdoorPowerFixture && (experimental || !trapdoorLeverFixture)) || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
       (hopperLockFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
@@ -1080,6 +1081,35 @@ async function check (server, actor, viewer, enabled) {
     await place('bell', 1, bell)
     assert.ok(powered(false) && both(state => property(state, bell, 'attachment') === 'floor' &&
       property(state, bell, 'facing') === 'south'), 'actual unpowered south-facing floor bell missing')
+    if (poweredFloorBellSwitchFixture) {
+      await place('oak_button', 2, north)
+      await place('lever', 3, west)
+      const active = (p, value) => both(state => property(state, p, 'powered') === String(value))
+      assert.ok(active(north, false) && active(west, false) && powered(false) && rings(0),
+        'native button and lever must start unpowered')
+      const toggle = p => { select(4); use(p, 1, [0.5, 1, 0.5]) }
+      toggle(north)
+      await wait(() => active(north, true), 'actual attached floor button did not press')
+      console.log(`CONTROL ${actor.version}: actual adjacent oak button pressed beside the floor bell (flag ${enabled}).`)
+      await wait(() => powered(enabled) && rings(enabled ? 1 : 0), 'timed button did not deliver the expected floor bell edge')
+      await wait(() => active(north, false) && powered(false), 'timer failed to release floor bell')
+      assert.ok(rings(enabled ? 1 : 0), 'timer release rang again')
+      toggle(west)
+      await wait(() => active(west, true) && powered(enabled) && rings(enabled ? 2 : 0), 'lever rising edge did not ring')
+      toggle(north)
+      await wait(() => active(north, true), 'second button press did not begin')
+      toggle(west)
+      await wait(() => active(west, false) && active(north, true) && powered(enabled),
+        'lever-to-button handoff interrupted the bell latch')
+      assert.ok(rings(enabled ? 2 : 0), 'handoff rang without a new rising edge')
+      await wait(() => active(north, false) && powered(false), 'final button release retained power')
+      await sendFence()
+      assert.ok(rings(enabled ? 2 : 0), 'falling edge produced an extra bell packet')
+      for (const events of actions) assert.ok(events.every(event => event.byte1 === 1 && event.byte2 === 3),
+        'switch-powered bell did not swing in its own facing')
+      console.log(`PASS ${actor.version}: actual button/timer and lever handoff honor bell opt-in (flag ${enabled}).`)
+      return
+    }
     await place('redstone_block', 2, diagonal)
     await sendFence()
     assert.ok(powered(false) && rings(0), 'diagonal source affected floor bell')
