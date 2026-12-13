@@ -23,6 +23,7 @@ const testPeaceful = process.env.MC_VITALS_PEACEFUL === '1'
 const testStarvation = process.env.MC_VITALS_STARVATION === '1'
 const testEnvironmentalHurt = process.env.MC_VITALS_ENVIRONMENT_HURT === '1'
 const testFenceFall = process.env.MC_VITALS_OAK_FENCE_FALL === '1'
+const testFarmlandFall = process.env.MC_VITALS_FARMLAND_FALL === '1'
 const testCarpetFall = process.env.MC_VITALS_WOOL_CARPET_FALL === '1'
 const testUpperSlabFall = process.env.MC_VITALS_UPPER_SLAB_FALL === '1'
 const testSlabFall = process.env.MC_VITALS_LOWER_SLAB_FALL === '1'
@@ -84,11 +85,12 @@ async function launch (label, experimental, starvation) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || testDrowning || testCarpetFall) {
+  if (experimental || testDrowning || testCarpetFall || testFarmlandFall) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
       (experimental ? 'experimental-vitals = true\n' : '') +
       (experimental && testCampfire ? 'experimental-campfire-contact = true\n' : '') +
       (experimental && testPlainHelmetAir ? 'experimental-melee = true\nexperimental-combat-gear = true\n' : '') +
+      (testFarmlandFall ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:farmland"\n' : '') +
       (testCarpetFall ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:stone"\n' : '') +
       (testDrowning ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block,3*minecraft:water"\n' : '') +
       (starvation?.enabled ? 'experimental-starvation = true\n' : '') +
@@ -549,7 +551,7 @@ async function check (server, state, index, enabled) {
     const to = [x, y, z]
     state.bot.chat('/tp ' + to.join(' '))
     await wait(() => state.positions > previous && same(state.position, to), 'fixture teleport not observed')
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), 3, Math.floor(z)))?.name === (testCarpetFall ? 'stone' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), 3, Math.floor(z)))?.name === (testFarmlandFall ? 'farmland' : testCarpetFall ? 'stone' : 'grass_block'),
       'flat fixture terrain not loaded')
     await sendFence()
   }
@@ -951,6 +953,29 @@ async function check (server, state, index, enabled) {
     await sendFence()
     expectUnchanged(after, 'repeated landing cannot charge a second fall')
     console.log(`PASS ${state.version}: known dry cardinal crossing ${enabled ? 'keeps one exact fall trace, not diagonal' : 'keeps fall damage disabled'}.`)
+    return
+  }
+
+  if (testFarmlandFall) {
+    const floor = () => state.bot.blockAt(new Vec3(Math.floor(x), 3, Math.floor(z)))
+    const landing = 3 + 15 / 16
+    const peak = landing + 6.5
+    const land = async y => {
+      await tele(peak - 0.5)
+      assert.equal(Number(floor()?.getProperties().moisture), 0, 'ordinary dry farmland fixture missing')
+      await trip([[peak, false], [peak - 0.5, false], [peak - 1.5, false], [8, false], [6, false], [y, true]])
+    }
+    const before = state.health.length
+    await land(landing + 0.015)
+    expectUnchanged(before, 'grounded packet above farmland is not a landing')
+    await land(landing)
+    if (enabled) await expectLast([16, 20, 5], 'exact farmland top must charge four fall damage once', before)
+    else expectUnchanged(before, 'farmland damage remains opt-in')
+    const after = state.health.length
+    await trip([[landing, true], [landing, true]])
+    expectUnchanged(after, 'repeated farmland landing cannot charge a second fall')
+    assert.equal(floor()?.name, 'farmland', 'fall accounting must not replace the plot')
+    console.log(`PASS ${state.version}: exact dry farmland landing ${enabled ? 'charges one fall' : 'keeps damage disabled'}, no terrain edits.`)
     return
   }
 

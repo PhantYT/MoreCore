@@ -2237,6 +2237,8 @@ impl Region {
                     let name = floor.block().name;
                     let (height, surface) = if name == "honey_block" {
                         (15.0 / 16.0, FallSurface::ReducedDamage)
+                    } else if let Some(top) = super::fall::farmland_top(name, floor.get("moisture")) {
+                        (top, FallSurface::Landed)
                     } else if name.ends_with("_bed") && matches!(floor.get("part"), Some("head" | "foot")) {
                         (9.0 / 16.0, FallSurface::Bed)
                     } else if super::mining::dry_stone_slab_floor(floor, y - y.floor()) {

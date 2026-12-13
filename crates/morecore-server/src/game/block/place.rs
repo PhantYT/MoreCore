@@ -1320,11 +1320,20 @@ pub(in crate::game) fn banner_uses_stone_support(
 }
 
 /// A cake (even with a candle or missing slices) requires a solid block below.
-pub(in crate::game) fn cake_uses_stone_floor(cake: BlockState, support: BlockState, face: Direction) -> bool {
-    face == Up && cake.is_valid() && support.is_valid() && support.block().name == "stone" && {
-        let name = cake.block().name;
-        name == "cake" || name == "candle_cake" || name.ends_with("_candle_cake")
-    }
+pub(in crate::game) fn cake_uses_known_floor(cake: BlockState, support: BlockState, face: Direction) -> bool {
+    face == Up
+        && cake.is_valid()
+        && support.is_valid()
+        // Vanilla's CakeBlock and CandleCakeBlock both check material
+        // solidity, not a fully covered face; lower stone slabs qualify.
+        && (support.block().name == "stone"
+            || (support.block().name == "stone_slab"
+                && matches!(support.get("type"), Some("bottom" | "top" | "double"))
+                && support.get("waterlogged") == Some("false")))
+        && {
+            let name = cake.block().name;
+            name == "cake" || name == "candle_cake" || name.ends_with("_candle_cake")
+        }
 }
 
 fn is_amethyst_growth(name: &str) -> bool {
@@ -3339,8 +3348,8 @@ mod soil_tests {
     }
 
     #[test]
-    fn exact_cakes_detach_only_from_known_stone_directly_below() {
-        let block = |name| BlockState::parse(name).unwrap();
+    fn exact_cakes_detach_only_from_known_stone_or_dry_stone_slab_directly_below() {
+        let block = |name: &str| BlockState::parse(name).unwrap();
         let stone = block("stone");
         for name in [
             "cake[bites=0]",
@@ -3349,12 +3358,18 @@ mod soil_tests {
             "red_candle_cake[lit=true]",
         ] {
             for face in Direction::ALL {
-                assert_eq!(cake_uses_stone_floor(block(name), stone, face), face == Up);
+                assert_eq!(cake_uses_known_floor(block(name), stone, face), face == Up);
+                for half in ["bottom", "top", "double"] {
+                    let slab = block(&format!("stone_slab[type={half},waterlogged=false]"));
+                    assert_eq!(cake_uses_known_floor(block(name), slab, face), face == Up);
+                }
             }
-            assert!(!cake_uses_stone_floor(block(name), block("water"), Up));
+            for outside_scope in ["water", "stone_button", "stone_slab[type=top,waterlogged=true]"] {
+                assert!(!cake_uses_known_floor(block(name), block(outside_scope), Up));
+            }
         }
-        assert!(!cake_uses_stone_floor(block("candle"), stone, Up));
-        assert!(!cake_uses_stone_floor(BlockState(u16::MAX), stone, Up));
+        assert!(!cake_uses_known_floor(block("candle"), stone, Up));
+        assert!(!cake_uses_known_floor(BlockState(u16::MAX), stone, Up));
     }
 
     #[test]

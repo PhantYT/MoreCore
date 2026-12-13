@@ -58,6 +58,13 @@ pub(super) fn wool_on_stone_landing([x, y, z]: [f64; 3], wool_carpet: bool, supp
     wool_carpet && support == Some("stone") && partial_landing_height(x, y, z, 1.0 / 16.0)
 }
 
+/// Ordinary farmland has a full horizontal top at 15/16, with unchanged
+/// collision for all eight exact moisture values. This is not crop trampling.
+pub(super) fn farmland_top(name: &str, moisture: Option<&str>) -> Option<f64> {
+    (name == "farmland" && matches!(moisture, Some("0" | "1" | "2" | "3" | "4" | "5" | "6" | "7")))
+        .then_some(15.0 / 16.0)
+}
+
 /// A top slab's whole upper face supports a landing even though the
 /// block's scalar light filter is not that of an opaque full cube.
 pub(super) fn dry_upper_stone_slab(name: &str, slab_type: Option<&str>, waterlogged: Option<&str>) -> bool {
@@ -221,6 +228,18 @@ impl FallTracker {
 #[cfg(test)]
 mod tests {
     use super::{FallSurface::*, *};
+
+    #[test]
+    fn exact_farmland_top_does_not_depend_on_valid_moisture() {
+        for moisture in 0..=7 {
+            let top = farmland_top("farmland", Some(&moisture.to_string())).unwrap();
+            assert!(partial_landing_height(4.5, 3.9375, -0.5, top));
+            assert!(!partial_landing_height(4.5, 3.9525, -0.5, top));
+        }
+        assert_eq!(farmland_top("dirt", Some("0")), None);
+        assert_eq!(farmland_top("farmland", Some("8")), None);
+        assert_eq!(farmland_top("farmland", None), None);
+    }
 
     #[test]
     fn exact_wool_on_stone_landing_needs_the_carpet_top_and_known_support() {

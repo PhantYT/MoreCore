@@ -1798,6 +1798,16 @@ mod tests {
     #[test]
     #[ignore = "requires the local Mojang-mapped 1.21.11 classpath"]
     fn vanilla_lz4_chunk_loads_and_reopens_as_modified_zlib() {
+        vanilla_chunk_recompression("write-lz4", Compression::Lz4);
+    }
+
+    #[test]
+    #[ignore = "requires the local Mojang-mapped 1.21.11 classpath"]
+    fn vanilla_gzip_chunk_loads_and_reopens_as_modified_zlib() {
+        vanilla_chunk_recompression("write-gzip", Compression::Gzip);
+    }
+
+    fn vanilla_chunk_recompression(write: &str, old_compression: Compression) {
         let f = Fixture::new();
         let (region, path) = f.region(POS);
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1828,11 +1838,11 @@ mod tests {
         let target = BlockPos::new(POS.x * 16, -63, POS.z * 16 + 1);
         original.edit_block(target, stone()).unwrap();
         fs::write(&image, original.document.encode().unwrap()).unwrap();
-        run("write-lz4");
+        run(write);
         let mut handle = RegionFile::open(&path, region).unwrap();
         assert_eq!(
             handle.read_chunk(POS).unwrap().unwrap().compression,
-            Compression::Lz4
+            old_compression
         );
         drop(handle);
 
@@ -1844,7 +1854,7 @@ mod tests {
         assert_eq!(
             fs::read(&path).unwrap(),
             before,
-            "unchanged save replaced Java LZ4"
+            "unchanged save replaced Java {old_compression:?}"
         );
         assert_eq!(chunk.edit_block(target, BlockState::AIR), Some(stone()));
         disk.save_chunk(&mut chunk).unwrap();

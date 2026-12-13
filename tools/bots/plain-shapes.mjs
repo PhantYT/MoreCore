@@ -24,6 +24,7 @@ const wallBellSlabGain = process.env.MC_PLAIN_WALL_BELL_SLAB_GAIN === '1'
 const snowTaggedFloor = process.env.MC_PLAIN_SNOW_TAGGED_COLUMN === '1'
 const snowSupport = snowTaggedFloor || process.env.MC_PLAIN_SNOW_SUPPORT === '1'
 const candleSupport = process.env.MC_PLAIN_CANDLE_SUPPORT === '1'
+const cakeSlabFloor = process.env.MC_PLAIN_CAKE_SLAB_FLOOR === '1'
 const torchHarvest = process.env.MC_PLAIN_TORCH_HARVEST === '1'
 const flowerHarvest = process.env.MC_PLAIN_FLOWER_HARVEST === '1'
 const fungusHarvest = process.env.MC_PLAIN_FUNGUS_HARVEST === '1'
@@ -31,7 +32,7 @@ const rootsHarvest = process.env.MC_PLAIN_NETHER_ROOTS_HARVEST === '1'
 const pickleHarvest = process.env.MC_PLAIN_SEA_PICKLE_HARVEST === '1'
 const tallFlowerHarvest = process.env.MC_PLAIN_TALL_FLOWER_HARVEST === '1'
 const selectedHarvests = [torchHarvest, flowerHarvest, fungusHarvest, rootsHarvest, pickleHarvest, tallFlowerHarvest].filter(Boolean).length
-if (selectedHarvests + Number(candleSupport) + Number(snowSupport) + Number(woodenButtonSupport) + Number(wetLichenSupport) + Number(wallBellSlabGain) > 1) throw new Error('select one special fixture at a time')
+if (selectedHarvests + Number(candleSupport) + Number(snowSupport) + Number(woodenButtonSupport) + Number(wetLichenSupport) + Number(wallBellSlabGain) + Number(cakeSlabFloor) > 1) throw new Error('select one special fixture at a time')
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -68,9 +69,10 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || torchHarvest || pickleHarvest || tallFlowerHarvest || wetLichenSupport) await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
+  if (experimental || torchHarvest || pickleHarvest || tallFlowerHarvest || wetLichenSupport || cakeSlabFloor) await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
     (experimental ? 'experimental-neighbor-connections = true\nexperimental-crop-soil = true\n' : '') +
     (selectedHarvests ? 'experimental-ground-items = true\n' : '') +
+    (cakeSlabFloor ? 'experimental-block-use = true\n' : '') +
     (torchHarvest && experimental ? 'experimental-torch-harvest = true\n' : '') +
     (flowerHarvest && experimental ? 'experimental-small-flower-harvest = true\n' : '') +
     (fungusHarvest && experimental ? 'experimental-fungus-harvest = true\n' : '') +
@@ -353,6 +355,35 @@ async function check (server, actor, viewer, enabled) {
     console.log(`CONTROL ${actor.version}: direct stone support removed from inactive ${name} (flag ${enabled}).`)
     assert.ok(have(button, enabled ? 'air' : name), 'wooden button did not follow direct support opt-in')
     console.log(`PASS ${actor.version}: inactive ${name} only detaches on confirmed backing loss (flag ${enabled}).`)
+    return
+  }
+
+  if (cakeSlabFloor) {
+    const floor = at(0, 2).offset(0, -1, 0)
+    const cake = floor.offset(0, 1, 0)
+    const lateral = cake.offset(1, 0, 0)
+    const have = (pos, name) => states.every(client => block(client, pos)?.name === name)
+    await dig(floor)
+    await place('stone_slab', 0, floor)
+    await checkProps(floor, { type: 'bottom', waterlogged: false }, 'expected exact lower dry stone slab')
+    await place('cake', 1, cake)
+    await checkProps(cake, { bites: 0 }, 'actual cake on lower slab was incomplete')
+    const modern = Boolean(actor.bot.registry.itemsByName.red_candle)
+    const name = modern ? 'red_candle_cake' : 'cake'
+    if (modern) {
+      ladder(cake, 1, 'red_candle')
+      await wait(() => have(cake, name), 'real candle did not decorate native cake')
+      await checkProps(cake, { lit: false }, 'decorated cake did not retain unlit state')
+    }
+    await place('stone', 0, lateral)
+    await dig(lateral)
+    await sendFence()
+    assert.ok(have(cake, name), 'unrelated lateral break detached cake')
+    await dig(floor)
+    await sendFence()
+    console.log(`CONTROL ${actor.version}: actual lower stone slab removed beneath previously replicated ${name}.`)
+    await wait(() => have(cake, enabled ? 'air' : name), 'cake on a real lower stone slab did not obey the exact support-loss setting')
+    console.log(`PASS ${actor.version}: ${name} follows exact slab support (opt-in ${enabled}).`)
     return
   }
 

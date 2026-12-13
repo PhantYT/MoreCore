@@ -38,7 +38,8 @@ class RegionFileInterop {
     public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
-        boolean persistedFixture = args[0].equals("write-lz4") || args[0].equals("verify-nbt");
+        boolean persistedFixture = args[0].equals("write-lz4") || args[0].equals("write-gzip")
+            || args[0].equals("verify-nbt");
         var target = persistedFixture
             ? new ChunkPos(Integer.parseInt(args[2]), Integer.parseInt(args[3])) : new ChunkPos(-1, -32);
         var unused = new ChunkPos(-32, -1);
@@ -46,6 +47,7 @@ class RegionFileInterop {
         var info = new RegionStorageInfo("anvil-interop", Level.OVERWORLD, "chunk");
         var compression = switch (args[0]) {
             case "write-lz4" -> RegionFileVersion.VERSION_LZ4;
+            case "write-gzip" -> RegionFileVersion.VERSION_GZIP;
             case "rewrite-multisector" -> RegionFileVersion.VERSION_NONE;
             default -> RegionFileVersion.VERSION_DEFLATE;
         };
@@ -118,7 +120,7 @@ class RegionFileInterop {
                         }
                     }
                 }
-                case "write-lz4" -> {
+                case "write-lz4", "write-gzip" -> {
                     var bytes = readOwnedChunkFixture(args[4]);
                     try (var output = region.getChunkDataOutputStream(target)) {
                         output.write(bytes);
