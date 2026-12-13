@@ -27,6 +27,8 @@ const BUCKET_LOWER: u16 = BUCKET_UPPER << 3;
 const TRIPWIRE_COLUMN: u16 = (1 << 0) | (1 << 3) | (1 << 6);
 const TRIPWIRE_MIDDLE: u16 = TRIPWIRE_COLUMN << 1;
 const TRIPWIRE_RIGHT: u16 = TRIPWIRE_COLUMN << 2;
+const GRINDSTONE_TOP: u16 = 0b101_111;
+const GRINDSTONE_BOTTOM: u16 = GRINDSTONE_TOP << 3;
 const ROW_TOP: u16 = 0b111;
 const ROW_MIDDLE: u16 = ROW_TOP << 3;
 const ROW_BOTTOM: u16 = ROW_TOP << 6;
@@ -158,6 +160,8 @@ enum Ingredient {
     StonePressurePlate,
     Stone,
     SmoothStone,
+    StoneSlab,
+    SmoothStoneSlab,
     PolishedBlackstone,
     Glass,
     Sandstone,
@@ -220,6 +224,8 @@ impl Ingredient {
             "stone_pressure_plate" => Some(Self::StonePressurePlate),
             "redstone_torch" => Some(Self::RedstoneTorch),
             "polished_blackstone" => Some(Self::PolishedBlackstone),
+            "smooth_stone_slab" => Some(Self::SmoothStoneSlab),
+            "stone_slab" => Some(Self::StoneSlab),
             "smooth_stone" => Some(Self::SmoothStone),
             "stone" => Some(Self::Stone),
             "glass" => Some(Self::Glass),
@@ -539,6 +545,27 @@ impl Workbench {
                 let name =
                     self.exact_material(&materials, |ingredient| ingredient == Ingredient::CutCopper)?;
                 (cut_copper_shapes(name)?.1, 4)
+            }
+            BREWING_TOP | BREWING_BOTTOM
+                if {
+                    let top = if mask == BREWING_TOP { 0 } else { 3 };
+                    materials[top + 1] == Some(Iron)
+                        && materials[top + 3..top + 6]
+                            .iter()
+                            .all(|&part| part == Some(Ingredient::Stone))
+                } =>
+            {
+                ("stonecutter", 1)
+            }
+            GRINDSTONE_TOP | GRINDSTONE_BOTTOM
+                if {
+                    let top = if mask == GRINDSTONE_TOP { 0 } else { 3 };
+                    materials[top..top + 3] == [Some(Stick), Some(Ingredient::StoneSlab), Some(Stick)]
+                        && materials[top + 3] == Some(Plank)
+                        && materials[top + 5] == Some(Plank)
+                } =>
+            {
+                ("grindstone", 1)
             }
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::Stone) => ("stone_slab", 6),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::SmoothStone) => ("smooth_stone_slab", 6),
@@ -2172,6 +2199,81 @@ mod tests {
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_grindstone_and_stonecutter_craft_shapes() {
+        for offset in [0, 3] {
+            for (ingredients, output) in [
+                (
+                    [
+                        ("stone", &[4, 5, 6][..]),
+                        ("iron_ingot", &[2][..]),
+                        ("", &[][..]),
+                        ("", &[][..]),
+                    ],
+                    Some("stonecutter"),
+                ),
+                (
+                    [
+                        ("smooth_stone", &[4, 5, 6][..]),
+                        ("iron_ingot", &[2][..]),
+                        ("", &[][..]),
+                        ("", &[][..]),
+                    ],
+                    None,
+                ),
+                (
+                    [
+                        ("stick", &[1, 3][..]),
+                        ("oak_planks", &[4][..]),
+                        ("birch_planks", &[6][..]),
+                        ("stone_slab", &[2][..]),
+                    ],
+                    Some("grindstone"),
+                ),
+                (
+                    [
+                        ("stick", &[1, 3][..]),
+                        ("oak_planks", &[4][..]),
+                        ("birch_planks", &[6][..]),
+                        ("smooth_stone_slab", &[2][..]),
+                    ],
+                    None,
+                ),
+            ] {
+                let mut backpack = [None; BACKPACK];
+                for (i, (name, cells)) in ingredients.iter().enumerate() {
+                    if !cells.is_empty() {
+                        backpack[27 + i] = Some(item(name, cells.len() as i32 + 1));
+                    }
+                }
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                for (i, (_, cells)) in ingredients.iter().enumerate() {
+                    if cells.is_empty() {
+                        continue;
+                    }
+                    let source = 37 + i as i16;
+                    assert!(bench.pickup(source, 0));
+                    for &cell in *cells {
+                        assert!(bench.pickup(cell + offset, 1));
+                    }
+                    assert!(bench.pickup(source, 0));
+                }
+                if let Some(output) = output {
+                    let plan = bench.craft_plan(false).unwrap();
+                    assert_eq!(plan.backpack[35], Some(item(output, 1)));
+                    for (i, (name, cells)) in ingredients.iter().enumerate() {
+                        if !cells.is_empty() {
+                            assert_eq!(plan.backpack[27 + i], Some(item(name, 1)));
+                        }
+                    }
+                } else {
+                    assert!(bench.craft_plan(false).is_none());
+                    assert_eq!(bench.backpack, backpack);
+                }
             }
         }
     }

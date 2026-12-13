@@ -14,7 +14,8 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
-const hopperPlateFixture = process.env.MC_PLAIN_PLATE_HOPPER_LOCK === '1'
+const hopperWeightedFixture = process.env.MC_PLAIN_WEIGHTED_PLATE_HOPPER_LOCK === '1'
+const hopperPlateFixture = hopperWeightedFixture || process.env.MC_PLAIN_PLATE_HOPPER_LOCK === '1'
 const placedPlateFixture = process.env.MC_PLAIN_PLATE_PLACED_UNDER_PLAYER === '1'
 const weightedFloorLoss = process.env.MC_PLAIN_WEIGHTED_FLOOR_LOSS === '1'
 const weightedFixture = process.env.MC_PLAIN_WEIGHTED_PLATES === '1'
@@ -66,7 +67,7 @@ async function launch (label, experimental) {
     (hopperPlateFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
     (experimental || weightedFixture || weightedFloorLoss || hopperPlateFixture ? 'experimental-pressure-plates = true\n' : '') +
     (weightedFixture ? 'experimental-flat-wire = true\n' : '') +
-    ((weightedFloorLoss || ((weightedFixture || placedPlateFixture) && experimental)) ? 'experimental-weighted-plates = true\n' : '') +
+    ((hopperWeightedFixture || weightedFloorLoss || ((weightedFixture || placedPlateFixture) && experimental)) ? 'experimental-weighted-plates = true\n' : '') +
     (weightedFloorLoss && experimental ? 'experimental-neighbor-connections = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -203,17 +204,26 @@ async function check (server, actor, viewer, enabled) {
     const names = (pos, name) => both(state => block(state, pos)?.name === name)
     const hopperReady = ready => names(hopper, 'hopper') && prop(hopper, 'enabled', ready) &&
       prop(hopper, 'facing', 'down')
-    await place('stone_pressure_plate', 1, plate)
+    const pulse = n => hopperWeightedFixture ? prop(plate, 'power', n) : plateOn(n !== 0)
+    await place(hopperWeightedFixture ? 'light_weighted_pressure_plate' : 'stone_pressure_plate', 1, plate)
     await place('hopper', 2, hopper)
-    await wait(() => plateOn(false) && hopperReady(true), 'hopper or source was unexpectedly active')
+    await wait(() => pulse(0) && hopperReady(true), 'hopper or source was unexpectedly active')
     positionPacket(viewer, foot, true)
-    await wait(() => plateOn(true), 'actual grounded player did not activate adjacent plate')
+    await wait(() => pulse(1), 'actual grounded player did not activate adjacent plate')
     await sendFence(viewer)
     console.log(`CONTROL ${actor.version}: actual pressed plate beside a real downward hopper.`)
     await wait(() => hopperReady(!enabled), 'pressed adjacent plate did not apply exact hopper lock', 3000)
+    if (hopperWeightedFixture) {
+      positionPacket(actor, [plate.x + 0.25, foot[1], plate.z + 0.25], true)
+      await wait(() => pulse(2), 'second actual player did not increase light pressure plate strength')
+      assert.ok(hopperReady(!enabled), 'nonzero weight change unlocked hopper')
+      positionPacket(actor, anchor, true)
+      await wait(() => pulse(1), 'removing one player did not return weighted plate to one')
+      assert.ok(hopperReady(!enabled), 'decreasing nonzero weight unlocked hopper')
+    }
     await place('redstone_block', 3, source)
     positionPacket(viewer, observer, true)
-    await wait(() => plateOn(false), 'ordinary plate did not release')
+    await wait(() => pulse(0), 'pressure plate did not release')
     assert.ok(hopperReady(!enabled), 'loss of one of two known sources unlocked hopper')
     select(4)
     actor.bot._client.write('block_dig', { status: 0, location: source, face: 1, sequence: ++actor.sequence })

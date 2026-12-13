@@ -1214,6 +1214,38 @@ pub fn import_pregen_group(
     import_pregen_group_at_spawns(source, destination, None, nether_spawn, end_spawn)
 }
 
+fn check_group_spawn_record(source: &Path, dimension: Dimension, spawn: BlockPos) -> Result<(), String> {
+    use morecore_world::anvil::{ChunkPayload, RegionFile, RegionPos};
+
+    let chunk = spawn.chunk();
+    let region_pos = RegionPos::from_chunk(chunk);
+    let terrain = dimension_terrain_root(source, dimension);
+    let dir = terrain.join("region");
+    let path = dir.join(region_pos.file_name());
+    let at_spawn = |reason: &dyn std::fmt::Display| {
+        format!(
+            "spawn is not in a fully generated chunk: {}, {} in {} ({}): {reason}",
+            chunk.x,
+            chunk.z,
+            dimension.key(),
+            region_pos.file_name()
+        )
+    };
+    require_dir(&terrain).map_err(|e| at_spawn(&e))?;
+    require_dir(&dir).map_err(|e| at_spawn(&e))?;
+    require_file(&path).map_err(|e| at_spawn(&e))?;
+    let mut region = RegionFile::open(&path, region_pos).map_err(|e| at_spawn(&e))?;
+    let record = region
+        .read_chunk(chunk)
+        .map_err(|e| at_spawn(&e))?
+        .ok_or_else(|| at_spawn(&"no Anvil slot record"))?;
+    if let ChunkPayload::External { file_name } = record.payload {
+        require_file(&dir.join(&file_name))
+            .map_err(|e| at_spawn(&format_args!("missing or unavailable sidecar {file_name}: {e}")))?;
+    }
+    Ok(())
+}
+
 /// As above, optionally validate a replacement Overworld landing before publishing the group.
 pub fn import_pregen_group_at_spawns(
     source: &Path,
@@ -1239,6 +1271,12 @@ pub fn import_pregen_group_at_spawns(
         if let Some(spawn) = spawn {
             checked_import_spawn_metadata(metadata, spawn, dimension)?;
         }
+    }
+
+    // A quick bounded read for each member avoids copying prior dimensions when a later
+    // dimension is missing terrain. Each member still reruns full validation at import.
+    for (dimension, spawn) in selections {
+        check_group_spawn_record(&source, dimension, spawn.unwrap_or(metadata.spawn))?;
     }
 
     if !create_root(&destination).map_err(|e| fmt(&e))? {

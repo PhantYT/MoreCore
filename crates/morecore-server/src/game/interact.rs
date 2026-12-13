@@ -2749,9 +2749,12 @@ impl Region {
         if let Some(replacement) = block::toggle_use::direct_hopper_lock(
             state,
             observers,
-            ctx.config.experimental_pressure_plates,
-            ctx.config.experimental_redstone_torches,
-            ctx.config.experimental_repeaters,
+            block::toggle_use::HopperPowerSources {
+                ordinary_plates: ctx.config.experimental_pressure_plates,
+                weighted_plates: ctx.config.experimental_weighted_plates,
+                torches: ctx.config.experimental_redstone_torches,
+                repeaters: ctx.config.experimental_repeaters,
+            },
             analog,
         ) {
             self.change_blocks_raw(ctx, &[(pos, replacement)], None);
