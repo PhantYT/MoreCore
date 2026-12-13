@@ -80,6 +80,19 @@ def run(binary, yaml, jdk):
         execute([report("Legacy", legacy=True)])
         execute([report("Dual", dual=True)])
         execute([report("Broken", "dependencies:\n  bootstrap:\n    C: {}\n")])
+        for phase in ("bootstrap", "server"):
+            def cycle_plugin(name, other):
+                bootstrapper = "bootstrapper: net.acme.CycleBoot\n" if phase == "bootstrap" else ""
+                return report(name, bootstrapper + f"dependencies:\n  {phase}:\n"
+                              f"    {other}: {{load: BEFORE, required: true}}\n")
+
+            first = cycle_plugin("CycleFirst", "CycleSecond")
+            second = cycle_plugin("CycleSecond", "CycleThird")
+            third = cycle_plugin("CycleThird", "CycleFirst")
+            waiter = cycle_plugin("CycleWaiter", "CycleFirst")
+            failure = execute([waiter, third, first, second]).stderr
+            assert f'OrderingCycle {{ phase: {phase.title()}, path: ["CycleFirst", "CycleThird", "CycleSecond", "CycleFirst"] }}' in failure
+            assert "CycleWaiter" not in failure
         invalid = root / "malformed.txt"
         invalid.write_bytes(a.read_bytes().replace(b"required:true", b"required:YES"))
         execute([b, invalid])

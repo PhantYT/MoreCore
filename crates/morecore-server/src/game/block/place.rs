@@ -1477,6 +1477,23 @@ pub(in crate::game) fn moss_carpet_uses_support(
     face == Up && carpet.is_valid() && carpet.block().name == "moss_carpet" && moss_carpet_floor(support)
 }
 
+/// A plain base pale-moss carpet needs a non-air floor. Wall-bearing
+/// states are excluded from this one-hop edit because they can have upper parts.
+pub(in crate::game) fn plain_pale_carpet_uses_floor(
+    carpet: BlockState,
+    support: BlockState,
+    face: Direction,
+) -> bool {
+    face == Up
+        && carpet.is_valid()
+        && carpet.block().name == "pale_moss_carpet"
+        && carpet.get("bottom") == Some("true")
+        && [North, South, East, West]
+            .into_iter()
+            .all(|side| carpet.get(side.name()) == Some("none"))
+        && moss_carpet_floor(support)
+}
+
 /// Wool carpets survive on any known non-air block directly beneath them.
 /// Other carpet-like blocks have different neighbor rules.
 pub(in crate::game) fn wool_carpet_uses_support(
@@ -1676,7 +1693,7 @@ fn supported(world: &mut impl BlockGetter, block: u16, target: BlockPos) -> bool
         let below = world.block(target.relative(Down));
         return known_rail_floor(below).unwrap_or_else(|| below.is_valid() && sturdy(below));
     }
-    if name == "moss_carpet" {
+    if matches!(name, "moss_carpet" | "pale_moss_carpet") {
         return moss_carpet_floor(world.block(target.relative(Down)));
     }
     if name.ends_with("_pressure_plate") {
@@ -4007,6 +4024,47 @@ mod soil_tests {
             block("stone"),
             Down
         ));
+    }
+
+    #[test]
+    fn plain_pale_moss_carpet_accepts_non_air_and_loses_only_its_floor() {
+        let read = |s| BlockState::parse(s).unwrap();
+        let base = read("pale_moss_carpet[bottom=true,north=none,south=none,east=none,west=none]");
+        let floor = BlockPos::new(8, 8, 8);
+        let target = floor.relative(Up);
+        let ctx = PlaceContext {
+            clicked: floor,
+            face: Up,
+            cursor: [0.5, 1.0, 0.5],
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking: false,
+            min_y: 0,
+            max_y: 128,
+        };
+        let mut world = rustc_hash::FxHashMap::default();
+        for support in ["stone", "stone_slab[type=bottom]", "torch"] {
+            let state = read(support);
+            world.insert(floor, state);
+            assert!(supported(&mut world, base.block_id(), target));
+            assert!(plain_pale_carpet_uses_floor(base, state, Up));
+            assert!(!plain_pale_carpet_uses_floor(base, state, East));
+        }
+        world.remove(&floor);
+        assert!(!supported(&mut world, base.block_id(), target));
+        assert!(!plain_pale_carpet_uses_floor(base, BlockState::AIR, Up));
+        for other in [
+            base.with("bottom", "false").unwrap(),
+            base.with("north", "tall").unwrap(),
+            base.with("west", "low").unwrap(),
+            read("moss_carpet"),
+        ] {
+            assert!(!plain_pale_carpet_uses_floor(other, read("stone"), Up));
+        }
+        // Actual held-item placement has a base even with no wall faces.
+        world.insert(floor, read("stone"));
+        let placed = place(&mut world, ItemBlock::Block(base.block_id()), &ctx).unwrap();
+        assert_eq!(placed.parts, [(target, base)]);
     }
 
     #[test]

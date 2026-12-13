@@ -2036,6 +2036,7 @@ impl Region {
                         || block::dry_standing_sign_uses_support(attachment, before, face)
                         || block::wool_carpet_uses_support(attachment, before, face)
                         || block::moss_carpet_uses_support(attachment, before, face)
+                        || block::plain_pale_carpet_uses_floor(attachment, before, face)
                         || block::vertical_bell_uses_support(attachment, before, face)
                         || block::cake_uses_known_floor(attachment, before, face)
                         || block::diode_uses_stone_floor(attachment, before, face)

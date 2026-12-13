@@ -18,6 +18,7 @@ const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-shapes-'))
 const binary = process.env.MC_PLAIN_SHAPES_BINARY
   ? resolve(process.env.MC_PLAIN_SHAPES_BINARY)
   : resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/morecore')
+const paleCarpetFixture = process.env.MC_PLAIN_PALE_MOSS_CARPET === '1'
 const fullLanterns = process.env.MC_PLAIN_FULL_LANTERN_PLACEMENT === '1'
 const wetDripstoneFloor = process.env.MC_PLAIN_WET_DRIPSTONE_FLOOR === '1'
 const dripstoneLoss = process.env.MC_PLAIN_DRIPSTONE_FLOOR_LOSS === '1'
@@ -36,7 +37,7 @@ const rootsHarvest = process.env.MC_PLAIN_NETHER_ROOTS_HARVEST === '1'
 const pickleHarvest = process.env.MC_PLAIN_SEA_PICKLE_HARVEST === '1'
 const tallFlowerHarvest = process.env.MC_PLAIN_TALL_FLOWER_HARVEST === '1'
 const selectedHarvests = [torchHarvest, flowerHarvest, fungusHarvest, rootsHarvest, pickleHarvest, tallFlowerHarvest].filter(Boolean).length
-if (selectedHarvests + Number(fullLanterns) + Number(dripstoneSupport) + Number(wetDripstoneFloor) + Number(candleSupport) + Number(snowSupport) + Number(woodenButtonSupport) + Number(wetLichenSupport) + Number(wallBellSlabGain) + Number(cakeSlabFloor) > 1) throw new Error('select one special fixture at a time')
+if (selectedHarvests + Number(paleCarpetFixture) + Number(fullLanterns) + Number(dripstoneSupport) + Number(wetDripstoneFloor) + Number(candleSupport) + Number(snowSupport) + Number(woodenButtonSupport) + Number(wetLichenSupport) + Number(wallBellSlabGain) + Number(cakeSlabFloor) > 1) throw new Error('select one special fixture at a time')
 const servers = []
 const clients = new Set()
 const profiles = versions.flatMap((version, index) => [
@@ -274,6 +275,44 @@ async function check (server, actor, viewer, enabled) {
       await dig(target)
     }
     console.log(`PASS ${actor.version}: full lantern blocks place from the side; actual lanterns still need vertical support.`)
+    return
+  }
+  if (paleCarpetFixture) {
+    const floor = at(-2, 2)
+    const target = floor.offset(0, 1, 0)
+    const side = floor.offset(0, 0, 1)
+    const have = (pos, type) => states.every(client => block(client, pos)?.name === type)
+    const available = !!actor.bot.registry.itemsByName.pale_moss_carpet
+    if (!available) {
+      assert.equal(actor.version, '1.16.5')
+      await place('stone', 0, floor)
+      await place('white_carpet', 1, target)
+      assert.ok(have(target, 'white_carpet'))
+      await dig(floor)
+      await wait(() => have(target, enabled ? 'air' : 'white_carpet'), 'legacy wool carpet control changed')
+      console.log('PASS 1.16.5: actual wool floor carpet is unchanged by the modern pale-moss scope.')
+      return
+    }
+    const props = { bottom: true, north: 'none', south: 'none', east: 'none', west: 'none' }
+    await place('stone', 0, side)
+    for (const support of ['stone', 'stone_slab']) {
+      await place(support, 0, floor)
+      if (support === 'stone_slab') await checkProps(floor, { type: 'bottom' }, 'actual bottom slab missing')
+      await place('pale_moss_carpet', 1, target)
+      await checkProps(target, props, 'real pale moss floor base missing')
+      if (support === 'stone') {
+        await dig(side)
+        await sendFence()
+        assert.ok(have(target, 'pale_moss_carpet') && matches(target, props),
+          'unrelated lateral break removed the plain carpet')
+      }
+      console.log(`CONTROL ${actor.version}: actual undecorated pale moss carpet on ${support} (flag ${enabled}).`)
+      await dig(floor)
+      await wait(() => enabled ? have(target, 'air') : have(target, 'pale_moss_carpet') && matches(target, props),
+        'direct plain carpet floor loss did not honor neighbor opt-in')
+      if (!enabled) await dig(target)
+    }
+    console.log(`PASS ${actor.version}: flat pale moss carpet reacts only to its actual floor loss (flag ${enabled}).`)
     return
   }
   if (wetDripstoneFloor) {

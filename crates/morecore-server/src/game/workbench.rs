@@ -134,6 +134,8 @@ fn cut_copper_shapes(name: &str) -> Option<(&'static str, &'static str)> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ingredient {
     Cobble,
+    MossyCobble,
+    MossSource,
     Stick,
     Plank,
     WoodenSlab,
@@ -219,6 +221,8 @@ impl Ingredient {
         let name = ITEMS.get(usize::from(item))?.name;
         match name {
             "cobblestone" => Some(Self::Cobble),
+            "mossy_cobblestone" => Some(Self::MossyCobble),
+            "vine" | "moss_block" => Some(Self::MossSource),
             "stick" => Some(Self::Stick),
             "iron_ingot" => Some(Self::Iron),
             "gold_ingot" => Some(Self::Gold),
@@ -702,6 +706,7 @@ impl Workbench {
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Plank) => {
                 (self.wooden_output(&materials, WoodenRecipe::Stairs)?, 4)
             }
+            STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::MossyCobble) => ("mossy_cobblestone_stairs", 4),
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Cobble) => ("cobblestone_stairs", 4),
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::StoneBricks) => ("stone_brick_stairs", 4),
             STAIRS_LEFT | STAIRS_RIGHT if uniform(Ingredient::Stone) => ("stone_stairs", 4),
@@ -778,6 +783,18 @@ impl Workbench {
                 if uniform(Ingredient::Stone) =>
             {
                 ("stone_bricks", 4)
+            }
+            m if m.count_ones() == 2
+                && materials.contains(&Some(Cobble))
+                && materials.contains(&Some(Ingredient::MossSource)) =>
+            {
+                ("mossy_cobblestone", 1)
+            }
+            IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::MossyCobble) => {
+                ("mossy_cobblestone_wall", 6)
+            }
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::MossyCobble) => {
+                ("mossy_cobblestone_slab", 6)
             }
             IRON_BARS_UPPER | IRON_BARS_LOWER if uniform(Ingredient::StoneBricks) => ("stone_brick_wall", 6),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::StoneBricks) => ("stone_brick_slab", 6),
@@ -2431,6 +2448,64 @@ mod tests {
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_mossy_cobble_parts_and_debit() {
+        for (ingredients, output) in [
+            (
+                [("cobblestone", &[1][..]), ("vine", &[9][..])],
+                Some(("mossy_cobblestone", 1)),
+            ),
+            (
+                [("cobblestone", &[3][..]), ("moss_block", &[7][..])],
+                Some(("mossy_cobblestone", 1)),
+            ),
+            ([("stone", &[1][..]), ("vine", &[9][..])], None),
+            (
+                [("mossy_cobblestone", &[4, 5, 6][..]), ("", &[][..])],
+                Some(("mossy_cobblestone_slab", 6)),
+            ),
+            (
+                [("mossy_cobblestone", &[1, 4, 5, 7, 8, 9][..]), ("", &[][..])],
+                Some(("mossy_cobblestone_stairs", 4)),
+            ),
+            (
+                [("mossy_cobblestone", &[4, 5, 6, 7, 8, 9][..]), ("", &[][..])],
+                Some(("mossy_cobblestone_wall", 6)),
+            ),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            for (i, (name, cells)) in ingredients.iter().enumerate() {
+                if !cells.is_empty() {
+                    backpack[27 + i] = Some(item(name, cells.len() as i32 + 1));
+                }
+            }
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (i, (_, cells)) in ingredients.iter().enumerate() {
+                if cells.is_empty() {
+                    continue;
+                }
+                let source = 37 + i as i16;
+                assert!(bench.pickup(source, 0));
+                for &cell in *cells {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(source, 0));
+            }
+            assert_eq!(bench.result(), output.map(|(name, count)| item(name, count)));
+            if let Some((name, count)) = output {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item(name, count)));
+                for (i, (name, cells)) in ingredients.iter().enumerate() {
+                    if !cells.is_empty() {
+                        assert_eq!(plan.backpack[27 + i], Some(item(name, 1)));
+                    }
+                }
+            } else {
+                assert!(bench.craft_plan(false).is_none());
             }
         }
     }

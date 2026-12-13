@@ -77,7 +77,8 @@ const testWorkbenchExploration = process.env.MC_PLAIN_WORKBENCH_EXPLORATION === 
 const testWorkbenchHarvestBuild = process.env.MC_PLAIN_WORKBENCH_HARVEST_BUILD === '1'
 const testWorkbenchClassicStairs = process.env.MC_PLAIN_WORKBENCH_CLASSIC_STAIRS === '1'
 const testWorkbenchStoneBricks = process.env.MC_PLAIN_WORKBENCH_STONE_BRICKS === '1'
-const testWorkbenchCoalBlock = testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
+const testWorkbenchMossy = process.env.MC_PLAIN_WORKBENCH_MOSSY === '1'
+const testWorkbenchCoalBlock = testWorkbenchMossy || testWorkbenchStoneBricks || testWorkbenchClassicStairs || testWorkbenchHarvestBuild || testWorkbenchExploration || testWorkbenchBeacon || testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -447,7 +448,7 @@ async function check (server, state, index, enabled, stems) {
 
   if (testWorkbench || testFurnace) {
     const stacked = testWorkbenchCursorRemainder || testWorkbenchOutput || testWorkbenchGridStack || testWorkbenchShiftRemainder || testWorkbenchShiftStack
-    const initial = (testFurnaceReuse || testFurnaceOutput || testFurnaceStack) ? 3 : testFurnace ? 2 : testWorkbenchBowl && enabled ? 1 : testWorkbenchCampfire && enabled ? 4 : (testWorkbenchBread || testWorkbenchPaper) ? 7 : testWorkbenchRepeater ? 4 : testWorkbenchTripwire ? 3 : testWorkbenchIronBars ? 13 : testWorkbenchCompass ? 5 : testWorkbenchBucket ? 7 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
+    const initial = testWorkbenchMossy ? 17 : (testFurnaceReuse || testFurnaceOutput || testFurnaceStack) ? 3 : testFurnace ? 2 : testWorkbenchBowl && enabled ? 1 : testWorkbenchCampfire && enabled ? 4 : (testWorkbenchBread || testWorkbenchPaper) ? 7 : testWorkbenchRepeater ? 4 : testWorkbenchTripwire ? 3 : testWorkbenchIronBars ? 13 : testWorkbenchCompass ? 5 : testWorkbenchBucket ? 7 : testWorkbenchLadder ? 15 : testWorkbenchMulti ? 64 : stacked ? 17 : 9
     const input = testFurnace && enabled ? (testFurnaceSmoothStone ? 'cobblestone' : testFurnaceCharcoalRecipe ? fixtureCharcoalLog : testFurnacePotato ? 'potato' : testFurnaceKelp ? 'kelp' : testFurnaceSalmon ? 'salmon' : testFurnaceCod ? 'cod' : testFurnacePork ? 'porkchop' : (rawAnimal ?? 'beef')) : (testWorkbenchBowl || testWorkbenchCampfire) && enabled ? 'oak_log' : testWorkbenchBread && enabled ? 'wheat' : testWorkbenchPaper && enabled ? 'sugar_cane' : testWorkbenchRepeater && enabled ? 'stone' : testWorkbenchClock && enabled ? 'gold_ingot' : (testWorkbenchBucket || testWorkbenchCompass || testWorkbenchIronBars || testWorkbenchTripwire) && enabled ? 'iron_ingot' : testWorkbenchLadder && enabled ? 'stick' : 'cobblestone'
     // Other bots' fixtures can be visible at shared login spawn. Entering the
     // isolated plot starts our accounting; a respawn of the same ID is not a
@@ -1676,6 +1677,35 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 38: 'redstone:1', 40: 'note_block:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: eight 2×2-crafted planks surround center dust, yielding exactly one note block into the numbered hotbar slot.`)
+      return
+    }
+
+    if (testWorkbenchMossy) {
+      await receiveFurnaceMaterial('vine', 16, 37, true)
+      let live = await open()
+      live = await action(live, 37, 0, 0)
+      live = await action(live, 1, 0, 0)
+      assert.equal(itemName(live.items[0]), null, 'a bare cobblestone stack must not preview')
+      live = await action(live, 38, 0, 0)
+      live = await action(live, 9, 0, 0)
+      assert.equal(itemName(live.items[0]), 'mossy_cobblestone:1')
+      await close(await action(live, 0, 1, 0))
+      assert.deepEqual(liveState(), { 36: 'cobblestone:1', 44: 'mossy_cobblestone:16' })
+      for (const [cells, output] of [
+        [[7, 8, 9], 'mossy_cobblestone_slab:6'],
+        [[1, 4, 5, 7, 8, 9], 'mossy_cobblestone_stairs:4'],
+        [[4, 5, 6, 7, 8, 9], 'mossy_cobblestone_wall:6']
+      ]) {
+        live = await action(await open(), 45, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        live = await action(live, 45, 0, 0)
+        assert.equal(itemName(live.items[0]), output)
+        await close(await action(live, 0, 1, 0))
+      }
+      assert.deepEqual(liveState(), { 36: 'cobblestone:1', 41: 'mossy_cobblestone_wall:6',
+        42: 'mossy_cobblestone_stairs:4', 43: 'mossy_cobblestone_slab:6', 44: 'mossy_cobblestone:1' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: sixteen freshly mossed stones supply slabs, stairs and walls with one stone left.`)
       return
     }
 

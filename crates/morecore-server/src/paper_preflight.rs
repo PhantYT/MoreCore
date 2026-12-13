@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::plugin_preflight::{Edges, MAX_PLUGINS, topological_order, valid_name};
+use super::plugin_preflight::{Edges, MAX_PLUGINS, dependency_cycle, topological_order, valid_name};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PaperPhase {
@@ -76,7 +76,10 @@ pub enum PaperPreflightError<'a> {
         target: &'a str,
         phase: PaperPhase,
     },
-    OrderingCycle(PaperPhase),
+    OrderingCycle {
+        phase: PaperPhase,
+        path: Vec<&'a str>,
+    },
 }
 
 /// Accepts a pure, explicitly provided Paper metadata set. Required presence is checked even
@@ -161,7 +164,10 @@ pub fn plan_paper_plugins<'a>(
                 edges.get_mut(before).expect("known nodes").insert(after);
             }
         }
-        topological_order(&edges, |_| ()).ok_or(OrderingCycle(phase))
+        topological_order(&edges, |_| ()).ok_or_else(|| OrderingCycle {
+            phase,
+            path: dependency_cycle(&edges),
+        })
     };
     let bootstrap = phase_order(PaperPhase::Bootstrap)?;
     let server = phase_order(PaperPhase::Server)?;
@@ -272,7 +278,10 @@ mod tests {
         };
         assert_eq!(
             plan_paper_plugins(&[a, b]),
-            Err(OrderingCycle(PaperPhase::Server))
+            Err(OrderingCycle {
+                phase: PaperPhase::Server,
+                path: vec!["A", "B", "A"]
+            })
         );
         let a = PaperPlugin {
             bootstrap: &[dep("B", Before, true, false)],
@@ -284,7 +293,10 @@ mod tests {
         };
         assert_eq!(
             plan_paper_plugins(&[a, b]),
-            Err(OrderingCycle(PaperPhase::Bootstrap))
+            Err(OrderingCycle {
+                phase: PaperPhase::Bootstrap,
+                path: vec!["A", "B", "A"]
+            })
         );
     }
 
