@@ -124,6 +124,15 @@ try {
   assert.deepEqual((await readdir(source)).sort(), ['level.dat', 'region'])
   assert.deepEqual(await readFile(join(source, 'level.dat')), level)
   assert.deepEqual(await readFile(join(source, 'region', 'r.0.0.mca')), region)
+  assert.match(run(['world-check-spawn', '--saved', source], 1).stderr,
+    /saved Overworld spawn 32, 80, 3.*not in a fully generated chunk/)
+  const savedLevelAtKnownChunk = nbt.parseUncompressed(gunzipSync(level))
+  savedLevelAtKnownChunk.value.Data.value.spawn.value.pos = nbt.intArray([3, 79, 3])
+  await writeFile(join(source, 'level.dat'), gzipSync(nbt.writeUncompressed(savedLevelAtKnownChunk)))
+  assert.match(run(['world-check-spawn', '--saved', source], 0).stdout,
+    /Saved Overworld spawn 3, 79, 3 has a fully generated chunk.*Landing safety.*not checked/)
+  assert.match(spawnCheck('overworld', 79, 1).stderr, /feet are blocked/)
+  await writeFile(join(source, 'level.dat'), level)
   const implicit = join(root, 'implicit')
   assert.match(run(['world-import', '--pregen-only', source, implicit], 1).stderr, /not in a fully generated chunk/)
   await absent(implicit)

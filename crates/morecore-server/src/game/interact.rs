@@ -2819,8 +2819,12 @@ impl Region {
                 self.chunks.loaded_terrain_block(at)
             }
         });
-        let analog = self.direct_comparator_power(ctx, pos, adjacent);
-        if let Some((replacement, strike)) = block::bell_ring::direct_mounted_power(state, adjacent, analog)
+        let sources = block::bell_ring::BellPowerSources {
+            ordinary_plates: ctx.config.experimental_pressure_plates,
+            weighted_plates: ctx.config.experimental_weighted_plates,
+            comparator: self.direct_comparator_power(ctx, pos, adjacent),
+        };
+        if let Some((replacement, strike)) = block::bell_ring::direct_mounted_power(state, adjacent, sources)
             && self.change_blocks_raw(ctx, &[(pos, replacement)], None)
             && let Some(face) = strike
         {

@@ -388,10 +388,13 @@ MoreCore не генерирует отсутствующие чанки по э
 
 ```bash
 morecore world-check-spawn overworld X Y Z /path/to/vanilla-world
+morecore world-check-spawn --saved /path/to/vanilla-world
 ```
 
 Команда ничего не записывает и проверяет только чанк выбранной точки;
-для Nether и End укажи `nether` или `end`. Это не проверка всего мира.
+для Nether и End укажи `nether` или `end`. Режим `--saved` показывает координаты
+из `level.dat` и проверяет наличие готового чанка Overworld без проверки
+опоры или пространства для игрока. Это не проверка всего мира.
 
 Без координат импорта Overworld сохраняет точку появления из `level.dat`.
 С `--dimension overworld --spawn X Y Z` задаётся другая точка в готовом

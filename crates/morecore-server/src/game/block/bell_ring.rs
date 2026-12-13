@@ -64,12 +64,19 @@ fn known_wall_mount(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::game) struct BellPowerSources {
+    pub ordinary_plates: bool,
+    pub weighted_plates: bool,
+    pub comparator: Option<bool>,
+}
+
 /// Reconcile a bell on known mounting with adjacent direct sources
 /// only. The optional strike is emitted after the rising edge commits.
 pub fn direct_mounted_power(
     state: BlockState,
     adjacent: [Option<BlockState>; 6],
-    comparator: Option<bool>,
+    sources: BellPowerSources,
 ) -> Option<(BlockState, Option<Direction>)> {
     if !state.is_valid()
         || state.block().name != "bell"
@@ -101,8 +108,11 @@ pub fn direct_mounted_power(
         source.block().name == "redstone_block"
             || (source.block().name == "lever" && source.get("powered") == Some("true"))
             || press_button(source) == Some(ButtonPress::AlreadyPowered)
+            || (sources.ordinary_plates && super::plate_state::powered(source) == Some(true))
+            || (sources.weighted_plates
+                && super::plate_state::weighted_power(source).is_some_and(|power| power > 0))
     });
-    let powered = if powered { true } else { comparator? };
+    let powered = if powered { true } else { sources.comparator? };
     let value = if powered { "true" } else { "false" };
     if state.get("powered")? == value {
         return None;
@@ -113,6 +123,52 @@ pub fn direct_mounted_power(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const BELL_BASIC: BellPowerSources = BellPowerSources {
+        ordinary_plates: false,
+        weighted_plates: false,
+        comparator: Some(false),
+    };
+
+    #[test]
+    fn exact_plate_source_rings_bell_once_and_weight_change_is_not_a_new_edge() {
+        let parse = |s| BlockState::parse(s).unwrap();
+        let off = parse("bell[attachment=floor,facing=north,powered=false]");
+        let on = off.with("powered", "true").unwrap();
+        let mut cells = [Some(BlockState::AIR); 6];
+        cells[Direction::Down.id() as usize] = Some(parse("stone"));
+        let east = Direction::East.id() as usize;
+        let ordinary = BellPowerSources {
+            ordinary_plates: true,
+            ..BELL_BASIC
+        };
+        let weighted = BellPowerSources {
+            weighted_plates: true,
+            ..BELL_BASIC
+        };
+        for plate in ["oak_pressure_plate", "stone_pressure_plate"] {
+            cells[east] = parse(plate).with("powered", "true");
+            assert_eq!(direct_mounted_power(off, cells, weighted), None);
+            assert_eq!(
+                direct_mounted_power(off, cells, ordinary),
+                Some((on, Some(Direction::North)))
+            );
+            cells[east] = parse(plate).with("powered", "false");
+            assert_eq!(direct_mounted_power(on, cells, ordinary), Some((off, None)));
+        }
+        for plate in ["light_weighted_pressure_plate", "heavy_weighted_pressure_plate"] {
+            cells[east] = parse(plate).with("power", "1");
+            assert_eq!(direct_mounted_power(off, cells, ordinary), None);
+            assert_eq!(
+                direct_mounted_power(off, cells, weighted),
+                Some((on, Some(Direction::North)))
+            );
+            cells[east] = parse(plate).with("power", "15");
+            assert_eq!(direct_mounted_power(on, cells, weighted), None);
+            cells[east] = parse(plate).with("power", "0");
+            assert_eq!(direct_mounted_power(on, cells, weighted), Some((off, None)));
+        }
+    }
 
     #[test]
     fn exact_floor_bell_rings_only_at_direct_rising_edge_in_its_facing() {
@@ -125,28 +181,28 @@ mod tests {
         let north = Direction::North.id() as usize;
         let redstone = Some(parse("redstone_block"));
         cells[floor] = Some(parse("stone"));
-        assert_eq!(direct_mounted_power(off, cells, Some(false)), None);
+        assert_eq!(direct_mounted_power(off, cells, BELL_BASIC), None);
         cells[east] = redstone;
         assert_eq!(
-            direct_mounted_power(off, cells, Some(false)),
+            direct_mounted_power(off, cells, BELL_BASIC),
             Some((on, Some(Direction::West)))
         );
         cells[north] = redstone;
-        assert_eq!(direct_mounted_power(on, cells, Some(false)), None);
+        assert_eq!(direct_mounted_power(on, cells, BELL_BASIC), None);
         cells[east] = Some(BlockState::AIR);
-        assert_eq!(direct_mounted_power(on, cells, Some(false)), None);
+        assert_eq!(direct_mounted_power(on, cells, BELL_BASIC), None);
         assert_eq!(
-            direct_mounted_power(off.with("attachment", "ceiling").unwrap(), cells, Some(false)),
+            direct_mounted_power(off.with("attachment", "ceiling").unwrap(), cells, BELL_BASIC),
             None
         );
         cells[east] = None;
-        assert_eq!(direct_mounted_power(off, cells, Some(false)), None);
+        assert_eq!(direct_mounted_power(off, cells, BELL_BASIC), None);
         cells[east] = Some(BlockState::AIR);
         cells[north] = Some(BlockState::AIR);
-        assert_eq!(direct_mounted_power(on, cells, Some(false)), Some((off, None)));
+        assert_eq!(direct_mounted_power(on, cells, BELL_BASIC), Some((off, None)));
         cells[floor] = Some(parse("oak_slab[type=top]"));
         cells[north] = redstone;
-        assert_eq!(direct_mounted_power(off, cells, Some(false)), None);
+        assert_eq!(direct_mounted_power(off, cells, BELL_BASIC), None);
     }
 
     #[test]
@@ -161,20 +217,20 @@ mod tests {
         for name in ["stone_button", "oak_button", "lever"] {
             let switch = parse(name);
             cells[east] = Some(switch);
-            assert_eq!(direct_mounted_power(off, cells, Some(false)), None);
+            assert_eq!(direct_mounted_power(off, cells, BELL_BASIC), None);
             cells[east] = switch.with("powered", "true");
             assert_eq!(
-                direct_mounted_power(off, cells, Some(false)),
+                direct_mounted_power(off, cells, BELL_BASIC),
                 Some((on, Some(Direction::East)))
             );
             cells[north] = Some(parse("redstone_block"));
             cells[east] = Some(switch);
-            assert_eq!(direct_mounted_power(on, cells, Some(false)), None);
+            assert_eq!(direct_mounted_power(on, cells, BELL_BASIC), None);
             cells[north] = Some(BlockState::AIR);
-            assert_eq!(direct_mounted_power(on, cells, Some(false)), Some((off, None)));
+            assert_eq!(direct_mounted_power(on, cells, BELL_BASIC), Some((off, None)));
         }
         cells[east] = Some(parse("stone_pressure_plate[powered=true]"));
-        assert_eq!(direct_mounted_power(off, cells, Some(false)), None);
+        assert_eq!(direct_mounted_power(off, cells, BELL_BASIC), None);
     }
 
     #[test]
@@ -189,20 +245,20 @@ mod tests {
             cells[roof] = Some(parse(support));
             cells[east] = Some(parse("redstone_block"));
             assert_eq!(
-                direct_mounted_power(off, cells, Some(false)),
+                direct_mounted_power(off, cells, BELL_BASIC),
                 Some((on, Some(Direction::North)))
             );
-            assert_eq!(direct_mounted_power(on, cells, Some(false)), None);
+            assert_eq!(direct_mounted_power(on, cells, BELL_BASIC), None);
             cells[east] = Some(BlockState::AIR);
-            assert_eq!(direct_mounted_power(on, cells, Some(false)), Some((off, None)));
+            assert_eq!(direct_mounted_power(on, cells, BELL_BASIC), Some((off, None)));
         }
         cells[east] = Some(parse("redstone_block"));
         for support in ["air", "stone_slab[type=top]", "iron_chain[axis=z]"] {
             cells[roof] = Some(parse(support));
-            assert_eq!(direct_mounted_power(off, cells, Some(false)), None);
+            assert_eq!(direct_mounted_power(off, cells, BELL_BASIC), None);
         }
         cells[roof] = None;
-        assert_eq!(direct_mounted_power(off, cells, Some(false)), None);
+        assert_eq!(direct_mounted_power(off, cells, BELL_BASIC), None);
     }
 
     #[test]
@@ -218,25 +274,25 @@ mod tests {
         cells[north] = Some(parse("redstone_block"));
         cells[west] = Some(parse("stone_slab[type=top]"));
         cells[east] = Some(parse("stone"));
-        assert_eq!(direct_mounted_power(single, cells, Some(false)), None);
+        assert_eq!(direct_mounted_power(single, cells, BELL_BASIC), None);
         cells[west] = Some(parse("stone_slab[type=double]"));
         cells[east] = off;
-        assert_eq!(direct_mounted_power(double, cells, Some(false)), None);
+        assert_eq!(direct_mounted_power(double, cells, BELL_BASIC), None);
         assert_eq!(
-            direct_mounted_power(single, cells, Some(false)),
+            direct_mounted_power(single, cells, BELL_BASIC),
             Some((single.with("powered", "true").unwrap(), Some(Direction::West)))
         );
         cells[east] = Some(parse("stone"));
         let on = double.with("powered", "true").unwrap();
         assert_eq!(
-            direct_mounted_power(double, cells, Some(false)),
+            direct_mounted_power(double, cells, BELL_BASIC),
             Some((on, Some(Direction::West)))
         );
-        assert_eq!(direct_mounted_power(on, cells, Some(false)), None);
+        assert_eq!(direct_mounted_power(on, cells, BELL_BASIC), None);
         cells[north] = off;
-        assert_eq!(direct_mounted_power(on, cells, Some(false)), Some((double, None)));
+        assert_eq!(direct_mounted_power(on, cells, BELL_BASIC), Some((double, None)));
         cells[east] = None;
-        assert_eq!(direct_mounted_power(on, cells, Some(false)), None);
+        assert_eq!(direct_mounted_power(on, cells, BELL_BASIC), None);
     }
 
     #[test]
@@ -247,15 +303,49 @@ mod tests {
         let mut cells = [Some(BlockState::AIR); 6];
         cells[Direction::Down.id() as usize] = Some(parse("stone"));
         assert_eq!(
-            direct_mounted_power(off, cells, Some(true)),
+            direct_mounted_power(
+                off,
+                cells,
+                BellPowerSources {
+                    comparator: Some(true),
+                    ..BELL_BASIC
+                }
+            ),
             Some((on, Some(Direction::North)))
         );
-        assert_eq!(direct_mounted_power(on, cells, Some(true)), None);
-        assert_eq!(direct_mounted_power(on, cells, None), None);
-        assert_eq!(direct_mounted_power(on, cells, Some(false)), Some((off, None)));
+        assert_eq!(
+            direct_mounted_power(
+                on,
+                cells,
+                BellPowerSources {
+                    comparator: Some(true),
+                    ..BELL_BASIC
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            direct_mounted_power(
+                on,
+                cells,
+                BellPowerSources {
+                    comparator: None,
+                    ..BELL_BASIC
+                }
+            ),
+            None
+        );
+        assert_eq!(direct_mounted_power(on, cells, BELL_BASIC), Some((off, None)));
         cells[Direction::East.id() as usize] = Some(parse("redstone_block"));
         assert_eq!(
-            direct_mounted_power(off, cells, None),
+            direct_mounted_power(
+                off,
+                cells,
+                BellPowerSources {
+                    comparator: None,
+                    ..BELL_BASIC
+                }
+            ),
             Some((on, Some(Direction::North)))
         );
     }

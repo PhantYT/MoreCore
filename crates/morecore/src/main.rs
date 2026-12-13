@@ -131,8 +131,7 @@ fn main() {
             })
         }
         Some("world-check-spawn") => {
-            const HELP: &str =
-                "Usage: morecore world-check-spawn <overworld|nether|end> <X> <Y> <Z> <source-world>";
+            const HELP: &str = "Usage: morecore world-check-spawn [--saved | <overworld|nether|end> <X> <Y> <Z>] <source-world>";
             fn usage() -> ! {
                 eprintln!("{HELP}");
                 std::process::exit(2)
@@ -145,18 +144,25 @@ fn main() {
                 println!("{HELP}");
                 return;
             }
-            if !matches!(dimension.as_str(), "overworld" | "nether" | "end") {
-                usage();
+            if dimension == "--saved" {
+                let (Some(source), None) = (args.next(), args.next()) else {
+                    usage();
+                };
+                Some(world_import::check_saved_spawn(Path::new(&source)))
+            } else {
+                if !matches!(dimension.as_str(), "overworld" | "nether" | "end") {
+                    usage();
+                }
+                let spawn = std::array::from_fn(|_| {
+                    args.next()
+                        .and_then(|s| s.to_str()?.parse::<i32>().ok())
+                        .unwrap_or_else(|| usage())
+                });
+                let (Some(source), None) = (args.next(), args.next()) else {
+                    usage();
+                };
+                Some(world_import::check_spawn(Path::new(&source), &dimension, spawn))
             }
-            let spawn = std::array::from_fn(|_| {
-                args.next()
-                    .and_then(|s| s.to_str()?.parse::<i32>().ok())
-                    .unwrap_or_else(|| usage())
-            });
-            let (Some(source), None) = (args.next(), args.next()) else {
-                usage();
-            };
-            Some(world_import::check_spawn(Path::new(&source), &dimension, spawn))
         }
         Some("world-import") => {
             fn usage() -> ! {

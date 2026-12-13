@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const plateBellFixture = process.env.MC_PLAIN_PLATE_BELL === '1'
 const hopperWeightedFixture = process.env.MC_PLAIN_WEIGHTED_PLATE_HOPPER_LOCK === '1'
 const hopperPlateFixture = hopperWeightedFixture || process.env.MC_PLAIN_PLATE_HOPPER_LOCK === '1'
 const placedPlateFixture = process.env.MC_PLAIN_PLATE_PLACED_UNDER_PLAYER === '1'
@@ -65,9 +66,10 @@ async function launch (label, experimental) {
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\nexperimental-direct-redstone = true\n' +
     (hopperPlateFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
-    (experimental || weightedFixture || weightedFloorLoss || hopperPlateFixture ? 'experimental-pressure-plates = true\n' : '') +
+    (plateBellFixture && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
+    (experimental || plateBellFixture || weightedFixture || weightedFloorLoss || hopperPlateFixture ? 'experimental-pressure-plates = true\n' : '') +
     (weightedFixture ? 'experimental-flat-wire = true\n' : '') +
-    ((hopperWeightedFixture || weightedFloorLoss || ((weightedFixture || placedPlateFixture) && experimental)) ? 'experimental-weighted-plates = true\n' : '') +
+    ((plateBellFixture || hopperWeightedFixture || weightedFloorLoss || ((weightedFixture || placedPlateFixture) && experimental)) ? 'experimental-weighted-plates = true\n' : '') +
     (weightedFloorLoss && experimental ? 'experimental-neighbor-connections = true\n' : ''))
   const proc = spawn(binary, [], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info', NO_COLOR: '1' }
@@ -198,6 +200,65 @@ async function check (server, actor, viewer, enabled) {
   const foot = [plate.x + 0.5, plate.y + 0.0625, plate.z + 0.5]
   const plateOn = expected => prop(plate, 'powered', expected)
   const lampOn = expected => prop(lamp, 'lit', expected)
+  if (plateBellFixture) {
+    const bell = lamp
+    const support = bell.offset(0, -1, 0)
+    const have = (pos, b) => both(state => block(state, pos)?.name === b)
+    const dig = async pos => {
+      actor.bot._client.write('block_dig', { status: 0, location: pos, face: 1, sequence: ++actor.sequence })
+      await wait(() => have(pos, 'air'), 'fixture block did not break')
+    }
+    const sounds = states.map(() => [])
+    const actions = states.map(() => [])
+    for (const [i, state] of states.entries()) {
+      for (const packet of ['named_sound_effect', 'sound_effect']) {
+        state.bot._client.on(packet, event => {
+          if ((event.soundName ?? event.sound?.data?.soundName) === 'minecraft:block.bell.use') sounds[i].push(event)
+        })
+      }
+      state.bot._client.on('block_action', event => { if (bell.equals(event.location)) actions[i].push(event) })
+    }
+    const rings = n => sounds.every(list => list.length === n) && actions.every(list => list.length === n)
+    await dig(support)
+    await place('stone', 0, support)
+    const ground = actor.legacy ? { onGround: true } :
+      { flags: { onGround: true, hasHorizontalCollision: false } }
+    actor.bot._client.write('look', { yaw: 0, pitch: 0, ...ground })
+    await place('bell', 2, bell)
+    assert.ok(prop(bell, 'attachment', 'floor') && prop(bell, 'facing', 'south'),
+      'actual south-facing floor bell did not mount')
+    let count = 0
+    for (const [type, field, idle, active] of [
+      ['stone_pressure_plate', 'powered', false, true],
+      ['light_weighted_pressure_plate', 'power', 0, 1]
+    ]) {
+      await place(type, 1, plate)
+      positionPacket(viewer, foot, true)
+      await wait(() => prop(plate, field, active), 'plate did not see actual player contact')
+      console.log(`CONTROL ${actor.version}: actual ${type} activated next to the bell (flag ${enabled}).`)
+      if (enabled) count++
+      await wait(() => prop(bell, 'powered', enabled) && rings(count), 'active plate did not give one expected bell edge', 3000)
+      if (field === 'power') {
+        positionPacket(actor, [plate.x + 0.25, foot[1], plate.z + 0.25], true)
+        await wait(() => prop(plate, field, 2), 'second actual player did not add weighted plate strength')
+        assert.ok(prop(bell, 'powered', enabled) && rings(count), 'weight increase gave a second bell edge')
+        positionPacket(actor, anchor, true)
+        await wait(() => prop(plate, field, 1), 'one remaining player did not retain weighted plate strength')
+        assert.ok(prop(bell, 'powered', enabled) && rings(count), 'weight decrease reset or rang the bell')
+      }
+      positionPacket(viewer, observer, true)
+      await wait(() => prop(plate, field, idle) && prop(bell, 'powered', false), 'last player left but latch did not clear')
+      await sendFence()
+      assert.ok(rings(count), 'quiet falling edge produced extra bell packets')
+      await dig(plate)
+    }
+    for (const list of actions) {
+      assert.ok(list.every(event => event.byte1 === 1 && event.byte2 === 3),
+        'plate-powered bells did not use their own south facing')
+    }
+    console.log(`PASS ${actor.version}: actual binary and weighted plates ring valid floor bell on fresh edges only (flag ${enabled}).`)
+    return
+  }
   if (hopperPlateFixture) {
     const hopper = plate.offset(1, 0, 0)
     const source = hopper.offset(1, 0, 0)

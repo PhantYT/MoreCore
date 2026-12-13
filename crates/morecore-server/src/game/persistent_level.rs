@@ -1214,14 +1214,34 @@ pub fn import_pregen_group(
     import_pregen_group_at_spawns(source, destination, None, nether_spawn, end_spawn)
 }
 
-/// Check one explicit landing in a stopped, supported vanilla world's source terrain.
-pub fn check_pregen_spawn(source: &Path, selected: &str, spawn: [i32; 3]) -> Result<String, String> {
-    let dimension = selected.parse::<Dimension>().map_err(|e| e.to_string())?;
+fn read_pregen_spawn_source(source: &Path) -> Result<(PathBuf, WorldMetadata), String> {
     let source = checked_import_source(source)?;
     let path = source.join(LEVEL_FILE);
     require_file(&path).map_err(|e| e.to_string())?;
     let level = LevelData::read(&path).map_err(|e| e.to_string())?;
     let (_, metadata) = pregen_source_level(&level)?;
+    Ok((source, metadata))
+}
+
+/// Check whether the saved Overworld spawn has a complete terrain record, as in implicit import.
+pub fn check_pregen_saved_spawn(source: &Path) -> Result<String, String> {
+    let (source, metadata) = read_pregen_spawn_source(source)?;
+    let spawn = metadata.spawn;
+    check_source_spawn_record(&source, Dimension::Overworld, spawn, false)
+        .map_err(|detail| format!(
+            "saved Overworld spawn {}, {}, {}: {detail}; choose another point with world-check-spawn overworld X Y Z",
+            spawn.x, spawn.y, spawn.z
+        ))?;
+    Ok(format!(
+        "Saved Overworld spawn {}, {}, {} has a fully generated chunk. Landing safety and other chunks were not checked. No files written.\n",
+        spawn.x, spawn.y, spawn.z
+    ))
+}
+
+/// Check one explicit landing in a stopped, supported vanilla world's source terrain.
+pub fn check_pregen_spawn(source: &Path, selected: &str, spawn: [i32; 3]) -> Result<String, String> {
+    let dimension = selected.parse::<Dimension>().map_err(|e| e.to_string())?;
+    let (source, metadata) = read_pregen_spawn_source(source)?;
     let [x, y, z] = spawn;
     let spawn = BlockPos::new(x, y, z);
     checked_import_spawn_metadata(metadata, spawn, dimension)?;
