@@ -2911,9 +2911,12 @@ impl Region {
                 let Some(replacement) = block::toggle_use::direct_copper_bulb_power(
                     state,
                     neighbors,
-                    ctx.config.experimental_repeaters,
-                    ctx.config.experimental_pressure_plates,
-                    ctx.config.experimental_weighted_plates,
+                    block::toggle_use::BulbPowerSources {
+                        repeaters: ctx.config.experimental_repeaters,
+                        ordinary_plates: ctx.config.experimental_pressure_plates,
+                        weighted_plates: ctx.config.experimental_weighted_plates,
+                        torches: ctx.config.experimental_redstone_torches,
+                    },
                 ) else {
                     continue;
                 };

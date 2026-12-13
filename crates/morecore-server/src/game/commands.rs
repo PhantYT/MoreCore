@@ -1005,6 +1005,8 @@ pub(super) const FOOD_FIXTURE_NAMES: &[&str] = &[
 ];
 pub(super) const TEST_ITEM_NAMES: &[&str] = &["stone", "cobblestone", "granite", "diorite", "andesite"];
 pub(super) const CRAFTING_FIXTURE_NAMES: &[&str] = &[
+    "quartz",
+    "smooth_stone",
     "oak_planks",
     "birch_planks",
     "polished_blackstone",

@@ -1227,6 +1227,20 @@ pub fn import_pregen_group_at_spawns(
     let source_level = source.join(LEVEL_FILE);
     require_file(&source_level).map_err(|e| fmt(&e))?;
     let before = LevelData::read(&source_level).map_err(|e| fmt(&e))?;
+    let (_, metadata) = pregen_source_level(&before)?;
+    let coords = |[x, y, z]: [i32; 3]| BlockPos::new(x, y, z);
+    let selections = [
+        (Dimension::Overworld, overworld_spawn.map(coords)),
+        (Dimension::Nether, Some(coords(nether_spawn))),
+        (Dimension::End, Some(coords(end_spawn))),
+    ];
+    // Reject invalid later inputs before creating a staging tree or copying earlier worlds.
+    for (dimension, spawn) in selections {
+        if let Some(spawn) = spawn {
+            checked_import_spawn_metadata(metadata, spawn, dimension)?;
+        }
+    }
+
     if !create_root(&destination).map_err(|e| fmt(&e))? {
         return Err("destination already exists; choose an unused directory".into());
     }
@@ -1235,15 +1249,10 @@ pub fn import_pregen_group_at_spawns(
         if !create_root(&staging).map_err(|e| fmt(&e))? {
             return Err("pregen group staging already exists".into());
         }
-        let coords = |[x, y, z]: [i32; 3]| BlockPos::new(x, y, z);
         let mut members = Vec::new();
         let mut source_terrain = Vec::new();
         let mut report = String::new();
-        for (dim, spawn) in [
-            (Dimension::Overworld, overworld_spawn.map(coords)),
-            (Dimension::Nether, Some(coords(nether_spawn))),
-            (Dimension::End, Some(coords(end_spawn))),
-        ] {
+        for (dim, spawn) in selections {
             let child = staging.join(managed_directory(dim));
             report.push_str(&import_selected(
                 &source,
@@ -1451,6 +1460,32 @@ fn read_import_sidecar(from: &Path, revision: &ImportRegionRevision) -> io::Resu
     Ok(encoded)
 }
 
+fn checked_import_spawn_metadata(
+    mut metadata: WorldMetadata,
+    spawn: BlockPos,
+    dimension: Dimension,
+) -> Result<WorldMetadata, String> {
+    metadata.spawn = spawn;
+    let describe = |reason: &dyn std::fmt::Display| {
+        format!(
+            "spawn {}, {}, {} in {}: {reason}",
+            spawn.x,
+            spawn.y,
+            spawn.z,
+            dimension.key()
+        )
+    };
+    validate_metadata(metadata, dimension).map_err(|e| describe(&e))?;
+    let lowest = dimension.min_y() + 1;
+    let highest = dimension.min_y() + dimension.height() as i32 - 2;
+    if !(lowest..=highest).contains(&spawn.y) {
+        return Err(describe(&format_args!(
+            "spawn needs space for a floor, feet and head; allowed Y is {lowest}..={highest}"
+        )));
+    }
+    Ok(metadata)
+}
+
 fn import_selected(
     source: &Path,
     destination: &Path,
@@ -1483,13 +1518,7 @@ fn import_selected(
         .generation_seed()
         .ok_or("missing canonical vanilla world seed")?;
     if let Some(spawn) = requested_spawn {
-        metadata.spawn = spawn;
-        validate_metadata(metadata, dimension).map_err(|e| fmt(&e))?;
-        let lowest = dimension.min_y() + 1;
-        let highest = dimension.min_y() + dimension.height() as i32 - 2;
-        if !(lowest..=highest).contains(&spawn.y) {
-            return Err("spawn needs space for a floor, feet and head within the selected dimension".into());
-        }
+        metadata = checked_import_spawn_metadata(metadata, spawn, dimension)?;
     }
     let default_biome = match dimension {
         Dimension::Overworld => flat.biome,

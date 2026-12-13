@@ -157,6 +157,7 @@ enum Ingredient {
     RedstoneTorch,
     StonePressurePlate,
     Stone,
+    SmoothStone,
     PolishedBlackstone,
     Glass,
     Sandstone,
@@ -219,6 +220,7 @@ impl Ingredient {
             "stone_pressure_plate" => Some(Self::StonePressurePlate),
             "redstone_torch" => Some(Self::RedstoneTorch),
             "polished_blackstone" => Some(Self::PolishedBlackstone),
+            "smooth_stone" => Some(Self::SmoothStone),
             "stone" => Some(Self::Stone),
             "glass" => Some(Self::Glass),
             "sandstone" => Some(Self::Sandstone),
@@ -537,6 +539,17 @@ impl Workbench {
                 let name =
                     self.exact_material(&materials, |ingredient| ingredient == Ingredient::CutCopper)?;
                 (cut_copper_shapes(name)?.1, 4)
+            }
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::Stone) => ("stone_slab", 6),
+            ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::SmoothStone) => ("smooth_stone_slab", 6),
+            0b111_111_010
+                if materials[4] == Some(Ingredient::Quartz)
+                    && [1, 3, 5]
+                        .into_iter()
+                        .all(|index| materials[index] == Some(Ingredient::RedstoneTorch))
+                    && materials[6..].iter().all(|&part| part == Some(Ingredient::Stone)) =>
+            {
+                ("comparator", 1)
             }
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::Sandstone) => ("sandstone_slab", 6),
             ROW_TOP | ROW_MIDDLE | ROW_BOTTOM if uniform(Ingredient::RedSandstone) => {
@@ -2159,6 +2172,42 @@ mod tests {
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_comparator_and_stone_slab_recipes() {
+        for (stone, expected) in [("stone", "stone_slab"), ("smooth_stone", "smooth_stone_slab")] {
+            let mut backpack = [None; BACKPACK];
+            backpack[27] = Some(item(stone, 4));
+            backpack[28] = Some(item("redstone_torch", 4));
+            backpack[29] = Some(item("quartz", 2));
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            assert!(bench.pickup(37, 0));
+            for cell in [7, 8, 9] {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(37, 0));
+            let plan = bench.craft_plan(false).unwrap();
+            assert_eq!(plan.backpack[35], Some(item(expected, 6)));
+            assert_eq!(plan.backpack[27], Some(item(stone, 1)));
+            assert!(bench.pickup(38, 0));
+            for cell in [2, 4, 6] {
+                assert!(bench.pickup(cell, 1));
+            }
+            assert!(bench.pickup(38, 0));
+            assert!(bench.result().is_none());
+            assert!(bench.pickup(39, 0));
+            assert!(bench.pickup(5, 1));
+            assert!(bench.pickup(39, 0));
+            assert_eq!(bench.result(), (stone == "stone").then(|| item("comparator", 1)));
+            if stone == "stone" {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item("comparator", 1)));
+                assert_eq!(plan.backpack[27], Some(item(stone, 1)));
+                assert_eq!(plan.backpack[28], Some(item("redstone_torch", 1)));
+                assert_eq!(plan.backpack[29], Some(item("quartz", 1)));
             }
         }
     }

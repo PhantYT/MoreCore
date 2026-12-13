@@ -203,6 +203,10 @@ try {
   const implicitGroup = join(root, 'implicit-group')
   assert.match(run(groupAt(null, 80, implicitGroup), 1).stderr, /not in a fully generated chunk/)
   await absent(join(implicitGroup, 'morecore.toml'))
+  const badEndGeometry = join(root, 'bad-end-geometry')
+  assert.match(run(groupAt([4, 80, 3], 255, badEndGeometry), 1).stderr,
+    /spawn 6, 255, 3 in minecraft:the_end: spawn needs space.*allowed Y is 1\.\.=254/)
+  await absent(badEndGeometry)
   const blockedGroup = join(root, 'blocked-group')
   assert.match(run(groupAt([4, 80, 3], 79, blockedGroup), 1).stderr, /clear feet\/head/)
   await absent(join(blockedGroup, 'morecore.toml'))

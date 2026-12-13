@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const bulbTorchFixture = process.env.MC_PLAIN_COPPER_BULB_TORCH === '1'
 const hopperTorchFixture = process.env.MC_PLAIN_TORCH_HOPPER_LOCK === '1'
 const repeaterFixture = process.env.MC_PLAIN_TORCH_REPEATER === '1'
 const plateFixture = process.env.MC_PLAIN_TORCH_PLATE === '1'
@@ -192,6 +193,27 @@ async function check (server, actor, viewer, enabled) {
   const lamp = support.offset(2, 0, 0)
   await place('stone', 0, support)
   await place('redstone_torch', 1, torch, [support, 5, [1, 0.5, 0.5]])
+  if (bulbTorchFixture) {
+    const hasBulb = !!actor.bot.registry.itemsByName.waxed_oxidized_copper_bulb
+    const rear = (lit, latch) => prop(lamp, 'lit', lit) && prop(lamp, 'powered', latch)
+    assert.ok(prop(torch, 'lit', true) && prop(torch, 'facing', 'east'), 'actual east-facing torch did not mount')
+    if (hasBulb) await place('waxed_oxidized_copper_bulb', 2, lamp)
+    else assert.equal(actor.version, '1.16.5')
+    await place('lever', 3, lever)
+    console.log(`CONTROL ${actor.version}: actual east-facing lit wall torch mounted (flag ${enabled}).`)
+    if (hasBulb) await wait(() => rear(enabled, enabled), 'exposed lit torch output did not toggle bulb')
+    const toggle = () => { select(4); use(lever, 1, [0.5, 1, 0.5]) }
+    toggle()
+    await wait(() => prop(lever, 'powered', true) && prop(torch, 'lit', !enabled),
+      'backing lever did not deliver the expected scheduled torch extinguish')
+    if (hasBulb) await wait(() => rear(enabled, false), 'torch falling edge changed stored bulb light')
+    toggle()
+    await wait(() => prop(lever, 'powered', false) && prop(torch, 'lit', true),
+      'backing lever did not deliver expected scheduled relight')
+    if (hasBulb) await wait(() => rear(false, enabled), 'fresh torch rising edge did not toggle stored bulb light off')
+    console.log(`PASS ${actor.version}: directed torch and bulb rising-edge semantics honor the opt-in (flag ${enabled}).`)
+    return
+  }
   if (hopperTorchFixture) {
     const hopper = lamp
     const decoy = hopper.offset(0, 0, -2)
