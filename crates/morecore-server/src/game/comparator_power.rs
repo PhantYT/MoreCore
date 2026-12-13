@@ -247,6 +247,7 @@ pub(super) fn sample_inputs(
             _ if direction == rear => comparator::cake_signal(source)
                 .or_else(|| comparator::cauldron_signal(source))
                 .or_else(|| comparator::respawn_anchor_signal(source))
+                .or_else(|| comparator::end_portal_frame_signal(source))
                 .or_else(|| comparator::copper_bulb_signal(source))
                 .or_else(|| comparator::honey_signal(source))
                 .unwrap_or(0),
@@ -268,6 +269,34 @@ mod tests {
 
     fn block(name: &str) -> BlockState {
         BlockState::parse(name).unwrap()
+    }
+
+    #[test]
+    fn exact_end_frame_eye_signal_is_rear_only_and_independent_of_facing() {
+        let cmp = block("comparator[facing=north]");
+        for frame_facing in ["north", "south", "east", "west"] {
+            for eye in [false, true] {
+                let frame = block(&format!("end_portal_frame[facing={frame_facing},eye={eye}]"));
+                let inputs = sample_inputs(
+                    cmp,
+                    |dir| {
+                        Some(if matches!(dir, North | East) {
+                            frame
+                        } else {
+                            BlockState::AIR
+                        })
+                    },
+                    |_, _| None,
+                    |_, _| None,
+                )
+                .unwrap();
+                assert_eq!(inputs.rear, if eye { 15 } else { 0 });
+                assert_eq!(inputs.left, 0);
+                assert_eq!(inputs.right, 0);
+            }
+        }
+        assert_eq!(comparator::end_portal_frame_signal(block("end_portal")), None);
+        assert_eq!(comparator::end_portal_frame_signal(BlockState(u16::MAX)), None);
     }
 
     #[test]

@@ -87,6 +87,8 @@ def run(library, jdk):
     default: false
   example.guest:
     default: not op
+  example.bundle:
+    children: [example.use, example.debug]
 """
         expect(archive("permissions-with-inert-metadata",
                        [("plugin.yml", VALID + b"default-permission: not op\n" + permissions)]), OUTPUT)
@@ -116,6 +118,14 @@ def run(library, jdk):
             ("plugin-default-nested-object", VALID + b"default-permission: {default: op}\n"),
             ("plugin-default-unsupported", VALID + b"default-permission: moderator\n"),
             ("duplicate-permission-name", VALID + b"permissions: {Example.Use: {}, example.use: {}}\n"),
+            ("duplicate-child-permission-list", VALID +
+                b"permissions: {example.*: {children: [Example.Use, example.use]}}\n"),
+            ("nonliteral-child-permission-list", VALID +
+                b"permissions: {example.*: {children: [yes]}}\n"),
+            ("structured-child-permission-list", VALID +
+                b"permissions: {example.*: {children: [{example.use: true}]}}\n"),
+            ("overlong-child-permission-list", VALID + b"permissions: {example.*: {children: [" +
+                b",".join(f"example.p{i}".encode() for i in range(33)) + b"]}}\n"),
             ("duplicate-child-permission", VALID +
                 b"permissions: {example.*: {children: {Example.Use: true, example.use: false}}}\n"),
             ("nonliteral-permission-default", VALID + b"permissions: {example.use: {default: yes}}\n"),

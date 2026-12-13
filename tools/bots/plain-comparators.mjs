@@ -24,6 +24,7 @@ const bottleFixture = process.env.MC_PLAIN_CAULDRON_BOTTLE === '1'
 const bucketsFixture = process.env.MC_PLAIN_CAULDRON_BUCKETS === '1'
 const powderCauldronFixture = process.env.MC_PLAIN_CAULDRON_POWDER_SNOW === '1'
 const cauldronFixture = bottleFixture || bucketsFixture || powderCauldronFixture || process.env.MC_PLAIN_COMPARATORS_CAULDRON === '1'
+const endFrameSignalFixture = process.env.MC_PLAIN_COMPARATORS_END_FRAME === '1'
 const cakeFixture = process.env.MC_PLAIN_COMPARATORS_CAKE === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-comparators-'))
 const binary = process.env.MC_PLAIN_COMPARATORS_BINARY
@@ -66,13 +67,14 @@ async function launch (label, experimental) {
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
   await writeFile(join(cwd, 'morecore.toml'), '[world]\nexperimental-block-use = true\n' +
+    (endFrameSignalFixture ? 'multiworld = true\n' : '') +
     (honeySignalFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:grass_block,minecraft:beehive[honey_level=3]"\n' : '') +
     (composterSignalFixture ? 'experimental-plain-composters = true\n' : '') +
     (composterSignalFixture && experimental ? 'experimental-composter-comparator = true\n' : '') +
     (!bulbFixture || experimental ? 'experimental-direct-redstone = true\n' : '') +
     (experimental || composterSignalFixture ? 'experimental-comparators = true\nexperimental-chests = true\n' +
       'experimental-chest-transfer = true\nexperimental-ground-items = true\n' : '') +
-    ((anchorFixture || cauldronFixture || composterSignalFixture || honeySignalFixture || bulbFixture || bulbRepeaterFixture) && !cakeFixture ? 'experimental-flat-wire = true\n' : '') +
+    ((endFrameSignalFixture || anchorFixture || cauldronFixture || composterSignalFixture || honeySignalFixture || bulbFixture || bulbRepeaterFixture) && !cakeFixture ? 'experimental-flat-wire = true\n' : '') +
     (bulbRepeaterFixture && experimental ? 'experimental-repeaters = true\n' : '') +
     (cakeFixture ? 'experimental-vitals = true\nexperimental-food = true\nexperimental-flat-wire = true\n' : ''))
   const proc = spawn(binary, [], {
@@ -378,6 +380,30 @@ async function check (server, actor, viewer, enabled) {
     await wait(() => analog(false), 'dark bulb did not retire comparator output')
     assert.ok(bulb(side, sideName, enabled, false), 'rear circuit changed side bulb')
     console.log(`PASS ${actor.version}: copper bulbs retain light, retrigger only on rising power and drive rear comparator 15/0 (flag ${enabled}).`)
+    return
+  }
+  if (endFrameSignalFixture) {
+    await place('redstone', 1, output, 'redstone_wire')
+    await place('end_portal_frame', 2, side)
+    await place('end_portal_frame', 2, input)
+    const strength = level => prop(output, 'power', enabled ? level : 0) && powered(enabled && level !== 0)
+    assert.ok(prop(side, 'eye', false) && prop(input, 'eye', false) && strength(0))
+    const eye = new Item(actor.bot.registry.itemsByName.ender_eye.id, 2)
+    actor.bot._client.write('set_creative_slot', { slot: 41, item: Item.toNotch(eye) })
+    select(5)
+    use(side, 1, [0.5, 1, 0.5])
+    await wait(() => prop(side, 'eye', true), 'actual side End frame did not accept the eye')
+    await sendFence()
+    assert.ok(strength(0), 'side eye incorrectly supplied a comparator signal')
+    use(input, 1, [0.5, 1, 0.5])
+    await wait(() => prop(input, 'eye', true), 'actual rear End frame did not accept the eye')
+    console.log(`CONTROL ${actor.version}: real Eye of Ender inserted into the native rear frame after side-signal control.`)
+    await wait(() => strength(15), 'rear frame eye did not provide exact comparator strength 15')
+    await sendFence()
+    await dig(input)
+    await wait(() => strength(0), 'direct rear frame removal did not clear analog output')
+    assert.ok(prop(side, 'eye', true), 'rear removal disturbed the isolated side frame')
+    console.log(`PASS ${actor.version}: ${enabled ? 'actual rear End frame eye emits 15; side frame is inert' : 'frame insertion works while comparator is disabled'}.`)
     return
   }
   if (anchorFixture) {

@@ -296,9 +296,19 @@ public final class PluginDescriptorInspect {
             var children = fields.get("children");
             if (children == null) continue;
             var seen = new HashSet<String>();
-            for (var child : map(children, null, 32, PERMISSION_NAME).entrySet()) {
-                require(seen.add(child.getKey().toLowerCase(Locale.ROOT)), "duplicate-child-permission");
-                require(literalYamlBoolean(child.getValue()), "literal-child-permission-required");
+            if (children instanceof SequenceNode list && list.getTag().equals(Tag.SEQ)) {
+                // Implicit children may be named by a bounded list. Like the
+                // explicit boolean-map form, this is shape validation only.
+                require(list.getValue().size() <= 32, "permission-child-list-too-large");
+                for (var child : list.getValue()) {
+                    String name = scalar(child, PERMISSION_NAME, 64, false);
+                    require(seen.add(name.toLowerCase(Locale.ROOT)), "duplicate-child-permission");
+                }
+            } else {
+                for (var child : map(children, null, 32, PERMISSION_NAME).entrySet()) {
+                    require(seen.add(child.getKey().toLowerCase(Locale.ROOT)), "duplicate-child-permission");
+                    require(literalYamlBoolean(child.getValue()), "literal-child-permission-required");
+                }
             }
         }
         // These declarations are validated only. Nothing here changes access rules.

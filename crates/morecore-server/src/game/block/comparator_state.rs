@@ -176,6 +176,18 @@ pub(in crate::game) fn respawn_anchor_signal(state: BlockState) -> Option<u8> {
     (charge <= 4).then(|| MAX_POWER * charge / 4)
 }
 
+/// An End portal frame reads its own eye, not a complete or open ring.
+pub(in crate::game) fn end_portal_frame_signal(state: BlockState) -> Option<u8> {
+    if !state.is_valid() || state.block().name != "end_portal_frame" {
+        return None;
+    }
+    match state.get("eye")? {
+        "true" => Some(MAX_POWER),
+        "false" => Some(0),
+        _ => None,
+    }
+}
+
 /// Signal from a plain, ordinary chest: zero when empty, otherwise one plus
 /// floor(14 × mean fraction filled). Both ordinary single and double sizes are
 /// supported. Canonical item caps are 1, 16 or 64, so each occupied fraction is

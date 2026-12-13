@@ -59,6 +59,11 @@ enum Ingredient {
     DriedKelp,
     Chest,
     TripwireHook,
+    Bowl,
+    Carrot,
+    BakedPotato,
+    CookedRabbit,
+    OrdinaryMushroom,
 }
 
 impl Ingredient {
@@ -86,6 +91,11 @@ impl Ingredient {
             "dried_kelp" => Some(Self::DriedKelp),
             "chest" => Some(Self::Chest),
             "tripwire_hook" => Some(Self::TripwireHook),
+            "bowl" => Some(Self::Bowl),
+            "carrot" => Some(Self::Carrot),
+            "baked_potato" => Some(Self::BakedPotato),
+            "cooked_rabbit" => Some(Self::CookedRabbit),
+            "brown_mushroom" | "red_mushroom" => Some(Self::OrdinaryMushroom),
             // These canonical plank blocks share names with the matching vanilla
             // item tag. The caller has already checked the client's real item IDs.
             name if name.ends_with("_planks")
@@ -263,6 +273,19 @@ impl Workbench {
                     && (6..9).all(|index| materials[index] == Some(Ingredient::OakLog)) =>
             {
                 ("campfire", 1)
+            }
+            m if m.count_ones() == 5
+                && [
+                    Ingredient::Bowl,
+                    Ingredient::Carrot,
+                    Ingredient::BakedPotato,
+                    Ingredient::CookedRabbit,
+                    Ingredient::OrdinaryMushroom,
+                ]
+                .into_iter()
+                .all(|ingredient| materials.contains(&Some(ingredient))) =>
+            {
+                ("rabbit_stew", 1)
             }
             CELLS if uniform(Ingredient::Wheat) => ("hay_block", 1),
             CELLS if uniform(Ingredient::Coal) => ("coal_block", 1),
@@ -1631,6 +1654,41 @@ mod tests {
         assert_eq!(plan.backpack[28], Some(item("redstone", 1)));
         assert_eq!(plan.backpack[35], Some(item("dropper", 1)));
         assert_eq!(bench.backpack, backpack);
+    }
+
+    #[test]
+    fn exact_rabbit_stew_is_shapeless_and_preserves_every_spare() {
+        for mushroom in ["brown_mushroom", "red_mushroom", "warped_fungus"] {
+            let inputs = ["bowl", "baked_potato", "carrot", "cooked_rabbit", mushroom];
+            let mut backpack = [None; BACKPACK];
+            for (slot, name) in inputs.into_iter().enumerate() {
+                backpack[27 + slot] = Some(item(name, 2));
+            }
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (index, cell) in [9, 2, 5, 6, 1].into_iter().enumerate() {
+                let slot = 37 + index as i16;
+                assert!(bench.result().is_none());
+                // A wrong item cannot even enter the bounded recognized ingredient grid.
+                if mushroom == "warped_fungus" && index == 4 {
+                    assert!(!bench.pickup(slot, 0));
+                    continue;
+                }
+                assert!(bench.pickup(slot, 0));
+                assert!(bench.pickup(cell, 1));
+                assert!(bench.pickup(slot, 0));
+            }
+            if mushroom == "warped_fungus" {
+                assert!(bench.result().is_none());
+                assert!(bench.craft_plan(false).is_none());
+                continue;
+            }
+            assert_eq!(bench.result(), Some(item("rabbit_stew", 1)));
+            let plan = bench.craft_plan(false).unwrap();
+            for (index, name) in inputs.into_iter().enumerate() {
+                assert_eq!(plan.backpack[27 + index], Some(item(name, 1)));
+            }
+            assert_eq!(plan.backpack[35], Some(item("rabbit_stew", 1)));
+        }
     }
 
     #[test]
