@@ -213,6 +213,13 @@ pub(super) fn plan(grid: [Option<ItemStack>; 4]) -> Option<CraftPlan> {
         }
         _ if mask.count_ones() == 1 && materials.contains(&Some("stone")) => ("stone_button", 1),
         _ if mask.count_ones() == 1 && materials.contains(&Some("sugar_cane")) => ("sugar", 1),
+        m if m.count_ones() == 2
+            && materials.contains(&Some("blaze_powder"))
+            && materials.contains(&Some("ender_pearl")) =>
+        {
+            ("ender_eye", 1)
+        }
+        _ if mask.count_ones() == 1 && materials.contains(&Some("blaze_rod")) => ("blaze_powder", 2),
         _ if mask.count_ones() == 1 && materials.contains(&Some("bone")) => ("bone_meal", 3),
         _ if mask.count_ones() == 1 && materials.contains(&Some("bone_block")) => ("bone_meal", 9),
         _ if mask.count_ones() == 1 && materials.contains(&Some("gold_ingot")) => ("gold_nugget", 9),
@@ -705,6 +712,23 @@ mod tests {
         wrong[3] = Some(item("quartz_block", 1));
         assert_eq!(plan(wrong), None);
         assert_eq!(plan([Some(item("quartz", 4)), None, None, None]), None);
+    }
+
+    #[test]
+    fn exact_ender_eye_and_powder_personal() {
+        let rod = Some(item("blaze_rod", 2));
+        let result = plan([None, rod, None, None]).unwrap();
+        assert_eq!(result.output, item("blaze_powder", 2));
+        assert_eq!(result.remaining, [None, Some(item("blaze_rod", 1)), None, None]);
+        let powder = Some(item("blaze_powder", 2));
+        let pearl = Some(item("ender_pearl", 1));
+        let result = plan([pearl, None, None, powder]).unwrap();
+        assert_eq!(result.output, item("ender_eye", 1));
+        assert_eq!(
+            result.remaining,
+            [None, None, None, Some(item("blaze_powder", 1))]
+        );
+        assert!(plan([pearl, None, pearl, powder]).is_none());
     }
 
     #[test]

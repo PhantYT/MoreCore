@@ -186,8 +186,10 @@ const multipartCollision = process.env.MC_PLAIN_MULTIPART_COLLISION === '1'
 const cakeOffhandFixture = process.env.MC_PLAIN_CAKE_OFFHAND_FOOD === '1'
 const cakeHeldFixture = cakeOffhandFixture || process.env.MC_PLAIN_CAKE_HELD_FOOD === '1'
 const wetRailFloorFixture = process.env.MC_PLAIN_WET_RAIL_FLOOR === '1'
+const pickleDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_SEA_PICKLE === '1'
 const lanternDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_LANTERN === '1'
 const candleDrainFixture = process.env.MC_PLAIN_EMPTY_BUCKET_CANDLE === '1'
+const seededContainedDrain = lanternDrainFixture || pickleDrainFixture
 const wetCandleFloorFixture = process.env.MC_PLAIN_WET_CANDLE_FLOOR === '1'
 const candleBucketFixture = wetCandleFloorFixture || process.env.MC_PLAIN_CANDLE_WATER_BUCKET === '1'
 const cakeFixture = cakeHeldFixture || process.env.MC_PLAIN_CAKE_USE === '1'
@@ -231,9 +233,9 @@ async function launch (label, experimental) {
   await writeFile(join(cwd, 'ops.json'), JSON.stringify(profiles.map(({ name, level }) => ({
     name, uuid: uuid(name), level, bypassesPlayerLimit: false
   }))))
-  if (experimental || candleDrainFixture || lanternDrainFixture || poweredFloorBellSwitchFixture || concreteWetCandleFixture || wetRailFloorFixture || copperBarsWaxFixture || powderSnowyGroundFixture || tallSeagrassFloorFixture || lilyFrostFixture || noteSwitchFixture || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
+  if (experimental || candleDrainFixture || seededContainedDrain || poweredFloorBellSwitchFixture || concreteWetCandleFixture || wetRailFloorFixture || copperBarsWaxFixture || powderSnowyGroundFixture || tallSeagrassFloorFixture || lilyFrostFixture || noteSwitchFixture || wetCandleFloorFixture || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || basaltFixture || slabDrainFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || tallFlowerFertilizer || extractPotFixture || survivalPotFixture || concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture || lavaFixture || lavaWetSlabFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || spongeDryingFixture || pathCoverFixture || farmlandCoverFixture || campfireWetFixture || ironDoorPowerFixture || woodenDoorPowerFixture || vineSupportFixture || netherVineReformFixture || netherVineChainFixture || vineCeilingFixture || soulBubbleFixture || cakeFixture || notePowerFixture || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || scaffoldCantileverFixture || scaffoldGroundingFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture) {
     await writeFile(join(cwd, 'morecore.toml'), '[world]\n' +
-      ((wetRailFloorFixture || lanternDrainFixture) ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:stone,minecraft:water"\n' : '') +
+      ((wetRailFloorFixture || seededContainedDrain) ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:stone,minecraft:water"\n' : '') +
       ((floorBellFixture || poweredFloorBellFixture) && experimental ? 'experimental-floor-bell-ring = true\n' : '') +
       ((ceilingBellFixture || poweredCeilingBellFixture) && experimental ? 'experimental-ceiling-bell-ring = true\n' : '') +
       ((wallBellFixture || poweredWallBellFixture) && experimental ? 'experimental-wall-bell-ring = true\n' : '') +
@@ -275,7 +277,7 @@ async function launch (label, experimental) {
       (lilyIceFixture && experimental ? 'experimental-lily-pad-ice = true\n' : '') +
       (stoneSlabBucketFixture && experimental ? 'experimental-water-bucket-slab = true\n' : '') +
       (slabDrainFixture ? `flat-layers = "minecraft:bedrock,minecraft:dirt,minecraft:stone,minecraft:${drainSlabName}[waterlogged=true]"\n` : '') +
-      ((slabDrainFixture || campfireDrainFixture || candleDrainFixture || lanternDrainFixture) && experimental ? 'experimental-empty-bucket-slab = true\n' : '') +
+      ((slabDrainFixture || campfireDrainFixture || candleDrainFixture || seededContainedDrain) && experimental ? 'experimental-empty-bucket-slab = true\n' : '') +
       (spongeFixture ? 'flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=0]"\n' : '') +
       ((spongeFixture && experimental) || survivalSpongeFixture ? 'experimental-sponge-source-pockets = true\n' : '') +
       (survivalSpongeFixture ? 'experimental-ground-items = true\nexperimental-plain-inventory = true\nexperimental-plain-crafting = true\n' : '') +
@@ -314,7 +316,7 @@ async function launch (label, experimental) {
       (concreteWetSlabFixture ? 'experimental-water-bucket-slab = true\n' : '') +
       ((concreteFixture || concreteWetLanternFixture) ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       ((concreteFixture || concreteWetLanternFixture || concreteWetSlabFixture || concreteWetCandleFixture) && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
-      (experimental || candleDrainFixture || lanternDrainFixture || poweredFloorBellSwitchFixture || concreteWetCandleFixture || railButtonFixture || railLeverFixture || trapdoorLeverFixture || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
+      (experimental || candleDrainFixture || seededContainedDrain || poweredFloorBellSwitchFixture || concreteWetCandleFixture || railButtonFixture || railLeverFixture || trapdoorLeverFixture || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
       (((poweredFloorBellFixture || poweredCeilingBellFixture || poweredWallBellFixture) && experimental) || liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || (notePowerFixture && (experimental || !noteSwitchFixture)) || (trapdoorPowerFixture && (experimental || !trapdoorLeverFixture)) || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
       (hopperLockFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
@@ -414,7 +416,7 @@ const equal = (a, b) => a?.length === b.length && b.every((value, i) => value ==
 async function check (server, actor, viewer, enabled) {
   const x = 5.5 + Number(actor.name.at(-1)) * 160
   const netherDrying = spongeDryingFixture && !spongeDryingOverworld
-  const floorY = netherDrying ? 64 : (wetRailFloorFixture || lanternDrainFixture) ? 5 : 4
+  const floorY = netherDrying ? 64 : (wetRailFloorFixture || seededContainedDrain) ? 5 : 4
   const anchor = [x, floorY, 5.5]
   const wait = (ready, message) => until(ready, actor.version + ': ' + message,
     () => problem(server, actor) ?? problem(server, viewer))
@@ -430,7 +432,7 @@ async function check (server, actor, viewer, enabled) {
     state.bot.chat('/tp ' + at.join(' '))
     await wait(() => state.positions > previous && equal(state.position, at), state.name + ': missing fixture teleport')
     const [x, y, z] = at
-    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - (powderSnowyGroundFixture ? 2 : 1), Math.floor(z)))?.name === (powderSnowyGroundFixture ? 'dirt' : netherDrying ? 'netherrack' : (basaltFixture || lavaWetSlabFixture) ? 'lava' : slabDrainFixture ? drainSlabName : lilyFrostFixture ? 'frosted_ice'  : (wetRailFloorFixture || lanternDrainFixture) ? 'water': tallSeagrassFloorFixture ? 'tall_seagrass' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || concreteWetLanternFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
+    await wait(() => state.bot.blockAt(new Vec3(Math.floor(x), y - (powderSnowyGroundFixture ? 2 : 1), Math.floor(z)))?.name === (powderSnowyGroundFixture ? 'dirt' : netherDrying ? 'netherrack' : (basaltFixture || lavaWetSlabFixture) ? 'lava' : slabDrainFixture ? drainSlabName : lilyFrostFixture ? 'frosted_ice'  : (wetRailFloorFixture || seededContainedDrain) ? 'water': tallSeagrassFloorFixture ? 'tall_seagrass' : (netherVineReformFixture || netherVineChainFixture) ? 'twisting_vines' : concreteFixture || concreteWetLanternFixture || lavaFixture || seagrassFixture || seaPickleWetFixture || wetLanternFixture || wetStandingSignFixture || wetLadderFixture || wetAmethystFixture || wetCopperTrapdoorFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || coralDecayFixture || farmlandWaterFixture || spongeFixture || lilyFixture || campfireWetFixture || soulBubbleFixture ? 'water' : 'grass_block'),
       state.name + ': flat terrain not loaded')
     positionPacket(state, at, true)
     await sendFence(state)
@@ -5431,16 +5433,19 @@ async function check (server, actor, viewer, enabled) {
     console.log(`PASS ${actor.version}: new wood doors, trapdoors and gates honor opt-in; manual iron still refused (block-use flag ${enabled}).`)
     return
   }
-  if (candleDrainFixture || lanternDrainFixture) {
+  if (candleDrainFixture || seededContainedDrain) {
     const lantern = actor.bot.registry.itemsByName.waxed_oxidized_copper_lantern
       ? 'waxed_oxidized_copper_lantern' : 'soul_lantern'
-    const fixtures = lanternDrainFixture
-      ? [['lantern', at(0, 2).offset(0, -1, 0), 1], [lantern, at(-2, 1).offset(0, -1, 0), 1]]
-      : [['red_candle', at(0, 2), 2], ['candle', at(-2, 1), 1]]
+    const fixtures = pickleDrainFixture
+      ? [['sea_pickle', at(0, 2).offset(0, -1, 0), 4], ['sea_pickle', at(-2, 1).offset(0, -1, 0), 1]]
+      : lanternDrainFixture
+        ? [['lantern', at(0, 2).offset(0, -1, 0), 1], [lantern, at(-2, 1).offset(0, -1, 0), 1]]
+        : [['red_candle', at(0, 2), 2], ['candle', at(-2, 1), 1]]
     const have = (pos, b) => both(state => block(state, pos)?.name === b)
     const prop = (pos, key, value) => both(state => property(state, pos, key) === String(value))
-    const detail = (pos, count) => lanternDrainFixture
-      ? prop(pos, 'hanging', false) : prop(pos, 'candles', count) && prop(pos, 'lit', false)
+    const detail = (pos, count) => pickleDrainFixture ? prop(pos, 'pickles', count)
+      : lanternDrainFixture ? prop(pos, 'hanging', false)
+        : prop(pos, 'candles', count) && prop(pos, 'lit', false)
     const equip = (name, slot) => {
       const item = new Item(actor.bot.registry.itemsByName[name].id, 1)
       actor.bot.inventory.updateSlot(36 + slot, item)
@@ -5458,9 +5463,9 @@ async function check (server, actor, viewer, enabled) {
       await sendFence()
     }
     const dryStone = at(0, -2)
-    if (!lanternDrainFixture) await place('stone', 0, dryStone)
+    if (!seededContainedDrain) await place('stone', 0, dryStone)
     equip('bucket', 4)
-    if (actor.legacy && !lanternDrainFixture) {
+    if (actor.legacy && !seededContainedDrain) {
       await lift(dryStone)
       actor.bot._client.write('look', { yaw: 0, pitch: 90, onGround: false })
       actor.bot._client.write('use_item', { hand: 0, sequence: ++actor.sequence })
@@ -5472,10 +5477,14 @@ async function check (server, actor, viewer, enabled) {
     }
     for (const [name, pos, stack] of fixtures) {
       const floor = pos.offset(0, -1, 0)
-      if (lanternDrainFixture) {
+      if (seededContainedDrain) {
         assert.ok(have(pos, 'water') && prop(pos, 'level', 0) && have(floor, 'stone'),
           'exact seeded source and stone support must be visible')
         await place(name, 5, pos)
+        if (pickleDrainFixture) for (let count = 2; count <= stack; count++) {
+          use(pos, 1)
+          await wait(() => detail(pos, count), 'actual wet sea-pickle stack did not grow')
+        }
       } else {
         actor.bot._client.write('block_dig', { status: 0, location: floor, face: 1, sequence: ++actor.sequence })
         await wait(() => have(floor, 'air'), 'fixture grass was not removed')

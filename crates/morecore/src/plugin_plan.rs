@@ -1,7 +1,7 @@
 //! Offline command adapter for the strict descriptor inspector's versioned seven-line text export and optional trailing metadata.
 //! Files contain only metadata, grant no permissions and are never interpreted as plugin code.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
@@ -22,7 +22,8 @@ const KEYS: [&str; 7] = [
     "softdepend",
     "loadbefore",
 ];
-pub const USAGE: &str = "Usage: morecore plugin-plan <descriptor-export> [<descriptor-export> ...]";
+pub const USAGE: &str =
+    "Usage: morecore plugin-plan [--library-versions] <descriptor-export> [<descriptor-export> ...]";
 
 struct Export<'a> {
     identity: &'a str,
@@ -203,7 +204,43 @@ pub(super) fn read_export(path: &Path) -> Result<String, &'static str> {
     Ok(text)
 }
 
+fn append_library_version_differences(out: &mut String, declarations: &[(&str, &str)]) {
+    // All coordinates were already validated by the metadata planner. Do not
+    // resolve them or infer classpath sharing between the declaring plugins.
+    let mut artifacts: BTreeMap<_, BTreeMap<_, BTreeSet<_>>> = BTreeMap::new();
+    for &(plugin, coordinate) in declarations {
+        if let Some((group, artifact, version)) = fixed_library_coordinate(coordinate) {
+            artifacts
+                .entry((group, artifact))
+                .or_default()
+                .entry(version)
+                .or_default()
+                .insert(plugin);
+        }
+    }
+    for ((group, artifact), versions) in artifacts {
+        if versions.len() < 2 {
+            continue;
+        }
+        let versions = versions
+            .into_iter()
+            .map(|(version, plugins)| {
+                format!(
+                    "{version} ({})",
+                    plugins.into_iter().collect::<Vec<_>>().join(", ")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        out.push_str(&format!(
+            "Different declared library versions: {group}:{artifact} -> {versions}\n"
+        ));
+    }
+}
+
 pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
+    let mut args = args.peekable();
+    let library_versions = args.next_if(|arg| arg == "--library-versions").is_some();
     let paths: Vec<_> = args.take(MAX_INPUTS + 1).collect();
     if paths.is_empty() || paths.len() > MAX_INPUTS {
         return Err(USAGE.to_owned());
@@ -240,8 +277,11 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<String, String> {
     {
         out.push_str(&format!("Legacy descriptor (API not declared): {name}\n"));
     }
-    for (name, coordinate) in plan.unresolved_libraries {
+    for &(name, coordinate) in &plan.unresolved_libraries {
         out.push_str(&format!("Unresolved library: {name} -> {coordinate}\n"));
+    }
+    if library_versions {
+        append_library_version_differences(&mut out, &plan.unresolved_libraries);
     }
     Ok(out)
 }

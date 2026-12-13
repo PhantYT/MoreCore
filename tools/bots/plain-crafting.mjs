@@ -71,7 +71,8 @@ const testWorkbenchEnchanting = process.env.MC_PLAIN_WORKBENCH_ENCHANTING === '1
 const testWorkbenchDisplays = process.env.MC_PLAIN_WORKBENCH_DISPLAYS === '1'
 const testWorkbenchStations = process.env.MC_PLAIN_WORKBENCH_STATIONS === '1'
 const testWorkbenchWoodShops = process.env.MC_PLAIN_WORKBENCH_WOOD_SHOPS === '1'
-const testWorkbenchCoalBlock = testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
+const testWorkbenchEnderChest = process.env.MC_PLAIN_WORKBENCH_ENDER_CHEST === '1'
+const testWorkbenchCoalBlock = testWorkbenchEnderChest || testWorkbenchWoodShops || testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -1670,6 +1671,35 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 38: 'redstone:1', 40: 'note_block:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: eight 2×2-crafted planks surround center dust, yielding exactly one note block into the numbered hotbar slot.`)
+      return
+    }
+
+    if (testWorkbenchEnderChest) {
+      for (const [ingredient, count, slot] of [
+        ['obsidian', 9, 37], ['blaze_rod', 2, 38], ['ender_pearl', 2, 39]
+      ]) await receiveFurnaceMaterial(ingredient, count, slot, true)
+      const stage = async (window, source, cells, spare = true) => {
+        let live = await action(window, source, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return spare ? action(live, source, 0, 0) : live
+      }
+      let live = await stage(await open(), 39, [1])
+      assert.equal(itemName(live.items[0]), 'blaze_powder:2')
+      await close(await action(live, 0, 1, 0))
+      live = await stage(await open(), 45, [9])
+      live = await stage(live, 40, [1])
+      assert.equal(itemName(live.items[0]), 'ender_eye:1')
+      await close(await action(live, 0, 1, 0))
+      live = await stage(await open(), 38, [1, 2, 3, 4, 6, 7, 8, 9])
+      assert.equal(itemName(live.items[0]), null, 'the empty Ender chest center must not preview')
+      live = await stage(live, 44, [5], false)
+      assert.equal(itemName(live.items[0]), 'ender_chest:1')
+      live = await action(live, 0, 1, 0)
+      await close(await action(live, 0, 1, 0, false))
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'obsidian:1', 38: 'blaze_rod:1', 39: 'ender_pearl:1',
+        43: 'ender_chest:1', 44: 'blaze_powder:1' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: rod to powder, powder and pearl to eye, and the crafted eye becomes one Ender chest.`)
       return
     }
 

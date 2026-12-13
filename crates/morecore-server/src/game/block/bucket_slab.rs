@@ -59,6 +59,9 @@ fn aimed_transition(
                 let supported = if super::place::is_known_lantern(hit) {
                     let below = loaded(pos.relative(Direction::Down))?;
                     super::place::dry_lantern_uses_support(dry, below, Direction::Up)
+                } else if hit.block().name == "sea_pickle" {
+                    let below = loaded(pos.relative(Direction::Down))?;
+                    super::place::dry_sea_pickle_uses_support(dry, below, Direction::Up)
                 } else if hit.get("lit") == Some("false")
                     && morecore_data::block_has_tag(hit.block_id(), "candles")
                 {
@@ -194,6 +197,62 @@ mod tests {
                     } else {
                         lookup(q)
                     }
+                }),
+                None
+            );
+            assert_eq!(
+                aimed_wet_block(eye, 90.0, false, |q| {
+                    if q == floor { None } else { lookup(q) }
+                }),
+                None
+            );
+            assert_eq!(
+                aimed_wet_block(eye, 90.0, false, |q| {
+                    if q == floor {
+                        Some(parse("stone_slab[type=bottom]"))
+                    } else {
+                        lookup(q)
+                    }
+                }),
+                None
+            );
+            assert_eq!(
+                aimed_wet_block(eye, 90.0, false, |q| {
+                    if q == p.relative(Direction::Up) {
+                        Some(stone)
+                    } else {
+                        lookup(q)
+                    }
+                }),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn contained_pickle_drain_preserves_cluster_size_and_checks_known_floor() {
+        let p = BlockPos::new(0, 3, 0);
+        let floor = p.relative(Direction::Down);
+        let eye = [0.5, 6.0, 0.5];
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        for count in 1..=4 {
+            let wet = parse(&format!("sea_pickle[pickles={count},waterlogged=true]"));
+            let dry = wet.with("waterlogged", "false").unwrap();
+            let stone = parse("stone");
+            let lookup = |q| {
+                Some(if q == p {
+                    wet
+                } else if q == floor {
+                    stone
+                } else {
+                    BlockState::AIR
+                })
+            };
+            assert_eq!(aimed_wet_block(eye, 90.0, false, lookup), Some((p, dry)));
+            assert_eq!(aimed_wet_block(eye, 85.0, false, lookup), None);
+            assert_eq!(
+                aimed_wet_block(eye, 90.0, false, |q| {
+                    if q == p { Some(dry) } else { lookup(q) }
                 }),
                 None
             );

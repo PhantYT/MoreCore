@@ -97,6 +97,15 @@ def run(binary, yaml, jdk):
         execute([needs, distinct], [EXPECTED[0], "STARTUP:", "DependsLib", "POSTWORLD:", "AIndependent",
                                    "Unresolved library: DependsLib -> io.netty:netty-all:4.1.110.Final",
                                    "Unresolved library: DependsLib -> org.postgresql:postgresql:42.7.3"])
+        version_a = export("FirstVersion", b"libraries: [org.example:shared:1.0,org.example:equal:9.0]\n")
+        version_b = export("OtherVersion", b"libraries: [org.example:shared:2.0,org.example:equal:9.0]\n")
+        version_c = export("SameVersion", b"libraries: [org.example:shared:1.0]\n")
+        declarations = [version_c, version_b, version_a]
+        regular = subprocess.run([str(binary), "plugin-plan", *map(str, declarations)], cwd=root,
+                                 capture_output=True, check=True, text=True, timeout=10)
+        execute(["--library-versions", *declarations], regular.stdout.splitlines() + [
+            "Different declared library versions: org.example:shared -> 1.0 (FirstVersion, SameVersion); 2.0 (OtherVersion)",
+        ])
         broken = root / "forged-library.txt"
         broken.write_bytes(legacy.read_bytes() + b"libraries=org.example:test:1.0-SNAPSHOT\n")
         execute([needs, broken])

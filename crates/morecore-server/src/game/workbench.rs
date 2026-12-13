@@ -166,6 +166,9 @@ enum Ingredient {
     SoulTorch,
     BrewingStone,
     BlazeRod,
+    BlazePowder,
+    EnderPearl,
+    EnderEye,
     RedstoneTorch,
     StonePressurePlate,
     Stone,
@@ -232,6 +235,9 @@ impl Ingredient {
             "soul_torch" => Some(Self::SoulTorch),
             "blackstone" | "cobbled_deepslate" => Some(Self::BrewingStone),
             "blaze_rod" => Some(Self::BlazeRod),
+            "blaze_powder" => Some(Self::BlazePowder),
+            "ender_pearl" => Some(Self::EnderPearl),
+            "ender_eye" => Some(Self::EnderEye),
             "stone_pressure_plate" => Some(Self::StonePressurePlate),
             "redstone_torch" => Some(Self::RedstoneTorch),
             "polished_blackstone" => Some(Self::PolishedBlackstone),
@@ -540,6 +546,21 @@ impl Workbench {
                     },
                     1,
                 )
+            }
+            CELLS
+                if materials[4] == Some(Ingredient::EnderEye)
+                    && [0, 1, 2, 3, 5, 6, 7, 8]
+                        .into_iter()
+                        .all(|index| materials[index] == Some(Ingredient::Obsidian)) =>
+            {
+                ("ender_chest", 1)
+            }
+            m if m.count_ones() == 1 && uniform(Ingredient::BlazeRod) => ("blaze_powder", 2),
+            m if m.count_ones() == 2
+                && materials.contains(&Some(Ingredient::BlazePowder))
+                && materials.contains(&Some(Ingredient::EnderPearl)) =>
+            {
+                ("ender_eye", 1)
             }
             HOLLOW_RING if uniform(Cobble) => ("furnace", 1),
             HOLLOW_RING if uniform(Plank) => ("chest", 1),
@@ -2336,6 +2357,66 @@ mod tests {
                     plan.backpack[28],
                     Some(item("chest", if chest_pos.is_some() { 1 } else { 2 }))
                 );
+            } else {
+                assert!(bench.craft_plan(false).is_none());
+                assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_ender_provisioning_recipes() {
+        for (ingredients, output) in [
+            (
+                [("blaze_rod", &[8][..]), ("", &[][..])],
+                Some(("blaze_powder", 2)),
+            ),
+            (
+                [("blaze_powder", &[9][..]), ("ender_pearl", &[1][..])],
+                Some(("ender_eye", 1)),
+            ),
+            (
+                [
+                    ("obsidian", &[1, 2, 3, 4, 6, 7, 8, 9][..]),
+                    ("ender_eye", &[5][..]),
+                ],
+                Some(("ender_chest", 1)),
+            ),
+            (
+                [
+                    ("obsidian", &[1, 2, 3, 4, 6, 7, 8, 9][..]),
+                    ("ender_pearl", &[5][..]),
+                ],
+                None,
+            ),
+        ] {
+            let mut backpack = [None; BACKPACK];
+            for (i, (name, cells)) in ingredients.iter().enumerate() {
+                if !cells.is_empty() {
+                    backpack[27 + i] = Some(item(name, cells.len() as i32 + 1));
+                }
+            }
+            let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+            for (i, (_, cells)) in ingredients.iter().enumerate() {
+                if cells.is_empty() {
+                    continue;
+                }
+                let source = 37 + i as i16;
+                assert!(bench.pickup(source, 0));
+                for &cell in *cells {
+                    assert!(bench.pickup(cell, 1));
+                }
+                assert!(bench.pickup(source, 0));
+            }
+            assert_eq!(bench.result(), output.map(|(name, count)| item(name, count)));
+            if let Some((name, count)) = output {
+                let plan = bench.craft_plan(false).unwrap();
+                assert_eq!(plan.backpack[35], Some(item(name, count)));
+                for (i, (name, cells)) in ingredients.iter().enumerate() {
+                    if !cells.is_empty() {
+                        assert_eq!(plan.backpack[27 + i], Some(item(name, 1)));
+                    }
+                }
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
