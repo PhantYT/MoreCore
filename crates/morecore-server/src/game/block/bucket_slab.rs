@@ -54,6 +54,20 @@ fn aimed_transition(
                 _ => return None,
             },
             "campfire" | "soul_campfire" if allow_campfire && !fill => 7.0 / 16.0,
+            _ if !fill
+                && slab.get("lit") == Some("false")
+                && morecore_data::block_has_tag(slab.block_id(), "candles") =>
+            {
+                let dry = slab.with("waterlogged", "false")?;
+                let below = loaded(pos.relative(morecore_types::Direction::Down))?;
+                if !super::place::dry_floor_candle_uses_support(dry, below, morecore_types::Direction::Up) {
+                    return None;
+                }
+                // A vertical bucket clips the source fluid above the candle,
+                // not the candle's short outline. This column has open air above it.
+                f64::from(8.0_f32 / 9.0)
+            }
+
             _ => return None,
         };
         let distance = y - (f64::from(cy) + top);
@@ -96,6 +110,54 @@ mod tests {
             aimed_dry_slab(eye, 90.0, |q| Some(if q == p { double } else { BlockState::AIR })),
             None
         );
+    }
+
+    #[test]
+    fn contained_candle_drain_respects_source_height_and_preserves_exact_stack() {
+        let p = BlockPos::new(0, 3, 0);
+        let floor = BlockPos::new(0, 2, 0);
+        let parse = |s: &str| BlockState::parse(s).unwrap();
+        let source_top = f64::from(p.y) + f64::from(8.0_f32 / 9.0);
+        let eye = [0.5, source_top + 5.0, 0.5];
+        for name in ["candle", "red_candle"] {
+            for count in 1..=4 {
+                let wet = parse(&format!("{name}[candles={count},lit=false,waterlogged=true]"));
+                let dry = wet.with("waterlogged", "false").unwrap();
+                let lookup = |q| {
+                    Some(if q == p {
+                        wet
+                    } else if q == floor {
+                        parse("stone")
+                    } else {
+                        BlockState::AIR
+                    })
+                };
+                assert_eq!(aimed_wet_block(eye, 90.0, false, lookup), Some((p, dry)));
+                assert_eq!(
+                    aimed_wet_block([0.5, eye[1] + 0.01, 0.5], 90.0, false, lookup),
+                    None
+                );
+                assert_eq!(aimed_wet_block(eye, 89.0, false, lookup), None);
+                assert_eq!(
+                    aimed_wet_block(eye, 90.0, false, |q| (q != floor).then(|| lookup(q).unwrap())),
+                    None
+                );
+                assert_eq!(
+                    aimed_wet_block(eye, 90.0, false, |q| {
+                        if q.y == 4 { Some(parse("glass")) } else { lookup(q) }
+                    }),
+                    None
+                );
+                for invalid in [dry, wet.with("lit", "true").unwrap(), parse("red_candle_cake")] {
+                    assert_eq!(
+                        aimed_wet_block(eye, 90.0, false, |q| {
+                            if q == p { Some(invalid) } else { lookup(q) }
+                        }),
+                        None
+                    );
+                }
+            }
+        }
     }
 
     #[test]

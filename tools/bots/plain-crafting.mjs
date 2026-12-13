@@ -69,7 +69,8 @@ const testWorkbenchDaylight = process.env.MC_PLAIN_WORKBENCH_DAYLIGHT === '1'
 const testWorkbenchLectern = process.env.MC_PLAIN_WORKBENCH_LECTERN === '1'
 const testWorkbenchEnchanting = process.env.MC_PLAIN_WORKBENCH_ENCHANTING === '1'
 const testWorkbenchDisplays = process.env.MC_PLAIN_WORKBENCH_DISPLAYS === '1'
-const testWorkbenchCoalBlock = testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
+const testWorkbenchStations = process.env.MC_PLAIN_WORKBENCH_STATIONS === '1'
+const testWorkbenchCoalBlock = testWorkbenchStations || testWorkbenchDisplays || testWorkbenchEnchanting || testWorkbenchLectern || testWorkbenchDaylight || testWorkbenchUtilityStone || testWorkbenchComparator || testWorkbenchWoodControls || testWorkbenchPressureControls || testWorkbenchMinecart || testWorkbenchRails || testWorkbenchGlowstoneLamp || fixtureStorageMetal !== null ||
   process.env.MC_PLAIN_WORKBENCH_COAL_BLOCK === '1'
 const testWorkbenchClock = process.env.MC_PLAIN_WORKBENCH_CLOCK === '1'
 const testWorkbenchCompass = testWorkbenchClock || process.env.MC_PLAIN_WORKBENCH_COMPASS === '1'
@@ -1668,6 +1669,35 @@ async function check (server, state, index, enabled, stems) {
       assert.deepEqual(liveState(), { 36: 'cobblestone:9', 38: 'redstone:1', 40: 'note_block:1' })
       assertFurnaceGround()
       console.log(`PASS ${state.version}: eight 2×2-crafted planks surround center dust, yielding exactly one note block into the numbered hotbar slot.`)
+      return
+    }
+
+    if (testWorkbenchStations) {
+      for (const [ingredient, count, slot] of [
+        ['oak_planks', 13, 37], ['iron_ingot', 3, 38], ['flint', 3, 39], ['paper', 3, 40]
+      ]) await receiveFurnaceMaterial(ingredient, count, slot, true)
+      const stage = async (window, source, cells) => {
+        let live = await action(window, source, 0, 0)
+        for (const cell of cells) live = await action(live, cell, 0, 1)
+        return action(live, source, 0, 0)
+      }
+      let live = await stage(await open(), 38, [4, 5, 7, 8])
+      live = await stage(live, 39, [1])
+      live = await stage(live, 40, [2])
+      assert.equal(itemName(live.items[0]), null, 'mixed top ingredients must not preview')
+      await close(await action(live, 0, 1, 0, false))
+      for (const [source, offset, output] of [
+        [39, 0, 'smithing_table:1'], [40, 1, 'fletching_table:1'], [41, 0, 'cartography_table:1']
+      ]) {
+        live = await stage(await open(), 38, [4, 5, 7, 8].map(slot => slot + offset))
+        live = await stage(live, source, [1 + offset, 2 + offset])
+        assert.equal(itemName(live.items[0]), output)
+        await close(await action(live, 0, 1, 0))
+      }
+      assert.deepEqual(liveState(), { 36: 'cobblestone:9', 37: 'oak_planks:1', 38: 'iron_ingot:1',
+        39: 'flint:1', 40: 'paper:1', 42: 'cartography_table:1', 43: 'fletching_table:1', 44: 'smithing_table:1' })
+      assertFurnaceGround()
+      console.log(`PASS ${state.version}: three distinct workstation recipes and rejection of the mixed top row.`)
       return
     }
 

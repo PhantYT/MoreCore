@@ -1285,6 +1285,71 @@ pub fn find_pregen_spawn_column(source: &Path, selected: &str, x: i32, z: i32) -
     ))
 }
 
+fn nearest_import_spawn(
+    dimension: Dimension,
+    target: BlockPos,
+    mut safe: impl FnMut(BlockPos) -> bool,
+) -> Option<BlockPos> {
+    let edge_x = target.x.div_euclid(16) * 16;
+    let edge_z = target.z.div_euclid(16) * 16;
+    let bottom = dimension.min_y();
+    let top = bottom + dimension.logical_height() as i32;
+    let mut best = None;
+    for y in bottom + 1..=top - 2 {
+        for z in edge_z..edge_z + 16 {
+            for x in edge_x..edge_x + 16 {
+                if x.unsigned_abs() >= 30_000_000 || z.unsigned_abs() >= 30_000_000 {
+                    continue;
+                }
+                let d2 = (target.x - x).pow(2) + (target.y - y).pow(2) + (target.z - z).pow(2);
+                // Deterministic tie break: lower Y, then lower Z, then lower X.
+                if best.is_none_or(|(distance, _)| d2 < distance) {
+                    let p = BlockPos::new(x, y, z);
+                    if safe(p) {
+                        best = Some((d2, p));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Find the nearest supported landing in exactly one decoded source chunk.
+pub fn find_pregen_spawn_near(source: &Path, selected: &str, coords: [i32; 3]) -> Result<String, String> {
+    let dimension = selected.parse::<Dimension>().map_err(|e| e.to_string())?;
+    let (source, metadata) = read_pregen_spawn_source(source)?;
+    let [x, y, z] = coords;
+    let target = BlockPos::new(x, y, z);
+    checked_import_spawn_metadata(metadata, target, dimension)?;
+    let (compression, encoded) = read_source_spawn_record(&source, dimension, target)?;
+    let verified = decode_source_spawn_payload(
+        compression,
+        encoded,
+        dimension,
+        target,
+        true,
+        import_default_biome(dimension, FlatSettings::default().biome),
+    )?
+    .ok_or("spawn search terrain could not be decoded")?;
+    let found = nearest_import_spawn(dimension, target, |p| {
+        validate_import_spawn(verified.chunk(), p).is_ok()
+    })
+    .ok_or_else(|| {
+        format!(
+            "No supported landing in the chunk containing {x} {y} {z} in {}",
+            dimension.key()
+        )
+    })?;
+    Ok(format!(
+        "Nearest supported spawn in this chunk: {} {} {} ({}). No files written; adjacent chunks were not checked.\n",
+        found.x,
+        found.y,
+        found.z,
+        dimension.key()
+    ))
+}
+
 fn read_source_spawn_record(
     source: &Path,
     dimension: Dimension,
@@ -2690,6 +2755,29 @@ mod tests {
             384,
             BlockPos::new(-1, 319, 0)
         ));
+    }
+
+    #[test]
+    fn nearest_spawn_stays_in_chunk_with_stable_ties_and_bounds() {
+        let target = BlockPos::new(-1, 80, -1);
+        let y_first = BlockPos::new(-1, 79, -1);
+        let z_first = BlockPos::new(-1, 80, -2);
+        let x_first = BlockPos::new(-2, 80, -1);
+        assert_eq!(
+            nearest_import_spawn(Dimension::Overworld, target, |p| {
+                [y_first, z_first, x_first, BlockPos::new(0, 80, -1)].contains(&p)
+            }),
+            Some(y_first)
+        );
+        assert_eq!(
+            nearest_import_spawn(Dimension::Nether, target, |p| p.y >= 127),
+            None
+        );
+        assert_eq!(
+            nearest_import_spawn(Dimension::Overworld, BlockPos::new(-29_999_999, 80, 0), |p| p.x
+                == -30_000_000),
+            None
+        );
     }
 
     #[test]

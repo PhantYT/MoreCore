@@ -138,6 +138,8 @@ enum Ingredient {
     Plank,
     WoodenSlab,
     Book,
+    Flint,
+    Paper,
     Leather,
     Wool,
     Obsidian,
@@ -250,6 +252,8 @@ impl Ingredient {
             "obsidian" => Some(Self::Obsidian),
             "diamond" => Some(Self::Diamond),
             "leather" => Some(Self::Leather),
+            "flint" => Some(Self::Flint),
+            "paper" => Some(Self::Paper),
             "book" => Some(Self::Book),
             "bookshelf" => Some(Self::Bookshelf),
             "chest" => Some(Self::Chest),
@@ -699,6 +703,24 @@ impl Workbench {
                 if uniform(Ingredient::Copper) =>
             {
                 ("copper_trapdoor", 1)
+            }
+            DOOR_LEFT | DOOR_RIGHT if !uniform(Plank) => {
+                let left = if mask == DOOR_LEFT { 0 } else { 1 };
+                if ![left + 3, left + 4, left + 6, left + 7]
+                    .into_iter()
+                    .all(|index| materials[index] == Some(Plank))
+                {
+                    return None;
+                }
+                (
+                    match materials[left..left + 2] {
+                        [Some(Iron), Some(Iron)] => "smithing_table",
+                        [Some(Ingredient::Flint), Some(Ingredient::Flint)] => "fletching_table",
+                        [Some(Ingredient::Paper), Some(Ingredient::Paper)] => "cartography_table",
+                        _ => return None,
+                    },
+                    1,
+                )
             }
             DOOR_LEFT | DOOR_RIGHT if uniform(Plank) => {
                 (self.wooden_output(&materials, WoodenRecipe::Door)?, 3)
@@ -2294,6 +2316,43 @@ mod tests {
             } else {
                 assert!(bench.craft_plan(false).is_none());
                 assert_eq!(bench.backpack, backpack);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_workstation_recipes_support_both_columns_and_preserve_doors() {
+        for left in [0, 1] {
+            for (top_a, top_b, output) in [
+                ("iron_ingot", "iron_ingot", Some(("smithing_table", 1))),
+                ("flint", "flint", Some(("fletching_table", 1))),
+                ("paper", "paper", Some(("cartography_table", 1))),
+                ("oak_planks", "oak_planks", Some(("oak_door", 3))),
+                ("iron_ingot", "flint", None),
+            ] {
+                let mut backpack = [None; BACKPACK];
+                backpack[27] = Some(item("oak_planks", 5));
+                backpack[28] = Some(item(top_a, 2));
+                backpack[29] = Some(item(top_b, 2));
+                let mut bench = Workbench::new(1, BlockPos::new(0, 0, 0), backpack);
+                for (source, cells) in [(37, &[4, 5, 7, 8][..]), (38, &[1][..]), (39, &[2][..])] {
+                    assert!(bench.pickup(source, 0));
+                    for &cell in cells {
+                        assert!(bench.pickup(cell + left, 1));
+                    }
+                    assert!(bench.pickup(source, 0));
+                }
+                assert_eq!(bench.result(), output.map(|(name, count)| item(name, count)));
+                if let Some((name, count)) = output {
+                    let plan = bench.craft_plan(false).unwrap();
+                    assert_eq!(plan.backpack[35], Some(item(name, count)));
+                    assert_eq!(plan.backpack[27], Some(item("oak_planks", 1)));
+                    assert_eq!(plan.backpack[28], Some(item(top_a, 1)));
+                    assert_eq!(plan.backpack[29], Some(item(top_b, 1)));
+                } else {
+                    assert!(bench.craft_plan(false).is_none());
+                    assert_eq!(bench.backpack, backpack);
+                }
             }
         }
     }

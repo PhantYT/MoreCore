@@ -390,6 +390,7 @@ MoreCore не генерирует отсутствующие чанки по э
 morecore world-check-spawn overworld X Y Z /path/to/vanilla-world
 morecore world-check-spawn --saved /path/to/vanilla-world
 morecore world-check-spawn --column overworld X Z /path/to/vanilla-world
+morecore world-check-spawn --near overworld X Y Z /path/to/vanilla-world
 ```
 
 Команда ничего не записывает и проверяет только чанк выбранной точки;
@@ -397,6 +398,8 @@ morecore world-check-spawn --column overworld X Z /path/to/vanilla-world
 из `level.dat` и проверяет наличие готового чанка Overworld без проверки
 опоры или пространства для игрока. `--column` ищет самую высокую
 подходящую точку только в указанном столбце X/Z, для Nether ниже крыши.
+`--near` ищет ближайшую подходящую точку в том же чанке, без поиска
+по соседним чанкам.
 Это не проверка всего мира.
 
 Без координат импорта Overworld сохраняет точку появления из `level.dat`.

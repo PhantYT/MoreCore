@@ -137,6 +137,10 @@ try {
     /Highest supported spawn in this column: 3 80 3.*No files written/)
   assert.match(run(['world-check-spawn', '--column', 'overworld', '-1', '3', source], 1).stderr,
     /not in a fully generated chunk/)
+  assert.match(run(['world-check-spawn', '--near', 'overworld', '3', '65', '3', source], 0).stdout,
+    /Nearest supported spawn in this chunk: 3 80 3.*No files written/)
+  assert.match(run(['world-check-spawn', '--near', 'overworld', '-1', '65', '3', source], 1).stderr,
+    /not in a fully generated chunk/)
   const implicit = join(root, 'implicit')
   assert.match(run(['world-import', '--pregen-only', source, implicit], 1).stderr, /not in a fully generated chunk/)
   await absent(implicit)
