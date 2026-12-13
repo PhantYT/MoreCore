@@ -126,7 +126,8 @@ const pistonWoodButtonFixture = process.env.MC_PLAIN_PISTON_SIDE_WOOD_BUTTON ===
 const pistonButtonFixture = process.env.MC_PLAIN_PISTON_SIDE_BUTTON === '1' || pistonWoodButtonFixture
 const emptyPistonFixture = verticalPistonFixture || stickyEmptyPistonFixture || pistonLeverFixture || pistonButtonFixture || process.env.MC_PLAIN_EMPTY_PISTON === '1'
 const wetIronTrapdoorFixture = process.env.MC_PLAIN_WET_IRON_TRAPDOOR_POWER === '1'
-const trapdoorPowerFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
+const trapdoorLeverFixture = process.env.MC_PLAIN_IRON_TRAPDOOR_LEVER === '1'
+const trapdoorPowerFixture = trapdoorLeverFixture || process.env.MC_PLAIN_IRON_TRAPDOOR_POWER === '1'
 const copperTrapdoorFixture = process.env.MC_PLAIN_COPPER_TRAPDOOR_POWER === '1'
 const woodTrapdoorFixture = copperTrapdoorFixture || process.env.MC_PLAIN_WOOD_TRAPDOOR_POWER === '1'
 const gateRepeaterFixture = process.env.MC_PLAIN_GATE_REPEATER === '1'
@@ -284,8 +285,8 @@ async function launch (label, experimental) {
       (concreteWetSlabFixture ? 'experimental-water-bucket-slab = true\n' : '') +
       (concreteFixture ? `flat-layers = "minecraft:bedrock,2*minecraft:dirt,minecraft:water[level=${concreteFlowing ? 3 : 0}]"\n` : '') +
       ((concreteFixture || concreteWetSlabFixture) && experimental ? 'experimental-concrete-water-contact = true\n' : '') +
-      (experimental || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
-      (liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || (notePowerFixture && (experimental || !noteSwitchFixture)) || trapdoorPowerFixture || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
+      (experimental || trapdoorLeverFixture || noteSwitchFixture || wetCandleFloorFixture || hopperLeverFixture || hopperButtonFixture || diodeFloorFixture || poweredLeverSupportFixture || poweredButtonSupportFixture || wetIronTrapdoorFixture || woodTrapdoorFixture || gatePowerFixture || pathCoverFixture || ironDoorPowerFixture || woodenDoorPowerFixture || soulBubbleFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-block-use = true\n' : '') +
+      (liveBulbWaxFixture || railPowerFixture || diodeFloorFixture || hopperLockFixture || wetIronTrapdoorFixture || (notePowerFixture && (experimental || !noteSwitchFixture)) || (trapdoorPowerFixture && (experimental || !trapdoorLeverFixture)) || woodTrapdoorFixture || gatePowerFixture || ironDoorPowerFixture || woodenDoorPowerFixture || noteTorchFixture || noteRepeaterFixture || emptyPistonFixture || pistonPushFixture ? 'experimental-direct-redstone = true\n' : '') +
       (gatePowerFixture && experimental ? 'experimental-direct-fence-gates = true\n' : '') +
       (hopperLockFixture && experimental ? 'experimental-direct-hopper-lock = true\n' : '') +
       (railPowerFixture && experimental ? 'experimental-direct-powered-rails = true\n' : '') +
@@ -4479,6 +4480,25 @@ async function check (server, actor, viewer, enabled) {
     assert.ok(exact(enabled), 'removal of redundant source changed trapdoor')
     await clear(second)
     assert.ok(exact(false), 'last direct source removal did not close iron trapdoor')
+    if (trapdoorLeverFixture) {
+      const lever = second
+      const switched = value => both(state => block(state, lever)?.name === 'lever' &&
+        property(state, lever, 'powered') === String(value))
+      await place('lever', 0, lever)
+      assert.ok(switched(false) && exact(false), 'actual adjacent unpowered lever did not establish')
+      const toggle = () => { select(4); use(lever, 1, [0.5, 1, 0.5]) }
+      toggle()
+      await wait(() => switched(true), 'actual trapdoor-side lever did not power')
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: actual adjacent lever activated beside a closed dry iron trapdoor.`)
+      await wait(() => exact(enabled), 'adjacent lever did not open and power iron trapdoor together')
+      toggle()
+      await wait(() => switched(false) && exact(false), 'last lever edge did not close the trapdoor')
+      toggle()
+      await wait(() => switched(true) && exact(enabled), 'adjacent lever did not relock its exact mount')
+      await clear(lever)
+      await wait(() => exact(false), 'breaking powered lever left stale trapdoor state')
+    }
     console.log(`PASS ${actor.version}: direct iron trapdoor power (flag ${enabled}), placement and manual-use controls.`)
     return
   }

@@ -1522,10 +1522,14 @@ impl Inventory {
     }
 
     /// Authoritative shift click with an empty cursor. Moves towards the opposite band
-    /// (main/hotbar) in ascending order, after computing the complete edit without side effects.
+    /// (main/hotbar) in ascending order, or both ordinary bands from offhand.
+    /// Compute the complete edit without side effects before changing provenance.
     pub(super) fn click_plain_shift(&mut self, slot: i16) -> bool {
         if self.plain_cursor.is_some() {
             return false;
+        }
+        if slot == OFFHAND as i16 {
+            return self.shift_plain_stack(OFFHAND, MAIN_START..OFFHAND, true);
         }
         let Some(slot) = Self::window_click_slot(slot) else {
             return false;
@@ -3405,6 +3409,29 @@ mod tests {
         assert_eq!(inv.cursor(), None);
         assert_eq!(inv.main_hand(), Some(named("stone", 60)));
         assert_eq!(inv.get(MAIN_START), Some(named("stone", 32)));
+    }
+
+    #[test]
+    fn shift_from_authenticated_offhand_merges_before_empty_and_keeps_exact_partial_remainder() {
+        let mut inventory = Inventory::default();
+        for slot in MAIN_START..OFFHAND {
+            inventory.set(slot, Some(named("dirt", 64)));
+        }
+        inventory.set_plain(HOTBAR_START, named("stone", 63));
+        inventory.set_plain(OFFHAND, named("stone", 5));
+        assert!(inventory.click_plain_shift(OFFHAND as i16));
+        assert_eq!(inventory.get(HOTBAR_START), Some(named("stone", 64)));
+        assert_eq!(inventory.off_hand(), Some(named("stone", 4)));
+        assert!(!inventory.click_plain_shift(OFFHAND as i16));
+        inventory.set(MAIN_START, None);
+        assert!(inventory.click_plain_shift(OFFHAND as i16));
+        assert_eq!(inventory.get(MAIN_START), Some(named("stone", 4)));
+        assert!(inventory.off_hand().is_none());
+        inventory.set(OFFHAND, Some(named("stone", 5)));
+        inventory.set(MAIN_START + 1, None);
+        assert!(!inventory.click_plain_shift(OFFHAND as i16));
+        assert_eq!(inventory.off_hand(), Some(named("stone", 5)));
+        assert_eq!(inventory.get(MAIN_START + 1), None);
     }
 
     #[test]

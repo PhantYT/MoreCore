@@ -201,6 +201,13 @@ pub struct Favicon {
 // older clients' status JSON string budget.
 const MAX_FAVICON_BYTES: usize = 20 * 1024;
 
+fn valid_png_chunk_crc(chunk: &[u8]) -> bool {
+    let Some((body, expected)) = chunk.get(4..).and_then(|bytes| bytes.split_last_chunk::<4>()) else {
+        return false;
+    };
+    libdeflater::crc32(body) == u32::from_be_bytes(*expected)
+}
+
 fn has_favicon_envelope(bytes: &[u8]) -> bool {
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x40\x00\x00\x00\x40") {
         return false;
@@ -208,17 +215,23 @@ fn has_favicon_envelope(bytes: &[u8]) -> bool {
     let Some(mut chunks) = bytes.get(33..) else {
         return false;
     };
+    if !valid_png_chunk_crc(&bytes[8..33]) {
+        return false;
+    }
     let mut has_image_data = false;
     while let Some(header) = chunks.get(..8) {
         let length = u32::from_be_bytes(header[..4].try_into().expect("checked chunk header"));
         let kind = &header[4..];
         // 8 header bytes, the bounded chunk payload, then the 4-byte CRC.
-        let Some(next) = (length as usize)
+        let Some((chunk, next)) = (length as usize)
             .checked_add(12)
-            .and_then(|end| chunks.get(end..))
+            .and_then(|end| chunks.split_at_checked(end))
         else {
             return false;
         };
+        if !valid_png_chunk_crc(chunk) {
+            return false;
+        }
         match kind {
             b"IHDR" => return false,
             b"IDAT" if length != 0 => has_image_data = true,
@@ -231,7 +244,7 @@ fn has_favicon_envelope(bytes: &[u8]) -> bool {
 }
 
 /// Loads a small `server-icon.png` with a 64×64 PNG envelope.
-/// This checks framing, not the image pixels or the chunk CRCs.
+/// This checks framing and chunk CRCs, not the decoded pixels.
 pub fn load_favicon(dir: &Path) -> Option<Favicon> {
     let path = dir.join("server-icon.png");
     let metadata = path.metadata().ok()?;
@@ -443,7 +456,7 @@ mod tests {
     }
 
     #[test]
-    fn favicon_keeps_status_available_with_missing_truncated_or_oversized_icon() {
+    fn favicon_keeps_status_available_with_missing_corrupt_or_oversized_icon() {
         let dir = std::env::temp_dir().join(format!("morecore-favicon-{:016x}", rand::random::<u64>()));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("server-icon.png");
@@ -475,6 +488,17 @@ mod tests {
         for bytes in [&png[..25], &png[..png.len() - 1]] {
             std::fs::write(&path, bytes).unwrap();
             assert!(load_favicon(&dir).is_none());
+        }
+        // Preserve the full framing but corrupt IHDR CRC, IDAT payload, or IEND CRC.
+        for at in [32, 41, png.len() - 1] {
+            let mut corrupted = png.clone();
+            corrupted[at] ^= 1;
+            std::fs::write(&path, corrupted).unwrap();
+            status.favicon = load_favicon(&dir);
+            assert!(status.favicon.is_none(), "accepted corrupt image byte {at}");
+            let json: serde_json::Value =
+                serde_json::from_str(&status_json(774, &status, &StatusInfo::default())).unwrap();
+            assert!(json.get("favicon").is_none());
         }
         let mut oversized = png;
         oversized.resize(MAX_FAVICON_BYTES + 1, 0);

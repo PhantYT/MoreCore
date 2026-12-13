@@ -21,6 +21,7 @@ const testHotbarSwap = process.env.MC_PLAIN_HOTBAR_SWAP === '1'
 const testCursorSwap = process.env.MC_PLAIN_CURSOR_SWAP === '1'
 const testCollect = process.env.MC_PLAIN_DOUBLE_CLICK === '1'
 const testOffhand = process.env.MC_PLAIN_OFFHAND_SWAP === '1'
+const testOffhandShift = process.env.MC_PLAIN_OFFHAND_SHIFT === '1'
 const testOffhandThrow = process.env.MC_PLAIN_OFFHAND_THROW === '1'
 const testSlotThrow = testOffhandThrow || process.env.MC_PLAIN_SLOT_THROW === '1'
 const testCursorDrop = process.env.MC_PLAIN_CURSOR_DROP === '1'
@@ -248,7 +249,7 @@ async function check (server, state, index, enabled) {
     return action
   }
 
-  if (testOffhandThrow) {
+  if (testOffhandThrow || testOffhandShift) {
     state.bot._client.write('block_dig', {
       status: 6, location: { x: 0, y: 0, z: 0 }, face: 0, sequence: 1
     })
@@ -261,6 +262,7 @@ async function check (server, state, index, enabled) {
       click(state, 36, { forged: true })
       click(state, -999, { forged: true })
     } else if (testSlotThrow) click(state, testOffhandThrow ? 45 : 36, { mode: 4, forged: true })
+    else if (testOffhandShift) click(state, 45, { mode: 1, forged: true })
     else if (testOffhand) click(state, 36, { mode: 2, mouseButton: 40, forged: true })
     else if (testCollect) click(state, 9, { mode: 6, forged: true })
     else if (testHotbarSwap) click(state, 9, { mode: 2, mouseButton: 0, forged: true })
@@ -268,10 +270,10 @@ async function check (server, state, index, enabled) {
     // A following command on the same connection proves the ignored click has
     // had a chance to run; default vanilla compatibility sends no new ACK.
     await teleport(server, state, [x, 4, 7.5])
-    if (testOffhandThrow) {
-      assert.equal(count(state.slots[45]), 5, 'default-off Q debited offhand')
-      assert.equal(count(state.slots[36]), 0, 'default-off Q moved the original stack')
-      assert.equal(state.drops.length, 1, 'default-off Q created a drop')
+    if (testOffhandThrow || testOffhandShift) {
+      assert.equal(count(state.slots[45]), 5, 'default-off window click debited offhand')
+      assert.equal(count(state.slots[36]), 0, 'default-off window click moved the original stack')
+      assert.equal(state.drops.length, 1, 'default-off window click created a drop')
     } else inventory(5, 0, 0, 'feature off')
     console.log(`PASS ${state.version}: no inventory movement without opt-in.`)
     return
@@ -354,6 +356,36 @@ async function check (server, state, index, enabled) {
     await outside(0, false, 0, [1, 4])
     assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, 3, 'empty cursor produced an extra drop')
     console.log(`PASS ${state.version}: server cursor drops exactly one and then the remaining stack; stale and empty clicks yield no item.`)
+    return
+  }
+
+  if (testOffhandShift) {
+    state.bot.chat('/give @s minecraft:stone 63')
+    await wait(() => count(state.slots[36]) === 63 && count(state.slots[45]) === 5,
+      'server give did not leave distinct trusted main/offhand stacks')
+    const edit = async (slot, clickMode, accepted, expected, stateId = state.stateId) => {
+      const first = state.packets.length
+      const action = click(state, slot, { mode: clickMode, stateId, forged: true })
+      const ack = () => state.packets.slice(first).find(p => p.name === 'transaction' && p.action === action)
+      if (state.legacy) {
+        await wait(ack, 'missing offhand Shift ACK')
+        assert.equal(ack().accepted, accepted, 'offhand Shift acceptance was not authoritative')
+        if (!accepted) state.bot._client.write('transaction', { windowId: 0, action, accepted: true })
+      }
+      const observed = () => [count(state.slots[9]), count(state.slots[36]), count(state.slots[45]), count(state.cursor)]
+      await wait(() => state.packets.slice(first).some(p => p.name === 'window_items') &&
+        observed().every((n, i) => n === expected[i]), 'offhand Shift slots did not match authoritative settlement')
+      assert.deepEqual(observed(), expected)
+    }
+    await edit(36, 0, true, [0, 0, 5, 63])
+    await edit(45, 1, false, [0, 0, 5, 63])
+    await edit(36, 0, true, [0, 63, 5, 0])
+    const before = state.stateId
+    await edit(45, 1, true, [4, 64, 0, 0])
+    if (!state.legacy) await edit(45, 1, false, [4, 64, 0, 0], before)
+    await edit(45, 1, false, [4, 64, 0, 0])
+    assert.equal(new Set(state.drops.map(drop => drop.entityId)).size, 1, 'Shift should not spawn ground items')
+    console.log(`PASS ${state.version}: backed offhand Shift merges 1 then moves 4 to the first ordinary slot; busy cursor and replay rejected.`)
     return
   }
 

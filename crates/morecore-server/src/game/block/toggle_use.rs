@@ -599,7 +599,10 @@ pub(in crate::game) fn direct_wet_iron_trapdoor_power(
 }
 
 fn iron_trapdoor_input(state: BlockState, neighbors: [Option<BlockState>; 6]) -> Option<BlockState> {
-    let next = if adjacent_redstone_block(neighbors)? {
+    let adjacent_lever = neighbors.iter().flatten().any(|source| {
+        source.is_valid() && source.block().name == "lever" && source.get("powered") == Some("true")
+    });
+    let next = if adjacent_lever || adjacent_redstone_block(neighbors)? {
         "true"
     } else {
         "false"
@@ -1514,6 +1517,38 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn exact_powered_floor_lever_drives_dry_and_wet_iron_trapdoors_without_losing_mount() {
+        let read = |s: &str| BlockState::parse(s).unwrap();
+        let lever = read("lever[face=floor,powered=true]");
+        for wet in [false, true] {
+            let closed = read(&format!(
+                "iron_trapdoor[facing=east,half=top,open=false,powered=false,waterlogged={wet}]"
+            ));
+            let open = closed
+                .with("open", "true")
+                .unwrap()
+                .with("powered", "true")
+                .unwrap();
+            let update = if wet {
+                direct_wet_iron_trapdoor_power
+            } else {
+                direct_iron_trapdoor_power
+            };
+            for side in Direction::ALL {
+                let mut adjacent = [Some(BlockState::AIR); 6];
+                let index = side.id() as usize;
+                adjacent[index] = Some(lever);
+                assert_eq!(update(closed, adjacent), Some(open));
+                assert_eq!(update(open, adjacent), None);
+                adjacent[index] = lever.with("powered", "false");
+                assert_eq!(update(open, adjacent), Some(closed));
+                adjacent[index] = None;
+                assert_eq!(update(open, adjacent), None);
+            }
+        }
     }
 
     #[test]
