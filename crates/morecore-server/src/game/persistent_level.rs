@@ -1060,6 +1060,15 @@ fn only_vanilla_datapacks(level: &LevelData) -> bool {
     }
 }
 
+fn only_vanilla_feature_flags(level: &LevelData) -> bool {
+    match level.data().get("enabled_features") {
+        // Java's WorldDataConfiguration codec supplies the default VANILLA set.
+        None => true,
+        Some(Tag::List(List::String(enabled))) => enabled.as_slice() == ["minecraft:vanilla"],
+        _ => false,
+    }
+}
+
 /// Reads only source level metadata. This does not check terrain, landing or destination.
 pub fn check_pregen_source_level(level: &LevelData) -> Result<(), String> {
     pregen_source_level(level).map(|_| ())
@@ -1071,6 +1080,9 @@ fn pregen_source_level(level: &LevelData) -> Result<(&Compound, WorldMetadata), 
     }
     if !only_vanilla_datapacks(level) {
         return Err("enabled non-vanilla datapacks are not supported by pregen-only import".into());
+    }
+    if !only_vanilla_feature_flags(level) {
+        return Err("non-default Minecraft feature flags are not supported by pregen-only import".into());
     }
     let worldgen = canonical_noise(level).ok_or(
         "only the three canonical vanilla dimensions with default noise and biome presets are supported",
@@ -1887,6 +1899,9 @@ fn check_flat_source_kind(level: &LevelData) -> Result<(), String> {
     if !only_vanilla_datapacks(level) {
         return Err("enabled non-vanilla datapacks are not supported by flat import".into());
     }
+    if !only_vanilla_feature_flags(level) {
+        return Err("non-default Minecraft feature flags are not supported by flat import".into());
+    }
     Ok(())
 }
 
@@ -2207,6 +2222,35 @@ mod tests {
             384,
             BlockPos::new(-1, 319, 0)
         ));
+    }
+
+    #[test]
+    fn import_source_feature_flags_must_match_java_default() {
+        let make = |flags: Option<Tag>| {
+            let mut data = Compound::new().with("DataVersion", DATA_VERSION_1_21_11);
+            if let Some(flags) = flags {
+                data.insert("enabled_features", flags);
+            }
+            let level = LevelData::from_root("Owned".into(), Compound::new().with("Data", data)).unwrap();
+            LevelData::decode_gzip(&level.encode_gzip().unwrap()).unwrap()
+        };
+        let enabled =
+            |flags: &[&str]| Tag::List(List::String(flags.iter().map(|name| (*name).into()).collect()));
+        assert!(only_vanilla_feature_flags(&make(None)));
+        assert!(check_flat_source_kind(&make(Some(enabled(&["minecraft:vanilla"])))).is_ok());
+        for flags in [
+            enabled(&["minecraft:vanilla", "minecraft:trade_rebalance"]),
+            enabled(&[]),
+            Tag::String("minecraft:vanilla".into()),
+        ] {
+            let level = make(Some(flags));
+            assert!(!only_vanilla_feature_flags(&level));
+            assert!(
+                check_flat_source_kind(&level)
+                    .unwrap_err()
+                    .contains("feature flags")
+            );
+        }
     }
 
     #[test]

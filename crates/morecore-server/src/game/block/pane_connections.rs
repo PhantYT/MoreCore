@@ -30,7 +30,9 @@ fn ordinary_full_block(name: &str) -> bool {
             | "jungle_planks"
             | "acacia_planks"
             | "dark_oak_planks"
-    )
+            | "glass"
+            | "tinted_glass"
+    ) || name.ends_with("_stained_glass")
 }
 
 /// The complete side of a dry double slab is a known full face. Single
@@ -135,7 +137,7 @@ mod tests {
     }
 
     #[test]
-    fn panes_bars_and_walls_join_symmetrically_without_using_glass_cubes() {
+    fn panes_bars_and_walls_join_symmetrically_along_verified_full_glass_faces() {
         for name in ["iron_bars", "glass_pane", "red_stained_glass_pane"] {
             let initial = block(name);
             let connected = legacy(
@@ -148,7 +150,18 @@ mod tests {
                 ],
             )
             .unwrap();
-            assert_eq!(connections(connected), [true, true, true, false]);
+            assert_eq!(connections(connected), [true, true, true, true]);
+            let more = legacy(
+                initial,
+                [
+                    Some(block("red_stained_glass")),
+                    Some(block("tinted_glass")),
+                    Some(block("barrier")),
+                    Some(block("oak_leaves")),
+                ],
+            )
+            .unwrap();
+            assert_eq!(connections(more), [true, true, false, false]);
         }
         assert_eq!(legacy(BlockState(u16::MAX), [None; 4]), None);
         assert_eq!(legacy(block("oak_fence"), [None; 4]), None);
@@ -170,7 +183,11 @@ mod tests {
             let iron = block("iron_bars");
             let red = block("red_stained_glass_pane");
             let wall = block("brick_wall");
-            let linked = legacy(wet, [Some(iron), Some(red), Some(wall), Some(block("glass"))]).unwrap();
+            let linked = legacy(
+                wet,
+                [Some(iron), Some(red), Some(wall), Some(block("oak_leaves"))],
+            )
+            .unwrap();
             assert_eq!(connections(linked), [true, true, true, false]);
             assert_eq!(linked.get("waterlogged"), Some("true"));
             for other in [iron, red] {

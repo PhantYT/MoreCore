@@ -14,6 +14,7 @@ import { Vec3 } from 'vec3'
 import prismarineItem from 'prismarine-item'
 import { versions } from './local-client.mjs'
 
+const paneGlassFixture = process.env.MC_PLAIN_PANE_GLASS_CUBES === '1'
 const paneSlabFixture = process.env.MC_PLAIN_PANE_SLAB_FACES === '1'
 const paneWet = paneSlabFixture && process.env.MC_PLAIN_PANE_WET === '1'
 const root = await mkdtemp(join(tmpdir(), 'mc-local-plain-connections-'))
@@ -196,6 +197,29 @@ async function check (server, actor, viewer, enabled) {
   }
   const connect = (position, east, west, label) => wait(() => chain(position, east, west), label)
 
+  if (paneGlassFixture) {
+    const pane = glass
+    const westGlass = pane.offset(-1, 0, 0)
+    await place('glass_pane', 0, pane)
+    await place('red_stained_glass_pane', 1, colored)
+    await connect(pane, enabled, false, 'initial independent cross-seam arm')
+    const cubes = ['glass', 'blue_stained_glass']
+    if (actor.bot.registry.itemsByName.tinted_glass) cubes.push('tinted_glass')
+    for (const name of cubes) {
+      await place(name, 2, westGlass)
+      await sendFence()
+      console.log(`CONTROL ${actor.version}: genuine ${name} cube placed beside an existing pane (flag ${enabled}).`)
+      await connect(pane, enabled, enabled, 'known solid glass cube did not connect its exact pane arm')
+      await dig(westGlass)
+      await connect(pane, enabled, false, 'glass cube removal did not clear only its own pane arm')
+      assert.ok(both(state => property(state, pane, 'waterlogged') === 'false'))
+    }
+    await place('oak_leaves', 2, westGlass)
+    await sendFence()
+    assert.ok(chain(pane, enabled, false), 'leaf cube erroneously acted as sturdy connecting glass')
+    console.log(`PASS ${actor.version}: exact glass-cube additions/removals only affect the supported pane side (flag ${enabled}).`)
+    return
+  }
   if (paneSlabFixture) {
     const pane = glass.offset(0, paneWet ? -1 : 0, 0)
     const other = pane.offset(1, 0, 0)

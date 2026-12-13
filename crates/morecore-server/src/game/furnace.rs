@@ -32,6 +32,7 @@ const RECIPES: &[(&str, &str)] = &[
     ("salmon", "cooked_salmon"),
     ("kelp", "dried_kelp"),
     ("wet_sponge", "sponge"),
+    ("cactus", "green_dye"),
 ];
 
 fn recipe_output(item: u16) -> Option<u16> {
@@ -977,6 +978,34 @@ mod tests {
         let mut reopened = Furnace::new(2, BlockPos::new(0, 0, 0), f.backpack);
         assert_eq!(reopened.properties(422), [0, 1600, 0, 200]);
         assert!(reopened.tick(422).is_none());
+    }
+
+    #[test]
+    fn exact_cactus_smelts_one_green_dye_in_existing_paid_heat() {
+        let mut backpack = [None; 36];
+        backpack[27] = Some(item("beef", 2));
+        backpack[28] = Some(item("coal", 2));
+        backpack[29] = Some(item("cactus", 2));
+        let mut f = Furnace::new(1, BlockPos::new(0, 0, 0), backpack);
+        stage(&mut f);
+        for tick in 0..200 {
+            assert!(f.tick(tick).is_none());
+        }
+        let first = f.tick(200).unwrap();
+        f.adopt(first);
+        assert!(f.click(2, 1, 0));
+        assert!(f.click(32, 1, 0));
+        for tick in 201..401 {
+            assert!(f.tick(tick).is_none());
+        }
+        let second = f.tick(401).unwrap();
+        f.adopt(second);
+        assert_eq!(f.contents().0[2], Some(item("green_dye", 1)));
+        assert!(f.click(2, 1, 0));
+        assert_eq!(f.backpack[28], Some(item("coal", 1)));
+        assert_eq!(f.backpack[29], Some(item("cactus", 1)));
+        assert_eq!(f.backpack[34], Some(item("green_dye", 1)));
+        assert!(f.tick(402).is_none());
     }
 
     #[test]
